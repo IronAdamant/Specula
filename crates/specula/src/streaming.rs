@@ -638,7 +638,7 @@ fn built_px(built: &Built, scale: f32, d: f32, fov_y_deg: f32, viewport_h: u32) 
 }
 
 /// Whether any of the box can be in view (conservative, like `sight::in_view`).
-fn box_in_view(vp: &Mat4, lo: Vec3, hi: Vec3) -> bool {
+pub(crate) fn box_in_view(vp: &Mat4, lo: Vec3, hi: Vec3) -> bool {
     let corners = [0u8, 1, 2, 3, 4, 5, 6, 7].map(|i| {
         let p = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
         vp.mul_vec4(p.extend(1.0))
@@ -2010,14 +2010,10 @@ impl Streamer {
             // A game's presentation in view (wanted first, see `find_transients`).
             for e in world.transient_entities().filter(|e| e.shape == Shape::Model && sight::in_frame(e, false)) {
                 let pos = e.world_position();
-                let sy = e.scale.y.abs().max(1.0);
-                let in_view = (pos - cam.target).length() <= 6.0 * sy
-                    || [pos, pos + Vec3::new(0.0, 0.85 * sy, 0.0), pos + Vec3::new(0.0, 1.65 * sy, 0.0)]
-                        .iter()
-                        .any(|&pt| {
-                            let p = vp.mul_vec4(pt.extend(1.0));
-                            p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5
-                        });
+                let sx = e.scale.x.abs().clamp(0.5, 4.0);
+                let sy = e.scale.y.abs().clamp(0.5, 4.0);
+                let sz = e.scale.z.abs().clamp(0.5, 4.0);
+                let in_view = box_in_view(&vp, pos - Vec3::new(sx, 0.25 * sy, sz), pos + Vec3::new(sx, 2.0 * sy, sz));
                 if in_view && build_of(e.resolved_model().map(|r| r.handle)).is_some_and(pending) {
                     waiting += 1;
                 }
@@ -2069,13 +2065,11 @@ impl Streamer {
                         continue;
                     }
                     let shown = world.get(m.id).is_some_and(|e| sight::in_frame(e, false));
-                    let p = vp.mul_vec4(m.pos.extend(1.0));
-                    let sy = scale.abs().max(1.0);
                     let in_view = if m.wide || m.lo.x <= m.hi.x {
-                        box_in_view(&vp, m.lo, m.hi) || (m.pos - cam.target).length() <= 6.0 * sy
+                        box_in_view(&vp, m.lo, m.hi)
                     } else {
-                        (m.pos - cam.target).length() <= 6.0 * sy
-                            || (p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5)
+                        let s = scale.abs().clamp(0.5, 4.0);
+                        box_in_view(&vp, m.pos - Vec3::new(s, 0.25 * s, s), m.pos + Vec3::new(s, 2.0 * s, s))
                     };
                     if shown && in_view && build_of(m.handle).is_some_and(pending) {
                         waiting += 1;
@@ -2451,10 +2445,11 @@ pub(crate) fn upload_next_level(gpu: &mut Gpu, models: &mut GpuModels, library: 
             Err(e) => return fail(gpu, models, &textures, &parts, e.to_string()),
         };
         bytes += p.bytes();
-        let (material, surface, color) = match textured {
+        let (mut material, mut surface, color) = match textured {
             Some(m) => textured_look(m, &all_textures),
             None => part_look(preset, p.mean),
         };
+        crate::models::apply_hair_material(model, &part.material, preset.kind, &mut material, &mut surface);
         let surface = crate::models::with_wind(surface, built.model.wind);
         let influence = match (&built.anims, &p.skin) {
             (Some(set), Some(skin)) => part_influence(&set.skeleton, &p.vertices, skin),

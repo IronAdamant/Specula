@@ -13,7 +13,7 @@ use specula_anim::math::{qeuler, qmul, qnorm, Affine};
 use specula_anim::{skin_mesh, Skeleton};
 use specula_core::math::Vec3;
 use specula_core::Json;
-use specula_model::homo::caput::{self, HeadLandmarks, StyleOverrides};
+use specula_model::homo::caput::HeadLandmarks;
 use specula_model::homo::facies::Face;
 use specula_model::homo::forma::{self, BodyStyleOverrides};
 use specula_model::homo::Homo;
@@ -125,44 +125,116 @@ const MAX_CALIPERS: usize = 24;
 
 struct FoundPart {
     name: String,
+    material: Option<String>,
     kind: ModernKind,
     shape: Json,
 }
 
 /// Scans recipe JSON text for parts whose `shape.op` is `homo_body`, `homo_head`, or `body_plan`.
-pub(crate) fn detect_modern_parts(text: &str) -> Vec<(String, ModernKind, Json)> {
+pub(crate) fn detect_modern_parts(text: &str) -> Vec<(String, Option<String>, ModernKind, Json)> {
     let Ok(root) = Json::parse(text) else { return Vec::new() };
     let Some(parts) = root.get("parts").and_then(Json::as_array) else { return Vec::new() };
     let mut out = Vec::new();
     for p in parts {
         let Some(name) = p.get("name").and_then(Json::as_str) else { continue };
         let Some(shape) = p.get("shape") else { continue };
+        let material = p.get("material").and_then(Json::as_str).map(str::to_owned);
         let kind = match shape.get("op").and_then(Json::as_str) {
             Some("homo_body") => ModernKind::HomoBody,
             Some("homo_head") => ModernKind::HomoHead,
             Some("body_plan") => ModernKind::BodyPlan,
             _ => continue,
         };
-        out.push((name.to_owned(), kind, shape.clone()));
+        out.push((name.to_owned(), material, kind, shape.clone()));
     }
     out
 }
 
-fn select_part(found: Vec<(String, ModernKind, Json)>, wanted: Option<&str>) -> Result<Option<FoundPart>, Refusal> {
+fn select_part(found: Vec<(String, Option<String>, ModernKind, Json)>, wanted: Option<&str>) -> Result<Option<FoundPart>, Refusal> {
     if found.is_empty() {
         return Ok(None);
     }
-    let part_names = Json::arr(found.iter().map(|(n, _, _)| Json::from(n.as_str())));
+    let part_names = Json::arr(found.iter().map(|(n, _, _, _)| Json::from(n.as_str())));
     match wanted {
-        Some(w) => match found.into_iter().find(|(n, _, _)| n == w) {
-            Some((name, kind, shape)) => Ok(Some(FoundPart { name, kind, shape })),
+        Some(w) => match found.into_iter().find(|(n, _, _, _)| n == w) {
+            Some((name, material, kind, shape)) => Ok(Some(FoundPart { name, material, kind, shape })),
             None => Err(("part_not_found", format!("no anatomy part named '{}'", crate::bounds::echo(w)), vec![("parts", part_names)])),
         },
         None if found.len() == 1 => {
-            let (name, kind, shape) = found.into_iter().next().expect("one");
-            Ok(Some(FoundPart { name, kind, shape }))
+            let (name, material, kind, shape) = found.into_iter().next().expect("one");
+            Ok(Some(FoundPart { name, material, kind, shape }))
         }
         None => Err(("several_people", format!("{} parts are inspectable bodies/heads/plans: name one with 'part'", found.len()), vec![("parts", part_names)])),
+    }
+}
+
+/// Extracts only the geometry belonging to the inspected anatomy part (plus internal split parts
+/// `__specula_eyes` / `__specula_oral`) so sibling `pilus` hair or props never contaminate
+/// `stature`, breadth calipers, or bone-inside-mesh ray tests.
+fn part_only_mesh(mesh: &MeshData, part_material: Option<&str>) -> MeshData {
+    let Some(mat) = part_material else { return mesh.clone() };
+    if mesh.parts.len() <= 1 {
+        return mesh.clone();
+    }
+    let matches_part = |pm: &str| {
+        let base = pm.split('+').next().unwrap_or(pm);
+        base == mat || base == "__specula_eyes" || base == "__specula_oral"
+    };
+    let mut kept_indices = Vec::new();
+    for p in &mesh.parts {
+        if matches_part(&p.material) {
+            let start = (p.first_index as usize).min(mesh.indices.len());
+            let end = start.saturating_add(p.index_count as usize).min(mesh.indices.len());
+            kept_indices.extend_from_slice(&mesh.indices[start..end]);
+        }
+    }
+    if kept_indices.is_empty() || kept_indices.len() == mesh.indices.len() {
+        return mesh.clone();
+    }
+    // Compact vertices so `mesh_aabb` and scans only see vertices referenced by the anatomy part.
+    let mut remap = vec![u32::MAX; mesh.positions.len()];
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut colors = Vec::new();
+    let mut joints = Vec::new();
+    let mut weights = Vec::new();
+    let has_skin = mesh.joints.len() == mesh.positions.len() && mesh.weights.len() == mesh.positions.len();
+    let mut indices = Vec::with_capacity(kept_indices.len());
+    for old_idx in kept_indices {
+        let oi = old_idx as usize;
+        if oi >= mesh.positions.len() {
+            continue;
+        }
+        let ni = if remap[oi] == u32::MAX {
+            let id = positions.len() as u32;
+            remap[oi] = id;
+            positions.push(mesh.positions[oi]);
+            if let Some(&n) = mesh.normals.get(oi) {
+                normals.push(n);
+            }
+            if let Some(&c) = mesh.colors.get(oi) {
+                colors.push(c);
+            }
+            if has_skin {
+                joints.push(mesh.joints[oi]);
+                weights.push(mesh.weights[oi]);
+            }
+            id
+        } else {
+            remap[oi]
+        };
+        indices.push(ni);
+    }
+    MeshData {
+        positions,
+        normals,
+        colors,
+        indices,
+        parts: Vec::new(),
+        joints,
+        weights,
+        uvs: Vec::new(),
+        tangents: Vec::new(),
     }
 }
 
@@ -339,7 +411,9 @@ fn add_face_calipers(
     } else if let (Some(se), Some(sn), Some(me)) = (sellion, subnasale, menton) {
         let target_n_gn = man.body().dimension("menton_sellion_length");
         add_caliper(calipers, "face_height_sellion_menton", se, me, head_b, jaw_b, target_n_gn);
-        let lower_t = face.map(|f| (f.mouth_upper + f.mouth_lower) * 1000.0 + 18.0);
+        let lower_t = target_n_gn
+            .and_then(|ms| face.map(|f| (ms - f.nose_length * 1000.0).max(25.0)))
+            .or_else(|| face.map(|f| (f.mouth_upper + f.mouth_lower) * 1000.0 + 18.0));
         add_caliper(calipers, "face_lower_third", sn, me, head_b, jaw_b, lower_t);
     }
 
@@ -563,8 +637,28 @@ fn build_homo_body_data(
     // Feature outline links (nasal ridge + midline spine).
     add_feature_chain(&nodes, &mut links, "head", &["glabella", "sellion", "pronasale", "subnasale", "menton"]);
 
-    // Anatomical Calipers (body ANSUR II + face B1 targets).
+    // Anatomical Calipers (body ANSUR II stations + face B1 targets; suppress realistic targets on stylized morphs).
     let mut calipers = Vec::new();
+    let stylised = (body_style.head_scale - 1.0).abs() > 1e-3
+        || (body_style.trunk_scale - 1.0).abs() > 1e-3
+        || (body_style.leg_scale - 1.0).abs() > 1e-3
+        || (body_style.arm_scale - 1.0).abs() > 1e-3
+        || (body_style.limb_slender - 1.0).abs() > 1e-3
+        || body_style.torso_width.iter().any(|&w| (w - 1.0).abs() > 1e-3)
+        || !body_style.head_style.face.numbers.is_empty();
+    let ansur = |name: &str| if stylised { None } else { man.body().dimension(name) };
+    let ansur_chest_y = man
+        .body()
+        .dimension("chest_height")
+        .map(|mm| mm / 1000.0 - man.drop)
+        .filter(|&y| y > hip_y && y < sh_y)
+        .unwrap_or(chest_y);
+    let ansur_waist_y = man
+        .body()
+        .dimension("waist_height_omphalion")
+        .map(|mm| mm / 1000.0 - man.drop)
+        .filter(|&y| y > hip_y && y < ansur_chest_y)
+        .unwrap_or(spine_y);
 
     add_caliper(
         &mut calipers,
@@ -573,32 +667,42 @@ fn build_homo_body_data(
         [0.0, hi[1], 0.0],
         root_b,
         head_b,
-        Some(man.body().stature() * 1000.0),
+        if stylised { None } else { Some(man.body().stature() * 1000.0) },
     );
-    if let Some((al, ar)) = band_x_span_bones(mesh, sh_y + 0.015, 0.025, 0.30, &shoulder_bones) {
-        add_caliper(&mut calipers, "shoulder_breadth", al, ar, chest_b, chest_b, man.body().dimension("bideltoid_breadth").or_else(|| man.body().dimension("biacromial_breadth")));
+    if let Some((al, ar)) = band_x_span_bones(mesh, sh_y, 0.025, 0.30, &shoulder_bones) {
+        add_caliper(&mut calipers, "shoulder_breadth", al, ar, chest_b, chest_b, ansur("bideltoid_breadth").or_else(|| ansur("biacromial_breadth")));
     }
-    if let Some((cl, cr)) = band_x_span_bones(mesh, chest_y, 0.03, 0.26, &torso_bones) {
-        add_caliper(&mut calipers, "chest_breadth", cl, cr, chest_b, chest_b, man.body().dimension("chest_breadth"));
+    if let Some((cl, cr)) = band_x_span_bones(mesh, ansur_chest_y, 0.03, 0.26, &torso_bones) {
+        add_caliper(&mut calipers, "chest_breadth", cl, cr, chest_b, chest_b, ansur("chest_breadth"));
     }
-    if let Some((wl, wr)) = band_x_span_bones(mesh, spine_y, 0.03, 0.25, &torso_bones) {
-        add_caliper(&mut calipers, "waist_breadth", wl, wr, spine_b, spine_b, man.body().dimension("waist_breadth"));
+    if let Some((wl, wr)) = band_x_span_bones(mesh, ansur_waist_y, 0.03, 0.25, &torso_bones) {
+        add_caliper(&mut calipers, "waist_breadth", wl, wr, spine_b, spine_b, ansur("waist_breadth"));
     }
     if let Some((hl, hr)) = band_x_span_bones(mesh, hip_y, 0.035, 0.28, &hip_bones) {
-        add_caliper(&mut calipers, "hip_breadth", hl, hr, hips_b, hips_b, man.body().dimension("hip_breadth"));
+        add_caliper(&mut calipers, "hip_breadth", hl, hr, hips_b, hips_b, ansur("hip_breadth"));
     }
     if let (Some(sh), Some(wr)) = (bone_index(Some(&rig), "upperarm_l"), bone_index(Some(&rig), "hand_l")) {
-        let target = man.body().dimension("shoulder_elbow_length")
-            .and_then(|ua| man.body().dimension("radiale_stylion_length").map(|fa| ua + fa));
+        let target = ansur("shoulder_elbow_length")
+            .and_then(|ua| ansur("radiale_stylion_length").map(|fa| ua + fa));
         add_caliper(&mut calipers, "arm_length_l", rig.bones[sh].head.map(f64::from), rig.bones[wr].head.map(f64::from), Some(sh), Some(wr), target);
     }
     if let (Some(th), Some(ft)) = (bone_index(Some(&rig), "thigh_l"), bone_index(Some(&rig), "foot_l")) {
-        let target = man.body().dimension("trochanterion_height")
-            .and_then(|tr| man.body().dimension("lateral_malleolus_height").map(|an| (tr - an).max(0.0)));
+        let target = ansur("trochanterion_height")
+            .and_then(|tr| ansur("lateral_malleolus_height").map(|an| (tr - an).max(0.0)));
         add_caliper(&mut calipers, "leg_length_l", rig.bones[th].head.map(f64::from), rig.bones[ft].head.map(f64::from), Some(th), Some(ft), target);
     }
 
-    add_face_calipers(&mut calipers, &built_body.head_landmarks.points, &man, face.as_ref(), Some(&rig));
+    if !stylised {
+        add_face_calipers(&mut calipers, &built_body.head_landmarks.points, &man, face.as_ref(), Some(&rig));
+    } else {
+        add_face_calipers(&mut calipers, &built_body.head_landmarks.points, &man, None, Some(&rig));
+        for c in &mut calipers {
+            if c.name.starts_with("face_") || c.name.contains("zygomatic") || c.name.contains("bigonial") || c.name.contains("eye_") || c.name.contains("mouth_") || c.name.contains("nose_") {
+                c.target_mm = None;
+                c.delta_mm = None;
+            }
+        }
+    }
 
     let data = ModernData {
         kind: ModernKind::HomoBody,
@@ -625,11 +729,6 @@ fn build_homo_head_data(
     let face = Face::of(&man).map_err(|e| ("nodes_refused", format!("homo_head face refused: {e}"), vec![]))?;
     let lm = HeadLandmarks::of(&man, &face)
         .map_err(|e| ("nodes_refused", format!("homo_head landmarks failed: {e}"), vec![]))?;
-    let mut style_ov = StyleOverrides::default();
-    if let Some(o) = part.shape.get("overrides").filter(|v| v.as_object().is_some()) {
-        if let Some(v) = shape_f64(o, "iris_ratio", params) { style_ov.iris_ratio = Some(v); }
-    }
-    let _built_head = caput::build_styled(&lm, 0, &style_ov);
 
     // Align landmark Y frame to the built mesh (standalone homo_head recipes may centre around y=0 or stature).
     let (_, mesh_hi) = mesh_aabb(mesh);
@@ -913,7 +1012,9 @@ pub fn inspect_recipe(text: &str, ask: &Ask, style: &Style) -> Result<Option<Mod
     let bp = BuildParams { style, values: &refs, seed: ask.seed, library: None, specimens: None };
     let model = specula_model::build(text, &bp)
         .map_err(|e| ("build_failed", format!("{}: {e}", ask.recipe), vec![]))?;
-    let mesh = model.lods.first().ok_or_else(|| ("build_failed", "built model has no mesh".into(), vec![]))?;
+    let raw_mesh = model.lods.first().ok_or_else(|| ("build_failed", "built model has no mesh".into(), vec![]))?;
+    let part_mesh = part_only_mesh(raw_mesh, part.material.as_deref());
+    let mesh = &part_mesh;
     let param_map = resolve_param_map(text, &ask.params);
 
     let (mut data, rig_opt) = match part.kind {
@@ -1062,7 +1163,9 @@ pub fn paint_on(
                 let mut calipers = data.calipers.clone();
                 let mut live_pose_applied = false;
 
-                if o.ask.live_pose {
+                // Apply live entity bone transforms only when `live_pose: true` and no explicit
+                // `pose` was already baked into `data` (prevents double-skinning).
+                if o.ask.live_pose && !data.posed {
                     if let Some((bnames, model_xf, skin_xf)) = models.bone_transforms(e, time_s) {
                         let by_name: BTreeMap<&str, usize> = bnames.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
                         live_pose_applied = true;
@@ -1191,8 +1294,20 @@ pub fn paint_on(
                         Json::arr(positions.iter().map(|pt| nums(pt))),
                     ));
                     extra.push((
-                        "posed_calipers_mm",
-                        Json::arr(calipers.iter().map(|c| Json::from((c.actual_mm * 10.0).round() / 10.0))),
+                        "posed_calipers",
+                        Json::arr(calipers.iter().map(|c| {
+                            Json::obj([
+                                ("a", nums(&c.a)),
+                                ("b", nums(&c.b)),
+                                ("actual_mm", Json::from((c.actual_mm * 10.0).round() / 10.0)),
+                            ])
+                        })),
+                    ));
+                    extra.push((
+                        "posed_skeleton",
+                        Json::arr(bones.iter().map(|b| {
+                            Json::obj([("head", nums(&b.head)), ("tail", nums(&b.tail))])
+                        })),
                     ));
                 }
                 d.modern_extra = Some(Json::obj(extra));
@@ -1211,7 +1326,7 @@ fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
 }
 
-fn build_modern_json(data: &ModernData, positions: &[[f64; 3]], calipers: &[Caliper], ask: &Ask) -> Json {
+fn build_modern_json(data: &ModernData, positions: &[[f64; 3]], bones: &[RigBoneSeg], calipers: &[Caliper], ask: &Ask) -> Json {
     let c = choose_modern(data, ask);
     let mut node_list = Vec::with_capacity(c.shown.len());
     for &i in &c.shown {
@@ -1328,10 +1443,10 @@ fn build_modern_json(data: &ModernData, positions: &[[f64; 3]], calipers: &[Cali
     if ask.show_skeleton {
         out.set(
             "skeleton",
-            Json::arr(data.bones.iter().map(|b| {
+            Json::arr(bones.iter().map(|b| {
                 Json::obj([
                     ("name", Json::from(b.name.as_str())),
-                    ("parent", b.parent.and_then(|k| data.bones.get(k)).map_or(Json::Null, |p| Json::from(p.name.as_str()))),
+                    ("parent", b.parent.and_then(|k| bones.get(k)).map_or(Json::Null, |p| Json::from(p.name.as_str()))),
                     ("head", nums(&b.head)),
                     ("tail", nums(&b.tail)),
                     ("bone_inside_mesh", Json::from(b.inside_mesh)),
@@ -1358,7 +1473,7 @@ fn fit_modern(data: &ModernData, ask: &Ask) -> Ask {
     let budget = ANSWER_BYTES.saturating_sub(reserve);
     let mut cur = ask.clone();
     for _ in 0..6 {
-        let bytes = build_modern_json(data, &positions, &data.calipers, &cur).to_string().len();
+        let bytes = build_modern_json(data, &positions, &data.bones, &data.calipers, &cur).to_string().len();
         if bytes <= budget {
             return cur;
         }
@@ -1379,7 +1494,7 @@ fn fit_modern(data: &ModernData, ask: &Ask) -> Ask {
 pub fn answer_modern(data: &ModernData, ask: &Ask) -> ToolOutput {
     let fitted = fit_modern(data, ask);
     let positions: Vec<[f64; 3]> = data.nodes.iter().map(|n| n.pos).collect();
-    let j = build_modern_json(data, &positions, &data.calipers, &fitted);
+    let j = build_modern_json(data, &positions, &data.bones, &data.calipers, &fitted);
     ToolOutput::text(j.to_string())
 }
 
@@ -1472,17 +1587,40 @@ fn picture_answer_modern(data: &ModernData, ask: &Ask, packet: &Json) -> Result<
             }
         }
     }
+    let parse_v3 = |v: Option<&Json>| -> Option<[f64; 3]> {
+        let a = v?.as_array()?;
+        if a.len() == 3 {
+            Some([a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?])
+        } else {
+            None
+        }
+    };
     let mut calipers = data.calipers.clone();
-    if let Some(arr) = rec.get("posed_calipers_mm").and_then(Json::as_array) {
+    if let Some(arr) = rec.get("posed_calipers").and_then(Json::as_array) {
         for (c, v) in calipers.iter_mut().zip(arr) {
-            if let Some(mm) = v.as_f64() {
-                c.actual_mm = mm;
-                c.delta_mm = c.target_mm.map(|t| mm - t);
+            if let Some(pa) = parse_v3(v.get("a")) {
+                c.a = pa;
+            }
+            if let Some(pb) = parse_v3(v.get("b")) {
+                c.b = pb;
+            }
+            c.actual_mm = dist_mm(c.a, c.b);
+            c.delta_mm = c.target_mm.map(|t| c.actual_mm - t);
+        }
+    }
+    let mut bones = data.bones.clone();
+    if let Some(arr) = rec.get("posed_skeleton").and_then(Json::as_array) {
+        for (b, v) in bones.iter_mut().zip(arr) {
+            if let Some(h) = parse_v3(v.get("head")) {
+                b.head = h;
+            }
+            if let Some(t) = parse_v3(v.get("tail")) {
+                b.tail = t;
             }
         }
     }
 
-    let mut j = build_modern_json(data, &positions, &calipers, &Ask { view: Some(drawn_view), ..ask.clone() });
+    let mut j = build_modern_json(data, &positions, &bones, &calipers, &Ask { view: Some(drawn_view), ..ask.clone() });
     if rec.get("live_pose_applied") == Some(&Json::Bool(true)) {
         j.set("posed", Json::from(true));
     }
@@ -1504,7 +1642,7 @@ fn picture_answer_modern(data: &ModernData, ask: &Ask, packet: &Json) -> Result<
     );
 
     let mut pic_json = rec.clone();
-    for k in ["pixels", "lines", "not_drawn", "view", "posed_positions", "posed_calipers_mm"] {
+    for k in ["pixels", "lines", "not_drawn", "view", "posed_positions", "posed_calipers", "posed_skeleton"] {
         if let Json::Obj(f) = &mut pic_json {
             f.retain(|(n, _)| n != k);
         }

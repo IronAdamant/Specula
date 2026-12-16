@@ -1071,12 +1071,13 @@ fn measure_female_bust_metrics(
     let waist_y = f64::from(built.rig.bones[forma::BONE_SPINE as usize].head[1]);
     let neck_y = f64::from(built.rig.bones[forma::BONE_NECK as usize].head[1]);
     let chest_y = f64::from(built.rig.bones[forma::BONE_CHEST as usize].head[1]);
-    let sn_y = man
+    let sn_raw = man
         .body()
         .dimension("suprasternale_height")
         .map(|mm| mm / 1000.0 - man.drop)
-        .unwrap_or(neck_y - 0.045)
-        .clamp(chest_y + 0.04, neck_y);
+        .unwrap_or(neck_y - 0.045);
+    let sn_lo = chest_y + 0.04;
+    let sn_y = if sn_lo <= neck_y { sn_raw.clamp(sn_lo, neck_y) } else { neck_y };
 
     // Find suprasternal notch front surface point at `x ≈ 0, y ≈ sn_y`.
     let mut sn_z = 0.05f64;

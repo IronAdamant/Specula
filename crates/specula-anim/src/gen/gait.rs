@@ -274,7 +274,7 @@ fn swing_z(q: f32, stance_len: f32, duty: f32, clear: f32) -> f32 {
 }
 
 /// Computes the automatic frontal-plane adduction angle (deg) needed to bring an A-pose or
-/// T-pose abducted arm down to natural side-hanging clearance (~6.5–8° from vertical, scaled up
+/// T-pose abducted arm down to natural side-hanging clearance (~10.0–17.5° from vertical, scaled up
 /// automatically when hip/thigh width requires wider lateral clearance so hands never clip thighs).
 ///
 /// - Honours explicit `"adduct"` in the arm spec verbatim (`a.adduct_explicit`).

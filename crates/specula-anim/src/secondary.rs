@@ -172,8 +172,10 @@ impl WindField {
 
     /// Deterministic wind velocity (m/s) at world position `pos` and simulation time `time_s`.
     pub fn sample(&self, pos: V3, time_s: f32) -> V3 {
-        if self.gust_amp_ms <= 1e-6 {
-            return self.base_ms;
+        let base = finite_v3(self.base_ms, [0.0; 3]);
+        let amp = finite_or(self.gust_amp_ms, 0.0).clamp(0.0, 200.0);
+        if amp <= 1e-6 || !time_s.is_finite() || !pos.iter().all(|v| v.is_finite()) {
+            return base;
         }
         // Derive repeatable phases in [0, TAU) from the u64 seed using integer mixing.
         let mix = |salt: u64| -> f32 {
@@ -184,28 +186,27 @@ impl WindField {
             u * std::f32::consts::TAU
         };
         let tau = std::f32::consts::TAU;
-        let w = self.gust_freq_hz * tau;
-        let k = self.spatial_freq;
+        let w = finite_or(self.gust_freq_hz, 0.65).clamp(0.0, 50.0) * tau;
+        let k = finite_or(self.spatial_freq, 1.8).clamp(0.0, 50.0);
         let p0 = time_s * w + pos[0] * k + pos[2] * k * 0.73 + mix(1);
         let p1 = time_s * w * 1.63 + pos[1] * k * 1.15 - pos[0] * k * 0.55 + mix(2);
         let p2 = time_s * w * 2.41 + pos[2] * k * 0.91 + pos[1] * k * 0.42 + mix(3);
         let g_main = 0.62 * dmath::sin(p0) + 0.28 * dmath::sin(p1) + 0.10 * dmath::cos(p2);
         let g_lat = 0.55 * dmath::cos(p1) - 0.35 * dmath::sin(p2);
         let g_up = 0.30 * dmath::sin(p2 + 0.7);
-        let base_len = math3::length(self.base_ms);
+        let base_len = math3::length(base);
         let (fwd, side) = if base_len > 1e-4 {
-            let f = math3::scale(self.base_ms, 1.0 / base_len);
+            let f = math3::scale(base, 1.0 / base_len);
             let s = math3::normalize(math3::cross([0.0, 1.0, 0.0], f));
             let s = if math3::length(s) > 1e-4 { s } else { [1.0, 0.0, 0.0] };
             (f, s)
         } else {
             ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
         };
-        let a = self.gust_amp_ms;
         [
-            self.base_ms[0] + a * (fwd[0] * g_main + side[0] * g_lat * 0.45),
-            self.base_ms[1] + a * (fwd[1] * g_main + g_up * 0.25),
-            self.base_ms[2] + a * (fwd[2] * g_main + side[2] * g_lat * 0.45),
+            base[0] + amp * (fwd[0] * g_main + side[0] * g_lat * 0.45),
+            base[1] + amp * (fwd[1] * g_main + g_up * 0.25),
+            base[2] + amp * (fwd[2] * g_main + side[2] * g_lat * 0.45),
         ]
     }
 }
@@ -405,9 +406,10 @@ impl SecondaryChainSolver {
             let mut rest_dirs_parent = Vec::with_capacity(cfg.bones.len());
             for j in 1..n {
                 let d = math3::sub(rest_pts_parent[j], rest_pts_parent[j - 1]);
-                let len = math3::length(d).max(1e-4);
+                let raw_len = math3::length(d);
+                let len = raw_len.max(1e-4);
                 rest_lens.push(len);
-                rest_dirs_parent.push(math3::scale(d, 1.0 / len));
+                rest_dirs_parent.push(if raw_len > 1e-6 { math3::scale(d, 1.0 / raw_len) } else { [0.0, -1.0, 0.0] });
             }
             chains.push(ChainState {
                 cfg,
@@ -456,12 +458,21 @@ impl SecondaryChainSolver {
     /// Resets all chains cleanly to `pose` at `world_xform` (zero velocity, deterministic replay).
     pub fn reset(&mut self, skel: &Skeleton, pose: &Pose, world_xform: Affine) {
         self.time_s = 0.0;
+        let world_xform = finite_affine(world_xform);
+        if pose.local.len() < skel.len() {
+            return;
+        }
         skel.model_space(pose, &mut self.model_buf);
         self.world_buf.clear();
         self.world_buf.extend(self.model_buf.iter().map(|m| compose(&world_xform, m)));
         for chain in &mut self.chains {
-            let parent_xf = skel.parents[chain.cfg.bones[0]]
-                .map_or(world_xform, |p| self.world_buf[p as usize]);
+            let root_bone = chain.cfg.bones[0];
+            if root_bone >= skel.len() || chain.cfg.bones.iter().any(|&b| b >= skel.len()) {
+                continue;
+            }
+            let parent_xf = skel.parents[root_bone]
+                .and_then(|p| self.world_buf.get(p as usize).copied())
+                .unwrap_or(world_xform);
             for (j, &rp) in chain.rest_pts_parent.iter().enumerate() {
                 let w = parent_xf.apply_point(rp);
                 chain.pos[j] = w;
@@ -476,7 +487,13 @@ impl SecondaryChainSolver {
     /// Advances all chains by fixed timestep `dt` (seconds) and writes the resulting local bone
     /// rotations directly into `pose`.
     pub fn step(&mut self, skel: &Skeleton, pose: &mut Pose, world_xform: Affine, wind: &WindField, dt: f32) {
-        let dt = dt.clamp(1.0e-4, 0.05);
+        const MAX_ITERS: usize = 16;
+        const MAX_COLLIDERS: usize = 64;
+        if pose.local.len() < skel.len() {
+            return;
+        }
+        let dt = finite_or(dt, 1.0 / 60.0).clamp(1.0e-4, 0.05);
+        let world_xform = finite_affine(world_xform);
         self.time_s += dt;
         // 1. Evaluate base pose FK in model and world space.
         skel.model_space(pose, &mut self.model_buf);
@@ -487,44 +504,57 @@ impl SecondaryChainSolver {
             + math3::length(world_xform.cols[1])
             + math3::length(world_xform.cols[2]))
             / 3.0)
-            .max(1e-4);
+            .clamp(1e-4, 1e4);
 
-        // 2. Transform anatomical capsule colliders into world space once per step.
+        // 2. Transform anatomical capsule colliders into world space once per step (bounded & sanitized).
         self.world_colliders.clear();
-        for col in &self.colliders {
-            self.world_colliders.push(col.to_world(&self.world_buf, &world_xform));
+        for col in self.colliders.iter().take(MAX_COLLIDERS) {
+            let (ca, cb, cr) = col.to_world(&self.world_buf, &world_xform);
+            if ca.iter().all(|v| v.is_finite()) && cb.iter().all(|v| v.is_finite()) && cr.is_finite() && cr >= 0.0 {
+                self.world_colliders.push((ca, cb, cr.min(100.0)));
+            }
         }
 
         // 3. Step each chain deterministically and write ordinary local rotations into `pose`.
         for chain in &mut self.chains {
+            if chain.cfg.bones.iter().any(|&b| b >= skel.len() || b >= pose.local.len()) {
+                continue;
+            }
             let root_bone = chain.cfg.bones[0];
-            let parent_xf = skel.parents[root_bone].map_or(world_xform, |p| self.world_buf[p as usize]);
+            let parent_xf = skel.parents[root_bone]
+                .and_then(|p| self.world_buf.get(p as usize).copied())
+                .unwrap_or(world_xform);
             let parent_rot = rotation_of(&parent_xf);
             let n = chain.pos.len();
             for j in 0..n {
                 chain.targets[j] = parent_xf.apply_point(chain.rest_pts_parent[j]);
             }
-            if !chain.initialized {
+            if !chain.initialized || chain.pos.iter().any(|p| !p.iter().all(|v| v.is_finite())) {
                 chain.pos.clone_from(&chain.targets);
                 chain.prev.clone_from(&chain.targets);
                 chain.prev_target.clone_from(&chain.targets);
                 chain.initialized = true;
             }
-            let e_ratio = (chain.cfg.effective_modulus_gpa() / DRY_YOUNGS_GPA).clamp(0.1, 2.5);
-            let eff_friction = chain.cfg.effective_friction();
-            let eff_mass = chain.cfg.effective_mass();
-            let damp = (chain.cfg.damping + 0.45 * eff_friction).clamp(0.0, 0.96);
-            let inertia = chain.cfg.parent_inertia.clamp(0.0, 2.0);
-            let cos_max_bend = dmath::cos(chain.cfg.max_bend_deg.clamp(5.0, 179.0).to_radians());
-            let margin_w = chain.cfg.margin_m * entity_scale;
+            let e_ratio = finite_or(chain.cfg.effective_modulus_gpa() / DRY_YOUNGS_GPA, 1.0).clamp(0.1, 2.5);
+            let eff_friction = finite_or(chain.cfg.effective_friction(), 0.15).clamp(0.0, 1.0);
+            let eff_mass = finite_or(chain.cfg.effective_mass(), 1.0).clamp(0.05, 100.0);
+            let damp = finite_or(chain.cfg.damping + 0.45 * eff_friction, 0.1).clamp(0.0, 0.96);
+            let inertia = finite_or(chain.cfg.parent_inertia, 1.0).clamp(0.0, 2.0);
+            let cos_max_bend = dmath::cos(finite_or(chain.cfg.max_bend_deg, 75.0).clamp(5.0, 179.0).to_radians());
+            let margin_w = finite_or(chain.cfg.margin_m, 0.005).clamp(0.0, 0.5) * entity_scale;
+            let grav = finite_v3(chain.cfg.gravity, [0.0, -9.81, 0.0]);
+            let drag_coeff = finite_or(chain.cfg.drag, 0.0).clamp(0.0, 500.0);
+            // Unconditionally stable implicit drag blend factor `k / (1 + k) ∈ [0, 1)` (never blows up).
+            let drag_k = (drag_coeff / eff_mass) * dt;
+            let drag_blend = drag_k / (1.0 + drag_k);
             let dt2 = dt * dt;
 
-            // Verlet integration with parent inertia, gravity, B6b stiffness/friction, and wind.
+            // Verlet integration with parent inertia, gravity, B6b stiffness/friction, and implicit wind drag.
             chain.pos[0] = chain.targets[0];
             chain.prev[0] = chain.targets[0];
             for j in 1..n {
                 let u = j as f32 / (n - 1).max(1) as f32;
-                let k_stiff = (chain.cfg.stiffness * e_ratio / (1.0 + 0.65 * u)).clamp(0.0, 0.92);
+                let k_stiff = finite_or(chain.cfg.stiffness * e_ratio / (1.0 + 0.65 * u), 0.25).clamp(0.0, 0.92);
                 let target_delta = math3::sub(chain.targets[j], chain.prev_target[j]);
                 let raw_v = math3::sub(chain.pos[j], chain.prev[j]);
                 // Scale parent inertia: inertia=1 gives pure physical lag; inertia=0 follows rigidly.
@@ -532,17 +562,18 @@ impl SecondaryChainSolver {
                 let v = math3::scale(carried_v, 1.0 - damp);
                 let vel_ms = math3::scale(v, 1.0 / dt);
                 let w_vel = wind.sample(chain.pos[j], self.time_s);
-                let rel_air = math3::sub(w_vel, vel_ms);
-                let drag_acc = math3::scale(rel_air, chain.cfg.drag / eff_mass);
-                let acc = math3::add(chain.cfg.gravity, drag_acc);
+                let vel_after_drag = math3::add(vel_ms, math3::scale(math3::sub(w_vel, vel_ms), drag_blend));
                 chain.prev[j] = chain.pos[j];
-                let next = math3::add(math3::add(chain.pos[j], v), math3::scale(acc, dt2));
+                let next = math3::add(
+                    math3::add(chain.pos[j], math3::scale(vel_after_drag, dt)),
+                    math3::scale(grav, dt2),
+                );
                 chain.pos[j] = math3::add(next, math3::scale(math3::sub(chain.targets[j], next), k_stiff));
             }
             chain.prev_target.clone_from(&chain.targets);
 
-            // Deterministic PBD passes: segment length + bend limit + capsule collision projection.
-            let iters = chain.cfg.iterations.max(1);
+            // Deterministic bounded PBD passes: segment length + bend limit + capsule collision projection.
+            let iters = chain.cfg.iterations.clamp(1, MAX_ITERS);
             for _ in 0..iters {
                 chain.pos[0] = chain.targets[0];
                 for j in 1..n {
@@ -588,26 +619,25 @@ impl SecondaryChainSolver {
                             }
                         }
                     }
-                    chain.pos[j] = p;
-                }
-            }
-            // Final collision guarantee sweep across overlapping capsules so reported particles
-            // never finish inside any collider even under extreme gale wind or head whip.
-            for pos in chain.pos.iter_mut().take(n).skip(1) {
-                let mut p = *pos;
-                for _ in 0..3 {
-                    let mut hit = false;
-                    for &(ca, cb, cr) in &self.world_colliders {
-                        if capsule_signed_dist(p, ca, cb, cr + margin_w) < 0.0 {
-                            p = project_outside_capsule(p, ca, cb, cr, margin_w);
-                            hit = true;
+                    // Preserve exact bone length while staying clear of colliders (so FK rotation
+                    // reproduces the resolved particle without re-entering a capsule).
+                    let d_post = math3::sub(p, chain.pos[j - 1]);
+                    let l_post = math3::length(d_post);
+                    if l_post > 1e-6 {
+                        p = math3::add(chain.pos[j - 1], math3::scale(d_post, seg_len / l_post));
+                        for &(ca, cb, cr) in &self.world_colliders {
+                            if capsule_signed_dist(p, ca, cb, cr + margin_w) < 0.0 {
+                                let pushed = project_outside_capsule(p, ca, cb, cr, margin_w);
+                                let dp = math3::sub(pushed, chain.pos[j - 1]);
+                                let lp = math3::length(dp);
+                                if lp > 1e-6 {
+                                    p = math3::add(chain.pos[j - 1], math3::scale(dp, seg_len / lp));
+                                }
+                            }
                         }
                     }
-                    if !hit {
-                        break;
-                    }
+                    chain.pos[j] = p;
                 }
-                *pos = p;
             }
 
             // Convert world positions back to model space and solve local bone rotations into `pose`.
@@ -627,6 +657,12 @@ impl SecondaryChainSolver {
                 pose.local[b].r = qnorm(qmul(pose.local[b].r, qmul(qconj(g), qmul(turn, g))));
                 ik::fk_from(skel, pose, &mut self.model_buf, b);
             }
+            // Sync `chain.pos` back from actual FK bone transforms so `particles_world()` and
+            // `max_penetration_m()` report the true rendered FK positions (zero false-green drift).
+            for (j, &b) in chain.cfg.bones.iter().enumerate() {
+                chain.pos[j] = world_xform.apply_point(self.model_buf[b].t);
+            }
+            chain.pos[n - 1] = world_xform.apply_point(self.model_buf[last].apply_point(chain.end_tail));
         }
     }
 
@@ -646,6 +682,21 @@ impl SecondaryChainSolver {
         }
         worst
     }
+}
+
+#[inline]
+fn finite_or(x: f32, fallback: f32) -> f32 {
+    if x.is_finite() { x } else { fallback }
+}
+
+#[inline]
+fn finite_v3(v: V3, fallback: V3) -> V3 {
+    if v[0].is_finite() && v[1].is_finite() && v[2].is_finite() { v } else { fallback }
+}
+
+fn finite_affine(a: Affine) -> Affine {
+    let ok = a.cols.iter().flatten().all(|v| v.is_finite()) && a.t.iter().all(|v| v.is_finite());
+    if ok { a } else { Affine::IDENTITY }
 }
 
 #[cfg(test)]
@@ -826,5 +877,27 @@ mod tests {
             per_step < specula_core::speed_budget(tight),
             "24-bone secondary solver took {per_step:?}/step (budget {tight:?})"
         );
+    }
+
+    #[test]
+    fn adversarial_nan_extreme_drag_and_mismatched_skeleton_stay_finite_and_bounded() {
+        let skel = hair_rig(1, 4);
+        let mut cfg = SecondaryChainConfig::dry_hair(chain_bones(&skel, 1, 4).pop().unwrap());
+        cfg.drag = 5000.0;
+        cfg.iterations = 100_000;
+        let mut solver = SecondaryChainSolver::new(&skel, vec![cfg], vec![]).unwrap();
+        let bad_wind = WindField { base_ms: [f32::INFINITY, f32::NAN, 10.0], gust_amp_ms: f32::NAN, gust_freq_hz: 1.0, spatial_freq: 1.0, seed: 1 };
+        let mut pose = skel.rest_pose();
+        solver.reset(&skel, &pose, Affine::IDENTITY);
+        solver.step(&skel, &mut pose, Affine::IDENTITY, &bad_wind, f32::NAN);
+        solver.step(&skel, &mut pose, Affine::IDENTITY, &WindField::steady([12.0, 0.0, 0.0], 4.0, 7), 0.05);
+        for &p in solver.particles_world(0).unwrap() {
+            assert!(p.iter().all(|v| v.is_finite()), "non-finite particle after adversarial inputs: {p:?}");
+        }
+        // Mismatched smaller skeleton must not panic.
+        let small = hair_rig(0, 0);
+        let mut small_pose = small.rest_pose();
+        solver.reset(&small, &small_pose, Affine::IDENTITY);
+        solver.step(&small, &mut small_pose, Affine::IDENTITY, &WindField::calm(), 1.0 / 60.0);
     }
 }

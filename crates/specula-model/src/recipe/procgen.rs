@@ -1261,8 +1261,8 @@ impl Ctx<'_> {
         } else {
             crate::homo::forma::BodyStyleOverrides::default()
         };
-        style.expressions = self.bool(n, "expressions", false);
         style.expressions_full = self.bool(n, "expressions_full", false);
+        style.expressions = self.bool(n, "expressions", false) || style.expressions_full;
 
         if let Some(Val::Obj(ov)) = n.get("overrides") {
             let mut eye_scale: Option<f64> = None;

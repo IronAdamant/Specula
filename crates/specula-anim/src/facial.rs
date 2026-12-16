@@ -334,40 +334,44 @@ impl FacialParams {
 
 /// Evaluates [`FacialParams`] at runtime timestamp `time_s` with real-time speech `lip_flap` in `[0, 1]`.
 pub fn evaluate_params_at(params: &FacialParams, time_s: f64, lip_flap: f32) -> AuState {
-    let t = time_s as f32;
-    let (macro_scale, _, head_scale) = temperament_gains(params.expressiveness);
+    let time_s = if time_s.is_finite() { time_s } else { 0.0 };
+    let lip_flap = if lip_flap.is_finite() { lip_flap.clamp(0.0, 1.0) } else { 0.0 };
+    let intensity = if params.intensity.is_finite() { params.intensity.clamp(0.0, 2.0) } else { 1.0 };
+    let expr = if params.expressiveness.is_finite() { params.expressiveness.clamp(0.0, 1.5) } else { 1.0 };
+    let (macro_scale, _, head_scale) = temperament_gains(expr);
     let mut st = params.compose_base_au();
+    let wrap_f64 = |period: f64| -> f32 { (time_s - specula_core::dmath::floor_f64(time_s / period) * period) as f32 };
+    let t_veracity = wrap_f64(3.2 * 1024.0);
 
     // Dynamic base presets inside continuous runtime playback.
     match params.preset.as_str() {
         "blink" => {
-            let cyc_period = 2.6_f32;
-            let local_t = t - specula_core::dmath::floor(t / cyc_period) * cyc_period;
-            let p = kwon_blink_pulse(local_t, BLINK_TOTAL_S) * params.intensity;
+            st.scale_channels(intensity * macro_scale, intensity * head_scale);
+            let local_t = wrap_f64(2.6);
+            let p = kwon_blink_pulse(local_t, BLINK_TOTAL_S) * intensity;
             st.set(Au::Au45, p);
         }
         "wink" => {
-            let cyc_period = 2.2_f32;
-            let local_t = t - specula_core::dmath::floor(t / cyc_period) * cyc_period;
-            let p = kwon_blink_pulse(local_t, 0.45) * params.intensity;
+            let local_t = wrap_f64(2.2);
+            let p = kwon_blink_pulse(local_t, 0.45) * intensity;
             st.scale_channels(p * macro_scale, p * head_scale);
             st.set_lr(Au::Au46, p, 0.0);
         }
         "talk" => {
-            st.scale_channels(params.intensity * macro_scale, params.intensity * head_scale);
+            st.scale_channels(intensity * macro_scale, intensity * head_scale);
             if lip_flap <= 0.01 {
-                let cyc = t * 3.5;
-                let open = (0.5 - 0.5 * cos_turns(cyc)) * params.intensity;
-                apply_speech_visemes(&mut st, cyc, open, params.expressiveness);
+                let cyc = (time_s * 3.5 - specula_core::dmath::floor_f64(time_s * 3.5)) as f32;
+                let open = (0.5 - 0.5 * cos_turns(cyc)) * intensity;
+                apply_speech_visemes(&mut st, cyc, open, expr);
             }
         }
         _ => {
-            st.scale_channels(params.intensity * macro_scale, params.intensity * head_scale);
+            st.scale_channels(intensity * macro_scale, intensity * head_scale);
         }
     }
 
     // Apply natural Kwon 2023 asymmetry (86.7% human default when expressiveness > 0.25).
-    let asym = natural_asymmetry(params.seed, params.expressiveness, params.asymmetry);
+    let asym = natural_asymmetry(params.seed, expr, params.asymmetry);
     st.apply_asymmetry(asym);
 
     // Apply truthfulness / deception cues (3.2 s continuous conversational cycle).
@@ -376,8 +380,8 @@ pub fn evaluate_params_at(params: &FacialParams, time_s: f64, lip_flap: f32) -> 
         params.veracity,
         &params.preset,
         params.concealed_emotion.as_deref(),
-        params.tell_intensity,
-        t,
+        if params.tell_intensity.is_finite() { params.tell_intensity } else { 0.0 },
+        t_veracity,
         3.2,
         params.seed,
     );
@@ -385,18 +389,22 @@ pub fn evaluate_params_at(params: &FacialParams, time_s: f64, lip_flap: f32) -> 
     // Real-time speech lip_flap modulation (B4 visemes driven by AudioService::sample_lip_flap).
     let speaking = lip_flap > 0.01 || params.preset == "talk";
     if lip_flap > 0.005 {
-        let cyc = t * 3.8 + hash_u01(params.seed, 801);
-        apply_speech_visemes(&mut st, cyc, lip_flap.clamp(0.0, 1.0), params.expressiveness);
+        let cyc = (time_s * 3.8 - specula_core::dmath::floor_f64(time_s * 3.8)) as f32 + hash_u01(params.seed, 801);
+        apply_speech_visemes(&mut st, cyc, lip_flap, expr);
     }
 
     // Living micro-life (Bentivoglio 1997 blinks, Fang 2015 micro-saccades + eye-head lag, breathing).
     if params.micro_life {
-        apply_micro_life(&mut st, time_s, &params.preset, speaking, params.veracity, params.expressiveness, params.seed);
+        apply_micro_life(&mut st, time_s, &params.preset, speaking, params.veracity, expr, params.seed);
     }
 
     if let Some([yaw, pitch]) = params.gaze {
-        st.gaze_deg[0] += yaw;
-        st.gaze_deg[1] += pitch;
+        if yaw.is_finite() {
+            st.gaze_deg[0] += yaw;
+        }
+        if pitch.is_finite() {
+            st.gaze_deg[1] += pitch;
+        }
     }
 
     st.clamp_all();
@@ -464,8 +472,37 @@ impl FacialController {
     pub fn evaluate(&self, skel: &Skeleton, time_s: f64, lip_flap: f32, pose: &mut Pose) {
         let au = self.evaluate_au(time_s, lip_flap);
         let fb = FaceBones::of(skel);
+        let au_jaw = (2.8 * au.mean(Au::Au25) + 17.5 * au.mean(Au::Au26) + 27.0 * au.mean(Au::Au27)
+            + 2.5 * au.mean(Au::Au16)
+            - 1.2 * au.mean(Au::Au24))
+            .clamp(0.0, 32.0);
+        let lip_active = lip_flap.is_finite() && lip_flap > 0.005;
+        let resolve_jaw = |ov: Option<f32>| -> Option<f32> {
+            let v = ov.filter(|x| x.is_finite())?;
+            Some(if lip_active { v.max(au_jaw) } else { v })
+        };
+        let blended_jaw = if let Some(ref prev) = self.previous {
+            if self.transition_dur_s > 1e-4 && time_s >= self.transition_start_s {
+                let u = ((time_s - self.transition_start_s) as f32 / self.transition_dur_s).clamp(0.0, 1.0);
+                if u < 1.0 {
+                    let w = smoothstep(u);
+                    match (resolve_jaw(prev.jaw_deg), resolve_jaw(self.current.jaw_deg)) {
+                        (Some(a), Some(b)) => Some(a + (b - a) * w),
+                        (Some(a), None) => Some(a + (au_jaw - a) * w),
+                        (None, Some(b)) => Some(au_jaw + (b - au_jaw) * w),
+                        (None, None) => None,
+                    }
+                } else {
+                    resolve_jaw(self.current.jaw_deg)
+                }
+            } else {
+                resolve_jaw(self.current.jaw_deg)
+            }
+        } else {
+            resolve_jaw(self.current.jaw_deg)
+        };
         let mut deltas = Vec::with_capacity(20);
-        fb.solve(&au, self.current.jaw_deg, &mut deltas);
+        fb.solve(&au, blended_jaw, &mut deltas);
         FaceBones::apply_to_pose(&deltas, pose);
     }
 }

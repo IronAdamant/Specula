@@ -765,15 +765,27 @@ pub fn run_all_showcase_captures(out_dir: &Path) {
 
     let engine_info_post = eng.ok("engine_info", Json::obj::<&str>([]));
     let validation_enabled = engine_info_post.get("validation").and_then(Json::as_bool).unwrap_or(false);
+    let sdk_layer_present = std::path::Path::new(r"C:\VulkanSDK\1.4.363.0\Bin\VkLayer_khronos_validation.json").is_file();
+    if sdk_layer_present {
+        assert!(
+            validation_enabled,
+            "Khronos validation layer JSON is readable on this machine, so engine_info.validation must be true"
+        );
+    }
     let perf = eng.ok("perf_frame", Json::obj::<&str>([]));
-    let val_errors = eng.validation_error_count();
-    assert_eq!(val_errors, 0, "expected 0 Vulkan validation errors during showcase capture");
+    let (val_errors, val_msgs, trace_incidents) = eng.audit_validation();
+    assert_eq!(
+        val_errors, 0,
+        "expected 0 Vulkan validation errors during showcase capture, got: {val_msgs:?}"
+    );
 
     let summary = Json::obj([
         ("engine_info", engine_info_post),
         ("intel_igpu_verified", Json::from(false)),
         ("vulkan_validation_enabled", Json::from(validation_enabled)),
         ("vulkan_validation_errors", Json::from(val_errors)),
+        ("capture_validation_warnings", Json::arr(val_msgs.iter().map(|s| Json::from(s.as_str())))),
+        ("trace_incidents", trace_incidents),
         ("perf_frame", perf),
         ("sheets", Json::arr(sheets_meta)),
         ("sight_nodes_checks", Json::arr(node_checks)),

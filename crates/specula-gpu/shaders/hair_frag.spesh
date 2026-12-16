@@ -174,7 +174,11 @@ fn sun_shadow(p: vec3, n: vec3) -> f32 {
 fn fallback_strand_tangent(n: vec3) -> vec3 {
     let axis: vec3 = if abs(n.y) < 0.96 { vec3(0.0, -1.0, 0.0) } else { vec3(0.0, 0.0, 1.0) };
     let t: vec3 = axis - n * dot(n, axis);
-    return normalize(t);
+    let tl: f32 = dot(t, t);
+    if tl > 1e-10 {
+        return t * inversesqrt(tl);
+    }
+    return vec3(0.0, -1.0, 0.0);
 }
 
 // Evaluate Marschner R / TRT / TT lobes + Kajiya-Kay diffuse + Yan medulla scatter for one light.
@@ -243,9 +247,12 @@ fn hair_light(
     // Primary uncoloured R highlight (shifted toward root) & secondary melanin-tinted TRT (toward tip).
     let front_gate: f32 = 0.2 + 0.8 * n_wrap;
     let r_phys: vec3 = vec3(fresnel * (0.35 + 0.65 * cos_h_phi) * m_r * inv_w * 2.4 * spec_scale * front_gate);
-    let az_trt: f32 = 0.45 + 0.55 * pow(max(cos_phi, 0.0), 3.0);
+    let cp: f32 = max(cos_phi, 0.0);
+    let az_trt: f32 = 0.45 + 0.55 * (cp * cp * cp);
     let trt_phys: vec3 = att_trt * (trans * trans * az_trt * m_trt * inv_w * 0.75 * spec_scale * front_gate);
-    let az_tt: f32 = pow(max(-cos_phi, 0.0), 4.0);
+    let cn: f32 = max(-cos_phi, 0.0);
+    let cn2: f32 = cn * cn;
+    let az_tt: f32 = cn2 * cn2;
     let tt_lobe: vec3 = att_tt * (trans * trans * az_tt * m_tt * 0.55 * spec_scale);
 
     // Optional stylised cel/anime halo ribbon blended smoothly by `stylised`.
@@ -274,8 +281,11 @@ fn shade_hair() -> vec4 {
     let stylised: f32 = clamp(draw.params.z, 0.0, 1.0);
     let spec_scale: f32 = max(draw.params.w, 0.0);
 
-    let mut n: vec3 = normalize(v_normal);
-    let v: vec3 = normalize(camera_pos() - v_world);
+    let nl: f32 = dot(v_normal, v_normal);
+    let mut n: vec3 = if nl > 1e-10 { v_normal * inversesqrt(nl) } else { vec3(0.0, 1.0, 0.0) };
+    let v_raw: vec3 = camera_pos() - v_world;
+    let vl: f32 = dot(v_raw, v_raw);
+    let v: vec3 = if vl > 1e-10 { v_raw * inversesqrt(vl) } else { vec3(0.0, 0.0, 1.0) };
     let mut strand_t: vec3 = fallback_strand_tangent(n);
 
     #[cfg(TEXTURED)]

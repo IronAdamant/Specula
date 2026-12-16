@@ -63,6 +63,7 @@ pub struct RunningEngine {
     client: Client,
     capture_seq: usize,
     stderr_lines: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    capture_validation_warnings: Vec<String>,
 }
 
 impl RunningEngine {
@@ -75,9 +76,6 @@ impl RunningEngine {
         let settings = at("settings");
         let captures_dir = dir.join("captures");
         let mut cmd = Command::new(specula_bin());
-        if Path::new(r"C:\VulkanSDK\1.4.363.0\Bin").is_dir() {
-            cmd.env("VK_ADD_LAYER_PATH", r"C:\VulkanSDK\1.4.363.0\Bin");
-        }
         let mut child = cmd
             .args([
                 "--headless",
@@ -163,6 +161,7 @@ impl RunningEngine {
             client,
             capture_seq: 0,
             stderr_lines,
+            capture_validation_warnings: Vec::new(),
         })
     }
 
@@ -237,14 +236,38 @@ impl RunningEngine {
         png::decode(&bytes).unwrap_or_else(|e| panic!("decode {}: {e:?}", path.display()))
     }
 
+    fn collect_capture_warnings(&mut self, resp: &Json) {
+        let mut collect = |arr: &[Json]| {
+            for w in arr {
+                let s = w.as_str().map(str::to_owned).unwrap_or_else(|| w.to_string());
+                let low = s.to_ascii_lowercase();
+                if s.contains("VUID-")
+                    || low.contains("validation")
+                    || low.contains("vk_")
+                    || low.contains("vulkan")
+                {
+                    self.capture_validation_warnings.push(s);
+                }
+            }
+        };
+        if let Some(ws) = resp.get("warnings").and_then(Json::as_array) {
+            collect(ws);
+        }
+        if let Some(ws) = resp.get("picture").and_then(|p| p.get("warnings")).and_then(Json::as_array) {
+            collect(ws);
+        }
+    }
+
     pub fn render_frame(&mut self, args: Json) -> (Json, Image) {
         let j = self.ok("sight_frame", args);
+        self.collect_capture_warnings(&j);
         let img = self.take_last_capture_png(&j);
         (j, img)
     }
 
     pub fn render_nodes(&mut self, args: Json) -> (Json, Image) {
         let j = self.ok("sight_nodes", args);
+        self.collect_capture_warnings(&j);
         let img = self.take_last_capture_png(&j);
         (j, img)
     }
@@ -321,19 +344,29 @@ impl RunningEngine {
         let _ = self.call("world_delete", Json::obj([("name", Json::from(name))]));
     }
 
-    pub fn validation_error_count(&self) -> usize {
-        self.stderr_lines
-            .lock()
-            .map(|g| {
-                g.iter()
-                    .filter(|l| {
-                        l.contains("VUID-")
-                            || l.contains("VALIDATION ERROR")
-                            || l.contains("Validation Error")
-                    })
-                    .count()
-            })
-            .unwrap_or(0)
+    /// Queries live `trace_incidents`, drains any captured Vulkan warnings, and checks `stderr`
+    /// so Vulkan validation error checking is never vacuous (since `MessageSink` routes validation
+    /// messages through capture `warnings` and `trace_incidents`, not only shutdown `stderr`).
+    pub fn audit_validation(&mut self) -> (usize, Vec<String>, Json) {
+        let incidents = self.ok("trace_incidents", Json::obj::<&str>([]));
+        let mut msgs = self.capture_validation_warnings.clone();
+        if let Some(arr) = incidents.get("incidents").and_then(Json::as_array) {
+            for inc in arr {
+                let text = inc.to_string();
+                let low = text.to_ascii_lowercase();
+                if text.contains("VUID-") || low.contains("gpu.message") || low.contains("vulkan") || low.contains("validation") {
+                    msgs.push(text);
+                }
+            }
+        }
+        if let Ok(g) = self.stderr_lines.lock() {
+            for l in g.iter() {
+                if l.contains("VUID-") || l.contains("VALIDATION ERROR") || l.contains("Validation Error") {
+                    msgs.push(l.clone());
+                }
+            }
+        }
+        (msgs.len(), msgs, incidents)
     }
 }
 
@@ -504,7 +537,8 @@ fn part11_11b_end_to_end_gpu_smoke() {
     ]));
     assert_one_source_ok(&wolf_nodes, "wolf sight_nodes");
 
-    assert_eq!(eng.validation_error_count(), 0, "expected 0 Vulkan validation errors");
+    let (val_errors, val_msgs, _incidents) = eng.audit_validation();
+    assert_eq!(val_errors, 0, "expected 0 Vulkan validation errors, got: {val_msgs:?}");
 }
 
 /// Env-gated full 9-sheet visual showcase generator (`SPECULA_PART11B_CAPTURES=<dir>`).

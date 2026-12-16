@@ -1805,6 +1805,16 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
                     specular: 0.88,
                     opacity: 1.0,
                 }
+            } else if preset == "__specula_oral" {
+                MaterialPreset {
+                    kind: crate::style::MaterialKind::Standard,
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    roughness: 0.55,
+                    metallic: 0.0,
+                    emissive: 0.0,
+                    specular: 0.35,
+                    opacity: 1.0,
+                }
             } else {
                 params.style.materials[preset].clone()
             };
@@ -3162,6 +3172,84 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
 // (One scheme for every stream drawn by name: the core's, which a kind's numbers use too.)
 pub(crate) use specula_core::hash::stream_seed;
 
+/// Splits dark-burgundy inner oral-cavity triangles (`m_r1..m_r2..throat_back` painted by
+/// `caput.rs`) out of a textured `homo_body` / `homo_head` mesh into a separate untextured
+/// `"__specula_oral"` sub-shape so `micro_detail` skin textures (which cannot read `v_tint` on
+/// Intel RaptorLake iGPUs) never wash out the dark recessed mouth interior when the jaw opens.
+/// Shared boundary vertex positions are preserved identically so `MeshData::open_edge_count() == 0`.
+#[allow(clippy::type_complexity)]
+fn split_oral_cavity(
+    shape: Shape,
+    joints: Vec<[u8; 4]>,
+    weights: Vec<[u8; 4]>,
+) -> (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Option<(Shape, Vec<[u8; 4]>, Vec<[u8; 4]>)>) {
+    let is_oral_vert = |vi: usize| -> bool {
+        let c = shape.colors.get(vi).copied().unwrap_or([1.0; 4]);
+        c[0] < 0.50 && c[1] < 0.30 && c[2] < 0.32
+    };
+    let is_deep_oral_vert = |vi: usize| -> bool {
+        let c = shape.colors.get(vi).copied().unwrap_or([1.0; 4]);
+        c[0] < 0.36 && c[1] < 0.18 && c[2] < 0.20
+    };
+    let mut oral_tris = Vec::new();
+    let mut outer_tris = Vec::new();
+    for (ti, &t) in shape.tris.iter().enumerate() {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if is_oral_vert(a)
+            && is_oral_vert(b)
+            && is_oral_vert(c)
+            && (is_deep_oral_vert(a) || is_deep_oral_vert(b) || is_deep_oral_vert(c))
+        {
+            oral_tris.push((t, shape.tags.get(ti).copied().unwrap_or(0)));
+        } else {
+            outer_tris.push((t, shape.tags.get(ti).copied().unwrap_or(0)));
+        }
+    }
+    if oral_tris.is_empty() || outer_tris.is_empty() {
+        return (shape, joints, weights, None);
+    }
+    let build_sub = |tris: &[([u32; 3], u8)]| -> (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>) {
+        let mut remap = vec![u32::MAX; shape.positions.len()];
+        let mut pos = Vec::new();
+        let mut col = Vec::new();
+        let mut j = Vec::new();
+        let mut w = Vec::new();
+        let mut out_t = Vec::with_capacity(tris.len());
+        let mut out_tags = Vec::with_capacity(tris.len());
+        let has_skin = joints.len() == shape.positions.len() && weights.len() == shape.positions.len();
+        for &(t, tag) in tris {
+            let mut nt = [0u32; 3];
+            for k in 0..3 {
+                let oi = t[k] as usize;
+                let ni = if remap[oi] == u32::MAX {
+                    let idx = pos.len() as u32;
+                    remap[oi] = idx;
+                    pos.push(shape.positions[oi]);
+                    col.push(shape.colors[oi]);
+                    if has_skin {
+                        j.push(joints[oi]);
+                        w.push(weights[oi]);
+                    }
+                    idx
+                } else {
+                    remap[oi]
+                };
+                nt[k] = ni;
+            }
+            out_t.push(nt);
+            out_tags.push(tag);
+        }
+        (
+            Shape { positions: pos, colors: col, tris: out_t, tags: out_tags, bevel_tint: shape.bevel_tint, owners: Vec::new() },
+            j,
+            w,
+        )
+    };
+    let (outer_s, outer_j, outer_w) = build_sub(&outer_tris);
+    let (oral_s, oral_j, oral_w) = build_sub(&oral_tris);
+    (outer_s, outer_j, outer_w, Some((oral_s, oral_j, oral_w)))
+}
+
 /// Resolves parameters and lets, then builds every enabled part (with includes expanded) and
 /// applies `finish`.
 fn build_parts(
@@ -3210,10 +3298,13 @@ fn build_parts(
                 let mut analytic_skin: Option<AnalyticSkin> = None;
                 let mut analytic_attrs: Option<AnalyticAttrs> = None;
                 let mut extra_eye_part: Option<BuiltPart> = None;
+                let mut extra_oral_part: Option<BuiltPart> = None;
                 let mut default_uv_scale: Option<f32> = None;
                 let skin_is_textured = part.texture.is_some() || params.style.micro_detail(&material).is_some();
                 let mut shape = if node.op == "homo_head" {
                     let (built_head, piece) = ctx.homo_head_built(node)?;
+                    let head_bones = std::sync::Arc::new(vec!["neck".into(), "head".into(), "jaw".into()]);
+                    let head_parents = std::sync::Arc::new(vec![None, Some(0), Some(1)]);
                     let (s, joints, weights) = match piece {
                         "head" => (built_head.head, built_head.head_joints, built_head.head_weights),
                         "eyes" => (built_head.eyes, built_head.eye_joints, built_head.eye_weights),
@@ -3222,8 +3313,8 @@ fn build_parts(
                             tally.grow(&node.path, 0, eye_shape.triangle_count())?;
                             let eye_skin = if !coarse && recipe.rig.is_some() {
                                 Some(AnalyticSkin {
-                                    source_bones: std::sync::Arc::new(vec!["neck".into(), "head".into(), "jaw".into()]),
-                                    source_parents: std::sync::Arc::new(vec![None, Some(0), Some(1)]),
+                                    source_bones: std::sync::Arc::clone(&head_bones),
+                                    source_parents: std::sync::Arc::clone(&head_parents),
                                     positions: std::sync::Arc::new(eye_shape.positions.clone()),
                                     joints: std::sync::Arc::new(built_head.eye_joints),
                                     weights: std::sync::Arc::new(built_head.eye_weights),
@@ -3250,7 +3341,38 @@ fn build_parts(
                             if part.texture.is_none() {
                                 default_uv_scale = Some(0.12);
                             }
-                            (built_head.head, built_head.head_joints, built_head.head_weights)
+                            let (outer_s, outer_j, outer_w, oral_opt) =
+                                split_oral_cavity(built_head.head, built_head.head_joints, built_head.head_weights);
+                            if let Some((oral_shape, oral_j, oral_w)) = oral_opt {
+                                let oral_skin = if !coarse && recipe.rig.is_some() {
+                                    Some(AnalyticSkin {
+                                        source_bones: std::sync::Arc::clone(&head_bones),
+                                        source_parents: std::sync::Arc::clone(&head_parents),
+                                        positions: std::sync::Arc::new(oral_shape.positions.clone()),
+                                        joints: std::sync::Arc::new(oral_j),
+                                        weights: std::sync::Arc::new(oral_w),
+                                        to_part: Affine::IDENTITY,
+                                        always_fold: false,
+                                    })
+                                } else {
+                                    None
+                                };
+                                extra_oral_part = Some(BuiltPart {
+                                    shape: oral_shape,
+                                    material: "__specula_oral".into(),
+                                    smooth_angle: 75.0,
+                                    lod_detail: 1.0,
+                                    bones: Vec::new(),
+                                    blend: None,
+                                    uv_scale: None,
+                                    weld: Default::default(),
+                                    field: None,
+                                    homo_skin: None,
+                                    analytic_skin: oral_skin,
+                                    analytic_attrs: None,
+                                });
+                            }
+                            (outer_s, outer_j, outer_w)
                         }
                         _ => {
                             let mut s = built_head.head;
@@ -3266,8 +3388,8 @@ fn build_parts(
                     check_extent(&s, &node.path)?;
                     if !coarse && recipe.rig.is_some() {
                         analytic_skin = Some(AnalyticSkin {
-                            source_bones: std::sync::Arc::new(vec!["neck".into(), "head".into(), "jaw".into()]),
-                            source_parents: std::sync::Arc::new(vec![None, Some(0), Some(1)]),
+                            source_bones: head_bones,
+                            source_parents: head_parents,
                             positions: std::sync::Arc::new(s.positions.clone()),
                             joints: std::sync::Arc::new(joints),
                             weights: std::sync::Arc::new(weights),
@@ -3278,25 +3400,60 @@ fn build_parts(
                     s
                 } else if node.op == "homo_body" {
                     let (built_body, piece) = ctx.homo_body_built(node)?;
-                    let bone_names: Vec<String> = built_body.rig.bones.iter().map(|b| b.name.clone()).collect();
-                    let bone_parents: Vec<Option<usize>> = built_body.rig.bones.iter().map(|b| b.parent).collect();
+                    let bone_names = std::sync::Arc::new(built_body.rig.bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
+                    let bone_parents = std::sync::Arc::new(built_body.rig.bones.iter().map(|b| b.parent).collect::<Vec<_>>());
                     let (s, joints, weights) = match piece {
                         "body" => {
                             if skin_is_textured && part.texture.is_none() {
                                 default_uv_scale = Some(0.12);
                             }
-                            (built_body.body, built_body.body_joints, built_body.body_weights)
+                            if skin_is_textured {
+                                let (outer_s, outer_j, outer_w, oral_opt) =
+                                    split_oral_cavity(built_body.body, built_body.body_joints, built_body.body_weights);
+                                if let Some((oral_shape, oral_j, oral_w)) = oral_opt {
+                                    let oral_skin = if !coarse && recipe.rig.is_some() {
+                                        Some(AnalyticSkin {
+                                            source_bones: std::sync::Arc::clone(&bone_names),
+                                            source_parents: std::sync::Arc::clone(&bone_parents),
+                                            positions: std::sync::Arc::new(oral_shape.positions.clone()),
+                                            joints: std::sync::Arc::new(oral_j),
+                                            weights: std::sync::Arc::new(oral_w),
+                                            to_part: Affine::IDENTITY,
+                                            always_fold: false,
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    extra_oral_part = Some(BuiltPart {
+                                        shape: oral_shape,
+                                        material: "__specula_oral".into(),
+                                        smooth_angle: 75.0,
+                                        lod_detail: 1.0,
+                                        bones: Vec::new(),
+                                        blend: None,
+                                        uv_scale: None,
+                                        weld: Default::default(),
+                                        field: None,
+                                        homo_skin: None,
+                                        analytic_skin: oral_skin,
+                                        analytic_attrs: None,
+                                    });
+                                }
+                                (outer_s, outer_j, outer_w)
+                            } else {
+                                (built_body.body, built_body.body_joints, built_body.body_weights)
+                            }
                         }
                         "eyes" => (built_body.eyes, built_body.eye_joints, built_body.eye_weights),
                         _ if skin_is_textured => {
-                            // Keep vertex-colored eyeballs on a separate untextured glossy part so
-                            // skin `micro_detail` / PBR textures never paint skin over the eyes.
+                            // Keep vertex-colored eyeballs and inner oral pocket on separate untextured
+                            // parts so skin `micro_detail` / PBR textures never paint skin over eyes or mouth interior.
                             let eye_shape = built_body.eyes;
                             tally.grow(&node.path, 0, eye_shape.triangle_count())?;
                             let eye_skin = if !coarse && recipe.rig.is_some() {
                                 Some(AnalyticSkin {
-                                    source_bones: std::sync::Arc::new(bone_names.clone()),
-                                    source_parents: std::sync::Arc::new(bone_parents.clone()),
+                                    source_bones: std::sync::Arc::clone(&bone_names),
+                                    source_parents: std::sync::Arc::clone(&bone_parents),
                                     positions: std::sync::Arc::new(eye_shape.positions.clone()),
                                     joints: std::sync::Arc::new(built_body.eye_joints),
                                     weights: std::sync::Arc::new(built_body.eye_weights),
@@ -3323,7 +3480,38 @@ fn build_parts(
                             if part.texture.is_none() {
                                 default_uv_scale = Some(0.12);
                             }
-                            (built_body.body, built_body.body_joints, built_body.body_weights)
+                            let (outer_s, outer_j, outer_w, oral_opt) =
+                                split_oral_cavity(built_body.body, built_body.body_joints, built_body.body_weights);
+                            if let Some((oral_shape, oral_j, oral_w)) = oral_opt {
+                                let oral_skin = if !coarse && recipe.rig.is_some() {
+                                    Some(AnalyticSkin {
+                                        source_bones: std::sync::Arc::clone(&bone_names),
+                                        source_parents: std::sync::Arc::clone(&bone_parents),
+                                        positions: std::sync::Arc::new(oral_shape.positions.clone()),
+                                        joints: std::sync::Arc::new(oral_j),
+                                        weights: std::sync::Arc::new(oral_w),
+                                        to_part: Affine::IDENTITY,
+                                        always_fold: false,
+                                    })
+                                } else {
+                                    None
+                                };
+                                extra_oral_part = Some(BuiltPart {
+                                    shape: oral_shape,
+                                    material: "__specula_oral".into(),
+                                    smooth_angle: 75.0,
+                                    lod_detail: 1.0,
+                                    bones: Vec::new(),
+                                    blend: None,
+                                    uv_scale: None,
+                                    weld: Default::default(),
+                                    field: None,
+                                    homo_skin: None,
+                                    analytic_skin: oral_skin,
+                                    analytic_attrs: None,
+                                });
+                            }
+                            (outer_s, outer_j, outer_w)
                         }
                         _ => {
                             let mut s = built_body.body;
@@ -3339,8 +3527,8 @@ fn build_parts(
                     check_extent(&s, &node.path)?;
                     if !coarse && recipe.rig.is_some() {
                         analytic_skin = Some(AnalyticSkin {
-                            source_bones: std::sync::Arc::new(bone_names),
-                            source_parents: std::sync::Arc::new(bone_parents),
+                            source_bones: bone_names,
+                            source_parents: bone_parents,
                             positions: std::sync::Arc::new(s.positions.clone()),
                             joints: std::sync::Arc::new(joints),
                             weights: std::sync::Arc::new(weights),
@@ -3455,6 +3643,9 @@ fn build_parts(
                 let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }];
                 if let Some(eye_part) = extra_eye_part {
                     out.push(eye_part);
+                }
+                if let Some(oral_part) = extra_oral_part {
+                    out.push(oral_part);
                 }
                 out
             }

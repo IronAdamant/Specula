@@ -5,7 +5,7 @@
 use specula_core::dmath;
 
 use super::au::{Au, AuState};
-use crate::math::{cos_turns, frac, sin_turns, smoothstep};
+use crate::math::{cos_turns, sin_turns, smoothstep};
 
 /// 18 basic & social facial expression presets (`ANATOMY_HAIR_EXPRESSIONS.md` §8.2).
 pub const BASIC_PRESETS: &[&str] = &[
@@ -136,13 +136,14 @@ impl Temperament {
 }
 
 /// Channel gains `(macro_facial, micro_life, head_punctuation)` derived from `expressiveness` (§8.4).
+/// Strictly continuous and monotonically non-decreasing across `0.0..=1.5`.
 pub fn temperament_gains(expressiveness: f32) -> (f32, f32, f32) {
-    let e = expressiveness.clamp(0.0, 1.5);
+    let e = if expressiveness.is_finite() { expressiveness.clamp(0.0, 1.5) } else { 1.0 };
     let macro_scale = e;
     let micro_scale = if e <= 0.25 {
-        0.20 * (e / 0.25).clamp(0.0, 1.0) + if e > 0.01 { 0.08 } else { 0.0 }
+        0.28 * (e / 0.25)
     } else if e <= 1.0 {
-        0.20 + 0.80 * ((e - 0.25) / 0.75)
+        0.28 + 0.72 * ((e - 0.25) / 0.75)
     } else {
         1.0 + 0.60 * ((e - 1.0) / 0.50)
     };
@@ -617,9 +618,11 @@ pub fn apply_veracity_modifiers(
                 return;
             }
             // 2. Yan 2013 leaked micro-expression (< 0.50 s total, 0.08-0.24 s onset, 0.25-0.42 s total).
+            let t = if t.is_finite() { t } else { 0.0 };
             let cycle_len = window_dur.max(1.2);
-            let cyc_idx = dmath::floor(t / cycle_len) as u64;
-            let local_t = t - (cyc_idx as f32) * cycle_len;
+            let cyc_f = dmath::floor(t / cycle_len);
+            let cyc_idx = (cyc_f as i64) as u64;
+            let local_t = t - cyc_f * cycle_len;
             let u_start = hash_u01(seed ^ cyc_idx, 101);
             let u_dur = hash_u01(seed ^ cyc_idx, 102);
             let u_onset = hash_u01(seed ^ cyc_idx, 103);
@@ -702,16 +705,20 @@ pub fn apply_micro_life(
     expressiveness: f32,
     seed: u64,
 ) {
+    if !time_s.is_finite() {
+        return;
+    }
     let (_, micro_scale, head_scale) = temperament_gains(expressiveness);
     if micro_scale < 1e-4 {
         return;
     }
-    let t = time_s as f32;
     // 1. Spontaneous Bentivoglio 1997 blinks (deterministic jittered interval per cycle).
     let rate_bpm = blink_rate_per_min(preset, speaking, veracity);
     let mean_period = (60.0 / rate_bpm.max(1.0)).clamp(1.2, 16.0);
-    let slot = dmath::floor_f64(time_s / f64::from(mean_period)).max(0.0) as u64;
-    let slot_start = slot as f64 * f64::from(mean_period);
+    let period_f64 = f64::from(mean_period);
+    let slot_f = dmath::floor_f64(time_s / period_f64);
+    let slot = (slot_f as i64) as u64;
+    let slot_start = slot_f * period_f64;
     let offset = (0.15 + 0.55 * hash_u01(seed ^ slot, 301)) * mean_period;
     let blink_local = (time_s - slot_start) as f32 - offset;
     let blink_v = kwon_blink_pulse(blink_local, BLINK_TOTAL_S) * micro_scale.min(1.0);
@@ -720,12 +727,13 @@ pub fn apply_micro_life(
 
     // 2. Micro-saccades (free-viewing subtle gaze drift, Fang 2015 horizontal 0.23 / vertical 0.11 head share).
     let sacc_period = if preset == "nervous" { 0.85 } else { 1.9 };
-    let s_idx = dmath::floor_f64(time_s / sacc_period).max(0.0) as u64;
-    let s_frac = frac((time_s / sacc_period) as f32);
+    let s_f = dmath::floor_f64(time_s / sacc_period);
+    let s_idx = (s_f as i64) as u64;
+    let s_frac = ((time_s / sacc_period) - s_f).clamp(0.0, 1.0) as f32;
     let g0_yaw = (hash_u01(seed ^ s_idx, 401) - 0.5) * 7.0;
-    let g1_yaw = (hash_u01(seed ^ (s_idx + 1), 401) - 0.5) * 7.0;
+    let g1_yaw = (hash_u01(seed ^ s_idx.wrapping_add(1), 401) - 0.5) * 7.0;
     let g0_pit = (hash_u01(seed ^ s_idx, 402) - 0.5) * 3.5;
-    let g1_pit = (hash_u01(seed ^ (s_idx + 1), 402) - 0.5) * 3.5;
+    let g1_pit = (hash_u01(seed ^ s_idx.wrapping_add(1), 402) - 0.5) * 3.5;
     let sacc_env = smoothstep((s_frac / 0.12).clamp(0.0, 1.0));
     let head_env = smoothstep(((s_frac - 0.04) / 0.28).clamp(0.0, 1.0)); // Freedman 2008: eye leads head by ~30-40 ms!
     let d_yaw = (g0_yaw + (g1_yaw - g0_yaw) * sacc_env) * micro_scale;
@@ -737,8 +745,9 @@ pub fn apply_micro_life(
     st.head_deg[1] += h_yaw;
     st.head_deg[0] += h_pit;
 
-    // 3. Soft resting breathing cadence (~0.24 Hz = ~14 breaths/min).
-    let breath = sin_turns(t * 0.24 + hash_u01(seed, 501));
+    // 3. Soft resting breathing cadence (~0.24 Hz = ~14 breaths/min), wrapped in f64 for long uptime.
+    let breath_turns = (time_s * 0.24 - dmath::floor_f64(time_s * 0.24)) as f32;
+    let breath = sin_turns(breath_turns + hash_u01(seed, 501));
     st.head_deg[0] += 0.45 * breath * head_scale;
     st.neck_deg[0] += 0.30 * breath * head_scale;
     st.chest_deg[0] += 0.70 * breath * head_scale;

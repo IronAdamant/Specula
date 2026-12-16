@@ -674,25 +674,28 @@ impl HairAnchorSet {
         let withers_pos = inspect.node("trunk.withers").map_or([0.0, neck_base[1] + 0.12 * sy, neck_base[2] - 0.10], |n| n.pos);
         let withers_guard_z = withers_pos[2] + 0.045 * inspect.calipers.trunk_length_m.max(0.25);
 
-        // Collect dorsal neck crest stations from trunk sections bound primarily to `neck`
-        // (handles steep arched equine necks accurately without clipping mid-neck to a Z box).
+        // Collect dorsal neck crest stations from trunk sections bound primarily to `neck`,
+        // using `BodyPlanData::map_point` so morph scales (`head_scale`, `neck_length`, `leg_scale`)
+        // never drift mane anchors off the sculpted neck.
         let mut crest_points: Vec<[f64; 3]> = Vec::new();
         let z_lo = neck_base[2].min(neck_top[2]) - 0.04 * ov;
         let z_hi = neck_top[2].max(neck_base[2]) + 0.08 * ov;
         let ground_shift = if data.bones.len() > 1 && built.rig.bones.len() > 1 {
-            data.bones[1].head[1] * sy - f64::from(built.rig.bones[1].head[1])
+            data.map_point(data.bones[1].head, &data.bones[1].scale_group)[1] - f64::from(built.rig.bones[1].head[1])
         } else {
             0.0
         };
         let mut mid_best = f64::INFINITY;
         for sec in &data.trunk {
-            let z = sec.center[2] * ov * data.scales.get("length").copied().unwrap_or(1.0);
+            let mut mc = data.map_point(sec.center, &sec.scale_group);
+            mc[1] -= ground_shift;
+            let z = mc[2];
             let gs = if sec.scale_group == "head" || sec.scale_group == "snout" {
                 data.scales.get("head_scale").copied().unwrap_or(1.0)
             } else {
                 1.0
             };
-            let cy = sec.center[1] * sy - ground_shift;
+            let cy = mc[1];
             let ry_u = sec.ry_up * sy * gs * (1.0 + sec.dorsal_crest.clamp(-0.5, 0.8));
             let rx_s = sec.rx * sx * gs;
             let dz = (z - neck_mid[2]).abs();
@@ -703,7 +706,7 @@ impl HairAnchorSet {
             }
             let is_neck_sec = sec.weights.iter().any(|(bn, w)| bn == "neck" && *w >= 0.30);
             if is_neck_sec || (z >= z_lo && z <= z_hi && cy >= neck_base[1] - 0.04 * ov) {
-                crest_points.push([0.0, cy + ry_u, z]);
+                crest_points.push([mc[0], cy + ry_u, z]);
             }
         }
         // Always include the upper poll (occiput) and lower neck-base crest endpoints so the mane
@@ -1033,8 +1036,12 @@ fn build_bone_table(params: &HairParams, anchors: &HairAnchorSet) -> (Vec<String
     } else {
         match params.style {
             HairStyle::Brows => {
-                let _brow_l = add_bone("brow_out_l", Some(head));
-                let _brow_r = add_bone("brow_out_r", Some(head));
+                let brow_l = add_bone("brow_l", Some(head));
+                let brow_r = add_bone("brow_r", Some(head));
+                let _brow_in_l = add_bone("brow_in_l", Some(brow_l));
+                let _brow_in_r = add_bone("brow_in_r", Some(brow_r));
+                let _brow_out_l = add_bone("brow_out_l", Some(brow_l));
+                let _brow_out_r = add_bone("brow_out_r", Some(brow_r));
             }
             HairStyle::Lashes => {
                 let _eyelid_l = add_bone("eyelid_l", Some(head));
@@ -1318,7 +1325,10 @@ impl HairBuilder {
             let mut ring = [0u32; 6];
             for (i, &(cb, sn, u_uv)) in HEX_COORDS.iter().enumerate() {
                 let pos = add(p, add(scale(b_dir, w_k * cb), scale(n_dir, th_k * sn)));
-                ring[i] = self.push_vert(pos, c, [u_uv, v_uv], t_dir, j, w);
+                // MikkTSpace `+U` cross-strand tangent (`w = +1`): `-cross(vn, tu) == +t_dir` (root -> tip `+V`).
+                let vn = unit(add(scale(b_dir, cb), scale(n_dir, sn)));
+                let tu = unit(cross(vn, t_dir));
+                ring[i] = self.push_vert(pos, c, [u_uv, v_uv], tu, j, w);
             }
             rings.push(ring);
         }
@@ -1327,7 +1337,8 @@ impl HairBuilder {
         // cross-neighbor ~67° << 75° smooth_angle so zero shading seams appear on the root ring).
         let (jr, wr) = skin[0];
         let root_pos = sub(pts[0], scale(tangs[0], (1.25 * root_w).max(0.0008)));
-        let root_id = self.push_vert(root_pos, root_c, [0.5, 0.0], tangs[0], jr, wr);
+        let root_tu = unit(cross(prev_n, tangs[0]));
+        let root_id = self.push_vert(root_pos, root_c, [0.5, 0.0], root_tu, jr, wr);
         let r0 = rings[0];
         for i in 0..6 {
             let inxt = (i + 1) % 6;
@@ -1348,7 +1359,8 @@ impl HairBuilder {
         // Closed tapered apex tip (6 outward CCW triangles meeting cleanly at `pts[last]`).
         let tip_c = [(tip_col[0] * 1.04).clamp(0.0, 1.0), (tip_col[1] * 1.04).clamp(0.0, 1.0), (tip_col[2] * 1.04).clamp(0.0, 1.0), 1.0];
         let (jt, wt) = skin[n.saturating_sub(1).min(skin.len() - 1)];
-        let tip_id = self.push_vert(pts[n - 1], tip_c, [0.5, 1.0], tangs[n - 1], jt, wt);
+        let tip_tu = unit(cross(prev_n, tangs[n - 1]));
+        let tip_id = self.push_vert(pts[n - 1], tip_c, [0.5, 1.0], tip_tu, jt, wt);
         let last = rings[n_seg - 1];
         for i in 0..6 {
             let inxt = (i + 1) % 6;
@@ -1399,16 +1411,18 @@ impl HairBuilder {
                 c[1] + (ry + offset) * ct,
                 c[2] + (rz + offset) * st * ca,
             ];
-            // Tangent points root-to-tip along the meridian (increasing theta -> downward flow!).
-            let tang = unit([rx * ct * sa, -ry * st, rz * ct * ca]);
-            (p, tang)
+            // MikkTSpace `+U` azimuth tangent (`w = +1`): `-cross(vn, tu)` points root-to-tip along `+V` meridian.
+            let vn = unit([st * sa, ct, st * ca]);
+            let t_flow = unit([rx * ct * sa, -ry * st, rz * ct * ca]);
+            let tu = unit(cross(vn, t_flow));
+            (p, tu)
         };
 
         let r_out = clearance_m.max(0.0022);
         let r_in = (r_out - thickness_m.max(0.0018)).max(0.0005);
 
-        let top_out = self.push_vert([c[0], c[1] + ry + r_out, c[2]], col, [0.5, 0.0], [0.0, 0.0, -1.0], j, w);
-        let top_in = self.push_vert([c[0], c[1] + ry + r_in, c[2]], col, [0.5, 0.0], [0.0, 0.0, -1.0], j, w);
+        let top_out = self.push_vert([c[0], c[1] + ry + r_out, c[2]], col, [0.5, 0.0], [-1.0, 0.0, 0.0], j, w);
+        let top_in = self.push_vert([c[0], c[1] + ry + r_in, c[2]], col, [0.5, 0.0], [-1.0, 0.0, 0.0], j, w);
 
         let mut out_rings: Vec<Vec<u32>> = Vec::with_capacity(nr);
         let mut in_rings: Vec<Vec<u32>> = Vec::with_capacity(nr);
@@ -1478,7 +1492,8 @@ impl HairBuilder {
     ) {
         let nl = n_lat.max(3);
         let ns = n_lon.max(6);
-        let top = self.push_vert([center[0], center[1] + radii[1], center[2]], col, [0.5, 0.0], flow_axis, j, w);
+        let top_tu = unit(cross([0.0, 1.0, 0.0], flow_axis));
+        let top = self.push_vert([center[0], center[1] + radii[1], center[2]], col, [0.5, 0.0], top_tu, j, w);
         let mut rings: Vec<Vec<u32>> = Vec::with_capacity(nl - 1);
         for li in 1..nl {
             let theta = 180.0 * li as f64 / nl as f64;
@@ -1488,12 +1503,14 @@ impl HairBuilder {
                 let az = 360.0 * si as f64 / ns as f64;
                 let (sa, ca) = dmath::sin_cos_deg(az);
                 let p = [center[0] + radii[0] * st * sa, center[1] + radii[1] * ct, center[2] + radii[2] * st * ca];
-                let tang = unit([radii[0] * ct * sa, -radii[1] * st, radii[2] * ct * ca]);
-                ring.push(self.push_vert(p, col, [si as f32 / ns as f32, li as f32 / nl as f32], tang, j, w));
+                let vn = unit([st * sa, ct, st * ca]);
+                let t_flow = unit([radii[0] * ct * sa, -radii[1] * st, radii[2] * ct * ca]);
+                let tu = unit(cross(vn, t_flow));
+                ring.push(self.push_vert(p, col, [si as f32 / ns as f32, li as f32 / nl as f32], tu, j, w));
             }
             rings.push(ring);
         }
-        let bot = self.push_vert([center[0], center[1] - radii[1], center[2]], col, [0.5, 1.0], flow_axis, j, w);
+        let bot = self.push_vert([center[0], center[1] - radii[1], center[2]], col, [0.5, 1.0], top_tu, j, w);
         for si in 0..ns {
             let sn = (si + 1) % ns;
             self.push_tri(top, rings[0][si], rings[0][sn]);
@@ -1834,7 +1851,8 @@ fn build_human_scalp(
     let avail = budget.saturating_sub(b.tri_count());
     let max_locks = avail / tris_per_lock.max(1);
     let mut n_locks = ((base_locks as f64) * params.density.clamp(0.4, 1.6) / morph_w.sqrt()) as usize;
-    n_locks = n_locks.clamp(4, max_locks.max(1));
+    let min_locks = 4usize.min(max_locks.max(1));
+    n_locks = n_locks.clamp(min_locks, max_locks.max(1));
     if max_locks == 0 {
         return;
     }
@@ -2066,9 +2084,15 @@ fn build_human_brows(
     rng: &mut SplitMix,
 ) {
     // Rajput (2021) eyebrow flow: medial hairs sweep up/out, body hairs arch laterally, tail tapers down/out.
+    // Smoothly blend medial -> lateral across `brow_in_*` .. `brow_out_*` (falling back to `brow_*` on
+    // 29-bone rigs and `head` on 19-bone rigs so brows never detach during AU1 medial raise).
     let head_b = bone_id(bone_names, "head", 1);
-    let brow_l_b = bone_id(bone_names, "brow_out_l", head_b);
-    let brow_r_b = bone_id(bone_names, "brow_out_r", head_b);
+    let brow_l_mid = bone_id(bone_names, "brow_l", head_b);
+    let brow_r_mid = bone_id(bone_names, "brow_r", head_b);
+    let brow_in_l = bone_id(bone_names, "brow_in_l", brow_l_mid);
+    let brow_in_r = bone_id(bone_names, "brow_in_r", brow_r_mid);
+    let brow_out_l = bone_id(bone_names, "brow_out_l", brow_l_mid);
+    let brow_out_r = bone_id(bone_names, "brow_out_r", brow_r_mid);
     let s = ha.face_scale;
     let vol = params.volume.clamp(0.5, 1.8);
 
@@ -2082,8 +2106,7 @@ fn build_human_brows(
     let count = ((per_side as f64 * params.density.clamp(0.5, 1.5)) as usize).clamp(1, max_per_side);
 
     for side in [1.0f64, -1.0f64] {
-        let b_idx = if side > 0.0 { brow_l_b } else { brow_r_b };
-        let sk = vec![single_skin(b_idx); n_seg + 1];
+        let (b_in, b_out) = if side > 0.0 { (brow_in_l, brow_out_l) } else { (brow_in_r, brow_out_r) };
         let p_in = [ha.brow_in_l[0] * side, ha.brow_in_l[1], ha.brow_in_l[2] + 0.0020 * s];
         let p_pk = [ha.brow_peak_l[0] * side, ha.brow_peak_l[1], ha.brow_peak_l[2] + 0.0022 * s];
         let p_out = [ha.brow_out_l[0] * side, ha.brow_out_l[1], ha.brow_out_l[2] + 0.0018 * s];
@@ -2102,9 +2125,12 @@ fn build_human_brows(
         if count == 1 {
             let mut pts = Vec::with_capacity(n_seg + 1);
             let mut nrms = Vec::with_capacity(n_seg + 1);
+            let mut sk = Vec::with_capacity(n_seg + 1);
             for k in 0..=n_seg {
-                pts.push(eval_brow(k as f64 / n_seg as f64));
+                let t = k as f64 / n_seg as f64;
+                pts.push(eval_brow(t));
                 nrms.push([side * 0.2, 0.1, 0.96]);
+                sk.push(blend_skin(b_in, b_out, t));
             }
             b.push_closed_lock(&pts, &nrms, 0.0045 * s * vol, 0.0022 * s * vol, base_col, base_col, &sk);
             continue;
@@ -2116,10 +2142,12 @@ fn build_human_brows(
             let t1 = (t0 + 0.28).min(1.0);
             let mut pts = Vec::with_capacity(n_seg + 1);
             let mut nrms = Vec::with_capacity(n_seg + 1);
+            let mut sk = Vec::with_capacity(n_seg + 1);
             let medial_lift = (1.0 - t0) * 0.0025 * s;
             for k in 0..=n_seg {
                 let f = k as f64 / n_seg as f64;
-                let mut p = eval_brow(t0 + (t1 - t0) * f);
+                let t = t0 + (t1 - t0) * f;
+                let mut p = eval_brow(t);
                 p[1] += medial_lift * f;
                 p[2] += 0.0012 * s * (1.0 - 0.4 * f);
                 if k == n_seg {
@@ -2131,6 +2159,7 @@ fn build_human_brows(
                 }
                 pts.push(p);
                 nrms.push(unit([side * 0.25, 0.15, 0.95]));
+                sk.push(blend_skin(b_in, b_out, t));
             }
             let (c0, c1) = jitter_color(base_col, rng);
             let taper = 1.0 - 0.45 * t0;
@@ -2462,18 +2491,20 @@ fn build_creature_fur(
                 _ => (5, 2, 2.5),
             };
             let max_locks = (budget / lock_tris(n_seg).max(1)).max(1);
-            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3, max_locks);
+            let count = ((n_locks_base as f64 * params.density.clamp(0.4, 1.6)) as usize).clamp(3usize.min(max_locks), max_locks);
             let len = params.length_m.clamp(0.05, s * 0.35);
             let drape_side = match params.part {
                 HairPart::Left => 1.0,
                 HairPart::Center => 0.0,
                 _ => -1.0,
             };
-            let n_cp = ca.crest_points.len().max(2);
+            let fallback_crest = [ca.neck_top, ca.neck_mid, ca.neck_base];
+            let crest_slice: &[D3] = if ca.crest_points.len() >= 2 { &ca.crest_points } else { &fallback_crest };
+            let n_cp = crest_slice.len();
             let sample_crest = |t: f64| -> D3 {
                 let u = t.clamp(0.0, 1.0) * (n_cp - 1) as f64;
                 let idx = (dmath::floor_f64(u) as usize).min(n_cp - 2);
-                lerp3(ca.crest_points[idx], ca.crest_points[idx + 1], u - idx as f64)
+                lerp3(crest_slice[idx], crest_slice[idx + 1], u - idx as f64)
             };
 
             for i in 0..count {

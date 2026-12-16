@@ -2223,16 +2223,17 @@ mod boundary_tests {
     }
 
     fn is_vk_ident(ident: &str) -> bool {
-        if ident.starts_with("VK_") {
+        if ident.starts_with("VK_") || ident.starts_with("PFN_vk") {
             return true;
         }
         let bytes = ident.as_bytes();
-        bytes.len() >= 3 && bytes[0] == b'V' && bytes[1] == b'k' && bytes[2].is_ascii_uppercase()
+        bytes.len() >= 3 && (bytes[0] == b'V' || bytes[0] == b'v') && bytes[1] == b'k' && bytes[2].is_ascii_uppercase()
     }
 
     /// Structural boundary invariant (RENDER_BACKEND.md): zero Vulkan FFI identifiers (`Vk*`,
-    /// `VK_*`) may appear anywhere in `crates/specula-gpu/src/` outside `backend/vulkan/`, and
-    /// no non-Vulkan module other than `backend/mod.rs` may reference the `vulkan` submodule.
+    /// `vk[A-Z]*`, `VK_*`, `PFN_vk*`, `vk::`) may appear anywhere in `crates/specula-gpu/src/`
+    /// outside `backend/vulkan/`, and no non-Vulkan module other than `backend/mod.rs` may
+    /// reference the `vulkan` submodule (including `use ...::{vulkan, ...}`, `mod vulkan`, or `vulkan::`).
     #[test]
     fn no_vulkan_identifiers_outside_vulkan_backend() {
         let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -2250,7 +2251,7 @@ mod boundary_tests {
             checked += 1;
             let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"));
             let code = strip_non_code(&raw);
-            let mut prev_was_colon_colon = false;
+            let mut prev_tok = String::new();
             let mut cur = String::new();
             let bytes = code.as_bytes();
             let mut i = 0;
@@ -2263,15 +2264,36 @@ mod boundary_tests {
                         if is_vk_ident(&cur) {
                             violations.push(format!("{rel}: forbidden Vulkan identifier `{cur}`"));
                         }
-                        if rel != "backend/mod.rs" && cur == "vulkan" && prev_was_colon_colon {
-                            violations.push(format!("{rel}: forbidden `::vulkan` path reference"));
+                        // Check the next non-whitespace token for `::` (catches `vk::` and `vulkan::`).
+                        let mut k = i;
+                        while bytes.get(k).is_some_and(|b| b.is_ascii_whitespace()) {
+                            k += 1;
                         }
+                        let followed_by_colons = bytes.get(k) == Some(&b':') && bytes.get(k + 1) == Some(&b':');
+                        if cur == "vk" && followed_by_colons {
+                            violations.push(format!("{rel}: forbidden `vk::` path reference"));
+                        }
+                        if rel != "backend/mod.rs"
+                            && cur == "vulkan"
+                            && (followed_by_colons || matches!(prev_tok.as_str(), "::" | "mod" | "{" | "," | "use"))
+                        {
+                            violations.push(format!("{rel}: forbidden `vulkan` module reference"));
+                        }
+                        prev_tok.clear();
+                        prev_tok.push_str(&cur);
                         cur.clear();
                     }
-                    prev_was_colon_colon = i >= 1 && bytes.get(i) == Some(&b':') && bytes.get(i + 1) == Some(&b':');
-                    if prev_was_colon_colon {
+                    if i + 1 < bytes.len() && bytes[i] == b':' && bytes[i + 1] == b':' {
+                        prev_tok.clear();
+                        prev_tok.push_str("::");
                         i += 2;
                         continue;
+                    }
+                    if let Some(c) = ch {
+                        if !c.is_ascii_whitespace() {
+                            prev_tok.clear();
+                            prev_tok.push(c);
+                        }
                     }
                 }
                 i += 1;

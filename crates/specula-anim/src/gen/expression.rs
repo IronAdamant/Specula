@@ -41,9 +41,11 @@ pub(super) fn expression(
     let params = FacialParams::parse_from_obj(o, false, false)?;
     let preset = params.preset.as_str();
 
-    let default_onset = default_onset_s(preset, params.veracity, duration);
+    let has_custom = !params.blend.is_empty() || !params.au_overrides.is_empty();
+    let effective_preset = if preset == "neutral" && has_custom { "custom" } else { preset };
+    let default_onset = default_onset_s(effective_preset, params.veracity, duration);
     let onset = o.num("onset", default_onset, 0.0, duration)?;
-    let default_release = if looping == LoopMode::Loop && !matches!(preset, "neutral" | "blink" | "wink" | "talk") {
+    let default_release = if looping == LoopMode::Loop && !matches!(effective_preset, "neutral" | "blink" | "wink" | "talk") {
         (0.35 * duration).min(duration - onset).max(0.0)
     } else {
         0.0
@@ -57,7 +59,6 @@ pub(super) fn expression(
     let (macro_scale, _, head_scale) = temperament_gains(params.expressiveness);
     let asym = natural_asymmetry(params.seed, params.expressiveness, params.asymmetry);
     let (l_delay, r_delay) = natural_lr_onset_delay_s(params.seed, params.expressiveness, params.asymmetry);
-    let has_custom = !params.blend.is_empty() || !params.au_overrides.is_empty();
 
     let mut deltas = Vec::with_capacity(20);
     let mut frames = Vec::with_capacity(times.len());

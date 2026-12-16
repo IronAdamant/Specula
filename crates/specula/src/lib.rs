@@ -2902,6 +2902,8 @@ impl Engine {
         self.text_typing.world_replaced();
         // Merged distant proxies show the old world and cover ids the new one reuses.
         self.stream.world_replaced(&mut self.gpu, &mut self.models);
+        // Presentation-only facial controllers and lip-flaps also name the old world's entity ids.
+        self.models.world_replaced();
         // A decision press right after must not decide what the human hasn't seen.
         #[cfg(feature = "editor")]
         self.review_ui.world_replaced(&self.swarm.review);

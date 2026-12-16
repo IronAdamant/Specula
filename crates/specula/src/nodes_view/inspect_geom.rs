@@ -28,7 +28,8 @@ pub(crate) fn point_triangle_dist_sq(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [
 
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
+        let denom = d1 - d3;
+        let v = if denom.abs() > 1e-18 { d1 / denom } else { 0.0 };
         let q = add_s(a, ab, v);
         let d = sub(p, q);
         return dot(d, d);
@@ -43,7 +44,8 @@ pub(crate) fn point_triangle_dist_sq(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [
 
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
+        let denom = d2 - d6;
+        let w = if denom.abs() > 1e-18 { d2 / denom } else { 0.0 };
         let q = add_s(a, ac, w);
         let d = sub(p, q);
         return dot(d, d);
@@ -51,13 +53,18 @@ pub(crate) fn point_triangle_dist_sq(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [
 
     let va = d3 * d6 - d5 * d4;
     if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let denom = (d4 - d3) + (d5 - d6);
+        let w = if denom.abs() > 1e-18 { (d4 - d3) / denom } else { 0.0 };
         let q = add_s(b, sub(c, b), w);
         let d = sub(p, q);
         return dot(d, d);
     }
 
-    let denom = 1.0 / (va + vb + vc);
+    let sum = va + vb + vc;
+    if sum.abs() <= 1e-18 {
+        return dot(ap, ap).min(dot(bp, bp)).min(dot(cp, cp));
+    }
+    let denom = 1.0 / sum;
     let v = vb * denom;
     let w = vc * denom;
     let q = [
@@ -134,7 +141,8 @@ fn ray_hits_triangle(orig: [f64; 3], dir: [f64; 3], v0: [f64; 3], v1: [f64; 3], 
 }
 
 /// Deterministic 3-ray majority-vote odd-parity point-in-mesh containment test.
-/// Uses three irrational-slope unit directions so edge/vertex grazing never flips a verdict.
+/// Uses three irrational-slope unit directions (with per-triangle slab AABB quick-reject) so
+/// edge/vertex grazing never flips a verdict and large meshes evaluate in microseconds.
 pub(crate) fn point_inside_mesh(p: [f64; 3], mesh: &MeshData) -> bool {
     if mesh.indices.len() < 3 || mesh.positions.is_empty() {
         return false;
@@ -144,25 +152,44 @@ pub(crate) fn point_inside_mesh(p: [f64; 3], mesh: &MeshData) -> bool {
         [-0.264_182_91, 0.901_358_44, 0.343_162_87],
         [0.173_812_55, -0.300_441_12, 0.937_829_51],
     ];
-    let mut inside_votes = 0u32;
-    for dir in RAW_DIRS {
-        let mut hits = 0u32;
-        for tri in mesh.indices.as_chunks::<3>().0 {
-            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-            if i0 >= mesh.positions.len() || i1 >= mesh.positions.len() || i2 >= mesh.positions.len() {
+    let inv_dirs: [[f64; 3]; 3] = RAW_DIRS.map(|d| [1.0 / d[0], 1.0 / d[1], 1.0 / d[2]]);
+    let mut hits = [0u32; 3];
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= mesh.positions.len() || i1 >= mesh.positions.len() || i2 >= mesh.positions.len() {
+            continue;
+        }
+        let v0 = mesh.positions[i0].map(f64::from);
+        let v1 = mesh.positions[i1].map(f64::from);
+        let v2 = mesh.positions[i2].map(f64::from);
+        let lo = [v0[0].min(v1[0]).min(v2[0]), v0[1].min(v1[1]).min(v2[1]), v0[2].min(v1[2]).min(v2[2])];
+        let hi = [v0[0].max(v1[0]).max(v2[0]), v0[1].max(v1[1]).max(v2[1]), v0[2].max(v1[2]).max(v2[2])];
+        for r in 0..3 {
+            let inv = inv_dirs[r];
+            let tx1 = (lo[0] - p[0]) * inv[0];
+            let tx2 = (hi[0] - p[0]) * inv[0];
+            let mut tmin = tx1.min(tx2);
+            let mut tmax = tx1.max(tx2);
+            let ty1 = (lo[1] - p[1]) * inv[1];
+            let ty2 = (hi[1] - p[1]) * inv[1];
+            tmin = tmin.max(ty1.min(ty2));
+            tmax = tmax.min(ty1.max(ty2));
+            if tmax < 0.0 || tmin > tmax {
                 continue;
             }
-            let v0 = mesh.positions[i0].map(f64::from);
-            let v1 = mesh.positions[i1].map(f64::from);
-            let v2 = mesh.positions[i2].map(f64::from);
-            if ray_hits_triangle(p, dir, v0, v1, v2) {
-                hits += 1;
+            let tz1 = (lo[2] - p[2]) * inv[2];
+            let tz2 = (hi[2] - p[2]) * inv[2];
+            tmin = tmin.max(tz1.min(tz2));
+            tmax = tmax.min(tz1.max(tz2));
+            if tmax < 0.0 || tmin > tmax {
+                continue;
+            }
+            if ray_hits_triangle(p, RAW_DIRS[r], v0, v1, v2) {
+                hits[r] += 1;
             }
         }
-        if hits % 2 == 1 {
-            inside_votes += 1;
-        }
     }
+    let inside_votes = hits.iter().filter(|&&h| h % 2 == 1).count();
     inside_votes >= 2
 }
 

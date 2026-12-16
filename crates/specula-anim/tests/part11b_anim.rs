@@ -406,4 +406,35 @@ fn facial_controller_blends_deterministically_and_drives_lip_flap() {
 
     let rt = FacialParams::from_json(&p1.to_json(), "expr").expect("round-trip FacialParams");
     assert_eq!(rt.preset, "surprised");
+
+    // Monotonicity & continuity of temperament_gains across 0.0..=1.5 + NaN/Inf/negative time safety.
+    let mut prev = specula_anim::facial::temperament_gains(0.0);
+    for i in 1..=150 {
+        let e = i as f32 * 0.01;
+        let cur = specula_anim::facial::temperament_gains(e);
+        assert!(cur.0 >= prev.0 - 1e-6 && cur.1 >= prev.1 - 1e-6 && cur.2 >= prev.2 - 1e-6, "non-monotonic at e={e}: {prev:?} -> {cur:?}");
+        assert!((cur.1 - prev.1).abs() < 0.05, "discontinuous micro_scale jump at e={e}: {prev:?} -> {cur:?}");
+        prev = cur;
+    }
+    let st_inf = evaluate_params_at(&p1, f64::INFINITY, f32::NAN);
+    assert!(st_inf.gaze_deg.iter().all(|v| v.is_finite()));
+    let st_neg = evaluate_params_at(&FacialParams { veracity: Veracity::Deceptive, ..p1.clone() }, -5.4, 0.0);
+    assert!(st_neg.head_deg.iter().all(|v| v.is_finite()));
+
+    // Smooth jaw_deg transition (no frame-0 snap) and jaw_deg: Some(0.0) does not silence lip_flap.
+    let mut jctrl = FacialController::new(FacialParams { jaw_deg: Some(0.0), micro_life: false, ..FacialParams::default() }, 0.0);
+    jctrl.set_params(FacialParams { jaw_deg: Some(24.0), micro_life: false, ..FacialParams::default() }, 1.0, 1.0);
+    let mut p_start = skel.rest_pose();
+    let mut p_mid = skel.rest_pose();
+    let mut p_end = skel.rest_pose();
+    jctrl.evaluate(&skel, 1.0, 0.0, &mut p_start);
+    jctrl.evaluate(&skel, 1.5, 0.0, &mut p_mid);
+    jctrl.evaluate(&skel, 2.0, 0.0, &mut p_end);
+    assert!(p_start.local[jaw].r[0].abs() < 0.01, "jaw must not snap at t=start");
+    assert!(p_mid.local[jaw].r[0].abs() > 0.05 && p_mid.local[jaw].r[0].abs() < p_end.local[jaw].r[0].abs());
+
+    let zero_jaw_ctrl = FacialController::new(FacialParams { jaw_deg: Some(0.0), micro_life: false, ..FacialParams::default() }, 0.0);
+    let mut p_lip = skel.rest_pose();
+    zero_jaw_ctrl.evaluate(&skel, 2.0, 0.9, &mut p_lip);
+    assert!(p_lip.local[jaw].r[0].abs() > 0.05, "jaw_deg: Some(0.0) must not silence live lip_flap speech");
 }

@@ -447,22 +447,20 @@ impl Engine {
             .iter()
             .filter(|e| {
                 let pos = e.world_position();
-                let sy = e.scale.y.abs().max(1.0);
-                // Probe origin plus tall-character vertical envelope so close-up head/face/hand
-                // captures wait cleanly even when the entity's feet at `y = 0` sit below the frame.
-                let probes = [pos, pos + Vec3::new(0.0, 0.85 * sy, 0.0), pos + Vec3::new(0.0, 1.65 * sy, 0.0)];
+                let sx = e.scale.x.abs().clamp(0.5, 4.0);
+                let sy = e.scale.y.abs().clamp(0.5, 4.0);
+                let sz = e.scale.z.abs().clamp(0.5, 4.0);
+                // Conservative character/prop vertical bounding box tested strictly against the
+                // camera frustum (handles head/hand close-ups when feet at `y = 0` sit below the
+                // frame, without stalling on off-screen or behind-camera entities).
+                let lo = pos - Vec3::new(sx, 0.25 * sy, sz);
+                let hi = pos + Vec3::new(sx, 2.0 * sy, sz);
                 views.iter().any(|v| {
                     if !sight::in_frame(e, v.include_ui) {
                         return false;
                     }
-                    if (pos - v.camera.target).length() <= 6.0 * sy {
-                        return true;
-                    }
                     let vp = v.camera.view_proj(v.width, v.height);
-                    probes.iter().any(|&pt| {
-                        let p = vp.mul_vec4(pt.extend(1.0));
-                        p.w > 0.0 && p.x.abs() <= p.w * 1.5 && p.y.abs() <= p.w * 1.5
-                    })
+                    crate::streaming::box_in_view(&vp, lo, hi)
                 })
             })
             .count()

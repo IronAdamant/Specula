@@ -1120,7 +1120,7 @@ impl BodyPlanData {
         self.scales.get(key).copied().unwrap_or(1.0)
     }
 
-    fn map_point(&self, p: D3, group: &str) -> D3 {
+    pub(crate) fn map_point(&self, p: D3, group: &str) -> D3 {
         map_point_with(&self.scales, &self.bones, self.trunk.first().map(|s| s.center), p, group)
     }
 
@@ -1834,7 +1834,12 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         {
             let open_front = !has_front_end && m.row_end == n_rows - 1;
             let split_end = if open_front { m.row_end } else { m.row_end.saturating_sub(1) };
-            Some((m, jbi, open_front, split_end))
+            let any_lip_skipped = ((m.row_start + 1)..=split_end).any(|rr| skip_vert[rr][m.split_col]);
+            if split_end > m.row_start && !any_lip_skipped {
+                Some((m, jbi, open_front, split_end))
+            } else {
+                None
+            }
         }
         _ => None,
     };
@@ -1945,7 +1950,8 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                     } else if c == sc {
                         let z_prev = sec_meta[r - 1].0[2];
                         let jaw_z = rig.bones[jbi].head[2] as f64;
-                        let target_z = jaw_z.clamp(z_prev + 0.15 * (z - z_prev), z);
+                        let z_a = z_prev + 0.15 * (z - z_prev);
+                        let target_z = jaw_z.clamp(z_a.min(z), z_a.max(z));
                         z = z + (target_z - z) * 0.40;
                         x *= (1.0 - 0.35 * m.crease_depth).clamp(0.65, 1.0);
                         col = lerp_rgba(col, m.oral_color, 0.55);
@@ -2022,7 +2028,7 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                         mesh.push_quad_uv([a, b, gid[r + 1][c + 1], gid[r][c + 1]], uv);
                         continue;
                     }
-                } else if r == split_end && split_end < m.row_end && c == sc {
+                } else if r > rs && r == split_end && split_end < m.row_end && c == sc && lower_lip[r] != usize::MAX {
                     let a = lower_lip[r];
                     mesh.push_quad_uv([a, gid[r + 1][sc], gid[r + 1][c + 1], gid[r][c + 1]], uv);
                     continue;
@@ -3914,6 +3920,36 @@ pub fn plan_inspect_data(data: &BodyPlanData, built: &BuiltPlanBody, posed_jaw_d
         })
         .collect();
 
+    if probes.is_empty() {
+        let ground_min_y_m = built
+            .body
+            .positions
+            .iter()
+            .map(|p| f64::from(p[1]))
+            .fold(f64::INFINITY, f64::min);
+        let ground_min_y_m = if ground_min_y_m.is_finite() { ground_min_y_m } else { 0.0 };
+        return PlanInspectData {
+            name: data.name.clone(),
+            nodes,
+            skeleton_links,
+            calipers: PlanCalipers {
+                withers_height_m: 0.0,
+                rump_height_m: 0.0,
+                trunk_length_m: 0.0,
+                chest_depth_m: 0.0,
+                chest_width_m: 0.0,
+                waist_depth_m: 0.0,
+                waist_tuck_ratio: 1.0,
+                haunch_vs_fore_ratio: 1.0,
+                ground_min_y_m,
+                jaw_open_deg: posed_jaw_deg,
+                jaw_max_edge_stretch: None,
+                jaw_aperture_m: None,
+            },
+            containment: BoneContainmentReport { bones_checked: 0, bones_inside: 0, outside_bones: Vec::new() },
+        };
+    }
+
     let body_indices: Vec<usize> = probes
         .iter()
         .enumerate()
@@ -4259,12 +4295,13 @@ pub fn plan_inspect_data(data: &BodyPlanData, built: &BuiltPlanBody, posed_jaw_d
     }
 
     // 7. Proportion calipers & actual mesh grounding `min_y`.
-    let ground_min_y_m = built
+    let raw_min_y = built
         .body
         .positions
         .iter()
         .map(|p| f64::from(p[1]))
         .fold(f64::INFINITY, f64::min);
+    let ground_min_y_m = if raw_min_y.is_finite() { raw_min_y } else { 0.0 };
     let chest_depth_m = chest_p.depth;
     let chest_width_m = 2.0 * chest_p.rx;
     let waist_depth_m = waist_p.depth;

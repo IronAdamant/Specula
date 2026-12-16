@@ -4604,9 +4604,19 @@ impl GpuModels {
         self.refresh_anim_sets(lib, world, uploaded_only);
     }
 
-    /// Forgets the spare animators of build `id` (its upload is gone: see `streaming`).
+    /// Forgets the spare animators and fallback rig skeleton of build `id` (its upload is gone: see `streaming`).
     pub(crate) fn forget_animators(&mut self, id: u64) {
-        self.anim.get_mut().pool.remove(&id);
+        let a = self.anim.get_mut();
+        a.pool.remove(&id);
+        a.rig_skels.remove(&id);
+    }
+
+    /// Clears presentation-only per-entity facial controllers and lip-flap state after a world replacement
+    /// so reused entity IDs in the new world never inherit stale expressions.
+    pub fn world_replaced(&mut self) {
+        let a = self.anim.get_mut();
+        a.facial.clear();
+        a.lip_flaps.clear();
     }
 
     /// Reads the world's ground and anim assets again when an entity that matters changed, and
@@ -4765,10 +4775,16 @@ impl GpuModels {
         Some((level, count, model.lods[level].iter().map(|p| u64::from(p.triangles)).sum()))
     }
 
-    /// The world's external poses (ragdolls) for this frame's draws (nothing allocates when
-    /// there are none).
+    /// The world's external poses (ragdolls) for this frame's draws, also pruning presentation-only
+    /// facial/lip-flap state for despawned entities so dead IDs never leak or iterate per frame.
     pub fn set_externals(&self, world: &World) {
         let mut a = self.anim.borrow_mut();
+        if !a.facial.is_empty() {
+            a.facial.retain(|&eid, _| world.get(eid).is_some());
+        }
+        if !a.lip_flaps.is_empty() {
+            a.lip_flaps.retain(|&eid, _| world.get(eid).is_some());
+        }
         if a.externals.is_empty() && world.external_pose_ids().next().is_none() {
             return;
         }
@@ -5294,16 +5310,7 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
                 Some(m) => textured_look(m, &textures),
                 None => part_look(preset, p.mean),
             };
-            let base_mat = part.material.split_once('+').map_or(part.material.as_str(), |(b, _)| b);
-            if let Some(hm) = model.extras.hair_styles.get(base_mat) {
-                if preset.kind == MaterialKind::Standard {
-                    material = Material::Hair;
-                    surface.ext = MaterialExt::Hair(hair_style_from_meta(hm));
-                    // Let `sheen` drive the hair cuticle highlight strength (`spec_scale` in `hair_frag.spesh`)
-                    // unless the preset already set a stronger specular highlight.
-                    surface.specular = surface.specular.max((0.4 + hm.sheen * 1.4).clamp(0.1, 2.0));
-                }
-            }
+            apply_hair_material(model, &part.material, preset.kind, &mut material, &mut surface);
             let surface = with_wind(surface, model.wind);
             let influence = match (&built.anims, &p.skin) {
                 (Some(set), Some(skin)) => part_influence(&set.skeleton, &p.vertices, skin),
@@ -5333,8 +5340,32 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
     })
 }
 
-/// Returns `true` when `lod.parts[part_index]` carries actual non-degenerate UVs of its own
-/// (distinct from `[0.0, 0.0]` padding added when a sibling part such as `pilus` supplies UVs).
+/// Upgrades a `Standard` mesh part to `Material::Hair` + `MaterialExt::Hair` when its base
+/// material has `hair_style` metadata in `model.extras.hair_styles` (shared by synchronous
+/// `models::upload` and live `streaming::upload_next_level`).
+pub(crate) fn apply_hair_material(
+    model: &specula_model::Model,
+    part_material: &str,
+    kind: MaterialKind,
+    material: &mut Material,
+    surface: &mut Surface,
+) {
+    if kind != MaterialKind::Standard {
+        return;
+    }
+    let base_mat = part_material.split_once('+').map_or(part_material, |(b, _)| b);
+    if let Some(hm) = model.extras.hair_styles.get(base_mat) {
+        *material = Material::Hair;
+        surface.ext = MaterialExt::Hair(hair_style_from_meta(hm));
+        // Let `sheen` drive the hair cuticle highlight strength (`spec_scale` in `hair_frag.spesh`)
+        // unless the preset already set a stronger specular highlight.
+        surface.specular = surface.specular.max((0.4 + hm.sheen * 1.4).clamp(0.1, 2.0));
+    }
+}
+
+/// Returns `true` when `lod.parts[part_index]` carries actual non-zero UVs of its own
+/// (distinct from `[0.0, 0.0]` padding added when a sibling part such as `pilus` supplies UVs,
+/// while still supporting single-texel palette-atlas swatches mapped to a non-zero `(u, v)`).
 pub(crate) fn part_has_real_uvs(lod: &MeshData, part_index: usize) -> bool {
     if lod.uvs.len() != lod.positions.len() || lod.uvs.is_empty() {
         return false;
@@ -5342,15 +5373,12 @@ pub(crate) fn part_has_real_uvs(lod: &MeshData, part_index: usize) -> bool {
     let Some(part) = lod.parts.get(part_index) else {
         return false;
     };
-    let start = part.first_index as usize;
+    let start = (part.first_index as usize).min(lod.indices.len());
     let end = start.saturating_add(part.index_count as usize).min(lod.indices.len());
-    let mut first: Option<[f32; 2]> = None;
     for &idx in &lod.indices[start..end] {
         let Some(&uv) = lod.uvs.get(idx as usize) else { continue };
-        match first {
-            None => first = Some(uv),
-            Some(f) if (uv[0] - f[0]).abs() > 1e-5 || (uv[1] - f[1]).abs() > 1e-5 => return true,
-            _ => {}
+        if uv[0].abs() > 1e-6 || uv[1].abs() > 1e-6 {
+            return true;
         }
     }
     false
@@ -8009,7 +8037,12 @@ mod tests {
 
         let mut gpu = Gpu::new_null(&specula_gpu::GpuOptions::default()).expect("null gpu");
         let uploaded = upload(&mut gpu, &built).ok().expect("upload on NullBackend");
-        assert_eq!(uploaded.lods[0].len(), 3, "body (textured micro-detail) + untextured eyes + anisotropic hair");
+        assert_eq!(
+            uploaded.lods[0].len(),
+            4,
+            "body (textured micro-detail) + untextured eyes + untextured oral pocket + anisotropic hair"
+        );
+        assert_eq!(built.model.open_edges, 0, "splitting eyes + oral pocket must preserve 0 open edges");
         assert!(
             uploaded.lods[0].iter().any(|p| p.material == Material::Hair && matches!(p.surface.ext, MaterialExt::Hair(_))),
             "hair part routes onto Material::Hair + MaterialExt::Hair"
@@ -8018,9 +8051,16 @@ mod tests {
             uploaded.lods[0].iter().any(|p| p.material == Material::Lit && p.surface.textures.normal.is_some()),
             "skin part routes onto textured Material::Lit with auto-baked micro-detail normal map"
         );
-        assert!(
-            uploaded.lods[0].iter().any(|p| p.material == Material::Lit && p.surface.textures.normal.is_none()),
-            "eyeballs split into separate untextured Material::Lit so skin micro-detail never paints over eyes"
+        assert_eq!(
+            uploaded.lods[0].iter().filter(|p| p.material == Material::Lit && p.surface.textures.normal.is_none()).count(),
+            2,
+            "eyeballs and inner oral pocket split into untextured Material::Lit so skin micro-detail never washes them out"
         );
+        // Verify streaming's `apply_hair_material` path upgrades streamed hair identically to sync upload.
+        let mut streamed_mat = Material::Lit;
+        let mut streamed_surf = Surface::default();
+        apply_hair_material(&built.model, "hair_brown", MaterialKind::Standard, &mut streamed_mat, &mut streamed_surf);
+        assert_eq!(streamed_mat, Material::Hair);
+        assert!(matches!(streamed_surf.ext, MaterialExt::Hair(_)));
     }
 }

@@ -252,19 +252,20 @@ impl AuState {
         }
     }
 
-    /// Clamps every AU and rotational angle into anatomically safe bounds (zero turned faces).
+    /// Clamps every AU and rotational angle into anatomically safe bounds (sanitizing NaN/Inf to 0).
     pub fn clamp_all(&mut self) {
+        let safe = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
         for i in 0..Au::COUNT {
             let cap = if matches!(Au::ALL[i], Au::Au43 | Au::Au45 | Au::Au46) { 1.0 } else { 1.5 };
-            self.l[i] = self.l[i].clamp(0.0, cap);
-            self.r[i] = self.r[i].clamp(0.0, cap);
+            self.l[i] = safe(self.l[i], 0.0, cap);
+            self.r[i] = safe(self.r[i], 0.0, cap);
         }
-        self.gaze_deg[0] = self.gaze_deg[0].clamp(-25.0, 25.0);
-        self.gaze_deg[1] = self.gaze_deg[1].clamp(-18.0, 18.0);
+        self.gaze_deg[0] = safe(self.gaze_deg[0], -25.0, 25.0);
+        self.gaze_deg[1] = safe(self.gaze_deg[1], -18.0, 18.0);
         for k in 0..3 {
-            self.head_deg[k] = self.head_deg[k].clamp(-22.0, 22.0);
-            self.neck_deg[k] = self.neck_deg[k].clamp(-12.0, 12.0);
-            self.chest_deg[k] = self.chest_deg[k].clamp(-6.0, 6.0);
+            self.head_deg[k] = safe(self.head_deg[k], -22.0, 22.0);
+            self.neck_deg[k] = safe(self.neck_deg[k], -12.0, 12.0);
+            self.chest_deg[k] = safe(self.chest_deg[k], -6.0, 6.0);
         }
     }
 }
@@ -352,8 +353,26 @@ impl FaceBones {
         let tongue = skel.find("tongue");
         let jaw = skel.find("jaw");
 
-        let has_41 = brow_in_l.is_some() || brow_out_l.is_some() || eyelid_lo_l.is_some() || lip_up.is_some() || nose_l.is_some();
-        let has_29 = brow_l.is_some() || eyelid_l.is_some() || cheek_l.is_some() || mouth_l.is_some() || eye_l.is_some();
+        let has_41 = brow_in_l.is_some()
+            || brow_in_r.is_some()
+            || brow_out_l.is_some()
+            || brow_out_r.is_some()
+            || eyelid_lo_l.is_some()
+            || eyelid_lo_r.is_some()
+            || lip_up.is_some()
+            || lip_lo.is_some()
+            || nose_l.is_some()
+            || nose_r.is_some();
+        let has_29 = brow_l.is_some()
+            || brow_r.is_some()
+            || eyelid_l.is_some()
+            || eyelid_r.is_some()
+            || cheek_l.is_some()
+            || cheek_r.is_some()
+            || mouth_l.is_some()
+            || mouth_r.is_some()
+            || eye_l.is_some()
+            || eye_r.is_some();
         let tier = if has_41 {
             RigTier::Full41
         } else if has_29 {
@@ -410,7 +429,8 @@ impl FaceBones {
             }
         };
 
-        let has_split_brow = self.brow_in_l.is_some() && self.brow_out_l.is_some();
+        let has_split_brow = (self.brow_in_l.is_some() && self.brow_out_l.is_some())
+            || (self.brow_in_r.is_some() && self.brow_out_r.is_some());
         let has_lo_lid = self.eyelid_lo_l.is_some() || self.eyelid_lo_r.is_some();
         let has_nose = self.nose_l.is_some() || self.nose_r.is_some();
         let has_lips = self.lip_up.is_some() || self.lip_lo.is_some();
@@ -607,9 +627,12 @@ impl FaceBones {
         }
 
         // 8. Jaw (19/29/41-bone universal).
-        let jaw_deg = jaw_override_deg.unwrap_or_else(|| {
-            (2.8 * m25 + 17.5 * m26 + 27.0 * m27 + 2.5 * m16 - 1.2 * m24).clamp(0.0, 32.0)
-        });
+        let jaw_deg = jaw_override_deg
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(-5.0, 45.0))
+            .unwrap_or_else(|| {
+                (2.8 * m25 + 17.5 * m26 + 27.0 * m27 + 2.5 * m16 - 1.2 * m24).clamp(0.0, 32.0)
+            });
         push(out, self.jaw, [0.0; 3], [jaw_deg, 0.0, 0.0]);
 
         // 9. Head / Neck / Chest punctuation (never touches hips/legs/feet).
