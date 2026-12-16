@@ -72,7 +72,8 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
              crease) and across (a vertical one), ridge or groove; for ours alone, a reference alone,
              ours against references, or (with several --ref and no --ours) the first reference
              against the others. Writes turn-front.png, turn-side.png, turn-back.png,
-             turn-envelope.tsv and turn-summary.txt (the twenty worst places)
+             turn-envelope.tsv and turn-summary.txt (our totals past the references and short of
+             them, the floor, and the twenty largest places of each)
   --turn-scale  L, a fraction of stature, 0.001 to 0.02 (default 0.004; 0.002 when --from/--to
              span less than a quarter of stature)
   --turn-arms  take the arms and hands in with the body; unless told, they are left out (what
@@ -908,16 +909,16 @@ fn write_turning(measured: &Model, refs: &[Model], how: &How, t: Turning, dir: &
     let ref_labels: Vec<String> = refs.iter().map(|r| r.label.clone()).collect();
     let summary = flexus::summary(&views, &about, regions.as_deref(), how.span, t.within, &ref_labels);
     write_text(dir.join("turn-summary.txt"), &summary, written)?;
-    let worst = flexus::worst(&views);
+    let (worst, lacking) = (flexus::worst(&views), flexus::most_lacking(&views));
     for m in &views {
         let header = format!(
             "TURNING MAP, {} VIEW: {} (red ridges, blue grooves, full at {} deg; dull yellow an overhang; grey where it turns little){}",
             m.view.name().to_uppercase(),
             measured.label,
             flexus::FULL_DEG,
-            if refs.is_empty() { "" } else { "; last tile: ours past the references' greatest within the slack" }
+            if refs.is_empty() { "" } else { "; last two tiles: ours past the references' greatest, and short of their least, within the slack" }
         );
-        write_sheet(dir, &format!("turn-{}.png", m.view.name()), &[Row { header, tiles: flexus::tiles(m, &measured.label, &ref_labels, &worst) }], written)?;
+        write_sheet(dir, &format!("turn-{}.png", m.view.name()), &[Row { header, tiles: flexus::tiles(m, &measured.label, &ref_labels, &worst, &lacking) }], written)?;
     }
     Ok(flexus::total_lines(&views, &ref_labels).into_iter().map(|l| format!("turning: {l}")).collect())
 }
@@ -1812,7 +1813,9 @@ mod tests {
             // The floor, beside our total, where two references or more are read against.
             let against = if o.is_some() { rs.len() } else { rs.len().saturating_sub(1) };
             let second = summary.lines().nth(1).unwrap();
-            assert_eq!(second.starts_with("FLOOR (each reference's total against the other 1, as ours is against all 2): "), against >= 2, "{name}: {second}");
+            assert_eq!(second.starts_with("FLOOR (each reference's totals against the other 1, as ours is against all 2): "), against >= 2, "{name}: {second}");
+            // The lacks, against references only.
+            assert_eq!(summary.contains("THE 20 LARGEST LACKS"), !alone, "{name}");
             assert_eq!(index.contains("turning: FLOOR"), against >= 2, "{index}");
             assert!(summary.contains("THE 20 LARGEST PLACES") &&summary.contains("BY TENTH OF THE RANGE AND VIEW"), "{summary}");
             // Regions are our body's; a reference measured has none.
