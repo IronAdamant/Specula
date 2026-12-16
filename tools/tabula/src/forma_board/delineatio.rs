@@ -9,7 +9,7 @@
 
 use super::involucrum::{self, Region, Row};
 use super::littera;
-use super::sectio::{self, Span};
+use super::sectio::Span;
 
 /// Pixels for the whole stature, on both axes.
 pub const PX_PER_STATURE: f64 = 900.0;
@@ -566,8 +566,8 @@ mod tests {
 
     #[test]
     fn a_trace_breaks_where_its_run_is_missing() {
-        let hs: Vec<f64> = sectio::fractions().collect();
-        let mut rows = vec![[None; involucrum::N]; sectio::LEVELS];
+        let hs: Vec<f64> = Span::WHOLE.fractions().collect();
+        let mut rows = vec![[None; involucrum::N]; super::super::sectio::LEVELS];
         for (i, r) in rows.iter_mut().enumerate() {
             if !(40..50).contains(&i) {
                 r[3] = Some(0.1);

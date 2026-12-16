@@ -393,11 +393,6 @@ impl Span {
     }
 }
 
-/// The heights of the whole figure's table (see [`Span::fractions`]).
-pub fn fractions() -> impl Iterator<Item = f64> {
-    Span::WHOLE.fractions()
-}
-
 /// The table's columns, in order; each a fraction of stature. The columns before `axis_z` keep
 /// the meaning they had when the table was first written; new ones are added at the end.
 pub const COLUMNS: [&str; 20] = [
@@ -679,7 +674,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_range_is_cut_at_the_middle_of_each_hundredth_of_it() {
-        let whole: Vec<f64> = fractions().collect();
+        // The heights the whole figure was cut at before ranges: the middle of each hundredth.
+        let whole: Vec<f64> = (0..LEVELS).map(|i| (i as f64 + 0.5) / LEVELS as f64).collect();
         assert_eq!(whole.len(), LEVELS);
         assert_eq!((whole[0], whole[99]), (0.005, 0.995));
         // The whole range by its ends is the whole figure's, to the last bit.
@@ -724,7 +720,7 @@ pub(crate) mod tests {
     fn a_box_cuts_to_its_own_width_and_depth_at_every_height() {
         let mut fig = Figure::default();
         boxed(&mut fig, [-0.2, 0.0, -0.1], [0.3, 1.0, 0.15]);
-        for h in fractions() {
+        for h in Span::WHOLE.fractions() {
             let l = level(&fig, h);
             assert_eq!(l.runs, 1, "h {h}");
             let t = l.trunk.expect("the box holds the midline");
