@@ -81,6 +81,21 @@ const R_ORBIT: usize = 24;
 const R_BROW: usize = 25;
 /// The forehead's first row.
 const R_FORE: usize = R_BROW + 1;
+/// The forehead's rows, shares of the way from the glabella up to the vertex. The first step is
+/// near the rows' spacing under the glabella (about a tenth) and each step is a little longer than
+/// the one before: rows that went from 8 mm apart under the glabella to 16 mm over it drew a level
+/// ridge across the forehead under subdivision (ESTIMATE of ours, by the turning map).
+const FORE_ROWS: [f64; ROWS - R_FORE] = [0.105, 0.24, 0.41, 0.62, 0.86];
+/// The front plane at the glabella (its share of the half-breadth and the squareness of its turn
+/// to the side: the brow's outer end lies on it within 3 mm), and over the dome: the plane narrows to
+/// `DOME_A` and its turn rounds to a circle's (2.0) by `DOME_AT` of the way up to the vertex, so
+/// that the forehead curves across evenly to the crown. A plane of 0.35 with a turn of 1.6 held up
+/// to the crown put the forehead's whole turn on one column each side, a stripe from the brow to the
+/// crown. ESTIMATES of ours, by the turning map.
+const GLAB_A: f64 = 0.35;
+const GLAB_PF: f64 = 1.6;
+const DOME_A: f64 = 0.10;
+const DOME_AT: f64 = 0.25;
 /// The eye's patch: columns `EYE_C0..=EYE_C1`, rows `R_EYE_LO..=R_EYE_UP` (a ring of 12).
 const EYE_C0: usize = 3;
 const EYE_C1: usize = 7;
@@ -222,12 +237,22 @@ fn smax(a: f64, b: f64, k: f64) -> f64 {
 }
 
 /// A monotone piecewise-cubic curve through knots (Fritsch-Carlson tangents: no overshoot
-/// between knots), held level outside them.
+/// between knots), held level outside them. A curve made by [`Curve::level`] also arrives at its
+/// end knots level, so that it runs on past them with no corner: a section's curve that met its
+/// last knot sloping and was held level above it drew a level crease round the whole head there.
 struct Curve {
     k: Vec<(f64, f64)>,
+    level_ends: bool,
 }
 
 impl Curve {
+    /// A curve whose ends are level (zero slope at its first and last knots).
+    fn level(k: Vec<(f64, f64)>) -> Curve {
+        let mut c = Curve::new(k);
+        c.level_ends = true;
+        c
+    }
+
     fn new(mut k: Vec<(f64, f64)>) -> Curve {
         k.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut out: Vec<(f64, f64)> = Vec::with_capacity(k.len());
@@ -237,7 +262,7 @@ impl Curve {
                 _ => out.push(p),
             }
         }
-        Curve { k: out }
+        Curve { k: out, level_ends: false }
     }
 
     fn at(&self, x: f64) -> f64 {
@@ -250,8 +275,11 @@ impl Curve {
             return k[n - 1].1;
         }
         let d = |i: usize| (k[i + 1].1 - k[i].1) / (k[i + 1].0 - k[i].0);
+        let level = self.level_ends;
         let m = |i: usize| -> f64 {
-            if i == 0 {
+            if level && (i == 0 || i == n - 1) {
+                0.0
+            } else if i == 0 {
                 d(0)
             } else if i == n - 1 {
                 d(n - 2)
@@ -291,6 +319,9 @@ impl Section {
     /// The front quarter's depth at half-breadth `x`: `zs + (zf - zs) g(x / w)` with
     /// `g(u) = (1 - c u^2) (1 - v^pf)^(1 / pf)`, `v = max(0, (u - a) / (1 - a))`; smooth across the
     /// plane's edge (`v = 0`) and upright at the side (`u = 1`), where the back quarter meets it.
+    /// Where `pf` is under 2 the turn's curvature grows as `v^(pf - 2)` at the plane's edge, so the
+    /// whole turn falls on one column: the dome rounds it off above the glabella
+    /// ([`Form::section`], [`DOME_AT`]).
     fn front_z(&self, x: f64) -> f64 {
         let u = (x / self.w.max(1e-4)).clamp(0.0, 1.0);
         let v = ((u - self.a) / (1.0 - self.a)).max(0.0);
@@ -465,14 +496,14 @@ impl Form {
         // ESTIMATE: the ramus rises nearly upright from the angle (6 mm wider at the lobe), so that
         // from the front the jaw's angle is a corner under the ear and the cheekbone's arch stands
         // out over the hollow below it.
-        let w = Curve::new(vec![
+        let w = Curve::level(vec![
             (menton[1] - 0.010 * s, gonion[0] * 0.92),
             (gonion[1], gonion[0]),
             (ear_bot[1], gonion[0] + 0.006 * s),
             (tragion[1], w_cheek + 0.0012 * s),
             (glab[1], lerp(w_cheek, head_rx, 0.85)),
         ]);
-        let zs = Curve::new(vec![
+        let zs = Curve::level(vec![
             (menton[1], gonion[2] - 0.004 * s),
             (gonion[1], gonion[2]),
             (ear_bot[1], lerp(gonion[2], tragion[2], 0.7) - 0.004 * s),
@@ -487,7 +518,7 @@ impl Form {
         let z_eye_base = cheek[2] + 0.45 * (sellion[2] - cheek[2]);
         let pog = pt("head.chin.pogonion");
         let stom = pt("head.mouth.stomion");
-        let zf = Curve::new(vec![(menton[1], menton[2]), (pog[1], pog[2]), (stom[1], stom[2]), (subnas[1], subnas[2]), (pupil[1], z_eye_base), (sellion[1], sellion[2] - 0.0008 * s), (glab[1], glab[2])]);
+        let zf = Curve::level(vec![(menton[1], menton[2]), (pog[1], pog[2]), (stom[1], stom[2]), (subnas[1], subnas[2]), (pupil[1], z_eye_base), (sellion[1], sellion[2] - 0.0008 * s), (glab[1], glab[2])]);
         let zf_mid = Curve::new(vec![
             (menton[1], menton[2]),
             (pog[1], pog[2]),
@@ -501,7 +532,7 @@ impl Form {
         // the ear's lobe the occiput turns under in one curve to the nape, which lies well forward
         // of it (the skull overhangs the neck).
         let (nape_y, neck_back_z) = nape;
-        let zb = Curve::new(vec![
+        let zb = Curve::level(vec![
             (nape_y, neck_back_z),
             (lerp(nape_y, ear_bot[1], 0.5), lerp(neck_back_z, z_occ, 0.45)),
             (ear_bot[1], lerp(neck_back_z, z_occ, 0.78)),
@@ -516,9 +547,9 @@ impl Form {
         // flat front plane, falling back as the square of the way out (`CHIN_C`) and turning to the
         // jaw's angle squarely (`CHIN_PF`), so that the chin is one broad mound through the chin's
         // sides and the pogonion with no ridge down its middle.
-        let a = Curve::new(vec![(menton[1], CHIN_A), (pog[1], CHIN_A), (stom[1], 0.26), (subnas[1], 0.25), (pupil[1], 0.30), (glab[1], 0.35)]);
-        let c = Curve::new(vec![(menton[1], CHIN_C), (pog[1], CHIN_C), (stom[1], 0.08), (subnas[1], 0.10), (pupil[1], 0.08), (glab[1], 0.05)]);
-        let pf = Curve::new(vec![(menton[1], CHIN_PF), (pog[1], CHIN_PF), (stom[1], 2.00), (subnas[1], 2.50), (pupil[1], 2.20), (glab[1], 1.60)]);
+        let a = Curve::level(vec![(menton[1], CHIN_A), (pog[1], CHIN_A), (stom[1], 0.26), (subnas[1], 0.25), (pupil[1], 0.30), (glab[1], GLAB_A)]);
+        let c = Curve::level(vec![(menton[1], CHIN_C), (pog[1], CHIN_C), (stom[1], 0.08), (subnas[1], 0.10), (pupil[1], 0.08), (glab[1], 0.05)]);
+        let pf = Curve::level(vec![(menton[1], CHIN_PF), (pog[1], CHIN_PF), (stom[1], 2.00), (subnas[1], 2.50), (pupil[1], 2.20), (glab[1], GLAB_PF)]);
         // The bridge's midline profile from the tip to the glabella (ESTIMATE: it leaves the tip's
         // dome 6 % of the protrusion behind its front, with a supratip break 4 % of it under the
         // straight line three tenths of the way up to the sellion) and its half-width (ESTIMATE:
@@ -637,9 +668,9 @@ impl Form {
             zs,
             zf: zs + (b.zf - zs) * pw(1.0 - pw(u, 2.6), 1.0 / 2.6),
             zb: zs - (zs - b.zb) * pw(1.0 - pw(u, 2.0), 0.5),
-            a: b.a,
+            a: lerp(b.a, DOME_A, smooth(0.0, DOME_AT, u)),
             c: b.c,
-            pf: b.pf,
+            pf: lerp(b.pf, 2.0, smooth(0.0, DOME_AT, u)),
             pb: b.pb,
         }
     }
@@ -938,11 +969,11 @@ impl Form {
             self.sellion[1].max(lerp(self.eye_up[1], self.brow_orb[1], 0.35)),
             self.brow_orb[1],
             g,
-            lerp(g, v, 0.18),
-            lerp(g, v, 0.36),
-            lerp(g, v, 0.54),
-            lerp(g, v, 0.72),
-            lerp(g, v, 0.88),
+            lerp(g, v, FORE_ROWS[0]),
+            lerp(g, v, FORE_ROWS[1]),
+            lerp(g, v, FORE_ROWS[2]),
+            lerp(g, v, FORE_ROWS[3]),
+            lerp(g, v, FORE_ROWS[4]),
         ]
     }
 
@@ -1114,17 +1145,23 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
 
     // Row heights by column: level across the face, fanned up to the jaw's angle below the
     // mouth, along the ear at its columns, evenly up the back of the head.
-    let y_back = |r: usize| -> f64 {
-        let top = yf[R_FORE];
-        if r >= R_FORE { yf[r] } else { lerp(nape_y + 0.010 * s, top, (r - R_SUB) as f64 / (R_FORE - R_SUB) as f64) }
-    };
+    // Above the ear (and up the back from the nape) the rows run through the forehead's rows from
+    // its second on by one smooth curve of the row's number, so that their spacing changes a
+    // little from row to row: four rows 4 mm apart over the ear's top under rows 15 mm apart
+    // drew a level band round the head at the temple.
+    let upper_rows = |r0: usize, y0: f64| Curve::new(std::iter::once((r0 as f64, y0)).chain((R_FORE + 1..ROWS).map(|r| (r as f64, yf[r]))).collect());
+    let back_rows = upper_rows(R_SUB, nape_y + 0.010 * s);
+    let side_rows = upper_rows(EAR_R1, ear_top[1]);
+    let y_back = |r: usize| -> f64 { if r > R_FORE { yf[r] } else { back_rows.at(r as f64) } };
     let y_side = |r: usize| -> f64 {
         if r < EAR_R0 {
             lerp(gonion[1] - 0.004 * s, ear_bot[1], pw((r as f64 - R_MENTON as f64) / (EAR_R0 - R_MENTON) as f64, SIDE_ROWS_P))
         } else if r <= EAR_R1 {
             lerp(ear_bot[1], ear_top[1], (r - EAR_R0) as f64 / (EAR_R1 - EAR_R0) as f64)
+        } else if r > R_FORE {
+            yf[r]
         } else {
-            yf[r].max(ear_top[1] + (r - EAR_R1) as f64 * 0.016 * s / (R_BROW - EAR_R1) as f64)
+            side_rows.at(r as f64)
         }
     };
     let row_y_face = |r: usize, c: usize| -> f64 {
