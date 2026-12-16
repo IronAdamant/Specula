@@ -9,6 +9,17 @@ impl Args {
         Args(args)
     }
 
+    /// Whether `--name` was given (it is taken out).
+    pub fn flag(&mut self, name: &str) -> bool {
+        match self.0.iter().position(|a| a == name) {
+            Some(i) => {
+                self.0.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The value after `--name`, if it was given (both are taken out).
     pub fn value(&mut self, name: &str) -> Result<Option<String>, String> {
         let Some(i) = self.0.iter().position(|a| a == name) else { return Ok(None) };
@@ -56,6 +67,7 @@ mod tests {
         assert_eq!(a.number("--subdiv", 0), Ok(1));
         assert_eq!(a.number("--pct", 50), Ok(50));
         assert_eq!(a.list("--mesh").unwrap(), ["Body", "#2"]);
+        assert!(!a.flag("--accept-lean"));
         assert_eq!(a.done(), Err("unknown argument(s): --extra".to_owned()));
         assert!(args(&["--out"]).value("--out").is_err());
         assert!(args(&["--subdiv", "many"]).number("--subdiv", 0).is_err());

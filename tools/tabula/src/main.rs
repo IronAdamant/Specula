@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cargo run -p specula-tabula -- form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
-//! cargo run -p specula-tabula -- form-board --ref PATH.glb [--mesh NAME|#K,...] [--up AXIS] [--turn DEG] --out DIR
+//! cargo run -p specula-tabula -- form-board --ref PATH.glb [--mesh NAME|#K,...] [--up AXIS] [--turn DEG] [--accept-lean] --out DIR
 //! cargo run -p specula-tabula -- form-board --ours male --ref PATH.glb --out DIR
 //! ```
 //!
@@ -18,7 +18,7 @@ const HELP: &str = "\
 tabula: the looking board of the form mend
 
   tabula form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
-  tabula form-board --ref PATH.glb [--mesh NAME|#K,...] [--up AXIS] [--turn DEG] --out DIR
+  tabula form-board --ref PATH.glb [--mesh NAME|#K,...] [--up AXIS] [--turn DEG] [--accept-lean] --out DIR
   tabula form-board --ours male --ref PATH.glb --out DIR
       The same clay pictures (front, three quarters, side, back; head, trunk, hand, knee, foot)
       and exact level-cut numbers for a body of ours and for a reference model read from a GLB,

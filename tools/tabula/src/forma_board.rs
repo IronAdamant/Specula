@@ -23,6 +23,8 @@ use specula_corpus::{ansur, Body, Sex};
 use specula_model::homo::forma::{self, BodyStyleOverrides};
 use specula_model::homo::{self, Homo};
 
+use specula_core::json::Json;
+
 use crate::cli;
 use pictura::{Camera, Clay, Row, Tile};
 use sectio::Figure;
@@ -31,7 +33,7 @@ const HELP: &str = "\
 tabula form-board: the same clay pictures and cut numbers for a body of ours and a reference
 
   tabula form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
-  tabula form-board --ref PATH.glb [--mesh NAME|#K,...] [--up +x|-x|+y|-y|+z|-z] [--turn 0|90|180|270] --out DIR
+  tabula form-board --ref PATH.glb [--mesh NAME|#K,...] [--up +x|-x|+y|-y|+z|-z] [--turn 0|90|180|270] [--accept-lean] --out DIR
   tabula form-board --ours male --ref PATH.glb [...] --out DIR
 
   --ours     our body, built through specula_model::homo::forma (anime: the female body, anime style)
@@ -42,6 +44,9 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
   --mesh     which of its meshes (numbers from the list, or names), at most 16 (default: the one
              with the most triangles)
   --up/--turn  the file's up axis and a turn about up, when the guess (longest axis; toes ahead) is wrong
+  --accept-lean  cut a figure whose toes are more than 2 deg from a quarter turn, or whose axis
+             (ankles to head) is more than 2 deg from the vertical, as it stands, the angle said;
+             without it (or --turn) such a figure is refused
 
 Writes figure.png (front, three quarters, side, back at one scale: stature 700 px), head.png,
 close.png (trunk, hand, knee, foot), cuts.tsv and INDEX.txt; with both, board-*.png side by side,
@@ -83,6 +88,60 @@ impl Brought {
     }
 }
 
+/// Why a figure is not brought to the convention: a code, the words, and the numbers behind it
+/// (AGENTS rule 5). Written out as one JSON object.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    pub code: &'static str,
+    pub message: String,
+    pub numbers: Vec<(&'static str, f64)>,
+}
+
+impl Refused {
+    fn new(code: &'static str, message: String, numbers: &[(&'static str, f64)]) -> Refused {
+        Refused { code, message, numbers: numbers.to_vec() }
+    }
+    /// The number named `name`.
+    #[cfg(test)]
+    fn number(&self, name: &str) -> Option<f64> {
+        self.numbers.iter().find(|(n, _)| *n == name).map(|&(_, v)| v)
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut pairs = vec![("code".to_owned(), Json::from(self.code)), ("message".to_owned(), Json::from(self.message.as_str()))];
+        pairs.extend(self.numbers.iter().map(|&(n, v)| (n.to_owned(), Json::from(v))));
+        write!(f, "{}", Json::obj(pairs))
+    }
+}
+
+impl From<Refused> for String {
+    fn from(r: Refused) -> String {
+        r.to_string()
+    }
+}
+
+/// How far (degrees) the toes may point from a quarter turn, and the body's axis from the
+/// vertical, before a figure is refused (unless `--turn` or `--accept-lean` is given).
+pub const LEAN_LIMIT_DEG: f64 = 2.0;
+
+/// The heights (fractions of stature) of the body's axis: the ankles' middle and the head's.
+const AXIS_ANKLES: f64 = 0.08;
+const AXIS_HEAD: f64 = 0.93;
+
+/// The middle of a level cut's extent, `(x, z)`, or `None` where the cut is empty.
+fn middle_of_cut(fig: &Figure, y: f64) -> Option<[f64; 2]> {
+    let segs = sectio::cut(fig, y);
+    let pts: Vec<[f64; 2]> = segs.iter().flat_map(|s| [s[0], s[1]]).collect();
+    let ext = |k: usize| {
+        let lo = pts.iter().map(|p| p[k]).fold(f64::MAX, f64::min);
+        let hi = pts.iter().map(|p| p[k]).fold(f64::MIN, f64::max);
+        (lo + hi) * 0.5
+    };
+    (!pts.is_empty()).then(|| [ext(0), ext(1)])
+}
+
 /// A proper rotation that takes the axis `a` to +Y.
 fn up_to_y(p: [f64; 3], a: Axis) -> [f64; 3] {
     let [x, y, z] = p;
@@ -117,9 +176,16 @@ fn runs_both_ways(fig: &Figure, y: f64) -> usize {
 /// Brings a figure to our convention: +Y up, facing +Z, its lowest point on the floor (`y = 0`),
 /// the head's midline at `x = 0`, the vertical through the ankles at `z = 0`, metres. Says
 /// what it did. `up` and `turn` (quarter turns about up) replace the guesses when given.
-pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>) -> Result<Brought, String> {
+///
+/// Turns are whole quarter turns only, so a figure whose toes point more than
+/// [`LEAN_LIMIT_DEG`] from a quarter turn, or whose axis (the ankles' middle at 0.08 of stature
+/// to the head's at 0.93) leans more than that from the vertical, is refused, unless `turn` is
+/// told or `accept_lean` is given: then the angle is left in and said in the notes (which the
+/// caption, the INDEX and the table's header carry).
+pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>, accept_lean: bool) -> Result<Brought, Refused> {
+    let empty = || Refused::new("no_vertices", "the figure has no vertices".to_owned(), &[]);
     let mut notes = Vec::new();
-    let (lo, hi) = fig.bounds().ok_or("the figure has no vertices")?;
+    let (lo, hi) = fig.bounds().ok_or_else(empty)?;
     // Up: as told, or the longest axis.
     let axis = match up {
         Some(a) => {
@@ -137,7 +203,7 @@ pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>) -> Result<Bro
     }
     if up.is_none() {
         // Which end is up: two feet at the floor, one head at the crown.
-        let (lo, hi) = fig.bounds().ok_or("the figure has no vertices")?;
+        let (lo, hi) = fig.bounds().ok_or_else(empty)?;
         let s0 = hi[1] - lo[1];
         let (foot, crown) = (runs_both_ways(&fig, lo[1] + 0.03 * s0), runs_both_ways(&fig, hi[1] - 0.03 * s0));
         let flip = crown >= 2 && foot == 1;
@@ -154,7 +220,7 @@ pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>) -> Result<Bro
         });
     }
     // Units: a person is between 0.3 and 3 metres.
-    let (lo, hi) = fig.bounds().ok_or("the figure has no vertices")?;
+    let (lo, hi) = fig.bounds().ok_or_else(empty)?;
     let tall = hi[1] - lo[1];
     let unit = if tall > 300.0 {
         notes.push(format!("{tall:.0} tall: read as millimetres"));
@@ -172,63 +238,107 @@ pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>) -> Result<Bro
         *p = [p[0] * unit, (p[1] - lo[1]) * unit, p[2] * unit];
     }
     let stature = tall * unit;
-    // Facing: as told, or where the toes point from the ankles.
+    // Facing: as told, or where the toes point from the ankles. The middle of a cut's extent:
+    // through the soles it lies ahead of the ankles, since a foot reaches further forward of the
+    // ankle than its heel does behind.
+    let toes = match (middle_of_cut(&fig, 0.01 * stature), middle_of_cut(&fig, AXIS_ANKLES * stature)) {
+        (Some(f), Some(a)) => {
+            let d = [f[0] - a[0], f[1] - a[1]];
+            (d[0].hypot(d[1]) >= 0.005 * stature).then_some(d)
+        }
+        _ => None,
+    };
     let quarters = match turn {
         Some(q) => {
             notes.push(format!("turned {} deg about up as told", q * 90));
             q
         }
-        None => {
-            // The middle of a cut's extent: through the soles it lies ahead of the ankles,
-            // since a foot reaches further forward of the ankle than its heel does behind.
-            let middle = |h: f64| {
-                let segs = sectio::cut(&fig, h * stature);
-                let pts: Vec<[f64; 2]> = segs.iter().flat_map(|s| [s[0], s[1]]).collect();
-                let ext = |k: usize| {
-                    let lo = pts.iter().map(|p| p[k]).fold(f64::MAX, f64::min);
-                    let hi = pts.iter().map(|p| p[k]).fold(f64::MIN, f64::max);
-                    (lo + hi) * 0.5
+        None => match toes {
+            Some(d) => {
+                // The quarter turn that takes the toes' direction nearest to +Z.
+                let q = if d[1].abs() >= d[0].abs() {
+                    if d[1] > 0.0 { 0 } else { 2 }
+                } else if d[0] > 0.0 {
+                    3
+                } else {
+                    1
                 };
-                (!pts.is_empty()).then(|| [ext(0), ext(1)])
-            };
-            match (middle(0.01), middle(0.08)) {
-                (Some(f), Some(a)) => {
-                    let d = [f[0] - a[0], f[1] - a[1]];
-                    if d[0].hypot(d[1]) < 0.005 * stature {
-                        notes.push("facing not found (toes not ahead of the ankles): left as stored".to_owned());
-                        0
-                    } else {
-                        // The quarter turn that takes the toes' direction to +Z.
-                        let q = if d[1].abs() >= d[0].abs() {
-                            if d[1] > 0.0 { 0 } else { 2 }
-                        } else if d[0] > 0.0 {
-                            3
-                        } else {
-                            1
-                        };
-                        notes.push(if q == 0 {
-                            format!("facing +Z as stored (toes {:.3} of stature ahead)", d[1] / stature)
-                        } else {
-                            format!("facing was {}: turned {} deg about up", ["+Z", "-X", "-Z", "+X"][q as usize], q * 90)
-                        });
-                        q
-                    }
-                }
-                _ => {
-                    notes.push("facing not found (no feet): left as stored".to_owned());
-                    0
-                }
+                notes.push(if q == 0 {
+                    format!("facing +Z as stored (toes {:.3} of stature ahead)", d[1] / stature)
+                } else {
+                    format!("facing was {}: turned {} deg about up", ["+Z", "-X", "-Z", "+X"][q as usize], q * 90)
+                });
+                q
             }
-        }
+            None => {
+                notes.push(if middle_of_cut(&fig, 0.01 * stature).is_some() {
+                    "facing not found (toes not ahead of the ankles): left as stored".to_owned()
+                } else {
+                    "facing not found (no feet): left as stored".to_owned()
+                });
+                0
+            }
+        },
     };
     for p in &mut fig.positions {
         *p = turn_y(*p, quarters);
     }
+    // What is left of the toes' angle after the quarter turn: degrees from +Z, toward +X.
+    let toe_off = toes.map(|d| {
+        let t = turn_y([d[0], 0.0, d[1]], quarters);
+        t[0].atan2(t[2]).to_degrees()
+    });
     // Midline: the middle of the head's cut.
     let head = sectio::level(&fig, 0.93 * stature);
     let dx = head.whole.map_or(0.0, |[a, b]| (a + b) * 0.5);
     for p in &mut fig.positions {
         p[0] -= dx;
+    }
+    // The body's axis: from the ankles' middle to the head's; how far it leans from the vertical.
+    let lean = match (middle_of_cut(&fig, AXIS_ANKLES * stature), middle_of_cut(&fig, AXIS_HEAD * stature)) {
+        (Some(a), Some(h)) => {
+            let rise = (AXIS_HEAD - AXIS_ANKLES) * stature;
+            let (dx, dz) = (h[0] - a[0], h[1] - a[1]);
+            Some((dx.hypot(dz).atan2(rise).to_degrees(), dx.atan2(rise).to_degrees(), dz.atan2(rise).to_degrees()))
+        }
+        _ => None,
+    };
+    let waived = if turn.is_some() {
+        Some("--turn told")
+    } else if accept_lean {
+        Some("--accept-lean")
+    } else {
+        None
+    };
+    if let Some((off, side, fwd)) = lean {
+        let said = format!("axis ankles to head {off:.1} deg from vertical ({side:+.1} toward +x, {fwd:+.1} toward +z)");
+        if off > LEAN_LIMIT_DEG {
+            let Some(why) = waived else {
+                return Err(Refused::new(
+                    "off_vertical",
+                    format!("{said}: more than {LEAN_LIMIT_DEG} deg; the tables would cut it slanted (give --accept-lean to cut it as it stands)"),
+                    &[("lean_deg", off), ("toward_x_deg", side), ("toward_z_deg", fwd), ("limit_deg", LEAN_LIMIT_DEG)],
+                ));
+            };
+            notes.push(format!("{said}: LEFT IN, not corrected ({why})"));
+        } else {
+            notes.push(said);
+        }
+    }
+    if let Some(off) = toe_off {
+        let said = format!("toes {off:+.1} deg from +Z (toward +x) after the quarter turn");
+        if off.abs() > LEAN_LIMIT_DEG {
+            let Some(why) = waived else {
+                return Err(Refused::new(
+                    "off_quarter_turn",
+                    format!("{said}: more than {LEAN_LIMIT_DEG} deg; turns are whole quarter turns (give --turn or --accept-lean to cut it as it stands)"),
+                    &[("toe_angle_deg", off), ("limit_deg", LEAN_LIMIT_DEG)],
+                ));
+            };
+            notes.push(format!("{said}: LEFT IN, not corrected ({why})"));
+        } else {
+            notes.push(said);
+        }
     }
     // The ankles' vertical: the middle of the two legs where they are slimmest above the feet.
     let mut best: Option<(f64, f64)> = None;
@@ -534,6 +644,7 @@ struct Request {
     mesh: Vec<String>,
     up: Option<Axis>,
     turn: Option<i32>,
+    accept_lean: bool,
     out: PathBuf,
 }
 
@@ -564,34 +675,35 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
             _ => return Err(format!("--turn takes 0, 90, 180 or 270, not {s:?}")),
         },
     };
+    let accept_lean = args.flag("--accept-lean");
     let out = args.value("--out")?.map(PathBuf::from).ok_or("--out DIR is needed")?;
     args.done()?;
     if which.is_none() && refr.is_none() {
         return Err("give --ours, --ref or both".to_owned());
     }
-    if refr.is_none() && (!mesh.is_empty() || up.is_some() || turn.is_some()) {
-        return Err("--mesh, --up and --turn are for --ref".to_owned());
+    if refr.is_none() && (!mesh.is_empty() || up.is_some() || turn.is_some() || accept_lean) {
+        return Err("--mesh, --up, --turn and --accept-lean are for --ref".to_owned());
     }
     if which.is_none() && (pct.is_some() || build.is_some()) {
         return Err("--pct and --build are for --ours".to_owned());
     }
-    Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refr, mesh, up, turn, out })
+    Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refr, mesh, up, turn, accept_lean, out })
 }
 
 fn model_of_ours(o: &Ours) -> Result<Model, String> {
     let (fig, about) = build_ours(o)?;
-    let brought = bring(fig, None, None)?;
+    let brought = bring(fig, None, None, false)?;
     let clay = pictura::clay(&brought.fig);
     Ok(Model { label: format!("ours {}", o.which), about, brought, clay, meshes: Vec::new() })
 }
 
-fn model_of_ref(path: &Path, mesh: &[String], up: Option<Axis>, turn: Option<i32>) -> Result<Model, String> {
+fn model_of_ref(path: &Path, mesh: &[String], up: Option<Axis>, turn: Option<i32>, accept_lean: bool) -> Result<Model, String> {
     let glb = lectio::open(path)?;
     let meshes: Vec<String> = glb.instances.iter().enumerate().map(|(i, m)| m.line(i)).collect();
     let picks = glb.pick(mesh)?;
     let (fig, mut notes) = glb.figure(&picks)?;
     notes.extend(glb.notes.iter().take(8).cloned());
-    let brought = bring(fig, up, turn)?;
+    let brought = bring(fig, up, turn, accept_lean)?;
     let clay = pictura::clay(&brought.fig);
     let name = path.file_stem().map_or_else(|| "reference".to_owned(), |s| s.to_string_lossy().into_owned());
     let picked: Vec<String> = picks.iter().map(|&i| format!("#{i} {:?}", glb.instances[i].mesh_name)).collect();
@@ -622,7 +734,7 @@ pub fn main(args: cli::Args) -> i32 {
 fn run(req: &Request) -> Result<(), String> {
     std::fs::create_dir_all(&req.out).map_err(|e| format!("{}: {e}", req.out.display()))?;
     let ours = req.ours.as_ref().map(model_of_ours).transpose()?;
-    let refr = req.refr.as_ref().map(|p| model_of_ref(p, &req.mesh, req.up, req.turn)).transpose()?;
+    let refr = req.refr.as_ref().map(|p| model_of_ref(p, &req.mesh, req.up, req.turn, req.accept_lean)).transpose()?;
     let mut written = Vec::new();
     let notes = match (&ours, &refr) {
         (Some(o), Some(r)) => board(o, r, &req.out, &mut written)?,
@@ -673,7 +785,7 @@ mod tests {
 
     #[test]
     fn a_figure_in_our_convention_is_left_as_it_is() {
-        let b = bring(standing(), None, None).unwrap();
+        let b = bring(standing(), None, None, false).unwrap();
         assert!((b.stature - 1.75).abs() < 1e-12);
         assert_eq!(b.notes[0], "up +Y as stored");
         assert!(b.notes[1].starts_with("facing +Z as stored"), "{:?}", b.notes);
@@ -686,10 +798,10 @@ mod tests {
 
     #[test]
     fn a_figure_lying_turned_and_in_centimetres_is_brought_to_the_convention() {
-        let want = bring(standing(), None, None).unwrap();
+        let want = bring(standing(), None, None, false).unwrap();
         // Up along +Z, toes toward +X (a proper turn), in centimetres, and moved away.
         let lying = moved(&standing(), |[x, y, z]| [z * 100.0 + 3.0, x * 100.0 - 7.0, y * 100.0 + 11.0]);
-        let b = bring(lying, None, None).unwrap();
+        let b = bring(lying, None, None, false).unwrap();
         assert!(b.notes.iter().any(|n| n.contains("centimetres")), "{:?}", b.notes);
         assert!(b.notes[0].starts_with("up was +Z"), "{:?}", b.notes);
         assert!((b.stature - 1.75).abs() < 1e-9);
@@ -700,15 +812,66 @@ mod tests {
         }
         // Upside down is found from the feet.
         let headstand = moved(&standing(), |[x, y, z]| [x, -y, -z]);
-        let b = bring(headstand, None, None).unwrap();
+        let b = bring(headstand, None, None, false).unwrap();
         assert!(b.notes[0].starts_with("up was -Y"), "{:?}", b.notes);
         assert!((b.fig.bounds().unwrap().1[1] - 1.75).abs() < 1e-12);
         // What is told is done, and said.
-        let told = bring(moved(&standing(), |[x, y, z]| [-x, y, -z]), Some(Axis { index: 1, negative: false }), Some(2)).unwrap();
+        let told = bring(moved(&standing(), |[x, y, z]| [-x, y, -z]), Some(Axis { index: 1, negative: false }), Some(2), false).unwrap();
         assert!(told.notes[0].contains("as told") && told.notes[1].contains("180"), "{:?}", told.notes);
         for (p, q) in told.fig.positions.iter().zip(&want.fig.positions) {
             assert!((p[2] - q[2]).abs() < 1e-12);
         }
+    }
+
+    /// `f` turned by `deg` about the axis `k` (0 X, 1 Y, 2 Z), right-handed.
+    fn turned(f: &Figure, k: usize, deg: f64) -> Figure {
+        let (s, c) = deg.to_radians().sin_cos();
+        moved(f, |[x, y, z]| match k {
+            0 => [x, c * y - s * z, s * y + c * z],
+            1 => [c * x + s * z, y, -s * x + c * z],
+            _ => [c * x - s * y, s * x + c * y, z],
+        })
+    }
+
+    #[test]
+    fn a_figure_off_a_quarter_turn_is_refused_or_its_angle_said() {
+        // 30 deg about up: turns are whole quarter turns, so the cut would be slanted.
+        let r = bring(turned(&standing(), 1, 30.0), None, None, false).err().expect("refused");
+        assert_eq!(r.code, "off_quarter_turn", "{r}");
+        let a = r.number("toe_angle_deg").unwrap();
+        assert!((20.0..40.0).contains(&a.abs()), "{r}");
+        assert!(r.to_string().starts_with("{\"code\":\"off_quarter_turn\""), "{r}");
+        // Accepted, it is cut as it stands and the angle is said (caption, INDEX and table header
+        // all carry the notes).
+        let b = bring(turned(&standing(), 1, 30.0), None, None, true).unwrap();
+        assert!(b.notes.iter().any(|n| n.starts_with("toes ") && n.contains("LEFT IN") && n.contains("--accept-lean")), "{:?}", b.notes);
+        let about = sectio::tsv(&[], &b.notes);
+        assert!(about.contains(&format!("toes {a:+.1} deg from +Z")), "{about}");
+        // A told turn is taken as the person's word, and the angle still said.
+        let t = bring(turned(&standing(), 1, 30.0), None, Some(0), false).unwrap();
+        assert!(t.notes.iter().any(|n| n.contains("LEFT IN") && n.contains("--turn told")), "{:?}", t.notes);
+        // Within the limit it is said, not refused.
+        let small = bring(turned(&standing(), 1, 1.0), None, None, false).unwrap();
+        assert!(small.notes.iter().any(|n| n.starts_with("toes ") && !n.contains("LEFT IN")), "{:?}", small.notes);
+        // The figure as it is: no angle at all.
+        let plain = bring(standing(), None, None, false).unwrap();
+        assert!(plain.notes.iter().any(|n| n == "toes +0.0 deg from +Z (toward +x) after the quarter turn"), "{:?}", plain.notes);
+        assert!(plain.notes.iter().any(|n| n.starts_with("axis ankles to head 0.0 deg")), "{:?}", plain.notes);
+    }
+
+    #[test]
+    fn a_figure_off_the_vertical_is_refused_or_its_angle_said() {
+        // 8 deg about Z: leaning sideways.
+        let r = bring(turned(&standing(), 2, 8.0), None, None, false).err().expect("refused");
+        assert_eq!(r.code, "off_vertical", "{r}");
+        let a = r.number("lean_deg").unwrap();
+        assert!((6.0..10.0).contains(&a), "{r}");
+        let b = bring(turned(&standing(), 2, 8.0), None, None, true).unwrap();
+        assert!(b.notes.iter().any(|n| n.starts_with("axis ankles to head") && n.contains("LEFT IN")), "{:?}", b.notes);
+        // 8 deg about X: leaning forward.
+        let f = bring(turned(&standing(), 0, 8.0), None, None, false).err().expect("refused");
+        assert_eq!(f.code, "off_vertical", "{f}");
+        assert!(f.number("toward_z_deg").unwrap().abs() > 6.0, "{f}");
     }
 
     /// A reference model is never in this repository: the test reads one only when
@@ -719,7 +882,7 @@ mod tests {
             println!("skipped: SPECULA_FORM_REF_GLB names no GLB (reference models are never in this repository)");
             return;
         };
-        let m = model_of_ref(Path::new(&path), &[], None, None).unwrap();
+        let m = model_of_ref(Path::new(&path), &[], None, None, false).unwrap();
         let s = m.brought.stature;
         assert!((1.3..2.2).contains(&s), "stature {s}: {:?}", m.brought.notes);
         // Two feet at the floor, one head at the crown, toes ahead of the ankles.
@@ -771,5 +934,8 @@ mod tests {
         assert!(a(&["--ref", "a.glb", "--mesh", &many, "--out", "x"]).is_err());
         let r = a(&["--ref", "a.glb", "--up", "-z", "--turn", "270", "--out", "x"]).unwrap();
         assert_eq!((r.up, r.turn), (Some(Axis { index: 2, negative: true }), Some(3)));
+        assert!(!r.accept_lean);
+        assert!(a(&["--ref", "a.glb", "--accept-lean", "--out", "x"]).unwrap().accept_lean);
+        assert!(a(&["--ours", "male", "--accept-lean", "--out", "x"]).is_err());
     }
 }
