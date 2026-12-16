@@ -1734,9 +1734,7 @@ pub mod tests {
         // A long weak band (36 pixels 5 deg past), a short strong spike (2 pixels at 80 deg,
         // a speck), and a small strong place (4 pixels at 30 deg) that is listed.
         let mut rows = vec![vec![Some(0.0); 40]; 9];
-        for c in 2..38 {
-            rows[1][c] = Some(5.0);
-        }
+        rows[1][2..38].fill(Some(5.0));
         rows[4][30] = Some(80.0);
         rows[4][31] = Some(80.0);
         for (j, c) in [(7, 5), (7, 6), (8, 5), (8, 6)] {
@@ -1766,12 +1764,8 @@ pub mod tests {
             rows[2][c] = Some(10.0);
             rows[2][39 - c] = Some(10.0);
         }
-        for c in 25..31 {
-            rows[6][c] = Some(6.0);
-        }
-        for c in 18..22 {
-            rows[8][c] = Some(20.0);
-        }
+        rows[6][25..31].fill(Some(6.0));
+        rows[8][18..22].fill(Some(20.0));
         let m = grid(&rows);
         let found = places(&m, &excess(&m, &[], Slack::DEFAULT), 3.0);
         assert_eq!(found.len(), 4, "{found:?}");

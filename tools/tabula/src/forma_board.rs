@@ -841,8 +841,7 @@ fn write_turning(measured: &Model, refs: &[Model], how: &How, t: Turning, dir: &
     // The body's spans of x at each row's height, of each figure (the arms and hands are the rest),
     // unless they are taken in.
     let spans = |m: &Model| body_spans(&m.brought.fig, m.brought.stature, how.span, l);
-    let (ours_spans, refs_spans): (Option<Vec<Vec<[f64; 2]>>>, Vec<Vec<Vec<[f64; 2]>>>) =
-        if t.arms { (None, Vec::new()) } else { (Some(spans(measured)), refs.iter().map(spans).collect()) };
+    let (ours_spans, refs_spans): (Option<Spans>, Vec<Spans>) = if t.arms { (None, Vec::new()) } else { (Some(spans(measured)), refs.iter().map(spans).collect()) };
     let mut views = Vec::with_capacity(3);
     for view in flexus::View::ALL {
         let rs = refs.iter().map(|r| map_of(r, view)).collect::<Result<Vec<_>, String>>()?;
@@ -923,12 +922,15 @@ fn write_turning(measured: &Model, refs: &[Model], how: &How, t: Turning, dir: &
     Ok(flexus::total_lines(&views, &ref_labels).into_iter().map(|l| format!("turning: {l}")).collect())
 }
 
+/// Each row's spans of `x` (metres) that are the body ([`body_spans`]).
+type Spans = Vec<Vec<[f64; 2]>>;
+
 /// The spans of `x` (metres) that are the body at each of the turning map's rows: the cut's run
 /// that holds the midline (the trunk, the neck and head), or with none the run nearest the midline
 /// on each side (the legs), as the board's sections tell them ([`sectio::Level`]). What lies
 /// outside them is an arm or a hand held away from the body; an arm that touches the trunk or a
 /// hand that touches a thigh is in the same run, and counted as the body's.
-fn body_spans(fig: &Figure, stature: f64, span: sectio::Span, l: f64) -> Vec<Vec<[f64; 2]>> {
+fn body_spans(fig: &Figure, stature: f64, span: sectio::Span, l: f64) -> Spans {
     (0..flexus::rows_of(span, l))
         .map(|j| {
             let lv = sectio::level(fig, (span.from + (j as f64 + 0.5) * l * 0.5) * stature);
