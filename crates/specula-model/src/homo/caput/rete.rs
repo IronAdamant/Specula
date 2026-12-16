@@ -1583,6 +1583,17 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
                 R_UPPER => 0.4 * JAW_UPPER[c],
                 _ => 0.0,
             };
+            // On the side (from column 9 to the ring) the jaw's share fades up over the mouth's
+            // rows, as the ramus' cover runs up toward the ear, instead of stopping at the stomion's
+            // row: a stop there folded the side's columns when the jaw opened (ESTIMATE of ours, by
+            // looking at the jaw-open clay).
+            let side_fade = match r {
+                R_STOM => 0.55,
+                R_UPPER_V => 0.30,
+                R_UPPER => 0.12,
+                _ => 0.0,
+            };
+            let jw = jw.max(JAW_ACROSS[c] * side_fade * smooth((SIDE_C0 - 2) as f64, (SIDE_C0 + 1) as f64, c as f64));
             let nw = if r <= R_POG && c > EAR_C0 { 0.12 } else { 0.0 };
             *w = [nw, 1.0 - nw - jw, jw];
         }
