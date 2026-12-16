@@ -564,6 +564,10 @@ enum Relief {
 
 /// The subdivided body before the relief, and what the relief and the rest of the build read.
 struct Subdivided {
+    /// The cage's control points as they were subdivided (after the pins' pre-compensation),
+    /// by cage id: the seam probe reads the cage's own rings from them.
+    #[cfg(test)]
+    cage: Vec<D3>,
     mesh: BodyQuadMesh,
     places: caelatura::ReliefPlaces,
     /// The pinned cage vertices of both halves (their ids are kept at every level).
@@ -651,6 +655,8 @@ fn subdivided_body(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyS
     // Pure Catmull-Clark subdivided output — zero post-subdivision landmark vertex snapping!
     let mesh = full_cage.subdivide(subdiv);
     Ok(Subdivided {
+        #[cfg(test)]
+        cage: full_cage.verts.iter().map(|v| v.pos).collect(),
         mesh,
         places: half.places,
         pins: pins.iter().map(|&(vid, _)| vid).collect(),
@@ -3618,7 +3624,7 @@ fn build_half_body(
         .clamp(0.62, 0.86);
     let thigh_r_raw = round("thigh_circumference")? * style.limb_slender;
     let lower_thigh_r_raw = round("lower_thigh_circumference")? * style.limb_slender;
-    let knee_ring = build_leg_and_foot(
+    let (knee_ring, thigh_top) = build_leg_and_foot(
         &mut mesh,
         leg_r0,
         sk,
@@ -3677,6 +3683,8 @@ fn build_half_body(
         r_neck: 0.5 * (nb_rz + 0.6 * chest_rz),
         y_r11,
         y_r12,
+        trunk_low: [tgid[0], tgid[1], tgid[2]],
+        thigh_top,
     };
 
     Ok(HalfBodyCage { mesh, pins, seam_y_bounds, hand_l, places })
@@ -3754,7 +3762,7 @@ fn build_leg_and_foot(
     malleoli_rx_raw: f64,
     inner_x: f64,
     skin_c: Rgba,
-) -> [usize; 12] {
+) -> ([usize; 12], [[usize; 12]; 2]) {
     // Ring angles matching `r0[0..12]` order (inner-front -> inner -> inner-back -> back -> outer -> front):
     // (dx_coeff along +X lateral, dz_coeff along +Z forward).
     const LEG_ANG: [f64; 12] = [
@@ -4056,11 +4064,15 @@ fn build_leg_and_foot(
     // The ring at the knee's own station (`sk.knee`, stations[3]), the relief's knee seam.
     const KNEE_STATION: usize = 3;
     let mut knee_ring = [usize::MAX; 12];
+    let mut thigh_top = [prev, [usize::MAX; 12]];
     for (i, st) in stations.iter().enumerate() {
         let unit = sec_pts(st.sec, st.prof);
         let r = ctrl[i + 1] / ring_tape_after(&unit, subdiv).max(1e-9);
         let pts = unit.map(|p| [p[0] * r, p[1] * r]);
         let cur = push_ring(mesh, [st.at[0] + st.dx * r, st.at[2] + st.dz * r], st.at[1], &pts, false, st.wgt, st.v);
+        if i == 0 {
+            thigh_top[1] = cur;
+        }
         if i == KNEE_STATION {
             knee_ring = cur;
         }
@@ -4211,7 +4223,7 @@ fn build_leg_and_foot(
         let tu1 = LEG_U0 + (LEG_U1 - LEG_U0) * ((k + 1) as f64 / 5.0);
         extrude_quad_tube(mesh, base_q, &rings, skin_c, fw, [tu0, tu1], [0.042, 0.020]);
     }
-    knee_ring
+    (knee_ring, thigh_top)
 }
 
 // =================================================================================================

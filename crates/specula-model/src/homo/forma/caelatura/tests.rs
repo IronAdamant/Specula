@@ -12,6 +12,8 @@ use super::*;
 use crate::homo::{self, Homo, Surface};
 use crate::nervus::inspect::check_skeleton_alignment;
 
+mod labrum;
+
 fn typical(sex: Sex) -> Homo {
     Homo::new(&Body::typical(sex), &homo::SHAPING)
 }
@@ -66,6 +68,31 @@ fn the_falloff_is_one_at_its_centre_and_zero_at_its_edge() {
     assert!((falloff(0.5) - 0.421_875).abs() < 1e-15);
 }
 
+/// The lead's ruling 9: with the bands off and no form, the stage returns the mesh bit for bit,
+/// on the typical man and woman at levels 1 and 2: the stage's own output, and the body as built
+/// with the stage on against the body built without it.
+#[test]
+fn with_no_band_and_no_form_the_stage_returns_the_mesh_bit_for_bit() {
+    let style = BodyStyleOverrides::default();
+    for sex in [Sex::Male, Sex::Female] {
+        let man = typical(sex);
+        for level in [1u32, 2] {
+            let mut sd = subdivided(&man, level);
+            let before: Vec<[u64; 3]> = sd.mesh.verts.iter().map(|v| bits(v.pos)).collect();
+            let stats = apply(&mut sd.mesh, &sd.places, level);
+            assert_eq!(stats, ReliefStats::default(), "{sex:?} L{level}: the stage did work: {stats:?}");
+            let moved = sd.mesh.verts.iter().zip(&before).filter(|(v, b)| bits(v.pos) != **b).count();
+            assert_eq!(moved, 0, "{sex:?} L{level}: the stage moved {moved} vertices");
+            let on = built(&man, level, &style, Relief::On);
+            let off = built(&man, level, &style, Relief::Skipped);
+            assert_eq!(on.body.positions.len(), off.body.positions.len());
+            let differ = on.body.positions.iter().zip(&off.body.positions).filter(|(a, b)| a.map(f32::to_bits) != b.map(f32::to_bits)).count();
+            assert_eq!(differ, 0, "{sex:?} L{level}: {differ} vertices differ between the stage on and skipped");
+            assert_eq!(on.body.tris, off.body.tris, "{sex:?} L{level}: the triangles differ");
+        }
+    }
+}
+
 /// T1: the pins and the head, bit for bit, at levels 1 and 2, on the typical man and woman; and a
 /// vertex that is mostly the head's is given no band even where a band's other gate would let it.
 #[test]
@@ -75,7 +102,7 @@ fn t1_the_relief_leaves_every_pin_and_every_head_vertex_bit_for_bit() {
         for level in [1u32, 2] {
             let mut sd = subdivided(&man, level);
             let before: Vec<D3> = sd.mesh.verts.iter().map(|v| v.pos).collect();
-            let stats = apply(&mut sd.mesh, &sd.places, level);
+            let stats = apply_with(&mut sd.mesh, &sd.places, level, Bands::On);
             assert!(stats.in_bands > 0, "{sex:?} L{level}: no vertex in any band");
             assert!(!sd.pins.is_empty(), "{sex:?} L{level}: no pins");
             for &vid in &sd.pins {
@@ -152,7 +179,7 @@ fn t3_the_relief_is_mirror_symmetric() {
         for level in [1u32, 2] {
             let mut sd = subdivided(&man, level);
             let before: Vec<D3> = sd.mesh.verts.iter().map(|v| v.pos).collect();
-            apply(&mut sd.mesh, &sd.places, level);
+            apply_with(&mut sd.mesh, &sd.places, level, Bands::On);
             let twins = mirror_twins(&before);
             let relief: Vec<D3> = sd.mesh.verts.iter().zip(&before).map(|(v, &p)| sub(v.pos, p)).collect();
             let (mut pairs, mut worst, mut moved_pairs) = (0usize, 0.0f64, 0usize);
@@ -292,7 +319,7 @@ fn t8_the_fairing_clamp_is_never_met_on_the_typical_bodies() {
         let man = typical(sex);
         for level in [0u32, 1, 2] {
             let mut sd = subdivided(&man, level);
-            let stats = apply(&mut sd.mesh, &sd.places, level);
+            let stats = apply_with(&mut sd.mesh, &sd.places, level, Bands::On);
             eprintln!(
                 "T8 {sex:?} L{level}: {} in bands, largest fairing {:.2} mm, {:.2} of its clamp, {} at the clamp",
                 stats.in_bands,

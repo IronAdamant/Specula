@@ -5,6 +5,8 @@
 //! and the pins' rule (1.2, 1.3), the base normals (1.4), the mirror (2.5), and a Taubin pair on
 //! the normal component in a band round each of four seams a side (section 4): the leg's root,
 //! the arm's root, the knee and the neck's base. No form and no sizing loop yet (builds 2 and 3).
+//! **The bands are switched off** (the lead's ruling 9 after build 1): with no band and no form
+//! the stage returns the mesh as it got it; the operator is kept, and run by its own tests.
 //!
 //! It writes positions only, along each vertex's base normal; weights, UVs, tags and colours stay.
 //! Deterministic: f64 only, every loop in index order, neighbours in ascending id, Jacobi updates
@@ -41,6 +43,13 @@ pub(super) struct ReliefPlaces {
     /// The heights of the trunk's rows 11 and 12 (the neck band's width is half their spacing).
     pub(super) y_r11: f64,
     pub(super) y_r12: f64,
+    /// The trunk's rows 0, 1 and 2, columns 0 to 10, and the thigh's first two rings under the
+    /// leg's first ring (`T0` and the first station's): the rings either side of the leg's root,
+    /// read by the seam's probe.
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the seam's probe"))]
+    pub(super) trunk_low: [[usize; COLS]; 3],
+    #[cfg_attr(not(test), allow(dead_code, reason = "read by the seam's probe"))]
+    pub(super) thigh_top: [[usize; 12]; 2],
 }
 
 /// What one pass of the stage did, for its tests.
@@ -291,9 +300,31 @@ fn fair(p0: &[D3], nbrs: &[Vec<usize>], n0: &[D3], b: &[(f64, f64)], pairs: usiz
     (s, stats)
 }
 
+/// Whether the four seam-fairing bands run (section 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bands {
+    Off,
+    #[cfg_attr(not(test), allow(dead_code, reason = "the operator's own tests run the bands; the stage does not"))]
+    On,
+}
+
+/// The lead's ruling 9 (FORM_MEND_RELIEF, "After build 1"): the bands are switched off. Fairing
+/// kept the seams' height (a Taubin pair keeps the cage's own wavelength) and made hip flexion's
+/// least area stretch fail; the seams are mended in the cage (ruling 8). The operator and its
+/// tube tests stay; the stage with no band and no form returns the mesh bit for bit.
+const SEAM_BANDS: Bands = Bands::Off;
+
 /// The stage, on the subdivided mesh of level `level` (FORM_MEND_RELIEF 4.3, build 1: steps 1
 /// and 2). Writes positions only.
 pub(super) fn apply(mesh: &mut BodyQuadMesh, places: &ReliefPlaces, level: u32) -> ReliefStats {
+    apply_with(mesh, places, level, SEAM_BANDS)
+}
+
+/// The stage with the bands as `with` says (its tests run them on).
+fn apply_with(mesh: &mut BodyQuadMesh, places: &ReliefPlaces, level: u32, with: Bands) -> ReliefStats {
+    if with == Bands::Off {
+        return ReliefStats::default();
+    }
     let bands = bands(mesh, places);
     let b = band_weights(mesh, &bands);
     if b.iter().all(|&(w, _)| w <= 0.0) {
