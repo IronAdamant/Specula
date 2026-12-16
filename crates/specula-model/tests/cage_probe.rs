@@ -157,6 +157,49 @@ pub fn cage_table(sex: Sex) -> String {
     out
 }
 
+/// The side's columns (FORM_MEND 3.4): on every row from the jaw's angle to the brow, the two
+/// columns between the face's last column (9) and the ring column (12) lie on the head's convex
+/// side, outward of the chord from column 9 to the ring in the row's plane, neither on it (a column
+/// at its neighbours' mean, which carries each row's own depth across) nor far out of it. The
+/// bounds are ESTIMATES of ours from the typical man and woman (measured 2026-12-17: 0.25 to 4.95 mm).
+const SIDE_BULGE_MIN: f64 = 0.0002;
+const SIDE_BULGE_MAX: f64 = 0.0060;
+
+#[test]
+fn the_side_columns_lie_outward_of_their_neighbours_chord() {
+    for sex in [Sex::Male, Sex::Female] {
+        let (g, _) = cage_grid(sex);
+        assert_eq!(g[ROWS - 3].len(), 19, "{sex:?}: the head has 19 columns a half");
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (r, row) in g.iter().enumerate().take(26).skip(4) {
+            let (Some(a), Some(b)) = (row[9], row[12]) else {
+                panic!("{sex:?}: row {r} lacks column 9 or the ring");
+            };
+            // Outward in the row's plane: the chord's normal in (x, z) pointing away from the midline.
+            let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+            let l = (dx * dx + dz * dz).sqrt().max(1e-9);
+            let mut n = (-dz / l, dx / l);
+            if n.0 < 0.0 {
+                n = (-n.0, -n.1);
+            }
+            for c in [10, 11] {
+                let p = row[c].unwrap_or_else(|| panic!("{sex:?}: row {r} lacks side column {c}"));
+                let d = (p[0] - a[0]) * n.0 + (p[2] - a[2]) * n.1;
+                lo = lo.min(d);
+                hi = hi.max(d);
+                assert!(
+                    (SIDE_BULGE_MIN..=SIDE_BULGE_MAX).contains(&d),
+                    "{sex:?}: row {r} column {c} lies {:.2} mm outward of the chord from column 9 to the ring (allowed {:.1} to {:.1})",
+                    d * 1e3,
+                    SIDE_BULGE_MIN * 1e3,
+                    SIDE_BULGE_MAX * 1e3
+                );
+            }
+        }
+        eprintln!("{sex:?}: the side's columns lie {:.2} to {:.2} mm outward of the chord", lo * 1e3, hi * 1e3);
+    }
+}
+
 #[test]
 fn cage_probe_writes_its_tables_when_asked() {
     let Ok(dir) = std::env::var("SPECULA_CAGE_PROBE") else {
