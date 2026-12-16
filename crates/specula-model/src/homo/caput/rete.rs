@@ -32,7 +32,7 @@ use super::*;
 /// Columns a half on the head (`0` front midline .. `COLS - 1` back midline).
 pub(super) const COLS: usize = 17;
 /// Rows from the collar (`0`) to the crown ring (`ROWS - 1`).
-pub(super) const ROWS: usize = 27;
+pub(super) const ROWS: usize = 29;
 /// Rows that keep the collar's columns: the collar, the middle of the neck, the throat.
 const NECK_ROWS: usize = 3;
 const NECK_COLS: usize = HEAD_COLLAR_COLS;
@@ -58,17 +58,23 @@ const R_LOWER: usize = 8;
 const R_STOM: usize = 9;
 const R_UPPER: usize = 10;
 const R_SUBNAS: usize = 12;
-const R_TIP: usize = 13;
+/// Two rows under the nose's tip: the columella's front and the nostrils (a third of the way up
+/// to the tip), the lobule's underside and the wings' middle (two thirds).
+const R_NOS_LO: usize = 13;
+const R_NOS_HI: usize = 14;
+const R_TIP: usize = 15;
 /// The row through the cheek's apex and the column there; the row level with the zygion.
-const R_CHEEK: usize = 14;
+const R_CHEEK: usize = 16;
 const R_CHEEK_C: usize = 7;
-const R_ZYG: usize = 15;
-const R_EYE_LO: usize = 16;
-const R_EYE: usize = 17;
-const R_EYE_UP: usize = 18;
-const R_SELLION: usize = 19;
-const R_ORBIT: usize = 20;
-const R_BROW: usize = 21;
+const R_ZYG: usize = 17;
+const R_EYE_LO: usize = 18;
+const R_EYE: usize = 19;
+const R_EYE_UP: usize = 20;
+const R_SELLION: usize = 21;
+const R_ORBIT: usize = 22;
+const R_BROW: usize = 23;
+/// The forehead's first row.
+const R_FORE: usize = R_BROW + 1;
 /// The eye's patch: columns `EYE_C0..=EYE_C1`, rows `R_EYE_LO..=R_EYE_UP` (a ring of 12).
 const EYE_C0: usize = 3;
 const EYE_C1: usize = 7;
@@ -79,6 +85,41 @@ const EAR_R0: usize = 11;
 const EAR_R1: usize = 19;
 /// The mouth's corner column on the stomion row.
 const CORNER_C: usize = 4;
+
+/// The nose's shares (FORM_MEND 3.2; every one an ESTIMATE of ours, set by looking at the clay
+/// pictures beside the reference heads): the two rows under the tip, a share of the tip's rise
+/// above the subnasale.
+const NOS_LO_AT: f64 = 0.35;
+const NOS_HI_AT: f64 = 0.70;
+/// The columns at the nose's rows, shares of the wing's half-breadth (column 3 is the wing's
+/// landmark itself).
+const NOSE_COL1: f64 = 0.22;
+const NOSE_COL2: f64 = 0.62;
+/// The face beside the nose falls back by this share of the tip's protrusion.
+const RECESS: f64 = 0.33;
+/// The soft maximum's width where the nose meets the face (m at a 230 mm head).
+const NOSE_SOFT: f64 = 0.0015;
+/// The lobule: its depth (share of the protrusion), half-width (of the wing's half-breadth) and
+/// reach below and above the tip (of the tip's rise).
+const LOB_RZ: f64 = 0.42;
+const LOB_RX: f64 = 0.62;
+const LOB_RY_DOWN: f64 = 0.80;
+const LOB_RY_UP: f64 = 0.60;
+/// The columella: its length (of the rise), half-width (of the wing's half-breadth) and how far
+/// forward it reaches (of the protrusion).
+const COL_LEN: f64 = 0.50;
+const COL_W: f64 = 0.20;
+const COL_REACH: f64 = 0.85;
+/// The wing: its outline across (of the wing's half-breadth), its middle's height and its reach
+/// below and above (of the rise), its rim behind the subnasale and its depth in front of the rim
+/// (of the protrusion).
+const WING_IN: f64 = 0.34;
+const WING_OUT: f64 = 1.02;
+const WING_Y: f64 = 0.05;
+const WING_RY_DOWN: f64 = 0.25;
+const WING_RY_UP: f64 = 0.85;
+const WING_BACK: f64 = 0.12;
+const WING_RZ: f64 = 0.30;
 
 /// The number of quads of the open `+X` half (no neck cap), counted from the grid's data.
 pub(super) const fn open_half_quads() -> usize {
@@ -126,6 +167,12 @@ fn gauss(t: f64) -> f64 {
 #[inline]
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
+}
+
+/// A soft maximum of `a` and `b`, rounded over a width `k` (`max` when they are far apart).
+#[inline]
+fn smax(a: f64, b: f64, k: f64) -> f64 {
+    0.5 * (a + b + ((a - b) * (a - b) + k * k).sqrt())
 }
 
 /// A monotone piecewise-cubic curve through knots (Fritsch-Carlson tangents: no overshoot
@@ -326,8 +373,8 @@ struct Form {
     c: Curve,
     pf: Curve,
     // The nose's profile on the midline and its half-width.
-    nose_z: Curve,
-    nose_w: Curve,
+    dorsum: Curve,
+    dorsum_w: Curve,
     pb: f64,
     z_crown: f64,
     // Feature amounts, derived from the base at the named points (see `Form::new`).
@@ -424,10 +471,20 @@ impl Form {
         let a = Curve::new(vec![(menton[1], 0.32), (stom[1], 0.26), (subnas[1], 0.25), (pupil[1], 0.30), (glab[1], 0.35)]);
         let c = Curve::new(vec![(menton[1], 0.05), (stom[1], 0.08), (subnas[1], 0.10), (pupil[1], 0.08), (glab[1], 0.05)]);
         let pf = Curve::new(vec![(menton[1], 1.35), (stom[1], 1.60), (subnas[1], 2.10), (pupil[1], 2.20), (glab[1], 1.60)]);
-        let nose_z = Curve::new(vec![(subnas[1], subnas[2]), (tip[1], tip[2]), (sellion[1], sellion[2]), (glab[1], glab[2])]);
-        let nose_w = Curve::new(vec![
-            (subnas[1], ala[0] * 1.08),
-            (tip[1], ala[0] * 0.82),
+        // The bridge's midline profile from the tip to the glabella (ESTIMATE: it leaves the tip's
+        // dome 6 % of the protrusion behind its front, with a supratip break 4 % of it under the
+        // straight line three tenths of the way up to the sellion) and its half-width (ESTIMATE:
+        // 0.85 of the wing's half-breadth at the tip, the nose's side walls sloping to the face, then
+        // the root's half-width at the sellion).
+        let pp = (tip[2] - subnas[2]).max(0.004);
+        let dorsum = Curve::new(vec![
+            (tip[1], tip[2] - 0.06 * pp),
+            (lerp(tip[1], sellion[1], 0.30), lerp(tip[2], sellion[2], 0.30) - 0.04 * pp),
+            (sellion[1], sellion[2]),
+            (glab[1], glab[2]),
+        ]);
+        let dorsum_w = Curve::new(vec![
+            (tip[1], ala[0] * 0.85),
             (sellion[1], (lm.nose_root * 0.50).min(eye_in[0] * 0.50)),
             (glab[1], eye_in[0] * 0.75),
         ]);
@@ -471,8 +528,8 @@ impl Form {
             a,
             c,
             pf,
-            nose_z,
-            nose_w,
+            dorsum,
+            dorsum_w,
             pb: lm.head_square.clamp(2.0, 2.4),
             z_crown: zs_cran,
             brow_h: 0.0,
@@ -570,26 +627,16 @@ impl Form {
         let (x, y) = (p[0], p[1]);
         let front = smooth(0.0, 0.25 * self.head_rx, p[2] - self.zs.at(y.min(self.glab[1])));
         let mut d = [0.0; 3];
-        // Nose: a wedge from the sellion to the tip, widening to the wings; its height is the
-        // midline profile above the base, its section (1 - u^2)^1.3 across its half-width (a rounded ridge).
-        if y > self.subnas[1] && y < self.glab[1] {
-            let a = self.nose_z.at(y) - self.zf.at(y);
-            let wn = self.nose_w.at(y).max(0.004 * s);
-            let u = x / wn;
-            if a > 0.0 && u < 1.0 {
-                let b = pw(1.0 - u * u, 1.3);
-                d[2] += a * b * front;
-            }
-        }
-        // The nose's wings: two rounded lobes beside the tip, low on the nose, standing out of the
-        // cheek (ESTIMATE: 5.5 mm high, 5 mm across and 6 mm up and down, centred three quarters
-        // of the way out to the wing's landmark, a third of the way up from the subnasale to the tip);
-        // the fit carries the wing's outer edge to its landmark.
+        // Beside the nose, from its base up to its tip, the face falls back round the upper jaw so
+        // that the wing stands out of the cheek with a groove behind it (the barrel below carries
+        // it under the nose's base). ESTIMATE of ours, by looking (the library has no depth
+        // for the alar crease): a third of the tip's protrusion, 7 mm on the typical man, from a third of the wing's half-breadth out to 1.15 of
+        // it, easing back by 2.8 of it so that the cheekbone's swell keeps its own place.
         {
-            let (xw, yw) = (0.75 * self.ala[0], lerp(self.subnas[1], self.tip[1], 0.33));
-            let (qx, qy) = ((x - xw) / (0.005 * s), (y - yw) / (0.006 * s));
-            let t2 = qx * qx + qy * qy;
-            d[2] += 0.0055 * s * dmath::exp_f64(-t2) * front;
+            let a = self.ala[0].max(0.008 * s);
+            let across = smooth(0.30 * a, 1.15 * a, x) * (1.0 - smooth(1.6 * a, 2.8 * a, x));
+            let up = smooth(self.m_up[1], self.subnas[1] + 0.003 * s, y) * (1.0 - smooth(self.tip[1], self.tip[1] + 0.010 * s, y));
+            d[2] -= RECESS * self.nose_p() * across * up * front;
         }
         // Brow ridge: a soft, level bar over each eye, from beside the root of the nose (which
         // stays a shallow saddle) to past the pupil, fading toward the brow's outer end
@@ -628,14 +675,91 @@ impl Form {
             d[2] -= self.socket_d * dmath::exp_f64(-t2) * front;
         }
         // Lips' barrel: from above the mouth curves back from the midline to the corners (the
-        // teeth behind it), from the nose's base to the chin.
+        // teeth behind it), from the chin up to the upper lip, handing over to the recess beside the
+        // nose across the upper lip (a sharp hand-over at the nose's base drew a ledge across the
+        // cheek); past the corners it eases out within half the mouth's half-breadth (ESTIMATE),
+        // where the face's own planes turn back.
         {
             let q = x / self.corner[0].max(0.008 * s);
-            let v = smooth(self.pog[1], self.sublab[1], y) * (1.0 - smooth(self.subnas[1], self.subnas[1] + 0.006 * s, y));
-            let fall = gauss((q - 1.0).max(0.0) / 0.8);
+            let v = smooth(self.pog[1], self.sublab[1], y) * (1.0 - smooth(self.m_up[1], self.subnas[1] + 0.003 * s, y));
+            let fall = gauss((q - 1.0).max(0.0) / 0.45);
             d[2] -= self.barrel_k * q * q * fall * v * front;
         }
+        // The nose (FORM_MEND 3.2), last, over the face as it stands: the bridge's ridge, the tip's
+        // lobule, the columella and two wings, each a smooth top joined to the face and to each
+        // other by a soft maximum (so the wing meets the cheek in a groove, not a fold).
+        if y > self.subnas[1] - 0.004 * s && y < self.glab[1] && x < 1.6 * self.ala[0] {
+            let face_z = p[2] + d[2];
+            let top = self.nose_top(x, y, face_z);
+            if top.is_finite() {
+                d[2] += (smax(face_z, top, NOSE_SOFT * s) - face_z) * front;
+            }
+        }
         d
+    }
+
+    /// The tip's protrusion in front of the subnasale (`nose.tip` less `face.subnasale` in depth).
+    fn nose_p(&self) -> f64 {
+        (self.tip[2] - self.subnas[2]).max(0.004 * self.s)
+    }
+
+    /// The nose's top surface's depth at `(x, y)`, the face there being at `face_z`: the highest of
+    /// the bridge (a ridge on the face), the lobule round the tip, the columella under it and the
+    /// wing (each `-inf` off its own outline). Sizes from the named points: the protrusion `P`, the
+    /// wing's half-breadth `A` (`nose.ala`), the tip's rise `H` above the subnasale; every share is
+    /// an ESTIMATE of ours set by looking at the clay pictures beside the reference heads.
+    fn nose_top(&self, x: f64, y: f64, face_z: f64) -> f64 {
+        let s = self.s;
+        let (pp, a, h) = (self.nose_p(), self.ala[0].max(0.006 * s), (self.tip[1] - self.subnas[1]).max(0.004 * s));
+        let mut top = f64::NEG_INFINITY;
+        // The bridge: the midline's profile over the face, a rounded ridge `(1 - u^2)^1.2` across
+        // its half-width, from the glabella down to the tip, where it is the nose's side walls, and
+        // fading out under the tip over 45 % of its rise (ESTIMATE) into the nose's underside.
+        if y > self.tip[1] - 0.45 * h {
+            let under = smooth(self.tip[1] - 0.45 * h, self.tip[1], y);
+            let rise = (self.dorsum.at(y) - self.zf.at(y)) * under;
+            let u = x / self.dorsum_w.at(y).max(0.003 * s);
+            if rise > 0.0 && u < 1.0 {
+                top = top.max(face_z + rise * pw(1.0 - u * u, 1.2));
+            }
+        }
+        // The lobule: a rounded dome whose front is the tip, `LOB_RX` of the wing's half-breadth
+        // across, reaching `LOB_RY_DOWN` of the tip's rise below it and `LOB_RY_UP` above it.
+        {
+            let rz = LOB_RZ * pp;
+            let qx = x / (LOB_RX * a);
+            let qy = (y - self.tip[1]) / (if y < self.tip[1] { LOB_RY_DOWN } else { LOB_RY_UP } * h);
+            let q = 1.0 - qx * qx - qy * qy;
+            if q > 0.0 {
+                top = top.max(self.tip[2] - rz + rz * q.sqrt());
+            }
+        }
+        // The columella: a narrow ridge from the subnasale forward and up under the lobule, nearly
+        // level where it leaves the lip.
+        {
+            let t = (y - self.subnas[1]) / (COL_LEN * h);
+            let u = x / (COL_W * a);
+            if (0.0..=1.0).contains(&t) && u < 1.0 {
+                let mid = self.subnas[2] + COL_REACH * pp * (1.0 - pw(1.0 - t, 2.5));
+                top = top.max(mid - 0.10 * pp * u * u);
+            }
+        }
+        // The wing: a full lobe (a superellipse, of power 4 across and 2.5 up and down, so its side
+        // stands nearly upright) beside the tip, its outline from
+        // `WING_IN` to just past the wing's landmark across and from just below the subnasale to
+        // two thirds of the tip's rise, standing `WING_RZ` of the protrusion in front of its rim,
+        // which lies `WING_BACK` of it behind the subnasale.
+        {
+            let (xw, rx) = (0.5 * (WING_IN + WING_OUT) * a, 0.5 * (WING_OUT - WING_IN) * a);
+            let yw = self.subnas[1] + WING_Y * h;
+            let qx = ((x - xw) / rx).abs();
+            let qy = ((y - yw) / (if y < yw { WING_RY_DOWN } else { WING_RY_UP } * h)).abs();
+            let q = 1.0 - pw(qx, 4.0) - pw(qy, 2.5);
+            if q > 0.0 {
+                top = top.max(self.subnas[2] - WING_BACK * pp + WING_RZ * pp * pw(q, 0.4));
+            }
+        }
+        top
     }
 
     /// The head's surface (base, features and fit) at azimuth `theta` and height `y`.
@@ -689,7 +813,7 @@ impl Form {
     /// rows (the chin, the mouth, the nose's base and tip, the cheek, the eye and the brow), so
     /// that a column runs smoothly up the face and never zigzags from row to row.
     fn column_curves(&self, yf: &[f64; ROWS]) -> Vec<Curve> {
-        let keys = [R_POG, R_STOM, R_SUBNAS, R_TIP, R_CHEEK, R_EYE, R_BROW];
+        let keys = [R_POG, R_STOM, R_SUBNAS, R_NOS_LO, R_NOS_HI, R_TIP, R_CHEEK, R_EYE, R_BROW];
         (0..FRONT_COLS).map(|c| Curve::new(keys.iter().map(|&r| (yf[r], self.front_xs(r, yf[r])[c])).collect())).collect()
     }
 
@@ -711,6 +835,8 @@ impl Form {
             self.m_up[1],
             lerp(self.m_up[1], self.subnas[1], 0.5),
             self.subnas[1],
+            lerp(self.subnas[1], self.tip[1], NOS_LO_AT),
+            lerp(self.subnas[1], self.tip[1], NOS_HI_AT),
             self.tip[1],
             self.row_cheek_y(),
             self.row_zygion_y(),
@@ -757,10 +883,13 @@ impl Form {
             xs
         };
         let a = self.ala[0];
-        // Under the nose: the wing at column 1, the cheek beside it at column 2.
-        let nose = |c1: f64| {
-            let mut xs = [0.0, c1, a * 1.45, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-            settle(&mut xs, 3, gap);
+        // Under the nose and up to its tip: the columella's edge (column 1), the nostril's outer
+        // edge and the wing's middle (2), the wing's widest point (3, `nose.ala`), the cheek beside
+        // the wing (4, the eye's column): so each column runs nearly straight from the chin up past
+        // the eye (a column that bulged out at the nose's rows drew a band across the cheek).
+        let nose = {
+            let mut xs = [0.0, NOSE_COL1 * a, NOSE_COL2 * a, a, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            settle(&mut xs, 4, gap);
             xs
         };
         let brow = [0.0, self.brow_in[0], 0.5 * (self.brow_in[0] + ei), ei, 0.5 * (ei + px), self.brow_pk[0], 0.5 * (px + eo), eo, self.brow_out[0], lerp(self.brow_out[0], self.head_rx, 0.62), self.head_rx];
@@ -782,16 +911,8 @@ impl Form {
         match r {
             0..=R_SUBLAB => chin,
             R_LOWER..=R_UPPER => mouth,
-            11 => mix(&mouth, &nose(a), 0.5),
-            R_SUBNAS => nose(a),
-            R_TIP => {
-                // The tip's side (column 1) on the lobule's dome, the wing beside it (column 2).
-                // The cheek's columns (3 on) stay where the nose's base puts them.
-                let mut xs = nose(a);
-                xs[1] = 0.45 * a;
-                xs[2] = 0.95 * a;
-                xs
-            }
+            11 => mix(&mouth, &nose, 0.5),
+            R_SUBNAS..=R_TIP => nose,
             R_CHEEK => {
                 let mut xs = eye;
                 xs[R_CHEEK_C] = self.cheek[0];
@@ -800,7 +921,7 @@ impl Form {
             R_ZYG..=R_SELLION => eye,
             R_ORBIT => mix(&eye, &brow, 0.6),
             R_BROW => brow,
-            22 => mix(&brow, &fore, 0.55),
+            R_FORE => mix(&brow, &fore, 0.55),
             _ => fore,
         }
     }
@@ -902,8 +1023,8 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     // Row heights by column: level across the face, fanned up to the jaw's angle below the
     // mouth, along the ear at its columns, evenly up the back of the head.
     let y_back = |r: usize| -> f64 {
-        let top = yf[22];
-        if r >= 22 { yf[r] } else { lerp(nape_y + 0.010 * s, top, (r - R_SUB) as f64 / (22 - R_SUB) as f64) }
+        let top = yf[R_FORE];
+        if r >= R_FORE { yf[r] } else { lerp(nape_y + 0.010 * s, top, (r - R_SUB) as f64 / (R_FORE - R_SUB) as f64) }
     };
     let y_side = |r: usize| -> f64 {
         if r < EAR_R0 {
@@ -911,7 +1032,7 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         } else if r <= EAR_R1 {
             lerp(ear_bot[1], ear_top[1], (r - EAR_R0) as f64 / (EAR_R1 - EAR_R0) as f64)
         } else {
-            yf[r].max(ear_top[1] + (r - EAR_R1) as f64 * 0.008 * s)
+            yf[r].max(ear_top[1] + (r - EAR_R1) as f64 * 0.016 * s / (R_BROW - EAR_R1) as f64)
         }
     };
     let row_y_face = |r: usize, c: usize| -> f64 {
@@ -1227,7 +1348,7 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     }
     let in_eye = |c: usize, r: usize| (EYE_C0..EYE_C1).contains(&c) && (R_EYE_LO..R_EYE_UP).contains(&r);
     let in_ear = |c: usize, r: usize| (EAR_C0..EAR_C1).contains(&c) && (EAR_R0..EAR_R1).contains(&r);
-    let in_nostril = |c: usize, r: usize| c == 0 && r == R_SUBNAS;
+    let in_nostril = |c: usize, r: usize| c == 1 && r == R_SUBNAS;
     for r in R_SUB..ROWS - 1 {
         for c in 0..COLS - 1 {
             if in_eye(c, r) || in_ear(c, r) || in_nostril(c, r) {
@@ -1238,17 +1359,19 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         }
     }
 
-    // --- Feature 0: columella, wings and the recessed closed nostril (replaces c = 0, r = 12).
+    // --- Feature 0: the nostril, an opening in the nose's underside between the columella
+    // (column 1) and the wing's rim (column 2), from the sill (the subnasale's row) forward to the
+    // lobule (the row above): a rim a little inside its edge and a floor that goes up into the nose
+    // (ESTIMATE: 30 % of the tip's rise, 3.8 mm on the typical man), so that from below it shades as
+    // a nostril and from the front it is hidden under the lobule.
     {
-        let outer = [gid[R_SUBNAS][0], gid[R_SUBNAS][1], gid[R_TIP][1], gid[R_TIP][0]];
+        let outer = [gid[R_SUBNAS][1], gid[R_SUBNAS][2], gid[R_NOS_LO][2], gid[R_NOS_LO][1]];
         let op = outer.map(|id| mesh.verts[id].pos);
         let ouv = outer.map(|id| mesh.verts[id].uv);
         let bilerp_p = |u: f64, v: f64| lerp3(lerp3(op[0], op[1], u), lerp3(op[3], op[2], u), v);
         let bilerp_uv = |u: f64, v: f64| lerp2(lerp2(ouv[0], ouv[1], u), lerp2(ouv[3], ouv[2], u), v);
-        let h_ala = (op[3][1] - op[0][1]).abs().max(0.005 * s);
-        let d_ala = (op[3][2] - op[0][2]).abs().max(0.005 * s);
-        let w_ala = (op[1][0] - op[0][0]).abs().max(0.005 * s);
-        let rim_uv_params: [(f64, f64); 4] = [(0.24, 0.16), (0.78, 0.16), (0.74, 0.58), (0.26, 0.58)];
+        let rise = (form.tip[1] - form.subnas[1]).abs().max(0.005 * s);
+        let rim_uv_params: [(f64, f64); 4] = [(0.18, 0.22), (0.80, 0.22), (0.78, 0.74), (0.20, 0.74)];
         let mut n_rim = [0usize; 4];
         let mut n_deep = [0usize; 4];
         let rim_col = lerp_c(skin_c, DEFAULT_SOCKET, 0.28);
@@ -1256,16 +1379,12 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         for k in 0..4 {
             let (u, v) = rim_uv_params[k];
             let mut pr = bilerp_p(u, v);
-            pr[0] = pr[0].max(0.20 * w_ala);
-            pr[1] -= 0.05 * h_ala;
-            pr[2] -= 0.08 * d_ala;
+            pr[1] += 0.04 * rise;
             n_rim[k] = mesh.push_vert(QVert::with_uv(pr, rim_col, [0.0, 1.0, 0.0], bilerp_uv(u, v)));
-            let ud = 0.50 + (u - 0.50) * 0.58;
-            let vd = 0.37 + (v - 0.37) * 0.58;
+            let ud = 0.50 + (u - 0.50) * 0.55;
+            let vd = 0.48 + (v - 0.48) * 0.55;
             let mut pd = bilerp_p(ud, vd);
-            pd[0] = pd[0].max(0.24 * w_ala);
-            pd[1] += 0.16 * h_ala;
-            pd[2] -= 0.12 * d_ala;
+            pd[1] += 0.30 * rise;
             n_deep[k] = mesh.push_vert(QVert::with_uv(pd, deep_col, [0.0, 1.0, 0.0], bilerp_uv(ud, vd)));
         }
         for k in 0..4 {
@@ -1523,7 +1642,7 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         (gid[R_EYE_UP][5], eye_up),
         (gid[R_EYE][EYE_C1], eye_out),
         (gid[R_EYE_LO][5], eye_lo),
-        (gid[R_SUBNAS][1], form.ala),
+        (gid[R_SUBNAS][3], form.ala),
         (gid[R_STOM][CORNER_C], corner),
         (gid[R_POG][3], form.chin_side),
         (gid[R_MENTON][10], form.gonion),

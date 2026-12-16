@@ -118,9 +118,11 @@ fn male_female_and_anime_heads_meet_all_geometric_invariants() {
     let head_m1 = caput::build(&lm_m, 1);
     check_head_invariants("male_subdiv0", &lm_m, &head_m0);
     check_head_invariants("male_subdiv1", &lm_m, &head_m1);
-    // Taken again for the form mend's grid (FORM_MEND 3.1): the closed cage at most 1,200 quads
-    // (2,400 triangles; 2,364 now, 1,112 before), each subdivision four times as many.
-    assert!(head_m0.head.tris.len() >= 2000 && head_m0.head.tris.len() <= 2400, "LOD0 tris: {}", head_m0.head.tris.len());
+    // Taken again for the form mend's grid (FORM_MEND 3.1; the lead raised the ceiling to 1,400 quads
+    // for the nose and the lips on 2026-12-17): the closed cage at most 1,400 quads
+    // (2,800 triangles; 2,364 before the nose's two rows, 1,112 before the mend), each subdivision
+    // four times as many.
+    assert!(head_m0.head.tris.len() >= 2000 && head_m0.head.tris.len() <= 2800, "LOD0 tris: {}", head_m0.head.tris.len());
     assert_eq!(head_m1.head.tris.len(), 4 * head_m0.head.tris.len(), "LOD1 tris");
 
     // Deterministic across 2 runs.
