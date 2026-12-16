@@ -136,7 +136,7 @@ mod playtest_engine;
 #[cfg(feature = "agent")]
 mod procgen_tools;
 #[cfg(feature = "agent")]
-mod nodes_view;
+pub mod nodes_view;
 pub mod project;
 #[cfg(feature = "agent")]
 mod project_engine;

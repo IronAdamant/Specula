@@ -533,6 +533,26 @@ impl Engine {
                 let aspect = spec.width as f32 / spec.height.max(1) as f32;
                 (sight::auto_camera_2d(&self.world, spec.ortho, aspect), source("auto"), None)
             }
+            // Semantic map zoom / anomaly auto-framing for `sight_nodes` pictures without explicit eye/target.
+            _ if spec.overlays.nodes.as_ref().is_some_and(|o| o.modern.is_some()) => {
+                let o = spec.overlays.nodes.as_ref().expect("nodes overlay");
+                let data = o.modern.as_ref().expect("modern data");
+                let model = self
+                    .world
+                    .find_path(&o.entity)
+                    .ok()
+                    .and_then(|id| self.world.get(id))
+                    .map_or(Mat4::IDENTITY, |e| e.model());
+                let cam = crate::nodes_view::zoom::solve_auto_camera(
+                    data,
+                    o.ask.zoom,
+                    o.ask.region.as_deref(),
+                    o.ask.focus_anomaly,
+                    model,
+                    o.ask.auto_fov_y_deg,
+                );
+                (cam, source("nodes_zoom"), None)
+            }
             // Auto-framing fits the main cluster: what it leaves out is named in the packet
             // (`camera.framing`), so an agent knows to frame it explicitly.
             _ => {

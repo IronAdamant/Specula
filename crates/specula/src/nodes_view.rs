@@ -147,6 +147,16 @@ pub struct Ask {
     pub show_skeleton: bool,
     /// Draw visual anatomical measurement spans (`show_calipers: true`).
     pub show_calipers: bool,
+    /// Semantic map zoom level (`macro` | `region` | `micro`).
+    pub zoom: Option<zoom::ZoomLevel>,
+    /// Canonical anatomical region name (`face`, `eyes`, `hand_l`, `head_snout`, ...).
+    pub region: Option<String>,
+    /// Optional 0-based index into `anomalies` to focus at `micro` zoom.
+    pub focus_anomaly: Option<usize>,
+    /// Requested image width/height/fov for auto-framed `picture` calls without explicit `eye`/`target`.
+    pub auto_width: u32,
+    pub auto_height: u32,
+    pub auto_fov_y_deg: Option<f32>,
     /// Set by [`fit`] where the answer was cut to its ceiling: (the ceiling, bytes; the
     /// `max_nodes` and `max_links` asked).
     pub trimmed: Option<(usize, usize, usize)>,
@@ -159,6 +169,9 @@ pub struct Picture {
     pub form: String,
     /// How a node's label reads in the picture (the answer keeps full names either way).
     pub labels: LabelWords,
+    /// Pack primary frame + up to `K` (`0..=4`) triggered anomaly `micro` close-up tiles into one
+    /// `<= 2048x2048` contact sheet PNG.
+    pub auto_closeups: u8,
 }
 
 /// A label's words in the picture: `short` (`"332 menton"`: the index and the name's last
@@ -189,7 +202,7 @@ pub struct View {
 }
 
 const KEYS: &[&str] = &[
-    "recipe", "params", "seed", "part", "kinds", "bone", "prefix", "max_nodes", "max_links", "response_format", "eye", "target", "fov_y_deg", "ortho", "width", "height", "picture", "pose", "live_pose", "show_skeleton", "show_calipers",
+    "recipe", "params", "seed", "part", "kinds", "bone", "prefix", "max_nodes", "max_links", "response_format", "eye", "target", "fov_y_deg", "ortho", "width", "height", "picture", "pose", "live_pose", "show_skeleton", "show_calipers", "zoom", "region", "focus_anomaly",
 ];
 
 /// Every kind of node, in the words [`kind_word`] gives and [`kind_of`] reads.
@@ -281,6 +294,29 @@ impl Ask {
                 Some(crate::tools::num_in(o, "height_m", 0.01..=1.0e5)?.ok_or("'ortho' needs 'height_m': metres of the view's height")?)
             }
         };
+        let zoom = match word(args, "zoom", 16)?.as_deref() {
+            None => None,
+            Some(z) => Some(zoom::ZoomLevel::parse(z).ok_or_else(|| format!("'zoom' is one of {}", zoom::ZOOM_LEVELS.join(", ")))?),
+        };
+        let region = word(args, "region", 32)?;
+        if let Some(ref r) = region {
+            if !zoom::is_known_region(r) {
+                return Err(format!("unknown 'region' '{}'", crate::bounds::echo(r)));
+            }
+        }
+        let focus_anomaly = match args.get("focus_anomaly") {
+            None | Some(Json::Null) => None,
+            Some(v) => match v.as_u64() {
+                Some(n) if (n as usize) < specula_model::nervus::anomalies::MAX_ANOMALIES => Some(n as usize),
+                _ => return Err(format!("'focus_anomaly' must be a whole number from 0 to {}", specula_model::nervus::anomalies::MAX_ANOMALIES - 1)),
+            },
+        };
+        let pic_auto_closeups = args
+            .get("picture")
+            .and_then(|p| p.get("auto_closeups"))
+            .and_then(Json::as_u64)
+            .unwrap_or(0);
+        let auto_frame_requested = zoom.is_some() || region.is_some() || focus_anomaly.is_some() || pic_auto_closeups > 0;
         let (width, height) = (size(args, "width", 960)?, size(args, "height", 540)?);
         let view = match (eye, target) {
             (Some(eye), Some(target)) => {
@@ -296,6 +332,7 @@ impl Ask {
                 }
                 Some(View { camera, width, height, model: Mat4::IDENTITY })
             }
+            (None, None) if auto_frame_requested && ortho.is_none() => None,
             (None, None) if fov.is_none() && ortho.is_none() && args.get("width").is_none() && args.get("height").is_none() => None,
             _ => return Err("a camera needs both 'eye' and 'target' (with 'fov_y_deg' or 'ortho', 'width' and 'height' optional)".into()),
         };
@@ -338,7 +375,7 @@ impl Ask {
         let picture = match args.get("picture").filter(|v| !v.is_null()) {
             None => None,
             Some(p) => {
-                check_keys(p, "'picture'", &[&["entity", "form", "labels", "show_skeleton", "show_calipers", "live_pose"]])?;
+                check_keys(p, "'picture'", &[&["entity", "form", "labels", "show_skeleton", "show_calipers", "live_pose", "auto_closeups"]])?;
                 let entity = word(p, "entity", MAX_PATH)?.ok_or("'picture' needs 'entity': the path of a model entity built from this recipe (e.g. /man)")?;
                 let form = word(p, "form", 16)?.unwrap_or_else(|| "clay".into());
                 if !FORMS.contains(&form.as_str()) {
@@ -350,6 +387,13 @@ impl Ask {
                     Some("index") => LabelWords::Index,
                     Some(_) => return Err(format!("'picture.labels' is one of {}", LABEL_WORDS.join(", "))),
                 };
+                let auto_closeups = match p.get("auto_closeups") {
+                    None | Some(Json::Null) => 0u8,
+                    Some(v) => match v.as_u64() {
+                        Some(n) if n <= 4 => n as u8,
+                        _ => return Err("'picture.auto_closeups' must be a whole number from 0 to 4".into()),
+                    },
+                };
                 if let Some(v) = crate::tools::bool_arg(p, "show_skeleton")? {
                     show_skeleton |= v;
                 }
@@ -359,13 +403,37 @@ impl Ask {
                 if let Some(v) = crate::tools::bool_arg(p, "live_pose")? {
                     live_pose |= v;
                 }
-                if view.is_none() {
-                    return Err("'picture' needs a camera: 'eye' and 'target' (with 'fov_y_deg' or 'ortho')".into());
+                if view.is_none() && !auto_frame_requested {
+                    return Err("'picture' needs a camera: 'eye' and 'target' (with 'fov_y_deg' or 'ortho'), or 'zoom'/'region'/'focus_anomaly'".into());
                 }
-                Some(Picture { entity, form, labels })
+                Some(Picture { entity, form, labels, auto_closeups })
             }
         };
-        Ok(Ask { recipe, params, seed, part, kinds, bone, prefix, max_nodes, max_links, format, view, picture, pose, live_pose, show_skeleton, show_calipers, trimmed: None })
+        Ok(Ask {
+            recipe,
+            params,
+            seed,
+            part,
+            kinds,
+            bone,
+            prefix,
+            max_nodes,
+            max_links,
+            format,
+            view,
+            picture,
+            pose,
+            live_pose,
+            show_skeleton,
+            show_calipers,
+            zoom,
+            region,
+            focus_anomaly,
+            auto_width: width,
+            auto_height: height,
+            auto_fov_y_deg: fov,
+            trimmed: None,
+        })
     }
 
     fn passes(&self, p: &Placed) -> bool {
@@ -2505,6 +2573,24 @@ pub fn definitions() -> Vec<ToolDef> {
         ("live_pose", bool_prop("Follow the live animated/facial pose of picture.entity (homo_body/homo_head/body_plan)")),
         ("show_skeleton", bool_prop("Emit and draw directed rig bone segments and joint pivot rings")),
         ("show_calipers", bool_prop("Draw visual anatomical measurement spans with mm readings")),
+        (
+            "zoom",
+            Json::obj([
+                ("type", Json::from("string")),
+                ("enum", Json::arr(zoom::ZOOM_LEVELS.map(Json::from))),
+                ("maxLength", Json::from(16)),
+                ("description", Json::from("Semantic map zoom level: macro (19-bone core + stations + macro calipers), region, or micro (dense landmarks + anomaly crosshair)")),
+            ]),
+        ),
+        (
+            "region",
+            Json::obj([
+                ("type", Json::from("string")),
+                ("maxLength", Json::from(32)),
+                ("description", Json::from("Canonical anatomical region to scope overlays & auto-frame (human: full_body, head, face, eyes, mouth, nose, ears, torso, pelvis_hips, arms, hand_l, hand_r, legs, foot_l, foot_r, hair; creature: full_body, head_snout, mouth_jaw, trunk, forelegs, hindlegs, tail, mane)")),
+            ]),
+        ),
+        ("focus_anomaly", int("0-based index into anomalies to auto-frame at micro zoom", 0, specula_model::nervus::anomalies::MAX_ANOMALIES - 1)),
         ("eye", vec3("Camera position (with target): in the model's frame without 'picture', in the world's with it (the entity's transform then applies to the nodes); the answer's view.frame says which. Each node gets its pixel")),
         ("target", vec3("Point the camera looks at (with eye; must differ from eye), in the same frame as eye")),
         ("fov_y_deg", num("Vertical field of view, 10..120 (default 50)", 10.0, 120.0)),
@@ -2523,6 +2609,7 @@ pub fn definitions() -> Vec<ToolDef> {
                         ("show_skeleton", bool_prop("Draw directed rig bones and joint pivot rings on top of the view")),
                         ("show_calipers", bool_prop("Draw anatomical caliper spans and mm readings on top of the view")),
                         ("live_pose", bool_prop("Track the entity's live animated/facial pose on homo_body/homo_head/body_plan")),
+                        ("auto_closeups", int("Pack primary macro frame + up to K (0..4) triggered anomaly micro close-up tiles into one <= 2048x2048 contact sheet PNG", 0, 4)),
                         (
                             "labels",
                             Json::obj([
@@ -2567,9 +2654,11 @@ pub fn definitions() -> Vec<ToolDef> {
     }]
 }
 
+pub mod driven_by;
 pub mod inspect;
 mod inspect_geom;
 pub mod layout;
+pub mod zoom;
 
 #[cfg(test)]
 mod tests;

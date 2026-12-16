@@ -39,6 +39,8 @@ pub mod proximus;
 pub mod tegmen;
 /// Unified pure-CPU proportion, landmark node, and skeleton-alignment inspection (ANATOMY_HAIR_EXPRESSIONS.md §2.2).
 pub mod inspect;
+/// Pure-CPU numeric anomaly detectors for `sight_nodes` (REALISM_SIGHT_HANDLES.md §4.3).
+pub mod anomalies;
 use std::collections::BTreeMap;
 
 /// A mesh of more triangles than this is not measured (the answer says so).
