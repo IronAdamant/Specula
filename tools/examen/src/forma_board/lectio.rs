@@ -206,7 +206,7 @@ impl Glb {
                     continue;
                 };
                 let pos = accessor::floats(d, bufs, pa, &path).map_err(|e| e.to_json().to_string())?;
-                if pos.len() % 3 != 0 {
+                if !pos.len().is_multiple_of(3) {
                     return Err(format!("{path}: POSITION is not three numbers a vertex"));
                 }
                 let n = pos.len() / 3;
@@ -281,7 +281,7 @@ mod tests {
 {"bufferView":1,"componentType":5123,"count":36,"type":"SCALAR"},
 {"bufferView":2,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}"#;
         let mut j = json.as_bytes().to_vec();
-        while j.len() % 4 != 0 {
+        while !j.len().is_multiple_of(4) {
             j.push(b' ');
         }
         let mut out = Vec::new();

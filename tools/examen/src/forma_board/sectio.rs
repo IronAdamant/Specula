@@ -152,7 +152,7 @@ pub fn level(fig: &Figure, y: f64) -> Level {
     let (leg_r, leg_l) = if trunk.is_some() {
         (None, None)
     } else {
-        (rs.iter().copied().filter(|r| r.x1 < 0.0).last(), rs.iter().copied().find(|r| r.x0 > 0.0))
+        (rs.iter().copied().rfind(|r| r.x1 < 0.0), rs.iter().copied().find(|r| r.x0 > 0.0))
     };
     Level { y, runs: rs.len(), whole, trunk, leg_r, leg_l }
 }
