@@ -368,13 +368,13 @@ impl Form {
         let w_cheek = tragion[0].max(zygion[0]);
         // The side runs from the jaw's angle (its widest at that height: the gonion lies on the
         // section's side) up the cheekbone and the temple, nearly flat (FORM_MEND 3.2).
-        // ESTIMATE: the ramus rises nearly upright from the angle (3 mm wider at the lobe), so that
+        // ESTIMATE: the ramus rises nearly upright from the angle (6 mm wider at the lobe), so that
         // from the front the jaw's angle is a corner under the ear and the cheekbone's arch stands
         // out over the hollow below it.
         let w = Curve::new(vec![
             (menton[1] - 0.010 * s, gonion[0] * 0.92),
             (gonion[1], gonion[0]),
-            (ear_bot[1], gonion[0] + 0.003 * s),
+            (ear_bot[1], gonion[0] + 0.006 * s),
             (tragion[1], w_cheek + 0.0012 * s),
             (glab[1], lerp(w_cheek, head_rx, 0.85)),
         ]);
@@ -420,11 +420,9 @@ impl Form {
         // brow's outer end, the zygion, the cheek, the chin's side) lie within a few mm of it.
         // At the chin the front plane is the chin's breadth (its sides at a third of the section's
         // half-breadth) and the jaw's body runs back from it nearly straight to the angle
-        // (squareness 1.35). Across the nose and the mouth the face curves back from the midline
-        // (`c` up to 0.30 at the nose's base), so that the cheek beside the nose's wing lies well
-        // behind the subnasale and the nose stands out of the face.
-        let a = Curve::new(vec![(menton[1], 0.32), (stom[1], 0.24), (subnas[1], 0.15), (pupil[1], 0.22), (glab[1], 0.35)]);
-        let c = Curve::new(vec![(menton[1], 0.05), (stom[1], 0.20), (subnas[1], 0.30), (pupil[1], 0.20), (glab[1], 0.08)]);
+        // (squareness 1.35).
+        let a = Curve::new(vec![(menton[1], 0.32), (stom[1], 0.26), (subnas[1], 0.25), (pupil[1], 0.30), (glab[1], 0.35)]);
+        let c = Curve::new(vec![(menton[1], 0.05), (stom[1], 0.08), (subnas[1], 0.10), (pupil[1], 0.08), (glab[1], 0.05)]);
         let pf = Curve::new(vec![(menton[1], 1.35), (stom[1], 1.60), (subnas[1], 2.10), (pupil[1], 2.20), (glab[1], 1.60)]);
         let nose_z = Curve::new(vec![(subnas[1], subnas[2]), (tip[1], tip[2]), (sellion[1], sellion[2]), (glab[1], glab[2])]);
         let nose_w = Curve::new(vec![
@@ -487,9 +485,9 @@ impl Form {
         // misses there; the fit takes the rest).
         let base_z = |f: &Form, p: D3| f.base_x(p[0], p[1])[2];
         // ESTIMATE: the brow's bar takes half of what the base misses over the pupil, the cheek
-        // four fifths at its apex; the fit carries the rest.
+        // all of it at its apex (a broad swell the grid can carry); the fit carries the rest.
         f.brow_h = 0.50 * (f.brow_pk[2] - base_z(&f, f.brow_pk)).max(0.0);
-        f.cheek_h = 0.80 * (f.cheek[2] - base_z(&f, f.cheek)).max(0.0);
+        f.cheek_h = 1.0 * (f.cheek[2] - base_z(&f, f.cheek)).max(0.0);
         f.barrel_k = (base_z(&f, f.corner) - f.corner[2]).max(0.0);
         // The socket: the face over the eye's middle comes back to the lid's front (the pupil's
         // landmark plus ESTIMATE 3 mm).
@@ -788,8 +786,10 @@ impl Form {
             R_SUBNAS => nose(a),
             R_TIP => {
                 // The tip's side (column 1) on the lobule's dome, the wing beside it (column 2).
-                let mut xs = [0.0, 0.45 * a, 0.95 * a, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-                settle(&mut xs, 3, gap);
+                // The cheek's columns (3 on) stay where the nose's base puts them.
+                let mut xs = nose(a);
+                xs[1] = 0.45 * a;
+                xs[2] = 0.95 * a;
                 xs
             }
             R_CHEEK => {
@@ -1318,7 +1318,6 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     }
     eye_ring0.push(gid[R_EYE][EYE_C0]);
     let n_eye = eye_ring0.len();
-    let canthus_out = EYE_C1 - EYE_C0 + 1;
     let canthus_in = n_eye - 1;
     let eye_uv_c = lerp2(grid_uv(R_EYE, EYE_C0), grid_uv(R_EYE, EYE_C1), 0.5);
     let mut eye_ring_lid = vec![0usize; n_eye];

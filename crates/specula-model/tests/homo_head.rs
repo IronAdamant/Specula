@@ -19,7 +19,7 @@ use specula_corpus::{Body, Sex};
 use specula_model::homo::caput::{
     self, BuiltHead, FaceOverrides, HeadLandmarks, StyleOverrides, BONE_JAW,
 };
-use specula_model::homo::{Homo, SHAPING};
+use specula_model::homo::{forma, Homo, SHAPING};
 use specula_model::inversa::{self, Nested};
 use specula_model::math3::{self, V3};
 use specula_model::MeshData;
@@ -270,6 +270,29 @@ fn render_multi_angle_head_captures() {
         let wire = clay::sheet_at(head, &[(0.0, 0.0), (35.0, 5.0)], 600, Some(&cage), None, c, 0.075);
         std::fs::write(out_dir.join(format!("wire_{file}")), png::encode_rgba8(wire.0, wire.1, &wire.2, Level::Fast)).expect("write face wire sheet");
     }
+    // The face's expression bones on the whole body (FORM_MEND 3.3: `apply_expression_weights`
+    // works from positions): at rest, a blink, a smile and the jaw open, front and three quarters.
+    {
+        let style = forma::BodyStyleOverrides::default().with_expressions(true);
+        let body = forma::build_styled(&male, 1, &style).expect("male body with expression bones");
+        let (pu, st) = (lm_m.points["head.eye_l.pupil"], lm_m.points["head.mouth.stomion"]);
+        let c = [0.0, (0.5 * (pu[1] + st[1])) as f32, (0.5 * (pu[2] + st[2])) as f32];
+        let smile = [
+            (forma::BONE_MOUTH_L, [0.004, 0.004, -0.002], [0.0; 3]),
+            (forma::BONE_MOUTH_R, [-0.004, 0.004, -0.002], [0.0; 3]),
+            (forma::BONE_CHEEK_L, [0.0, 0.0025, 0.0], [0.0; 3]),
+            (forma::BONE_CHEEK_R, [0.0, 0.0025, 0.0], [0.0; 3]),
+        ];
+        for (file, pose) in [
+            ("expr_rest.png", body.pose_local(&[])),
+            ("expr_blink.png", body.pose_local(&[(forma::BONE_EYELID_L, [0.0; 3], [40.0, 0.0, 0.0]), (forma::BONE_EYELID_R, [0.0; 3], [40.0, 0.0, 0.0])])),
+            ("expr_smile.png", body.pose_local(&smile)),
+            ("expr_jaw_open.png", body.pose_local(&[(forma::BONE_JAW, [0.0; 3], [20.0, 0.0, 0.0])])),
+        ] {
+            let sheet = clay::sheet_shapes(&pose.body, &pose.eyes, &[(0.0, 0.0), (35.0, 5.0)], 500, None, None, c, 0.075);
+            std::fs::write(out_dir.join(file), png::encode_rgba8(sheet.0, sheet.1, &sheet.2, Level::Fast)).expect("write expression sheet");
+        }
+    }
     // The numbers beside the pictures: each landmark and its distance from the surface, and the
     // cage's counts.
     let mut table = String::from("head\tlandmark\tx_mm\ty_mm\tz_mm\tdist_mm\n");
@@ -336,6 +359,7 @@ fn render_multi_angle_head_captures() {
 /// A CPU clay rasteriser for judging form (FORM_MEND 0): orthographic, one colour, smooth normals.
 mod clay {
     use specula_model::homo::caput::BuiltHead;
+    use specula_model::shape::Shape;
     use specula_model::math3::{self, V3};
 
     /// `(azimuth, elevation)` in degrees: azimuth 0 looks at the face, 90 at the left (`+X`) side.
@@ -475,12 +499,18 @@ mod clay {
 
     /// [`sheet_lit`] looking at `c` with half the tile's width covering `extent` metres (a close-up).
     pub fn sheet_at(head: &BuiltHead, views: &[(f32, f32)], tile: u32, cage: Option<&BuiltHead>, rake: Option<V3>, c: V3, extent: f32) -> (u32, u32, Vec<u8>) {
+        sheet_shapes(&head.head, &head.eyes, views, tile, cage, rake, c, extent)
+    }
+
+    /// [`sheet_at`] of a skin and its eyes (a whole body's, posed).
+    #[allow(clippy::too_many_arguments, reason = "a test renderer's camera and its subjects")]
+    pub fn sheet_shapes(skin: &Shape, eyes: &Shape, views: &[(f32, f32)], tile: u32, cage: Option<&BuiltHead>, rake: Option<V3>, c: V3, extent: f32) -> (u32, u32, Vec<u8>) {
         let per_row = views.len().min(3) as u32;
         let rows = (views.len() as u32).div_ceil(per_row);
         let (sw, sh) = (tile * per_row, tile * rows);
         let mut out = vec![0u8; (sw * sh * 4) as usize];
-        let skin_cols = vec![CLAY; head.head.positions.len()];
-        let eye_cols: Vec<[f32; 3]> = head.eyes.colors.iter().map(|c| [c[0] * 0.9, c[1] * 0.9, c[2] * 0.9]).collect();
+        let skin_cols = vec![CLAY; skin.positions.len()];
+        let eye_cols: Vec<[f32; 3]> = eyes.colors.iter().map(|c| [c[0] * 0.9, c[1] * 0.9, c[2] * 0.9]).collect();
         for (vi, &(az, el)) in views.iter().enumerate() {
             let cam = Cam::new(c, az, el, extent, tile);
             let n = (tile * tile) as usize;
@@ -489,8 +519,8 @@ mod clay {
                 p.copy_from_slice(&[BG[0], BG[1], BG[2], 255]);
             }
             let mut zb = vec![f32::NEG_INFINITY; n];
-            raster(&cam, tile, &head.head.positions, &head.head.tris, &skin_cols, &mut fb, &mut zb, rake);
-            raster(&cam, tile, &head.eyes.positions, &head.eyes.tris, &eye_cols, &mut fb, &mut zb, rake);
+            raster(&cam, tile, &skin.positions, &skin.tris, &skin_cols, &mut fb, &mut zb, rake);
+            raster(&cam, tile, &eyes.positions, &eyes.tris, &eye_cols, &mut fb, &mut zb, rake);
             if let Some(cg) = cage {
                 // A quad was split into triangles `2i` and `2i + 1`: its four edges are the two
                 // triangles' edges less the shared diagonal.
