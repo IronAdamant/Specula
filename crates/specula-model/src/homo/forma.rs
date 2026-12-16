@@ -2360,80 +2360,119 @@ fn torso_ring_front_back(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS],
     (front, back)
 }
 
-/// ESTIMATE (A13 §3): named oblique soft-tissue contour bounds inside the caliper bounding box
-/// `[-chest_rx, +chest_rx] × [-chest_rz, +chest_rz]` for the 11 `+X` torso columns (`AZ`):
-/// anterior pectoral/breast fullness (`c = 1..=4`, sternal notch at `c = 0`) and posterior
-/// latissimus dorsi / scapular fullness (`c = 7..=9`, thoracic spinal furrow at `c = 10`).
-/// Instead of fitting a superellipse exponent directly to the ribcage, `write_chest` linearly
-/// interpolates (`u in [0, 1]`) from the elliptical base (`p = 2.0`) toward this caliper-bounded
-/// rounded-box envelope (with oblique Catmull-Clark corner pre-compensation `cc_corner` for
-/// `subdiv > 0` and `(chest_sx, chest_sz)` clamping) so cardinal breadth (`c = 5, 6`) and depth
-/// stay bounded by the measured ribcage calipers.
-/// Anatomical female chest base (`u = 0.0`) & caliper-bounded soft-tissue envelope (`u = 1.0`),
-/// grounded in B13 (Huang 2017 paired teardrop breasts: `B-B` inter-mammary cleavage at `c = 0`,
-/// `N-S` & `BBW` paired mounds peaking at `c = 2`, smooth lateral breast-to-ribcage taper at
-/// `c = 3..=4`) and A13 §3 / A14 (softer T5 dorsal subcutaneous transition + subtle spine groove
-/// at `c = 10`). Convex-hull perimeter at `u = 0` is slightly below an ellipse and at `u = 1`
-/// fills the caliper box, so every lean through full-figured body hits exact ANSUR II calipers.
-const CHEST_BASE_FEMALE: [(f64, f64); COLS] = [
-    (0.00, 0.72),  // 0: inter-mammary sternal cleavage (interior to hull)
-    (0.32, 0.93),  // 1: medial breast curve
-    (0.58, 1.00),  // 2: breast apex / nipple (true anterior peak)
-    (0.76, 0.66),  // 3: lateral breast slope
-    (0.89, 0.36),  // 4: lateral breast edge / thoracic wall
-    (0.99, 0.12),  // 5: lateral ribcage
-    (1.00, -0.10), // 6: posterolateral ribcage
-    (0.92, -0.38), // 7: softer T5 lateral back
-    (0.76, -0.66), // 8: inferior scapula
-    (0.45, -0.89), // 9: paraspinal contour
-    (0.00, -0.87), // 10: thoracic spine furrow (interior to hull)
-];
+/// The torso's column azimuths (degrees from the front, `c = 0`, round the `+X` side to the back,
+/// `c = 10`), as [`build_half_body`] lays every row.
+const TORSO_AZ: [f64; COLS] = [0.0, 15.0, 29.0, 44.0, 60.0, 77.0, 92.0, 108.0, 126.0, 152.0, 180.0];
 
-const CHEST_BOX_FEMALE: [(f64, f64); COLS] = [
-    (0.00, 0.74),  // 0: inter-mammary sternal cleavage
-    (0.40, 0.97),  // 1: medial breast mound
-    (0.74, 1.00),  // 2: breast apex / nipple
-    (0.96, 0.95),  // 3: full lateral breast
-    (1.00, 0.78),  // 4: anterior axillary transition
-    (1.00, 0.26),  // 5: lateral ribcage (exact caliper breadth)
-    (1.00, -0.08), // 6: posterolateral ribcage (exact caliper breadth)
-    (1.00, -0.68), // 7: lateral back / latissimus
-    (0.97, -0.97), // 8: posterior scapular / T5 soft tissue
-    (0.68, -1.00), // 9: paraspinal contour
-    (0.00, -0.90), // 10: thoracic spine groove
-];
+/// The chest's relief over its wall (FORM_MEND 2.2, "The chest's breadth is solved from its girth
+/// and its depth"), at the 11 `+X` columns of row 7 (`TORSO_AZ`), as shares of the wall's half
+/// depth: outward (forward in front, backward behind) where positive, inward where negative.
+/// ESTIMATE, carried over from the anatomical base profiles this replaced (their departure from an
+/// ellipse): a woman's breasts, fullest at `c = 2` (the bust point, about 0.6 of the half breadth
+/// out), with the hollow between them at `c = 0`; a man's low chest muscles and the groove of his
+/// breastbone; the spine's furrow behind (`c = 10`). The man's relief is kept low so that his
+/// section is the wall the text solves (his breadth is the superellipse's `S`). The convex tape
+/// bridges every hollow and passes over the breasts, as the survey's tape does.
+const CHEST_RELIEF_FEMALE: [f64; COLS] = [-0.20, 0.11, 0.17, 0.11, 0.03, 0.0, 0.0, 0.0, 0.0, 0.0, -0.10];
+/// See [`CHEST_RELIEF_FEMALE`].
+const CHEST_RELIEF_MALE: [f64; COLS] = [-0.05, 0.015, 0.03, 0.015, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.10];
 
-/// Anatomical male chest base (`u = 0.0`) & caliper-bounded soft-tissue envelope (`u = 1.0`),
-/// grounded in A13 §3 / A14 / R9-A2: bilateral pectoralis major plates (`c = 1..=3`) separated by
-/// a crisp sternal furrow (`c = 0`), anterior axillary pec insertion (`c = 4`), broad latissimus
-/// dorsi V-taper + scapular relief (`c = 7..=9`), and defined thoracic paraspinal furrow (`c = 10`).
-const CHEST_BASE_MALE: [(f64, f64); COLS] = [
-    (0.00, 0.89),  // 0: sternal midline furrow
-    (0.30, 0.99),  // 1: medial pectoralis major plate
-    (0.52, 1.00),  // 2: pectoralis major plate centre
-    (0.74, 0.73),  // 3: lateral pectoralis major
-    (0.89, 0.43),  // 4: anterior axillary fold
-    (0.99, 0.16),  // 5: lateral ribcage
-    (1.00, -0.10), // 6: posterolateral ribcage
-    (0.93, -0.38), // 7: lateral latissimus dorsi
-    (0.78, -0.66), // 8: posterior latissimus / scapula
-    (0.46, -0.90), // 9: paraspinal ridge
-    (0.00, -0.86), // 10: thoracic paraspinal furrow
-];
+fn chest_relief(sex: Sex) -> &'static [f64; COLS] {
+    if sex == Sex::Female {
+        &CHEST_RELIEF_FEMALE
+    } else {
+        &CHEST_RELIEF_MALE
+    }
+}
 
-const CHEST_BOX_MALE: [(f64, f64); COLS] = [
-    (0.00, 0.90),  // 0: sternal midline furrow
-    (0.42, 1.00),  // 1: broad medial pectoralis major plate
-    (0.78, 1.00),  // 2: broad pectoral apex
-    (0.98, 0.98),  // 3: lateral pectoralis major
-    (1.00, 0.85),  // 4: anterior axillary fold (pectoralis major tail)
-    (1.00, 0.28),  // 5: lateral ribcage (exact caliper breadth)
-    (1.00, -0.08), // 6: lateral ribcage posterior (exact caliper breadth)
-    (1.00, -0.72), // 7: broad latissimus dorsi
-    (0.98, -0.98), // 8: posterior latissimus / inferior scapula
-    (0.70, -1.00), // 9: paraspinal / scapular ridge
-    (0.00, -0.89), // 10: thoracic paraspinal furrow
-];
+/// The chest's section at the chest point as FORM_MEND 2.2 rules it (the lead's ruling of
+/// 2026-12-17, reviewed as text the same day): the survey's chest breadth is a caliper's on
+/// compressed tissue, its girth and depth the skin's, so the skin holds the MEASURED depth and
+/// girth and its breadth is solved from them. Lengths in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChestRule {
+    /// The body's own waist exponent: the one squareness whose superellipse through the MEASURED
+    /// waist breadth and depth is as long round as the MEASURED waist girth.
+    pub waist_exponent: f64,
+    /// The chest wall's exponent as built: the waist's, or rounder (down to 2) where the breadth is
+    /// held to the caliper's.
+    pub exponent: f64,
+    /// The survey's chest breadth (beam caliper, tissue compressed, full breath).
+    pub caliper: f64,
+    /// The breadth of the plain superellipse of the waist's exponent through the MEASURED chest
+    /// depth whose perimeter is the MEASURED chest girth (the text's `S`).
+    pub wall: f64,
+    /// The rule's breadth of the skin at the chest point: the breadth of the section (the wall of
+    /// the waist's exponent with its relief, [`CHEST_RELIEF_FEMALE`], [`CHEST_RELIEF_MALE`]) whose
+    /// convex tape, breasts included, reads the MEASURED girth at the MEASURED depth; never under
+    /// the caliper's.
+    pub breadth: f64,
+    /// The wall's half depth, in front and behind (the relief adds to it in front).
+    pub half_depth: f64,
+    /// The survey's chest depth.
+    pub depth: f64,
+    /// The survey's chest girth.
+    pub girth: f64,
+}
+
+/// The convex tape round the chest's section as the rule draws it, and its depth: the wall (a
+/// superellipse of half breadth `a`, half depth `rz` and exponent `n`, sampled every two degrees)
+/// and the relief's outward points.
+fn chest_section_tape(a: f64, rz: f64, n: f64, relief: &[f64; COLS]) -> (f64, f64) {
+    let mut pts: Vec<[f64; 2]> = (0..180)
+        .map(|i| {
+            let (x, z) = superellipse_pt(a, rz, n, 2.0 * i as f64);
+            [x, z]
+        })
+        .collect();
+    for (c, &r) in relief.iter().enumerate() {
+        if r > 0.0 {
+            let (x, z) = superellipse_pt(a, rz, n, TORSO_AZ[c]);
+            let z = z + r * rz * if TORSO_AZ[c] <= 90.0 { 1.0 } else { -1.0 };
+            pts.push([x, z]);
+            pts.push([-x, z]);
+        }
+    }
+    let (lo, hi) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+    (hull_perimeter_2d(&pts), hi - lo)
+}
+
+/// The chest's section for `body` by FORM_MEND 2.2's rule ([`ChestRule`]); `None` when the body
+/// lacks one of the six dimensions it reads. By halving: the breadth until the tape reads the
+/// girth; where that is under the caliper's breadth, the exponent (from the waist's down to 2)
+/// until the tape of the caliper's breadth reads it. The depth is linear in the wall's half depth
+/// at a given exponent, so the half depth is had at once.
+pub fn chest_rule(body: &specula_corpus::Body) -> Option<ChestRule> {
+    let mm = |name: &str| body.dimension(name).map(|v| v / 1000.0);
+    let (caliper, depth, girth) = (mm("chest_breadth")?, mm("chest_depth")?, mm("chest_circumference")?);
+    let (wb, wd, wg) = (mm("waist_breadth")?, mm("waist_depth")?, mm("waist_circumference")?);
+    let waist_exponent = super::squareness(0.5 * wb, 0.5 * wd, wg).clamp(2.0, 4.0);
+    let relief = chest_relief(body.sex());
+    let half_depth_at = |n: f64| depth / chest_section_tape(1.0, 1.0, n, relief).1.max(1e-9);
+    let halve = |lo: f64, hi: f64, longer: &dyn Fn(f64) -> bool| {
+        let (mut lo, mut hi) = (lo, hi);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if longer(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    };
+    let wall = 2.0 * halve(0.02, 1.5, &|a| super::perimeter(a, 0.5 * depth, waist_exponent) >= girth);
+    let rz = half_depth_at(waist_exponent);
+    let a = halve(0.02, 1.5, &|a| chest_section_tape(a, rz, waist_exponent, relief).0 >= girth);
+    if 2.0 * a >= caliper {
+        return Some(ChestRule { waist_exponent, exponent: waist_exponent, caliper, wall, breadth: 2.0 * a, half_depth: rz, depth, girth });
+    }
+    // Never under the caliper's: its breadth, and a rounder section (the tape grows with the
+    // exponent at a given breadth and depth); an ellipse at the least.
+    let tape = |n: f64| chest_section_tape(0.5 * caliper, half_depth_at(n), n, relief).0;
+    let n = if tape(2.0) >= girth { 2.0 } else { halve(2.0, waist_exponent, &|n| tape(n) >= girth) };
+    Some(ChestRule { waist_exponent, exponent: n, caliper, wall, breadth: caliper, half_depth: half_depth_at(n), depth, girth })
+}
 
 /// Local orthonormal frame `(axis, fwd_ortho, out)` for an arm segment from `head` to `tail`.
 #[inline]
@@ -2450,6 +2489,24 @@ fn arm_frame(head: D3, tail: D3) -> (D3, D3, D3) {
 /// (column 5 has valence 4 connecting directly into `arm0_bot[1]`; columns 4 and 6 have valence 5
 /// sharing both `next[c]` and `arm0_bot`).
 fn chest_ring_metrics(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], arm0_bot: &[D3; 3], subdiv: u32) -> (f64, f64, f64) {
+    let pts = chest_ring_points(prev, cur, next, arm0_bot, subdiv);
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_z = f64::INFINITY;
+    let mut max_z = f64::NEG_INFINITY;
+    for &[x, z] in &pts {
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_z = min_z.min(z);
+        max_z = max_z.max(z);
+    }
+    (max_x - min_x, max_z - min_z, hull_perimeter_2d(&pts))
+}
+
+/// The subdivided chest ring [`chest_ring_metrics`] measures, as `(x, z)` round the whole body
+/// (the `+X` columns first, `c = 0..=10`, then the mirror): column `c`'s own subdivided point is
+/// at `c << subdiv.min(2)`.
+fn chest_ring_points(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], arm0_bot: &[D3; 3], subdiv: u32) -> Vec<[f64; 2]> {
     const N: usize = 2 * (COLS - 1);
     let mirror20 = |row: &[D3; COLS]| -> [[f64; 2]; N] {
         let mut out = [[0.0; 2]; N];
@@ -2496,17 +2553,7 @@ fn chest_ring_metrics(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], ar
         }
         ring
     };
-    let mut min_x = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut min_z = f64::INFINITY;
-    let mut max_z = f64::NEG_INFINITY;
-    for &[x, z] in &pts {
-        min_x = min_x.min(x);
-        max_x = max_x.max(x);
-        min_z = min_z.min(z);
-        max_z = max_z.max(z);
-    }
-    (max_x - min_x, max_z - min_z, hull_perimeter_2d(&pts))
+    pts
 }
 
 /// Internal result of [`build_half_body`].
@@ -2522,7 +2569,8 @@ struct HalfBodyCage {
 struct GirdleIn {
     joint: D3,
     biacromial_rx: f64,
-    chest_rx: f64,
+    /// How far out the folds of the armpit lie (half a breadth): see where it is made.
+    fold_rx: f64,
     chest_rz: f64,
     y_acromion: f64,
     y_axilla: f64,
@@ -2622,7 +2670,8 @@ fn shape_shoulder_girdle(tpos: &mut [[D3; COLS]; TORSO_ROWS], g: &GirdleIn) {
     // - at the joint's height, the front of the shoulder 0.50 of the chest's half depth in front
     //   of the joint and its back 0.62 behind (as deep as the deltoid's back head), 12 mm inside;
     // - on row 8 (above the armpit's floor), the folds of the chest muscle in front and of the
-    //   back muscle behind, 1.18 of the chest's half breadth out (the reference bodies are 0.20
+    //   back muscle behind, at `fold_rx` (1.18 of the caliper's half breadth until FORM_MEND 2.2's
+    //   chest rule; now as far outside the chest's solved breadth as then; the reference bodies are 0.20
     //   of stature across at the armpit, ours was 0.17): the chest muscle's 0.66 of the chest's
     //   half depth in front of the joint, the back muscle's (5 % further out) 0.74 behind it and
     //   1 cm lower, as far back as the shoulder blade.
@@ -2636,7 +2685,7 @@ fn shape_shoulder_girdle(tpos: &mut [[D3; COLS]; TORSO_ROWS], g: &GirdleIn) {
     let root_x = j[0] - 0.012 * g.s_h;
     tpos[9][4] = [root_x, g.y_rows[9], j[2] + root_dzf];
     tpos[9][6] = [root_x, g.y_rows[9], j[2] - root_dzb];
-    let fold_x = 1.18 * g.chest_rx;
+    let fold_x = g.fold_rx;
     tpos[8][4] = [fold_x, g.y_rows[8], j[2] + 0.66 * g.chest_rz];
     tpos[8][6] = [1.05 * fold_x, g.y_rows[8] - 0.010 * g.s_h, j[2] - 0.74 * g.chest_rz];
     // The armhole's floor (row 7, the chest's row) slid along the side wall to under the arm: its
@@ -2742,19 +2791,26 @@ fn build_half_body(
     let chest_girth = dim("chest_circumference")?;
 
     // Fit superellipse squareness honestly to hip and waist (A13 §1-2).
-    // Per Research A13 §3 & B13, avoid fitting a superellipse exponent directly to the chest:
-    // interpolate (`u in [0, 1]`) between the sex-specific anatomical base (`CHEST_BASE_*`) and
-    // caliper-bounded soft-tissue envelope (`CHEST_BOX_*`) so female paired teardrop breasts (with
-    // sternal cleavage & IMF crease) and male bilateral pectoral plates (with sternal furrow &
-    // latissimus V-taper) hold measured chest breadth, depth, and circumference simultaneously.
     let p_hip = super::squareness(hip_a, seat_b, hip_girth).clamp(2.0, 4.0);
     let p_waist = super::squareness(waist_a, waist_b, waist_girth).clamp(2.0, 4.0);
+    // FORM_MEND 2.2, "The chest's breadth is solved from its girth and its depth": the survey's
+    // chest breadth is a caliper's on compressed tissue (Gordon et al. 2014, p. 89), its girth and
+    // depth the skin's, and no outline inside the caliper's box is as long as the girth for most
+    // men (A13 §2-3). The chest is a wall of the body's own waist exponent with its relief, as deep
+    // as the MEASURED depth and as broad as makes its tape read the MEASURED girth, never under the
+    // caliper's breadth (`chest_rule`). Depth and girth always win.
+    let chest = chest_rule(body).ok_or(FormaError::Dimension { name: "chest_breadth" })?;
+    let n_chest = chest.exponent;
 
     let hip_rx = hip_a * style.torso_width[2];
     let seat_rz = seat_b;
     let waist_rx = waist_a * style.torso_width[1];
     let waist_rz = waist_b;
-    let chest_rx = chest_a * style.torso_width[0];
+    // The skin's half breadth at the chest point (the rule's; the style widens it as it widened
+    // the measured one), which every row of the trunk's outline from the waist to the armpit
+    // follows, and the caliper's, which only the clause "never under the caliper's" reads.
+    let chest_rx = 0.5 * chest.breadth * style.torso_width[0];
+    let chest_cal_rx = chest_a * style.torso_width[0];
     let chest_rz = chest_b;
     let biacromial_rx = dim("biacromial_breadth")? * 0.5 * style.torso_width[0];
     let bideltoid_rx = dim("bideltoid_breadth")? * 0.5 * style.torso_width[0];
@@ -2770,7 +2826,9 @@ fn build_half_body(
     };
     let target_hip_girth = styled_girth(hip_a, seat_b, style.torso_width[2], p_hip, hip_girth);
     let target_waist_girth = styled_girth(waist_a, waist_b, style.torso_width[1], p_waist, waist_girth);
-    let target_chest_girth = styled_girth(chest_a, chest_b, style.torso_width[0], 2.0, chest_girth);
+    // (The chest's: the section widened is the rule's, of its own exponent; it was the caliper's
+    // half breadth and an ellipse.)
+    let target_chest_girth = styled_girth(0.5 * chest.breadth, chest_b, style.torso_width[0], n_chest, chest_girth);
 
     // MEASURED trunk landmark heights with stature-proportional minimum row spacing.
     let y_crotch = sk.trunk_y(posed_y("crotch_height")?);
@@ -2812,13 +2870,15 @@ fn build_half_body(
         y_r12,                                      // 12: neck base blend -> welds to collar
     ];
 
-    const AZ: [f64; COLS] = [0.0, 15.0, 29.0, 44.0, 60.0, 77.0, 92.0, 108.0, 126.0, 152.0, 180.0];
+    const AZ: [f64; COLS] = TORSO_AZ;
     let nb_rx = lm.neck_base_half[0];
     let nb_rz = lm.neck_base_half[1];
     let neck_z = lm.neck_head[2];
 
     // ESTIMATE: proportional anatomical bust drape & gluteal relief amplitudes scaled to local
     // measured trunk depth so anterior/posterior extremes stay grounded to ANSUR II calipers.
+    // (FORM_MEND 2.2 names the bust's size among the uses of the caliper's breadth; here it is of
+    // the MEASURED depth alone, and only lowers the breasts' row: unchanged.)
     let bust_amp = if is_female { 0.145 * chest_rz } else { 0.048 * chest_rz };
     let glute_amp = if is_female { 0.115 * seat_rz } else { 0.078 * seat_rz };
 
@@ -2844,11 +2904,15 @@ fn build_half_body(
                 if is_female { p_waist } else { (p_waist + 0.15).min(4.0) },
                 if is_female { 0.068 } else { 0.056 } * waist_rz,
             ),
+            // FORM_MEND 2.2: rows 5 and 6 carry the chest's solved breadth (`chest_rx`, the skin's)
+            // down to the MEASURED waist as one outline, the wedge; their exponent goes from the
+            // waist's to the chest wall's (the same, unless the chest was held to the caliper's
+            // breadth and made rounder). They were laid toward the caliper's breadth and an ellipse.
             5 => (
                 0.62 * waist_rx + 0.38 * chest_rx,
                 0.60 * waist_rz + 0.40 * chest_rz,
                 0.56 * waist_rz + 0.44 * chest_rz,
-                0.65 * p_waist + 0.35 * 2.0,
+                0.65 * p_waist + 0.35 * n_chest,
                 0.052 * chest_rz,
             ),
             6 => (
@@ -2859,7 +2923,7 @@ fn build_half_body(
                     0.34 * waist_rz + 0.66 * chest_rz
                 },
                 0.26 * waist_rz + 0.74 * chest_rz,
-                0.25 * p_waist + 0.75 * 2.0,
+                0.25 * p_waist + 0.75 * n_chest,
                 if is_female { 0.024 } else { 0.032 } * chest_rz,
             ),
             // ESTIMATE (FORM_MEND 2.2, run 2): the chest stands forward of the belly (its centre
@@ -2871,14 +2935,24 @@ fn build_half_body(
             // stature, ours at the chest's row). Under the armpit (row 8) the back muscle makes
             // the trunk 1.10 of the chest's half breadth across a man (1.02 a woman; it was 1.01
             // and 0.98): the reference bodies are 0.20 of stature across there, ours was 0.17.
-            7 => (chest_rx, chest_rz, chest_rz, 2.0, 0.110 * chest_rz),
+            // Row 7 is the chest wall (`chest_rule`), set again by the solve below.
+            7 => (chest_rx, chest.half_depth, chest.half_depth, n_chest, 0.110 * chest_rz),
+            // FORM_MEND 2.2: under the armpit (row 8) the trunk keeps the chest's solved breadth,
+            // also where it passes 0.98 of the biacromial breadth (the heaviest bodies: the
+            // armhole's lower columns then lie on the chest's side outside the shoulder's joint).
+            // It was 1.10 of the caliper's half breadth across a man (1.02 a woman), held under
+            // 0.98 of the biacromial's: the back muscle's breadth the caliper leaves out is in
+            // the solved breadth, the skin's. Its exponent is the chest wall's (it was an ellipse
+            // pulled toward the old chest's box).
             8 => (
-                if is_female { chest_rx * 1.02 } else { (chest_rx * 1.10).min(biacromial_rx * 0.98) },
+                chest_rx,
                 chest_rz * if is_female { 0.89 } else { 0.94 },
                 chest_rz * if is_female { 1.06 } else { 1.12 },
-                2.0,
+                n_chest,
                 0.060 * chest_rz,
             ),
+            // The shoulder's row: the biacromial's, or the chest's solved breadth carried up into
+            // it where that is broader (it was the caliper's).
             9 => (
                 (biacromial_rx * if is_female { 0.94 } else { 0.96 }).max(chest_rx * 0.98),
                 chest_rz * if is_female { 0.78 } else { 0.85 },
@@ -3256,98 +3330,81 @@ fn build_half_body(
         }
     }
 
-    // 2) Caliper-bounded A13 §3 / B13 sex-specific chest contour solve on row 7 (with smooth
-    // anatomical coupling to IMF / lower-pec row 6 and superior breast / axilla row 8):
-    // blend (`u in [0.0, 1.0]`) from `chest_base` toward `chest_box` with oblique CC corner
-    // pre-compensation `cc_corner` when `subdiv > 0`, and iterate `(chest_sx, chest_sz)` to hold
-    // exact subdivided cardinal breadth & depth (including `arm0_bot` neighbors at the armhole).
-    let chest_base = if is_female { &CHEST_BASE_FEMALE } else { &CHEST_BASE_MALE };
-    let chest_box = if is_female { &CHEST_BOX_FEMALE } else { &CHEST_BOX_MALE };
-    let base_r6 = tpos[6];
-    let base_r8 = tpos[8];
-    let (r6_rx, r6_rzf, r6_rzb, _, r6_zoff) = row_spec(6);
-    let (r8_rx, r8_rzf, r8_rzb, _, r8_zoff) = row_spec(8);
-    let cc_corner = match subdiv {
-        0 => 1.0,
-        1 => 1.09,
-        _ => 1.13,
-    };
-    let write_chest = |tpos: &mut [[D3; COLS]; TORSO_ROWS], u: f64, sx: f64, sz: f64| {
+    // 2) FORM_MEND 2.2, the chest's section (`chest_rule`), solved on the finished section: row 7
+    // is the chest wall (a superellipse of the body's own waist exponent, as deep in front as
+    // behind) with its relief (`chest_relief`: the breasts, the chest muscles, the spine's furrow).
+    // Each column's control point is set so that its own point of the subdivided ring (between
+    // rows 6 and 8 and, at the armhole, the arm's root) lies on that section, so the finished
+    // section is the wall and not a rounder one inside it. Then, with the wall's shape fixed: its
+    // breadth by halving until the convex tape of the finished ring (`chest_ring_metrics`, the
+    // audit's tape: breasts in it, arms not) reads the MEASURED girth, and its half depth until the
+    // ring is as deep as the MEASURED depth. Never under the caliper's breadth: there the breadth
+    // is the caliper's and the exponent comes down (the section rounder) until the tape reads the
+    // girth. (The old blend toward a caliper-bounded box, `CHEST_BOX_*`, is gone: it squared the
+    // section until a ring as broad as the caliper was as long round as the tape: a box.)
+    let relief = chest_relief(body.sex());
+    if is_female {
+        // The hollow between the breasts above them, on row 8 (as the old profile kept it).
+        let (_, r8_rzf, _, _, _) = row_spec(8);
+        tpos[8][0][2] = tpos[8][0][2].min(row_z_off[8] + 0.78 * r8_rzf);
+    }
+    let place_chest = |tpos: &mut [[D3; COLS]; TORSO_ROWS], rx: f64, rz: f64, n: f64| -> (f64, f64, f64) {
+        let target: [[f64; 2]; COLS] = std::array::from_fn(|c| {
+            let (x, z) = superellipse_pt(rx, rz, n, AZ[c]);
+            let out = relief[c] * rz * if AZ[c] <= 90.0 { 1.0 } else { -1.0 };
+            [if c == 0 || c == COLS - 1 { 0.0 } else { x }, row_z_off[7] + z + out]
+        });
         for c in 0..COLS {
-            let (xe, ze) = (chest_base[c].0 * chest_rx, chest_base[c].1 * chest_rz);
-            let corner_k = match c {
-                3 | 8 => cc_corner,
-                2 | 4 | 7 | 9 => 0.5 * (1.0 + cc_corner),
-                _ => 1.0,
-            };
-            let (xb, zb) = (
-                chest_box[c].0 * chest_rx * corner_k,
-                chest_box[c].1 * chest_rz * corner_k,
-            );
-            let x = xe + (xb - xe) * u;
-            let z = ze + (zb - ze) * u;
-            tpos[7][c][0] = if c == 0 || c == COLS - 1 { 0.0 } else { x * sx };
-            tpos[7][c][2] = row_z_off[7] + z * sz;
-            // Smoothly blend row 6 (IMF / lower pectoral border) and row 8 (axilla / superior pole).
-            // On female, keep the anterior inframammary crease (c = 0..=3 on row 6) tucked neatly
-            // under the breast lower pole while letting the back & flanks absorb girth cleanly.
-            let is_ant_breast = c <= 3;
-            let u6 = if is_female && is_ant_breast {
-                0.24 * u
-            } else if !is_female && is_ant_breast {
-                0.56 * u
-            } else {
-                0.64 * u
-            };
-            let r6_rz = if AZ[c] <= 90.0 { r6_rzf } else { r6_rzb };
-            let x6b = chest_box[c].0 * r6_rx;
-            let z6b = r6_zoff + chest_box[c].1 * r6_rz;
-            tpos[6][c][0] = if c == 0 || c == COLS - 1 { 0.0 } else { base_r6[c][0] + (x6b - base_r6[c][0]) * u6 };
-            tpos[6][c][2] = base_r6[c][2] + (z6b - base_r6[c][2]) * u6;
-            // Superior breast slope (female: gentle teardrop concavity above nipple -> clavicle;
-            // male: fuller upper pectoralis major + broad scapular/latissimus back).
-            let u8 = if is_female && is_ant_breast { 0.50 * u } else { 0.75 * u };
-            let r8_rz = if AZ[c] <= 90.0 { r8_rzf } else { r8_rzb };
-            let x8b = chest_box[c].0 * r8_rx;
-            let z8b = r8_zoff + chest_box[c].1 * r8_rz;
-            tpos[8][c][0] = if c == 0 || c == COLS - 1 { 0.0 } else { base_r8[c][0] + (x8b - base_r8[c][0]) * u8 };
-            tpos[8][c][2] = base_r8[c][2] + (z8b - base_r8[c][2]) * u8;
-            if is_female && c == 0 {
-                // Preserve gentle superior sternal cleavage valley above bust level on row 8.
-                tpos[8][0][2] = tpos[8][0][2].min(row_z_off[8] + 0.78 * r8_rzf);
+            tpos[7][c][0] = target[c][0];
+            tpos[7][c][2] = target[c][1];
+        }
+        if subdiv > 0 {
+            let step = subdiv.min(2);
+            for _ in 0..8 {
+                let pts = chest_ring_points(&tpos[6], &tpos[7], &tpos[8], &arm0_bot, subdiv);
+                for c in 0..COLS {
+                    let got = pts[c << step];
+                    if c != 0 && c != COLS - 1 {
+                        tpos[7][c][0] += target[c][0] - got[0];
+                    }
+                    tpos[7][c][2] += target[c][1] - got[1];
+                }
             }
         }
+        chest_ring_metrics(&tpos[6], &tpos[7], &tpos[8], &arm0_bot, subdiv)
     };
-    let bisect_u = |tpos: &mut [[D3; COLS]; TORSO_ROWS], sx: f64, sz: f64| -> f64 {
-        let mut lo = 0.0f64;
-        let mut hi = 1.0f64;
-        for _ in 0..12 {
+    let halve = |lo: f64, hi: f64, longer: &mut dyn FnMut(f64) -> bool| -> f64 {
+        let (mut lo, mut hi) = (lo, hi);
+        for _ in 0..30 {
             let mid = 0.5 * (lo + hi);
-            write_chest(tpos, mid, sx, sz);
-            let (_, _, g) = chest_ring_metrics(&tpos[6], &tpos[7], &tpos[8], &arm0_bot, subdiv);
-            if g < target_chest_girth {
-                lo = mid;
-            } else {
+            if longer(mid) {
                 hi = mid;
+            } else {
+                lo = mid;
             }
         }
-        let u = 0.5 * (lo + hi);
-        write_chest(tpos, u, sx, sz);
-        u
+        0.5 * (lo + hi)
     };
-    let mut chest_sx = 1.0f64;
-    let mut chest_sz = 1.0f64;
-    for _ in 0..4 {
-        let _ = bisect_u(&mut tpos, chest_sx, chest_sz);
-        let (got_b, got_d, _) = chest_ring_metrics(&tpos[6], &tpos[7], &tpos[8], &arm0_bot, subdiv);
-        if got_b > 1e-6 {
-            chest_sx = (chest_sx * (2.0 * chest_rx / got_b)).clamp(0.84, 1.18);
-        }
-        if got_d > 1e-6 {
-            chest_sz = (chest_sz * (2.0 * chest_rz / got_d)).clamp(0.84, 1.18);
+    let mut wall_rx = chest_rx;
+    let mut wall_rz = chest.half_depth;
+    let mut wall_n = n_chest;
+    for _ in 0..3 {
+        let (_, d, _) = place_chest(&mut tpos, wall_rx, wall_rz, wall_n);
+        wall_rz *= 2.0 * chest_rz / d.max(1e-6);
+        let rz = wall_rz;
+        wall_rx = halve(0.80 * wall_rx, 1.25 * wall_rx, &mut |rx| place_chest(&mut tpos, rx, rz, wall_n).2 >= target_chest_girth);
+        let (b, _, _) = place_chest(&mut tpos, wall_rx, wall_rz, wall_n);
+        if b < 2.0 * chest_cal_rx {
+            wall_rx *= 2.0 * chest_cal_rx / b.max(1e-6);
+            let rx = wall_rx;
+            if place_chest(&mut tpos, rx, rz, 2.0).2 >= target_chest_girth {
+                wall_n = 2.0;
+            } else {
+                wall_n = halve(2.0, wall_n, &mut |n| place_chest(&mut tpos, rx, rz, n).2 >= target_chest_girth);
+            }
         }
     }
-    let _ = bisect_u(&mut tpos, chest_sx, chest_sz);
+    let _ = place_chest(&mut tpos, wall_rx, wall_rz, wall_n);
 
     // FORM_MEND 2.1: the shoulder girdle. The armhole (rows 7..=10, columns 4..=6) is the arm's
     // root ring, so it is laid round the arm's joint and not on the trunk's side wall in front of
@@ -3356,7 +3413,12 @@ fn build_half_body(
     shape_shoulder_girdle(&mut tpos, &GirdleIn {
         joint: sk.shoulder,
         biacromial_rx,
-        chest_rx,
+        // ESTIMATE (FORM_MEND 2.1, 2.2): the folds of the armpit lie on the trunk's outline under
+        // the armpit, the chest's solved breadth (the skin's, the back muscle in it). They were
+        // 1.18 of the caliper's half breadth, outside a row 8 of 1.10 (a man) and 1.02 (a woman)
+        // of it; kept that far outside the solved breadth, the back fold stood out behind the
+        // arm as a spike in the clay pictures from the side (step 3-chest-solved).
+        fold_rx: chest_rx,
         chest_rz,
         // The MEASURED acromial height (it was held 1 cm under row 11, itself held down by the
         // collar: 11 mm low on the typical man), kept under row 12, which is the head lane's.
@@ -3374,14 +3436,29 @@ fn build_half_body(
     });
     // The girdle moved row 8 (the folds) and row 7's armhole floor after the chest's solve: row
     // 7 is scaled again so that, as subdivided between rows 6 and 8, the chest keeps its MEASURED
-    // breadth and depth (the folds and the back muscle under the armpit pull it out by an eighth).
+    // depth and girth (FORM_MEND 2.2: its breadth is what holds the girth, never under the
+    // caliper's; it was scaled back to the caliper's breadth).
     for _ in 0..3 {
-        let (got_b, got_d, _) = chest_ring_metrics(&tpos[6], &tpos[7], &tpos[8], &arm0_bot, subdiv);
-        let kx = if got_b > 1e-6 { (2.0 * chest_rx / got_b).clamp(0.9, 1.1) } else { 1.0 };
+        let (_, got_d, _) = chest_ring_metrics(&tpos[6], &tpos[7], &tpos[8], &arm0_bot, subdiv);
         let kz = if got_d > 1e-6 { (2.0 * chest_rz / got_d).clamp(0.9, 1.1) } else { 1.0 };
         for p in tpos[7].iter_mut() {
-            p[0] *= kx;
             p[2] = row_z_off[7] + (p[2] - row_z_off[7]) * kz;
+        }
+        let row7 = tpos[7];
+        let tape_at = |kx: f64| {
+            let mut r = row7;
+            for p in r.iter_mut() {
+                p[0] *= kx;
+            }
+            chest_ring_metrics(&tpos[6], &r, &tpos[8], &arm0_bot, subdiv)
+        };
+        let mut kx = halve(0.9, 1.1, &mut |kx| tape_at(kx).2 >= target_chest_girth);
+        let b = tape_at(kx).0;
+        if b < 2.0 * chest_cal_rx {
+            kx *= 2.0 * chest_cal_rx / b.max(1e-6);
+        }
+        for p in tpos[7].iter_mut() {
+            p[0] *= kx;
         }
     }
 

@@ -299,8 +299,9 @@ fn forma_row8_corpus_proportions_and_girths() {
         check("head length", 4.0);
         check("head girth", 4.0);
         check("neck girth", 3.0);
-        // Tightened A13 §3 chest limits: exact caliper breadth & depth with named soft-tissue girth offsets.
-        check("chest breadth", 2.5);
+        // FORM_MEND 2.2: the chest's breadth against the rule's (`forma_marks`), within the
+        // exemption's 3 % (it was 2.5 % of the caliper's); depth and girth as they were.
+        check("chest breadth", 3.0);
         check("chest depth", 2.5);
         check("chest girth", 3.0);
         check("waist breadth", 5.0);
@@ -430,6 +431,14 @@ fn forma_all_4476_corpus_bodies_measure_all_dimensions() {
                                 _ => m.off() * 100.0,
                             };
                             record(m.mark.what, signed_pct, who);
+                            if m.mark.what == "chest breadth" {
+                                // FORM_MEND 2.2: never under the caliper's breadth.
+                                let caliper = body.dimension("chest_breadth").expect("chest_breadth") / 1000.0;
+                                let off = (f64::from(m.got) / caliper - 1.0) * 100.0;
+                                if off < 0.0 {
+                                    record(UNDER_CALIPER, off as f32, who);
+                                }
+                            }
                         }
                         for mk in most_marks {
                             if let homo::Gauge::Most { lo, hi } = mk.gauge {
@@ -469,7 +478,10 @@ fn forma_all_4476_corpus_bodies_measure_all_dimensions() {
     }
 
     // Honest bounds across EVERY SINGLE ONE of the 4,476 bodies (including extreme ±3 SD corners).
-    // Chest breadth & depth tightened sharply back down under A13 §3 soft-tissue chest contour.
+    // FORM_MEND 2.2: the chest's breadth is a named exemption from the caliper's: `forma_marks`
+    // holds it to the breadth the chest rule computes for the body (`forma::chest_rule`), here
+    // within 3 % (it was 5 % of the caliper's), and never under the caliper's (`UNDER_CALIPER`,
+    // checked below). The depth's and the girth's rows are as they were.
     let limits: &[(&str, f32)] = &[
         ("stature (as posed)", 2.5),
         ("shoulder breadth", 7.0),
@@ -477,7 +489,7 @@ fn forma_all_4476_corpus_bodies_measure_all_dimensions() {
         ("head length", 7.0),
         ("head girth", 7.0),
         ("neck girth", 8.0),
-        ("chest breadth", 5.0),
+        ("chest breadth", 3.0),
         ("chest depth", 5.0),
         ("chest girth", 6.0),
         ("waist breadth", 10.0),
@@ -503,7 +515,17 @@ fn forma_all_4476_corpus_bodies_measure_all_dimensions() {
             "4476-body audit '{name}': worst {signed_pct:+.2}% exceeds ±{max_pct:.1}% on {who}"
         );
     }
+    if let Some((_, signed_pct, who)) = worst.get(UNDER_CALIPER) {
+        assert!(*signed_pct >= -UNDER_CALIPER_SLACK, "4476-body audit: the chest's breadth is {signed_pct:+.2}% under the caliper's on {who} (FORM_MEND 2.2: never under it)");
+    }
 }
+
+/// The audit's row for a chest narrower than the survey's caliper breadth (FORM_MEND 2.2).
+const UNDER_CALIPER: &str = "chest breadth under the caliper's";
+/// How far under the caliper's breadth the posed mesh's chest may read, per cent: what the cut of
+/// the subdivided, posed mesh may differ from the cage's own solve, which holds the breadth at the
+/// caliper's or over.
+const UNDER_CALIPER_SLACK: f32 = 0.5;
 
 /// Proves the genuine mesh-derived `MeshCrotch` and `MeshArmSpan` gauges read real mesh vertices
 /// (never echoing build inputs): shifting crotch or fingertip vertices by ±3 cm shifts each gauge
@@ -1459,4 +1481,277 @@ fn render_software(mesh: &MeshData, eye: V3, target: V3, vp: &[f32; 16], w_u: u3
         }
     }
     fb
+}
+
+/// The closed rings a level plane at `y` cuts from `shape` (its vertices shared, as `forma` builds
+/// them), each as its `(x, z)` points in order round it, with the vertex index of the edge each
+/// point lies on (the lower index first).
+fn level_rings(shape: &Shape, y: f32) -> Vec<Vec<([f32; 2], [u32; 2])>> {
+    let mut ids: std::collections::BTreeMap<(u32, u32), usize> = std::collections::BTreeMap::new();
+    let mut pts: Vec<([f32; 2], [u32; 2])> = Vec::new();
+    let mut nbrs: Vec<Vec<usize>> = Vec::new();
+    for t in &shape.tris {
+        let mut ends = Vec::with_capacity(2);
+        for e in 0..3 {
+            let (a, b) = (t[e].min(t[(e + 1) % 3]), t[e].max(t[(e + 1) % 3]));
+            let (pa, pb) = (shape.positions[a as usize], shape.positions[b as usize]);
+            let (da, db) = (pa[1] - y, pb[1] - y);
+            if (da < 0.0) != (db < 0.0) {
+                let id = *ids.entry((a, b)).or_insert_with(|| {
+                    let s = da / (da - db);
+                    pts.push(([pa[0] + (pb[0] - pa[0]) * s, pa[2] + (pb[2] - pa[2]) * s], [a, b]));
+                    nbrs.push(Vec::new());
+                    pts.len() - 1
+                });
+                ends.push(id);
+            }
+        }
+        if ends.len() == 2 {
+            nbrs[ends[0]].push(ends[1]);
+            nbrs[ends[1]].push(ends[0]);
+        }
+    }
+    let mut seen = vec![false; pts.len()];
+    let mut rings = Vec::new();
+    for start in 0..pts.len() {
+        if seen[start] {
+            continue;
+        }
+        let mut ring = Vec::new();
+        let (mut prev, mut cur) = (usize::MAX, start);
+        loop {
+            seen[cur] = true;
+            ring.push(pts[cur]);
+            let Some(&next) = nbrs[cur].iter().find(|&&n| n != prev && !seen[n]) else { break };
+            prev = cur;
+            cur = next;
+        }
+        rings.push(ring);
+    }
+    rings
+}
+
+/// Whether `p` lies inside the closed polygon `ring` (even-odd rule).
+fn inside_ring(ring: &[([f32; 2], [u32; 2])], p: [f32; 2]) -> bool {
+    let mut inside = false;
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i].0, ring[(i + 1) % ring.len()].0);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// The level of a body's MEASURED height on its posed mesh (as `Homo::marks` maps heights).
+fn posed_level(man: &Homo, name: &str) -> f32 {
+    (man.body().dimension(name).expect(name) / 1000.0 - man.drop) as f32
+}
+
+/// FORM_MEND 2.2, "The chest's breadth is solved from its girth and its depth" (the lead's ruling,
+/// 2026-12-17): on the mean and the lean (build -1.5) man and woman, the rule
+/// (`forma::chest_rule`) holds what the text says, independently of the mesh: the wall's exponent
+/// is the body's own waist's; the plain superellipse of it through the MEASURED depth is as long
+/// round as the MEASURED girth at the rule's wall breadth (the text's `S`); a man's breadth is
+/// that `S` (his relief is low), a woman's narrower (the tape bridges her bust points), neither
+/// under the caliper's. And the posed mesh, cut at the chest point as the audit cuts it, is as
+/// broad as the rule says (within 3 %), as deep as the MEASURED depth and as long round as the
+/// MEASURED girth. Prints the numbers the lane's report gives.
+#[test]
+fn forma_chest_breadth_is_solved_from_girth_and_depth() {
+    let mut table = String::from("body\tcaliper\twall S\trule\tmesh breadth\tmesh depth (want)\tmesh girth (want)\twaist n\tchest n\n");
+    let mut bad = Vec::new();
+    for (label, sex, build) in [("mean man", Sex::Male, 0.0), ("lean man", Sex::Male, -1.5), ("mean woman", Sex::Female, 0.0), ("lean woman", Sex::Female, -1.5)] {
+        let stature = Body::typical(sex).stature();
+        let body = Body::with_build(sex, stature, build).expect("body");
+        let man = Homo::new(&body, &homo::SHAPING);
+        let rule = forma::chest_rule(&body).expect("chest rule");
+        let mm = |n: &str| body.dimension(n).expect(n) / 1000.0;
+        let n_w = homo::squareness(0.5 * mm("waist_breadth"), 0.5 * mm("waist_depth"), mm("waist_circumference")).clamp(2.0, 4.0);
+        if (rule.waist_exponent - n_w).abs() > 1e-9 {
+            bad.push(format!("{label}: the rule's waist exponent {:.4} is not the waist's own {n_w:.4}", rule.waist_exponent));
+        }
+        let wall_girth = homo::perimeter(0.5 * rule.wall, 0.5 * mm("chest_depth"), n_w);
+        if (wall_girth / mm("chest_circumference") - 1.0).abs() > 0.002 {
+            bad.push(format!("{label}: the wall S {:.4} is {wall_girth:.4} round, not the girth {:.4}", rule.wall, mm("chest_circumference")));
+        }
+        if rule.breadth < rule.caliper - 1e-9 {
+            bad.push(format!("{label}: the rule's breadth {:.4} is under the caliper's {:.4}", rule.breadth, rule.caliper));
+        }
+        match sex {
+            Sex::Male if (rule.breadth / rule.wall - 1.0).abs() > 0.015 => bad.push(format!("{label}: the man's breadth {:.4} is not his S {:.4}", rule.breadth, rule.wall)),
+            Sex::Female if rule.breadth >= rule.wall => bad.push(format!("{label}: the woman's breadth {:.4} is not under the waist formula's {:.4}", rule.breadth, rule.wall)),
+            _ => {}
+        }
+        let built = forma::build(&man, 1).expect("build");
+        let surf = Surface { positions: built.body.positions.clone(), tris: built.body.tris.clone() };
+        let marks = man.forma_marks(&built.head_landmarks);
+        let measured = homo::measure(&marks, &surf, None);
+        let got = |what: &str| f64::from(measured.iter().find(|m| m.mark.what == what).expect(what).got);
+        let (b, d, g) = (got("chest breadth"), got("chest depth"), got("chest girth"));
+        if (b / rule.breadth - 1.0).abs() > f64::from(homo::CHEST_RULE_TOLERANCE) {
+            bad.push(format!("{label}: the mesh's chest breadth {b:.4} is {:+.2}% off the rule's {:.4}", (b / rule.breadth - 1.0) * 100.0, rule.breadth));
+        }
+        if b < rule.caliper * 0.995 {
+            bad.push(format!("{label}: the mesh's chest breadth {b:.4} is under the caliper's {:.4}", rule.caliper));
+        }
+        if (d / rule.depth - 1.0).abs() > 0.025 {
+            bad.push(format!("{label}: the mesh's chest depth {d:.4} is {:+.2}% off the measured {:.4}", (d / rule.depth - 1.0) * 100.0, rule.depth));
+        }
+        if (g / rule.girth - 1.0).abs() > 0.03 {
+            bad.push(format!("{label}: the mesh's chest girth {g:.4} is {:+.2}% off the measured {:.4}", (g / rule.girth - 1.0) * 100.0, rule.girth));
+        }
+        table += &format!(
+            "{label}\t{:.1}\t{:.1}\t{:.1}\t{:.1} ({:+.2}%)\t{:.1} ({:.1})\t{:.1} ({:.1})\t{:.3}\t{:.3}\n",
+            rule.caliper * 1000.0,
+            rule.wall * 1000.0,
+            rule.breadth * 1000.0,
+            b * 1000.0,
+            (b / rule.breadth - 1.0) * 100.0,
+            d * 1000.0,
+            rule.depth * 1000.0,
+            g * 1000.0,
+            rule.girth * 1000.0,
+            rule.waist_exponent,
+            rule.exponent
+        );
+    }
+    eprintln!("\n=== FORM_MEND 2.2 chest rule (mm) ===\n{table}");
+    assert!(bad.is_empty(), "{}\n{table}", bad.join("\n"));
+}
+
+/// FORM_MEND 2.2: where the solved chest passes 0.98 of the biacromial breadth (the heaviest
+/// bodies), the trunk keeps it up into the armpit and the arm's root lies outside the chest's
+/// side: on the heaviest bodies of the audit's grid (each sex's shortest and tallest at its
+/// heaviest weight, with no trait, `chest` +3 or `shoulders` -3), the posed mesh cut at the chest
+/// point holds one ring across the middle line, no broader than the rule's breadth and 3 % (no
+/// arm in it), and no vertex of an arm within a centimetre of the cut lies inside that ring.
+#[test]
+fn forma_heaviest_chests_cut_one_ring_clear_of_the_arms() {
+    let narrow = |x: f64| f64::from(x as f32);
+    let arm_bones = [BONE_UPPERARM_L, BONE_UPPERARM_R, BONE_FOREARM_L, BONE_FOREARM_R, forma::BONE_HAND_L, forma::BONE_HAND_R];
+    let mut bad = Vec::new();
+    let mut past = 0;
+    let mut lines = String::new();
+    for sex in Sex::BOTH {
+        let [short, tall] = ansur::statures(sex).map(|mm| mm / 1000.0);
+        for stature in [short + 0.0005, tall - 0.0005] {
+            let w = Body::weights(sex, stature)[1] * 0.998;
+            for set in [vec![], vec![("chest", 3.0)], vec![("shoulders", -3.0)]] {
+                let Ok(body) = Body::new(sex, narrow(stature), narrow(w)).and_then(|b| b.with_traits(&set)) else { continue };
+                let who = format!("{} h={:.3} w={:.1} {:?}", sex.name(), body.stature(), body.weight(), set);
+                let rule = forma::chest_rule(&body).expect("chest rule");
+                let biacromial = body.dimension("biacromial_breadth").expect("biacromial") / 1000.0;
+                if rule.breadth > 0.98 * biacromial {
+                    past += 1;
+                }
+                let man = Homo::new(&body, &homo::SHAPING);
+                let built = forma::build(&man, 1).expect("build");
+                let y = posed_level(&man, "chest_height");
+                let rings = level_rings(&built.body, y);
+                let middle: Vec<&Vec<([f32; 2], [u32; 2])>> = rings
+                    .iter()
+                    .filter(|r| r.iter().any(|p| p.0[0] < 0.0) && r.iter().any(|p| p.0[0] > 0.0))
+                    .collect();
+                if middle.len() != 1 {
+                    bad.push(format!("{who}: {} rings cross the middle line at the chest point", middle.len()));
+                    continue;
+                }
+                let ring = middle[0];
+                let (x0, x1) = ring.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| (lo.min(p.0[0]), hi.max(p.0[0])));
+                let breadth = f64::from(x1 - x0);
+                let surf = Surface { positions: built.body.positions.clone(), tris: built.body.tris.clone() };
+                let audit = homo::measure(&man.forma_marks(&built.head_landmarks), &surf, None);
+                let audit_b = audit.iter().find(|m| m.mark.what == "chest breadth").map_or(0.0, |m| m.got);
+                lines += &format!("  audit chest breadth {:.1} mm at y {y:.4}; ring x {x0:.4}..{x1:.4}, {} points\n", audit_b * 1000.0, ring.len());
+                // (A vertex of the arm itself: weighted most to an arm's bone and, on the upper
+                // arm, more than a tenth of the way down its bone (past the deltoid's ring, 0.06):
+                // the armhole's own skin at the arm's root, the armpit's vault, is the trunk's
+                // surface turning in to the arm and is not the arm in the trunk.)
+                let arm_owned = |v: u32| {
+                    let (j, w) = (built.body_joints[v as usize], built.body_weights[v as usize]);
+                    let k = (0..4).max_by_key(|&k| w[k]).unwrap_or(0);
+                    if w[k] == 0 || !arm_bones.contains(&j[k]) {
+                        return false;
+                    }
+                    if j[k] != BONE_UPPERARM_L && j[k] != BONE_UPPERARM_R {
+                        return true;
+                    }
+                    let bone = &built.rig.bones[j[k] as usize];
+                    let axis = math3::sub(bone.tail, bone.head);
+                    let t = math3::dot(math3::sub(built.body.positions[v as usize], bone.head), axis) / math3::dot(axis, axis).max(1e-12);
+                    t > 0.10
+                };
+                let arm_in_ring = ring.iter().filter(|p| arm_owned(p.1[0]) && arm_owned(p.1[1])).count();
+                let inside: Vec<String> = built
+                    .body
+                    .positions
+                    .iter()
+                    .enumerate()
+                    .filter(|(v, p)| (p[1] - y).abs() < 0.01 && arm_owned(*v as u32) && inside_ring(ring, [p[0], p[2]]))
+                    .map(|(v, p)| format!("v{v} ({:.3} {:+.3} {:.3}) {:?}/{:?}", p[0], p[1] - y, p[2], built.body_joints[v], built.body_weights[v]))
+                    .collect();
+                let arm_inside = inside.len();
+                if arm_inside > 0 {
+                    lines += &format!("  inside: {}\n", inside.join("; "));
+                }
+                lines += &format!(
+                    "{who}: rule {:.1} mm ({:.2} of the biacromial), cut {:.1} mm, rings {}, arm points in the ring {arm_in_ring}, arm vertices inside {arm_inside}\n",
+                    rule.breadth * 1000.0,
+                    rule.breadth / biacromial,
+                    breadth * 1000.0,
+                    rings.len()
+                );
+                if breadth > rule.breadth * 1.03 || arm_in_ring > 0 || arm_inside > 0 {
+                    bad.push(format!("{who}: the chest's ring takes an arm in (cut {:.1} mm against the rule's {:.1}; {arm_in_ring} arm points in it; {arm_inside} arm vertices inside it)", breadth * 1000.0, rule.breadth * 1000.0));
+                }
+            }
+        }
+    }
+    eprintln!("\n=== heaviest chests at the chest point ===\n{lines}");
+    assert!(past > 0, "no body of the set has a chest past 0.98 of its biacromial breadth\n{lines}");
+    assert!(bad.is_empty(), "{}\n{lines}", bad.join("\n"));
+}
+
+/// FORM_MEND 2.2's check of the solved breadth (not a target): on the mean man and woman, a path
+/// laid on the skin across the back at the posterior axillary folds' height (the MEASURED axilla
+/// height), between the trunk's outermost points there, bridging the hollow over the spine (the
+/// back half of the convex outline of the trunk's ring), reads within 10 % of the survey's
+/// `interscye_i` (a tape between the posterior axillary folds, Gordon et al. 2014, p. 151).
+#[test]
+fn forma_back_between_the_armpits_reads_near_interscye() {
+    let mut bad = Vec::new();
+    let mut lines = String::new();
+    for (label, sex) in [("mean man", Sex::Male), ("mean woman", Sex::Female)] {
+        let man = typical_homo(sex);
+        let built = forma::build(&man, 1).expect("build");
+        let y = posed_level(&man, "axilla_height");
+        let want = man.body().dimension("interscye_i").expect("interscye_i") / 1000.0;
+        let rings = level_rings(&built.body, y);
+        let Some(ring) = rings.iter().find(|r| r.iter().any(|p| p.0[0] < 0.0) && r.iter().any(|p| p.0[0] > 0.0)) else {
+            bad.push(format!("{label}: no ring crosses the middle line at the axilla's height"));
+            continue;
+        };
+        let pts: Vec<[f64; 2]> = ring.iter().map(|p| [f64::from(p.0[0]), f64::from(p.0[1])]).collect();
+        // The convex outline, and its run behind from the outermost point on one side to the
+        // outermost on the other (Andrew's chain: the lower chain in z is the back).
+        let mut s = pts.clone();
+        s.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+        let mut back: Vec<[f64; 2]> = Vec::new();
+        for &p in &s {
+            while back.len() >= 2 && cross(back[back.len() - 2], back[back.len() - 1], p) <= 0.0 {
+                back.pop();
+            }
+            back.push(p);
+        }
+        let path: f64 = back.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+        let across = s[s.len() - 1][0] - s[0][0];
+        lines += &format!("{label}: back path {:.1} mm across {:.1} mm, interscye_i {:.1} mm ({:+.1}%)\n", path * 1000.0, across * 1000.0, want * 1000.0, (path / want - 1.0) * 100.0);
+        if (path / want - 1.0).abs() > 0.10 {
+            bad.push(format!("{label}: the back's path {:.1} mm is {:+.1}% off interscye_i {:.1} mm", path * 1000.0, (path / want - 1.0) * 100.0, want * 1000.0));
+        }
+    }
+    eprintln!("\n=== the back between the armpits ===\n{lines}");
+    assert!(bad.is_empty(), "{}\n{lines}", bad.join("\n"));
 }

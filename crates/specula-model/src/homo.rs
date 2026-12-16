@@ -585,6 +585,11 @@ pub const CROTCH_TOLERANCE: (f32, f32) = (-0.03, 0.01);
 /// DISTANCE_FIELDS.md 7.13's divisor local to a bone's pieces the most is 1.49% (the waist's
 /// depth), so 2% holds again.
 pub const JOINT_LENGTH_TOLERANCE: f32 = 0.02;
+/// The chest breadth's tolerance on `forma` ([`Homo::forma_marks`]), against the breadth
+/// FORM_MEND 2.2's rule computes for the body (`forma::chest_rule`), not the caliper's.
+pub const CHEST_RULE_TOLERANCE: f32 = 0.03;
+/// What the chest breadth's mark on `forma` is held to ([`CHEST_RULE_TOLERANCE`]).
+pub const CHEST_RULE_DIMENSION: &str = "chest breadth by FORM_MEND 2.2's rule (from chest_depth, chest_circumference and the waist's exponent; never under chest_breadth)";
 /// The arm to the fingertip is held from 1.5% short to 1% long: a station is at most twice its
 /// bone's length out, so the mitten ends short of the fingertip on a hand long for its palm.
 pub const ARM_TOLERANCE: (f32, f32) = (-0.015, 0.01);
@@ -1228,8 +1233,21 @@ impl Homo {
         let neck_y = landmarks.neck_mid_y() as f32;
         let ear_top_y = landmarks.pt("head.ear_l.top").map_or(landmarks.head_origin[1], |p| p[1]) as f32;
         let glabella_y = landmarks.pt("head.face.glabella").map_or(landmarks.head_origin[1], |p| p[1]) as f32;
+        // FORM_MEND 2.2: the chest's breadth on `forma` is a named exemption from the survey's
+        // caliper (tissue compressed, p. 89 of Gordon et al. 2014): the skin's breadth at the chest
+        // point is held within 3 per cent of the breadth the chest rule computes for the body
+        // (`forma::chest_rule`: the waist's exponent through the MEASURED depth and girth), and
+        // the audit holds it never under the caliper's. The girth's and the depth's rows stay.
+        let rule = forma::chest_rule(&self.body);
         for mk in &mut marks {
             match mk.what {
+                "chest breadth" => {
+                    if let Some(r) = rule {
+                        mk.dimension = CHEST_RULE_DIMENSION;
+                        mk.want = r.breadth as f32;
+                        mk.tolerance = (-CHEST_RULE_TOLERANCE, CHEST_RULE_TOLERANCE);
+                    }
+                }
                 "neck girth" => mk.gauge = Gauge::Level(neck_y),
                 "head breadth" => mk.gauge = Gauge::Most { lo: (ear_top_y + 0.002).min(crown_y - 0.004), hi: crown_y },
                 "head length" => mk.gauge = Gauge::Most { lo: (glabella_y - 0.002).min(crown_y - 0.004), hi: crown_y },
