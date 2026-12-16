@@ -361,13 +361,41 @@ impl BodyAxis {
     }
 }
 
-/// How many heights a table has: one in the middle of each hundredth of the stature.
+/// How many heights a table has: one in the middle of each hundredth of the range it cuts.
 pub const LEVELS: usize = 100;
 
-/// The heights of a table, as fractions of stature: the middle of each hundredth, so that no
-/// cut lies on the floor or the crown.
+/// The range of heights a table cuts, fractions of stature (`--from`, `--to`): the whole figure
+/// unless told.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    pub from: f64,
+    pub to: f64,
+}
+
+impl Span {
+    pub const WHOLE: Span = Span { from: 0.0, to: 1.0 };
+    /// The least a range may span: a hundredth of stature, so that its hundred levels lie at least
+    /// a ten-thousandth of stature apart.
+    pub const LEAST: f64 = 0.01;
+
+    pub fn is_whole(&self) -> bool {
+        *self == Span::WHOLE
+    }
+    /// The heights of a table, as fractions of stature: the middle of each hundredth of the range,
+    /// so that no cut lies on its ends (the floor or the crown, for the whole).
+    pub fn fractions(self) -> impl Iterator<Item = f64> {
+        (0..LEVELS).map(move |i| self.from + (i as f64 + 0.5) / LEVELS as f64 * (self.to - self.from))
+    }
+    /// A height as the tables write it: three places for the whole figure, five for a range (its
+    /// levels lie closer).
+    pub fn h(&self, h: f64) -> String {
+        if self.is_whole() { format!("{h:.3}") } else { format!("{h:.5}") }
+    }
+}
+
+/// The heights of the whole figure's table (see [`Span::fractions`]).
 pub fn fractions() -> impl Iterator<Item = f64> {
-    (0..LEVELS).map(|i| (i as f64 + 0.5) / LEVELS as f64)
+    Span::WHOLE.fractions()
 }
 
 /// The table's columns, in order; each a fraction of stature. The columns before `axis_z` keep
@@ -432,8 +460,8 @@ pub fn row(l: &Level, shapes: &[Option<Shape>; 3], axis_z: Option<f64>, stature:
 }
 
 /// The whole table of a figure of this stature: `(fraction, row)` for each of [`LEVELS`].
-pub fn table(fig: &Figure, stature: f64, axis: Option<&BodyAxis>) -> Vec<(f64, Values)> {
-    fractions()
+pub fn table(fig: &Figure, stature: f64, span: Span, axis: Option<&BodyAxis>) -> Vec<(f64, Values)> {
+    span.fractions()
         .map(|h| {
             let (l, shapes) = measure(fig, h * stature);
             (h, row(&l, &shapes, axis.map(|a| a.z_at(h * stature)), stature))
@@ -441,12 +469,31 @@ pub fn table(fig: &Figure, stature: f64, axis: Option<&BodyAxis>) -> Vec<(f64, V
         .collect()
 }
 
+/// Of the largest loops a table's shapes are taken from (the trunk's and each leg's, at each
+/// level), how many were open chains (a hole in the mesh, closed straight across), and how many
+/// there were.
+pub fn open_loops(fig: &Figure, stature: f64, span: Span) -> (usize, usize) {
+    let mut n = (0, 0);
+    for h in span.fractions() {
+        let segs = cut(fig, h * stature);
+        let l = level_of(&segs, h * stature);
+        let ls = loops(&segs);
+        for r in [l.trunk, l.leg_r, l.leg_l].into_iter().flatten() {
+            if let Some(s) = shape_in(&ls, &r) {
+                n.1 += 1;
+                n.0 += usize::from(!s.closed);
+            }
+        }
+    }
+    n
+}
+
 fn cell(v: Option<f64>) -> String {
     v.map_or_else(|| "-".to_owned(), |v| format!("{v:.4}"))
 }
 
 /// The table as TSV: comment lines (`#`) saying what it is, a header, a row for each height.
-pub fn tsv(rows: &[(f64, Values)], about: &[String]) -> String {
+pub fn tsv(rows: &[(f64, Values)], about: &[String], span: Span) -> String {
     let mut s = String::new();
     for line in about {
         s.push_str("# ");
@@ -475,7 +522,7 @@ pub fn tsv(rows: &[(f64, Values)], about: &[String]) -> String {
     s.push_str(&COLUMNS.join("\t"));
     s.push('\n');
     for (h, r) in rows {
-        s.push_str(&format!("{h:.3}"));
+        s.push_str(&span.h(*h));
         for v in r {
             s.push('\t');
             s.push_str(&cell(*v));
@@ -623,11 +670,38 @@ pub(crate) mod tests {
         assert!((s.full - 4.0 / std::f64::consts::PI).abs() < 1e-12 && (s.depth - 0.25).abs() < 1e-12, "{s:?}");
         // The table's columns carry them, not as fractions of stature.
         let k = |name: &str| COLUMNS.iter().position(|c| *c == name).unwrap() - 1;
-        let t = table(&fig, 2.0, None);
+        let t = table(&fig, 2.0, Span::WHOLE, None);
         assert!((t[25].1[k("trunk_full")].unwrap() - 4.0 / std::f64::consts::PI).abs() < 1e-12);
         assert!((t[25].1[k("trunk_widest_at")].unwrap() - 0.5).abs() < 1e-12);
         assert_eq!(t[25].1[k("leg_r_full")], None);
         assert_eq!(t[75].1[k("trunk_full")], None, "above the figure, nothing");
+    }
+
+    #[test]
+    fn a_range_is_cut_at_the_middle_of_each_hundredth_of_it() {
+        let whole: Vec<f64> = fractions().collect();
+        assert_eq!(whole.len(), LEVELS);
+        assert_eq!((whole[0], whole[99]), (0.005, 0.995));
+        // The whole range by its ends is the whole figure's, to the last bit.
+        assert_eq!(Span { from: 0.0, to: 1.0 }.fractions().collect::<Vec<_>>(), whole);
+        let head = Span { from: 0.84, to: 1.0 };
+        let hs: Vec<f64> = head.fractions().collect();
+        assert_eq!(hs.len(), LEVELS);
+        assert!((hs[0] - 0.8408).abs() < 1e-12 && (hs[99] - 0.9992).abs() < 1e-12, "{hs:?}");
+        assert!(hs.windows(2).all(|w| (w[1] - w[0] - 0.0016).abs() < 1e-12));
+        assert_eq!((head.h(hs[0]), Span::WHOLE.h(whole[0])), ("0.84080".to_owned(), "0.005".to_owned()));
+        // A table of a range: its rows at those heights, the box's numbers at each.
+        let mut fig = Figure::default();
+        boxed(&mut fig, [-0.2, 0.0, -0.1], [0.3, 1.0, 0.15]);
+        // (The box's top at 0.92 of this stature: inside the range.)
+        let s = 1.0 / 0.92;
+        let t = table(&fig, s, head, None);
+        assert_eq!(t.iter().map(|r| r.0).collect::<Vec<_>>(), hs);
+        let inside = t.iter().filter(|r| r.0 * s < 1.0).count();
+        assert_eq!(inside, 50, "0.8408 to 0.9192 in steps of 0.0016");
+        assert!(t.iter().take(inside).all(|r| near(r.1[0], 0.5 / s)));
+        assert!(t.iter().skip(inside).all(|r| r.1[0].is_none()));
+        assert!(tsv(&t, &[], head).contains("\n0.84080\t0.4600\t"));
     }
 
     #[test]
@@ -660,7 +734,7 @@ pub(crate) mod tests {
         // Above and below it, nothing.
         assert_eq!(level(&fig, 1.5).runs, 0);
         assert_eq!(level(&fig, -0.5).whole, None);
-        let rows = table(&fig, 1.0, None);
+        let rows = table(&fig, 1.0, Span::WHOLE, None);
         assert_eq!(rows.len(), LEVELS);
         assert!(near(rows[37].1[0], 0.5));
         assert!(near(rows[37].1[2], 0.25));
@@ -793,7 +867,7 @@ pub(crate) mod tests {
         assert!((d[0].1[0].unwrap() - 0.05).abs() < 1e-15);
         assert_eq!(d[0].1[1], None);
         assert_eq!(d[0].1[2], None);
-        let text = tsv(&d, &["test".to_owned()]);
+        let text = tsv(&d, &["test".to_owned()], Span::WHOLE);
         assert!(text.starts_with("# test\n"));
         assert!(text.contains("\n0.500\t0.0500\t-\t-"));
     }

@@ -9,7 +9,7 @@
 
 use super::involucrum::{self, Region, Row};
 use super::littera;
-use super::sectio;
+use super::sectio::{self, Span};
 
 /// Pixels for the whole stature, on both axes.
 pub const PX_PER_STATURE: f64 = 900.0;
@@ -185,7 +185,13 @@ pub struct Plot<'a> {
     pub side_zero: &'static str,
     /// Each figure's forward lean, said under the side graph.
     pub leans: String,
+    /// The heights the rows are at (the graph's height axis runs over it).
+    pub span: Span,
 }
+
+/// The most the two outline graphs together may be wide, pixels: a range drawn at one scale both
+/// ways whose outlines would be wider than this is drawn smaller, still at one scale.
+const OUTLINES_MAX_W: f64 = 1800.0;
 
 /// One graph's place on the picture (final pixels), its range of values and its scale.
 struct Frame {
@@ -242,12 +248,14 @@ fn range(traces: &[Trace], models: &[&[Row]], symmetric: bool) -> (f64, f64) {
 /// graph (front, side, how full, where widest).
 pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 4]) {
     let models: Vec<&[Row]> = std::iter::once(p.ours).chain(p.refs.iter().map(|(_, r)| r.as_slice())).collect();
-    let (flo, fhi) = range(&FRONT, &models, true);
+    // For a range, the whole width (the arms) does not size the front graph: it is drawn where it
+    // falls inside it.
+    let (flo, fhi) = range(if p.span.is_whole() { &FRONT[..] } else { &FRONT[..6] }, &models, true);
     let (slo, shi) = range(&SIDE, &models, false);
-    let (h0, h1) = (0.0, 1.0);
+    let (h0, h1) = (p.span.from, p.span.to);
     // One scale both ways on the outlines: the heights shown fill the graph's height.
-    let pxh = PX_PER_STATURE;
-    let k = pxh / (h1 - h0);
+    let k = if p.span.is_whole() { PX_PER_STATURE } else { (PX_PER_STATURE / (h1 - h0)).min(OUTLINES_MAX_W / ((fhi - flo) + (shi - slo))) };
+    let pxh = k * (h1 - h0);
     let lh = littera::line_height(TEXT) as f64;
     let front = Frame {
         x0: MARGIN + AXIS,
@@ -255,8 +263,8 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 4]) {
         hi: fhi,
         scale: k,
         zero: 0.0,
-        grid: 0.05,
-        label: 0.1,
+        grid: if p.span.is_whole() { 0.05 } else { 0.01 },
+        label: if p.span.is_whole() { 0.1 } else { 0.05 },
         jump: JUMP,
         traces: &FRONT,
         heads: ["FRONT, AS SEEN FROM THE FRONT", "HALF THE TRUNK EITHER SIDE; LEGS'", "INNER AND OUTER EDGES; WHOLE WIDTH"],
@@ -267,8 +275,8 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 4]) {
         hi: shi,
         scale: k,
         zero: 0.0,
-        grid: 0.05,
-        label: 0.1,
+        grid: if p.span.is_whole() { 0.05 } else { 0.01 },
+        label: if p.span.is_whole() { 0.1 } else { 0.05 },
         jump: JUMP,
         traces: &SIDE,
         heads: ["SIDE, AS SEEN FROM ITS RIGHT", "TRUNK'S FRONT AND BACK;", "EACH LEG'S FRONT AND BACK"],
@@ -304,7 +312,7 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 4]) {
     let heads_y = MARGIN + title.len() as f64 * lh + 10.0;
     let top = heads_y + 3.0 * lh + 14.0;
     let bottom = top + pxh;
-    let legend = legend(p);
+    let legend = legend(p, k);
     let legend_lines: usize = legend.iter().map(|(_, t)| littera::wrap(t, cols.saturating_sub(5)).len()).sum();
     let height = (bottom + 30.0 + lh + 16.0 + legend_lines as f64 * lh + MARGIN).ceil() as usize;
 
@@ -344,7 +352,7 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 4]) {
             }
         }
     }
-    let hs: Vec<f64> = sectio::fractions().collect();
+    let hs: Vec<f64> = p.span.fractions().collect();
     let mut outside = [0usize; 4];
     for (gi, g) in frames.into_iter().enumerate() {
         let traces = g.traces;
@@ -446,12 +454,12 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 4]) {
         // Heights: a labelled tick every tenth of the range shown.
         for i in (0..=20).step_by(2) {
             let v = tick(i);
-            let l = format!("{v:.1}");
+            let l = if p.span.is_whole() { format!("{v:.1}") } else { format!("{v:.3}") };
             text(g.x0 - 8.0 - (l.len() * CH) as f64, y_at(v) - 7.0, &l, INK_2);
         }
         let mut v = (g.lo / g.label).ceil() as i64;
         while v as f64 * g.label <= g.hi + 1e-9 {
-            let l = format!("{:.1}", v as f64 * g.label);
+            let l = if g.label < 0.1 { format!("{:.2}", v as f64 * g.label) } else { format!("{:.1}", v as f64 * g.label) };
             let l = if v == 0 { "0".to_owned() } else { l };
             text(g.px(v as f64 * g.label) - (l.len() * CH) as f64 * 0.5, bottom + 12.0, &l, INK_2);
             v += 1;
@@ -515,7 +523,7 @@ enum Swatch {
     None,
 }
 
-fn legend(p: &Plot) -> Vec<(Swatch, String)> {
+fn legend(p: &Plot, k: f64) -> Vec<(Swatch, String)> {
     let mut v = vec![(Swatch::Ours, format!("OURS: {}", p.ours_label))];
     for (i, (name, _)) in p.refs.iter().enumerate() {
         v.push((Swatch::Ref(i), format!("REFERENCE {}: {name}", i + 1)));
@@ -537,7 +545,9 @@ fn legend(p: &Plot) -> Vec<(Swatch, String)> {
     v.push((
         Swatch::None,
         format!(
-            "ONE SCALE BOTH WAYS: THE WHOLE STATURE IS {PX_PER_STATURE:.0} PX; EVERY NUMBER IS A FRACTION OF THAT FIGURE'S OWN STATURE. DOTTED: THE REGIONS' LIMITS, FROM OUR BODY'S JOINTS."
+            "ONE SCALE BOTH WAYS: {}; EVERY NUMBER IS A FRACTION OF THAT FIGURE'S OWN STATURE. DOTTED: THE REGIONS' LIMITS, FROM OUR BODY'S JOINTS{}.",
+            if p.span.is_whole() { format!("THE WHOLE STATURE IS {PX_PER_STATURE:.0} PX") } else { format!("HEIGHTS {:.3} TO {:.3} OF STATURE, A TENTH OF STATURE IS {:.0} PX", p.span.from, p.span.to, k * 0.1) },
+            if p.span.is_whole() { "" } else { " AND FACE" }
         ),
     ));
     v.push((
