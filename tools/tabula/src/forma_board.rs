@@ -75,8 +75,9 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
              turn-envelope.tsv and turn-summary.txt (the twenty worst places)
   --turn-scale  L, a fraction of stature, 0.001 to 0.02 (default 0.004; 0.002 when --from/--to
              span less than a quarter of stature)
-  --turn-within  degrees past the references' greatest (with none: degrees) that count, 0 to 90
-             (default 8)
+  --turn-within  degrees past the references' band (with none: degrees) from which a pixel
+             counts, 0 to 90 (default 3: a long weak band is a place; the ranking by size keeps
+             specks out)
   --slack-h/--slack-u  how near a reference's place counts as the same place: in height, a
              fraction of stature, 0.0005 to 0.05 (default 0.005); across the outline, 0.01 to 0.5
              (default 0.1)
@@ -949,8 +950,9 @@ struct Turning {
 }
 
 impl Turning {
-    /// Degrees past the references (or, with none, degrees) that count, unless told: the text's.
-    const WITHIN: f64 = 8.0;
+    /// Degrees past the references (or, with none, degrees) that count, unless told: the lead's
+    /// ruling 3 of 2026-12-17 (the text's first was 8, which missed the long band round the head).
+    const WITHIN: f64 = 3.0;
     const WITHIN_MAX: f64 = 90.0;
     #[cfg(test)]
     const DEFAULT: Turning = Turning { scale: None, within: Turning::WITHIN, slack: flexus::Slack::DEFAULT };
@@ -1705,6 +1707,7 @@ mod tests {
         };
         assert_eq!(turning(&[]).unwrap(), None);
         assert_eq!(turning(&["--turning"]).unwrap(), Some(Turning::DEFAULT));
+        assert_eq!(turning(&["--turning"]).unwrap().unwrap().within, 3.0, "the limit a pixel is counted from: 3 deg");
         assert_eq!(Turning::DEFAULT.within, 8.0);
         assert_eq!(flexus::Slack::DEFAULT, flexus::Slack { h: 0.005, u: 0.10 });
         let told = turning(&["--turning", "--turn-scale", "0.003", "--turn-within", "12", "--slack-h", "0.01", "--slack-u", "0.2"]).unwrap().unwrap();
