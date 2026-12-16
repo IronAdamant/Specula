@@ -303,7 +303,7 @@ const ARMPIT_FROM: f64 = 0.86;
 pub const RULES: [&str; 3] = [
     "crotch: the lowest level (scanning up from 0.30 of stature) whose largest loop holds the midline (x = 0), bisected to 1e-6 of stature",
     "armpit: the highest level (scanning down from 0.86 of stature) whose cut has a run wholly to each side of the run that holds the midline (both arms apart from the trunk), bisected to 1e-6 of stature",
-    "waist: the level of least breadth of the trunk's loop between the crotch and the armpit (their outer tenths left out), the middle of the levels within 1 mm of the least",
+    "waist: the level of least breadth of the trunk's loop between the crotch and the armpit (their outer tenths left out), the middle of the levels within 1 mm of the least; where those levels reach the window's edge the figure has no waist by this rule, and (ours) its waist is placed at the references' mean share of crotch to armpit, said beside its anchors",
 ];
 
 /// The anchors of a figure, heights from the floor in metres.
@@ -312,6 +312,19 @@ pub struct Anchors {
     pub crotch: f64,
     pub waist: f64,
     pub armpit: f64,
+    /// The least breadth's levels reach the edge of the window scanned: no waist by the rule
+    /// (the rule's level is then `edge_waist`).
+    pub edge: bool,
+    pub edge_waist: f64,
+    /// The share of crotch to armpit the waist was placed at instead, when it was.
+    pub placed: Option<f64>,
+}
+
+impl Anchors {
+    /// The waist's share of the way from the crotch to the armpit.
+    pub fn waist_share(&self) -> f64 {
+        (self.waist - self.crotch) / (self.armpit - self.crotch)
+    }
 }
 
 /// The largest loop (by area) of the cut at `y` whose `x` spans the midline: the trunk's,
@@ -383,7 +396,9 @@ pub fn anchors(fig: &Figure, s: f64) -> Result<Anchors, String> {
     let least = widths.iter().map(|w| w.1).fold(f64::MAX, f64::min);
     let tied: Vec<f64> = widths.iter().filter(|w| w.1 <= least + WAIST_TIE).map(|w| w.0).collect();
     let (Some(a), Some(b)) = (tied.first(), tied.last()) else { return Err("no waist: the trunk has no loop between the crotch and the armpit".to_owned()) };
-    Ok(Anchors { crotch, waist: (a + b) * 0.5, armpit })
+    let edge = widths.first().is_some_and(|w| w.0 >= *a) || widths.last().is_some_and(|w| w.0 <= *b);
+    let waist = (a + b) * 0.5;
+    Ok(Anchors { crotch, waist, armpit, edge, edge_waist: waist, placed: None })
 }
 
 /// A member traced, and how its loop is taken.
@@ -466,8 +481,16 @@ fn loop_at(fig: &Figure, st: &Station) -> Option<(Vec<P2>, bool)> {
 }
 
 /// A figure in our convention (stature `s`, its axis) traced at every station of its anchors.
-pub fn trace(fig: &Figure, s: f64, axis: &sectio::BodyAxis) -> Result<Trace, String> {
-    let anchors = anchors(fig, s)?;
+///
+/// `waist_share`: where a figure with no waist by the rule (its least breadth at the window's
+/// edge) has its waist placed, a share of crotch to armpit (the references' mean, for ours);
+/// `None` leaves the rule's level, flagged.
+pub fn trace(fig: &Figure, s: f64, axis: &sectio::BodyAxis, waist_share: Option<f64>) -> Result<Trace, String> {
+    let mut anchors = anchors(fig, s)?;
+    if let (true, Some(share)) = (anchors.edge, waist_share) {
+        anchors.waist = anchors.crotch + share * (anchors.armpit - anchors.crotch);
+        anchors.placed = Some(share);
+    }
     let rows = stations(&anchors)
         .into_iter()
         .map(|st| {
@@ -505,7 +528,16 @@ pub fn about(command: &str, figures: &[(&str, &Trace)], refs: &[String]) -> Vec<
     v.extend(RULES.iter().map(|r| format!("anchor rule: {r}")));
     for (label, t) in figures {
         let s = t.stature;
-        v.push(format!("{label}: stature {:.4} m; crotch {:.4}, waist {:.4}, armpit {:.4} of stature", s, t.anchors.crotch / s, t.anchors.waist / s, t.anchors.armpit / s));
+        let a = &t.anchors;
+        let waist = match (a.edge, a.placed) {
+            (true, Some(share)) => format!(
+                " (NO WAIST BY THE RULE: its least breadth, at {:.4}, lies at the edge of the window; PLACED at the references' mean share {share:.3} of crotch to armpit)",
+                a.edge_waist / s
+            ),
+            (true, None) => " (NO WAIST BY THE RULE: its least breadth lies at the edge of the window; the rule's level is kept)".to_owned(),
+            _ => String::new(),
+        };
+        v.push(format!("{label}: stature {:.4} m; crotch {:.4}, waist {:.4}{waist}, armpit {:.4} of stature", s, a.crotch / s, a.waist / s, a.armpit / s));
     }
     v.push(format!("stations: {PER_REGION} to a region at the middles of its eighths (ESTIMATE); trunk.lower: crotch to waist; trunk.upper: waist to armpit"));
     v
@@ -1034,11 +1066,18 @@ pub(super) mod tests {
     #[test]
     fn the_anchors_are_found_by_rule_and_an_elliptical_trunk_gives_the_ellipse_s_table_at_every_station() {
         let fig = body(&|y, t| [breadth(y) * t.sin(), 0.02 + 0.10 * t.cos()]);
-        let t = trace(&fig, 1.0, &axis()).unwrap();
+        let t = trace(&fig, 1.0, &axis(), None).unwrap();
         let a = t.anchors;
         assert!((a.crotch - 0.46).abs() < 1e-5, "the trunk's loop starts at 0.46: {a:?}");
         assert!((a.armpit - 0.75).abs() < 1e-5, "the arms end at 0.75: {a:?}");
-        assert!((a.waist - 0.62).abs() < 0.002, "least breadth at 0.62: {a:?}");
+        assert!((a.waist - 0.62).abs() < 0.002 && !a.edge && a.placed.is_none(), "least breadth at 0.62: {a:?}");
+        // A trunk narrowing all the way up has no waist by the rule: flagged, and placed where told.
+        let cone = body(&|y, t| [(0.25 - 0.15 * y) * t.sin(), 0.10 * t.cos()]);
+        let kept = trace(&cone, 1.0, &axis(), None).unwrap().anchors;
+        assert!(kept.edge && kept.placed.is_none() && kept.waist > 0.70, "{kept:?}");
+        let placed = trace(&cone, 1.0, &axis(), Some(0.4)).unwrap().anchors;
+        assert!(placed.edge && placed.placed == Some(0.4) && (placed.waist_share() - 0.4).abs() < 1e-12 && placed.edge_waist == kept.waist, "{placed:?}");
+        assert!(trace(&fig, 1.0, &axis(), Some(0.4)).unwrap().anchors.placed.is_none(), "a waist by the rule is kept");
         assert_eq!(t.rows.len(), 2 * PER_REGION);
         for r in &t.rows {
             let c = r.section.as_ref().unwrap();
@@ -1061,7 +1100,7 @@ pub(super) mod tests {
         let ell = body(&|y, t| [breadth(y) * t.sin(), 0.10 * t.cos()]);
         // A boxier trunk: a superellipse of exponent 4.
         let boxy = body(&|y, t| { let r = super_rho(4.0, t); [breadth(y) * r * t.sin(), 0.10 * r * t.cos()] });
-        let (o, r1, r2) = (trace(&boxy, 1.0, &axis()).unwrap(), trace(&ell, 1.0, &axis()).unwrap(), trace(&ell, 1.0, &axis()).unwrap());
+        let (o, r1, r2) = (trace(&boxy, 1.0, &axis(), None).unwrap(), trace(&ell, 1.0, &axis(), None).unwrap(), trace(&ell, 1.0, &axis(), None).unwrap());
         let cs = compare(&o, &[&r1, &r2]);
         assert_eq!(cs.len(), 2 * PER_REGION);
         for c in &cs {

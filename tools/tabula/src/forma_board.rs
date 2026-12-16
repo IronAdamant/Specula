@@ -990,9 +990,11 @@ fn write_trace(ours: &Model, refs: &[Model], ask: &TraceAsk, dir: &Path, written
     if refs.is_empty() {
         return Err("the trace reads our body against references: give at least one --ref".to_owned());
     }
-    let tr = |m: &Model| vestigium::trace(&m.brought.fig, m.brought.stature, &m.brought.axis).map_err(|e| format!("the trace of {}: {e}", m.label));
-    let ot = tr(ours)?;
-    let rts = refs.iter().map(tr).collect::<Result<Vec<_>, String>>()?;
+    let tr = |m: &Model, share: Option<f64>| vestigium::trace(&m.brought.fig, m.brought.stature, &m.brought.axis, share).map_err(|e| format!("the trace of {}: {e}", m.label));
+    let rts = refs.iter().map(|r| tr(r, None)).collect::<Result<Vec<_>, String>>()?;
+    // Ours, where it has no waist by the rule, takes the references' mean share (of those with one).
+    let shares: Vec<f64> = rts.iter().filter(|t| !t.anchors.edge).map(|t| t.anchors.waist_share()).collect();
+    let ot = tr(ours, (!shares.is_empty()).then(|| shares.iter().sum::<f64>() / shares.len() as f64))?;
     let figures: Vec<(&str, &vestigium::Trace)> = std::iter::once((ours.label.as_str(), &ot)).chain(refs.iter().map(|r| r.label.as_str()).zip(&rts)).collect();
     let about = vestigium::about(&ask.command, &figures, &ask.refs);
     let with = |m: &Model| {
