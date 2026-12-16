@@ -368,10 +368,13 @@ impl Form {
         let w_cheek = tragion[0].max(zygion[0]);
         // The side runs from the jaw's angle (its widest at that height: the gonion lies on the
         // section's side) up the cheekbone and the temple, nearly flat (FORM_MEND 3.2).
+        // ESTIMATE: the ramus rises nearly upright from the angle (3 mm wider at the lobe), so that
+        // from the front the jaw's angle is a corner under the ear and the cheekbone's arch stands
+        // out over the hollow below it.
         let w = Curve::new(vec![
             (menton[1] - 0.010 * s, gonion[0] * 0.92),
             (gonion[1], gonion[0]),
-            (ear_bot[1], lerp(gonion[0], w_cheek, 0.80)),
+            (ear_bot[1], gonion[0] + 0.003 * s),
             (tragion[1], w_cheek + 0.0012 * s),
             (glab[1], lerp(w_cheek, head_rx, 0.85)),
         ]);
@@ -415,9 +418,12 @@ impl Form {
         // and the brow; it turns to the side sharply at the cheekbones (squareness 2.2) and
         // roundly at the forehead and the chin (1.6). Each set so that the side points (the
         // brow's outer end, the zygion, the cheek, the chin's side) lie within a few mm of it.
-        let a = Curve::new(vec![(menton[1], 0.10), (stom[1], 0.15), (subnas[1], 0.25), (pupil[1], 0.30), (glab[1], 0.35)]);
-        let c = Curve::new(vec![(menton[1], 0.15), (stom[1], 0.15), (subnas[1], 0.10), (pupil[1], 0.08), (glab[1], 0.05)]);
-        let pf = Curve::new(vec![(menton[1], 1.60), (stom[1], 1.80), (subnas[1], 2.10), (pupil[1], 2.20), (glab[1], 1.60)]);
+        // At the chin the front plane is the chin's breadth (its sides at a third of the section's
+        // half-breadth) and the jaw's body runs back from it nearly straight to the angle
+        // (squareness 1.35).
+        let a = Curve::new(vec![(menton[1], 0.32), (stom[1], 0.26), (subnas[1], 0.25), (pupil[1], 0.30), (glab[1], 0.35)]);
+        let c = Curve::new(vec![(menton[1], 0.05), (stom[1], 0.08), (subnas[1], 0.10), (pupil[1], 0.08), (glab[1], 0.05)]);
+        let pf = Curve::new(vec![(menton[1], 1.35), (stom[1], 1.60), (subnas[1], 2.10), (pupil[1], 2.20), (glab[1], 1.60)]);
         let nose_z = Curve::new(vec![(subnas[1], subnas[2]), (tip[1], tip[2]), (sellion[1], sellion[2]), (glab[1], glab[2])]);
         let nose_w = Curve::new(vec![
             (subnas[1], ala[0] * 1.08),
@@ -891,7 +897,8 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
             if (R_MENTON..EAR_R0).contains(&r) {
                 // Rows below the nose fan up toward the jaw's angle (the gonion on the jaw's row).
                 let y_jaw = lerp(gonion[1], ear_bot[1] - 0.004 * s, (r - R_MENTON) as f64 / (EAR_R0 - R_MENTON) as f64);
-                return lerp(yf[r], y_jaw.max(yf[r]), smooth(2.0, 9.0, c as f64));
+                // The chin's breadth (columns 0 to 3) stays level: its lower border is flat.
+                return lerp(yf[r], y_jaw.max(yf[r]), smooth(3.0, 10.0, c as f64));
             }
             if r == R_EYE {
                 let e_in = form.eye_in[1];
@@ -966,8 +973,10 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         let j = gpos[R_MENTON][c];
         let t = throat_pt(az_about_neck(j));
         let mut p = if c < FRONT_COLS {
-            let mut q = lerp3(j, t, 0.42);
-            q[1] = j[1] - 0.30 * (j[1] - t[1]).max(0.0) - 0.002 * s;
+            // ESTIMATE: 55 % of the way in and nearly level, so the jaw's lower border is a clear
+            // turn from its side to its underside.
+            let mut q = lerp3(j, t, 0.55);
+            q[1] = j[1] - 0.15 * (j[1] - t[1]).max(0.0) - 0.002 * s;
             q
         } else {
             lerp3(j, t, 0.5)
