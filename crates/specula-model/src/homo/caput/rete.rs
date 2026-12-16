@@ -242,8 +242,16 @@ pub(super) const NECK_CAP_QUADS: usize = NECK_COLS - 3;
 /// - `"chin"`: the chin's breadth from the menton up to the sublabial row (rows 4 to 6, columns 0
 ///   to 3; its middle, its side and its lower border are pinned landmarks).
 /// - `"ear"`: the ear's ring (rows 13 to 21, columns 12 to 14).
+/// - `"jaw"`: the jaw's lower border from the chin's side back to its angle (row 4, columns 4 to
+///   12, the gonion pinned at 12) and the submental row under it (row 3, columns 0 to 12): a turn
+///   from the jaw's side to its underside over these two rows, laid so on purpose (the submental
+///   row tucked 55 % of the way to the throat). Faired as skin, the submental row asked 1.5 to 2.8
+///   mm (past the bound) and the jaw's angle lost a tenth of its height in two passes.
 /// - `"pin"`: every other grid vertex a landmark is pinned to (the glabella, the brow's inner end
-///   and peak, the orbit's rim, the gonion).
+///   and peak, the orbit's rim).
+/// - `"landmark"`: the grid vertices laid on a named point's column at its row that are not pinned
+///   (the brow's outer end, the cheek's apex, the zygion): the landmarks the head is measured at
+///   (two passes took the anime head's brow's outer end to 1.998 mm from its point, the limit 2).
 pub fn cage_zone(r: usize, c: usize) -> Option<&'static str> {
     if r < R_THROAT {
         return Some("neck");
@@ -270,8 +278,14 @@ pub fn cage_zone(r: usize, c: usize) -> Option<&'static str> {
     if (R_MENTON..R_SUBLAB).contains(&r) && c < CORNER_C {
         return Some("chin");
     }
-    if [(R_BROW, 0), (R_BROW, 1), (R_BROW, 5), (R_ORBIT, 5), (R_MENTON, RING_C)].contains(&(r, c)) {
+    if (r == R_SUB && c <= RING_C) || (r == R_MENTON && (CORNER_C..=RING_C).contains(&c)) {
+        return Some("jaw");
+    }
+    if [(R_BROW, 0), (R_BROW, 1), (R_BROW, 5), (R_ORBIT, 5)].contains(&(r, c)) {
         return Some("pin");
+    }
+    if [(R_BROW, 8), (R_CHEEK, R_CHEEK_C), (R_ZYG, 9)].contains(&(r, c)) {
+        return Some("landmark");
     }
     None
 }
@@ -283,7 +297,7 @@ pub fn cage_zone(r: usize, c: usize) -> Option<&'static str> {
 const FAIR_SHARE: f64 = 0.375;
 /// Passes of the fairing, each along the columns and then along the rows (ESTIMATE of ours, by the
 /// cage probe's counts: `tests/cage_probe.rs`).
-pub(super) const FAIR_PASSES: usize = 1;
+pub(super) const FAIR_PASSES: usize = 2;
 /// No vertex moves more than this in all (m at a 230 mm head; ESTIMATE of ours): one that asks
 /// for more is not a zigzag but a step with a cause of its own, and is held where the form put it
 /// and listed ([`cage_fair_steps`](super::cage_fair_steps)).
@@ -304,15 +318,16 @@ fn grid_has(r: usize, c: usize) -> bool {
 }
 
 /// Whether the fairing's lines run through `(r, c)`: a grid vertex that is not a feature's own
-/// (the eye's, the nose's, the lips', the chin's, the ear's ring). A feature's vertices carry form
+/// (the eye's, the nose's, the lips', the chin's, the jaw's border, the ear's ring). A feature's vertices carry form
 /// narrower than six rings that changes from one of the feature's rows to the next (the wing at
 /// column 3 stands 99.4, 103.9, 97.1 and 101.2 mm forward on rows 14 to 17, the crease beside it
 /// 98.6, 97.1, 99.7 and 101.4 mm): a cubic that reaches into them carries that change onto the
 /// skin beside them (with them as neighbours one pass took column 5's curvature on those rows
 /// from 66, -6, -8 /m to 59, -78, 77 /m, a zigzag it did not have). So a line ends at a feature as
-/// at an opening; the pins and the neck's held rows take part as neighbours.
+/// at an opening; the pins, the landmarks' vertices and the neck's held rows take part as
+/// neighbours.
 fn on_line(r: usize, c: usize) -> bool {
-    grid_has(r, c) && !matches!(cage_zone(r, c), Some("eye" | "nose" | "lips" | "chin" | "ear"))
+    grid_has(r, c) && !matches!(cage_zone(r, c), Some("eye" | "nose" | "lips" | "chin" | "jaw" | "ear"))
 }
 
 /// The grid's lines for the fairing: the neck's columns under the head's ([`REDUCE`]) and the
@@ -2327,5 +2342,61 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         fair_steps,
         #[cfg(test)]
         grid: gpos,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use specula_corpus::{Body, Sex};
+
+    /// The features' own grid vertices, written out here by rows and columns and not read from
+    /// [`cage_zone`]: the eye's opening's ring, the nose (its base, wings, crease, bridge, sides and
+    /// root), the lips with the corner's fan and the philtrum, the chin, the ear's ring.
+    fn features() -> Vec<(usize, usize)> {
+        let mut v = Vec::new();
+        for c in 3..=7 {
+            v.extend([(20, c), (22, c)]);
+        }
+        v.extend([(21, 3), (21, 7), (23, 4), (23, 5), (23, 6)]);
+        for r in 14..=17 {
+            v.extend((0..=4).map(|c| (r, c)));
+        }
+        for r in 18..=23 {
+            v.extend((0..=2).map(|c| (r, c)));
+        }
+        v.extend([(24, 0), (24, 1)]);
+        for r in 7..=13 {
+            v.extend((0..=4).map(|c| (r, c)));
+        }
+        v.extend((8..=12).map(|r| (r, 5)));
+        for r in 4..=6 {
+            v.extend((0..=3).map(|c| (r, c)));
+        }
+        for r in 13..=21 {
+            for c in 12..=14 {
+                if r == 13 || r == 21 || c != 13 {
+                    v.push((r, c));
+                }
+            }
+        }
+        v
+    }
+
+    /// FORM_MEND 3.4: the fairing moves plain skin only. Every feature's own grid vertex is bit for
+    /// bit where the form put it, on the man and the woman, and the fairing moved something.
+    #[test]
+    fn the_fairing_leaves_every_feature_where_the_form_put_it() {
+        for sex in [Sex::Male, Sex::Female] {
+            let homo = Homo::new(&Body::typical(sex), &crate::homo::SHAPING);
+            let lm = HeadLandmarks::of_default(&homo).expect("landmarks");
+            let raw = build_half_cage_with(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true, 0).grid;
+            let faired = build_half_cage_with(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true, FAIR_PASSES).grid;
+            for (r, c) in features() {
+                assert_eq!(raw[r][c].map(f64::to_bits), faired[r][c].map(f64::to_bits), "{sex:?}: the fairing moved the feature's vertex at row {r}, column {c}");
+            }
+            let moved = (0..ROWS).flat_map(|r| (0..raw[r].len()).map(move |c| (r, c))).filter(|&(r, c)| raw[r][c] != faired[r][c]).count();
+            assert!(moved > 100, "{sex:?}: the fairing moved only {moved} grid vertices");
+        }
     }
 }

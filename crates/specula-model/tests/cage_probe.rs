@@ -168,6 +168,9 @@ pub fn cage_table(sex: Sex) -> String {
 /// Curvature below this (1/m, a radius of 333 mm) has no sign in the banded count of alternations.
 const FLAT_K: f64 = 3.0;
 
+/// An alternation's line (`"column"` or `"row"`), row and column.
+type Alternation = (&'static str, usize, usize);
+
 /// The grid's vertex `k` steps from `(r, c)` along its column (`vertical`) or its row, mirrored
 /// across the midlines; `None` where the grid has none.
 fn step(g: &[Vec<Option<P>>], r: usize, c: usize, k: isize, vertical: bool) -> Option<P> {
@@ -196,7 +199,7 @@ fn step(g: &[Vec<Option<P>>], r: usize, c: usize, k: isize, vertical: bool) -> O
 /// and with curvatures under [`FLAT_K`] counted as unsigned), and the largest departure (mm) of a
 /// vertex from the cubic through its four neighbours (two each side, by arc length), measured
 /// along the surface's normal. Each alternation is listed with its row, column and curvatures.
-pub fn fair_summary(sex: Sex) -> (String, [usize; 4], [f64; 2]) {
+pub fn fair_summary(sex: Sex) -> (String, [usize; 4], [f64; 2], Vec<Alternation>) {
     let (g, cy) = cage_grid(sex);
     let cols = g[ROWS - 3].len();
     let cen = [0.0, cy, 0.0];
@@ -279,6 +282,7 @@ pub fn fair_summary(sex: Sex) -> (String, [usize; 4], [f64; 2]) {
         height(4, 12, true, 2, 3),
     ));
     let mut counts = [0usize; 4];
+    let mut banded_at: Vec<Alternation> = Vec::new();
     let mut worst = [0.0f64; 2];
     for (i, (v, name)) in [(true, "column"), (false, "row")].into_iter().enumerate() {
         let (mut raw, mut banded) = (0, 0);
@@ -322,6 +326,7 @@ pub fn fair_summary(sex: Sex) -> (String, [usize; 4], [f64; 2]) {
                 }
                 if alt(FLAT_K) {
                     banded += 1;
+                    banded_at.push((name, r, c));
                 }
             }
         }
@@ -336,7 +341,7 @@ pub fn fair_summary(sex: Sex) -> (String, [usize; 4], [f64; 2]) {
         ));
         out.push_str(&listed);
     }
-    (out, counts, worst)
+    (out, counts, worst, banded_at)
 }
 
 /// The side's columns (FORM_MEND 3.4): on every row from the jaw's angle to the brow, the two
@@ -382,6 +387,25 @@ fn the_side_columns_lie_outward_of_their_neighbours_chord() {
     }
 }
 
+/// The alternations the fairing leaves (FORM_MEND 3.4), each beside a feature where its line ends
+/// and the fairing takes no move along it: row 22 at column 14 just over the ear's ring (its
+/// column's line ends at the ring), and column 5 on rows 6 and 7 between the chin and the lips and
+/// the cheek (its row's line ends at the chin's side and the lips' corner).
+const LEFT_BESIDE_A_FEATURE: [Alternation; 3] = [("column", 22, 14), ("row", 6, 5), ("row", 7, 5)];
+
+/// Plain skin carries no form narrower than six rings (FORM_MEND 3.4): over plain skin, along
+/// columns and along rows, no vertex's curvature (of at least [`FLAT_K`]) has a sign other than
+/// both its neighbours', on the man and the woman, but those listed with their cause. Before the
+/// fairing the man had 10 and the woman 13.
+#[test]
+fn plain_skin_alternates_only_beside_a_feature() {
+    for sex in [Sex::Male, Sex::Female] {
+        let (_, counts, _, at) = fair_summary(sex);
+        let left: Vec<&Alternation> = at.iter().filter(|a| !LEFT_BESIDE_A_FEATURE.contains(a)).collect();
+        assert!(left.is_empty(), "{sex:?}: alternations over plain skin ({counts:?}): {left:?}");
+    }
+}
+
 #[test]
 fn cage_probe_writes_its_tables_when_asked() {
     let Ok(dir) = std::env::var("SPECULA_CAGE_PROBE") else {
@@ -390,7 +414,7 @@ fn cage_probe_writes_its_tables_when_asked() {
     std::fs::create_dir_all(&dir).expect("probe folder");
     for (sex, name) in [(Sex::Male, "male"), (Sex::Female, "female")] {
         let path = std::path::Path::new(&dir).join(format!("cage-{name}.txt"));
-        let (summary, counts, worst) = fair_summary(sex);
+        let (summary, counts, worst, _) = fair_summary(sex);
         eprintln!("{sex:?}: alternations column {} ({} banded), row {} ({} banded); departure column {:.3} mm, row {:.3} mm", counts[0], counts[1], counts[2], counts[3], worst[0] * 1e3, worst[1] * 1e3);
         std::fs::write(&path, summary + &cage_table(sex)).expect("probe table");
     }
