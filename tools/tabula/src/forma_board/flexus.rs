@@ -106,16 +106,32 @@ pub enum Turn {
     Overhang,
 }
 
+/// A pixel whose shading normal faces more than this many degrees from the eye is left to another
+/// view (the lead's ruling 1 of 2026-12-17): seen that obliquely, a pair one `L` apart on the
+/// picture spans far more of the surface, and the rim of every round form would read as a crease.
+pub const FACING_DEG: f64 = 60.0;
+
+/// Whether a surface whose unit normal is `n` faces the eye of `view` within [`FACING_DEG`].
+pub fn faces(n: V, view: View) -> bool {
+    dot(n, view.toward()) >= FACING_DEG.to_radians().cos() - 1e-12
+}
+
 /// The turning between two points of a surface, each `(place, unit normal)`, `l` metres apart on
-/// the picture.
+/// the picture: the angle between their normals over their distance in space, scaled to `l`
+/// (degrees turned in a length `l` of the surface; the lead's ruling 1 of 2026-12-17). A pair
+/// seen obliquely lies farther apart in space than on the picture, and is not read as turning
+/// faster for it.
 pub fn turning(a: (V, V), b: (V, V), l: f64) -> Turn {
     let d = sub(b.0, a.0);
-    if dot(d, d).sqrt() > OVERHANG * l {
+    let dist = dot(d, d).sqrt();
+    if dist > OVERHANG * l {
         return Turn::Overhang;
     }
     let (n1, n2) = (a.1, b.1);
     let c = cross(n1, n2);
-    let deg = dot(c, c).sqrt().atan2(dot(n1, n2)).to_degrees();
+    let angle = dot(c, c).sqrt().atan2(dot(n1, n2)).to_degrees();
+    // On the picture the pair is `l` apart, so in space it is never nearer (but for rounding).
+    let deg = angle * l / dist.max(l);
     Turn::Turned { deg, ridge: dot(sub(n2, n1), d) > 0.0 }
 }
 
@@ -132,12 +148,19 @@ pub struct Px {
     pub u: f64,
     pub along: Option<Turn>,
     pub across: Option<Turn>,
+    /// Whether its surface faces the eye within [`FACING_DEG`]: a pixel that does not is drawn
+    /// and makes the outline, but its turning is left to another view.
+    pub seen: bool,
 }
 
 impl Px {
     /// The turning of kind `k` here, degrees: the pair's angle where it is of that kind, 0 where
-    /// it is of the other kind of its direction, `None` where the pair is an overhang or not whole.
+    /// it is of the other kind of its direction, `None` where the pair is an overhang or not whole,
+    /// or the pixel is not [`Px::seen`].
     pub fn value(&self, k: usize) -> Option<f64> {
+        if !self.seen {
+            return None;
+        }
         match if is_along(k) { self.along } else { self.across } {
             Some(Turn::Turned { deg, ridge }) => Some(if ridge == is_ridge(k) { deg } else { 0.0 }),
             _ => None,
@@ -244,13 +267,14 @@ pub fn map(clay: &Clay, view: View, stature: f64, span: Span, l: f64) -> Result<
                 ratio(sx - le, re - le)
             };
             let pair = |a: Option<(V, V)>, b: Option<(V, V)>| Some(turning(a?, b?, l_m));
-            let (place, _) = at(ji, ci).unwrap_or_default();
+            let (place, normal) = at(ji, ci).unwrap_or_default();
             px[j * w + c] = Some(Px {
                 at: place,
                 h: span.from + (j as f64 + 0.5) * step,
                 u,
                 along: pair(at(ji - 1, ci), at(ji + 1, ci)),
                 across: pair(at(ji, ci - 1), at(ji, ci + 1)),
+                seen: faces(normal, view),
             });
         }
     }
@@ -280,16 +304,22 @@ pub fn row_values(m: &Map) -> Vec<[Option<f64>; 4]> {
         .collect()
 }
 
-/// How many pairs of each row are overhangs (along and across together).
+/// How many pairs of each row's [`Px::seen`] pixels are overhangs (along and across together).
 pub fn overhangs(m: &Map) -> Vec<usize> {
     (0..m.rows)
         .map(|j| {
             (0..m.w)
                 .filter_map(|c| m.get(j, c))
+                .filter(|p| p.seen)
                 .map(|p| usize::from(p.along == Some(Turn::Overhang)) + usize::from(p.across == Some(Turn::Overhang)))
                 .sum()
         })
         .collect()
+}
+
+/// How many of the map's pixels face the eye by more than [`FACING_DEG`] and are left out.
+pub fn left_out(m: &Map) -> usize {
+    m.px.iter().flatten().filter(|p| !p.seen).count()
 }
 
 /// How near a reference's place must be to ours to count as the same place: in height (fraction
@@ -697,9 +727,18 @@ pub fn summary(views: &[Measured], about: &[String], regions: Option<&[Band]>, s
         s.push_str(line);
         s.push('\n');
     }
-    s.push_str("\nBY VIEW: rows, rows outside (above / below)\n");
+    s.push_str(&format!("\nBY VIEW: rows, rows outside (above / below); overhangs; pixels of ours facing more than {FACING_DEG} deg from the eye, left to another view\n"));
     for (m, t) in views.iter().zip(&totals) {
-        s.push_str(&format!("  {:<5} {} rows, {} above, {} below; overhangs ours {}\n", m.view.name(), t.rows, t.above, t.below, t.overhangs));
+        s.push_str(&format!(
+            "  {:<5} {} rows, {} above, {} below; overhangs ours {}; left out {} of {} pixels\n",
+            m.view.name(),
+            t.rows,
+            t.above,
+            t.below,
+            t.overhangs,
+            left_out(&m.ours),
+            m.ours.px.iter().flatten().count()
+        ));
     }
     if let Some(r) = regions {
         s.push_str("\nBY REGION AND VIEW (rows outside by more than the limit: any kind, then by kind; ga groove_along, gx groove_across, ra ridge_along, rx ridge_across)\n");
@@ -729,6 +768,8 @@ const RIDGE: [f64; 3] = [236.0, 52.0, 40.0];
 const GROOVE: [f64; 3] = [52.0, 108.0, 250.0];
 const OVER_COL: [u8; 3] = [120, 104, 40];
 const BACKGROUND: [u8; 3] = [30, 32, 38];
+/// A pixel the map leaves out: facing more than [`FACING_DEG`] from the eye, or of an arm.
+const LEFT_OUT: [u8; 3] = [54, 56, 64];
 const MARK: [u8; 3] = [250, 250, 250];
 /// A tile is drawn about this tall (whole pixels of the map, enlarged).
 const TILE_H: usize = 640;
@@ -782,6 +823,9 @@ fn tile_of(m: &Map, caption: String, colour: impl Fn(usize) -> [u8; 3], marks: &
 
 fn pixel_colour(p: Option<&Px>) -> [u8; 3] {
     let Some(p) = p else { return BACKGROUND };
+    if !p.seen {
+        return LEFT_OUT;
+    }
     let turned = [p.along, p.across].into_iter().flatten().filter_map(|t| match t {
         Turn::Turned { deg, ridge } => Some((deg, ridge)),
         Turn::Overhang => None,
@@ -806,8 +850,10 @@ pub fn tiles(m: &Measured, ours_label: &str, ref_labels: &[String], worst: &[Pla
     }
     if refs {
         let colour = |i: usize| -> [u8; 3] {
-            if m.ours.px[i].is_none() {
-                return BACKGROUND;
+            match &m.ours.px[i] {
+                None => return BACKGROUND,
+                Some(p) if !p.seen => return LEFT_OUT,
+                _ => {}
             }
             let best = (0..4).filter_map(|k| m.excess[i][k].map(|e| (over(e), k))).max_by(|a, b| a.0.total_cmp(&b.0));
             match best {
@@ -913,13 +959,9 @@ pub mod tests {
         for view in View::ALL {
             let m = mapped(&fig, view, stature, l);
             let mut n = 0;
-            for p in m.px.iter().flatten() {
-                // Away from the outline: within 0.4 of the radius of the middle, on the picture.
-                let off = [p.at[0], p.at[1] - 1.0, p.at[2]];
-                let across_picture = (dot(off, off) - dot(off, view.toward()).powi(2)).sqrt();
-                if across_picture > 0.4 * r {
-                    continue;
-                }
+            // Per length of surface, every pixel the map reads turns L / r, out to 60 deg from
+            // facing the eye (the rim's pairs, farther apart in space, are divided by it).
+            for p in m.px.iter().flatten().filter(|p| p.seen) {
                 for t in [p.along, p.across] {
                     let Some(Turn::Turned { deg, ridge }) = t else { panic!("{p:?}") };
                     assert!(ridge, "a sphere fans out: {p:?}");
@@ -928,14 +970,32 @@ pub mod tests {
                 n += 1;
             }
             assert!(n > 1000, "{n} pixels");
-            // A pair seen near the rim spans more than 2.5 L in depth (where the surface is more
-            // than 66 deg from facing the eye: L / cos > 2.5 L), so the overhang rule reads the rim
-            // of any round form as an overhang; nowhere else on a sphere.
+            // No pair of a pixel the map reads is an overhang: the rim is left out, not counted
+            // as one thing in front of another.
+            assert!(overhangs(&m).iter().all(|&n| n == 0), "{:?}", overhangs(&m).iter().sum::<usize>());
+        }
+    }
+
+    #[test]
+    fn a_pixel_facing_more_than_60_degrees_from_the_eye_is_left_out_and_counted() {
+        // On a sphere's picture the surface faces more than 60 deg from the eye beyond sin 60 of
+        // the radius: a quarter of the disc (1 - sin^2 60).
+        let (r, stature, l) = (0.2, 2.0, 0.004);
+        let mut fig = Figure::default();
+        sphere(&mut fig, [0.0, 1.0, 0.0], r, 192);
+        for view in View::ALL {
+            let m = mapped(&fig, view, stature, l);
+            let all = m.px.iter().flatten().count();
+            let out = left_out(&m);
+            assert!((out as f64 / all as f64 - 0.25).abs() < 0.02, "{out} of {all}");
             for p in m.px.iter().flatten() {
-                if p.along == Some(Turn::Overhang) || p.across == Some(Turn::Overhang) {
-                    let off = [p.at[0], p.at[1] - 1.0, p.at[2]];
-                    let across_picture = (dot(off, off) - dot(off, view.toward()).powi(2)).sqrt();
-                    assert!(across_picture > 0.88 * r, "an overhang at {across_picture} of a radius {r}: {p:?}");
+                let off = [p.at[0], p.at[1] - 1.0, p.at[2]];
+                let across_picture = (dot(off, off) - dot(off, view.toward()).powi(2)).sqrt() / r;
+                // Away from the boundary by a pixel's worth of a polygon's lean.
+                if across_picture < 0.85 {
+                    assert!(p.seen, "{across_picture}: {p:?}");
+                } else if across_picture > 0.885 {
+                    assert!(!p.seen && (0..4).all(|k| p.value(k).is_none()), "{across_picture}: {p:?}");
                 }
             }
         }
@@ -976,7 +1036,10 @@ pub mod tests {
                 let Some(p) = m.get(j, c) else { continue };
                 if let Some(Turn::Turned { deg, ridge }) = p.across {
                     if c + 1 == mid || c == mid {
-                        assert!((deg - 90.0).abs() < 1e-6 && ridge, "{deg} {ridge} at column {c} of {}", m.w);
+                        // The two pixels beside the edge: their pairs, a face's normal each, lie
+                        // L/4 and 3L/4 from the edge on the picture, so (faces at 45 deg) L/2
+                        // apart in depth and L sqrt(1.25) in space: 90 deg over that, in L.
+                        assert!((deg - 90.0 / 1.25f64.sqrt()).abs() < 1e-6 && ridge, "{deg} {ridge} at column {c} of {}", m.w);
                     } else {
                         assert!(deg < 1e-6, "{deg} at column {c}, the edge at {mid}");
                     }
@@ -997,6 +1060,13 @@ pub mod tests {
             line([dx, -depth], [dx + half, 0.0], step, step),
             line([dx + half, 0.0], [dx + w, 0.0], step, step),
         ])
+    }
+
+    /// What a notch's lip turns in L, its faces at `deg` from the plate, the lip at a pixel's
+    /// middle: `deg` between a point of the plate and one of the face, L apart on the picture and
+    /// `L sqrt(1 + (tan deg / 2)^2)` in space.
+    fn notch_lip(deg: f64) -> f64 {
+        deg / (1.0 + (deg.to_radians().tan() * 0.5).powi(2)).sqrt()
     }
 
     /// A plate with a vertical V-notch of faces at `deg` from the plate, its bottom at `x = dx`.
@@ -1048,16 +1118,18 @@ pub mod tests {
                     }
                 }
             }
+            // The bottom's pair lies level, one L apart in space: twice 30 deg in L.
             let most = groove.iter().fold(0.0f64, |a, g| a.max(g.1));
             assert!((most - 60.0).abs() < 1e-6, "the bottom turns twice 30 deg: {groove:?}");
             assert!(groove.iter().all(|g| (g.0 - 0.001).abs() < 0.0035), "{groove:?}");
             let lips = ridge.iter().fold(0.0f64, |a, g| a.max(g.1));
-            assert!((lips - 30.0).abs() < 1e-6, "{ridge:?}");
+            assert!((lips - notch_lip(30.0)).abs() < 1e-6, "{ridge:?}");
             assert!(ridge.iter().all(|g| (g.0.abs() - 0.08).abs() < 0.0045), "{ridge:?}");
             // The row's 99th percentile of grooves across is the second greatest of 150 and more
-            // pixels: one of the two at 30 deg beside the bottom, not the bottom's 60.
+            // pixels: one of the two beside the bottom (30 deg over a pair L / cos 30 apart in
+            // space), not the bottom's 60.
             assert!(m.w >= 150);
-            assert!((row[1].unwrap() - 30.0).abs() < 1e-6, "{row:?}");
+            assert!((row[1].unwrap() - 30.0 * 30f64.to_radians().cos()).abs() < 1e-6, "{row:?}");
         }
         assert!(seen > 250);
         // The places: one groove down the notch, one ridge down each lip, the groove worst.
@@ -1066,7 +1138,7 @@ pub mod tests {
         assert_eq!(p.len(), 3, "{p:?}");
         assert_eq!((KINDS[p[0].kind], p[0].ours, p[0].refs), ("groove_across", p[0].over, None));
         assert!((p[0].over - 60.0).abs() < 1e-6 && (p[0].at[0] - 0.001).abs() < 1e-9, "{:?}", p[0]);
-        assert!(p[1..].iter().all(|q| KINDS[q.kind] == "ridge_across" && (q.over - 30.0).abs() < 1e-6), "{p:?}");
+        assert!(p[1..].iter().all(|q| KINDS[q.kind] == "ridge_across" && (q.over - notch_lip(30.0)).abs() < 1e-6), "{p:?}");
         // Down the whole strip: 0.6 m, to a pixel or two.
         assert!((p[0].length - 0.6).abs() < 0.0045, "{}", p[0].length);
     }
@@ -1112,13 +1184,12 @@ pub mod tests {
         fig
     }
 
-    /// One figure at two densities reads the same within a degree, pixel by pixel, where its
-    /// surface faces the eye within 60 deg. Not at the rim: there a pair one L apart on the
-    /// picture spans up to 2.5 L of surface, and a coarse rim's polygon reads differently from a
-    /// fine one's (this figure's rows' 99th percentiles, which the rim sets, differ by up to 5 deg:
-    /// said in the lane's report, not mended here).
+    /// One figure at two densities reads the same within a degree, pixel by pixel where its
+    /// surface faces the eye within 60 deg, and row by row (each row's 99th percentile of each
+    /// kind). Before the turning was taken per length of surface and the rim left out, the rows
+    /// differed by up to 5 deg at the rim.
     #[test]
-    fn one_figure_at_two_densities_reads_the_same_within_a_degree_where_it_faces_the_eye() {
+    fn one_figure_at_two_densities_reads_the_same_within_a_degree_pixel_by_pixel_and_row_by_row() {
         let ellipsoid = |n: usize| {
             let mut fig = Figure::default();
             sphere(&mut fig, [0.0, 0.0, 0.0], 1.0, n);
@@ -1145,6 +1216,17 @@ pub mod tests {
                 }
             }
             assert!(worst < 1.0 && compared > 20_000, "{}: {worst} over {compared}", view.name());
+            let (rc, rf) = (row_values(&coarse), row_values(&fine));
+            let (mut rows, mut worst_row) = (0, 0.0f64);
+            for (x, y) in rc.iter().zip(&rf) {
+                for k in 0..4 {
+                    if let (Some(x), Some(y)) = (x[k], y[k]) {
+                        worst_row = worst_row.max((x - y).abs());
+                        rows += 1;
+                    }
+                }
+            }
+            assert!(worst_row < 1.0 && rows > 600, "{}: rows differ by {worst_row} over {rows}", view.name());
         }
     }
 
@@ -1227,12 +1309,12 @@ pub mod tests {
         let same = mapped(&notched(30.0, 0.08, 0.001, 0.15, 0.001), View::Front, 1.0, 0.004);
         let shallow = mapped(&notched(15.0, 0.08, 0.001, 0.15, 0.001), View::Front, 1.0, 0.004);
         assert!(places(&ours, &excess(&ours, &[&same], Slack::DEFAULT), 8.0).is_empty());
-        // The shallow notch's bottom turns 30 deg and its lips 15: ours is past it by 30 at the
-        // bottom and by 15 at each lip.
+        // The shallow notch's bottom turns 30 deg and its lips about 15: ours is past it by 30 at
+        // the bottom and by about 14 at each lip.
         let p = places(&ours, &excess(&ours, &[&shallow], Slack::DEFAULT), 8.0);
         assert_eq!(p.len(), 3, "{p:?}");
         assert!(KINDS[p[0].kind] == "groove_across" && (p[0].over - 30.0).abs() < 1e-6 && (p[0].refs.unwrap() - 30.0).abs() < 1e-6, "{:?}", p[0]);
-        assert!(p[1..].iter().all(|q| KINDS[q.kind] == "ridge_across" && (q.over - 15.0).abs() < 1e-6), "{p:?}");
+        assert!(p[1..].iter().all(|q| KINDS[q.kind] == "ridge_across" && (q.over - (notch_lip(30.0) - notch_lip(15.0))).abs() < 1e-6), "{p:?}");
         // A crease of the reference's 0.03 of u away is the same place; a slack in u of 0.01 is not.
         let moved = mapped(&notched(30.0, 0.08, 0.001 + 0.0045, 0.15, 0.001), View::Front, 1.0, 0.004);
         assert!(places(&ours, &excess(&ours, &[&moved], Slack::DEFAULT), 8.0).is_empty());

@@ -853,10 +853,11 @@ fn write_turning(measured: &Model, refs: &[Model], how: &How, t: Turning, dir: &
         about.push(range_said(how.span));
     }
     about.push(format!(
-        "L = {l} of stature{} ({:.1} mm on {}); a pixel is L/2. At each pixel and in each direction of the picture, the turning is the angle in degrees between the shading normals of the two pixels L/2 to either side: degrees turned in L. along: the pair one above the other (a level crease or ledge); across: side by side (a vertical ridge or groove). ridge: the normals fan out, (n2 - n1).(p2 - p1) > 0; groove: they close. A pair more than {} L apart in space is an overhang (the edge of something in front of something else): not a turning, counted apart.",
+        "L = {l} of stature{} ({:.1} mm on {}); a pixel is L/2. At each pixel and in each direction of the picture, the turning is the angle in degrees between the shading normals of the two pixels L/2 to either side, over their distance in space, times L: degrees turned in L of surface. A pixel whose surface faces more than {} deg from the eye is left to another view (the count is under BY VIEW). along: the pair one above the other (a level crease or ledge); across: side by side (a vertical ridge or groove). ridge: the normals fan out, (n2 - n1).(p2 - p1) > 0; groove: they close. A pair more than {} L apart in space is an overhang (the edge of something in front of something else): not a turning, counted apart.",
         if t.scale.is_none() { " (the default for this range)" } else { " (--turn-scale)" },
         l * measured.brought.stature * 1000.0,
         measured.label,
+        flexus::FACING_DEG,
         flexus::OVERHANG
     ));
     about.push("The normal is the one the clay pictures are shaded with: the vertices welded by place, their triangles' normals summed by area, mixed across each triangle (a file's own normals are not read).".to_owned());
