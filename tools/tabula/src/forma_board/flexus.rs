@@ -183,6 +183,8 @@ pub struct Map {
     pub stature: f64,
     /// Row by row from the lowest, column by column from the picture's left.
     pub px: Vec<Option<Px>>,
+    /// Whether the figure's front is at the picture's left (the side view's `u` runs from it).
+    pub front_left: bool,
 }
 
 impl Map {
@@ -251,34 +253,70 @@ pub fn map(clay: &Clay, view: View, stature: f64, span: Span, l: f64) -> Result<
     let mut px = vec![None; rows * w];
     for j in 0..rows {
         let ji = j as isize;
-        let filled: Vec<usize> = (0..w).filter(|&c| at(ji, c as isize).is_some()).collect();
-        let (Some(&left), Some(&right)) = (filled.first(), filled.last()) else { continue };
-        let (le, re) = (left as f64 + 0.5, right as f64 + 0.5);
-        let mid = w as f64 * 0.5;
-        for &c in &filled {
+        for c in 0..w {
             let ci = c as isize;
-            let sx = c as f64 + 0.5;
-            let ratio = |a: f64, b: f64| if b > 0.0 { (a / b).clamp(0.0, 1.0) } else { 0.0 };
-            let u = if view.u_from_midline() {
-                if sx < mid { ratio(mid - sx, mid - le) } else { ratio(sx - mid, re - mid) }
-            } else if front_left {
-                ratio(re - sx, re - le)
-            } else {
-                ratio(sx - le, re - le)
-            };
+            let Some((place, normal)) = at(ji, ci) else { continue };
             let pair = |a: Option<(V, V)>, b: Option<(V, V)>| Some(turning(a?, b?, l_m));
-            let (place, normal) = at(ji, ci).unwrap_or_default();
             px[j * w + c] = Some(Px {
                 at: place,
                 h: span.from + (j as f64 + 0.5) * step,
-                u,
+                u: 0.0,
                 along: pair(at(ji - 1, ci), at(ji + 1, ci)),
                 across: pair(at(ji, ci - 1), at(ji, ci + 1)),
                 seen: faces(normal, view),
             });
         }
     }
-    Ok(Map { view, w, rows, from: span.from, step, l, stature, px })
+    let mut m = Map { view, w, rows, from: span.from, step, l, stature, px, front_left };
+    set_u(&mut m);
+    Ok(m)
+}
+
+/// Each pixel's `u`, across the outline its row has on this map: from the midline (front, back)
+/// or from the back edge (side), 1 at the outer or the front edge.
+pub fn set_u(m: &mut Map) {
+    let (w, mid) = (m.w, m.w as f64 * 0.5);
+    for j in 0..m.rows {
+        let filled: Vec<usize> = (0..w).filter(|&c| m.px[j * w + c].is_some()).collect();
+        let (Some(&left), Some(&right)) = (filled.first(), filled.last()) else { continue };
+        let (le, re) = (left as f64 + 0.5, right as f64 + 0.5);
+        for &c in &filled {
+            let sx = c as f64 + 0.5;
+            let ratio = |a: f64, b: f64| if b > 0.0 { (a / b).clamp(0.0, 1.0) } else { 0.0 };
+            let u = if m.view.u_from_midline() {
+                if sx < mid { ratio(mid - sx, mid - le) } else { ratio(sx - mid, re - mid) }
+            } else if m.front_left {
+                ratio(re - sx, re - le)
+            } else {
+                ratio(sx - le, re - le)
+            };
+            if let Some(p) = m.px[j * w + c].as_mut() {
+                p.u = u;
+            }
+        }
+    }
+}
+
+/// The map split into the body's pixels and the arms' (the lead's ruling 5): `body[j]` is row
+/// `j`'s spans of `x` (metres) that are the body (the trunk's run of the cut at that height, or
+/// with none the two legs': what the board's sections call them, [`super::sectio::Level`]); a
+/// pixel whose place lies in none of them, by more than `tol` metres, is an arm's or a hand's. A
+/// row with no span is the body's. Each part's `u` is taken across its own outline.
+pub fn split(m: &Map, body: &[Vec<[f64; 2]>], tol: f64) -> (Map, Map) {
+    let (mut b, mut a) = (m.clone(), m.clone());
+    for (i, p) in m.px.iter().enumerate() {
+        let Some(p) = p else { continue };
+        let spans = body.get(i / m.w).map_or(&[][..], Vec::as_slice);
+        let in_body = spans.is_empty() || spans.iter().any(|s| p.at[0] >= s[0] - tol && p.at[0] <= s[1] + tol);
+        if in_body {
+            a.px[i] = None;
+        } else {
+            b.px[i] = None;
+        }
+    }
+    set_u(&mut b);
+    set_u(&mut a);
+    (b, a)
 }
 
 /// The nearest-rank `q` quantile of `v` (sorted in place), `None` when it is empty.
@@ -750,6 +788,8 @@ pub struct Measured {
     pub ours_over: Vec<usize>,
     pub refs_over: Vec<Vec<usize>>,
     pub slack: Slack,
+    /// The arms and hands, measured apart ([`split`]), where they are left out of the rest.
+    pub arms: Option<Box<Measured>>,
 }
 
 /// Measures one view: ours and the references, their rows, the envelope, the excess and the
@@ -760,7 +800,7 @@ pub fn measure(ours: Map, refs: Vec<Map>, slack: Slack, within: f64) -> Measured
     let rows: Vec<Vec<[Option<f64>; 4]>> = refs.iter().map(row_values).collect();
     let env = envelope(&row_values(&ours), &rows, slack_rows(slack, ours.step));
     let (places, specks) = without_specks(places(&ours, &ex, within));
-    Measured { view: ours.view, ours_over: overhangs(&ours), refs_over: refs.iter().map(overhangs).collect(), ours, refs, env, excess: ex, places, specks, slack }
+    Measured { view: ours.view, ours_over: overhangs(&ours), refs_over: refs.iter().map(overhangs).collect(), ours, refs, env, excess: ex, places, specks, slack, arms: None }
 }
 
 fn cell(v: Option<f64>) -> String {
@@ -901,8 +941,30 @@ pub fn summary(views: &[Measured], about: &[String], regions: Option<&[Band]>, s
     for (i, p) in w.iter().enumerate() {
         s.push_str(&format!("  {}\n", place_line(i, p, &bands)));
     }
+    let arms: Vec<&Measured> = views.iter().filter_map(|m| m.arms.as_deref()).collect();
+    if !arms.is_empty() {
+        let pixels: Vec<String> = arms.iter().map(|a| format!("{} {}", a.view.name(), a.ours.px.iter().flatten().count())).collect();
+        let total: f64 = arms.iter().flat_map(|a| &a.places).map(|p| p.size).sum();
+        let n: usize = arms.iter().map(|a| a.places.len()).sum();
+        s.push_str(&format!(
+            "\nTHE ARMS AND HANDS, LEFT OUT OF ALL THE ABOVE AND MEASURED APART (--turn-arms takes them in; their pose, not only their form, differs from the references'): pixels of ours by view: {}; total {total:.2} deg cm2 in {n} places; the {ARM_LIST} largest:\n",
+            pixels.join(", ")
+        ));
+        let all: Vec<Place> = arms.iter().flat_map(|a| a.places.iter().copied()).collect();
+        let mut listed = fold(all, arms[0].slack);
+        listed.truncate(ARM_LIST);
+        if listed.is_empty() {
+            s.push_str("  none\n");
+        }
+        for (i, p) in listed.iter().enumerate() {
+            s.push_str(&format!("  {}\n", place_line(i, p, &bands)));
+        }
+    }
     s
 }
+
+/// How many places of the arms and hands the summary lists.
+pub const ARM_LIST: usize = 10;
 
 /// Degrees at which a picture's colour is full.
 pub const FULL_DEG: f64 = 30.0;
@@ -988,13 +1050,17 @@ pub fn tiles(m: &Measured, ours_label: &str, ref_labels: &[String], worst: &[Pla
     let marks: Vec<(usize, Place)> = worst.iter().enumerate().filter(|(_, p)| p.view == m.view).map(|(i, p)| (i + 1, *p)).collect();
     let refs = !m.refs.is_empty();
     let say = |label: &str| format!("{label}: {} view, turning in L = {} of stature", m.view.name(), m.ours.l);
-    let mut v = vec![tile_of(&m.ours, say(ours_label), |i| pixel_colour(m.ours.px[i].as_ref()), if refs { &[][..] } else { &marks[..] })];
-    for (r, label) in m.refs.iter().zip(ref_labels) {
-        v.push(tile_of(r, say(label), |i| pixel_colour(r.px[i].as_ref()), &[]));
+    // The figure's own tiles show the arms too, where they are measured apart.
+    let arms = m.arms.as_deref();
+    let whole = |body: &Map, arm: Option<&Map>, i: usize| pixel_colour(body.px[i].as_ref().or_else(|| arm.and_then(|a| a.px[i].as_ref())));
+    let mut v = vec![tile_of(&m.ours, say(ours_label), |i| whole(&m.ours, arms.map(|a| &a.ours), i), if refs { &[][..] } else { &marks[..] })];
+    for (ri, (r, label)) in m.refs.iter().zip(ref_labels).enumerate() {
+        v.push(tile_of(r, say(label), |i| whole(r, arms.and_then(|a| a.refs.get(ri)), i), &[]));
     }
     if refs {
         let colour = |i: usize| -> [u8; 3] {
             match &m.ours.px[i] {
+                None if arms.is_some_and(|a| a.ours.px[i].is_some()) => return LEFT_OUT,
                 None => return BACKGROUND,
                 Some(p) if !p.seen => return LEFT_OUT,
                 _ => {}
@@ -1467,7 +1533,7 @@ pub mod tests {
                 }));
             }
         }
-        Map { view: View::Front, w, rows: rows.len(), from: 0.5, step, l: 2.0 * step, stature, px }
+        Map { view: View::Front, w, rows: rows.len(), from: 0.5, step, l: 2.0 * step, stature, px, front_left: false }
     }
 
     #[test]
@@ -1534,6 +1600,26 @@ pub mod tests {
         let m = grid(&apart);
         let two = fold(places(&m, &excess(&m, &[], Slack::DEFAULT), 3.0), Slack { h: 0.005, u: 0.1 });
         assert_eq!(two.iter().map(|p| p.side).collect::<Vec<_>>(), [Side::Right, Side::Left], "{two:?}");
+    }
+
+    #[test]
+    fn a_map_is_split_into_the_bodys_pixels_and_the_arms_each_with_its_own_outline() {
+        // 40 columns of 2 mm from x -0.04; the body spans x -0.01 to 0.01 (columns 15 to 24), the
+        // row above has no span (all the body's), the one below only the right half.
+        let m = grid(&vec![vec![Some(0.0); 40]; 3]);
+        let spans = vec![vec![[0.0, 0.03]], vec![[-0.01, 0.01]], vec![]];
+        let (body, arms) = split(&m, &spans, 0.0);
+        let count = |m: &Map, j: usize| (0..m.w).filter(|&c| m.get(j, c).is_some()).count();
+        assert_eq!((count(&body, 0), count(&arms, 0)), (15, 25));
+        assert_eq!((count(&body, 1), count(&arms, 1)), (10, 30));
+        assert_eq!((count(&body, 2), count(&arms, 2)), (40, 0), "a row with no span is the body's");
+        // u across the body's own outline: 1 at its outer edge (column 24), not the arms'.
+        assert!((body.get(1, 24).unwrap().u - 1.0).abs() < 1e-12 && (body.get(1, 15).unwrap().u - 1.0).abs() < 1e-12);
+        assert!(m.get(1, 24).unwrap().u < 0.3, "{}", m.get(1, 24).unwrap().u);
+        assert!((arms.get(1, 39).unwrap().u - 1.0).abs() < 1e-12);
+        // A tolerance of a pixel takes in the column beside a span.
+        let (wide, _) = split(&m, &spans, 0.002);
+        assert_eq!(count(&wide, 1), 12);
     }
 
     #[test]
