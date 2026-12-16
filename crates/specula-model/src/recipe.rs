@@ -2029,7 +2029,8 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
         let (body, shaping) = ctx.figure_body_as(homo, crate::homo::SHAPING)?;
         let include_jaw = ctx.bool(homo, "jaw", false);
         let has_expr = ctx.bool(homo, "expressions", false) || ctx.bool(homo, "expressions_full", false);
-        let styled = ctx.str(homo, "style", "realistic") == "anime" || has_expr || homo.get("overrides").is_some();
+        let has_hands = ctx.bool(homo, "hands", false);
+        let styled = ctx.str(homo, "style", "realistic") == "anime" || has_expr || has_hands || homo.get("overrides").is_some();
         if styled {
             let man = crate::homo::Homo::new(&body, &shaping);
             let style = ctx.homo_body_style(homo, &man)?;
@@ -2183,6 +2184,9 @@ fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Re
             if rig_style.expressions || rig_style.expressions_full {
                 return Err(mismatch(part_node, "expressions", "true".into(), "false".into()));
             }
+            if rig_style.hands {
+                return Err(mismatch(part_node, "hands", "true".into(), "false".into()));
+            }
             if rig_homo.get("overrides").is_some() {
                 return Err(mismatch(part_node, "overrides", "set".into(), "none".into()));
             }
@@ -2193,6 +2197,29 @@ fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Re
                 return Err(mismatch(part_node, "style", rig_style_name.into(), part_style_name.into()));
             }
         }
+        let compare_head_overrides = |part_head: &crate::homo::caput::StyleOverrides| -> Result<(), RecipeError> {
+            for (k, &rv) in &rig_style.head_style.face.numbers {
+                let pv = part_head.face.numbers.get(k).copied();
+                if pv.is_none_or(|v| (rv - v).abs() > 1e-4) {
+                    let pv_s = pv.map_or_else(|| "default".into(), |v| format!("{v:.4}"));
+                    return Err(mismatch(part_node, &format!("overrides.{k}"), format!("{rv:.4}"), pv_s));
+                }
+            }
+            for (k, &pv) in &part_head.face.numbers {
+                if !rig_style.head_style.face.numbers.contains_key(k) {
+                    return Err(mismatch(part_node, &format!("overrides.{k}"), "default".into(), format!("{pv:.4}")));
+                }
+            }
+            match (rig_style.head_style.iris_ratio, part_head.iris_ratio) {
+                (None, None) => {}
+                (Some(rv), Some(pv)) if (rv - pv).abs() <= 1e-4 => {}
+                (rv, pv) => {
+                    let fmt_opt = |o: Option<f64>| o.map_or_else(|| "default".into(), |v| format!("{v:.4}"));
+                    return Err(mismatch(part_node, "overrides.iris_ratio", fmt_opt(rv), fmt_opt(pv)));
+                }
+            }
+            Ok(())
+        };
         if part_node.op == "homo_body" {
             let part_man = crate::homo::Homo::new(&part_body, &part_shaping);
             let part_style = ctx.homo_body_style(part_node, &part_man)?;
@@ -2201,6 +2228,9 @@ fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Re
             }
             if rig_style.expressions_full != part_style.expressions_full {
                 return Err(mismatch(part_node, "expressions_full", rig_style.expressions_full.to_string(), part_style.expressions_full.to_string()));
+            }
+            if rig_style.hands != part_style.hands {
+                return Err(mismatch(part_node, "hands", rig_style.hands.to_string(), part_style.hands.to_string()));
             }
             for (field, rv, pv) in [
                 ("overrides.head_scale", rig_style.head_scale, part_style.head_scale),
@@ -2216,18 +2246,12 @@ fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Re
                     return Err(mismatch(part_node, field, format!("{rv:.3}"), format!("{pv:.3}")));
                 }
             }
-            for (k, &rv) in &rig_style.head_style.face.numbers {
-                let pv = part_style.head_style.face.numbers.get(k).copied();
-                if pv.is_none_or(|v| (rv - v).abs() > 1e-4) {
-                    let pv_s = pv.map_or_else(|| "default".into(), |v| format!("{v:.4}"));
-                    return Err(mismatch(part_node, &format!("overrides.{k}"), format!("{rv:.4}"), pv_s));
-                }
-            }
-            for (k, &pv) in &part_style.head_style.face.numbers {
-                if !rig_style.head_style.face.numbers.contains_key(k) {
-                    return Err(mismatch(part_node, &format!("overrides.{k}"), "default".into(), format!("{pv:.4}")));
-                }
-            }
+            compare_head_overrides(&part_style.head_style)?;
+        }
+        if part_node.op == "homo_head" {
+            let part_man = crate::homo::Homo::new(&part_body, &part_shaping);
+            let part_head = ctx.homo_head_style(part_node, &part_man)?;
+            compare_head_overrides(&part_head)?;
         }
     }
     Ok(())
