@@ -11,9 +11,15 @@
 //! tights, hair, teeth, tongue, eyes and the `helper-genital` group) is read for the joints and
 //! left out of every figure.
 
+pub mod articuli;
+pub mod crudum;
 pub mod gzip;
+pub mod mixtura;
 pub mod obj;
 pub mod scopus;
+pub mod taeniae;
+#[cfg(test)]
+mod verum;
 
 use specula_core::json::Json;
 
