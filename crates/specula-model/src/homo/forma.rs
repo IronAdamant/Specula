@@ -2587,23 +2587,19 @@ fn shape_shoulder_girdle(tpos: &mut [[D3; COLS]; TORSO_ROWS], g: &GirdleIn) {
     }
 
     // The armhole, as the arm's root ring (`ARM_ANG` order: row 7 is its floor, columns 4 and 6
-    // its front and back, row 10 its top). ESTIMATES (FORM_MEND 2.1), set by the clay pictures:
-    // - the top at the acromion: 0.98 of the MEASURED half biacromial breadth, at the MEASURED
-    //   acromial height, over the joint; its front and back corners 0.93 of it, 0.40 of the
-    //   chest's half depth in front and behind, 8 mm (of a 1.70 m body) lower;
-    // - at the joint's height, the front and the back of the shoulder 0.50 of the chest's half
-    //   depth in front of and behind the joint, 12 mm inside it;
+    // its front and back, row 10 its top). ESTIMATES (FORM_MEND 2.1), set at full size by the clay
+    // pictures (run 2; the lead: "the amounts are too timid") against the reference bodies:
+    // - the top at the acromion: 1.03 of the MEASURED half biacromial breadth (the deltoid's
+    //   cap begins just outside the bone), at the MEASURED acromial height, over the joint; its
+    //   front and back corners 0.97 of it, 0.40 of the chest's half depth in front and 0.50
+    //   behind, 8 mm (of a 1.70 m body) lower;
+    // - at the joint's height, the front of the shoulder 0.50 of the chest's half depth in front
+    //   of the joint and its back 0.62 behind (as deep as the deltoid's back head), 12 mm inside;
     // - on row 8 (above the armpit's floor), the folds of the chest muscle in front and of the
-    //   back muscle behind, 1.12 of the chest's half breadth out: the chest muscle's 0.66 of the
-    //   chest's half depth in front of the joint (it stands a little before the arm's front), the
-    //   back muscle's 0.46 behind it (level with the arm's back: further back, it left a pocket
-    //   between itself and the arm).
-    // Run 2 (the lead: "the amounts are too timid"), ESTIMATES set at full size against the
-    // reference bodies' trunk widths at the armpit (0.20 of stature across, ours 0.17): the folds
-    // 1.22 of the chest's half breadth out, the back's further back (0.62 of the half depth: the
-    // back of the arm's root and the back muscle's fold stand as far back as the shoulder blade, so
-    // no hollow is left between the arm and the back), and the back of the root and of the
-    // shoulder's top as deep behind the joint as the deltoid's back head.
+    //   back muscle behind, 1.18 of the chest's half breadth out (the reference bodies are 0.20
+    //   of stature across at the armpit, ours was 0.17): the chest muscle's 0.66 of the chest's
+    //   half depth in front of the joint, the back muscle's (5 % further out) 0.74 behind it and
+    //   1 cm lower, as far back as the shoulder blade.
     let (top_rx, corner_rx) = (1.03 * g.biacromial_rx, 0.97 * g.biacromial_rx);
     let (corner_dzf, corner_dzb) = (0.40 * g.chest_rz, 0.50 * g.chest_rz);
     let y_corner = g.y_acromion - 0.008 * g.s_h;
@@ -2618,9 +2614,9 @@ fn shape_shoulder_girdle(tpos: &mut [[D3; COLS]; TORSO_ROWS], g: &GirdleIn) {
     tpos[8][4] = [fold_x, g.y_rows[8], j[2] + 0.66 * g.chest_rz];
     tpos[8][6] = [1.05 * fold_x, g.y_rows[8] - 0.010 * g.s_h, j[2] - 0.74 * g.chest_rz];
     // The armhole's floor (row 7, the chest's row) slid along the side wall to under the arm: its
-    // middle 1 % of the chest's half depth in front of the joint, its front and back corners
-    // halfway to the columns beside them (they were 4 cm in front of it, so the back of the
-    // armpit made a pocket). Only depth moves, along a nearly straight wall: the chest's girth,
+    // middle 1 % of the chest's half depth in front of the joint, its front corner halfway to the
+    // column beside it and its back corner 0.7 of the way (run 2) (they were 4 cm in front of
+    // it, so the back of the armpit made a pocket). Only depth moves, along a nearly straight wall: the chest's girth,
     // breadth and depth are measured again by the tests.
     tpos[7][5][2] = j[2] + 0.01 * g.chest_rz;
     tpos[7][4][2] = 0.5 * (tpos[7][3][2] + tpos[7][5][2]);
@@ -4000,7 +3996,7 @@ fn build_arm_and_hand(
     // MEASURED (relaxed) upper-arm, forearm and wrist girths.
     //
     // Run 2 (the lead: "double each departure from a circle"): every ring's departures about
-    // doubled; the upper arm's rings are set 0.06 to 0.12 of their size toward the body
+    // doubled; the upper arm's rings are set 0.06 to 0.16 of their size toward the body
     // (`d_out < 0`: the bone lies near the arm's outside, its muscles are in front, behind and
     // inside it), so the deltoid above stands out beyond the arm's outside and ends at a step
     // at 0.45; the deltoid's lower belly (0.28) full in front and behind; the forearm's mass
