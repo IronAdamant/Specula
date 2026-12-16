@@ -293,6 +293,13 @@ const SCAN: f64 = 0.001;
 /// (metres; ESTIMATE): a trunk that is a box has no one level of least breadth.
 const WAIST_TIE: f64 = 0.001;
 
+/// Where the waist is looked for, shares of the way from the crotch to the armpit (ESTIMATE):
+/// the middle half. Its outer quarters hold the hip's widening below and the arm's junction
+/// above, whose narrowing just under the armpit is not a waist (ours, 2026-12-17: its trunk
+/// narrows all the way from the hip to 0.725 of stature, 0.88 of the way, and widens there only
+/// as the arm joins).
+const WAIST_WINDOW: [f64; 2] = [0.25, 0.75];
+
 /// Where the scan for the crotch starts and ends, and where the scan for the armpit starts
 /// (fractions of stature): below every crotch and above every armpit of an adult standing.
 const CROTCH_FROM: f64 = 0.30;
@@ -303,7 +310,7 @@ const ARMPIT_FROM: f64 = 0.86;
 pub const RULES: [&str; 3] = [
     "crotch: the lowest level (scanning up from 0.30 of stature) whose largest loop holds the midline (x = 0), bisected to 1e-6 of stature",
     "armpit: the highest level (scanning down from 0.86 of stature) whose cut has a run wholly to each side of the run that holds the midline (both arms apart from the trunk), bisected to 1e-6 of stature",
-    "waist: the level of least breadth of the trunk's loop between the crotch and the armpit (their outer tenths left out), the middle of the levels within 1 mm of the least; where those levels reach the window's edge the figure has no waist by this rule, and (ours) its waist is placed at the references' mean share of crotch to armpit, said beside its anchors",
+    "waist: the level of least breadth of the trunk's loop between the crotch and the armpit in the middle half of the way from the crotch to the armpit (WAIST_WINDOW, ESTIMATE: the six MPFB references put it at 0.53 to 0.65 of the way), the middle of the levels within 1 mm of the least; where those levels reach the window's edge the figure has no waist by this rule, and (ours) its waist is placed at the references' mean share of crotch to armpit, said beside its anchors",
 ];
 
 /// The anchors of a figure, heights from the floor in metres.
@@ -382,7 +389,7 @@ pub fn anchors(fig: &Figure, s: f64) -> Result<Anchors, String> {
     if armpit <= crotch {
         return Err(format!("the armpit ({:.4}) is not above the crotch ({:.4})", armpit / s, crotch / s));
     }
-    let (lo, hi) = (crotch + 0.1 * (armpit - crotch), armpit - 0.1 * (armpit - crotch));
+    let (lo, hi) = (crotch + WAIST_WINDOW[0] * (armpit - crotch), crotch + WAIST_WINDOW[1] * (armpit - crotch));
     let n = ((hi - lo) / step).floor() as usize;
     let widths: Vec<(f64, f64)> = (0..=n)
         .filter_map(|i| {
@@ -987,6 +994,10 @@ pub(super) mod tests {
         pts.extend((0..=300).rev().map(|i| { let t = (-150.0 + i as f64).to_radians(); [0.6 * t.sin(), 0.6 * t.cos()] }));
         let s = section(&pts, true, false).unwrap();
         assert!(s.many > 40, "{}", s.many);
+        // The outermost crossing: in front, the outer edge (1 in the box's units), not the inner.
+        assert!((s.rho[0] - 1.0).abs() < 1e-6, "{}", s.rho[0]);
+        // The tape spans the hollow: the hull is shorter than the loop round.
+        assert!(s.hull < s.girth - 2.0 && (s.fullness - s.hull / ellipse_perimeter(s.b, s.d)).abs() < 1e-12, "{} {}", s.hull, s.girth);
         // A star-shaped one is not.
         assert_eq!(section(&egg(0.1, 0.07), true, false).unwrap().many, 0);
     }
@@ -1074,7 +1085,7 @@ pub(super) mod tests {
         // A trunk narrowing all the way up has no waist by the rule: flagged, and placed where told.
         let cone = body(&|y, t| [(0.25 - 0.15 * y) * t.sin(), 0.10 * t.cos()]);
         let kept = trace(&cone, 1.0, &axis(), None).unwrap().anchors;
-        assert!(kept.edge && kept.placed.is_none() && kept.waist > 0.70, "{kept:?}");
+        assert!(kept.edge && kept.placed.is_none() && kept.waist > 0.67, "{kept:?}");
         let placed = trace(&cone, 1.0, &axis(), Some(0.4)).unwrap().anchors;
         assert!(placed.edge && placed.placed == Some(0.4) && (placed.waist_share() - 0.4).abs() < 1e-12 && placed.edge_waist == kept.waist, "{placed:?}");
         assert!(trace(&fig, 1.0, &axis(), Some(0.4)).unwrap().anchors.placed.is_none(), "a waist by the rule is kept");
