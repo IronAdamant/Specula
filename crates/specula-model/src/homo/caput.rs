@@ -38,6 +38,9 @@ pub(crate) const HEAD_COLLAR_COLS: usize = COLS;
 
 /// Default skin sRGB colour shared with `homo::forma`.
 pub(crate) const DEFAULT_SKIN_COLOR: Rgba = DEFAULT_SKIN;
+pub(crate) const DEFAULT_LIP_COLOR: Rgba = DEFAULT_LIP;
+pub(crate) const DEFAULT_SCLERA_COLOR: Rgba = DEFAULT_SCLERA;
+pub(crate) const DEFAULT_IRIS_COLOR: Rgba = DEFAULT_IRIS;
 
 /// Bone indices in [`BuiltHead::rig`].
 pub const BONE_NECK: u8 = 0;

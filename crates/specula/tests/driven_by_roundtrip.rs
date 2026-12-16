@@ -55,7 +55,13 @@ fn set_path_rec(node: &mut Json, segs: &[&str], value: f64) {
     }
     if let Json::Obj(fields) = node {
         if let Some((_, child)) = fields.iter_mut().find(|(k, _)| k == head) {
-            set_path_rec(child, tail, value);
+            // Recipe `overrides` stores fine facial knobs as flat dotted keys (e.g. `"mouth.breadth"`).
+            if head == "overrides" && tail.len() > 1 {
+                let dotted = tail.join(".");
+                child.set(&dotted, Json::from(value));
+            } else {
+                set_path_rec(child, tail, value);
+            }
         }
     }
 }
@@ -154,7 +160,7 @@ fn roundtrip_mutate_caliper(
     let mutated_text = mutated.to_string();
 
     // 1. Rebuild via `specula_model::build` must succeed cleanly!
-    let bp = BuildParams { style, values: &[], seed: None, library: None, specimens: None };
+    let bp = BuildParams::new(style);
     let built = specula_model::build(&mutated_text, &bp)
         .unwrap_or_else(|e| panic!("mutated recipe failed specula_model::build ({knob_id}={target_val} at {path}): {e}"));
     assert!(!built.lods.is_empty());
@@ -184,7 +190,13 @@ fn driven_by_roundtrip_homo_body_male_female_anime_and_param_indirection() {
     roundtrip_mutate_caliper(male, "arm_length_l", "overrides.arm_scale", 0.15, 1.0, &style);
     roundtrip_mutate_caliper(male, "leg_length_l", "overrides.leg_scale", 0.15, 1.0, &style);
     roundtrip_mutate_caliper(male, "bigonial_jaw_breadth", "overrides.jaw_narrow", -0.18, -1.0, &style);
+    roundtrip_mutate_caliper(male, "bigonial_jaw_breadth", "overrides.jaw.breadth", 0.15, 1.0, &style);
     roundtrip_mutate_caliper(male, "interpupillary_breadth", "overrides.eye_scale", 0.18, 1.0, &style);
+    roundtrip_mutate_caliper(male, "interpupillary_breadth", "overrides.eye.spacing", 0.15, 1.0, &style);
+    roundtrip_mutate_caliper(male, "mouth_breadth", "overrides.mouth.breadth", 0.20, 1.0, &style);
+    roundtrip_mutate_caliper(male, "nose_length", "overrides.nose.length", 0.20, 1.0, &style);
+    roundtrip_mutate_caliper(male, "nose_breadth", "overrides.nose.breadth", 0.20, 1.0, &style);
+    roundtrip_mutate_caliper(male, "ear_length_l", "overrides.ear.length", 0.20, 1.0, &style);
 
     // 2. Rigged female homo_body with recipe param indirection & coupled_with check.
     let female = r#"{"recipe":1,"name":"female","params":{"h":{"default":1.65,"min":1.45,"max":1.90}},"rig":{"homo":{"sex":"female","stature":"h","weight":62.0,"jaw":true}},"parts":[{"name":"body","material":"skin","shape":{"op":"homo_body","sex":"female","stature":"h","weight":62.0,"subdiv":0}}]}"#;
@@ -210,6 +222,10 @@ fn driven_by_roundtrip_homo_head() {
     let style = test_style();
     let head = r#"{"recipe":1,"name":"head","parts":[{"name":"head","material":"skin","shape":{"op":"homo_head","sex":"male","stature":1.75,"subdiv":0}}]}"#;
     roundtrip_mutate_caliper(head, "bizygomatic_breadth", "traits.head", 0.35, 1.0, &style);
+    roundtrip_mutate_caliper(head, "mouth_breadth", "overrides.mouth.breadth", 0.20, 1.0, &style);
+    roundtrip_mutate_caliper(head, "nose_length", "overrides.nose.length", 0.20, 1.0, &style);
+    roundtrip_mutate_caliper(head, "bigonial_jaw_breadth", "overrides.jaw.breadth", 0.15, 1.0, &style);
+    roundtrip_mutate_caliper(head, "ear_length_l", "overrides.ear.length", 0.20, 1.0, &style);
 }
 
 #[test]

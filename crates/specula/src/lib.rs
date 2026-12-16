@@ -2547,6 +2547,7 @@ impl Engine {
         let _ = captures_root;
         // Re-keys on the engine thread run in slices (the rest next pass: poll_assets_async).
         library.set_rekey_slice(Some(models::REKEY_SLICE));
+        library.set_adapter_kind(gpu.adapter().kind);
         let meshes = ShapeMeshes::upload(&mut gpu).map_err(|e| format!("mesh upload: {e}"))?;
         let two_d = two_d::TwoDGpu::new(library.root());
         let vfx = vfx::Vfx::new(library.root());

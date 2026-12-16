@@ -227,7 +227,7 @@ pub(super) struct PilusHost {
 /// Pending secondary chain bones collected from a `pilus` part for the post-part rig extension pass.
 #[derive(Clone, Debug)]
 pub(super) struct PilusChains {
-    pub(super) piece_idx: usize,
+    pub(super) piece_indices: Vec<usize>,
     pub(super) part_name: String,
     pub(super) style: HairStyle,
     pub(super) chain_bones: Vec<Bone>,
@@ -1056,14 +1056,16 @@ pub(super) fn extend_rig_with_chains(
         }
 
         if !renamed.is_empty() {
-            if let Some(skin) = parts.get_mut(chains.piece_idx).and_then(|p| p.analytic_skin.as_mut()) {
-                let mut names = (*skin.source_bones).clone();
-                for (old, new) in &renamed {
-                    if let Some(slot) = names.iter_mut().find(|n| *n == old) {
-                        *slot = new.clone();
+            for &piece_idx in &chains.piece_indices {
+                if let Some(skin) = parts.get_mut(piece_idx).and_then(|p| p.analytic_skin.as_mut()) {
+                    let mut names = (*skin.source_bones).clone();
+                    for (old, new) in &renamed {
+                        if let Some(slot) = names.iter_mut().find(|n| *n == old) {
+                            *slot = new.clone();
+                        }
                     }
+                    skin.source_bones = std::sync::Arc::new(names);
                 }
-                skin.source_bones = std::sync::Arc::new(names);
             }
         }
     }

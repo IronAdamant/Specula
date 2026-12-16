@@ -1332,11 +1332,16 @@ pub struct BuildParams<'a> {
     /// What writes a kind's specimen as a recipe, for a scatter item that names a `kind`
     /// ([`Specimens`]). `None`: such an item is refused.
     pub specimens: Option<&'a dyn Specimens>,
+    /// Whether the active GPU adapter is discrete (`AdapterKind::Discrete`). Drives
+    /// `SurfaceTier::Auto` (`true` -> `Atlas` 512², `false` -> `Parts` 256²); defaults to `false`
+    /// so offline/CPU builds keep deterministic `Parts`-tier hashes unless a recipe or style
+    /// explicitly requests `"surface_tier": "atlas"`.
+    pub adapter_is_discrete: bool,
 }
 
 impl<'a> BuildParams<'a> {
     pub fn new(style: &'a Style) -> BuildParams<'a> {
-        BuildParams { style, values: &[], seed: None, library: None, specimens: None }
+        BuildParams { style, values: &[], seed: None, library: None, specimens: None, adapter_is_discrete: false }
     }
 }
 
@@ -1668,7 +1673,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         .count() as u32;
     tally.people_auto.set(auto_people);
     tally.people_auto_done.set(0);
-    let (mut built, vars, raw_landmarks, anatomy, pilus_chains) = build_parts_full(recipe, params.values, seed, params, &mut stack, tally, false)?;
+    let (mut built, vars, raw_landmarks, anatomy, pilus_chains, prebaked) = build_parts_full(recipe, params.values, seed, params, &mut stack, tally, false)?;
     // (What the parts took: a coarse rebuild of them takes no more, where nothing is procedural.)
     let parts_work = tally.work.get();
     apply_paint(&recipe.edits, &mut built, params.style, tally)?;
@@ -1842,6 +1847,16 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
                     specular: 0.35,
                     opacity: 1.0,
                 }
+            } else if preset == "__specula_creature_extras" {
+                MaterialPreset {
+                    kind: crate::style::MaterialKind::Standard,
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    roughness: 0.22,
+                    metallic: 0.0,
+                    emissive: 0.0,
+                    specular: 0.78,
+                    opacity: 1.0,
+                }
             } else {
                 params.style.materials[preset].clone()
             };
@@ -1851,7 +1866,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     // The terrain renderer's layer textures bake with the parts' (keys `terrain+<graph>`).
     let terrain_keys: Vec<String> =
         tally.terrain.borrow().as_ref().and_then(|t| t.render.as_ref()).map(|r| r.layers.iter().filter_map(|l| l.texture.clone()).collect()).unwrap_or_default();
-    let (textures, all_work) = procgen::bake_textures(recipe, params, &lods[0], &terrain_keys, tally.work.get())?;
+    let (textures, all_work) = procgen::bake_textures(recipe, params, &lods[0], &terrain_keys, &prebaked.textures, tally.work.get())?;
     let mut hair_styles = BTreeMap::new();
     let mut skin_styles = BTreeMap::new();
     for p in &lods[0].parts {
@@ -1859,7 +1874,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         if let Some(meta) = params.style.hair_meta(base) {
             hair_styles.entry(base.to_string()).or_insert_with(|| meta.clone());
         }
-        if let Some(meta) = params.style.skin_meta(base) {
+        if let Some(meta) = params.style.skin_meta(base).or_else(|| prebaked.auto_skin_styles.get(base)) {
             skin_styles.entry(base.to_string()).or_insert_with(|| meta.clone());
         }
     }
@@ -2745,6 +2760,8 @@ struct BuiltPart {
     blend: Option<f32>,
     /// Box-projected UVs at this many metres per repeat (textured parts).
     uv_scale: Option<f32>,
+    /// Face-varying seam-clean corner UVs aligned 1:1 with `shape.tris` (anatomical UV atlases).
+    tri_uvs: Option<std::sync::Arc<Vec<[[f32; 2]; 3]>>>,
     /// How its points are joined when it is meshed (a tree's wood asks for the exact weld only).
     weld: crate::shape::Weld,
     /// A body's field, where this part is one: its mesh's vertex normals are the field's.
@@ -3239,26 +3256,29 @@ fn partition_by_oral_tag(shape: &Shape) -> Option<(Shape, Shape)> {
     if !shape.tags.contains(&crate::shape::TAG_ORAL) {
         return None;
     }
+    let has_zones = shape.zones.len() == shape.tris.len();
     let mut oral_tris = Vec::new();
     let mut outer_tris = Vec::new();
     for (ti, &t) in shape.tris.iter().enumerate() {
         let tag = shape.tags.get(ti).copied().unwrap_or(crate::shape::TAG_FACE);
+        let zone = if has_zones { shape.zones[ti] } else { crate::shape::ZONE_NONE };
         if tag == crate::shape::TAG_ORAL {
-            oral_tris.push((t, tag));
+            oral_tris.push((t, tag, zone));
         } else {
-            outer_tris.push((t, tag));
+            outer_tris.push((t, tag, zone));
         }
     }
     if oral_tris.is_empty() || outer_tris.is_empty() {
         return None;
     }
-    let build_sub = |tris: &[([u32; 3], u8)]| -> Shape {
+    let build_sub = |tris: &[([u32; 3], u8, u16)]| -> Shape {
         let mut remap = vec![u32::MAX; shape.positions.len()];
         let mut positions = Vec::new();
         let mut colors = Vec::new();
         let mut out_t = Vec::with_capacity(tris.len());
         let mut out_tags = Vec::with_capacity(tris.len());
-        for &(t, tag) in tris {
+        let mut out_zones = if has_zones { Vec::with_capacity(tris.len()) } else { Vec::new() };
+        for &(t, tag, zone) in tris {
             let mut nt = [0u32; 3];
             for k in 0..3 {
                 let oi = t[k] as usize;
@@ -3275,21 +3295,141 @@ fn partition_by_oral_tag(shape: &Shape) -> Option<(Shape, Shape)> {
             }
             out_t.push(nt);
             out_tags.push(tag);
+            if has_zones {
+                out_zones.push(zone);
+            }
         }
-        Shape { positions, colors, tris: out_t, tags: out_tags, bevel_tint: shape.bevel_tint, owners: Vec::new(), zones: Vec::new() }
+        Shape { positions, colors, tris: out_t, tags: out_tags, bevel_tint: shape.bevel_tint, owners: Vec::new(), zones: out_zones }
     };
     Some((build_sub(&outer_tris), build_sub(&oral_tris)))
+}
+
+/// Deterministically transfers face-varying atlas UVs from an unsimplified LOD0 `(lod0_shape, lod0_uvs)`
+/// onto a QEM-simplified `lod_shape` by matching each corner to the nearest LOD0 vertex and picking
+/// the incident LOD0 corner whose triangle centroid is closest to the LOD triangle's centroid
+/// (preventing UV island seam bleeding on LOD1..LOD3).
+fn transfer_tri_uvs_to_lod(lod0_shape: &Shape, lod0_uvs: &[[[f32; 2]; 3]], lod_shape: &Shape) -> Vec<[[f32; 2]; 3]> {
+    if lod0_shape.positions.is_empty() || lod0_shape.tris.len() != lod0_uvs.len() {
+        return vec![[[0.5, 0.5]; 3]; lod_shape.tris.len()];
+    }
+    let nv = lod0_shape.positions.len();
+    let mut corner_uvs: Vec<Vec<(V3, [f32; 2])>> = vec![Vec::new(); nv];
+    for (ti, &t) in lod0_shape.tris.iter().enumerate() {
+        let (p0, p1, p2) = (
+            lod0_shape.positions[t[0] as usize],
+            lod0_shape.positions[t[1] as usize],
+            lod0_shape.positions[t[2] as usize],
+        );
+        let c = [(p0[0] + p1[0] + p2[0]) / 3.0, (p0[1] + p1[1] + p2[1]) / 3.0, (p0[2] + p1[2] + p2[2]) / 3.0];
+        let uvs = lod0_uvs[ti];
+        for k in 0..3 {
+            corner_uvs[t[k] as usize].push((c, uvs[k]));
+        }
+    }
+    let mut bmin = [f32::INFINITY; 3];
+    let mut bmax = [f32::NEG_INFINITY; 3];
+    for &p in &lod0_shape.positions {
+        for k in 0..3 {
+            bmin[k] = bmin[k].min(p[k]);
+            bmax[k] = bmax[k].max(p[k]);
+        }
+    }
+    let extent = (bmax[0] - bmin[0]).max(bmax[1] - bmin[1]).max(bmax[2] - bmin[2]);
+    let cell = if extent.is_finite() && extent > 0.0 { (extent / 32.0).max(0.005) } else { 0.05 };
+    let inv_cell = 1.0 / cell;
+    let cell_of = |p: V3| -> (i32, i32, i32) {
+        (dmath::floor(p[0] * inv_cell) as i32, dmath::floor(p[1] * inv_cell) as i32, dmath::floor(p[2] * inv_cell) as i32)
+    };
+    let mut grid: BTreeMap<(i32, i32, i32), Vec<usize>> = BTreeMap::new();
+    for (i, &p) in lod0_shape.positions.iter().enumerate() {
+        if !corner_uvs[i].is_empty() {
+            grid.entry(cell_of(p)).or_default().push(i);
+        }
+    }
+    let nearest_vert = |p: V3| -> usize {
+        let (cx, cy, cz) = cell_of(p);
+        let mut best: Option<(usize, f32)> = None;
+        for radius in [1i32, 2i32] {
+            for dx in -radius..=radius {
+                for dy in -radius..=radius {
+                    for dz in -radius..=radius {
+                        if let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                            for &i in bucket {
+                                let wp = lod0_shape.positions[i];
+                                let d2 = (p[0] - wp[0]) * (p[0] - wp[0]) + (p[1] - wp[1]) * (p[1] - wp[1]) + (p[2] - wp[2]) * (p[2] - wp[2]);
+                                if best.is_none_or(|(_, bd2)| d2 < bd2) {
+                                    best = Some((i, d2));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        match best {
+            Some((i, _)) => i,
+            None => {
+                let mut bi = 0usize;
+                let mut bd2 = f32::INFINITY;
+                for (i, &wp) in lod0_shape.positions.iter().enumerate() {
+                    if corner_uvs[i].is_empty() {
+                        continue;
+                    }
+                    let d2 = (p[0] - wp[0]) * (p[0] - wp[0]) + (p[1] - wp[1]) * (p[1] - wp[1]) + (p[2] - wp[2]) * (p[2] - wp[2]);
+                    if d2 < bd2 {
+                        bd2 = d2;
+                        bi = i;
+                    }
+                }
+                bi
+            }
+        }
+    };
+    let mut out = Vec::with_capacity(lod_shape.tris.len());
+    for &t in &lod_shape.tris {
+        let (p0, p1, p2) = (
+            lod_shape.positions[t[0] as usize],
+            lod_shape.positions[t[1] as usize],
+            lod_shape.positions[t[2] as usize],
+        );
+        let tc = [(p0[0] + p1[0] + p2[0]) / 3.0, (p0[1] + p1[1] + p2[1]) / 3.0, (p0[2] + p1[2] + p2[2]) / 3.0];
+        let mut tri_uv = [[0.5f32, 0.5]; 3];
+        for (k, &vi) in t.iter().enumerate() {
+            let v0 = nearest_vert(lod_shape.positions[vi as usize]);
+            let opts = &corner_uvs[v0];
+            if let Some(&(_, uv)) = opts.iter().min_by(|(ca, _), (cb, _)| {
+                let da = (tc[0] - ca[0]) * (tc[0] - ca[0]) + (tc[1] - ca[1]) * (tc[1] - ca[1]) + (tc[2] - ca[2]) * (tc[2] - ca[2]);
+                let db = (tc[0] - cb[0]) * (tc[0] - cb[0]) + (tc[1] - cb[1]) * (tc[1] - cb[1]) + (tc[2] - cb[2]) * (tc[2] - cb[2]);
+                da.total_cmp(&db)
+            }) {
+                tri_uv[k] = uv;
+            }
+        }
+        out.push(tri_uv);
+    }
+    out
 }
 
 /// [`assemble`], with each part's vertices as assembled (split where its faces turn past its
 /// smooth angle and at its texture's seams).
 fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool) -> Result<(MeshData, Vec<usize>), RecipeError> {
-    let any_tangents = parts.iter().any(|(_, info)| info.analytic_attrs.is_some());
+    let any_tangents = parts.iter().any(|(_, info)| info.analytic_attrs.is_some() || info.tri_uvs.is_some());
     let mut mesh = MeshData::default();
     let mut counts = Vec::with_capacity(parts.len());
     for (k, (shape, info)) in parts.iter().enumerate() {
         let mut sub_entries: Vec<(MeshData, bool)> = Vec::new();
-        if info.uv_scale.is_some() {
+        if let Some(tuvs) = info.tri_uvs.as_ref() {
+            let m = if shape.tris.len() == tuvs.len() {
+                shape.finalize_with_tri_uvs(info.smooth_angle, &info.material, tuvs, info.weld)
+            } else {
+                let transferred = transfer_tri_uvs_to_lod(&info.shape, tuvs, shape);
+                shape.finalize_with_tri_uvs(info.smooth_angle, &info.material, &transferred, info.weld)
+            };
+            sub_entries.push((m, true));
+        } else if info.uv_scale.is_some() {
             if let Some((outer_s, oral_s)) = partition_by_oral_tag(shape) {
                 let m_outer = outer_s.finalize_welded(info.smooth_angle, &info.material, info.uv_scale, info.weld);
                 let m_oral = oral_s.finalize_welded(info.smooth_angle, "__specula_oral", None, info.weld);
@@ -3344,6 +3484,105 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
 // (One scheme for every stream drawn by name: the core's, which a kind's numbers use too.)
 pub(crate) use specula_core::hash::stream_seed;
 
+/// Pre-baked procedural textures (skin/eye/creature UV atlases + `pilus` strand cards) and
+/// auto-inferred skin SSS defaults emitted during `build_parts_full`.
+#[derive(Default)]
+struct PrebakedExtras {
+    textures: BTreeMap<String, std::sync::Arc<crate::texgraph::TextureSet>>,
+    auto_skin_styles: BTreeMap<String, crate::style::SkinStyleMeta>,
+}
+
+impl PrebakedExtras {
+    fn extend(&mut self, other: PrebakedExtras) {
+        self.textures.extend(other.textures);
+        for (k, v) in other.auto_skin_styles {
+            self.auto_skin_styles.entry(k).or_insert(v);
+        }
+    }
+}
+
+/// Resolves the active `(SurfaceTier, atlas_size)` for a character part (`homo_body`, `homo_head`,
+/// `body_plan`), honoring explicit recipe `surface_tier`/`atlas_size` first, then `style.json`,
+/// then `BuildParams::adapter_is_discrete`.
+fn resolve_part_surface(
+    node: &Node,
+    spec: crate::knobs::SurfaceSpec,
+    params: &BuildParams,
+) -> (crate::knobs::SurfaceTier, u32) {
+    let req_tier = if node.get("surface_tier").is_some() {
+        spec.tier
+    } else {
+        params.style.surface_tier.unwrap_or(crate::knobs::SurfaceTier::Auto)
+    };
+    let req_size = spec.atlas_size.or(params.style.atlas_size);
+    crate::atlas_bake::resolve_tier(req_tier, params.adapter_is_discrete, req_size)
+}
+
+/// Infers a creature's [`crate::atlas_bake::CoatKind`] from its plan name.
+fn infer_coat_kind(plan_name: &str) -> crate::atlas_bake::CoatKind {
+    let s = plan_name.to_ascii_lowercase();
+    if ["eagle", "owl", "hawk", "crow", "raven", "bird", "chicken", "duck", "swan", "falcon", "parrot", "pigeon"]
+        .iter()
+        .any(|k| s.contains(k))
+    {
+        crate::atlas_bake::CoatKind::Feathers
+    } else if ["dragon", "lizard", "croc", "alligator", "snake", "reptile", "iguana", "gecko", "wyvern", "dino", "raptor", "turtle"]
+        .iter()
+        .any(|k| s.contains(k))
+    {
+        crate::atlas_bake::CoatKind::Scales
+    } else if ["spider", "beetle", "scorpion", "crab", "insect", "ant", "wasp", "mantis", "lobster"]
+        .iter()
+        .any(|k| s.contains(k))
+    {
+        crate::atlas_bake::CoatKind::Chitin
+    } else if ["elephant", "rhino", "hippo", "pig", "boar", "frog", "toad", "whale", "dolphin", "shark", "fish"]
+        .iter()
+        .any(|k| s.contains(k))
+    {
+        crate::atlas_bake::CoatKind::Hide
+    } else {
+        crate::atlas_bake::CoatKind::Fur
+    }
+}
+
+/// Picks a physically calibrated default [`crate::style::SkinStyleMeta`] (anime or Fitzpatrick I–VI
+/// by sRGB skin luminance) when an atlas-backed human part's style preset omitted `"skin"`.
+fn infer_skin_style_meta(skin_base: Rgba, is_anime: bool) -> crate::style::SkinStyleMeta {
+    let preset = if is_anime {
+        "anime"
+    } else {
+        let lum = 0.2126 * skin_base[0] + 0.7152 * skin_base[1] + 0.0722 * skin_base[2];
+        if lum >= 0.78 {
+            "fitzpatrick_1"
+        } else if lum >= 0.68 {
+            "fitzpatrick_2"
+        } else if lum >= 0.54 {
+            "fitzpatrick_3"
+        } else if lum >= 0.40 {
+            "fitzpatrick_4"
+        } else if lum >= 0.26 {
+            "fitzpatrick_5"
+        } else {
+            "fitzpatrick_6"
+        }
+    };
+    crate::style::SkinStyleMeta { preset: Some(preset.to_owned()), ..Default::default() }
+}
+
+/// Content-hash cache key for a [`crate::pilus::CardTextureSpec`] bake.
+fn card_spec_cache_key(spec: &crate::pilus::CardTextureSpec) -> u64 {
+    let mut h = StableHasher::with_seed(0x6361_7264_5f6b_6579);
+    h.write_str(spec.kind.as_str());
+    for c in spec.base_color.iter().chain(&spec.tip_color) {
+        h.write_f32(*c + 0.0);
+    }
+    h.write_u32(spec.size);
+    h.write_u64(spec.seed);
+    h.write_f32(spec.alpha_cutoff + 0.0);
+    h.finish()
+}
+
 /// Resolves parameters and lets, then builds every enabled part (with includes expanded) and
 /// applies `finish`.
 fn build_parts(
@@ -3355,7 +3594,7 @@ fn build_parts(
     tally: &Tally,
     coarse: bool,
 ) -> Result<(Vec<BuiltPart>, BTreeMap<String, f64>), RecipeError> {
-    let (out, vars, _, _, _) = build_parts_full(recipe, values, seed, params, stack, tally, coarse)?;
+    let (out, vars, _, _, _, _) = build_parts_full(recipe, values, seed, params, stack, tally, coarse)?;
     Ok((out, vars))
 }
 
@@ -3452,6 +3691,7 @@ fn build_parts_full(
         Vec<landmarks::RawLandmark>,
         Option<AnatomyFacts>,
         Vec<landmarks::PilusChains>,
+        PrebakedExtras,
     ),
     RecipeError,
 > {
@@ -3475,6 +3715,8 @@ fn build_parts_full(
     let mut all_landmarks: Vec<landmarks::RawLandmark> = Vec::new();
     let mut anatomy: Option<AnatomyFacts> = None;
     let mut pilus_chains: Vec<landmarks::PilusChains> = Vec::new();
+    let mut prebaked = PrebakedExtras::default();
+    let bake_threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
     // The model's terrain is the first one made, here or in an include; its transform gathers
     // the ops of every part and `finish` it passes through on the way out.
     let had_before = tally.terrain.borrow().is_some();
@@ -3490,7 +3732,7 @@ fn build_parts_full(
         let mut part_anatomy: Option<AnatomyFacts> = None;
         let mut pieces: Vec<BuiltPart> = match &part.source {
             Source::Shape(node) => {
-                let material = part.material.clone().unwrap_or_default();
+                let mut material = part.material.clone().unwrap_or_default();
                 let col = match &part.color {
                     Some(c) => params.style.color(c).unwrap_or([1.0; 4]),
                     None => params.style.materials[&material].color,
@@ -3498,8 +3740,9 @@ fn build_parts_full(
                 ctx.paint.set(col);
                 let mut analytic_skin: Option<AnalyticSkin> = None;
                 let mut analytic_attrs: Option<AnalyticAttrs> = None;
-                let mut extra_eye_part: Option<BuiltPart> = None;
+                let mut extra_sub_part: Option<BuiltPart> = None;
                 let mut default_uv_scale: Option<f32> = None;
+                let mut part_tri_uvs: Option<std::sync::Arc<Vec<[[f32; 2]; 3]>>> = None;
                 let skin_is_textured = part.texture.is_some() || params.style.micro_detail(&material).is_some();
                 let smooth = match &part.smooth_angle {
                     Some(x) => smooth_of(x, &format!("{}.smooth_angle", part.path))?,
@@ -3532,59 +3775,161 @@ fn build_parts_full(
                         part_landmarks.extend(lms);
                         part_anatomy = Some(facts);
                     }
+                    let (resolved_tier, atlas_size) = resolve_part_surface(node, head_style.surface, params);
+                    let use_atlas = !coarse && part.texture.is_none() && resolved_tier == crate::knobs::SurfaceTier::Atlas;
                     let head_bones = std::sync::Arc::new(vec!["neck".into(), "head".into(), "jaw".into()]);
                     let head_parents = std::sync::Arc::new(vec![None, Some(0), Some(1)]);
-                    let (s, joints, weights) = match piece {
-                        "head" => {
-                            if skin_is_textured && part.texture.is_none() {
-                                default_uv_scale = Some(0.12);
-                            }
-                            (built_head.head, built_head.head_joints, built_head.head_weights)
-                        }
-                        "eyes" => (built_head.eyes, built_head.eye_joints, built_head.eye_weights),
-                        _ if skin_is_textured => {
-                            let eye_shape = built_head.eyes;
-                            tally.grow(&node.path, 0, eye_shape.triangle_count())?;
-                            let eye_skin = if !coarse && recipe.rig.is_some() {
-                                Some(AnalyticSkin {
-                                    source_bones: std::sync::Arc::clone(&head_bones),
-                                    source_parents: std::sync::Arc::clone(&head_parents),
-                                    positions: std::sync::Arc::new(eye_shape.positions.clone()),
-                                    joints: std::sync::Arc::new(built_head.eye_joints),
-                                    weights: std::sync::Arc::new(built_head.eye_weights),
-                                    to_part: Affine::IDENTITY,
-                                    always_fold: false,
-                                })
-                            } else {
-                                None
+                    let style_anime = style_name == "anime";
+                    let skin_base = head_style.skin_color.unwrap_or(crate::homo::caput::DEFAULT_SKIN_COLOR);
+                    let lip_color = head_style.lip_color.unwrap_or(crate::homo::caput::DEFAULT_LIP_COLOR);
+                    let iris_color = head_style.iris_color.unwrap_or(crate::homo::caput::DEFAULT_IRIS_COLOR);
+                    let sclera_color = head_style.sclera_color.unwrap_or(crate::homo::caput::DEFAULT_SCLERA_COLOR);
+                    let iris_ratio = head_style.iris_ratio.unwrap_or(if style_anime {
+                        crate::knobs::DEFAULT_IRIS_RATIO_ANIME
+                    } else {
+                        crate::knobs::DEFAULT_IRIS_RATIO_REALISTIC
+                    }) as f32;
+                    let (s, joints, weights) = if use_atlas {
+                        let bake_skin = |head_s: &Shape, uvs: &[[[f32; 2]; 3]], pre: &mut PrebakedExtras| -> Result<String, RecipeError> {
+                            let atlas_lms: Vec<crate::atlas_bake::AtlasLandmark> = part_landmarks
+                                .iter()
+                                .map(|l| crate::atlas_bake::AtlasLandmark { name: l.name.clone(), pos: l.pos, radius_m: l.radius_m })
+                                .collect();
+                            let look = crate::atlas_bake::SkinLook { landmarks: &atlas_lms, skin_base, lip_color, style_anime };
+                            let cfg = crate::atlas_bake::AtlasConfig {
+                                tier: crate::knobs::SurfaceTier::Atlas,
+                                size: atlas_size,
+                                seed: pseed,
+                                freckles: if style_anime { 0.0 } else { 0.14 },
+                                blush: if style_anime { 0.35 } else { 0.50 },
+                                pore_scale: 1.0,
+                                coat_kind: crate::atlas_bake::CoatKind::Fur,
+                                threads: bake_threads,
                             };
-                            extra_eye_part = Some(BuiltPart {
-                                shape: eye_shape,
-                                material: "__specula_eyes".into(),
-                                smooth_angle: smooth,
-                                lod_detail: 1.0,
-                                bones: Vec::new(),
-                                blend: None,
-                                uv_scale: None,
-                                weld: Default::default(),
-                                field: None,
-                                homo_skin: None,
-                                analytic_skin: eye_skin,
-                                analytic_attrs: None,
-                            });
-                            if part.texture.is_none() {
-                                default_uv_scale = Some(0.12);
+                            let am = crate::atlas_bake::AtlasMesh::of_shape(head_s, uvs);
+                            let key = crate::atlas_bake::atlas_key("skin", &am, Some(&look), &cfg);
+                            let tex = crate::atlas_bake::get_or_bake_shared(key, || {
+                                crate::atlas_bake::bake_human_skin_atlas(&am, &look, &cfg)
+                            })
+                            .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
+                            let mat_key = format!("{material}+__atlas_skin_{}", part.name);
+                            pre.textures.insert(mat_key.clone(), tex);
+                            pre.auto_skin_styles.entry(material.clone()).or_insert_with(|| infer_skin_style_meta(skin_base, style_anime));
+                            Ok(mat_key)
+                        };
+                        let bake_eyes = |pre: &mut PrebakedExtras| -> Result<String, RecipeError> {
+                            let eye_sz = atlas_size.min(512);
+                            let key = crate::atlas_bake::eye_atlas_key(iris_color, sclera_color, iris_ratio, eye_sz, pseed);
+                            let tex = crate::atlas_bake::get_or_bake_shared(key, || {
+                                crate::atlas_bake::bake_eye_atlas(iris_color, sclera_color, iris_ratio, eye_sz, pseed)
+                            })
+                            .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
+                            let mat_key = format!("__specula_eyes+__atlas_eyes_{}", part.name);
+                            pre.textures.insert(mat_key.clone(), tex);
+                            Ok(mat_key)
+                        };
+                        match piece {
+                            "head" => {
+                                material = bake_skin(&built_head.head, &built_head.head_tri_uvs, &mut prebaked)?;
+                                part_tri_uvs = Some(std::sync::Arc::new(built_head.head_tri_uvs));
+                                (built_head.head, built_head.head_joints, built_head.head_weights)
                             }
-                            (built_head.head, built_head.head_joints, built_head.head_weights)
+                            "eyes" => {
+                                material = bake_eyes(&mut prebaked)?;
+                                part_tri_uvs = Some(std::sync::Arc::new(built_head.eye_tri_uvs));
+                                (built_head.eyes, built_head.eye_joints, built_head.eye_weights)
+                            }
+                            _ => {
+                                let eye_mat = bake_eyes(&mut prebaked)?;
+                                let eye_shape = built_head.eyes;
+                                tally.grow(&node.path, 0, eye_shape.triangle_count())?;
+                                let eye_skin = if recipe.rig.is_some() {
+                                    Some(AnalyticSkin {
+                                        source_bones: std::sync::Arc::clone(&head_bones),
+                                        source_parents: std::sync::Arc::clone(&head_parents),
+                                        positions: std::sync::Arc::new(eye_shape.positions.clone()),
+                                        joints: std::sync::Arc::new(built_head.eye_joints),
+                                        weights: std::sync::Arc::new(built_head.eye_weights),
+                                        to_part: Affine::IDENTITY,
+                                        always_fold: false,
+                                    })
+                                } else {
+                                    None
+                                };
+                                extra_sub_part = Some(BuiltPart {
+                                    shape: eye_shape,
+                                    material: eye_mat,
+                                    smooth_angle: smooth,
+                                    lod_detail: 1.0,
+                                    bones: Vec::new(),
+                                    blend: None,
+                                    uv_scale: None,
+                                    tri_uvs: Some(std::sync::Arc::new(built_head.eye_tri_uvs)),
+                                    weld: Default::default(),
+                                    field: None,
+                                    homo_skin: None,
+                                    analytic_skin: eye_skin,
+                                    analytic_attrs: None,
+                                });
+                                material = bake_skin(&built_head.head, &built_head.head_tri_uvs, &mut prebaked)?;
+                                part_tri_uvs = Some(std::sync::Arc::new(built_head.head_tri_uvs));
+                                (built_head.head, built_head.head_joints, built_head.head_weights)
+                            }
                         }
-                        _ => {
-                            let mut s = built_head.head;
-                            s.merge(&built_head.eyes);
-                            let mut j = built_head.head_joints;
-                            j.extend_from_slice(&built_head.eye_joints);
-                            let mut w = built_head.head_weights;
-                            w.extend_from_slice(&built_head.eye_weights);
-                            (s, j, w)
+                    } else {
+                        match piece {
+                            "head" => {
+                                if skin_is_textured && part.texture.is_none() {
+                                    default_uv_scale = Some(0.12);
+                                }
+                                (built_head.head, built_head.head_joints, built_head.head_weights)
+                            }
+                            "eyes" => (built_head.eyes, built_head.eye_joints, built_head.eye_weights),
+                            _ if skin_is_textured => {
+                                let eye_shape = built_head.eyes;
+                                tally.grow(&node.path, 0, eye_shape.triangle_count())?;
+                                let eye_skin = if !coarse && recipe.rig.is_some() {
+                                    Some(AnalyticSkin {
+                                        source_bones: std::sync::Arc::clone(&head_bones),
+                                        source_parents: std::sync::Arc::clone(&head_parents),
+                                        positions: std::sync::Arc::new(eye_shape.positions.clone()),
+                                        joints: std::sync::Arc::new(built_head.eye_joints),
+                                        weights: std::sync::Arc::new(built_head.eye_weights),
+                                        to_part: Affine::IDENTITY,
+                                        always_fold: false,
+                                    })
+                                } else {
+                                    None
+                                };
+                                extra_sub_part = Some(BuiltPart {
+                                    shape: eye_shape,
+                                    material: "__specula_eyes".into(),
+                                    smooth_angle: smooth,
+                                    lod_detail: 1.0,
+                                    bones: Vec::new(),
+                                    blend: None,
+                                    uv_scale: None,
+                                    tri_uvs: None,
+                                    weld: Default::default(),
+                                    field: None,
+                                    homo_skin: None,
+                                    analytic_skin: eye_skin,
+                                    analytic_attrs: None,
+                                });
+                                if part.texture.is_none() {
+                                    default_uv_scale = Some(0.12);
+                                }
+                                (built_head.head, built_head.head_joints, built_head.head_weights)
+                            }
+                            _ => {
+                                let mut s = built_head.head;
+                                s.merge(&built_head.eyes);
+                                let mut j = built_head.head_joints;
+                                j.extend_from_slice(&built_head.eye_joints);
+                                let mut w = built_head.head_weights;
+                                w.extend_from_slice(&built_head.eye_weights);
+                                (s, j, w)
+                            }
                         }
                     };
                     tally.grow(&node.path, 0, s.triangle_count())?;
@@ -3612,71 +3957,180 @@ fn build_parts_full(
                             is_anime: style_name == "anime",
                         },
                     );
-                    if !coarse {
+                    let bstyle = if !coarse {
                         let (body, shaping) = ctx.figure_body_as(node, crate::homo::SHAPING)?;
                         let man = crate::homo::Homo::new(&body, &shaping);
-                        let bstyle = ctx.homo_body_style(node, &man)?;
-                        let (lms, facts) = landmarks::emit_homo_body(&ctx, node, &body, style_name, &bstyle, &built_body);
+                        let bs = ctx.homo_body_style(node, &man)?;
+                        let (lms, facts) = landmarks::emit_homo_body(&ctx, node, &body, style_name, &bs, &built_body);
                         part_landmarks.extend(lms);
                         part_anatomy = Some(facts);
-                    }
+                        Some(bs)
+                    } else {
+                        None
+                    };
+                    let (resolved_tier, atlas_size) = bstyle
+                        .as_ref()
+                        .map_or((crate::knobs::SurfaceTier::Parts, 256), |bs| {
+                            resolve_part_surface(node, bs.head_style.surface, params)
+                        });
+                    let use_atlas = !coarse && part.texture.is_none() && resolved_tier == crate::knobs::SurfaceTier::Atlas;
                     let bone_names = std::sync::Arc::new(built_body.rig.bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
                     let bone_parents = std::sync::Arc::new(built_body.rig.bones.iter().map(|b| b.parent).collect::<Vec<_>>());
-                    let (s, joints, weights) = match piece {
-                        "body" => {
-                            if skin_is_textured && part.texture.is_none() {
-                                default_uv_scale = Some(0.12);
-                            }
-                            (built_body.body, built_body.body_joints, built_body.body_weights)
-                        }
-                        "eyes" => (built_body.eyes, built_body.eye_joints, built_body.eye_weights),
-                        _ if skin_is_textured => {
-                            // Keep closed eyeballs on a separate untextured glossy part so skin
-                            // `micro_detail` / PBR textures never paint skin over eyes; the body
-                            // stays one closed shell through LOD simplification and splits `TAG_ORAL`
-                            // post-LOD inside `assemble_counted` (0 open edges across all LODs).
-                            let eye_shape = built_body.eyes;
-                            tally.grow(&node.path, 0, eye_shape.triangle_count())?;
-                            let eye_skin = if !coarse && recipe.rig.is_some() {
-                                Some(AnalyticSkin {
-                                    source_bones: std::sync::Arc::clone(&bone_names),
-                                    source_parents: std::sync::Arc::clone(&bone_parents),
-                                    positions: std::sync::Arc::new(eye_shape.positions.clone()),
-                                    joints: std::sync::Arc::new(built_body.eye_joints),
-                                    weights: std::sync::Arc::new(built_body.eye_weights),
-                                    to_part: Affine::IDENTITY,
-                                    always_fold: false,
-                                })
-                            } else {
-                                None
+                    let (s, joints, weights) = if let (true, Some(bs)) = (use_atlas, bstyle.as_ref()) {
+                        let style_anime = style_name == "anime";
+                        let skin_base = bs.head_style.skin_color.unwrap_or(crate::homo::caput::DEFAULT_SKIN_COLOR);
+                        let lip_color = bs.head_style.lip_color.unwrap_or(crate::homo::caput::DEFAULT_LIP_COLOR);
+                        let iris_color = bs.head_style.iris_color.unwrap_or(crate::homo::caput::DEFAULT_IRIS_COLOR);
+                        let sclera_color = bs.head_style.sclera_color.unwrap_or(crate::homo::caput::DEFAULT_SCLERA_COLOR);
+                        let iris_ratio = bs.head_style.iris_ratio.unwrap_or(if style_anime {
+                            crate::knobs::DEFAULT_IRIS_RATIO_ANIME
+                        } else {
+                            crate::knobs::DEFAULT_IRIS_RATIO_REALISTIC
+                        }) as f32;
+                        let bake_skin = |body_s: &Shape, uvs: &[[[f32; 2]; 3]], pre: &mut PrebakedExtras| -> Result<String, RecipeError> {
+                            let atlas_lms: Vec<crate::atlas_bake::AtlasLandmark> = part_landmarks
+                                .iter()
+                                .map(|l| crate::atlas_bake::AtlasLandmark { name: l.name.clone(), pos: l.pos, radius_m: l.radius_m })
+                                .collect();
+                            let look = crate::atlas_bake::SkinLook { landmarks: &atlas_lms, skin_base, lip_color, style_anime };
+                            let cfg = crate::atlas_bake::AtlasConfig {
+                                tier: crate::knobs::SurfaceTier::Atlas,
+                                size: atlas_size,
+                                seed: pseed,
+                                freckles: if style_anime { 0.0 } else { 0.14 },
+                                blush: if style_anime { 0.35 } else { 0.50 },
+                                pore_scale: 1.0,
+                                coat_kind: crate::atlas_bake::CoatKind::Fur,
+                                threads: bake_threads,
                             };
-                            extra_eye_part = Some(BuiltPart {
-                                shape: eye_shape,
-                                material: "__specula_eyes".into(),
-                                smooth_angle: smooth,
-                                lod_detail: 1.0,
-                                bones: Vec::new(),
-                                blend: None,
-                                uv_scale: None,
-                                weld: Default::default(),
-                                field: None,
-                                homo_skin: None,
-                                analytic_skin: eye_skin,
-                                analytic_attrs: None,
-                            });
-                            if part.texture.is_none() {
-                                default_uv_scale = Some(0.12);
+                            let am = crate::atlas_bake::AtlasMesh::of_shape(body_s, uvs);
+                            let key = crate::atlas_bake::atlas_key("skin", &am, Some(&look), &cfg);
+                            let tex = crate::atlas_bake::get_or_bake_shared(key, || {
+                                crate::atlas_bake::bake_human_skin_atlas(&am, &look, &cfg)
+                            })
+                            .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
+                            let mat_key = format!("{material}+__atlas_skin_{}", part.name);
+                            pre.textures.insert(mat_key.clone(), tex);
+                            pre.auto_skin_styles.entry(material.clone()).or_insert_with(|| infer_skin_style_meta(skin_base, style_anime));
+                            Ok(mat_key)
+                        };
+                        let bake_eyes = |pre: &mut PrebakedExtras| -> Result<String, RecipeError> {
+                            let eye_sz = atlas_size.min(512);
+                            let key = crate::atlas_bake::eye_atlas_key(iris_color, sclera_color, iris_ratio, eye_sz, pseed);
+                            let tex = crate::atlas_bake::get_or_bake_shared(key, || {
+                                crate::atlas_bake::bake_eye_atlas(iris_color, sclera_color, iris_ratio, eye_sz, pseed)
+                            })
+                            .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
+                            let mat_key = format!("__specula_eyes+__atlas_eyes_{}", part.name);
+                            pre.textures.insert(mat_key.clone(), tex);
+                            Ok(mat_key)
+                        };
+                        match piece {
+                            "body" => {
+                                material = bake_skin(&built_body.body, &built_body.body_tri_uvs, &mut prebaked)?;
+                                part_tri_uvs = Some(std::sync::Arc::new(built_body.body_tri_uvs));
+                                (built_body.body, built_body.body_joints, built_body.body_weights)
                             }
-                            (built_body.body, built_body.body_joints, built_body.body_weights)
+                            "eyes" => {
+                                material = bake_eyes(&mut prebaked)?;
+                                part_tri_uvs = Some(std::sync::Arc::new(built_body.eye_tri_uvs));
+                                (built_body.eyes, built_body.eye_joints, built_body.eye_weights)
+                            }
+                            _ => {
+                                let eye_mat = bake_eyes(&mut prebaked)?;
+                                let eye_shape = built_body.eyes;
+                                tally.grow(&node.path, 0, eye_shape.triangle_count())?;
+                                let eye_skin = if recipe.rig.is_some() {
+                                    Some(AnalyticSkin {
+                                        source_bones: std::sync::Arc::clone(&bone_names),
+                                        source_parents: std::sync::Arc::clone(&bone_parents),
+                                        positions: std::sync::Arc::new(eye_shape.positions.clone()),
+                                        joints: std::sync::Arc::new(built_body.eye_joints),
+                                        weights: std::sync::Arc::new(built_body.eye_weights),
+                                        to_part: Affine::IDENTITY,
+                                        always_fold: false,
+                                    })
+                                } else {
+                                    None
+                                };
+                                extra_sub_part = Some(BuiltPart {
+                                    shape: eye_shape,
+                                    material: eye_mat,
+                                    smooth_angle: smooth,
+                                    lod_detail: 1.0,
+                                    bones: Vec::new(),
+                                    blend: None,
+                                    uv_scale: None,
+                                    tri_uvs: Some(std::sync::Arc::new(built_body.eye_tri_uvs)),
+                                    weld: Default::default(),
+                                    field: None,
+                                    homo_skin: None,
+                                    analytic_skin: eye_skin,
+                                    analytic_attrs: None,
+                                });
+                                material = bake_skin(&built_body.body, &built_body.body_tri_uvs, &mut prebaked)?;
+                                part_tri_uvs = Some(std::sync::Arc::new(built_body.body_tri_uvs));
+                                (built_body.body, built_body.body_joints, built_body.body_weights)
+                            }
                         }
-                        _ => {
-                            let mut s = built_body.body;
-                            s.merge(&built_body.eyes);
-                            let mut j = built_body.body_joints;
-                            j.extend_from_slice(&built_body.eye_joints);
-                            let mut w = built_body.body_weights;
-                            w.extend_from_slice(&built_body.eye_weights);
-                            (s, j, w)
+                    } else {
+                        match piece {
+                            "body" => {
+                                if skin_is_textured && part.texture.is_none() {
+                                    default_uv_scale = Some(0.12);
+                                }
+                                (built_body.body, built_body.body_joints, built_body.body_weights)
+                            }
+                            "eyes" => (built_body.eyes, built_body.eye_joints, built_body.eye_weights),
+                            _ if skin_is_textured => {
+                                // Keep closed eyeballs on a separate untextured glossy part so skin
+                                // `micro_detail` / PBR textures never paint skin over eyes; the body
+                                // stays one closed shell through LOD simplification and splits `TAG_ORAL`
+                                // post-LOD inside `assemble_counted` (0 open edges across all LODs).
+                                let eye_shape = built_body.eyes;
+                                tally.grow(&node.path, 0, eye_shape.triangle_count())?;
+                                let eye_skin = if !coarse && recipe.rig.is_some() {
+                                    Some(AnalyticSkin {
+                                        source_bones: std::sync::Arc::clone(&bone_names),
+                                        source_parents: std::sync::Arc::clone(&bone_parents),
+                                        positions: std::sync::Arc::new(eye_shape.positions.clone()),
+                                        joints: std::sync::Arc::new(built_body.eye_joints),
+                                        weights: std::sync::Arc::new(built_body.eye_weights),
+                                        to_part: Affine::IDENTITY,
+                                        always_fold: false,
+                                    })
+                                } else {
+                                    None
+                                };
+                                extra_sub_part = Some(BuiltPart {
+                                    shape: eye_shape,
+                                    material: "__specula_eyes".into(),
+                                    smooth_angle: smooth,
+                                    lod_detail: 1.0,
+                                    bones: Vec::new(),
+                                    blend: None,
+                                    uv_scale: None,
+                                    tri_uvs: None,
+                                    weld: Default::default(),
+                                    field: None,
+                                    homo_skin: None,
+                                    analytic_skin: eye_skin,
+                                    analytic_attrs: None,
+                                });
+                                if part.texture.is_none() {
+                                    default_uv_scale = Some(0.12);
+                                }
+                                (built_body.body, built_body.body_joints, built_body.body_weights)
+                            }
+                            _ => {
+                                let mut s = built_body.body;
+                                s.merge(&built_body.eyes);
+                                let mut j = built_body.body_joints;
+                                j.extend_from_slice(&built_body.eye_joints);
+                                let mut w = built_body.body_weights;
+                                w.extend_from_slice(&built_body.eye_weights);
+                                (s, j, w)
+                            }
                         }
                     };
                     tally.grow(&node.path, 0, s.triangle_count())?;
@@ -3709,27 +4163,99 @@ fn build_parts_full(
                         part_landmarks.extend(lms);
                         part_anatomy = Some(facts);
                     }
-                    let bone_names: Vec<String> = built_plan.rig.bones.iter().map(|b| b.name.clone()).collect();
-                    let bone_parents: Vec<Option<usize>> = built_plan.rig.bones.iter().map(|b| b.parent).collect();
-                    let (s, joints, weights) = match piece {
-                        "body" => (built_plan.body, built_plan.body_joints, built_plan.body_weights),
-                        "extras" => (built_plan.extras, built_plan.extra_joints, built_plan.extra_weights),
-                        _ => {
-                            let mut s = built_plan.body;
-                            s.merge(&built_plan.extras);
-                            let mut j = built_plan.body_joints;
-                            j.extend_from_slice(&built_plan.extra_joints);
-                            let mut w = built_plan.body_weights;
-                            w.extend_from_slice(&built_plan.extra_weights);
-                            (s, j, w)
+                    let plan_surface = ctx.parse_surface_spec(node)?;
+                    let (resolved_tier, atlas_size) = resolve_part_surface(node, plan_surface, params);
+                    let use_atlas = !coarse && part.texture.is_none() && resolved_tier == crate::knobs::SurfaceTier::Atlas;
+                    let bone_names = std::sync::Arc::new(built_plan.rig.bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
+                    let bone_parents = std::sync::Arc::new(built_plan.rig.bones.iter().map(|b| b.parent).collect::<Vec<_>>());
+                    let (s, joints, weights) = if use_atlas {
+                        let bake_coat = |body_s: &Shape, uvs: &[[[f32; 2]; 3]], pre: &mut PrebakedExtras| -> Result<String, RecipeError> {
+                            let cfg = crate::atlas_bake::AtlasConfig {
+                                tier: crate::knobs::SurfaceTier::Atlas,
+                                size: atlas_size,
+                                seed: pseed,
+                                freckles: 0.0,
+                                blush: 0.0,
+                                pore_scale: 1.0,
+                                coat_kind: infer_coat_kind(&plan_data.name),
+                                threads: bake_threads,
+                            };
+                            let am = crate::atlas_bake::AtlasMesh::of_shape(body_s, uvs);
+                            let key = crate::atlas_bake::atlas_key("creature", &am, None, &cfg);
+                            let tex = crate::atlas_bake::get_or_bake_shared(key, || {
+                                crate::atlas_bake::bake_creature_atlas(&am, &cfg)
+                            })
+                            .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
+                            let mat_key = format!("{material}+__atlas_coat_{}", part.name);
+                            pre.textures.insert(mat_key.clone(), tex);
+                            Ok(mat_key)
+                        };
+                        match piece {
+                            "body" => {
+                                material = bake_coat(&built_plan.body, &built_plan.body_tri_uvs, &mut prebaked)?;
+                                part_tri_uvs = Some(std::sync::Arc::new(built_plan.body_tri_uvs));
+                                (built_plan.body, built_plan.body_joints, built_plan.body_weights)
+                            }
+                            "extras" => (built_plan.extras, built_plan.extra_joints, built_plan.extra_weights),
+                            _ => {
+                                if !built_plan.extras.tris.is_empty() {
+                                    let extras_s = built_plan.extras;
+                                    tally.grow(&node.path, 0, extras_s.triangle_count())?;
+                                    let extras_skin = if recipe.rig.is_some() {
+                                        Some(AnalyticSkin {
+                                            source_bones: std::sync::Arc::clone(&bone_names),
+                                            source_parents: std::sync::Arc::clone(&bone_parents),
+                                            positions: std::sync::Arc::new(extras_s.positions.clone()),
+                                            joints: std::sync::Arc::new(built_plan.extra_joints),
+                                            weights: std::sync::Arc::new(built_plan.extra_weights),
+                                            to_part: Affine::IDENTITY,
+                                            always_fold: false,
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    extra_sub_part = Some(BuiltPart {
+                                        shape: extras_s,
+                                        material: "__specula_creature_extras".into(),
+                                        smooth_angle: smooth,
+                                        lod_detail: 1.0,
+                                        bones: Vec::new(),
+                                        blend: None,
+                                        uv_scale: None,
+                                        tri_uvs: None,
+                                        weld: Default::default(),
+                                        field: None,
+                                        homo_skin: None,
+                                        analytic_skin: extras_skin,
+                                        analytic_attrs: None,
+                                    });
+                                }
+                                material = bake_coat(&built_plan.body, &built_plan.body_tri_uvs, &mut prebaked)?;
+                                part_tri_uvs = Some(std::sync::Arc::new(built_plan.body_tri_uvs));
+                                (built_plan.body, built_plan.body_joints, built_plan.body_weights)
+                            }
+                        }
+                    } else {
+                        match piece {
+                            "body" => (built_plan.body, built_plan.body_joints, built_plan.body_weights),
+                            "extras" => (built_plan.extras, built_plan.extra_joints, built_plan.extra_weights),
+                            _ => {
+                                let mut s = built_plan.body;
+                                s.merge(&built_plan.extras);
+                                let mut j = built_plan.body_joints;
+                                j.extend_from_slice(&built_plan.extra_joints);
+                                let mut w = built_plan.body_weights;
+                                w.extend_from_slice(&built_plan.extra_weights);
+                                (s, j, w)
+                            }
                         }
                     };
                     tally.grow(&node.path, 0, s.triangle_count())?;
                     check_extent(&s, &node.path)?;
                     if !coarse && recipe.rig.is_some() {
                         analytic_skin = Some(AnalyticSkin {
-                            source_bones: std::sync::Arc::new(bone_names),
-                            source_parents: std::sync::Arc::new(bone_parents),
+                            source_bones: bone_names,
+                            source_parents: bone_parents,
                             positions: std::sync::Arc::new(s.positions.clone()),
                             joints: std::sync::Arc::new(joints),
                             weights: std::sync::Arc::new(weights),
@@ -3745,11 +4271,73 @@ fn build_parts_full(
                     let hair_style = built_hair.style;
                     let chain_bones = built_hair.chain_bones;
                     let chain_host_parents = built_hair.chain_host_parents;
-                    let (s, uvs, tangents, joints, weights) = if lod == 0 {
+                    let bone_names_arc = std::sync::Arc::new(built_hair.bone_names);
+                    let bone_parents_arc = std::sync::Arc::new(built_hair.bone_parents);
+                    let m_lod = &built_hair.lod_meshes[lod.min(3)];
+                    let cap_part = m_lod.parts.iter().find(|p| p.material == crate::pilus::PART_CAP);
+                    let cards_part = m_lod.parts.iter().find(|p| p.material == crate::pilus::PART_CARDS);
+                    let use_cards = !coarse && part.texture.is_none() && built_hair.card_texture.is_some() && cards_part.is_some();
+
+                    let mut chain_piece_indices = vec![out.len()];
+                    let (s, uvs, tangents, joints, weights) = if let (true, Some(card_spec), Some(cp)) = (use_cards, built_hair.card_texture, cards_part) {
+                        let card_tex = crate::atlas_bake::get_or_bake_shared(
+                            card_spec_cache_key(&card_spec),
+                            || Ok::<_, ()>(card_spec.bake()),
+                        )
+                        .expect("pilus card bake is infallible");
+                        let card_mat_key = format!("{material}+__pilus_cards_{}", part.name);
+                        prebaked.textures.insert(card_mat_key.clone(), card_tex);
+
+                        let (cards_s, cards_uvs, cards_tans, cards_j, cards_w) = procgen::extract_mesh_part_as_shape(m_lod, cp);
+                        if let Some(cap_p) = cap_part {
+                            let (cap_s, cap_uvs, cap_tans, cap_j, cap_w) = procgen::extract_mesh_part_as_shape(m_lod, cap_p);
+                            tally.grow(&node.path, 0, cards_s.triangle_count())?;
+                            check_extent(&cards_s, &node.path)?;
+                            let cards_pos_arc = std::sync::Arc::new(cards_s.positions.clone());
+                            let cards_attrs = Some(AnalyticAttrs {
+                                positions: std::sync::Arc::clone(&cards_pos_arc),
+                                uvs: std::sync::Arc::new(cards_uvs),
+                                tangents: std::sync::Arc::new(cards_tans),
+                                to_part: Affine::IDENTITY,
+                            });
+                            let cards_skin = if recipe.rig.is_some() {
+                                Some(AnalyticSkin {
+                                    source_bones: std::sync::Arc::clone(&bone_names_arc),
+                                    source_parents: std::sync::Arc::clone(&bone_parents_arc),
+                                    positions: cards_pos_arc,
+                                    joints: std::sync::Arc::new(cards_j),
+                                    weights: std::sync::Arc::new(cards_w),
+                                    to_part: Affine::IDENTITY,
+                                    always_fold: true,
+                                })
+                            } else {
+                                None
+                            };
+                            extra_sub_part = Some(BuiltPart {
+                                shape: cards_s,
+                                material: card_mat_key,
+                                smooth_angle: smooth,
+                                lod_detail: 1.0,
+                                bones: Vec::new(),
+                                blend: None,
+                                uv_scale: None,
+                                tri_uvs: None,
+                                weld: Default::default(),
+                                field: None,
+                                homo_skin: None,
+                                analytic_skin: cards_skin,
+                                analytic_attrs: cards_attrs,
+                            });
+                            chain_piece_indices.push(out.len() + 1);
+                            (cap_s, cap_uvs, cap_tans, cap_j, cap_w)
+                        } else {
+                            material = card_mat_key;
+                            (cards_s, cards_uvs, cards_tans, cards_j, cards_w)
+                        }
+                    } else if lod == 0 {
                         (built_hair.shape, built_hair.uvs, built_hair.tangents, built_hair.joints, built_hair.weights)
                     } else {
-                        let m = &built_hair.lod_meshes[lod.min(3)];
-                        (procgen::mesh_to_shape(m), m.uvs.clone(), m.tangents.clone(), m.joints.clone(), m.weights.clone())
+                        (procgen::mesh_to_shape(m_lod), m_lod.uvs.clone(), m_lod.tangents.clone(), m_lod.joints.clone(), m_lod.weights.clone())
                     };
                     tally.grow(&node.path, 0, s.triangle_count())?;
                     check_extent(&s, &node.path)?;
@@ -3763,8 +4351,8 @@ fn build_parts_full(
                         });
                         if recipe.rig.is_some() {
                             analytic_skin = Some(AnalyticSkin {
-                                source_bones: std::sync::Arc::new(built_hair.bone_names),
-                                source_parents: std::sync::Arc::new(built_hair.bone_parents),
+                                source_bones: bone_names_arc,
+                                source_parents: bone_parents_arc,
                                 positions: pos_arc,
                                 joints: std::sync::Arc::new(joints),
                                 weights: std::sync::Arc::new(weights),
@@ -3773,7 +4361,7 @@ fn build_parts_full(
                             });
                             if chains_enabled && !chain_bones.is_empty() {
                                 pilus_chains.push(landmarks::PilusChains {
-                                    piece_idx: out.len(),
+                                    piece_indices: chain_piece_indices,
                                     part_name: part.name.clone(),
                                     style: hair_style,
                                     chain_bones,
@@ -3815,9 +4403,9 @@ fn build_parts_full(
                 } else {
                     (None, None)
                 };
-                let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }];
-                if let Some(eye_part) = extra_eye_part {
-                    out.push(eye_part);
+                let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, tri_uvs: part_tri_uvs, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }];
+                if let Some(sub_part) = extra_sub_part {
+                    out.push(sub_part);
                 }
                 out
             }
@@ -3843,12 +4431,13 @@ fn build_parts_full(
                 stack.push(asset.clone());
                 let res = build_parts_full(&child, &refs, pseed, params, stack, tally, coarse);
                 stack.pop();
-                let (built, _, child_lms, child_anat, _) = res.map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?;
+                let (built, _, child_lms, child_anat, _, child_prebaked) = res.map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?;
                 if !coarse {
                     part_landmarks.extend(child_lms);
                     if part_anatomy.is_none() {
                         part_anatomy = child_anat;
                     }
+                    prebaked.extend(child_prebaked);
                 }
                 tally.made_included(made_mark, &path, asset);
                 built
@@ -4006,7 +4595,7 @@ fn build_parts_full(
     if !had_before && tally.terrain.borrow().is_some() {
         tally.terrain_transform.set(ctx.terrain_transform(&recipe.finish, tally.terrain_transform.get()));
     }
-    Ok((out, vars, all_landmarks, anatomy, pilus_chains))
+    Ok((out, vars, all_landmarks, anatomy, pilus_chains, prebaked))
 }
 
 /// A body/person part's field and skin binding follow the rigid operations `ops` made on its mesh,

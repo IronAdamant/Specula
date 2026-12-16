@@ -385,6 +385,8 @@ struct Job {
     anims: Option<Arc<str>>,
     /// `text` is a kind: written at `seed` into its recipe and anims first.
     kind: bool,
+    /// Whether the active GPU adapter is discrete (`AdapterKind::Discrete`), driving `SurfaceTier::Auto`.
+    adapter_is_discrete: bool,
     /// Set when nobody wants the build any more: a running build stops at its next budget check.
     cancel: Arc<AtomicBool>,
     /// The call that queued it: the worker builds inside it (docs/design/TRACE.md).
@@ -671,7 +673,7 @@ fn run(job: &Job, build: BuildFn) -> Outcome {
     let values: Vec<(&str, f64)> = job.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     // (A scatter item may name a kind of the recipe's folder: each variant a specimen.)
     let kinds = crate::exemplar_expand::FolderKinds { library: &job.library, from: &job.recipe };
-    let params = BuildParams { values: &values, seed: job.seed, library: Some(&job.library), specimens: Some(&kinds), ..BuildParams::new(&job.style) };
+    let params = BuildParams { values: &values, seed: job.seed, library: Some(&job.library), specimens: Some(&kinds), adapter_is_discrete: job.adapter_is_discrete, ..BuildParams::new(&job.style) };
     let built = specula_core::trace::catch_unwind(std::panic::AssertUnwindSafe(|| match &job.gltf {
         Some(path) => import_gltf(path, &job.recipe, job.asset_source.as_deref()),
         // A kind: its recipe and clips at this seed, written here on the worker.
@@ -1092,6 +1094,8 @@ pub struct Library {
     writes: WriteSets,
     /// Sources currently pinned by in-flight caller-thread preparations (`SharedLibrary::prepare_specs`).
     prepared_pins: BTreeMap<String, PreparedPin>,
+    /// Active GPU adapter kind (`AdapterKind::Discrete` enables `SurfaceTier::Auto -> Atlas`).
+    adapter_kind: AdapterKind,
 }
 
 /// Most anim sets kept for graph writes, bases and overlays together (rebuilt when needed again:
@@ -1332,7 +1336,19 @@ impl Library {
             anim_overlays: RefCell::new(BTreeMap::new()),
             writes: WriteSets::default(),
             prepared_pins: BTreeMap::new(),
+            adapter_kind: AdapterKind::Other,
         }
+    }
+
+    /// Records the engine's GPU adapter kind so `SurfaceTier::Auto` builds baked UV atlases on
+    /// discrete GPUs and lightweight per-part micro-detail on integrated/virtual adapters.
+    pub fn set_adapter_kind(&mut self, kind: AdapterKind) {
+        self.adapter_kind = kind;
+    }
+
+    /// Returns the recorded GPU adapter kind.
+    pub fn adapter_kind(&self) -> AdapterKind {
+        self.adapter_kind
     }
 
     /// Takes the world's anim assets (overlays are laid again when next asked for).
@@ -1442,7 +1458,7 @@ impl Library {
         }
         let info = self.recipes.get(&spec.recipe).filter(|i| i.content == key.0).ok_or("the recipe changed")?;
         let values: Vec<(&str, f64)> = spec.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        let params = BuildParams { values: &values, seed: spec.seed, library: Some(&info.library), ..BuildParams::new(&info.style) };
+        let params = BuildParams { values: &values, seed: spec.seed, library: Some(&info.library), adapter_is_discrete: self.adapter_kind == AdapterKind::Discrete, ..BuildParams::new(&info.style) };
         // A kind's rig and clips are its specimen's at this seed (each seed its own bones), not
         // its mean's; written as its build writes them (a few dozen bones: bounded by the format).
         let (rig, anims) = if info.kind {
@@ -2000,6 +2016,7 @@ impl Library {
                 asset_source: self.asset_source.clone(),
                 anims: None,
                 kind: false,
+                adapter_is_discrete: self.adapter_kind == AdapterKind::Discrete,
                 cancel: Arc::clone(&cancel),
                 trace: specula_core::trace::Ctx::current(),
             },
@@ -2020,6 +2037,7 @@ impl Library {
                     asset_source: None,
                     anims: info.anims.clone(),
                     kind: info.kind,
+                    adapter_is_discrete: self.adapter_kind == AdapterKind::Discrete,
                     cancel: Arc::clone(&cancel),
                     trace: specula_core::trace::Ctx::current(),
                 }
@@ -7112,6 +7130,7 @@ mod tests {
             asset_source: None,
             anims: None,
             kind: false,
+            adapter_is_discrete: false,
             cancel: Arc::new(AtomicBool::new(false)),
             trace: specula_core::trace::Ctx::default(),
         }
@@ -7316,6 +7335,7 @@ mod tests {
             asset_source: None,
             anims: None,
             kind: false,
+            adapter_is_discrete: false,
             cancel: Arc::new(AtomicBool::new(false)),
             trace: specula_core::trace::Ctx::default(),
         };
@@ -8098,9 +8118,13 @@ mod tests {
           ]
         }"##;
         let model = build(recipe, &BuildParams::new(&style)).expect("build 41-bone hero with hair and micro_detail");
-        assert_eq!(model.rig.as_ref().expect("rig").bones.len(), 41, "expressions_full builds 41 bones");
+        assert_eq!(model.rig.as_ref().expect("rig").bones.len(), 41, "expressions_full builds 41 bones (bob binds directly to head/neck)");
         assert!(model.extras.hair_styles.contains_key("hair_brown"), "hair metadata carried on ModelExtras");
         assert!(model.extras.textures.iter().any(|(k, _)| k == "skin"), "micro_detail auto-baked for skin");
+        assert!(
+            model.extras.textures.iter().any(|(k, t)| k.starts_with("hair_brown+__pilus_cards_") && t.alpha_cutoff > 0.0),
+            "realistic bob pilus bakes alpha-tested strand card texture"
+        );
 
         let mut x = Extras::default();
         procgen_textures(&model, &mut x);
@@ -8121,13 +8145,13 @@ mod tests {
         let uploaded = upload(&mut gpu, &built).ok().expect("upload on NullBackend");
         assert_eq!(
             uploaded.lods[0].len(),
-            4,
-            "body (textured micro-detail) + untextured eyes + untextured oral pocket + anisotropic hair"
+            5,
+            "body (textured micro-detail) + untextured eyes + untextured oral pocket + opaque hair cap + alpha-tested hair cards"
         );
-        assert_eq!(built.model.open_edges, 0, "splitting eyes + oral pocket must preserve 0 open edges");
+        assert_eq!(built.model.open_edges, 0, "splitting eyes + oral pocket + hair cards must preserve 0 open edges");
         assert!(
-            uploaded.lods[0].iter().any(|p| p.material == Material::Hair && matches!(p.surface.ext, MaterialExt::Hair(_))),
-            "hair part routes onto Material::Hair + MaterialExt::Hair"
+            uploaded.lods[0].iter().any(|p| p.material == Material::Hair && matches!(p.surface.ext, MaterialExt::Hair(_)) && p.surface.textures.alpha_cutoff > 0.0),
+            "hair cards part routes onto textured alpha-tested Material::Hair + MaterialExt::Hair"
         );
         assert!(
             uploaded.lods[0].iter().any(|p| p.material == Material::Lit && p.surface.textures.normal.is_some()),
@@ -8214,7 +8238,7 @@ mod tests {
 
         let mut x = Extras::default();
         procgen_textures(&model, &mut x);
-        assert!(x.materials.values().all(|m| !m.orm_ao), "texture graphs leave red unused: no ORM AO");
+        assert!(!x.materials["skin"].orm_ao, "texture graphs leave red unused: no ORM AO on skin micro_detail");
         let built = Built { id: 1, model, content: 1, build_ms: 0.0, style: PathBuf::new(), anims: None, anim_note: None, textures: x.textures, materials: x.materials, warnings: Vec::new() };
         let mut gpu = Gpu::new_null(&specula_gpu::GpuOptions::default()).expect("null gpu");
         let uploaded = upload(&mut gpu, &built).ok().expect("upload on NullBackend");
@@ -8241,5 +8265,25 @@ mod tests {
         assert_eq!(resolve_surface_tier_for_adapter(SurfaceTier::Auto, None, AdapterKind::Integrated), (SurfaceTier::Parts, 256));
         assert_eq!(resolve_surface_tier_for_adapter(SurfaceTier::Atlas, Some(1024), AdapterKind::Integrated), (SurfaceTier::Atlas, 1024));
         assert_eq!(resolve_surface_tier_for_adapter(SurfaceTier::Parts, None, AdapterKind::Discrete), (SurfaceTier::Parts, 256));
+
+        // Discrete GPU (`adapter_is_discrete = true`) promotes `SurfaceTier::Auto` to full
+        // anatomical UV atlases (skin + eyes + ORM AO + auto-inferred Fitzpatrick SSS) and
+        // preserves 0 open edges across all LODs.
+        let discrete_bp = BuildParams { adapter_is_discrete: true, ..BuildParams::new(&style) };
+        let atlas_model = build(recipe, &discrete_bp).expect("build discrete atlas hero");
+        assert_eq!(atlas_model.open_edges, 0, "atlas hero must stay watertight");
+        assert!(atlas_model.extras.textures.iter().any(|(k, t)| k.contains("+__atlas_skin_") && t.size == 512));
+        assert!(atlas_model.extras.textures.iter().any(|(k, t)| k.contains("+__atlas_eyes_") && t.size == 512));
+        assert!(atlas_model.lods[0].has_tangents(), "atlas hero must carry valid orthonormal tangents");
+        let mut ax = Extras::default();
+        procgen_textures(&atlas_model, &mut ax);
+        let skin_mat_key = atlas_model.extras.textures.iter().find(|(k, _)| k.contains("+__atlas_skin_")).unwrap().0.clone();
+        assert!(ax.materials[&skin_mat_key].orm_ao, "baked skin atlas carries cavity AO in mr.r");
+        let atlas_built = Built { id: 2, model: atlas_model, content: 2, build_ms: 0.0, style: PathBuf::new(), anims: None, anim_note: None, textures: ax.textures, materials: ax.materials, warnings: Vec::new() };
+        let atlas_uploaded = upload(&mut gpu, &atlas_built).ok().expect("upload atlas hero on NullBackend");
+        assert!(
+            atlas_uploaded.lods[0].iter().any(|p| matches!(p.surface.ext, MaterialExt::Skin(k) if k.orm_ao)),
+            "discrete atlas skin enables both Skin SSS and ORM cavity AO"
+        );
     }
 }

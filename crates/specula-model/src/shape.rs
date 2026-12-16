@@ -12,6 +12,7 @@
 //! - All maths is `f32` basic operations, `sqrt` and [`crate::dmath`] trig, so a shape is
 //!   bit-identical on every platform (F2).
 
+use std::collections::BTreeMap;
 #[allow(clippy::disallowed_types, reason = "see each use: lookup-only or order-independent maps")]
 use std::collections::HashMap;
 
@@ -1396,6 +1397,136 @@ impl Shape {
                     if uv_scale.is_some() {
                         out.uvs.push(uv);
                     }
+                    out.positions.len() as u32 - 1
+                });
+            }
+            out.indices.extend_from_slice(&tri);
+        }
+        if !out.indices.is_empty() {
+            out.parts.push(Part { material: material.to_string(), first_index: 0, index_count: out.indices.len() as u32 });
+        }
+        out
+    }
+
+    /// Finalizes `self` with exact face-varying corner UVs (`tri_uvs`, aligned 1:1 with
+    /// `self.tris`), welding positions while dropping degenerate triangles in lockstep so
+    /// UV seams split cleanly without losing triangle correspondence or opening closed shells.
+    pub fn finalize_with_tri_uvs(&self, smooth_angle_deg: f32, material: &str, tri_uvs: &[[[f32; 2]; 3]], weld: Weld) -> MeshData {
+        assert_eq!(self.tris.len(), tri_uvs.len(), "finalize_with_tri_uvs: tri_uvs length mismatch");
+        let mut s = self.clone();
+        // Weld positions while keeping `kept_uvs` in 1:1 lockstep with surviving non-degenerate tris.
+        let remap = match weld {
+            Weld::Grid => {
+                let tol = 1e-5f32;
+                let inv = 1.0 / tol;
+                let mut ids: BTreeMap<(i64, i64, i64), u32> = BTreeMap::new();
+                let mut pos = Vec::new();
+                let mut col = Vec::new();
+                let mut rm = Vec::with_capacity(s.positions.len());
+                for (i, &p) in s.positions.iter().enumerate() {
+                    let k = (dmath::round(p[0] * inv) as i64, dmath::round(p[1] * inv) as i64, dmath::round(p[2] * inv) as i64);
+                    let id = *ids.entry(k).or_insert_with(|| {
+                        pos.push(canon(p));
+                        col.push(s.colors[i]);
+                        pos.len() as u32 - 1
+                    });
+                    rm.push(id);
+                }
+                s.positions = pos;
+                s.colors = col;
+                rm
+            }
+            Weld::Exact => {
+                let mut ids: BTreeMap<[u32; 3], u32> = BTreeMap::new();
+                let mut pos = Vec::new();
+                let mut col = Vec::new();
+                let mut rm = Vec::with_capacity(s.positions.len());
+                for (i, &p) in s.positions.iter().enumerate() {
+                    let id = *ids.entry(key(p)).or_insert_with(|| {
+                        pos.push(canon(p));
+                        col.push(s.colors[i]);
+                        pos.len() as u32 - 1
+                    });
+                    rm.push(id);
+                }
+                s.positions = pos;
+                s.colors = col;
+                rm
+            }
+        };
+        let mut kept_tris = Vec::with_capacity(s.tris.len());
+        let mut kept_tags = Vec::with_capacity(s.tags.len());
+        let mut kept_uvs = Vec::with_capacity(tri_uvs.len());
+        for (ti, t) in s.tris.iter().enumerate() {
+            let nt = [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]];
+            if nt[0] != nt[1] && nt[1] != nt[2] && nt[2] != nt[0] {
+                kept_tris.push(nt);
+                kept_tags.push(s.tags.get(ti).copied().unwrap_or(TAG_FACE));
+                kept_uvs.push(tri_uvs[ti]);
+            }
+        }
+        s.tris = kept_tris;
+        s.tags = kept_tags;
+
+        let face_n: Vec<V3> = s
+            .tris
+            .iter()
+            .map(|t| math3::tri_normal(s.positions[t[0] as usize], s.positions[t[1] as usize], s.positions[t[2] as usize]))
+            .collect();
+        let face_u: Vec<V3> = face_n.iter().map(|n| math3::normalize(*n)).collect();
+        let nv = s.positions.len();
+        let mut start = vec![0u32; nv + 1];
+        for t in &s.tris {
+            for &v in t {
+                start[v as usize + 1] += 1;
+            }
+        }
+        for i in 0..nv {
+            start[i + 1] += start[i];
+        }
+        let mut fill = start.clone();
+        let mut inc = vec![0u32; start[nv] as usize];
+        for (f, t) in s.tris.iter().enumerate() {
+            for &v in t {
+                inc[fill[v as usize] as usize] = f as u32;
+                fill[v as usize] += 1;
+            }
+        }
+        let cos_t = dmath::cos((smooth_angle_deg.max(1.0) as f64 * dmath::PI / 180.0) as f32);
+        let mut out = MeshData::default();
+        type VertexKey = (u32, [u32; 3], [u8; 4], [u32; 2]);
+        #[allow(clippy::disallowed_types, reason = "lookup and insert only: vertices are numbered in triangle order, never the map's")]
+        let mut ids: HashMap<VertexKey, u32> = HashMap::new();
+        for (f, t) in s.tris.iter().enumerate() {
+            let mut tri = [0u32; 3];
+            let f_uvs = kept_uvs[f];
+            let facet_f = s.tags.get(f) == Some(&TAG_FACET);
+            for k in 0..3 {
+                let v = t[k] as usize;
+                let mut n = [0.0f32; 3];
+                for &g in &inc[start[v] as usize..start[v + 1] as usize] {
+                    let d = math3::dot(face_u[g as usize], face_u[f]);
+                    let least = if facet_f || s.tags.get(g as usize) == Some(&TAG_FACET) { ONE_SURFACE_COS } else { cos_t };
+                    if d >= least {
+                        n = math3::add(n, face_n[g as usize]);
+                    }
+                }
+                let mut n = math3::normalize(n);
+                if math3::length(n) < 0.5 {
+                    n = face_u[f];
+                }
+                let mut c = s.colors[v];
+                if let (TAG_BEVEL, Some((tint, amt))) = (s.tags[f], s.bevel_tint) {
+                    c = mix(c, tint, amt);
+                }
+                let c8 = quantize(c);
+                let uv = [f_uvs[k][0] + 0.0, f_uvs[k][1] + 0.0];
+                let key = (v as u32, [n[0].to_bits(), n[1].to_bits(), n[2].to_bits()], c8, [uv[0].to_bits(), uv[1].to_bits()]);
+                tri[k] = *ids.entry(key).or_insert_with(|| {
+                    out.positions.push(s.positions[v]);
+                    out.normals.push(n);
+                    out.colors.push(c8);
+                    out.uvs.push(uv);
                     out.positions.len() as u32 - 1
                 });
             }

@@ -1,25 +1,21 @@
 //! Schema-derived `driven_by` handles for `sight_nodes` (`docs/design/REALISM_SIGHT_HANDLES.md` §5).
 //!
-//! Derives knob descriptors mechanically from:
-//! - `specula_corpus::ansur::{statures, mass_indices, traits}` (including dynamic BMI weight
-//!   `[min, max]` for the active `stature` and `coupled_with: ["weight"]`),
-//! - `specula_model::nervus::inspect::{HOMO_MACRO_OVERRIDES, FACE_DOTTED_KEYS, face_key_range}`
-//!   backed by `facies::Face::of` / `Face::check`,
-//! - `BodyPlanData` `scale_group` scales (`overall`, `width`, `height`, `length`, `head_scale`,
-//!   `snout_length`, `ear_scale`, `tail_length`, `limb_slender`),
-//! - `pilus::HairParams` (`length`, `density`, `volume`, `eumelanin`, `pheomelanin`).
+//! Derives every knob descriptor directly from the single-source registry in `specula_model::knobs`:
+//! - `knobs_for_homo` (ANSUR II `stature`, dynamic-BMI `weight`, `build`, `age`, 14 `traits.*`,
+//!   14/6 macro `overrides.*`, and all 36 fine `facies::Face::table()` dotted facial knobs),
+//! - `PLAN_SCALE_SPECS` (creature `body_plan` `scales.*`),
+//! - `pilus_knobs_for_style` (sibling `pilus` hair/fur parameters).
 //!
 //! Emits a deduplicated top-level `knobs: { "<id>": { path, rig_path?, param?, unit, min, max,
 //! current, coupled_with? } }` and compact `driven_by: ["<id>", ...]` (`<= MAX_HANDLES = 6`) on
 //! every caliper, anomaly, and (when `nodes_too`: `region`/`micro`/`detailed`) node.
-//!
-//! Structured cleanly so the coordinator can wire directly to `specula_model::knobs` at Wave A
-//! integration.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use specula_core::Json;
-use specula_model::nervus::inspect::{corpus_knob_bounds, HOMO_MACRO_OVERRIDES};
+use specula_model::knobs::{
+    knobs_for_homo, pilus_knobs_for_style, KnobKind, Sex, DEFAULT_IRIS_RATIO_ANIME, PLAN_SCALE_SPECS,
+};
 
 use super::inspect::{detect_pilus_parts, ModernData, ModernKind};
 
@@ -109,144 +105,65 @@ fn build_catalog(data: &ModernData) -> BTreeMap<String, KnobDesc> {
 
     match data.kind {
         ModernKind::HomoBody | ModernKind::HomoHead => {
-            let female = !matches!(shape.get("sex").and_then(Json::as_str), Some("male" | "m"));
-            let (cur_s, p_s) = read_field(&shape, None, "stature", &data.params);
-            let (cur_w, p_w) = read_field(&shape, None, "weight", &data.params);
-            let cb = corpus_knob_bounds(female, cur_s, cur_w);
-
+            let sex = if matches!(shape.get("sex").and_then(Json::as_str), Some("male" | "m")) {
+                Sex::Male
+            } else {
+                Sex::Female
+            };
+            let op = if data.kind == ModernKind::HomoBody { "homo_body" } else { "homo_head" };
+            let (cur_s, _) = read_field(&shape, None, "stature", &data.params);
+            let anime = shape.get("style").and_then(Json::as_str) == Some("anime");
             let rig_p = |suffix: &str| has_rig_homo.then(|| format!("rig.homo.{suffix}"));
 
-            cat.insert(
-                "stature".into(),
-                KnobDesc {
-                    path: format!("{p_prefix}.stature"),
-                    rig_path: rig_p("stature"),
-                    param: p_s,
-                    unit: "m",
-                    min: cb.stature_min_m,
-                    max: cb.stature_max_m,
-                    current: cb.stature_cur_m,
-                    coupled_with: if shape.get("weight").is_some() { vec!["weight"] } else { Vec::new() },
-                },
-            );
-            cat.insert(
-                "weight".into(),
-                KnobDesc {
-                    path: format!("{p_prefix}.weight"),
-                    rig_path: rig_p("weight"),
-                    param: p_w,
-                    unit: "kg",
-                    min: cb.weight_min_kg,
-                    max: cb.weight_max_kg,
-                    current: cb.weight_cur_kg,
-                    coupled_with: vec!["stature"],
-                },
-            );
-            let (cur_age, p_age) = read_field(&shape, None, "age", &data.params);
-            cat.insert(
-                "age".into(),
-                KnobDesc {
-                    path: format!("{p_prefix}.age"),
-                    rig_path: rig_p("age"),
-                    param: p_age,
-                    unit: "yr",
-                    min: 18.0,
-                    max: 65.0,
-                    current: cur_age.unwrap_or(30.0),
-                    coupled_with: Vec::new(),
-                },
-            );
-
-            // All 14 ANSUR II corpus traits mechanically from `specula_corpus::ansur::traits()`.
-            for tname in cb.trait_names {
-                let id = format!("traits.{tname}");
-                let (cur_t, p_t) = read_field(&shape, Some("traits"), tname, &data.params);
-                cat.insert(
-                    id,
-                    KnobDesc {
-                        path: format!("{p_prefix}.traits.{tname}"),
-                        rig_path: rig_p(&format!("traits.{tname}")),
-                        param: p_t,
-                        unit: "sd",
-                        min: -3.0,
-                        max: 3.0,
-                        current: cur_t.unwrap_or(0.0),
-                        coupled_with: Vec::new(),
-                    },
-                );
-            }
-
-            // 14 macro overrides from `HOMO_MACRO_OVERRIDES` (supported on homo_body).
-            if data.kind == ModernKind::HomoBody {
-                let anime = shape.get("style").and_then(Json::as_str) == Some("anime");
-                for &(name, lo, hi) in &HOMO_MACRO_OVERRIDES {
-                    let id = format!("overrides.{name}");
-                    let (cur_o, p_o) = read_field(&shape, Some("overrides"), name, &data.params);
-                    let dflt = match name {
-                        "iris_ratio" => if anime { 0.50 } else { 0.41 },
-                        _ => 1.0,
-                    };
-                    cat.insert(
-                        id,
-                        KnobDesc {
-                            path: format!("{p_prefix}.overrides.{name}"),
-                            rig_path: rig_p(&format!("overrides.{name}")),
-                            param: p_o,
-                            unit: "ratio",
-                            min: lo,
-                            max: hi,
-                            current: cur_o.unwrap_or(dflt),
-                            coupled_with: Vec::new(),
-                        },
-                    );
+            for spec in knobs_for_homo(op, sex, cur_s) {
+                if spec.kind == KnobKind::Color {
+                    continue;
                 }
-            }
-
-            // Fine facial dotted keys derived from `facies::Face::of` + `face_key_range`.
-            for (key, lo, hi, dflt) in cb.face_keys {
-                let id = format!("overrides.{key}");
-                let (cur_f, p_f) = read_field(&shape, Some("overrides"), key, &data.params);
+                let (sub, key) = match spec.path.split_once('.') {
+                    Some((s, k)) => (Some(s), k),
+                    None => (None, spec.path.as_str()),
+                };
+                let (cur_v, param) = read_field(&shape, sub, key, &data.params);
+                let dflt = if anime && spec.path == "overrides.iris_ratio" {
+                    DEFAULT_IRIS_RATIO_ANIME
+                } else {
+                    spec.default
+                };
+                let coupled_with = if spec.path == "stature" && shape.get("weight").is_none() {
+                    Vec::new()
+                } else {
+                    spec.coupled_with.to_vec()
+                };
                 cat.insert(
-                    id,
+                    spec.path.clone(),
                     KnobDesc {
-                        path: format!("{p_prefix}.overrides.{key}"),
-                        rig_path: rig_p(&format!("overrides.{key}")),
-                        param: p_f,
-                        unit: "m",
-                        min: lo,
-                        max: hi,
-                        current: cur_f.unwrap_or(dflt),
-                        coupled_with: Vec::new(),
+                        path: format!("{p_prefix}.{}", spec.path),
+                        rig_path: rig_p(&spec.path),
+                        param,
+                        unit: spec.unit,
+                        min: spec.min,
+                        max: spec.max,
+                        current: cur_v.unwrap_or(dflt),
+                        coupled_with,
                     },
                 );
             }
         }
         ModernKind::BodyPlan => {
             let rig_p = |suffix: &str| has_rig_plan.then(|| format!("rig.body_plan.{suffix}"));
-            let plan_scales: &[(&str, f64, f64)] = &[
-                ("overall", 0.2, 5.0),
-                ("width", 0.4, 2.5),
-                ("height", 0.4, 2.5),
-                ("length", 0.4, 2.5),
-                ("head_scale", 0.4, 2.5),
-                ("snout_length", 0.4, 2.5),
-                ("ear_scale", 0.4, 2.5),
-                ("tail_length", 0.4, 2.5),
-                ("limb_slender", 0.4, 2.5),
-            ];
-            for &(key, lo, hi) in plan_scales {
-                let id = format!("scales.{key}");
+            for spec in PLAN_SCALE_SPECS {
+                let Some(key) = spec.path.strip_prefix("scales.") else { continue };
                 let (cur_v, p_v) = read_field(&shape, Some("scales"), key, &data.params);
                 cat.insert(
-                    id,
+                    spec.path.to_owned(),
                     KnobDesc {
-                        path: format!("{p_prefix}.scales.{key}"),
-                        rig_path: rig_p(&format!("scales.{key}")),
+                        path: format!("{p_prefix}.{}", spec.path),
+                        rig_path: rig_p(spec.path),
                         param: p_v,
-                        unit: "ratio",
-                        min: lo,
-                        max: hi,
-                        current: cur_v.unwrap_or(1.0),
+                        unit: spec.unit,
+                        min: spec.min,
+                        max: spec.max,
+                        current: cur_v.unwrap_or(spec.default),
                         coupled_with: Vec::new(),
                     },
                 );
@@ -254,7 +171,7 @@ fn build_catalog(data: &ModernData) -> BTreeMap<String, KnobDesc> {
         }
     }
 
-    // Sibling `pilus` parts: derive knobs from `HairParams` ranges (`procgen.rs` `pilus_built`).
+    // Sibling `pilus` parts: derive knobs directly from `specula_model::knobs::pilus_knobs_for_style`.
     for (pidx, pname, _) in detect_pilus_parts(&data.recipe) {
         let pshape = data
             .recipe
@@ -264,32 +181,28 @@ fn build_catalog(data: &ModernData) -> BTreeMap<String, KnobDesc> {
             .and_then(|p| p.get("shape"))
             .cloned()
             .unwrap_or(Json::Null);
-        let style_dflt = pshape
+        let style = pshape
             .get("style")
             .and_then(Json::as_str)
             .and_then(specula_model::pilus::HairStyle::parse)
-            .map(specula_model::pilus::HairParams::for_style);
-        let specs: [(&str, &str, f64, f64, f64); 5] = [
-            ("length", "m", 0.002, 1.50, style_dflt.as_ref().map_or(0.20, |p| p.length_m)),
-            ("density", "ratio", 0.2, 2.0, style_dflt.as_ref().map_or(1.0, |p| p.density)),
-            ("volume", "ratio", 0.3, 2.0, style_dflt.as_ref().map_or(1.0, |p| p.volume)),
-            ("eumelanin", "ratio", 0.0, 8.0, style_dflt.as_ref().map_or(1.6, |p| p.eumelanin)),
-            ("pheomelanin", "ratio", 0.0, 4.0, style_dflt.as_ref().map_or(0.25, |p| p.pheomelanin)),
-        ];
-        for (field, unit, lo, hi, dflt) in specs {
-            let id = format!("pilus.{pname}.{field}");
-            let (cur, param) = read_field(&pshape, None, field, &data.params);
+            .unwrap_or(specula_model::pilus::HairStyle::Bob);
+        for spec in pilus_knobs_for_style(style) {
+            if !matches!(spec.path.as_str(), "length" | "density" | "volume" | "eumelanin" | "pheomelanin") {
+                continue;
+            }
+            let id = format!("pilus.{pname}.{}", spec.path);
+            let (cur, param) = read_field(&pshape, None, &spec.path, &data.params);
             cat.insert(
                 id,
                 KnobDesc {
-                    path: format!("parts[{pidx}].shape.{field}"),
+                    path: format!("parts[{pidx}].shape.{}", spec.path),
                     rig_path: None,
                     param,
-                    unit,
-                    min: lo,
-                    max: hi,
-                    current: cur.unwrap_or(dflt),
-                    coupled_with: Vec::new(),
+                    unit: spec.unit,
+                    min: spec.min,
+                    max: spec.max,
+                    current: cur.unwrap_or(spec.default),
+                    coupled_with: spec.coupled_with.to_vec(),
                 },
             );
         }
@@ -324,7 +237,7 @@ fn handles_for_caliper(name: &str, kind: ModernKind, cat: &BTreeMap<String, Knob
         }
     }
     let list: &[&str] = match kind {
-        ModernKind::HomoBody => match name {
+        ModernKind::HomoBody | ModernKind::HomoHead => match name {
             "stature" => &["stature", "overrides.leg_scale", "overrides.trunk_scale"],
             "shoulder_breadth" => &["overrides.torso_chest", "traits.shoulders", "weight", "stature"],
             "chest_breadth" => &["overrides.torso_chest", "traits.chest", "weight"],
@@ -332,25 +245,22 @@ fn handles_for_caliper(name: &str, kind: ModernKind, cat: &BTreeMap<String, Knob
             "hip_breadth" => &["overrides.torso_hips", "traits.hips", "weight"],
             "arm_length_l" => &["overrides.arm_scale", "traits.arms", "stature"],
             "leg_length_l" => &["overrides.leg_scale", "traits.legs", "stature"],
-            "face_upper_third" | "face_middle_third" | "face_lower_third" | "face_height_sellion_menton" => {
-                &["overrides.head_scale", "traits.head", "stature"]
-            }
-            "bizygomatic_breadth" => &["overrides.head_scale", "traits.head", "stature"],
-            "bigonial_jaw_breadth" => &["overrides.jaw_narrow", "overrides.head_scale", "traits.head"],
-            "interpupillary_breadth" => &["overrides.eye_scale", "overrides.head_scale", "traits.head"],
-            "mouth_breadth" => &["overrides.head_scale", "traits.head", "stature"],
-            "nose_length" | "nose_breadth" => &["overrides.nose_scale", "overrides.head_scale", "traits.head"],
-            "ear_length_l" => &["overrides.ear_scale", "overrides.head_scale", "traits.head"],
-            _ => &["stature", "weight"],
-        },
-        ModernKind::HomoHead => match name {
-            "face_upper_third" | "face_middle_third" | "face_lower_third" | "face_height_sellion_menton" | "bizygomatic_breadth" => {
-                &["traits.head", "stature"]
-            }
-            "bigonial_jaw_breadth" => &["traits.head", "stature"],
-            "interpupillary_breadth" => &["traits.head", "stature"],
-            "mouth_breadth" | "nose_length" | "nose_breadth" | "ear_length_l" => &["traits.head", "stature"],
-            _ => &["traits.head", "stature"],
+            "face_upper_third" | "face_middle_third" | "face_lower_third" | "face_height_sellion_menton" => &[
+                "overrides.nose.length",
+                "overrides.mouth.upper",
+                "overrides.mouth.lower",
+                "overrides.head_scale",
+                "traits.head",
+                "stature",
+            ],
+            "bizygomatic_breadth" => &["overrides.cheek.prominence", "overrides.head_scale", "traits.head", "stature"],
+            "bigonial_jaw_breadth" => &["overrides.jaw.breadth", "overrides.jaw_narrow", "overrides.chin.breadth", "overrides.head_scale", "traits.head"],
+            "interpupillary_breadth" => &["overrides.eye.spacing", "overrides.eye_scale", "overrides.eye.opening", "overrides.head_scale", "traits.head"],
+            "mouth_breadth" => &["overrides.mouth.breadth", "overrides.head_scale", "traits.head", "stature"],
+            "nose_length" => &["overrides.nose.length", "overrides.nose_scale", "overrides.head_scale", "traits.head"],
+            "nose_breadth" => &["overrides.nose.breadth", "overrides.nose_scale", "overrides.head_scale", "traits.head"],
+            "ear_length_l" => &["overrides.ear.length", "overrides.ear_scale", "overrides.head_scale", "traits.head"],
+            _ => &["traits.head", "stature", "weight"],
         },
         ModernKind::BodyPlan => match name {
             "body_length" => &["scales.length", "scales.overall", "scales.snout_length", "scales.tail_length"],
@@ -419,15 +329,19 @@ fn handles_for_node(name: &str, bone: &str, kind: ModernKind, cat: &BTreeMap<Str
                 &["scales.overall", "scales.length", "scales.height", "scales.width"]
             }
         }
-        ModernKind::HomoBody => {
+        ModernKind::HomoBody | ModernKind::HomoHead => {
             if lower.contains("eye") || lower.contains("brow") {
-                &["overrides.eye_scale", "overrides.head_scale", "traits.head"]
+                &["overrides.eye.spacing", "overrides.eye.opening", "overrides.eye.height", "overrides.eye_scale", "overrides.brow.ridge", "overrides.head_scale"]
+            } else if lower.contains("mouth") || lower.contains("lip") || lower.contains("stomion") {
+                &["overrides.mouth.breadth", "overrides.mouth.upper", "overrides.mouth.lower", "overrides.head_scale", "traits.head"]
             } else if lower.contains("nose") || lower.contains("sellion") || lower.contains("subnasale") {
-                &["overrides.nose_scale", "overrides.head_scale", "traits.head"]
+                &["overrides.nose.length", "overrides.nose.breadth", "overrides.nose.projection", "overrides.nose_scale", "overrides.head_scale"]
             } else if lower.contains("ear") || lower.contains("tragion") {
-                &["overrides.ear_scale", "overrides.head_scale", "traits.head"]
+                &["overrides.ear.length", "overrides.ear.protrusion", "overrides.ear_scale", "overrides.head_scale", "traits.head"]
             } else if lower.contains("jaw") || lower.contains("chin") || lower.contains("menton") || lower.contains("gonion") {
-                &["overrides.jaw_narrow", "overrides.head_scale", "traits.head"]
+                &["overrides.jaw.breadth", "overrides.chin.breadth", "overrides.jaw_narrow", "overrides.head_scale", "traits.head"]
+            } else if lower.contains("cheek") {
+                &["overrides.cheek.prominence", "overrides.cheek.drop", "overrides.head_scale", "traits.head"]
             } else if lower.starts_with("head.") || bone == "head" {
                 &["overrides.head_scale", "traits.head", "stature"]
             } else if lower.contains("chest") || lower.contains("acromion") || bone == "chest" {
@@ -444,7 +358,6 @@ fn handles_for_node(name: &str, bone: &str, kind: ModernKind, cat: &BTreeMap<Str
                 &["stature", "weight"]
             }
         }
-        ModernKind::HomoHead => &["traits.head", "stature"],
     };
     filter_present(list, cat)
 }
@@ -506,12 +419,14 @@ pub fn decorate(out: &mut Json, data: &ModernData, nodes_too: bool) {
     }
 
     if !used.is_empty() {
-        // Also pull in any `coupled_with` partner so `knobs` is self-contained.
+        // Pull in `coupled_with` partners so `knobs` is self-contained (in concise macro view,
+        // expand only BMI stature/weight coupling so the overview stays well under CONCISE_BYTES;
+        // region/micro/detailed zooms expand all coupled fine facial partners).
         let mut extra = Vec::new();
         for id in &used {
             if let Some(k) = cat.get(id) {
                 for &c in &k.coupled_with {
-                    if cat.contains_key(c) {
+                    if (nodes_too || matches!(c, "stature" | "weight")) && cat.contains_key(c) {
                         extra.push(c.to_owned());
                     }
                 }

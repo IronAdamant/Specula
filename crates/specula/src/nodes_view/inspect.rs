@@ -202,8 +202,11 @@ fn part_only_mesh(mesh: &MeshData, part_material: Option<&str>) -> MeshData {
         return mesh.clone();
     }
     let matches_part = |pm: &str| {
+        if pm.contains("+__pilus_cards_") {
+            return false;
+        }
         let base = pm.split('+').next().unwrap_or(pm);
-        base == mat || base == "__specula_eyes" || base == "__specula_oral"
+        base == mat || base == "__specula_eyes" || base == "__specula_oral" || base == "__specula_creature_extras"
     };
     let mut kept_indices = Vec::new();
     for p in &mesh.parts {
@@ -1077,7 +1080,7 @@ pub fn inspect_recipe(text: &str, ask: &Ask, style: &Style) -> Result<Option<Mod
         }
     }
     let refs: Vec<(&str, f64)> = ask.params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-    let bp = BuildParams { style, values: &refs, seed: ask.seed, library: None, specimens: None };
+    let bp = BuildParams { values: &refs, seed: ask.seed, ..BuildParams::new(style) };
     let model = specula_model::build(text, &bp)
         .map_err(|e| ("build_failed", format!("{}: {e}", ask.recipe), vec![]))?;
     let raw_mesh = model.lods.first().ok_or_else(|| ("build_failed", "built model has no mesh".into(), vec![]))?;

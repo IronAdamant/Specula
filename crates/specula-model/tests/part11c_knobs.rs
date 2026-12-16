@@ -293,14 +293,26 @@ fn surface_tier_and_atlas_size_parse_and_reject_cleanly() {
     }
 
     let s = style();
-    let pairs = [
-        (one("skin", r##"{"op":"homo_body","sex":"female","subdiv":0}"##), one("skin", r##"{"op":"homo_body","sex":"female","subdiv":0,"surface_tier":"atlas","atlas_size":1024}"##)),
-        (one("skin", r##"{"op":"homo_head","sex":"female","subdiv":0}"##), one("skin", r##"{"op":"homo_head","sex":"female","subdiv":0,"surface_tier":"parts","atlas_size":256}"##)),
-        (one("fur", r##"{"op":"body_plan","file":"plans/wolf.plan.json","subdiv":0}"##), one("fur", r##"{"op":"body_plan","file":"plans/wolf.plan.json","subdiv":0,"surface_tier":"atlas","atlas_size":512}"##)),
-    ];
-    for (d, u) in &pairs {
-        assert_eq!(build(d, &BuildParams::new(&s)).unwrap().hash, build(u, &BuildParams::new(&s)).unwrap().hash);
-    }
+    // Explicit `surface_tier: "parts"` matches default CPU `Auto` (`adapter_is_discrete = false`) bit-for-bit.
+    let head_auto = build(&one("skin", r##"{"op":"homo_head","sex":"female","subdiv":0}"##), &BuildParams::new(&s)).unwrap();
+    let head_parts = build(&one("skin", r##"{"op":"homo_head","sex":"female","subdiv":0,"surface_tier":"parts","atlas_size":256}"##), &BuildParams::new(&s)).unwrap();
+    assert_eq!(head_auto.hash, head_parts.hash);
+
+    // Explicit `surface_tier: "atlas"` bakes anatomical UV atlases at the requested size while staying watertight.
+    let body_parts = build(&one("skin", r##"{"op":"homo_body","sex":"female","subdiv":0}"##), &BuildParams::new(&s)).unwrap();
+    let body_atlas = build(&one("skin", r##"{"op":"homo_body","sex":"female","subdiv":0,"surface_tier":"atlas","atlas_size":1024}"##), &BuildParams::new(&s)).unwrap();
+    assert_ne!(body_parts.hash, body_atlas.hash);
+    assert_eq!(body_atlas.open_edges, 0);
+    assert!(body_atlas.extras.textures.iter().any(|(k, t)| k.contains("+__atlas_skin_") && t.size == 1024));
+    assert!(body_atlas.extras.textures.iter().any(|(k, t)| k.contains("+__atlas_eyes_") && t.size == 512));
+    assert!(body_atlas.lods[0].has_tangents());
+
+    let wolf_parts = build(&one("fur", r##"{"op":"body_plan","file":"plans/wolf.plan.json","subdiv":0}"##), &BuildParams::new(&s)).unwrap();
+    let wolf_atlas = build(&one("fur", r##"{"op":"body_plan","file":"plans/wolf.plan.json","subdiv":0,"surface_tier":"atlas","atlas_size":512}"##), &BuildParams::new(&s)).unwrap();
+    assert_ne!(wolf_parts.hash, wolf_atlas.hash);
+    assert_eq!(wolf_atlas.open_edges, 0);
+    assert!(wolf_atlas.extras.textures.iter().any(|(k, t)| k.contains("+__atlas_coat_") && t.size == 512));
+    assert!(wolf_atlas.lods[0].has_tangents());
 
     for (mat, prefix) in [
         ("skin", r##""op":"homo_body","sex":"female","subdiv":0"##),

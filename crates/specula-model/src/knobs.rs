@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use specula_corpus::body::{AGES, TRAIT_LIMIT};
-use specula_corpus::{ansur, Body, Sex};
+use specula_corpus::{ansur, Body};
+pub use specula_corpus::Sex;
 
 use crate::dmath;
 use crate::homo::facies::Face;

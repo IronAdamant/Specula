@@ -798,6 +798,57 @@ pub(super) fn mesh_to_shape(m: &MeshData) -> Shape {
     Shape { positions: m.positions.clone(), colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }
 }
 
+/// Extracts one [`crate::mesh::Part`] slice of a [`MeshData`] into a compact watertight [`Shape`]
+/// alongside vertex-aligned `(uvs, tangents, joints, weights)` (used to split `pilus` `PART_CAP`
+/// and `PART_CARDS` cleanly without losing strand attributes or skinning).
+#[allow(clippy::type_complexity)]
+pub(super) fn extract_mesh_part_as_shape(
+    m: &MeshData,
+    part: &crate::mesh::Part,
+) -> (Shape, Vec<[f32; 2]>, Vec<[f32; 4]>, Vec<[u8; 4]>, Vec<[u8; 4]>) {
+    let start = part.first_index as usize;
+    let end = (start + part.index_count as usize).min(m.indices.len());
+    let slice = &m.indices[start..end];
+    let mut remap = vec![u32::MAX; m.positions.len()];
+    let mut positions = Vec::new();
+    let mut colors = Vec::new();
+    let mut uvs = Vec::new();
+    let mut tangents = Vec::new();
+    let mut joints = Vec::new();
+    let mut weights = Vec::new();
+    let mut tris = Vec::with_capacity(slice.len() / 3);
+    for tri in slice.as_chunks::<3>().0 {
+        let mut nt = [0u32; 3];
+        for (k, &vi) in tri.iter().enumerate() {
+            let oi = vi as usize;
+            let ni = if remap[oi] == u32::MAX {
+                let idx = positions.len() as u32;
+                remap[oi] = idx;
+                positions.push(m.positions[oi]);
+                let c = m.colors.get(oi).copied().unwrap_or([255, 255, 255, 255]);
+                colors.push([f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, f32::from(c[3]) / 255.0]);
+                uvs.push(m.uvs.get(oi).copied().unwrap_or([0.0, 0.0]));
+                tangents.push(m.tangents.get(oi).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]));
+                joints.push(m.joints.get(oi).copied().unwrap_or([0; 4]));
+                weights.push(m.weights.get(oi).copied().unwrap_or([255, 0, 0, 0]));
+                idx
+            } else {
+                remap[oi]
+            };
+            nt[k] = ni;
+        }
+        tris.push(nt);
+    }
+    let tags = vec![crate::shape::TAG_FACE; tris.len()];
+    (
+        Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() },
+        uvs,
+        tangents,
+        joints,
+        weights,
+    )
+}
+
 // ---------------------------------------------------------------------------------------------
 // Building helpers
 
@@ -1359,7 +1410,7 @@ impl Ctx<'_> {
         Ok(shape)
     }
 
-    fn parse_surface_spec(&self, n: &Node) -> Result<crate::knobs::SurfaceSpec, RecipeError> {
+    pub(super) fn parse_surface_spec(&self, n: &Node) -> Result<crate::knobs::SurfaceSpec, RecipeError> {
         let tier = match n.get("surface_tier") {
             Some(Val::Str(s)) => Some(s.as_str()),
             _ => None,
@@ -2479,7 +2530,7 @@ impl Gen<'_, '_> {
         if let Some(c) = colour {
             shape.set_color(c);
         }
-        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, weld: Default::default(), field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None }
+        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, tri_uvs: None, weld: Default::default(), field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None }
     }
 
     pub(super) fn run(&mut self, n: &Node) -> Result<Vec<BuiltPart>, RecipeError> {
@@ -2969,7 +3020,7 @@ impl Gen<'_, '_> {
                 s.transform(&t);
                 match by_mat.iter_mut().find(|b| b.material == q.material && b.smooth_angle == q.smooth_angle && b.weld == q.weld) {
                     Some(b) => b.shape.merge(&s),
-                    None => by_mat.push(BuiltPart { shape: s, field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None, ..q.clone() }),
+                    None => by_mat.push(BuiltPart { shape: s, tri_uvs: None, field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None, ..q.clone() }),
                 }
             }
         }
@@ -3039,15 +3090,33 @@ pub(super) type Baked = Vec<(String, Arc<TextureSet>)>;
 /// `spent`: the build's work so far; the bakes get what is left of [`MAX_BUILD_WORK`], and all
 /// the sets together at most [`texgraph::MAX_MODEL_GPU_BYTES`]. With the sets, the build's
 /// work with the bakes'. (A bake's work is its graph's: what LOD 0 is made of does not change it.)
-pub(super) fn bake_textures(recipe: &Recipe, params: &BuildParams, lod0: &MeshData, extra: &[String], spent: u64) -> Result<(Baked, u64), RecipeError> {
+pub(super) fn bake_textures(
+    recipe: &Recipe,
+    params: &BuildParams,
+    lod0: &MeshData,
+    extra: &[String],
+    prebaked: &BTreeMap<String, Arc<TextureSet>>,
+    spent: u64,
+) -> Result<(Baked, u64), RecipeError> {
     let mut baked: std::collections::BTreeMap<String, Arc<TextureSet>> = std::collections::BTreeMap::new();
     let mut out = Vec::new();
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
     let mut work = spent;
     let mut gpu = 0u64;
+    let mut counted_hashes: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
     // The parts' material keys, then `extra` keys (the terrain renderer's layers: `terrain+<graph>`).
     for key in lod0.parts.iter().map(|p| &p.material).chain(extra) {
         if out.iter().any(|(k, _): &(String, Arc<TextureSet>)| k == key) {
+            continue;
+        }
+        if let Some(set) = prebaked.get(key) {
+            if counted_hashes.insert(set.hash) {
+                gpu += set.gpu_bytes();
+                if gpu > texgraph::MAX_MODEL_GPU_BYTES {
+                    return Err(e("parts", ErrorCode::Limit, format!("the model's texture sets would take {gpu} GPU bytes; at most {} per model (fewer or smaller textures)", texgraph::MAX_MODEL_GPU_BYTES)).with_numbers(gpu as f64, texgraph::MAX_MODEL_GPU_BYTES as f64));
+                }
+            }
+            out.push((key.clone(), Arc::clone(set)));
             continue;
         }
         let (cache_key, path_graph): (String, Option<(String, TexGraph)>) = if let Some((_, tex)) = key.split_once('+') {

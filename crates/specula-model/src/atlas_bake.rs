@@ -300,6 +300,42 @@ impl AtlasCache {
         self.map.insert(key, (self.tick, set.clone()));
         Ok(set)
     }
+
+    /// Inserts a pre-baked entry under `key` (evicting LRU if full) and returns the stored `Arc`.
+    pub fn insert(&mut self, key: u64, set: Arc<TextureSet>) -> Arc<TextureSet> {
+        self.tick += 1;
+        if let Some(e) = self.map.get_mut(&key) {
+            e.0 = self.tick;
+            return e.1.clone();
+        }
+        let victim = (self.map.len() >= self.cap).then(|| self.map.iter().min_by_key(|(_, e)| e.0).map(|(k, _)| *k)).flatten();
+        if let Some(old) = victim {
+            self.map.remove(&old);
+        }
+        self.map.insert(key, (self.tick, set.clone()));
+        set
+    }
+}
+
+/// Process-wide content-hash cache shared across recipe builds so repeated builds and look tweaks
+/// reuse identical skin, eye, creature-coat, and `pilus` strand-card atlases without re-baking.
+pub fn shared_atlas_cache() -> &'static std::sync::Mutex<AtlasCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<AtlasCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(AtlasCache::default()))
+}
+
+/// Looks up `key` in [`shared_atlas_cache`]; on a miss, runs `bake` *without* holding the cache
+/// lock so concurrent model builds never serialize on one another, then inserts the result.
+pub fn get_or_bake_shared<E>(key: u64, bake: impl FnOnce() -> Result<TextureSet, E>) -> Result<Arc<TextureSet>, E> {
+    {
+        let cache = shared_atlas_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get(key) {
+            return Ok(hit);
+        }
+    }
+    let set = Arc::new(bake()?);
+    let mut cache = shared_atlas_cache().lock().unwrap_or_else(|e| e.into_inner());
+    Ok(cache.insert(key, set))
 }
 
 /// One rasterized texel: the surface point it shows. `ring` 0 = background, 1 = inside an

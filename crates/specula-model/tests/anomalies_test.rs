@@ -38,6 +38,7 @@ fn make_box_shape(lo: [f32; 3], hi: [f32; 3]) -> Shape {
         tags: vec![0; n_t],
         bevel_tint: None,
         owners: Vec::new(),
+        zones: Vec::new(),
     }
 }
 
