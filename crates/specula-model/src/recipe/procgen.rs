@@ -320,6 +320,8 @@ pub(super) const PILUS_FIELDS: &[Field] = &[
     o("scales", NumMap),
     o("origin", Vec3),
     o("radius", Num),
+    o("host", Name),
+    o("chains", Bool),
 ];
 
 const REPEAT: &[Field] = &[r("count", Vec3), r("spacing", Vec3)];
@@ -1602,9 +1604,38 @@ impl Ctx<'_> {
         Ok(shape)
     }
 
+    /// Resolves a `"body_plan"` node's [`crate::nervus::planum_data::BodyPlanData`] with scales
+    /// applied, for landmark extraction and `pilus` sibling `"host"` anchoring.
+    pub(super) fn body_plan_data_resolved(
+        &self,
+        n: &Node,
+    ) -> Result<crate::nervus::planum_data::BodyPlanData, RecipeError> {
+        let mut data = match (n.get("plan"), n.get("file")) {
+            (Some(Val::BodyPlan(d)), _) => (**d).clone(),
+            (_, Some(Val::Str(stem))) => {
+                let text = self.load_plan_text(stem, &n.at("file"))?;
+                crate::nervus::planum_data::BodyPlanData::from_json_str(text)
+                    .map_err(|er| e(&n.at("file"), ErrorCode::WrongType, er.to_string()))?
+            }
+            _ => return Err(e(&n.path, ErrorCode::MissingField, "body_plan needs either \"plan\" or \"file\"")),
+        };
+        data.validate_limits().map_err(|er| e(&n.path, ErrorCode::Limit, er.to_string()))?;
+        self.apply_plan_scales(n, &mut data.scales)?;
+        Ok(data)
+    }
+
     /// Builds a landmark-anchored parametric hair or fur asset (`"op": "pilus"`) via
     /// [`crate::pilus`], enforcing triangle and build-work budgets before allocation.
     pub(super) fn pilus_built(&self, n: &Node) -> Result<(crate::pilus::BuiltHair, usize), RecipeError> {
+        self.pilus_built_with_host(n, None)
+    }
+
+    /// Builds a `"pilus"` node, inheriting exact morphed anchors from `host` when `"host"` is set.
+    pub(super) fn pilus_built_with_host(
+        &self,
+        n: &Node,
+        host: Option<&super::landmarks::PilusHost>,
+    ) -> Result<(crate::pilus::BuiltHair, usize), RecipeError> {
         use crate::pilus::{self, CurlClass, HairAnchorSet, HairMorph, HairParams, HairPart, HairStyle, WhorlDir};
 
         let style_str = self.str(n, "style", "");
@@ -1665,41 +1696,78 @@ impl Ctx<'_> {
             lod = (lod + 1).min(3);
         }
 
+        // Resolve landmark anchors: sibling `host` part, explicit creature plan/file, human corpus, or standalone bounds.
+        let anchors = if n.get("host").is_some() {
+            if n.get("plan").is_some() || n.get("file").is_some() || n.get("sex").is_some() {
+                return Err(e(
+                    &n.at("host"),
+                    ErrorCode::WrongType,
+                    "pilus \"host\" cannot be combined with \"sex\", \"plan\", or \"file\"",
+                ));
+            }
+            let Some(h) = host else {
+                return Err(e(
+                    &n.at("host"),
+                    ErrorCode::UnknownName,
+                    "pilus \"host\" is only valid on a top-level pilus part naming a sibling homo_body, homo_head, or body_plan part",
+                ));
+            };
+            if style.is_creature() && !h.is_creature {
+                return Err(e(
+                    &n.at("host"),
+                    ErrorCode::WrongType,
+                    format!("creature pilus style '{style_str}' requires a body_plan host, not a human host"),
+                ));
+            }
+            if !style.is_creature() && h.is_creature {
+                return Err(e(
+                    &n.at("host"),
+                    ErrorCode::WrongType,
+                    format!("human pilus style '{style_str}' requires a homo_body or homo_head host, not a body_plan host"),
+                ));
+            }
+            if h.is_anime && n.get("morph").is_none() {
+                params.morph = HairMorph::Anime;
+            }
+            h.anchors.clone()
+        } else {
+            // Charge conservative triangle + work budget upfront before constructing geometry.
+            // (Done below for all paths after morph resolution.)
+            if n.get("plan").is_some() || n.get("file").is_some() {
+                let mut data = match (n.get("plan"), n.get("file")) {
+                    (Some(Val::BodyPlan(d)), _) => (**d).clone(),
+                    (_, Some(Val::Str(stem))) => {
+                        let text = self.load_plan_text(stem, &n.at("file"))?;
+                        crate::nervus::planum_data::BodyPlanData::from_json_str(text)
+                            .map_err(|er| e(&n.at("file"), ErrorCode::WrongType, er.to_string()))?
+                    }
+                    _ => unreachable!(),
+                };
+                data.validate_limits().map_err(|er| e(&n.path, ErrorCode::Limit, er.to_string()))?;
+                self.apply_plan_scales(n, &mut data.scales)?;
+                let plan_work = data.predict_triangles(Some(0), "whole") as u64;
+                charge(self.tally, &n.path, plan_work.saturating_mul(crate::work::TIER1_SUBDIVIDE))?;
+                let built_plan = crate::nervus::planum_data::build_body(&data, Some(0))
+                    .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+                HairAnchorSet::from_body_plan(&data, &built_plan)
+            } else if n.get("sex").is_some() {
+                let (body, _) = self.figure_body_as(n, crate::homo::SHAPING)?;
+                let man = crate::homo::Homo::new(&body, &crate::homo::SHAPING);
+                let lm = crate::homo::caput::HeadLandmarks::of_default(&man)
+                    .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+                HairAnchorSet::from_head_landmarks(&lm)
+            } else {
+                let origin = self.vec3(n, "origin", [0.0, 1.62, 0.0])?;
+                let radius = f64::from(self.ranged(n, "radius", if style.is_creature() { 0.14 } else { 0.088 }, 0.03, 2.0)?);
+                HairAnchorSet::from_bounds(origin.map(f64::from), radius, style.is_creature())
+            }
+        };
+
         // Charge conservative triangle + work budget upfront before constructing geometry.
         let predicted = pilus::predict_triangles(&params, lod);
         self.tally.would_grow(&n.path, 0, predicted)?;
         let work_tris = pilus::predict_triangles(&params, 0) as u64;
         charge(self.tally, &n.path, work_tris.saturating_mul(crate::work::TIER1_SUBDIVIDE))?;
-
-        // Resolve landmark anchors: explicit creature plan/file, human corpus, or standalone bounds.
-        let anchors = if n.get("plan").is_some() || n.get("file").is_some() {
-            let mut data = match (n.get("plan"), n.get("file")) {
-                (Some(Val::BodyPlan(d)), _) => (**d).clone(),
-                (_, Some(Val::Str(stem))) => {
-                    let text = self.load_plan_text(stem, &n.at("file"))?;
-                    crate::nervus::planum_data::BodyPlanData::from_json_str(text)
-                        .map_err(|er| e(&n.at("file"), ErrorCode::WrongType, er.to_string()))?
-                }
-                _ => unreachable!(),
-            };
-            data.validate_limits().map_err(|er| e(&n.path, ErrorCode::Limit, er.to_string()))?;
-            self.apply_plan_scales(n, &mut data.scales)?;
-            let plan_work = data.predict_triangles(Some(0), "whole") as u64;
-            charge(self.tally, &n.path, plan_work.saturating_mul(crate::work::TIER1_SUBDIVIDE))?;
-            let built_plan = crate::nervus::planum_data::build_body(&data, Some(0))
-                .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
-            HairAnchorSet::from_body_plan(&data, &built_plan)
-        } else if n.get("sex").is_some() {
-            let (body, _) = self.figure_body_as(n, crate::homo::SHAPING)?;
-            let man = crate::homo::Homo::new(&body, &crate::homo::SHAPING);
-            let lm = crate::homo::caput::HeadLandmarks::of_default(&man)
-                .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
-            HairAnchorSet::from_head_landmarks(&lm)
-        } else {
-            let origin = self.vec3(n, "origin", [0.0, 1.62, 0.0])?;
-            let radius = f64::from(self.ranged(n, "radius", if style.is_creature() { 0.14 } else { 0.088 }, 0.03, 2.0)?);
-            HairAnchorSet::from_bounds(origin.map(f64::from), radius, style.is_creature())
-        };
 
         let built = pilus::build_hair(&params, &anchors).map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
         let lod_tris = built.lod(lod).triangle_count();
@@ -2803,7 +2871,13 @@ pub(super) fn bake_textures(recipe: &Recipe, params: &BuildParams, lod0: &MeshDa
 
 /// A bounded summary of the extras for reports.
 pub(super) fn extras_report(x: &ModelExtras) -> Json {
-    if x.textures.is_empty() && x.terrain.is_none() && x.stats.is_empty() {
+    if x.textures.is_empty()
+        && x.terrain.is_none()
+        && x.stats.is_empty()
+        && x.landmarks.is_empty()
+        && x.anatomy.is_none()
+        && x.secondary_chains.is_empty()
+    {
         return Json::Null;
     }
     let mut pairs = Vec::new();
@@ -2841,6 +2915,17 @@ pub(super) fn extras_report(x: &ModelExtras) -> Json {
     }
     if !x.stats.is_empty() {
         pairs.push(("steps", Json::arr(x.stats.iter().map(|(p, j)| Json::obj([("path", Json::from(p.as_str())), ("did", j.clone())])))));
+    }
+    if !x.landmarks.is_empty() {
+        pairs.push(("landmarks", Json::from(x.landmarks.len())));
+    }
+    if let Some(a) = &x.anatomy {
+        pairs.push(("anatomy", Json::from(a.kind.as_str())));
+    }
+    if !x.secondary_chains.is_empty() {
+        let total_bones: usize = x.secondary_chains.iter().map(|c| c.bones.len()).sum();
+        pairs.push(("secondary_chains", Json::from(x.secondary_chains.len())));
+        pairs.push(("secondary_chain_bones", Json::from(total_bones)));
     }
     Json::obj(pairs)
 }
