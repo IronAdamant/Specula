@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-16",
+  "time": "14:43",
+  "date_source": "commit",
+  "approximate": false,
+  "milestone": "M6",
+  "commit": "854f52d1",
+  "subject": "assets",
+  "topic": "3D asset",
+  "title": "M6 Part 11b baseline: human anatomy, sight_nodes, pilus hair, and .spesh hair shader",
+  "note": "Historical M6 Part 11b mathematical foundation captured on RTX 4090 with Vulkan validation enabled (0 errors). Shows directly upgraded homo_body/homo_head/manus silhouettes (24/24 ANSUR II, 19/19 B1 face, 4,476-body corpus pass, 0 rest-pose self-intersections), visible 41-bone skeleton and caliper overlays (sight_nodes one_source verified), sculpted ear and opposed-thumb hand, landmark-anchored pilus hairstyles with .spesh anisotropic Marschner hair shading, deterministic hair wind physics, and 2D sprite_bake parity. Archived honestly as a base anatomical/math foundation ahead of Part 11c visual realism upgrades.",
+  "source": "crates/specula/tests/part11b_captures",
+  "adapter": "discrete",
+  "images": [
+    {
+      "file": "01-01-human-bodies-lit-and-clay.jpg",
+      "caption": "Human P50/P5/P95 and anime morph base bodies (lit + clay)",
+      "original": "01_human_bodies_lit_and_clay.png",
+      "width": 960,
+      "height": 642,
+      "bytes": 66145
+    },
+    {
+      "file": "02-02-human-bodies-nodes-skeleton-calipers.jpg",
+      "caption": "Visible 41-bone skeleton, 54 facial landmarks, and ANSUR II calipers (sight_nodes)",
+      "original": "02_human_bodies_nodes_skeleton_calipers.png",
+      "width": 960,
+      "height": 839,
+      "bytes": 150159
+    },
+    {
+      "file": "03-03-human-faces-ears-hands-closeup.jpg",
+      "caption": "Close-up faces, 41-bone face nodes, sculpted ear, and opposed-thumb hand",
+      "original": "03_human_faces_ears_hands_closeup.png",
+      "width": 960,
+      "height": 693,
+      "bytes": 75625
+    },
+    {
+      "file": "04-04-hairstyles-and-hair-shader.jpg",
+      "caption": "Landmark-anchored pilus hairstyles and .spesh Marschner anisotropic hair shader",
+      "original": "04_hairstyles_and_hair_shader.png",
+      "width": 960,
+      "height": 563,
+      "bytes": 77268
+    },
+    {
+      "file": "05-05-hair-wind-and-2d-sprite-bake.jpg",
+      "caption": "Deterministic hair wind physics and 2D sprite_bake parity",
+      "original": "05_hair_wind_and_2d_sprite_bake.png",
+      "width": 960,
+      "height": 655,
+      "bytes": 75800
+    }
+  ]
+}

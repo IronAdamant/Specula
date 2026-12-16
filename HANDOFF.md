@@ -14,17 +14,21 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-16: M6 Part 10 + Fast Gate pushed to `origin/main`; ready for M6 Part 11 + Part 11b)
+## Right now (2026-12-16: M6 Part 11 & Part 11b complete on `m6-part11-11b`; 9 baseline showcase sheets archived in `docs/gallery/`; ready for `examen gate --all` & owner merge sign-off before M6 Part 11c)
 
-### 2026-12-16 — Ready for M6 Part 11 + Part 11b (combined session handoff)
+### 2026-12-16 — M6 Part 11 & Part 11b handback (branch `m6-part11-11b`, awaiting merge/push approval)
 
-- **Full execution brief & locked owner decisions:** read **[docs/design/PART11_11B_HANDOFF.md](docs/design/PART11_11B_HANDOFF.md)** first.
-- **Baseline:** `main` == `origin/main` (`1861220a` + this handoff commit), 52 zero-dependency crates, Rust `1.100.0`, full `examen gate --all` green (`5,819/5,819`, `0` flakes, `~41–44 min` warm), merged Part 10 / fast-gate branches cleaned up.
-- **Owner-approved combined scope for the next session (all recommendations accepted, plus emotional/deception/temperament expressions):**
-  1. **Part 11 (`specula-gpu` inner renderer interface):** `RenderBackend` trait + `backend/vulkan/` split + shared pure-CPU `RenderGraph` IR & frame planner + cross-OS `backend/null` contract test suite + `docs/design/RENDER_BACKEND.md` (Metal/MSL 3.x ready for Part 13).
-  2. **Part 11b (bodies fixed directly, creatures, micro-detail, hair/fur & mechanics):** upgrade default `homo_body`/`homo_head`/`manus` (`B13` female/male torso & musculature, relaxed opposed rest-thumb, close-up head/face/ear/eyelid polish, 4,476-body corpus & 0-ix bends preserved); fix `BodyPlanData`'s single-wall creature mouth stretch (`planum_data.rs:1778–1789`) into true separated upper/lower lip rings + closed oral pocket + `C11` musculature across quadrupeds (`18`), bipeds (`6`), winged (`4`), and birds (`4`) (re-pin affected `library.rs` hashes honestly); deterministic UVs/tangents + `texgraph` organic micro-detail; landmark-anchored parametric hair/beard/brow/lash/mane/tuft generator (`B6`/`B6b`) + dedicated built-in `.spesh` anisotropic Marschner/Chiang hair/fur shader (SPIR-V 1.6 + MSL 3.x); deterministic Verlet/spring hair/fur mechanics (`effects_wind` + head/neck/shoulder capsule collision) driving existing skinning bones; biped walk arm-carry fix.
-  3. **Part 11b Dynamic Expressions (non-static emotions, truth/deception tells & temperament spectrum):** expand `specula-anim` + optional human facial rig/weights grounded in `B3`/`B4`/`B5` — full symmetric/asymmetric emotional & compound FACS presets (`happy` Duchenne vs `polite_smile`, `skeptical`, `contempt`, `smirk`, `angry`, `disgust`, `fear`, `sad`, `surprised`, `suspicious`, `nervous`, `amused`, `talk`), truthful vs. deceptive delivery tells (non-Duchenne timing, `< 0.5 s` Yan 2013 leaked micro-expressions, gaze aversion/over-fixation, blink suppression/flurry, lip-press/jaw tension), and an expressiveness spectrum from near-static `stoic`/`deadpan` through `reserved` and `natural` up to richly `animated`/`theatrical` human expression & living micro-life.
-  4. **Verification bar:** cold `sight-skeptic` visual review of real Vulkan close-ups/filmstrips + **2 independent Adversarial Review rounds** + single-shot `examen gate --all` + relevant `examen live` checks.
+**What changed & why (`m6-part11-11b` off `main` `a4afbd47`, code finalized at `854f52d1` + historical gallery & exit docs; [docs/design/RENDER_BACKEND.md](docs/design/RENDER_BACKEND.md), [docs/design/ANATOMY_HAIR_EXPRESSIONS.md](docs/design/ANATOMY_HAIR_EXPRESSIONS.md), [docs/design/PART11_EXIT.md](docs/design/PART11_EXIT.md), [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md)):**
+All M6 Part 11 and Part 11b deliverables, 3 cold `sight-skeptic` visual inspection passes (`PASS WITH MINOR NOTES`, `0` P0s), and 2 independent Adversarial Review rounds (Round 1 committed `2b239a90`; Round 2 committed `854f52d1`) are implemented and verified across **52 zero-dependency crates** (`rustc 1.100.0`, RTX 4090 Laptop GPU, Vulkan validation enabled with `0` errors):
+- **Part 11 (`specula-gpu` inner interface):** refactored `specula-gpu` around an internal `RenderBackend` trait + `backend/vulkan/` split while preserving the single public `Gpu` facade; shared backend-agnostic `format.rs`, pure-CPU `RenderGraph` IR (`MAX_GRAPH_PASSES = 64`), and `frame_plan.rs`; added cross-OS `backend/null` (`NullBackend`) contract suite (`157/157` `specula-gpu --lib`), `no_vulkan_identifiers_outside_vulkan_backend` guard, dynamic `SystemInfo::gpu_backend`/`shader_target`, and `60/60` `.spesh` shaders (`spirv-val` + MSL 3.x + `8/8` ABI).
+- **Part 11b human & creature anatomy + visible `sight_nodes`:** upgraded default `homo_body`/`homo_head`/`manus` (`B13` torso contours, sculpted ear, opposed rest-thumb, `40/40` bones inside, `0` bad weights, `0.26 mm` mean / `1.92 mm` max landmark error, `0.98–1.29 mm` orbital clearance, `24/24` ANSUR II, `19/19` B1 face, `4,476/4,476` corpus pass, `0` rest-pose self-intersections in `bend` 5/5, post-LOD explicit `TAG_ORAL` Fitzpatrick I–VI mouth splitting); upgraded `BodyPlanData` with separated upper/lower lip rings + closed oral pockets (`+35°` open, `1.15×–1.24×` stretch, `100%` bone containment) + `C11` musculature across 32+ species (re-pinned `library.rs`); expanded `sight_nodes` (`nodes_view::` 51/51, `9/9` showcase views `one_source_ok: true`, `live_pose` skeleton + calipers).
+- **Part 11b `pilus` hair/fur, `.spesh` hair shader, micro-detail & wind mechanics:** 19 landmark-anchored hairstyles/beards/brows/lashes/manes/tufts (Loussouarn curl I–VIII, melanin/pheomelanin, LOD0–2 collapse, `2D sprite_bake`); built-in `.spesh` Marschner anisotropic hair/fur shader (`hair.frag.spv`/`hair_tex.frag.spv`) routed identically across direct and streamed uploads; deterministic `TexGraph` organic micro-detail presets + MikkTSpace tangents; deterministic `SecondaryChainSolver` (`effects_wind` + capsule collision, F2/F3).
+- **Part 11b 41-bone dynamic FACS expressions & walk:** backward-compatible 19/29/41-bone rigs, symmetric/asymmetric emotional & compound FACS presets, Duchenne vs. polite smiles, `sincere`/`guarded`/`deceptive` delivery with `< 0.5 s` Yan 2013 leaked micro-expressions, `stoic`..`theatrical` expressiveness spectrum (`0` `world_hash` drift), and hip-clear biped walk.
+- **Historical public showcase archive:** all **9** validated Pass-7 RTX 4090 showcase sheets are archived in [docs/gallery/README.md](docs/gallery/README.md) (`2026-12-16-m6-part11b-human-anatomy-nodes-hair-baseline` + `2026-12-16-m6-part11b-creatures-jaws-expressions-baseline`, full-size originals in `gallery-full/`) and displayed directly in [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md).
+
+**What was NOT verified & next step (`M6 Part 11c` ahead of Part 12):**
+- **Honest limits:** `intel_igpu_verified: false` (no Intel iGPU on this RTX 4090 laptop; structural RaptorLake guards pass across 60/60 shaders); Part 11b visual skin/hair/fur is an honest mathematical baseline, not yet photorealistic.
+- **Next (owner-approved 2026-12-16):** after `examen gate --all` and merge/push sign-off, build **M6 Part 11c** (realism pass + 7 long-term foundations recorded in [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md#f-honest-limits--owner-approved-m6-part-11c-long-term-foundation-pillars-ahead-of-part-12) and [docs/ROADMAP.md](docs/ROADMAP.md): Semantic Map Zoom + anomaly triggers, schema-derived `driven_by` handles, hybrid `parts` + opt-in procedural `atlas` baking, compaction-proof auto-saved Look Ledger with slot mixing, math-driven parametric clothing/gear with skin masking, Character DNA + World Style Envelope, and landmark-to-landmark IK interaction contracts) before moving to Part 12.
 
 ### 2026-12-15 — M6 Part 10 & Fast Gate handback (merged & pushed to `origin/main` at `1861220a`)
 
@@ -41,24 +45,7 @@ All M6 Part 10 deliverables, two independent Adversarial Review rounds (Round 1:
 - **`intel_igpu_verified: false`:** no Intel RaptorLake iGPU hardware was present on this machine; `check_raptorlake_guards` / `check_custom_surface_guards` enforce structural `v_tint` and GI `DontUnroll` invariants pending real Intel iGPU run.
 - **Next:** merged & pushed to `origin/main` at `1861220a` (branches cleaned up); see **2026-12-16** above and [docs/design/PART11_11B_HANDOFF.md](docs/design/PART11_11B_HANDOFF.md) for **M6 Part 11 + Part 11b**.
 
-### 2026-12-15 — M6 Part 9 handback (merged & pushed to `origin/main`)
-
-**What changed & why (developed on `m6-part9` off `1465cba9`, final code commit `777a9470` + exit docs, merged & pushed to `origin/main`):**
-All M6 Part 9 deliverables ([docs/design/CLOUD_SWARMS.md](docs/design/CLOUD_SWARMS.md), [docs/design/MODS.md](docs/design/MODS.md), [docs/design/EXTENSIONS.md](docs/design/EXTENSIONS.md), [docs/design/PART9_EXIT.md](docs/design/PART9_EXIT.md)), two independent Adversarial Review rounds (**50** Round 1 + **28** Round 2 = **78** findings closed), and 2 gate-caught fixes are implemented and verified across **51 zero-dependency workspace crates** (`84` files, `+32,816 / -691` LOC):
-- **Track A — Per-agent tokens, remote hardening & Windows SChannel OS TLS (`cffe5909`, `253e86a7`, `b647200c`, `f70514c1`, `e18751b7`):** OS CSPRNG (`specula_sys::random`, `bcrypt.dll` / `/dev/urandom`), Windows SChannel TLS 1.2/1.3 (`specula_sys::tls` via `secur32`/`crypt32`/`ncrypt`, `33/33` `specula-sys` tests), protocol `SessionAuth` (`Capabilities`, `RateLimits`, `world_scopes`, strict `Host`/`Origin`, bare pre-auth `401`, live `token_id` role downgrade, `DeadlineTcpStream` post-handshake deadlines, `KillSwitch`; `66/66` `specula-protocol` tests), `specula token new|list|revoke` & non-loopback `--bind` hard-gated on both tokens + TLS (recommending Tailscale/SSH/WireGuard tunnels first), per-token quotas (`ratelimit`), 64-agent `FairQueue`, generic host-path scrubbing + `artifact_read` (`remote_hygiene`, `remote_path_guard` `8/8`), structural `world_scopes` rollback in `write_policy` + full `playtest_run` enforcement, and `Channel::Door` + `security_kill_remote` (`cloud_swarm_e2e` `6/6`).
-- **Track B — Dual code-mod sandboxes, opt-in mods & outside extensions (`cffe5909`, `253e86a7`, `b647200c`, `f70514c1`, `e18751b7`):** new 51st crate **`specula-wasm`** (`#![forbid(unsafe_code)]`, `SIMULATION` deterministic, zero-dep WASM 1.0 + sign-ext + trunc-sat + bulk-memory + canonical-NaN floats + proportional fuel + real `rustc --target wasm32-unknown-unknown` E2E test, `21/21`; `wasm32-unknown-unknown` pinned in `rust-toolchain.toml` + CI) as **default** code-mod sandbox (`allow_code_mods: true`); opt-in Windows OS sandbox (`allow_native_code_mods: true`) via `OsProcessSandboxHost` + `#![forbid(unsafe_code)]` `specula-mod-host` (AppContainer / Restricted Token + Low-IL `S-1-16-4096` + `TokenMandatoryPolicy=NO_WRITE_UP` + `JobObject` + WER crash-dialog suppression + deadline `stdin` writer thread + `TAG_BOOT` anti-downgrade; `66/66` `specula-logic` tests); `specula.mod.v1` manifests/resolver/packer (`specula-pack` `27/27`, `specula mod pack|check|list`, `mod_list`/`mod_conflicts`, `--no-mods`, cascading quarantine in `specula-player` `7/7`, *Sepulcra* opt-in data-mod support, `mod_sandbox_e2e` `6/6`); formalized outside-extensions contract (`external_consumer` `5/5`, zero `Cargo.lock` changes).
-- **Gate-caught fixes (`777a9470`):** fixed an async-sync race in `project_engine.rs` (`project_put`/`project_remove` skipping `refresh` while `ProjectSync` is in flight + no double refresh) and scoped `status` import in `mod_sandbox_e2e.rs` for Linux `clippy`.
-
-**What was verified & how:**
-- **Full workspace gate (`777a9470`, `rustc 1.100.0`, RTX 4090 Laptop GPU):** `examen gate --all --jobs 6` passed `tests` **5,672/5,672** (`exit 0`, `+154` tests vs Part 8), `repeat-1..5` **5/5** (`1,654/1,654`, **0 flakes**), `slow-workers` **1,654/1,654**, `clippy` + `clippy-linux` (`0` warnings, plus stripped `--no-default-features` & `wasm32-unknown-unknown` clean), `build-debug` + `build-release`; immediate `examen gate --only speed --jobs 6` **PASSED (`exit 0`, 1m 28s)** across **47/47** named speed tests across all **12** crates (`1.34×–1.58×`, clearing 1 transient post-relink tick-0 blip on untouched `elementa`).
-- **Guards:** all 13 workspace guard suites **58/58 PASS** (including `ship_strip` `5/5` with `0` TCP ports, `remote_path_guard` `8/8`, `clock_guard` `10/10`, `zero_dep` `1/1`, `dll_owners` `1/1`, `determinism_lints` `4/4`) plus `specula-examen` doc guards **7/7** & unit tests **87/87**.
-
-**What was NOT verified, Part 13 macOS/Linux carryover & next step:**
-- **Part 13 OS carryover** (tracked in [docs/ROADMAP.md](docs/ROADMAP.md#part-9-os-carryover-checklist-for-part-13-macos--linux)): macOS `Network.framework` TLS, `SecRandomCopyBytes`/`CommonCrypto` SHA-256, macOS Seatbelt & Linux namespaces/`seccomp-bpf` native-mod sandboxes, Linux tunnel-only enforcement, and native ARM64/Linux `specula-wasm` parity.
-- **Honest limits:** automated SChannel TLS tests use an ephemeral CNG self-signed cert on loopback rather than a live WAN multi-host Claude swarm; Intel reference iGPU still unrun on this RTX 4090 laptop.
-- **Next:** merged & pushed to `origin/main`; proceed to **M6 Part 10** (the shader language).
-
-*(The superseded 2026-12-14 Part 8 handback was rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-16; the 2026-12-14 Part 7 handback, 2026-12-13 Part 6/5 handbacks, 2026-12-11 paused-lane state, and 2026-12-12 Part 4 handback were rotated there earlier.)*
+*(The superseded 2026-12-15 Part 9 handback and 2026-12-14 Part 8 handback were rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-16; the 2026-12-14 Part 7 handback, 2026-12-13 Part 6/5 handbacks, 2026-12-11 paused-lane state, and 2026-12-12 Part 4 handback were rotated there earlier.)*
 
 ## How agents are run (kept from 2026-11-24 to 2026-12-09)
 
@@ -172,7 +159,7 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   default code-mod sandbox + opt-in Windows AppContainer/Restricted-Low-IL `specula-mod-host` OS sandbox,
   `specula.mod.v1` opt-in mods + `--no-mods` + *Sepulcra* opt-in data-mod support, formalized outside-extensions
   contract + `external_consumer` proof; macOS/Linux OS surfaces carried to Part 13).
-- **Part 10, the shader language: done 2026-12-15 on `m6-part10` (not merged/pushed to `main`)**
+- **Part 10, the shader language: done 2026-12-15 on `main` (`1861220a`)**
   ([docs/design/SHADER_LANGUAGE.md](docs/design/SHADER_LANGUAGE.md), [docs/design/PART10_EXIT.md](docs/design/PART10_EXIT.md)):
   **52 zero-dep crates** (`crates/specula-shader`, `#![forbid(unsafe_code)]`, `SIMULATION`, 22/22 unit tests), all
   **84** GLSL files (**26** shared + **58** entry stages) ported to `.spesh` with GLSL + `build.sh` retired,
@@ -180,7 +167,21 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   `std430` ABI), RTX 4090 render parity **12/12** scenes (`diff_pixels=0`, `worst_ch_diff=0`, exact `p10`/`p11`/`p12`
   CRCs, 0 Vulkan validation errors), `9/9` `shader_runtime` hot-reload/custom-shader API, `crates/specula` MCP tools
   + `.spak` export, and 2 Adversarial Review rounds closed; **`intel_igpu_verified: false`** (guards hold
-  structurally; Metal execution waits for Parts 11 & 13).
+  structurally; Metal execution waits for Part 13).
+- **Part 11 & Part 11b, `RenderBackend`, anatomy/creatures/hair & dynamic expressions: done 2026-12-16 on `m6-part11-11b` (`854f52d1`)**
+  ([docs/design/RENDER_BACKEND.md](docs/design/RENDER_BACKEND.md), [docs/design/PART11_EXIT.md](docs/design/PART11_EXIT.md),
+  [docs/design/ANATOMY_HAIR_EXPRESSIONS.md](docs/design/ANATOMY_HAIR_EXPRESSIONS.md), [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md),
+  [docs/gallery/README.md](docs/gallery/README.md)):
+  `RenderBackend` trait + `backend/vulkan/` + shared pure-CPU `RenderGraph` IR/`frame_plan.rs` + cross-OS `NullBackend`
+  (`157/157` `specula-gpu --lib`, `60/60` `.spesh` shaders); upgraded `homo_body`/`homo_head`/`manus` (`24/24` ANSUR II,
+  `19/19` B1 face, `4,476/4,476` corpus pass, `0` rest self-intersections, post-LOD `TAG_ORAL`), separated `+35°`
+  creature jaws across 32+ kinds, `pilus` 19 hair/mane presets + `.spesh` Marschner hair shader + `SecondaryChainSolver`,
+  41-bone FACS truth/deception/temperament expressions (`0` `world_hash` drift), visible `sight_nodes` (`9/9` `one_source`),
+  all 9 baseline showcase sheets archived in `docs/gallery/`, 3 `sight-skeptic` passes, and 2 Adversarial Review rounds closed.
+- **Part 11c (next, ahead of Part 12):** visual realism pass + 7 owner-approved long-term foundations (Semantic Map Zoom +
+  anomaly triggers, schema-derived `driven_by` handles, hybrid `parts` + opt-in procedural `atlas` baking, compaction-proof
+  Look Ledger with slot mixing, math-driven parametric clothing/gear, Character DNA + World Style Envelope, landmark-to-landmark
+  IK interaction contracts).
 - **The research behind parts 4, 5 and 11b** is in
   [docs/research/library/](docs/research/library/README.md) (including Part 11b supplements `B6b`,
   `B13` and `C11`), with a second checker's report on each file; a number is still checked against its

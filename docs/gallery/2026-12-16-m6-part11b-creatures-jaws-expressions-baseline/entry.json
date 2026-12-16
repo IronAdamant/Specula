@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-16",
+  "time": "14:44",
+  "date_source": "commit",
+  "approximate": false,
+  "milestone": "M6",
+  "commit": "854f52d1",
+  "subject": "creatures",
+  "topic": "animation",
+  "title": "M6 Part 11b baseline: creatures, separated +35 deg jaws, and 41-bone FACS expressions",
+  "note": "Historical M6 Part 11b creature anatomy and dynamic facial expression baseline captured on RTX 4090 with Vulkan validation enabled (0 errors). Shows six species-agnostic BodyPlanData creatures (wolf, lion, horse, bear, eagle, dragon) with C11 musculature, 100% bone containment, sight_nodes calipers, separated upper/lower lip rings with closed oral pockets opened +35 deg (1.15x-1.24x edge stretch), 41-bone FACS emotions with Duchenne vs polite smiles and <0.5s deceptive micro-expression leaks, stoic-to-theatrical temperament spectrum, and hip-clear biped walk. Archived honestly as the Part 11b baseline ahead of Part 11c realism.",
+  "source": "crates/specula/tests/part11b_captures",
+  "adapter": "discrete",
+  "images": [
+    {
+      "file": "01-06-creatures-silhouettes-and-nodes.jpg",
+      "caption": "Six creature silhouettes (wolf, lion, horse, bear, eagle, dragon) with visible skeleton and calipers",
+      "original": "06_creatures_silhouettes_and_nodes.png",
+      "width": 960,
+      "height": 492,
+      "bytes": 56073
+    },
+    {
+      "file": "02-07-creature-open-jaws-35deg-closeup.jpg",
+      "caption": "Separated upper/lower creature lip rings and closed oral pockets open +35 deg",
+      "original": "07_creature_open_jaws_35deg_closeup.png",
+      "width": 960,
+      "height": 492,
+      "bytes": 61606
+    },
+    {
+      "file": "03-08-expressions-truth-deception-sheet.jpg",
+      "caption": "41-bone FACS emotions, Duchenne vs polite smile, and deceptive <0.5s leaked micro-expressions",
+      "original": "08_expressions_truth_deception_sheet.png",
+      "width": 960,
+      "height": 781,
+      "bytes": 143744
+    },
+    {
+      "file": "04-09-temperament-spectrum-and-walk.jpg",
+      "caption": "Stoic-to-theatrical expressiveness spectrum and hip-clear biped walk",
+      "original": "09_temperament_spectrum_and_walk.png",
+      "width": 960,
+      "height": 546,
+      "bytes": 76589
+    }
+  ]
+}
