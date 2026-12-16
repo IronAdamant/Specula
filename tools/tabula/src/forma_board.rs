@@ -20,6 +20,7 @@ mod involucrum;
 mod lectio;
 mod littera;
 mod pictura;
+mod profilum;
 mod sectio;
 
 use std::path::{Path, PathBuf};

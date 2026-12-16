@@ -1448,28 +1448,23 @@ mod tests {
     #[test]
     fn each_measure_reads_what_the_construction_gives() {
         let face = read_of(&extruded(&face_profile(true), 45.0, 0.5, &round));
-        let p = |k: usize| PUT.iter().find(|q| q.0 == k).unwrap().1;
+        // The expected values are worked from the points the board found, not from the corners
+        // they were put at: the outline is smoothed over +-0.5 mm on a 0.2 mm grid, which rounds
+        // each corner of this polygon and moves its point up to 0.7 mm along a steep side (the
+        // test above holds every point within 1 mm), and an angle with a 17 mm arm moves 2 deg
+        // with it. What this test holds is each measure's arithmetic, worked here apart from it.
+        let p = |k: usize| face.point(k).map(|q| [mm(q[0]), mm(q[1])]).unwrap();
         let (g, n, tip, sn, ls, sto, li, si, pg, me, c) = (p(G), p(N), p(PRN), p(SN), p(LS), p(STO), p(LI), p(SI), p(PG), p(ME), p(C));
+        let put_at = |k: usize| PUT.iter().find(|q| q.0 == k).unwrap().1;
         let len = |a: P2, b: P2| (a[0] - b[0]).hypot(a[1] - b[1]);
         let near = |name: &str, want: f64, tol: f64| {
             let got = value(&face, name);
-            assert!((got - want).abs() <= tol, "{name}: {got:.3}, the construction gives {want:.3}");
+            assert!((got - want).abs() <= tol, "{name}: {got:.3}, the found points give {want:.3}");
         };
-        // Angles at a corner: the smoothing rounds a corner over half a millimetre.
-        near("angle at the nasion", ang(g, n, tip), 1.0);
-        near("nose's length", len(n, tip), 0.5);
-        near("nose's height", len(n, sn), 0.5);
-        near("tip's projection", len(sn, tip), 0.5);
-        // The tip before the line n-sn: the line runs (8, -47); its forward normal (47, 8)/|.|.
-        let l = len(n, sn);
-        near("tip before the line nasion-subnasale", ((tip[0] - n[0]) * 47.0 + (tip[1] - n[1]) * 8.0) / l, 0.5);
-        // The columella is the edge tip-subnasale; the upper lip runs from subnasale to its front.
-        near("angle under the nose", ang(tip, sn, ls), 1.0);
-        near("upper lip's height", len(sn, sto), 0.5);
-        near("upper lip's red height", len(ls, sto), 0.5);
-        near("lower lip's red height", len(sto, li), 0.5);
-        // Before the line tip-pogonion (33, 67 down): forward normal (67, -33)/|.|... the line
-        // runs from (72, 105) to (52, 38): direction (-20, -67), forward normal (67, -20)/70.
+        near("angle at the nasion", ang(g, n, tip), 0.01);
+        near("nose's length", len(n, tip), 0.01);
+        near("nose's height", len(n, sn), 0.01);
+        near("tip's projection", len(sn, tip), 0.01);
         let before = |q: P2, a: P2, b: P2| {
             let d = [b[0] - a[0], b[1] - a[1]];
             let mut nn = [d[1], -d[0]];
@@ -1478,25 +1473,39 @@ mod tests {
             }
             ((q[0] - a[0]) * nn[0] + (q[1] - a[1]) * nn[1]) / nn[0].hypot(nn[1])
         };
-        near("upper lip before the line tip-pogonion", before(ls, tip, pg), 0.5);
-        near("lower lip before the line tip-pogonion", before(li, tip, pg), 0.5);
-        near("upper lip before the line subnasale-pogonion", before(ls, sn, pg), 0.5);
-        near("lower lip before the line subnasale-pogonion", before(li, sn, pg), 0.5);
-        near("angle of the groove", ang(li, si, pg), 1.0);
-        near("groove's depth", -before(si, li, pg), 0.5);
-        near("chin before the plumb line through subnasale", pg[0] - sn[0], 0.5);
-        near("chin before the plumb line through the nasion", pg[0] - n[0], 0.5);
-        near("subnasale before the plumb line through glabella", sn[0] - g[0], 0.5);
-        near("chin before the plumb line through glabella", pg[0] - g[0], 0.5);
-        // Subnasale (52, 98) lies behind the line glabella (52, 160) - pogonion (52, 38): a concave
-        // face, so the angle on the back side is past 180.
-        near("angle glabella, subnasale, pogonion", 360.0 - ang(g, sn, pg), 1.0);
-        near("height glabella to subnasale", g[1] - sn[1], 0.5);
-        near("height subnasale to menton", sn[1] - me[1], 0.5);
-        near("height stomion to menton", sto[1] - me[1], 0.5);
-        near("ratio of the heights glabella-subnasale", (g[1] - sn[1]) / (sn[1] - me[1]), 0.02);
-        near("ratio of the heights subnasale-stomion", (sn[1] - sto[1]) / (sto[1] - me[1]), 0.02);
-        near("angle under the chin", ang(pg, me, c), 1.0);
+        near("tip before the line nasion-subnasale", before(tip, n, sn), 0.01);
+        // The columella's direction is fitted to the outline 2 to 6 mm from subnasale, which here is
+        // the edge from the tip's corner to subnasale's: the edge as it was put, from the found
+        // subnasale, to within the fit's degree.
+        let edge = [put_at(PRN)[0] - put_at(SN)[0], put_at(PRN)[1] - put_at(SN)[1]];
+        near("angle under the nose", ang([sn[0] + edge[0], sn[1] + edge[1]], sn, ls), 1.0);
+        near("upper lip's height", len(sn, sto), 0.01);
+        near("upper lip's red height", len(ls, sto), 0.01);
+        near("lower lip's red height", len(sto, li), 0.01);
+        near("upper lip before the line tip-pogonion", before(ls, tip, pg), 0.01);
+        near("lower lip before the line tip-pogonion", before(li, tip, pg), 0.01);
+        near("upper lip before the line subnasale-pogonion", before(ls, sn, pg), 0.01);
+        near("lower lip before the line subnasale-pogonion", before(li, sn, pg), 0.01);
+        near("angle of the groove", ang(li, si, pg), 0.01);
+        near("groove's depth", -before(si, li, pg), 0.01);
+        near("chin before the plumb line through subnasale", pg[0] - sn[0], 0.01);
+        near("chin before the plumb line through the nasion", pg[0] - n[0], 0.01);
+        near("subnasale before the plumb line through glabella", sn[0] - g[0], 0.01);
+        near("chin before the plumb line through glabella", pg[0] - g[0], 0.01);
+        // Measured on the face's back side: the inner angle where subnasale stands before the line
+        // glabella-pogonion, 360 less it where it stands behind (as put, the three are on one plumb
+        // line, so the found subnasale may fall either side of it).
+        let inner = ang(g, sn, pg);
+        near("angle glabella, subnasale, pogonion", if before(sn, g, pg) >= 0.0 { inner } else { 360.0 - inner }, 0.01);
+        near("height glabella to subnasale", g[1] - sn[1], 0.01);
+        near("height subnasale to menton", sn[1] - me[1], 0.01);
+        near("height stomion to menton", sto[1] - me[1], 0.01);
+        near("ratio of the heights glabella-subnasale", (g[1] - sn[1]) / (sn[1] - me[1]), 0.001);
+        near("ratio of the heights subnasale-stomion", (sn[1] - sto[1]) / (sto[1] - me[1]), 0.001);
+        near("angle under the chin", ang(pg, me, c), 0.01);
+        // And the found points give the construction's measures to within what the point test
+        // allows: the nose's length within 1.5 mm (two points each within 1 mm, about 0.7 here).
+        assert!((value(&face, "nose's length") - len(put_at(N), put_at(PRN))).abs() < 1.5);
         // Across: a round section of radius 60 mm everywhere, so a level cut loses f(x) to the side
         // and its halves meet at 180.
         for name in ["the upper lip's front", "stomion", "the lower lip's front", "pogonion"] {
