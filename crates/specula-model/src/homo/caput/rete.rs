@@ -283,7 +283,7 @@ pub fn cage_zone(r: usize, c: usize) -> Option<&'static str> {
 const FAIR_SHARE: f64 = 0.375;
 /// Passes of the fairing, each along the columns and then along the rows (ESTIMATE of ours, by the
 /// cage probe's counts: `tests/cage_probe.rs`).
-pub(super) const FAIR_PASSES: usize = 0;
+pub(super) const FAIR_PASSES: usize = 1;
 /// No vertex moves more than this in all (m at a 230 mm head; ESTIMATE of ours): one that asks
 /// for more is not a zigzag but a step with a cause of its own, and is held where the form put it
 /// and listed ([`cage_fair_steps`](super::cage_fair_steps)).
@@ -303,6 +303,18 @@ fn grid_has(r: usize, c: usize) -> bool {
     c < COLS && !eye && !ear
 }
 
+/// Whether the fairing's lines run through `(r, c)`: a grid vertex that is not a feature's own
+/// (the eye's, the nose's, the lips', the chin's, the ear's ring). A feature's vertices carry form
+/// narrower than six rings that changes from one of the feature's rows to the next (the wing at
+/// column 3 stands 99.4, 103.9, 97.1 and 101.2 mm forward on rows 14 to 17, the crease beside it
+/// 98.6, 97.1, 99.7 and 101.4 mm): a cubic that reaches into them carries that change onto the
+/// skin beside them (with them as neighbours one pass took column 5's curvature on those rows
+/// from 66, -6, -8 /m to 59, -78, 77 /m, a zigzag it did not have). So a line ends at a feature as
+/// at an opening; the pins and the neck's held rows take part as neighbours.
+fn on_line(r: usize, c: usize) -> bool {
+    grid_has(r, c) && !matches!(cage_zone(r, c), Some("eye" | "nose" | "lips" | "chin" | "ear"))
+}
+
 /// The grid's lines for the fairing: the neck's columns under the head's ([`REDUCE`]) and the
 /// places a head column's line passes on the neck's rows where it has no vertex there.
 struct FairLines<'a> {
@@ -313,8 +325,8 @@ struct FairLines<'a> {
 
 impl FairLines<'_> {
     /// The point `k` steps from `(r, c)` along its column (`vertical`) or along its row; `None`
-    /// where the line ends (past the crown ring or the collar, or into the eye's or the ear's
-    /// opening). Across a midline a row's points are the mirror's; a head column's line runs on
+    /// where the line ends (past the crown ring or the collar, into the eye's or the ear's
+    /// opening, or at a feature's own vertex: [`on_line`]). Across a midline a row's points are the mirror's; a head column's line runs on
     /// down the neck's rows through the neck's own vertex where the column ends in one and
     /// otherwise through the point of the neck's ring at its share of the reduction
     /// (`neck_line`); a neck column's line runs on up the head's column it ends in.
@@ -329,10 +341,10 @@ impl FairLines<'_> {
                 (true, true) => Some(g[rr][c]),
                 (true, false) => {
                     let h = self.head_of_neck[c];
-                    grid_has(rr, h).then(|| g[rr][h])
+                    on_line(rr, h).then(|| g[rr][h])
                 }
                 (false, true) => Some((self.neck_line)(g, rr, c)),
-                (false, false) => grid_has(rr, c).then(|| g[rr][c]),
+                (false, false) => on_line(rr, c).then(|| g[rr][c]),
             };
         }
         let n = if r < NECK_ROWS { NECK_COLS } else { COLS } as isize;
@@ -345,7 +357,7 @@ impl FairLines<'_> {
             (cc, false)
         };
         let cc = cc as usize;
-        if !grid_has(r, cc) {
+        if !on_line(r, cc) {
             return None;
         }
         let p = g[r][cc];
@@ -391,8 +403,9 @@ fn cubic_at_zero(pts: [D3; 4], ts: [f64; 4]) -> D3 {
 /// plain skin ([`cage_zone`]) moves along its normal [`FAIR_SHARE`] of the way to the cubic through
 /// its four neighbours by arc length, first along its column and then along its row; every move
 /// of a sweep is computed from the places before it, and a held vertex takes part as a neighbour
-/// and does not move. A vertex whose line has no second neighbour on a side (by the crown ring, the
-/// collar, the eye's and the ear's openings) takes no move along that line. The half is faired
+/// and does not move, except a feature's own vertex ([`on_line`]). A vertex whose line has no
+/// second neighbour on a side (by the crown ring, the collar, the eye's and the ear's openings, a
+/// feature) takes no move along that line. The half is faired
 /// with its mirror as the neighbours across each midline, so the whole head is faired mirrored. A
 /// vertex that would move more than `bound` in all is put back where the form put it and held, the
 /// fairing is done again, and the vertex is returned with its row, its column and the move it asked
