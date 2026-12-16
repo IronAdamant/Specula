@@ -1018,6 +1018,9 @@ pub struct BodyPlanData {
     pub plan: Plan,
     pub poses: BTreeMap<String, Vec<(String, [f64; 3])>>,
     pub ground_y: Option<f64>,
+    /// The surface-detail tier and atlas size the recipe asked for (`surface_tier`,
+    /// `atlas_size` on `body_plan`); read by the atlas baker, never by the mesh.
+    pub surface: crate::knobs::SurfaceSpec,
     base_sy: f64,
 }
 
@@ -1076,7 +1079,7 @@ impl BodyPlanData {
         }
         let ground_y = parse_ground_y(j)?;
         let base_sy = scales.get("overall").copied().unwrap_or(1.0) * scales.get("height").copied().unwrap_or(1.0);
-        Ok(BodyPlanData { name, subdiv, symmetry, scales, bones, trunk, mouth, branches, spheres, plan, poses, ground_y, base_sy })
+        Ok(BodyPlanData { name, subdiv, symmetry, scales, bones, trunk, mouth, branches, spheres, plan, poses, ground_y, surface: crate::knobs::SurfaceSpec::default(), base_sy })
     }
 
     fn ground_profile(&self) -> GroundProfile {
@@ -2448,7 +2451,8 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
             v.pos[1] -= ground_shift;
         }
     }
-    let (body, body_joints, body_weights, body_tri_uvs) = final_mesh.to_shape_and_skin();
+    let (mut body, body_joints, body_weights, body_tri_uvs) = final_mesh.to_shape_and_skin();
+    assign_plan_zones(&mut body, &body_joints, &body_weights, &rig);
 
     // --- 6. Build separate closed spheres (e.g. eyeballs) ---
     let mut extras = Shape {
@@ -2458,6 +2462,7 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         tags: Vec::new(),
         bevel_tint: None,
         owners: Vec::new(),
+        zones: Vec::new(),
     };
     let mut extra_joints = Vec::new();
     let mut extra_weights = Vec::new();
@@ -2470,12 +2475,21 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         let c_l_ground = [c_l[0], c_l[1] - ground_shift, c_l[2]];
         let rad = sp.radius * ov * if sp.scale_group == "head" { data.scale_val("head_scale") } else { 1.0 };
         let fwd = unit(sp.forward);
+        let tri_before = extras.tris.len();
         append_sphere_part(&mut extras, &mut extra_joints, &mut extra_weights, &mut extra_tri_uvs, c_l_ground, rad, fwd, bi as u8, sp);
         if sp.mirror && c_l[0].abs() > 1e-5 {
             let c_r = [-c_l_ground[0], c_l_ground[1], c_l_ground[2]];
             let fwd_r = unit([-fwd[0], fwd[1], fwd[2]]);
             append_sphere_part(&mut extras, &mut extra_joints, &mut extra_weights, &mut extra_tri_uvs, c_r, rad, fwd_r, mirror_bone[bi] as u8, sp);
         }
+        let sp_zone = if sp.name.contains("eye") {
+            crate::shape::AnatomicalZone::Eyes.id()
+        } else {
+            crate::shape::AnatomicalZone::of_creature_bone(&sp.bone)
+                .map_or(crate::shape::AnatomicalZone::Appendage.id(), crate::shape::AnatomicalZone::id)
+        };
+        extras.zones.resize(extras.tris.len(), sp_zone);
+        let _ = tri_before;
     }
 
     Ok(BuiltPlanBody {
@@ -2492,6 +2506,49 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         extra_tri_uvs,
         poses: data.poses.clone(),
     })
+}
+
+/// Populates `body.zones` (1:1 with `body.tris`) from each triangle's dominant bone weight,
+/// preserving `TAG_ORAL` -> [`crate::shape::AnatomicalZone::Oral`].
+fn assign_plan_zones(body: &mut Shape, joints: &[[u8; 4]], weights: &[[u8; 4]], rig: &Rig) {
+    use crate::shape::{AnatomicalZone, TAG_ORAL, ZONE_NONE};
+    let bone_zones: Vec<u16> = rig
+        .bones
+        .iter()
+        .map(|b| AnatomicalZone::of_creature_bone(&b.name).map_or(ZONE_NONE, AnatomicalZone::id))
+        .collect();
+    let mut zones = Vec::with_capacity(body.tris.len());
+    for (ti, tri) in body.tris.iter().enumerate() {
+        if body.tags.get(ti).copied() == Some(TAG_ORAL) {
+            zones.push(AnatomicalZone::Oral.id());
+            continue;
+        }
+        let mut z_acc = [0u32; 32];
+        for &v in tri {
+            let vi = v as usize;
+            if let (Some(js), Some(ws)) = (joints.get(vi), weights.get(vi)) {
+                for (&b, &w) in js.iter().zip(ws) {
+                    if w == 0 {
+                        continue;
+                    }
+                    let zid = bone_zones.get(b as usize).copied().unwrap_or(ZONE_NONE);
+                    if (zid as usize) < z_acc.len() {
+                        z_acc[zid as usize] += u32::from(w);
+                    }
+                }
+            }
+        }
+        let mut best_z = ZONE_NONE;
+        let mut best_w = 0u32;
+        for (zid, &w) in z_acc.iter().enumerate() {
+            if w > best_w {
+                best_w = w;
+                best_z = zid as u16;
+            }
+        }
+        zones.push(best_z);
+    }
+    body.zones = zones;
 }
 
 // =================================================================================================
@@ -2877,7 +2934,7 @@ impl GenQuadMesh {
             joints.push(j);
             weights.push(w);
         }
-        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new() }, joints, weights, tri_uvs)
+        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs)
     }
 }
 

@@ -54,9 +54,10 @@ pub fn cluster(shape: &Shape, cell: f32, origin: V3) -> Shape {
         .collect();
     let positions: Vec<V3> = sum.iter().zip(&count).map(|(s, &n)| s.map(|v| (v / n as f64) as f32)).collect();
     let colors = csum.iter().zip(&count).map(|(s, &n)| s.map(|v| (v / n as f64) as f32)).collect();
-    let mut out = Shape { positions, colors, tris: Vec::new(), tags: Vec::new(), bevel_tint: shape.bevel_tint, owners: Vec::new() };
+    let mut out = Shape { positions, colors, tris: Vec::new(), tags: Vec::new(), bevel_tint: shape.bevel_tint, owners: Vec::new(), zones: Vec::new() };
+    let zoned = shape.zones.len() == shape.tris.len();
     let mut seen: BTreeMap<[u32; 3], ()> = BTreeMap::new();
-    for (t, &tag) in shape.tris.iter().zip(&shape.tags) {
+    for (ti, (t, &tag)) in shape.tris.iter().zip(&shape.tags).enumerate() {
         let m = [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]];
         if m[0] == m[1] || m[1] == m[2] || m[0] == m[2] {
             continue;
@@ -78,6 +79,9 @@ pub fn cluster(shape: &Shape, cell: f32, origin: V3) -> Shape {
         }
         out.tris.push(m);
         out.tags.push(tag);
+        if zoned {
+            out.zones.push(shape.zones[ti]);
+        }
     }
     // Drop unreferenced clusters to keep the buffers tight.
     let mut used = vec![u32::MAX; out.positions.len()];
@@ -370,6 +374,7 @@ struct PartQem {
     vtris: Vec<Vec<u32>>,
     tris: Vec<[u32; 3]>,
     tags: Vec<u8>,
+    zones: Vec<u16>,
     alive_t: Vec<bool>,
     live_tris: usize,
     bounds0: Bounds,
@@ -410,6 +415,8 @@ impl PartQem {
         let col: Vec<Rgba> = csum.iter().zip(&ccnt).map(|(s, &n)| s.map(|v| (v / f64::from(n)) as f32)).collect();
         let mut tris = Vec::with_capacity(shape.tris.len());
         let mut tags = Vec::with_capacity(shape.tris.len());
+        let zoned = shape.zones.len() == shape.tris.len();
+        let mut zones = Vec::with_capacity(if zoned { shape.tris.len() } else { 0 });
         let mut vtris: Vec<Vec<u32>> = vec![Vec::new(); nv];
         let mut quad = vec![Quadric::default(); nv];
         let mut quad_weight = vec![0.0f64; nv];
@@ -418,7 +425,7 @@ impl PartQem {
         // Track edge -> incident triangles for boundary & crease quadrics.
         type EdgeInc = Vec<(usize, D3, u8)>;
         let mut edges: BTreeMap<(u32, u32), EdgeInc> = BTreeMap::new();
-        for (t, &tag) in shape.tris.iter().zip(&shape.tags) {
+        for (ti, (t, &tag)) in shape.tris.iter().zip(&shape.tags).enumerate() {
             let m = [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]];
             if m[0] == m[1] || m[1] == m[2] || m[0] == m[2] {
                 continue;
@@ -430,6 +437,9 @@ impl PartQem {
             let fi = tris.len();
             tris.push(m);
             tags.push(tag);
+            if zoned {
+                zones.push(shape.zones[ti]);
+            }
             vol_6 += tet_vol6(a, b, c);
             let n = if len > 1e-18 { [cr[0] / len, cr[1] / len, cr[2] / len] } else { [0.0; 3] };
             let q = if len > 1e-18 { Quadric::from_plane(n, -ddot(n, a), area) } else { Quadric::default() };
@@ -520,6 +530,7 @@ impl PartQem {
             vtris,
             tris,
             tags,
+            zones,
             alive_t: vec![true; live_tris],
             live_tris,
             bounds0,
@@ -789,6 +800,8 @@ impl PartQem {
         let mut colors = Vec::new();
         let mut tris = Vec::with_capacity(self.live_tris);
         let mut tags = Vec::with_capacity(self.live_tris);
+        let zoned = !self.zones.is_empty();
+        let mut zones = Vec::with_capacity(if zoned { self.live_tris } else { 0 });
         for (fi, &t) in self.tris.iter().enumerate() {
             if !self.alive_t[fi] {
                 continue;
@@ -805,8 +818,11 @@ impl PartQem {
             }
             tris.push(nt);
             tags.push(self.tags[fi]);
+            if zoned {
+                zones.push(self.zones[fi]);
+            }
         }
-        Shape { positions, colors, tris, tags, bevel_tint: self.bevel_tint, owners: Vec::new() }
+        Shape { positions, colors, tris, tags, bevel_tint: self.bevel_tint, owners: Vec::new(), zones }
     }
 }
 
@@ -1031,6 +1047,7 @@ mod tests {
             tags: vec![crate::shape::TAG_FACE; built.mesh.indices.len() / 3],
             bevel_tint: None,
             owners: Vec::new(),
+            zones: Vec::new(),
         };
         let b = human.bounds();
         let s = b.size();

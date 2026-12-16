@@ -279,6 +279,7 @@ fn body_style_from_json(j: &Json) -> Result<BodyStyleOverrides, PlanDataError> {
             sclera_color: read_rgba("sclera_color"),
             iris_color: read_rgba("iris_color"),
             iris_ratio: hs.get("iris_ratio").and_then(Json::as_f64),
+            ..StyleOverrides::default()
         };
     }
     Ok(s)

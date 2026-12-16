@@ -1,7 +1,7 @@
 //! Deterministic hair and fur secondary mechanics (`SIMULATION`-clean, foundation F2;
 //! `docs/design/ANATOMY_HAIR_EXPRESSIONS.md` §7, `docs/research/library/B6b-hair-fur-physics-supplement.md` §2).
 //!
-//! Simulates additive hair/fur guide bone chains (`<= MAX_SECONDARY_BONES = 24` bones per
+//! Simulates additive hair/fur/garment guide bone chains (`<= MAX_SECONDARY_BONES = 64` bones per
 //! character) using a deterministic fixed-timestep Verlet + PBD constraint solver driven by:
 //! - parent bone world linear acceleration & angular velocity (head turns, walk bounce),
 //! - gravity (`-9.81 m/s²`),
@@ -22,8 +22,8 @@ use crate::ik;
 use crate::math::{compose, inverse, math3, qarc, qconj, qmul, qnorm, rotation_of, Affine, V3};
 use crate::skeleton::{Pose, Skeleton};
 
-/// Maximum secondary hair/fur bones simulated on one character (spec §7, well below `MAX_BONES`).
-pub const MAX_SECONDARY_BONES: usize = 24;
+/// Maximum secondary hair/fur/garment bones simulated on one character (Part 11c §3.4, well below `MAX_BONES`).
+pub const MAX_SECONDARY_BONES: usize = 64;
 /// Measured dry human hair Young's modulus in GPa (Wortmann 2022: 3.75–3.95; Scott & Robbins 1978: 3.79–3.89).
 pub const DRY_YOUNGS_GPA: f32 = 3.85;
 /// Measured wet human hair Young's modulus in GPa (Wortmann 2022: 1.55–1.89).
@@ -626,14 +626,21 @@ impl SecondaryChainSolver {
                     let l_post = math3::length(d_post);
                     if l_post > 1e-6 {
                         p = math3::add(chain.pos[j - 1], math3::scale(d_post, seg_len / l_post));
-                        for &(ca, cb, cr) in &self.world_colliders {
-                            if capsule_signed_dist(p, ca, cb, cr + margin_w) < 0.0 {
-                                let pushed = project_outside_capsule(p, ca, cb, cr, margin_w);
-                                let dp = math3::sub(pushed, chain.pos[j - 1]);
-                                let lp = math3::length(dp);
-                                if lp > 1e-6 {
-                                    p = math3::add(chain.pos[j - 1], math3::scale(dp, seg_len / lp));
+                        for _ in 0..2 {
+                            let mut moved = false;
+                            for &(ca, cb, cr) in &self.world_colliders {
+                                if capsule_signed_dist(p, ca, cb, cr + margin_w) < 0.0 {
+                                    let pushed = project_outside_capsule(p, ca, cb, cr, margin_w);
+                                    let dp = math3::sub(pushed, chain.pos[j - 1]);
+                                    let lp = math3::length(dp);
+                                    if lp > 1e-6 {
+                                        p = math3::add(chain.pos[j - 1], math3::scale(dp, seg_len / lp));
+                                        moved = true;
+                                    }
                                 }
+                            }
+                            if !moved {
+                                break;
                             }
                         }
                     }
@@ -718,8 +725,8 @@ mod tests {
         ];
         for c in 0..num_chains {
             let ang = (c as f32 / num_chains.max(1) as f32) * std::f32::consts::TAU;
-            let sx = 0.11 * dmath::sin(ang);
-            let sz = -0.11 * dmath::cos(ang).abs() - 0.02;
+            let sx = 0.145 * dmath::sin(ang);
+            let sz = -0.145 * dmath::cos(ang).abs() - 0.02;
             let mut parent = 3usize; // head
             for s in 0..segs_per_chain {
                 let y0 = 1.66 - s as f32 * 0.09;
@@ -809,16 +816,16 @@ mod tests {
         assert!(tip_wet[1] < tip_dry[1] + 0.02, "wet tip {tip_wet:?} vs dry tip {tip_dry:?}");
         assert!(math3::length(math3::sub(tip_dry, tip_wet)) > 1e-3, "dry and wet trajectories must differ");
 
-        // Enforce MAX_SECONDARY_BONES = 24 limit.
-        let big = hair_rig(7, 4); // 28 secondary bones
-        let big_cfgs: Vec<_> = chain_bones(&big, 7, 4).into_iter().map(SecondaryChainConfig::dry_hair).collect();
+        // Enforce MAX_SECONDARY_BONES = 64 limit.
+        let big = hair_rig(17, 4); // 68 secondary bones
+        let big_cfgs: Vec<_> = chain_bones(&big, 17, 4).into_iter().map(SecondaryChainConfig::dry_hair).collect();
         assert!(SecondaryChainSolver::new(&big, big_cfgs, vec![]).is_err());
     }
 
     #[test]
     fn zero_capsule_penetration_under_gale_wind_and_rapid_head_turn() {
-        let skel = hair_rig(6, 4); // 24 secondary bones (full character cap)
-        let cfgs: Vec<_> = chain_bones(&skel, 6, 4).into_iter().map(SecondaryChainConfig::dry_hair).collect();
+        let skel = hair_rig(16, 4); // 64 secondary bones (full character cap)
+        let cfgs: Vec<_> = chain_bones(&skel, 16, 4).into_iter().map(SecondaryChainConfig::dry_hair).collect();
         let cols = CapsuleCollider::human_default(&skel);
         assert!(cols.len() >= 4, "head, neck, chest, shoulders colliders");
         let mut solver = SecondaryChainSolver::new(&skel, cfgs, cols).unwrap();

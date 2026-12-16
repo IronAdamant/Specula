@@ -1549,6 +1549,7 @@ impl HairBuilder {
             tags,
             bevel_tint: None,
             owners: Vec::new(),
+            zones: Vec::new(),
         };
         (shape, self.uvs, self.tangents, self.joints, self.weights)
     }

@@ -939,7 +939,7 @@ impl Face {
     }
 
     /// Every number: its feature, name, value, unit, source and range (section 5's tables).
-    fn table(&self) -> Vec<(&'static str, &'static str, f64, Unit, Source, f64, f64)> {
+    pub fn table(&self) -> Vec<(&'static str, &'static str, f64, Unit, Source, f64, f64)> {
         let c = |d: &str| Source::Corpus(d.to_owned());
         let fl = |id: &str| Source::Filed(id.to_owned());
         let e = || Source::Engine;

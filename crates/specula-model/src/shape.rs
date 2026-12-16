@@ -38,7 +38,7 @@ pub const TAG_FACET: u8 = 2;
 /// can route mouth-interior geometry to untextured `"__specula_oral"` without RGB heuristics).
 pub const TAG_ORAL: u8 = 3;
 /// Two faces whose unit normals are within a degree of each other (their dot product at least
-/// cos 1°) are one surface at a shared corner, tagged or not: a facet never creases against a
+/// cos 1Â°) are one surface at a shared corner, tagged or not: a facet never creases against a
 /// face within a degree of its plane. (Untagged faces already share within a degree: the smooth
 /// angle is taken as at least one.)
 const ONE_SURFACE_COS: f32 = 0.999_847_7;
@@ -49,7 +49,7 @@ pub type Rgba = [f32; 4];
 /// How [`Shape::finalize_welded`] joins a part's points before it meshes them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Weld {
-    /// Points that round to one cell of a 10 µm grid are one (what every part gets unless it
+    /// Points that round to one cell of a 10 Âµm grid are one (what every part gets unless it
     /// asks otherwise).
     #[default]
     Grid,
@@ -72,10 +72,227 @@ pub struct Shape {
     /// costs nothing; otherwise as long as `tris`. Every operation that makes, copies, drops
     /// or splits triangles keeps it beside them; it never changes the mesh.
     pub owners: Vec<u32>,
+    /// The anatomical zone of each triangle ([`AnatomicalZone`] as `u16`, [`ZONE_NONE`] for
+    /// none). **Empty on every prop and generator that is not an anatomy** (so their hashes and
+    /// tests are untouched); 1:1 with `tris` on `homo_body` and `body_plan` bodies. Kept beside
+    /// the triangles like [`Shape::owners`] through merge, mirror, weld, subdivision and LOD
+    /// simplification; read it through [`Shape::zone_of`], which says `None` when an operation
+    /// that does not know zones left it out of step with `tris`.
+    pub zones: Vec<u16>,
 }
 
 /// A triangle no record speaks for ([`Shape::owners`]).
 pub const NO_OWNER: u32 = u32::MAX;
+
+/// A triangle of an anatomy that belongs to no [`AnatomicalZone`] ([`Shape::zones`]).
+pub const ZONE_NONE: u16 = u16::MAX;
+
+/// Stable anatomical zone ids carried per triangle in [`Shape::zones`]: one exact zone map
+/// shared by anomaly clustering (Wave A) and zone-partitioned skin masking under garments
+/// (Wave B, `hidden_zones: u32`). The numbers are part of the format: never renumber a zone,
+/// only append. Every id is below 32, so a set of zones is one `u32` ([`AnatomicalZone::bit`]).
+///
+/// Human zones follow the 19-bone rig's segments (left = `+X`, the figure's own left);
+/// creature zones follow a `body_plan`'s node kinds (its head and neck reuse `Head`/`Neck`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u16)]
+pub enum AnatomicalZone {
+    Head = 0,
+    Neck = 1,
+    Chest = 2,
+    Abdomen = 3,
+    Pelvis = 4,
+    UpperArmL = 5,
+    UpperArmR = 6,
+    ForearmL = 7,
+    ForearmR = 8,
+    HandL = 9,
+    HandR = 10,
+    ThighL = 11,
+    ThighR = 12,
+    ShinL = 13,
+    ShinR = 14,
+    FootL = 15,
+    FootR = 16,
+    /// The inside of the mouth (lips' inner seam, gums, teeth, tongue: `TAG_ORAL` triangles).
+    Oral = 17,
+    /// Eyeballs.
+    Eyes = 18,
+    /// A creature's trunk (chest to croup).
+    Trunk = 19,
+    /// A creature's fore limbs, left and right (`+X` is left).
+    ForelimbL = 20,
+    ForelimbR = 21,
+    /// A creature's hind limbs, left and right.
+    HindlimbL = 22,
+    HindlimbR = 23,
+    /// A creature's tail.
+    Tail = 24,
+    /// A creature's wings, left and right.
+    WingL = 25,
+    WingR = 26,
+    /// Anything else a body plan grows: horns, ears, fins, crests, antlers.
+    Appendage = 27,
+}
+
+impl AnatomicalZone {
+    /// Every zone, in id order.
+    pub const ALL: [AnatomicalZone; 28] = [
+        Self::Head,
+        Self::Neck,
+        Self::Chest,
+        Self::Abdomen,
+        Self::Pelvis,
+        Self::UpperArmL,
+        Self::UpperArmR,
+        Self::ForearmL,
+        Self::ForearmR,
+        Self::HandL,
+        Self::HandR,
+        Self::ThighL,
+        Self::ThighR,
+        Self::ShinL,
+        Self::ShinR,
+        Self::FootL,
+        Self::FootR,
+        Self::Oral,
+        Self::Eyes,
+        Self::Trunk,
+        Self::ForelimbL,
+        Self::ForelimbR,
+        Self::HindlimbL,
+        Self::HindlimbR,
+        Self::Tail,
+        Self::WingL,
+        Self::WingR,
+        Self::Appendage,
+    ];
+
+    /// The zone's id, as stored in [`Shape::zones`].
+    #[inline]
+    pub const fn id(self) -> u16 {
+        self as u16
+    }
+
+    /// The zone's bit in a `u32` zone set (`hidden_zones`, anomaly region masks).
+    #[inline]
+    pub const fn bit(self) -> u32 {
+        1u32 << (self as u16)
+    }
+
+    /// The zone with id `id`, if there is one.
+    pub fn from_id(id: u16) -> Option<AnatomicalZone> {
+        Self::ALL.get(usize::from(id)).copied()
+    }
+
+    /// Its stable snake_case name (`"upper_arm_l"`, `"oral"`, `"hindlimb_r"`).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Head => "head",
+            Self::Neck => "neck",
+            Self::Chest => "chest",
+            Self::Abdomen => "abdomen",
+            Self::Pelvis => "pelvis",
+            Self::UpperArmL => "upper_arm_l",
+            Self::UpperArmR => "upper_arm_r",
+            Self::ForearmL => "forearm_l",
+            Self::ForearmR => "forearm_r",
+            Self::HandL => "hand_l",
+            Self::HandR => "hand_r",
+            Self::ThighL => "thigh_l",
+            Self::ThighR => "thigh_r",
+            Self::ShinL => "shin_l",
+            Self::ShinR => "shin_r",
+            Self::FootL => "foot_l",
+            Self::FootR => "foot_r",
+            Self::Oral => "oral",
+            Self::Eyes => "eyes",
+            Self::Trunk => "trunk",
+            Self::ForelimbL => "forelimb_l",
+            Self::ForelimbR => "forelimb_r",
+            Self::HindlimbL => "hindlimb_l",
+            Self::HindlimbR => "hindlimb_r",
+            Self::Tail => "tail",
+            Self::WingL => "wing_l",
+            Self::WingR => "wing_r",
+            Self::Appendage => "appendage",
+        }
+    }
+
+    /// The zone a human rig bone's skin belongs to, by the bone's name (`homo_body`'s 19-, 29-,
+    /// 41- and 71-bone rigs): `hips` is the pelvis, `spine` the abdomen, the face bones the
+    /// head, `tongue` the mouth's inside, `eye_*` the eyes and the finger bones their hand.
+    /// `None` for the root and for names it does not know.
+    pub fn of_human_bone(name: &str) -> Option<AnatomicalZone> {
+        let right = name.ends_with("_r");
+        let z = match name {
+            "hips" => Self::Pelvis,
+            "spine" => Self::Abdomen,
+            "chest" => Self::Chest,
+            "neck" => Self::Neck,
+            "tongue" => Self::Oral,
+            "eye_l" | "eye_r" => Self::Eyes,
+            "upperarm_l" => Self::UpperArmL,
+            "upperarm_r" => Self::UpperArmR,
+            "forearm_l" => Self::ForearmL,
+            "forearm_r" => Self::ForearmR,
+            "hand_l" => Self::HandL,
+            "hand_r" => Self::HandR,
+            "thigh_l" => Self::ThighL,
+            "thigh_r" => Self::ThighR,
+            "shin_l" => Self::ShinL,
+            "shin_r" => Self::ShinR,
+            "foot_l" => Self::FootL,
+            "foot_r" => Self::FootR,
+            n if ["thumb_", "index_", "middle_", "ring_", "pinky_"].iter().any(|p| n.starts_with(p)) => {
+                if right {
+                    Self::HandR
+                } else {
+                    Self::HandL
+                }
+            }
+            n if n == "head" || n == "jaw" || ["brow", "eyelid", "cheek", "mouth", "nose", "lip", "chin"].iter().any(|p| n.starts_with(p)) => Self::Head,
+            _ => return None,
+        };
+        Some(z)
+    }
+
+    /// The zone a creature rig bone's skin belongs to, by a `body_plan`'s conventional bone
+    /// names: the trunk's bones (`pelvis`, `spine*`, `chest`, `hips`, `trunk*`, `body*`),
+    /// `neck*`, the head's (`head`, `jaw`, `skull`, `snout`, `muzzle`, `ear*`), `tongue`,
+    /// `eye*`, `tail*`, fore limbs (`front*`, `fore*`, `arm*`), hind limbs (`hind*`, `leg*`),
+    /// `wing*`; a `_l`/`_r` suffix (or infix) picks the side, left when it names none. Any other
+    /// named bone is an [`AnatomicalZone::Appendage`]; `None` only for the root.
+    pub fn of_creature_bone(name: &str) -> Option<AnatomicalZone> {
+        let right = (name.ends_with("_r") || name.contains("_r_")) && !(name.ends_with("_l") || name.contains("_l_"));
+        let lr = |l: AnatomicalZone, r: AnatomicalZone| if right { r } else { l };
+        let has = |ps: &[&str]| ps.iter().any(|p| name.starts_with(p));
+        let z = if name == "root" || name.is_empty() {
+            return None;
+        } else if name == "tongue" {
+            Self::Oral
+        } else if has(&["eye"]) {
+            Self::Eyes
+        } else if has(&["neck"]) {
+            Self::Neck
+        } else if has(&["head", "jaw", "skull", "snout", "muzzle", "ear", "nose", "lip", "cheek", "brow"]) {
+            Self::Head
+        } else if has(&["tail"]) {
+            Self::Tail
+        } else if has(&["wing"]) {
+            lr(Self::WingL, Self::WingR)
+        } else if has(&["front", "fore", "arm"]) {
+            lr(Self::ForelimbL, Self::ForelimbR)
+        } else if has(&["hind", "leg", "back_leg"]) {
+            lr(Self::HindlimbL, Self::HindlimbR)
+        } else if has(&["pelvis", "spine", "chest", "hips", "trunk", "body", "torso", "belly", "withers", "croup"]) {
+            Self::Trunk
+        } else {
+            Self::Appendage
+        };
+        Some(z)
+    }
+}
 
 /// A ring of a ring stack: several points, or one point (an apex).
 type Ring = Vec<V3>;
@@ -91,7 +308,7 @@ impl std::fmt::Display for GeomError {
 
 impl std::error::Error for GeomError {}
 
-/// `-0.0` → `+0.0` (adding `+0.0` does exactly that), so equal points have equal bits: welding
+/// `-0.0` â†’ `+0.0` (adding `+0.0` does exactly that), so equal points have equal bits: welding
 /// keys, bounds and hashes don't depend on the sign of zero.
 #[inline]
 pub fn canon(p: V3) -> V3 {
@@ -137,11 +354,32 @@ impl Shape {
         if !self.owners.is_empty() {
             self.owners.push(NO_OWNER);
         }
+        if !self.zones.is_empty() {
+            self.zones.push(ZONE_NONE);
+        }
     }
 
     /// Every triangle made as `owner` ([`Shape::owners`]).
     pub fn own(&mut self, owner: u32) {
         self.owners = vec![owner; self.tris.len()];
+    }
+
+    /// The anatomical zone of triangle `tri` ([`Shape::zones`]): `None` when the shape carries
+    /// no zones (or an operation that does not keep them left them out of step with `tris`),
+    /// or the triangle is [`ZONE_NONE`].
+    pub fn zone_of(&self, tri: usize) -> Option<AnatomicalZone> {
+        if self.zones.len() != self.tris.len() {
+            return None;
+        }
+        self.zones.get(tri).and_then(|&z| AnatomicalZone::from_id(z))
+    }
+
+    /// The set of zones present, as one `u32` of [`AnatomicalZone::bit`]s (0 without zones).
+    pub fn zone_mask(&self) -> u32 {
+        if self.zones.len() != self.tris.len() {
+            return 0;
+        }
+        self.zones.iter().filter_map(|&z| AnatomicalZone::from_id(z)).fold(0, |m, z| m | z.bit())
     }
 
     /// Bounds of the positions.
@@ -282,7 +520,7 @@ impl Shape {
     /// - `taper`: top outline scale (1 = prism, 0 = pyramid apex).
     /// - `bevel`: chamfer width on the top and bottom rims (the caps are inset by it).
     /// - `corner_bevel`: chamfer on the outline's corners (vertical edges).
-    /// - `segments`: side bands (≥ 1), for later deformation.
+    /// - `segments`: side bands (â‰¥ 1), for later deformation.
     /// - `cap_inset`: `(inset, depth)` adds a panel on the top cap: inset by `inset`, raised
     ///   (`depth` > 0) or recessed (`depth` < 0).
     pub fn extrude(outline_xz: &[V2], height: f32, taper: f32, bevel: f32, corner_bevel: f32, segments: u32, cap_inset: Option<(f32, f32)>) -> Result<Shape, GeomError> {
@@ -387,14 +625,14 @@ impl Shape {
         Shape::extrude(&poly::rect(size[0], size[2]), size[1], 1.0, b, b, 1, None)
     }
 
-    /// A prism with `sides` (≥ 3), radii at the bottom and top, rims chamfered by `bevel`.
+    /// A prism with `sides` (â‰¥ 3), radii at the bottom and top, rims chamfered by `bevel`.
     pub fn cylinder(radius: f32, radius_top: f32, height: f32, sides: u32, bevel: f32) -> Result<Shape, GeomError> {
         let ngon = poly::regular(sides.max(3), radius, 90.0 + 180.0 / sides.max(3) as f64);
         let xz: Vec<V2> = ngon.iter().map(|q| [q[0], -q[1]]).collect();
         Shape::extrude(&xz, height, radius_top / radius, bevel, 0.0, 1, None)
     }
 
-    /// An icosphere resting on y = 0: 20·4ⁿ triangles.
+    /// An icosphere resting on y = 0: 20Â·4â¿ triangles.
     #[allow(clippy::disallowed_types, reason = "lookup and insert only: the output follows the input order, never the map's")]
     pub fn sphere(radius: f32, subdivisions: u32) -> Shape {
         let t = (1.0 + 5.0f32.sqrt()) * 0.5;
@@ -468,7 +706,7 @@ impl Shape {
         }
         let positions: Vec<V3> = pos.iter().map(|p| [p[0] * radius, p[1] * radius + radius, p[2] * radius]).collect();
         let n = tris.len();
-        let mut s = Shape { colors: vec![WHITE; positions.len()], positions, tris, tags: vec![TAG_FACE; n], bevel_tint: None, owners: Vec::new() };
+        let mut s = Shape { colors: vec![WHITE; positions.len()], positions, tris, tags: vec![TAG_FACE; n], bevel_tint: None, owners: Vec::new(), zones: Vec::new() };
         s.orient_outward_if_closed();
         s
     }
@@ -492,7 +730,7 @@ impl Shape {
         s
     }
 
-    /// A capsule along +Y from 0 to `height` (≥ 2·radius).
+    /// A capsule along +Y from 0 to `height` (â‰¥ 2Â·radius).
     pub fn capsule(radius: f32, height: f32, segments: u32, rings: u32) -> Shape {
         let h = height.max(2.0 * radius);
         let n = rings.max(1);
@@ -677,6 +915,15 @@ impl Shape {
                 self.owners.extend_from_slice(&other.owners);
             }
         }
+        // (Zones likewise: the side that has none says none.)
+        if !(self.zones.is_empty() && other.zones.is_empty()) {
+            self.zones.resize(self.tris.len(), ZONE_NONE);
+            if other.zones.len() == other.tris.len() {
+                self.zones.extend_from_slice(&other.zones);
+            } else {
+                self.zones.resize(self.tris.len() + other.tris.len(), ZONE_NONE);
+            }
+        }
         self.positions.extend_from_slice(&other.positions);
         self.colors.extend_from_slice(&other.colors);
         self.tris.extend(other.tris.iter().map(|t| [t[0] + base, t[1] + base, t[2] + base]));
@@ -702,6 +949,10 @@ impl Shape {
             if !self.owners.is_empty() {
                 let mut k = keep.iter();
                 self.owners.retain(|_| *k.next().unwrap());
+            }
+            if self.zones.len() == keep.len() {
+                let mut k = keep.iter();
+                self.zones.retain(|_| *k.next().unwrap());
             }
         }
         let mut copy = self.clone();
@@ -777,6 +1028,8 @@ impl Shape {
         let mut tags = Vec::with_capacity(self.tris.len());
         let owned = !self.owners.is_empty();
         let mut owners = Vec::with_capacity(if owned { self.tris.len() } else { 0 });
+        let zoned = !self.zones.is_empty();
+        let mut zones = Vec::with_capacity(if zoned { self.tris.len() } else { 0 });
         for (i, (t, &tag)) in self.tris.iter().zip(&self.tags).enumerate() {
             let m = [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]];
             if m[0] == m[1] || m[1] == m[2] || m[0] == m[2] {
@@ -791,10 +1044,14 @@ impl Shape {
             if owned {
                 owners.push(self.owners.get(i).copied().unwrap_or(NO_OWNER));
             }
+            if zoned {
+                zones.push(self.zones.get(i).copied().unwrap_or(ZONE_NONE));
+            }
         }
         self.tris = tris;
         self.tags = tags;
         self.owners = owners;
+        self.zones = zones;
     }
 
     /// Splits every triangle into four, `levels` times (midpoints are shared, so closed shells
@@ -827,6 +1084,9 @@ impl Shape {
             if !self.owners.is_empty() {
                 self.owners = self.owners.iter().flat_map(|&o| [o; 4]).collect();
             }
+            if !self.zones.is_empty() {
+                self.zones = self.zones.iter().flat_map(|&z| [z; 4]).collect();
+            }
         }
     }
 
@@ -855,7 +1115,7 @@ impl Shape {
         gid.iter().map(|&g| math3::normalize(acc[g])).collect()
     }
 
-    /// Moves vertices along their normals by `amount` × fractal noise in [-1, 1) sampled at
+    /// Moves vertices along their normals by `amount` Ã— fractal noise in [-1, 1) sampled at
     /// `position / scale`. Coincident vertices move together, so closed shells stay closed.
     pub fn displace(&mut self, amount: f32, scale: f32, octaves: u32, seed: u64, axis_weight: V3) {
         let normals = self.smooth_normals();
@@ -895,7 +1155,7 @@ impl Shape {
         }
     }
 
-    /// Shears: x += lean[0]·y, z += lean[1]·y.
+    /// Shears: x += lean[0]Â·y, z += lean[1]Â·y.
     pub fn lean(&mut self, lean: V2) {
         for p in &mut self.positions {
             p[0] += lean[0] * p[1];
@@ -914,10 +1174,10 @@ impl Shape {
             let theta = k * p[1] as f64;
             let (s, c) = dmath::sin_cos_f64(theta);
             let (sh, _) = dmath::sin_cos_f64(0.5 * theta);
-            let one_minus_c = 2.0 * sh * sh; // 1 - cos θ without cancellation
+            let one_minus_c = 2.0 * sh * sh; // 1 - cos Î¸ without cancellation
             let x = p[0] as f64;
             // Point at height y on the bent centreline (radius 1/k), offset by x along the
-            // rotated normal: x' = r(1 - cos θ) + x cos θ, y' = (r - x) sin θ.
+            // rotated normal: x' = r(1 - cos Î¸) + x cos Î¸, y' = (r - x) sin Î¸.
             p[0] = (one_minus_c / k + x * c) as f32;
             p[1] = (s / k - x * s) as f32;
         }
@@ -970,7 +1230,7 @@ impl Shape {
         }
     }
 
-    /// Multiplies brightness by 1 ± `amount` (fractal noise at `scale` metres).
+    /// Multiplies brightness by 1 Â± `amount` (fractal noise at `scale` metres).
     pub fn noise_tint(&mut self, amount: f32, scale: f32, seed: u64) {
         let inv = 1.0 / scale.max(1e-4);
         for (p, c) in self.positions.iter().zip(self.colors.iter_mut()) {
@@ -984,7 +1244,7 @@ impl Shape {
     #[allow(clippy::disallowed_types, reason = "iterated only to count or take maxima, which no order changes")]
     pub fn concavity_shade(&mut self, amount: f32) {
         // Per edge (welded by position): if the far corner of one face lies above the other
-        // face's plane, the edge is a valley; its strength grows with the fold angle (90° = 1).
+        // face's plane, the edge is a valley; its strength grows with the fold angle (90Â° = 1).
         let mut group: HashMap<[u32; 3], u32> = HashMap::new();
         let gid: Vec<u32> = self
             .positions
@@ -994,7 +1254,7 @@ impl Shape {
                 *group.entry(key(*p)).or_insert(next)
             })
             .collect();
-        let mut edges: HashMap<(u32, u32), Vec<(usize, usize)>> = HashMap::new(); // → (face, far corner)
+        let mut edges: HashMap<(u32, u32), Vec<(usize, usize)>> = HashMap::new(); // â†’ (face, far corner)
         if crate::work::cancelled() {
             return;
         }
@@ -1064,12 +1324,12 @@ impl Shape {
 
     /// [`Shape::finalize_with_uvs`] with the weld chosen: [`Weld::Grid`] is the finalize's own,
     /// [`Weld::Exact`] joins only points with the same bits, for a part whose shells are each
-    /// closed by their own construction and kept apart (a tree's wood: a 10 µm weld joined two of
-    /// its tubes 16 µm apart and opened them).
+    /// closed by their own construction and kept apart (a tree's wood: a 10 Âµm weld joined two of
+    /// its tubes 16 Âµm apart and opened them).
     pub fn finalize_welded(&self, smooth_angle_deg: f32, material: &str, uv_scale: Option<f32>, weld: Weld) -> MeshData {
         let mut s = self.clone();
         match weld {
-            // Weld points closer than 10 µm (a taper to almost 0, float noise) so no seam opens.
+            // Weld points closer than 10 Âµm (a taper to almost 0, float noise) so no seam opens.
             Weld::Grid => s.weld(1e-5),
             Weld::Exact => s.weld_exact(),
         }
@@ -1079,7 +1339,7 @@ impl Shape {
             .map(|t| math3::tri_normal(s.positions[t[0] as usize], s.positions[t[1] as usize], s.positions[t[2] as usize]))
             .collect();
         let face_u: Vec<V3> = face_n.iter().map(|n| math3::normalize(*n)).collect();
-        // Vertex → incident faces (CSR, in triangle order).
+        // Vertex â†’ incident faces (CSR, in triangle order).
         let nv = s.positions.len();
         let mut start = vec![0u32; nv + 1];
         for t in &s.tris {
@@ -1199,8 +1459,8 @@ pub fn box_uv(p: V3, n: V3, scale: f32) -> [f32; 2] {
     [uv[0] * inv, uv[1] * inv]
 }
 
-/// Per-copy random transform for arrays: offsets up to ±`offset`, rotations up to ±`rotate_deg`
-/// (X, Y, Z), uniform scale within ±`scale`.
+/// Per-copy random transform for arrays: offsets up to Â±`offset`, rotations up to Â±`rotate_deg`
+/// (X, Y, Z), uniform scale within Â±`scale`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Jitter {
     pub offset: V3,
@@ -1225,7 +1485,7 @@ pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
 }
 
-/// 0..1 → 0..255, rounding half up (no `f32::round`: it misbehaves on some libms).
+/// 0..1 â†’ 0..255, rounding half up (no `f32::round`: it misbehaves on some libms).
 pub fn quantize(c: Rgba) -> [u8; 4] {
     c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
 }

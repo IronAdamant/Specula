@@ -345,6 +345,8 @@ struct PartDef {
     /// A texture graph (by name in `textures`) and its metres per repeat.
     texture: Option<String>,
     uv_scale: Option<Expr>,
+    /// Optional prop sockets / landmarks declared directly on this part (`"sockets"` / `"landmarks"`).
+    sockets: Vec<landmarks::SocketDef>,
 }
 
 /// A bone as written in the recipe (a `mirror` bone also produces a twin with `mirror_x`).
@@ -396,6 +398,8 @@ pub struct Recipe {
     pub wind: Option<WindDef>,
     /// Paint strokes, applied to the built model's vertex colours in order ([`PaintEdit`]).
     pub edits: Vec<PaintEdit>,
+    /// Optional top-level prop sockets / landmarks (`"sockets"` / `"landmarks"`).
+    sockets: Vec<landmarks::SocketDef>,
 }
 
 /// Most strokes a recipe's `"edits"` hold (as a terrain's).
@@ -1031,8 +1035,8 @@ impl Recipe {
         }
         const TOP: &[&str] = TOP_FIELDS;
         for (k, _) in obj {
-            if !TOP.contains(&k.as_str()) {
-                return Err(e(k, ErrorCode::UnknownField, format!("'{k}' is not a field of a recipe; it accepts: {}", TOP.join(", "))));
+            if !TOP.contains(&k.as_str()) && !matches!(k.as_str(), "sockets" | "landmarks") {
+                return Err(e(k, ErrorCode::UnknownField, format!("'{k}' is not a field of a recipe; it accepts: {}, sockets, landmarks", TOP.join(", "))));
             }
         }
         let get = |k: &str| obj.iter().find(|(n, _)| n == k).map(|(_, v)| v);
@@ -1192,8 +1196,8 @@ impl Recipe {
             let po = pj.as_object().ok_or_else(|| type_err(&path, "a part object"))?;
             const PART: &[&str] = PART_FIELDS;
             for (k, _) in po {
-                if !PART.contains(&k.as_str()) {
-                    return Err(e(&format!("{path}.{k}"), ErrorCode::UnknownField, format!("'{k}' is not a field of a part; it accepts: {}", PART.join(", "))));
+                if !PART.contains(&k.as_str()) && !matches!(k.as_str(), "sockets" | "landmarks") {
+                    return Err(e(&format!("{path}.{k}"), ErrorCode::UnknownField, format!("'{k}' is not a field of a part; it accepts: {}, sockets, landmarks", PART.join(", "))));
                 }
             }
             let pget = |k: &str| po.iter().find(|(n, _)| n == k).map(|(_, v)| v);
@@ -1300,12 +1304,14 @@ impl Recipe {
                 None => None,
             };
             let uv_scale = pget("uv_scale").map(|v| p.expr(&format!("{path}.uv_scale"), v)).transpose()?;
-            parts.push(PartDef { path, name: pname.to_string(), material, color, when, source, ops, smooth_angle, lod_detail, bones, blend, texture, uv_scale });
+            let sockets = landmarks::parse_sockets(&p, &path, pget("sockets"), pget("landmarks"), rig.is_some())?;
+            parts.push(PartDef { path, name: pname.to_string(), material, color, when, source, ops, smooth_angle, lod_detail, bones, blend, texture, uv_scale, sockets });
         }
         let finish = p.ops("finish", get("finish"))?;
         let wind = get("wind").map(wind_def).transpose()?;
         let edits = get("edits").map(|v| paint_edits(v, style)).transpose()?.unwrap_or_default();
-        Ok(Recipe { name, category, seed, params, lets, max_triangles, min_triangles, lod_ratios, collider, smooth_angle, parts, finish, rig, textures, wind, edits })
+        let sockets = landmarks::parse_sockets(&p, "", get("sockets"), get("landmarks"), rig.is_some())?;
+        Ok(Recipe { name, category, seed, params, lets, max_triangles, min_triangles, lod_ratios, collider, smooth_angle, parts, finish, rig, textures, wind, edits, sockets })
     }
 }
 
@@ -1431,6 +1437,18 @@ pub struct ModelExtras {
     /// The work the build spent, in work units ([`crate::work`]), its textures' bakes
     /// included: at most [`crate::work::MAX_BUILD`].
     pub work: u64,
+    /// Persisted rest-pose landmarks and prop attachment sockets (capped at
+    /// [`MAX_MODEL_LANDMARKS`], deterministic sorted order). Recipe-declared prop `"sockets"` /
+    /// `"landmarks"` are hashed into [`Model::hash`]; derived anatomy landmarks are excluded from
+    /// [`Model::hash`] so existing anatomy recipes keep bit-identical hashes.
+    pub landmarks: Vec<ModelLandmark>,
+    /// Persisted anatomical and proportion summary for `homo_body`, `homo_head`, and `body_plan`
+    /// models (`None` for regular props). Excluded from [`Model::hash`] as a derived readout.
+    pub anatomy: Option<AnatomyFacts>,
+    /// Plain-data secondary animation chain descriptors for hair/fur chains appended to
+    /// [`Model::rig`] (empty when unrigged or when no chains are attached; hashed into
+    /// [`Model::hash`] when non-empty).
+    pub secondary_chains: Vec<SecondaryChainMeta>,
 }
 
 pub use crate::facet::Round;
@@ -1647,15 +1665,21 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         .count() as u32;
     tally.people_auto.set(auto_people);
     tally.people_auto_done.set(0);
-    let (mut built, vars) = build_parts(recipe, params.values, seed, params, &mut stack, tally, false)?;
+    let (mut built, vars, raw_landmarks, anatomy, pilus_chains) = build_parts_full(recipe, params.values, seed, params, &mut stack, tally, false)?;
     // (What the parts took: a coarse rebuild of them takes no more, where nothing is procedural.)
     let parts_work = tally.work.get();
     apply_paint(&recipe.edits, &mut built, params.style, tally)?;
     let mut notes = Vec::new();
-    let rig = match &recipe.rig {
+    let mut rig = match &recipe.rig {
         Some(def) => Some(build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name })?),
         None => None,
     };
+    let secondary_chains = match rig.as_mut() {
+        Some((r, _)) => landmarks::extend_rig_with_chains(r, &mut built, &pilus_chains)?,
+        None => Vec::new(),
+    };
+    let (model_landmarks, declared_landmark_indices) =
+        landmarks::finalize_landmarks(raw_landmarks, rig.as_ref().map(|(r, _)| r))?;
     // A figure's rig knows how thick each bone's flesh is: its parts bind by that.
     let flesh: Vec<f32> = match recipe.rig.as_ref().and_then(|def| def.figure.as_ref()) {
         Some(figure) => {
@@ -1875,6 +1899,11 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         h.write_u32(w.height.to_bits());
         h.write_u8(w.painted as u8);
     }
+    // Recipe-declared sockets (tag 4) and appended secondary chains (tag 5) participate in
+    // Model::hash only when non-empty; derived anatomy landmarks/facts are omitted so existing
+    // recipes keep bit-identical hashes.
+    landmarks::hash_declared_sockets(&mut h, &model_landmarks, &declared_landmark_indices);
+    landmarks::hash_secondary_chains(&mut h, &secondary_chains);
     let terrain = tally.terrain.borrow().clone();
     let terrain_transform = tally.terrain_transform.get();
     let stats = tally.stats.borrow().clone();
@@ -1933,7 +1962,23 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         budget: (min_t, max_t),
         notes,
         rig: rig.map(|(r, _)| r),
-        extras: ModelExtras { textures, hair_styles, terrain, terrain_transform, stats, round, round_total, round_not_measured, round_not_recorded, made, made_rest_m2, work: all_work },
+        extras: ModelExtras {
+            textures,
+            hair_styles,
+            terrain,
+            terrain_transform,
+            stats,
+            round,
+            round_total,
+            round_not_measured,
+            round_not_recorded,
+            made,
+            made_rest_m2,
+            work: all_work,
+            landmarks: model_landmarks,
+            anatomy,
+            secondary_chains,
+        },
         wind,
     })
 }
@@ -1984,7 +2029,8 @@ fn build_rig(recipe: &Recipe, def: &RigDef, ctx: &Ctx) -> Result<(Rig, f32), Rec
         let (body, shaping) = ctx.figure_body_as(homo, crate::homo::SHAPING)?;
         let include_jaw = ctx.bool(homo, "jaw", false);
         let has_expr = ctx.bool(homo, "expressions", false) || ctx.bool(homo, "expressions_full", false);
-        let styled = ctx.str(homo, "style", "realistic") == "anime" || has_expr || homo.get("overrides").is_some();
+        let has_hands = ctx.bool(homo, "hands", false);
+        let styled = ctx.str(homo, "style", "realistic") == "anime" || has_expr || has_hands || homo.get("overrides").is_some();
         if styled {
             let man = crate::homo::Homo::new(&body, &shaping);
             let style = ctx.homo_body_style(homo, &man)?;
@@ -2138,6 +2184,9 @@ fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Re
             if rig_style.expressions || rig_style.expressions_full {
                 return Err(mismatch(part_node, "expressions", "true".into(), "false".into()));
             }
+            if rig_style.hands {
+                return Err(mismatch(part_node, "hands", "true".into(), "false".into()));
+            }
             if rig_homo.get("overrides").is_some() {
                 return Err(mismatch(part_node, "overrides", "set".into(), "none".into()));
             }
@@ -2148,6 +2197,29 @@ fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Re
                 return Err(mismatch(part_node, "style", rig_style_name.into(), part_style_name.into()));
             }
         }
+        let compare_head_overrides = |part_head: &crate::homo::caput::StyleOverrides| -> Result<(), RecipeError> {
+            for (k, &rv) in &rig_style.head_style.face.numbers {
+                let pv = part_head.face.numbers.get(k).copied();
+                if pv.is_none_or(|v| (rv - v).abs() > 1e-4) {
+                    let pv_s = pv.map_or_else(|| "default".into(), |v| format!("{v:.4}"));
+                    return Err(mismatch(part_node, &format!("overrides.{k}"), format!("{rv:.4}"), pv_s));
+                }
+            }
+            for (k, &pv) in &part_head.face.numbers {
+                if !rig_style.head_style.face.numbers.contains_key(k) {
+                    return Err(mismatch(part_node, &format!("overrides.{k}"), "default".into(), format!("{pv:.4}")));
+                }
+            }
+            match (rig_style.head_style.iris_ratio, part_head.iris_ratio) {
+                (None, None) => {}
+                (Some(rv), Some(pv)) if (rv - pv).abs() <= 1e-4 => {}
+                (rv, pv) => {
+                    let fmt_opt = |o: Option<f64>| o.map_or_else(|| "default".into(), |v| format!("{v:.4}"));
+                    return Err(mismatch(part_node, "overrides.iris_ratio", fmt_opt(rv), fmt_opt(pv)));
+                }
+            }
+            Ok(())
+        };
         if part_node.op == "homo_body" {
             let part_man = crate::homo::Homo::new(&part_body, &part_shaping);
             let part_style = ctx.homo_body_style(part_node, &part_man)?;
@@ -2156,6 +2228,9 @@ fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Re
             }
             if rig_style.expressions_full != part_style.expressions_full {
                 return Err(mismatch(part_node, "expressions_full", rig_style.expressions_full.to_string(), part_style.expressions_full.to_string()));
+            }
+            if rig_style.hands != part_style.hands {
+                return Err(mismatch(part_node, "hands", rig_style.hands.to_string(), part_style.hands.to_string()));
             }
             for (field, rv, pv) in [
                 ("overrides.head_scale", rig_style.head_scale, part_style.head_scale),
@@ -2171,18 +2246,12 @@ fn check_homo_rig_consistency(recipe: &Recipe, rig_homo: &Node, ctx: &Ctx) -> Re
                     return Err(mismatch(part_node, field, format!("{rv:.3}"), format!("{pv:.3}")));
                 }
             }
-            for (k, &rv) in &rig_style.head_style.face.numbers {
-                let pv = part_style.head_style.face.numbers.get(k).copied();
-                if pv.is_none_or(|v| (rv - v).abs() > 1e-4) {
-                    let pv_s = pv.map_or_else(|| "default".into(), |v| format!("{v:.4}"));
-                    return Err(mismatch(part_node, &format!("overrides.{k}"), format!("{rv:.4}"), pv_s));
-                }
-            }
-            for (k, &pv) in &part_style.head_style.face.numbers {
-                if !rig_style.head_style.face.numbers.contains_key(k) {
-                    return Err(mismatch(part_node, &format!("overrides.{k}"), "default".into(), format!("{pv:.4}")));
-                }
-            }
+            compare_head_overrides(&part_style.head_style)?;
+        }
+        if part_node.op == "homo_head" {
+            let part_man = crate::homo::Homo::new(&part_body, &part_shaping);
+            let part_head = ctx.homo_head_style(part_node, &part_man)?;
+            compare_head_overrides(&part_head)?;
         }
     }
     Ok(())
@@ -3191,7 +3260,7 @@ fn partition_by_oral_tag(shape: &Shape) -> Option<(Shape, Shape)> {
             out_t.push(nt);
             out_tags.push(tag);
         }
-        Shape { positions, colors, tris: out_t, tags: out_tags, bevel_tint: shape.bevel_tint, owners: Vec::new() }
+        Shape { positions, colors, tris: out_t, tags: out_tags, bevel_tint: shape.bevel_tint, owners: Vec::new(), zones: Vec::new() }
     };
     Some((build_sub(&outer_tris), build_sub(&oral_tris)))
 }
@@ -3270,6 +3339,106 @@ fn build_parts(
     tally: &Tally,
     coarse: bool,
 ) -> Result<(Vec<BuiltPart>, BTreeMap<String, f64>), RecipeError> {
+    let (out, vars, _, _, _) = build_parts_full(recipe, values, seed, params, stack, tally, coarse)?;
+    Ok((out, vars))
+}
+
+/// Resolves a `"pilus"` part's `"host": "<part_name>"` against cached sibling hosts (or derives it
+/// on demand when the host part appears later in `recipe.parts`).
+fn resolve_pilus_host(
+    recipe: &Recipe,
+    ctx: &Ctx,
+    current_part: &PartDef,
+    pilus_node: &Node,
+    hosts: &BTreeMap<String, landmarks::PilusHost>,
+) -> Result<Option<landmarks::PilusHost>, RecipeError> {
+    let Some(Val::Str(host_name)) = pilus_node.get("host") else {
+        return Ok(None);
+    };
+    if let Some(h) = hosts.get(host_name) {
+        return Ok(Some(h.clone()));
+    }
+    let at = pilus_node.at("host");
+    if host_name == &current_part.name {
+        return Err(e(&at, ErrorCode::WrongType, "pilus \"host\" cannot reference itself"));
+    }
+    let Some(target) = recipe.parts.iter().find(|p| p.name == *host_name) else {
+        let known: Vec<&str> = recipe.parts.iter().map(|p| p.name.as_str()).collect();
+        return Err(e(
+            &at,
+            ErrorCode::UnknownName,
+            format!("unknown pilus host part '{host_name}' (parts: {})", known.join(", ")),
+        ));
+    };
+    if !ctx.part_on(target)? {
+        return Err(e(&at, ErrorCode::UnknownName, format!("pilus host part '{host_name}' is switched off by \"when\"")));
+    }
+    match &target.source {
+        Source::Shape(hn) if hn.op == "homo_head" => {
+            let (body, shaping) = ctx.figure_body_as(hn, crate::homo::SHAPING)?;
+            let man = crate::homo::Homo::new(&body, &shaping);
+            let style_name = ctx.str(hn, "style", "realistic");
+            let head_style = ctx.homo_head_style(hn, &man)?;
+            let lm = crate::homo::caput::HeadLandmarks::of_overrides(&man, &head_style.face)
+                .map_err(|er| e(&at, ErrorCode::Geometry, er.to_string()))?;
+            Ok(Some(landmarks::PilusHost {
+                anchors: crate::pilus::HairAnchorSet::from_head_landmarks(&lm),
+                is_creature: false,
+                is_anime: style_name == "anime",
+            }))
+        }
+        Source::Shape(hn) if hn.op == "homo_body" => {
+            let (body, shaping) = ctx.figure_body_as(hn, crate::homo::SHAPING)?;
+            let man = crate::homo::Homo::new(&body, &shaping);
+            let style_name = ctx.str(hn, "style", "realistic");
+            let style = ctx.homo_body_style(hn, &man)?;
+            let built = crate::homo::forma::build_styled(&man, 0, &style)
+                .map_err(|er| e(&at, ErrorCode::Geometry, er.to_string()))?;
+            Ok(Some(landmarks::PilusHost {
+                anchors: crate::pilus::HairAnchorSet::from_head_landmarks(&built.head_landmarks),
+                is_creature: false,
+                is_anime: style_name == "anime",
+            }))
+        }
+        Source::Shape(hn) if hn.op == "body_plan" => {
+            let plan_data = ctx.body_plan_data_resolved(hn)?;
+            let built = crate::nervus::planum_data::build_body(&plan_data, Some(0))
+                .map_err(|er| e(&at, ErrorCode::Geometry, er.to_string()))?;
+            Ok(Some(landmarks::PilusHost {
+                anchors: crate::pilus::HairAnchorSet::from_body_plan(&plan_data, &built),
+                is_creature: true,
+                is_anime: false,
+            }))
+        }
+        _ => Err(e(
+            &at,
+            ErrorCode::WrongType,
+            format!("pilus host part '{host_name}' must be a homo_body, homo_head, or body_plan part"),
+        )),
+    }
+}
+
+/// Full part builder returning built parts, evaluated variables, collected raw landmarks/sockets,
+/// optional [`AnatomyFacts`], and pending `pilus` secondary chain descriptors.
+#[allow(clippy::type_complexity)]
+fn build_parts_full(
+    recipe: &Recipe,
+    values: &[(&str, f64)],
+    seed: u64,
+    params: &BuildParams,
+    stack: &mut Vec<String>,
+    tally: &Tally,
+    coarse: bool,
+) -> Result<
+    (
+        Vec<BuiltPart>,
+        BTreeMap<String, f64>,
+        Vec<landmarks::RawLandmark>,
+        Option<AnatomyFacts>,
+        Vec<landmarks::PilusChains>,
+    ),
+    RecipeError,
+> {
     let vars = eval_vars(recipe, values)?;
     let ctx = Ctx { vars: &vars, style: params.style, seed, tally, coarse, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name };
     let smooth_of = |x: &Expr, path: &str| -> Result<f32, RecipeError> {
@@ -3286,6 +3455,10 @@ fn build_parts(
     let mut out: Vec<BuiltPart> = Vec::new();
     let mut terrains: Vec<(String, std::sync::Arc<crate::terrain::Terrain>, bool)> = Vec::new();
     let mut scattered: Vec<(String, Vec<crate::math3::V2>)> = Vec::new();
+    let mut hosts: BTreeMap<String, landmarks::PilusHost> = BTreeMap::new();
+    let mut all_landmarks: Vec<landmarks::RawLandmark> = Vec::new();
+    let mut anatomy: Option<AnatomyFacts> = None;
+    let mut pilus_chains: Vec<landmarks::PilusChains> = Vec::new();
     // The model's terrain is the first one made, here or in an include; its transform gathers
     // the ops of every part and `finish` it passes through on the way out.
     let had_before = tally.terrain.borrow().is_some();
@@ -3296,6 +3469,9 @@ fn build_parts(
         let had = tally.terrain.borrow().is_some();
         let made_mark = tally.made.borrow().len();
         let pseed = stream_seed(seed, &part.name);
+        let chain_start = pilus_chains.len();
+        let mut part_landmarks: Vec<landmarks::RawLandmark> = Vec::new();
+        let mut part_anatomy: Option<AnatomyFacts> = None;
         let mut pieces: Vec<BuiltPart> = match &part.source {
             Source::Shape(node) => {
                 let material = part.material.clone().unwrap_or_default();
@@ -3321,6 +3497,25 @@ fn build_parts(
                 };
                 let mut shape = if node.op == "homo_head" {
                     let (built_head, piece) = ctx.homo_head_built(node)?;
+                    let (body, shaping) = ctx.figure_body_as(node, crate::homo::SHAPING)?;
+                    let man = crate::homo::Homo::new(&body, &shaping);
+                    let style_name = ctx.str(node, "style", "realistic");
+                    let head_style = ctx.homo_head_style(node, &man)?;
+                    let lm = crate::homo::caput::HeadLandmarks::of_overrides(&man, &head_style.face)
+                        .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
+                    hosts.insert(
+                        part.name.clone(),
+                        landmarks::PilusHost {
+                            anchors: crate::pilus::HairAnchorSet::from_head_landmarks(&lm),
+                            is_creature: false,
+                            is_anime: style_name == "anime",
+                        },
+                    );
+                    if !coarse {
+                        let (lms, facts) = landmarks::emit_homo_head(&ctx, node, &body, &lm, &built_head.rig, style_name, &head_style);
+                        part_landmarks.extend(lms);
+                        part_anatomy = Some(facts);
+                    }
                     let head_bones = std::sync::Arc::new(vec!["neck".into(), "head".into(), "jaw".into()]);
                     let head_parents = std::sync::Arc::new(vec![None, Some(0), Some(1)]);
                     let (s, joints, weights) = match piece {
@@ -3392,6 +3587,23 @@ fn build_parts(
                     s
                 } else if node.op == "homo_body" {
                     let (built_body, piece) = ctx.homo_body_built(node)?;
+                    let style_name = ctx.str(node, "style", "realistic");
+                    hosts.insert(
+                        part.name.clone(),
+                        landmarks::PilusHost {
+                            anchors: crate::pilus::HairAnchorSet::from_head_landmarks(&built_body.head_landmarks),
+                            is_creature: false,
+                            is_anime: style_name == "anime",
+                        },
+                    );
+                    if !coarse {
+                        let (body, shaping) = ctx.figure_body_as(node, crate::homo::SHAPING)?;
+                        let man = crate::homo::Homo::new(&body, &shaping);
+                        let bstyle = ctx.homo_body_style(node, &man)?;
+                        let (lms, facts) = landmarks::emit_homo_body(&ctx, node, &body, style_name, &bstyle, &built_body);
+                        part_landmarks.extend(lms);
+                        part_anatomy = Some(facts);
+                    }
                     let bone_names = std::sync::Arc::new(built_body.rig.bones.iter().map(|b| b.name.clone()).collect::<Vec<_>>());
                     let bone_parents = std::sync::Arc::new(built_body.rig.bones.iter().map(|b| b.parent).collect::<Vec<_>>());
                     let (s, joints, weights) = match piece {
@@ -3466,7 +3678,21 @@ fn build_parts(
                     }
                     s
                 } else if node.op == "body_plan" {
-                    let (built_plan, piece) = ctx.body_plan_built(node)?;
+                    let (mut built_plan, piece) = ctx.body_plan_built(node)?;
+                    let plan_data = ctx.body_plan_data_resolved(node)?;
+                    hosts.insert(
+                        part.name.clone(),
+                        landmarks::PilusHost {
+                            anchors: crate::pilus::HairAnchorSet::from_body_plan(&plan_data, &built_plan),
+                            is_creature: true,
+                            is_anime: false,
+                        },
+                    );
+                    if !coarse {
+                        let (lms, facts) = landmarks::emit_body_plan(&plan_data, &mut built_plan);
+                        part_landmarks.extend(lms);
+                        part_anatomy = Some(facts);
+                    }
                     let bone_names: Vec<String> = built_plan.rig.bones.iter().map(|b| b.name.clone()).collect();
                     let bone_parents: Vec<Option<usize>> = built_plan.rig.bones.iter().map(|b| b.parent).collect();
                     let (s, joints, weights) = match piece {
@@ -3497,11 +3723,16 @@ fn build_parts(
                     }
                     s
                 } else if node.op == "pilus" {
-                    let (built_hair, lod) = ctx.pilus_built(node)?;
+                    let resolved_host = resolve_pilus_host(recipe, &ctx, part, node, &hosts)?;
+                    let (built_hair, lod) = ctx.pilus_built_with_host(node, resolved_host.as_ref())?;
+                    let chains_enabled = ctx.bool(node, "chains", true);
+                    let hair_style = built_hair.style;
+                    let chain_bones = built_hair.chain_bones;
+                    let chain_host_parents = built_hair.chain_host_parents;
                     let (s, uvs, tangents, joints, weights) = if lod == 0 {
                         (built_hair.shape, built_hair.uvs, built_hair.tangents, built_hair.joints, built_hair.weights)
                     } else {
-                        let m = built_hair.lod(lod);
+                        let m = &built_hair.lod_meshes[lod.min(3)];
                         (procgen::mesh_to_shape(m), m.uvs.clone(), m.tangents.clone(), m.joints.clone(), m.weights.clone())
                     };
                     tally.grow(&node.path, 0, s.triangle_count())?;
@@ -3524,6 +3755,16 @@ fn build_parts(
                                 to_part: Affine::IDENTITY,
                                 always_fold: true,
                             });
+                            if chains_enabled && !chain_bones.is_empty() {
+                                pilus_chains.push(landmarks::PilusChains {
+                                    piece_idx: out.len(),
+                                    part_name: part.name.clone(),
+                                    style: hair_style,
+                                    chain_bones,
+                                    chain_host_parents,
+                                    to_part: Some(Affine::IDENTITY),
+                                });
+                            }
                         }
                     }
                     s
@@ -3584,9 +3825,15 @@ fn build_parts(
                 }
                 let refs: Vec<(&str, f64)> = vals.iter().map(|(k, v)| (k.as_str(), *v)).collect();
                 stack.push(asset.clone());
-                let res = build_parts(&child, &refs, pseed, params, stack, tally, coarse);
+                let res = build_parts_full(&child, &refs, pseed, params, stack, tally, coarse);
                 stack.pop();
-                let built = res.map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?.0;
+                let (built, _, child_lms, child_anat, _) = res.map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?;
+                if !coarse {
+                    part_landmarks.extend(child_lms);
+                    if part_anatomy.is_none() {
+                        part_anatomy = child_anat;
+                    }
+                }
                 tally.made_included(made_mark, &path, asset);
                 built
             }
@@ -3666,6 +3913,30 @@ fn build_parts(
             }
             follow_field(&ctx, piece, &part.ops);
         }
+        for c in &mut pilus_chains[chain_start..] {
+            c.to_part = ctx.terrain_transform(&part.ops, c.to_part);
+        }
+        if !coarse {
+            if !part.sockets.is_empty() {
+                part_landmarks.extend(landmarks::eval_sockets(&ctx, &part.sockets)?);
+            }
+            if !part_landmarks.is_empty() {
+                let part_xf = landmarks::rigid_ops_affine(&ctx, &part.ops)?;
+                for lm in &mut part_landmarks {
+                    landmarks::transform_raw(lm, &part_xf);
+                }
+                all_landmarks.extend(part_landmarks);
+            }
+            if let Some(a) = part_anatomy {
+                let take = match &anatomy {
+                    None => true,
+                    Some(prev) => prev.kind == "homo_head" && a.kind == "homo_body",
+                };
+                if take {
+                    anatomy = Some(a);
+                }
+            }
+        }
         if !had {
             match &part.source {
                 // This part's own terrain, as generated.
@@ -3702,10 +3973,24 @@ fn build_parts(
     for piece in &mut out {
         follow_field(&ctx, piece, &recipe.finish);
     }
+    for c in &mut pilus_chains {
+        c.to_part = ctx.terrain_transform(&recipe.finish, c.to_part);
+    }
+    if !coarse {
+        if !recipe.sockets.is_empty() {
+            all_landmarks.extend(landmarks::eval_sockets(&ctx, &recipe.sockets)?);
+        }
+        if !all_landmarks.is_empty() {
+            let finish_xf = landmarks::rigid_ops_affine(&ctx, &recipe.finish)?;
+            for lm in &mut all_landmarks {
+                landmarks::transform_raw(lm, &finish_xf);
+            }
+        }
+    }
     if !had_before && tally.terrain.borrow().is_some() {
         tally.terrain_transform.set(ctx.terrain_transform(&recipe.finish, tally.terrain_transform.get()));
     }
-    Ok((out, vars))
+    Ok((out, vars, all_landmarks, anatomy, pilus_chains))
 }
 
 /// A body/person part's field and skin binding follow the rigid operations `ops` made on its mesh,
@@ -4654,8 +4939,10 @@ pub fn persons(recipe: &Recipe, values: &[(&str, f64)], seed: Option<u64>, style
 
 mod caro;
 mod form;
+mod landmarks;
 mod procgen;
 mod schema;
+pub use landmarks::{AnatomyFacts, ModelLandmark, SecondaryChainMeta, MAX_MODEL_LANDMARKS, MAX_MODEL_SECONDARY_BONES};
 pub use schema::{schema, SCHEMA_BODY_PLAN_EXAMPLE, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES, SCHEMA_FIRST_HEADROOM, SCHEMA_OF_BYTES, SCHEMA_PERSON_EXAMPLE, SCHEMA_PILUS_EXAMPLE};
 pub use procgen::{generator_names, sdf_names, MAX_BUILD_WORK, MAX_KIND_VARIANTS, MAX_PERSON_SEARCH_WORK};
 
