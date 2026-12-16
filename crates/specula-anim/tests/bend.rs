@@ -666,6 +666,95 @@ fn row6_walk_idle_reach_pass_anim_check_and_render_filmstrip() {
     render_captures(&out_dir, &model, &set, &skel);
 }
 
+/// M6 Part 11c (Owner Decision 1A): Full 71-bone (`41 + 30` hand bones) articulated human rig
+/// hand flexion verification — rest pose (`0` self-intersections, `0` flips), power-fist curl
+/// across all 4 fingers (`index`/`middle`/`ring`/`pinky` MCP/PIP/DIP flexion), and opposed-thumb
+/// pinch flexion (`thumb_1..3` + `index_1..3`) bend cleanly without flipped triangles or
+/// self-intersections on both Male and Female `forma` bodies.
+#[test]
+fn part11c_71_bone_hand_flexion_power_fist_and_pinch() {
+    use specula_model::homo::forma;
+
+    for sex_name in ["male", "female"] {
+        let s = skin_style();
+        let recipe = Recipe::parse(&person_recipe(sex_name, None), &s).unwrap();
+        let man = persons(&recipe, &[], None, &s).unwrap().people.remove(0).homo;
+        let style = forma::BodyStyleOverrides::default()
+            .with_expressions_full(true)
+            .with_hands(true);
+        let built = forma::build_styled(&man, 1, &style)
+            .unwrap_or_else(|e| panic!("71-bone {sex_name} build failed: {e}"));
+        assert_eq!(
+            built.rig.bones.len(),
+            forma::FULL_HAND_EXPRESSION_BONE_COUNT,
+            "{sex_name} must have 71 bones (41 + 30 hand)"
+        );
+
+        let skel = Skeleton::from_rig(&built.rig).expect("valid 71-bone skeleton");
+        let mesh = built.finalize_body_only(75.0);
+
+        // 1. Rest pose: 0 self-intersections, 0 flipped triangles.
+        let rest = measure_pose(&mesh, &skel, &skel.rest_pose(), None);
+        assert_eq!(rest.self_intersections, 0, "{sex_name} 71b rest self_ix: {rest:?}");
+        assert_eq!(rest.flipped_tris, 0, "{sex_name} 71b rest flips: {rest:?}");
+
+        // Compute local flexion axis for left hand (radial vector `h_fwd`, bending fingers palmarly).
+        let hl = &built.hand_l;
+        let radial_l = math3::normalize([hl.radial[0] as f32, hl.radial[1] as f32, hl.radial[2] as f32]);
+        let palmar_l = math3::normalize([hl.palmar[0] as f32, hl.palmar[1] as f32, hl.palmar[2] as f32]);
+        let distal_l = math3::normalize([hl.distal[0] as f32, hl.distal[1] as f32, hl.distal[2] as f32]);
+        // Right-hand rule: curling distal (+distal_l) toward palm (+palmar_l) rotates about
+        // `axis = cross(distal_l, palmar_l)` (which aligns with ±radial_l).
+        let curl_axis_l = math3::normalize(math3::cross(distal_l, palmar_l));
+
+        // 2. Power-fist curl (progressive functional curl across MCP/PIP/DIP on all 4 fingers).
+        let mut fist_pose = skel.rest_pose();
+        for digit in ["index", "middle", "ring", "pinky"] {
+            for (seg, deg) in [("1", 42.0f32), ("2", 52.0f32), ("3", 32.0f32)] {
+                let bi = skel.find(&format!("{digit}_{seg}_l")).expect("finger bone");
+                fist_pose.local[bi].r = qmul(fist_pose.local[bi].r, qaxis(curl_axis_l, deg));
+            }
+        }
+        let fist_m = measure_pose(&mesh, &skel, &fist_pose, skel.find("middle_2_l"));
+        println!(
+            "71b {sex_name} power-fist: self_ix={} flip={} fold={:.1} (d+{:.1}) edge=[{:.3},{:.3}]",
+            fist_m.self_intersections,
+            fist_m.flipped_tris,
+            fist_m.max_fold_deg,
+            fist_m.max_fold_delta_deg,
+            fist_m.min_edge_stretch,
+            fist_m.max_edge_stretch,
+        );
+        assert_eq!(fist_m.flipped_tris, 0, "{sex_name} power-fist flipped tris: {fist_m:?}");
+        assert_eq!(fist_m.self_intersections, 0, "{sex_name} power-fist self-intersections: {fist_m:?}");
+
+        // 3. Opposed-thumb pinch (thumb opposition + index gentle curl).
+        let mut pinch_pose = skel.rest_pose();
+        // Rotate thumb toward palm/index about an axis perpendicular to thumb-to-index opposition.
+        let thumb_axis_l = math3::normalize(math3::add(radial_l, distal_l));
+        for (seg, deg) in [("1", 18.0f32), ("2", 22.0f32), ("3", 20.0f32)] {
+            let bi = skel.find(&format!("thumb_{seg}_l")).expect("thumb bone");
+            pinch_pose.local[bi].r = qmul(pinch_pose.local[bi].r, qaxis(thumb_axis_l, deg));
+        }
+        for (seg, deg) in [("1", 26.0f32), ("2", 34.0f32), ("3", 20.0f32)] {
+            let bi = skel.find(&format!("index_{seg}_l")).expect("index bone");
+            pinch_pose.local[bi].r = qmul(pinch_pose.local[bi].r, qaxis(curl_axis_l, deg));
+        }
+        let pinch_m = measure_pose(&mesh, &skel, &pinch_pose, skel.find("thumb_2_l"));
+        println!(
+            "71b {sex_name} pinch: self_ix={} flip={} fold={:.1} (d+{:.1}) edge=[{:.3},{:.3}]",
+            pinch_m.self_intersections,
+            pinch_m.flipped_tris,
+            pinch_m.max_fold_deg,
+            pinch_m.max_fold_delta_deg,
+            pinch_m.min_edge_stretch,
+            pinch_m.max_edge_stretch,
+        );
+        assert_eq!(pinch_m.flipped_tris, 0, "{sex_name} pinch flipped tris: {pinch_m:?}");
+        assert_eq!(pinch_m.self_intersections, 0, "{sex_name} pinch self-intersections: {pinch_m:?}");
+    }
+}
+
 fn render_captures(out_dir: &Path, model: &specula_model::Model, set: &AnimSet, skel: &Skeleton) {
     let mut gpu = match Gpu::new(&GpuOptions { validation: Validation::Auto, ..GpuOptions::default() }) {
         Ok(g) => g,

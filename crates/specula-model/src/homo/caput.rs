@@ -1236,10 +1236,22 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
 
     // Pure Catmull-Clark subdivided output — zero post-subdivision vertex snapping!
     let final_mesh = full_cage.subdivide(subdiv);
-    let (head, head_joints, head_weights, head_tri_uvs) = final_mesh.to_shape_and_skin();
+    let (mut head, head_joints, head_weights, head_tri_uvs) = final_mesh.to_shape_and_skin();
+    head.zones = head
+        .tags
+        .iter()
+        .map(|&t| {
+            if t == TAG_ORAL {
+                crate::shape::AnatomicalZone::Oral.id()
+            } else {
+                crate::shape::AnatomicalZone::Head.id()
+            }
+        })
+        .collect();
 
     // Two separate closed eyeballs centred behind `eye_l.pupil` and `eye_r.pupil`.
-    let (eyes, eye_tri_uvs) = build_eyeballs(lm, sclera_c, iris_c, iris_ratio);
+    let (mut eyes, eye_tri_uvs) = build_eyeballs(lm, sclera_c, iris_c, iris_ratio);
+    eyes.zones = vec![crate::shape::AnatomicalZone::Eyes.id(); eyes.tris.len()];
     let eye_joints = vec![[BONE_HEAD, 0, 0, 0]; eyes.positions.len()];
     let eye_weights = vec![[255, 0, 0, 0]; eyes.positions.len()];
 

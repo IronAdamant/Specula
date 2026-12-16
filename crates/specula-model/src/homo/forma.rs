@@ -89,6 +89,77 @@ pub const FULL_EXPRESSION_BONE_NAMES: [&str; 12] = [
     "brow_in_l", "brow_in_r", "brow_out_l", "brow_out_r", "eyelid_lo_l", "eyelid_lo_r", "nose_l", "nose_r", "lip_up",
     "lip_lo", "chin", "tongue",
 ];
+/// Total articulated finger bones across both hands (15 left + 15 right).
+pub const HAND_BONE_COUNT: usize = 30;
+/// Total bones when `expressions_full: true` AND `hands: true` (`41 + 30 = 71`).
+pub const FULL_HAND_EXPRESSION_BONE_COUNT: usize = FULL_EXPRESSION_BONE_COUNT + HAND_BONE_COUNT;
+/// Canonical digit names in radial-to-ulnar order (matching `manus::Hand`).
+pub const DIGIT_NAMES: [&str; 5] = ["thumb", "index", "middle", "ring", "pinky"];
+/// Names of all 30 articulated finger bones in rig append order (15 left, then 15 right).
+pub const HAND_BONE_NAMES: [&str; HAND_BONE_COUNT] = [
+    "thumb_1_l", "thumb_2_l", "thumb_3_l",
+    "index_1_l", "index_2_l", "index_3_l",
+    "middle_1_l", "middle_2_l", "middle_3_l",
+    "ring_1_l", "ring_2_l", "ring_3_l",
+    "pinky_1_l", "pinky_2_l", "pinky_3_l",
+    "thumb_1_r", "thumb_2_r", "thumb_3_r",
+    "index_1_r", "index_2_r", "index_3_r",
+    "middle_1_r", "middle_2_r", "middle_3_r",
+    "ring_1_r", "ring_2_r", "ring_3_r",
+    "pinky_1_r", "pinky_2_r", "pinky_3_r",
+];
+
+/// One digit's 3-phalanx joint chain in rest model space (`[CMC, MCP, IP, tip]` for thumb;
+/// `[MCP, PIP, DIP, tip]` for index/middle/ring/pinky) plus its mean cross-section radius.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DigitChain {
+    pub joints: [[f64; 3]; 4],
+    pub radius_m: f64,
+}
+
+impl DigitChain {
+    pub fn mirrored(self) -> Self {
+        Self {
+            joints: self.joints.map(|p| [-p[0], p[1], p[2]]),
+            radius_m: self.radius_m,
+        }
+    }
+}
+
+/// Exact rest-pose hand frame and 5 Greiner (1991) digit chains emitted by [`build_with_landmarks`]
+/// and [`rig_styled`], used for the 15-bone/hand rig, phalanx skinning weights, and persisted
+/// `hand.*` / `thumb.*` / `index.*` landmarks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HandFrame {
+    pub wrist: [f64; 3],
+    pub knuckle: [f64; 3],
+    pub palm_center: [f64; 3],
+    /// Unit vector pointing out of the palm (volar / toward the body in rest A-pose).
+    pub palmar: [f64; 3],
+    /// Unit vector pointing radially (toward the thumb).
+    pub radial: [f64; 3],
+    /// Unit vector pointing distally (wrist -> knuckles).
+    pub distal: [f64; 3],
+    pub palm_half_width: f64,
+    pub digits: [DigitChain; 5],
+}
+
+impl HandFrame {
+    /// Mirrors the left (`+X`) hand frame across `X = 0` to produce the right (`-X`) hand frame.
+    pub fn mirrored(&self) -> Self {
+        let mir = |p: [f64; 3]| [-p[0], p[1], p[2]];
+        Self {
+            wrist: mir(self.wrist),
+            knuckle: mir(self.knuckle),
+            palm_center: mir(self.palm_center),
+            palmar: mir(self.palmar),
+            radial: mir(self.radial),
+            distal: mir(self.distal),
+            palm_half_width: self.palm_half_width,
+            digits: self.digits.map(DigitChain::mirrored),
+        }
+    }
+}
 
 const COLS: usize = HEAD_COLLAR_COLS; // 11 columns on +X half (0 = front, 10 = back)
 const TORSO_ROWS: usize = 13; // 0..=12, row 12 welds 1-to-1 onto caput's collar[0..11]
@@ -241,6 +312,8 @@ pub struct BuiltBody {
     pub body_tri_uvs: Vec<[[f32; 2]; 3]>,
     pub eye_tri_uvs: Vec<[[f32; 2]; 3]>,
     pub head_landmarks: HeadLandmarks,
+    /// Left-hand rest-pose frame and 5 Greiner (1991) digit chains (mirror via [`HandFrame::mirrored`] for right).
+    pub hand_l: HandFrame,
 }
 
 impl BuiltBody {
@@ -428,7 +501,14 @@ pub fn rig_styled(man: &Homo, style: &BodyStyleOverrides, include_jaw: bool) -> 
     let sk = MorphedSkeleton::of(man, &raw_lm, style)?;
     let lm = transform_landmarks(&raw_lm, sk.head, sk.neck, style.head_scale, style.trunk_scale);
     let expr = style.expressions || style.expressions_full;
-    Ok(sk.build_rig_opts(&lm, include_jaw || expr, expr, style.expressions_full))
+    let hand_l = if style.hands {
+        let hand = manus::Hand::of(man).map_err(FormaError::Hand)?;
+        let palm_hw_raw = man.body().dimension("hand_breadth").map(|mm| mm / 1000.0).ok_or(FormaError::Dimension { name: "hand_breadth" })? * 0.5 * style.limb_slender;
+        Some(compute_hand_frame_l(&sk, &hand, palm_hw_raw, 1))
+    } else {
+        None
+    };
+    Ok(sk.build_rig_opts(&lm, include_jaw || expr, expr, style.expressions_full, hand_l.as_ref()))
 }
 
 /// [`build`] with full-body proportion and style overrides (`style`).
@@ -546,9 +626,12 @@ pub fn build_with_landmarks(
         }
     }
 
-    let (body, mut body_joints, mut body_weights, body_tri_uvs) = final_mesh.to_shape_and_skin();
-    let (eyes, eye_tri_uvs) = caput::build_eyeballs_styled(&lm, &style.head_style);
+    let (mut body, mut body_joints, mut body_weights, body_tri_uvs) = final_mesh.to_shape_and_skin();
+    let (mut eyes, eye_tri_uvs) = caput::build_eyeballs_styled(&lm, &style.head_style);
+    eyes.zones = vec![crate::shape::AnatomicalZone::Eyes.id(); eyes.tris.len()];
+    let hand_l = half.hand_l;
     let expr = style.expressions || style.expressions_full;
+    let hand_arg = if style.hands { Some(&hand_l) } else { None };
     let (eye_joints, eye_weights, rig) = if expr {
         apply_expression_weights(&body.positions, &lm, &mut body_joints, &mut body_weights, style.expressions_full);
         let ej: Vec<[u8; 4]> = eyes
@@ -557,10 +640,19 @@ pub fn build_with_landmarks(
             .map(|p| [if p[0] >= 0.0 { BONE_EYE_L } else { BONE_EYE_R }, 0, 0, 0])
             .collect();
         let ew = vec![[255, 0, 0, 0]; eyes.positions.len()];
-        (ej, ew, sk.build_rig_opts(&lm, true, true, style.expressions_full))
+        (ej, ew, sk.build_rig_opts(&lm, true, true, style.expressions_full, hand_arg))
     } else {
-        (vec![[BONE_HEAD, 0, 0, 0]; eyes.positions.len()], vec![[255, 0, 0, 0]; eyes.positions.len()], sk.build_rig(&lm))
+        (
+            vec![[BONE_HEAD, 0, 0, 0]; eyes.positions.len()],
+            vec![[255, 0, 0, 0]; eyes.positions.len()],
+            sk.build_rig_opts(&lm, true, false, false, hand_arg),
+        )
     };
+    if style.hands {
+        let hand_base = rig.bones.len() - HAND_BONE_COUNT;
+        apply_hand_weights(&body.positions, &hand_l, hand_base, &mut body_joints, &mut body_weights);
+    }
+    assign_body_zones(&mut body, &body_joints, &body_weights, &rig);
 
     Ok(BuiltBody {
         body,
@@ -573,6 +665,7 @@ pub fn build_with_landmarks(
         body_tri_uvs,
         eye_tri_uvs,
         head_landmarks: lm,
+        hand_l,
     })
 }
 
@@ -1567,6 +1660,271 @@ fn apply_expression_weights(
     }
 }
 
+/// Computes the exact rest-pose left-hand frame and 5 Greiner (1991) digit joint chains from
+/// `MorphedSkeleton` + `manus::Hand` without allocating any mesh (used by both [`rig_styled`]
+/// and [`build_arm_and_hand`] so bones and sculpted digits stay bit-aligned).
+fn compute_hand_frame_l(sk: &MorphedSkeleton, hand: &manus::Hand, palm_hw_raw: f64, subdiv: u32) -> HandFrame {
+    const ARM_ANG: [f64; 10] = [
+        -45.0, -90.0, -135.0, -162.0, 162.0, 135.0, 90.0, 45.0, 18.0, -18.0,
+    ];
+    let cc_arm = cc_ring_factor(&ARM_ANG, subdiv);
+    let palm_hw = palm_hw_raw * cc_arm;
+    let palm_thick = (palm_hw * 0.38).max(palm_hw * 0.24);
+    let knuckle_len = hand.knuckle.max(norm(sub(sk.knuckle, sk.wrist)));
+    let (h_ax, h_fwd0, h_out0) = arm_frame(sk.wrist, sk.knuckle);
+    let (s12, c12) = dmath::sin_cos_deg(12.0);
+    let h_fwd = unit(add(scale(h_fwd0, c12), scale(h_out0, s12)));
+    let h_out = unit(add(scale(h_out0, c12), scale(h_fwd0, -s12)));
+
+    // Thumb chain (CMC -> MCP -> IP -> tip), identical to `build_arm_and_hand`.
+    let th = &hand.thumb;
+    let (sa, ca) = dmath::sin_cos_deg(th.turn.clamp(28.0, 48.0));
+    let in_plane = unit(add(scale(h_ax, ca), scale(h_fwd, sa)));
+    let (sv, cv) = dmath::sin_cos_deg(manus::REST_THUMB_VOLAR_TILT_DEG);
+    let t_dir0 = unit(add(scale(in_plane, cv), scale(h_out, -sv)));
+    let neg_out = scale(h_out, -1.0);
+    let b_palm = unit(sub(neg_out, scale(t_dir0, dot(neg_out, t_dir0))));
+    let b_dist = unit(cross(t_dir0, b_palm));
+    let (sp, cp) = dmath::sin_cos_deg(manus::REST_THUMB_PRONATION_DEG);
+    let t_u0 = unit(add(scale(b_palm, cp), scale(b_dist, sp)));
+    let (sc, cc) = dmath::sin_cos_deg(4.0);
+    let t_dir_dist = unit(add(scale(t_dir0, cc), scale(t_u0, sc)));
+    let t_base = add(
+        sk.wrist,
+        add(
+            scale(h_ax, knuckle_len * 0.28),
+            add(scale(h_fwd, palm_hw * 0.98), scale(h_out, palm_thick * 0.26)),
+        ),
+    );
+    let s0 = th.segments[0];
+    let s1 = th.segments[1];
+    let s2 = th.segments[2];
+    let l_sum = (s0 + s1 + s2).max(1e-4);
+    let t_len = th.link.clamp(0.60 * knuckle_len, 1.65 * knuckle_len);
+    let l_scale = t_len / l_sum;
+    let p_mcp = add(t_base, scale(t_dir0, s0 * l_scale));
+    let p_ip = add(p_mcp, scale(t_dir0, s1 * l_scale));
+    let p_tip = add(p_ip, scale(t_dir_dist, s2 * l_scale));
+    let tr = (th.breadth * 0.50).clamp(0.14 * palm_hw, 0.36 * palm_hw);
+    let td = (th.depth * 0.50).clamp(0.12 * palm_hw, 0.34 * palm_hw);
+    let thumb_chain = DigitChain {
+        joints: [t_base, p_mcp, p_ip, p_tip],
+        radius_m: 0.5 * (tr + td),
+    };
+
+    // Knuckle ring centers for the 4 fingers (matching `p_knuck` in `build_arm_and_hand`).
+    let f_len = |idx: usize| hand.fingers[idx].from_wrist.clamp(knuckle_len * 0.78, knuckle_len * 1.12);
+    let along_col = [
+        f_len(0) * 0.98,
+        0.5 * (f_len(0) + f_len(1)),
+        0.5 * (f_len(1) + f_len(2)),
+        0.5 * (f_len(2) + f_len(3)),
+        f_len(3) * 0.96,
+    ];
+    let ht_kn = palm_thick * 0.88;
+    let mut kn_pal = [[0.0; 3]; 5];
+    let mut kn_dor = [[0.0; 3]; 5];
+    for i in 0..5 {
+        let u = 1.0 - 2.0 * (i as f64 / 4.0);
+        let base = add(sk.wrist, scale(h_ax, along_col[i]));
+        let dome = 1.0 - 0.16 * u * u;
+        let arch_dor = 0.20 * ht_kn * (1.0 - u * u);
+        let pal_pad = 0.08 * ht_kn * (1.0 - 0.5 * u * u);
+        kn_pal[i] = add(base, add(scale(h_fwd, palm_hw * u), scale(h_out, -(ht_kn * dome + pal_pad) + 0.34 * ht_kn)));
+        kn_dor[i] = add(base, add(scale(h_fwd, palm_hw * u), scale(h_out, ht_kn * dome + arch_dor + 0.34 * ht_kn)));
+    }
+    let mut digits = [thumb_chain; 5];
+    for fi in 0..4 {
+        let fg = &hand.fingers[fi];
+        let (st, ct) = dmath::sin_cos_deg(fg.turn.clamp(-14.0, 14.0));
+        let f_plane = unit(add(scale(h_ax, ct), scale(h_fwd, st)));
+        let flex_dir = |flex_deg: f64| -> D3 {
+            let (sf, cf) = dmath::sin_cos_deg(flex_deg);
+            unit(add(scale(f_plane, cf), scale(h_out, -sf)))
+        };
+        let ang_total = manus::REST_FINGER_CASCADE_DEG[fi];
+        let d0 = flex_dir(ang_total * 0.18);
+        let d1 = flex_dir(ang_total * 0.55);
+        let d2 = flex_dir(ang_total);
+        let q_mid = scale(add(add(kn_pal[fi], kn_pal[fi + 1]), add(kn_dor[fi + 1], kn_dor[fi])), 0.25);
+        let p_pip = add(q_mid, scale(d0, fg.segments[0]));
+        let p_dip = add(p_pip, scale(d1, fg.segments[1]));
+        let p_tip = add(p_dip, scale(d2, fg.segments[2]));
+        let rw0 = (fg.breadths[0] * 0.46).min(palm_hw * 0.225);
+        let rd0 = (fg.depths[0] * 0.48).min(palm_thick * 0.82);
+        digits[fi + 1] = DigitChain {
+            joints: [q_mid, p_pip, p_dip, p_tip],
+            radius_m: 0.5 * (rw0 + rd0),
+        };
+    }
+
+    let palm_center = add(sk.wrist, add(scale(h_ax, knuckle_len * 0.52), scale(h_out, 0.16 * palm_thick)));
+    HandFrame {
+        wrist: sk.wrist,
+        knuckle: sk.knuckle,
+        palm_center,
+        palmar: scale(h_out, -1.0),
+        radial: h_fwd,
+        distal: h_ax,
+        palm_half_width: palm_hw_raw,
+        digits,
+    }
+}
+
+/// Assigns smooth C2 phalanx LBS weights across every sculpted thumb/finger vertex on both hands
+/// when `style.hands == true`. Each digit's 3 phalanx bones sit at `[hand_base + side*15 + di*3 + 0..3]`.
+/// Only vertices carrying `hand_l` or `hand_r` weight are touched; every vertex's weights remain
+/// strictly normalized to sum to 255 with exact L/R symmetry.
+fn apply_hand_weights(
+    positions: &[V3],
+    hand_l: &HandFrame,
+    hand_base: usize,
+    joints: &mut [[u8; 4]],
+    weights: &mut [[u8; 4]],
+) {
+    let hand_r = hand_l.mirrored();
+    let total_bones = hand_base + HAND_BONE_COUNT;
+    let mut raw = vec![0.0f64; total_bones];
+
+    for (vi, &pos) in positions.iter().enumerate() {
+        let mut w_hl = 0.0f64;
+        let mut w_hr = 0.0f64;
+        for (&b, &w) in joints[vi].iter().zip(&weights[vi]) {
+            if b == BONE_HAND_L {
+                w_hl += f64::from(w) / 255.0;
+            } else if b == BONE_HAND_R {
+                w_hr += f64::from(w) / 255.0;
+            }
+        }
+        let (is_left, w_hand, hf, hand_bone, side_off) = if w_hl > 0.05 && w_hl >= w_hr {
+            (true, w_hl, hand_l, BONE_HAND_L as usize, 0usize)
+        } else if w_hr > 0.05 {
+            (false, w_hr, &hand_r, BONE_HAND_R as usize, 15usize)
+        } else {
+            continue;
+        };
+        let _ = is_left;
+        let p = [f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])];
+
+        // Find the closest digit chain to `p` (normalized by digit cross-section radius so thumb
+        // vs index webs partition cleanly without cross-digit bleed).
+        let mut best_di = 0usize;
+        let mut best_d_norm = f64::INFINITY;
+        let mut best_seg = 0usize;
+        let mut best_u = 0.0f64;
+        for di in 0..5 {
+            let dc = &hf.digits[di];
+            let rad = dc.radius_m.max(0.005);
+            for s in 0..3 {
+                let a = dc.joints[s];
+                let b = dc.joints[s + 1];
+                let ab = sub(b, a);
+                let l2 = dot(ab, ab).max(1e-12);
+                let t = (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0);
+                let q = add(a, scale(ab, t));
+                let d_norm = norm(sub(p, q)) / rad;
+                if d_norm < best_d_norm {
+                    best_d_norm = d_norm;
+                    best_di = di;
+                    best_seg = s;
+                    best_u = t;
+                }
+            }
+        }
+
+        // Vertices further than 2.15× digit radius from every digit chain stay 100% on `hand_l/r` (palm).
+        if best_d_norm > 2.15 {
+            continue;
+        }
+        let dc = &hf.digits[best_di];
+        // Continuous arc-length parameter along the 3-phalanx chain (0 at CMC/MCP, 1 at MCP/PIP,
+        // 2 at IP/DIP, 3 at tip), including slight signed projection behind joint 0 for smooth palm blend.
+        let s_param = if best_seg == 0 && best_u <= 1e-6 {
+            let ab = sub(dc.joints[1], dc.joints[0]);
+            let len = norm(ab).max(1e-6);
+            dot(sub(p, dc.joints[0]), ab) / (len * len)
+        } else {
+            best_seg as f64 + best_u
+        };
+        // Smooth C2 root transition across the knuckle web (`s_param` in `[-0.22, 0.22]`).
+        let root_lo = if best_di == 0 { -0.25 } else { -0.18 };
+        let root_hi = if best_di == 0 { 0.25 } else { 0.22 };
+        let alpha_digit = smoothstep_f64(root_lo, root_hi, s_param)
+            * (1.0 - smoothstep_f64(1.45, 2.15, best_d_norm));
+        if alpha_digit <= 1e-4 {
+            continue;
+        }
+
+        // Smooth C2 phalanx weights across the 3 joints (`0->1`, `1->2`, `2->3`) with ±0.24 phalanx blend.
+        let w12 = smoothstep_f64(0.76, 1.24, s_param);
+        let w23 = smoothstep_f64(1.76, 2.24, s_param);
+        let f0 = 1.0 - w12;
+        let f1 = w12 * (1.0 - w23);
+        let f2 = w23;
+
+        raw.fill(0.0);
+        for (&b, &w) in joints[vi].iter().zip(&weights[vi]) {
+            if w > 0 && (b as usize) < total_bones {
+                raw[b as usize] += f64::from(w) / 255.0;
+            }
+        }
+        let take = w_hand * alpha_digit;
+        raw[hand_bone] = (raw[hand_bone] - take).max(0.0);
+        let b0 = hand_base + side_off + best_di * 3;
+        raw[b0] += take * f0;
+        raw[b0 + 1] += take * f1;
+        raw[b0 + 2] += take * f2;
+
+        let (j, u) = quantize_weights_slice(&raw);
+        joints[vi] = j;
+        weights[vi] = u;
+    }
+}
+
+/// Populates `body.zones` (1:1 with `body.tris`) from each triangle's dominant bone weight,
+/// preserving `TAG_ORAL` -> [`AnatomicalZone::Oral`].
+fn assign_body_zones(body: &mut Shape, joints: &[[u8; 4]], weights: &[[u8; 4]], rig: &Rig) {
+    use crate::shape::{AnatomicalZone, TAG_ORAL, ZONE_NONE};
+    let bone_zones: Vec<u16> = rig
+        .bones
+        .iter()
+        .map(|b| AnatomicalZone::of_human_bone(&b.name).map_or(ZONE_NONE, AnatomicalZone::id))
+        .collect();
+    let mut zones = Vec::with_capacity(body.tris.len());
+    for (ti, tri) in body.tris.iter().enumerate() {
+        if body.tags.get(ti).copied() == Some(TAG_ORAL) {
+            zones.push(AnatomicalZone::Oral.id());
+            continue;
+        }
+        // Accumulate bone weights across the triangle's 3 vertices to pick the dominant zone.
+        let mut z_acc = [0u32; 32];
+        for &v in tri {
+            let vi = v as usize;
+            if let (Some(js), Some(ws)) = (joints.get(vi), weights.get(vi)) {
+                for (&b, &w) in js.iter().zip(ws) {
+                    if w == 0 {
+                        continue;
+                    }
+                    let zid = bone_zones.get(b as usize).copied().unwrap_or(ZONE_NONE);
+                    if (zid as usize) < z_acc.len() {
+                        z_acc[zid as usize] += u32::from(w);
+                    }
+                }
+            }
+        }
+        let mut best_z = ZONE_NONE;
+        let mut best_w = 0u32;
+        for (zid, &w) in z_acc.iter().enumerate() {
+            if w > best_w {
+                best_w = w;
+                best_z = zid as u16;
+            }
+        }
+        zones.push(best_z);
+    }
+    body.zones = zones;
+}
+
 // =================================================================================================
 // Morphed skeleton & landmark transfer
 
@@ -1649,14 +2007,23 @@ impl MorphedSkeleton {
     }
 
     /// Builds the default 19-bone rig (`figure::BONES` + bone 18 `"jaw"`).
+    #[allow(dead_code)]
     fn build_rig(&self, lm: &HeadLandmarks) -> Rig {
-        self.build_rig_opts(lm, true, false, false)
+        self.build_rig_opts(lm, true, false, false, None)
     }
 
     /// Builds the rig with optional `jaw` (19 bones), optional 10 base facial expression bones
-    /// beneath `head` (29 bones when `expressions == true`), and optional 12 additive full facial
-    /// bones (41 bones total when `expressions_full == true`).
-    fn build_rig_opts(&self, lm: &HeadLandmarks, include_jaw: bool, expressions: bool, expressions_full: bool) -> Rig {
+    /// beneath `head` (29 bones when `expressions == true`), optional 12 additive full facial
+    /// bones (41 bones total when `expressions_full == true`), and optional 30 articulated hand
+    /// bones (`+15` left + `+15` right when `hand_l.is_some()` -> 49/59/71 bones).
+    fn build_rig_opts(
+        &self,
+        lm: &HeadLandmarks,
+        include_jaw: bool,
+        expressions: bool,
+        expressions_full: bool,
+        hand_l: Option<&HandFrame>,
+    ) -> Rig {
         let f3 = |p: D3| [p[0] as f32, p[1] as f32, p[2] as f32];
         let mir = |p: D3| [-p[0], p[1], p[2]];
         let pt = |n: &str| lm.pt(n).unwrap_or(lm.head_origin);
@@ -1762,6 +2129,34 @@ impl MorphedSkeleton {
                     head: f3([0.0, stomion[1] - 0.010 * s, stomion[2] - 0.042 * s]),
                     tail: f3([0.0, stomion[1] - 0.005 * s, stomion[2] - 0.018 * s]),
                 });
+            }
+        }
+        if let Some(hl) = hand_l {
+            let hr = hl.mirrored();
+            for (suffix, hand_parent, hf) in [("l", BONE_HAND_L as usize, hl), ("r", BONE_HAND_R as usize, &hr)] {
+                for (di, dname) in DIGIT_NAMES.iter().enumerate() {
+                    let j = hf.digits[di].joints;
+                    let b1 = bones.len();
+                    bones.push(RigBone {
+                        name: format!("{dname}_1_{suffix}"),
+                        parent: Some(hand_parent),
+                        head: f3(j[0]),
+                        tail: f3(j[1]),
+                    });
+                    let b2 = bones.len();
+                    bones.push(RigBone {
+                        name: format!("{dname}_2_{suffix}"),
+                        parent: Some(b1),
+                        head: f3(j[1]),
+                        tail: f3(j[2]),
+                    });
+                    bones.push(RigBone {
+                        name: format!("{dname}_3_{suffix}"),
+                        parent: Some(b2),
+                        head: f3(j[2]),
+                        tail: f3(j[3]),
+                    });
+                }
             }
         }
         Rig { bones }
@@ -2077,6 +2472,7 @@ struct HalfBodyCage {
     mesh: BodyQuadMesh,
     pins: Vec<(usize, D3)>,
     seam_y_bounds: Vec<(usize, f64, f64)>,
+    hand_l: HandFrame,
 }
 
 /// Pre-compensates a limb station's target radius `r_mid` for 1-step vertical Catmull-Clark
@@ -2744,7 +3140,7 @@ fn build_half_body(
         tgid[10][5], tgid[10][4],
         tgid[9][4], tgid[8][4],
     ];
-    build_arm_and_hand(
+    let hand_l = build_arm_and_hand(
         &mut mesh,
         arm_r0,
         sk,
@@ -2758,7 +3154,7 @@ fn build_half_body(
         skin_c,
     );
 
-    Ok(HalfBodyCage { mesh, pins, seam_y_bounds })
+    Ok(HalfBodyCage { mesh, pins, seam_y_bounds, hand_l })
 }
 
 /// Emits a quad strip connecting two closed `N`-vertex limb rings with a clean longitudinal UV seam
@@ -3140,7 +3536,7 @@ fn build_arm_and_hand(
     wrist_r_raw: f64,
     palm_hw_raw: f64,
     skin_c: Rgba,
-) {
+) -> HandFrame {
     // Ring angles matching `arm_r0[0..10]` order:
     // (fwd_coeff along +Z, out_coeff along dorsal/lateral `+out`).
     const ARM_ANG: [f64; 10] = [
@@ -3453,6 +3849,7 @@ fn build_arm_and_hand(
         let fu1 = ARM_U0 + 0.042 + (ARM_U1 - ARM_U0 - 0.042) * ((fi + 1) as f64 / 4.0);
         extrude_quad_tube(mesh, fq, &rings, skin_c, hw, [fu0, fu1], [0.050, 0.020]);
     }
+    compute_hand_frame_l(sk, hand, palm_hw_raw, subdiv)
 }
 
 /// Replaces an open 4-vertex quad hole `base_q` (oriented outward CCW) with a cleanly inset root
