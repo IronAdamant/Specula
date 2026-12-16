@@ -274,6 +274,14 @@ fn render_multi_angle_head_captures() {
         let wire = clay::sheet_at(head, &[(0.0, 0.0), (35.0, 5.0)], 600, Some(&cage), None, c, 0.075);
         std::fs::write(out_dir.join(format!("wire_{file}")), png::encode_rgba8(wire.0, wire.1, &wire.2, Level::Fast)).expect("write face wire sheet");
     }
+    // The fairing's mask (FORM_MEND 3.4): the rest cage, plain skin in clay and every vertex the
+    // fairing holds (a feature's grid vertices, the pins, the rings and the caps) in orange.
+    for (file, lm) in [("mask_male.png", &lm_m), ("mask_female.png", &lm_f)] {
+        let cage = caput::build(lm, 0);
+        let cols = mask_colours(&cage);
+        let sheet = clay::sheet_painted(&cage.head, &cols, &cage.eyes, &[(0.0, 0.0), (35.0, 5.0), (90.0, 0.0), (180.0, 0.0), (60.0, -30.0), (0.0, 60.0)], 400, None, None, cage.head.bounds().center(), 0.13);
+        std::fs::write(out_dir.join(file), png::encode_rgba8(sheet.0, sheet.1, &sheet.2, Level::Fast)).expect("write mask sheet");
+    }
     // The face's expression bones on the whole body (FORM_MEND 3.3: `apply_expression_weights`
     // works from positions): at rest, a blink, a smile and the jaw open, front and three quarters.
     {
@@ -360,6 +368,43 @@ fn render_multi_angle_head_captures() {
     eprintln!("Wire sheet: {}", path.display());
 }
 
+/// Each vertex of a rest cage (`build(lm, 0)`) in clay where it is a grid vertex of plain skin
+/// (`caput::cage_zone`), in orange where the fairing holds it. The grid's row is read from the
+/// texture's `v` (`0.96 - 0.88 r / 30`) and its column from the distinct `u` on a forehead row.
+fn mask_colours(cage: &BuiltHead) -> Vec<[f32; 3]> {
+    const ROWS: usize = 31;
+    let row_v = |r: usize| 0.96 - 0.88 * (r as f64 / (ROWS - 1) as f64);
+    let mut us: Vec<f64> = Vec::new();
+    for t in &cage.head_tri_uvs {
+        for uv in t {
+            let (u, v) = (f64::from(uv[0]), f64::from(uv[1]));
+            if (v - row_v(ROWS - 3)).abs() < 1e-4 && u >= 0.5 - 1e-4 && !us.iter().any(|&x| (x - u).abs() < 1e-4) {
+                us.push(u);
+            }
+        }
+    }
+    us.sort_by(f64::total_cmp);
+    let mut cols = vec![[0.95f32, 0.50, 0.12]; cage.head.positions.len()];
+    for (t, tri) in cage.head.tris.iter().enumerate() {
+        for k in 0..3 {
+            // The mirrored half carries `1 - u`.
+            let (u, v) = (f64::from(cage.head_tri_uvs[t][k][0]), f64::from(cage.head_tri_uvs[t][k][1]));
+            let u = u.max(1.0 - u);
+            let r = ((0.96 - v) / 0.88 * (ROWS - 1) as f64).round();
+            if !(0.0..=(ROWS - 1) as f64).contains(&r) || (v - row_v(r as usize)).abs() > 1e-4 {
+                continue;
+            }
+            let Some(c) = us.iter().position(|&x| (x - u).abs() < 1e-4) else {
+                continue;
+            };
+            if caput::cage_zone(r as usize, c).is_none() {
+                cols[tri[k] as usize] = clay::CLAY;
+            }
+        }
+    }
+    cols
+}
+
 /// A CPU clay rasteriser for judging form (FORM_MEND 0): orthographic, one colour, smooth normals.
 mod clay {
     use specula_model::homo::caput::BuiltHead;
@@ -369,7 +414,7 @@ mod clay {
     /// `(azimuth, elevation)` in degrees: azimuth 0 looks at the face, 90 at the left (`+X`) side.
     pub const SIX_VIEWS: [(f32, f32); 6] = [(0.0, 0.0), (40.0, 8.0), (90.0, 0.0), (180.0, 0.0), (20.0, -55.0), (25.0, 60.0)];
 
-    const CLAY: [f32; 3] = [0.80, 0.70, 0.62];
+    pub const CLAY: [f32; 3] = [0.80, 0.70, 0.62];
     const BG: [u8; 3] = [38, 44, 56];
 
     struct Cam {
@@ -509,11 +554,16 @@ mod clay {
     /// [`sheet_at`] of a skin and its eyes (a whole body's, posed).
     #[allow(clippy::too_many_arguments, reason = "a test renderer's camera and its subjects")]
     pub fn sheet_shapes(skin: &Shape, eyes: &Shape, views: &[(f32, f32)], tile: u32, cage: Option<&BuiltHead>, rake: Option<V3>, c: V3, extent: f32) -> (u32, u32, Vec<u8>) {
+        sheet_painted(skin, &vec![CLAY; skin.positions.len()], eyes, views, tile, cage, rake, c, extent)
+    }
+
+    /// [`sheet_shapes`] with the skin's own colour at each vertex (`skin_cols`).
+    #[allow(clippy::too_many_arguments, reason = "a test renderer's camera and its subjects")]
+    pub fn sheet_painted(skin: &Shape, skin_cols: &[[f32; 3]], eyes: &Shape, views: &[(f32, f32)], tile: u32, cage: Option<&BuiltHead>, rake: Option<V3>, c: V3, extent: f32) -> (u32, u32, Vec<u8>) {
         let per_row = views.len().min(3) as u32;
         let rows = (views.len() as u32).div_ceil(per_row);
         let (sw, sh) = (tile * per_row, tile * rows);
         let mut out = vec![0u8; (sw * sh * 4) as usize];
-        let skin_cols = vec![CLAY; skin.positions.len()];
         let eye_cols: Vec<[f32; 3]> = eyes.colors.iter().map(|c| [c[0] * 0.9, c[1] * 0.9, c[2] * 0.9]).collect();
         for (vi, &(az, el)) in views.iter().enumerate() {
             let cam = Cam::new(c, az, el, extent, tile);
@@ -523,7 +573,7 @@ mod clay {
                 p.copy_from_slice(&[BG[0], BG[1], BG[2], 255]);
             }
             let mut zb = vec![f32::NEG_INFINITY; n];
-            raster(&cam, tile, &skin.positions, &skin.tris, &skin_cols, &mut fb, &mut zb, rake);
+            raster(&cam, tile, &skin.positions, &skin.tris, skin_cols, &mut fb, &mut zb, rake);
             raster(&cam, tile, &eyes.positions, &eyes.tris, &eye_cols, &mut fb, &mut zb, rake);
             if let Some(cg) = cage {
                 // A quad was split into triangles `2i` and `2i + 1`: its four edges are the two

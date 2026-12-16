@@ -223,6 +223,235 @@ pub(super) const fn open_half_quads() -> usize {
 /// Quads of the neck's bottom cap on a closed head's `+X` half.
 pub(super) const NECK_CAP_QUADS: usize = NECK_COLS - 3;
 
+/// The grid vertices that carry a feature's own form and that the cage's fairing holds still, by
+/// zone; `None` is plain skin (the forehead, the temple, the cheek, the jaw's side and its
+/// underside, the throat, the scalp, behind the ear and the nape). `r` is the grid's row
+/// and `c` its column on the `+X` half (on the neck's rows, `r < 3`, the neck's own column). Each
+/// zone is told by rows and columns (FORM_MEND 3.4, "plain skin carries no form narrower than six
+/// rings"):
+///
+/// - `"neck"`: the collar (welded to the torso column to column) and the middle of the neck (its
+///   measured girth): rows 0 and 1.
+/// - `"eye"`: the opening's ring (columns 3 to 7 on rows 20 and 22, the canthi on row 21) and the
+///   upper lid's shell on the ball (row 23, columns 4 to 6).
+/// - `"nose"`: its base, the nostrils' rows and its tip with the wing and its crease (rows 14 to 17,
+///   columns 0 to 4), its bridge and sides from the tip up to the sellion (rows 18 to 23, columns 0
+///   to 2) and its root under the glabella (row 24, columns 0 and 1).
+/// - `"lips"`: the sublabial row up to the philtrum (rows 7 to 13, columns 0 to 4) and the mouth's
+///   corner fan, the column outside the corner on the lips' rows (rows 8 to 12, column 5).
+/// - `"chin"`: the chin's breadth from the menton up to the sublabial row (rows 4 to 6, columns 0
+///   to 3; its middle, its side and its lower border are pinned landmarks).
+/// - `"ear"`: the ear's ring (rows 13 to 21, columns 12 to 14).
+/// - `"pin"`: every other grid vertex a landmark is pinned to (the glabella, the brow's inner end
+///   and peak, the orbit's rim, the gonion).
+pub fn cage_zone(r: usize, c: usize) -> Option<&'static str> {
+    if r < R_THROAT {
+        return Some("neck");
+    }
+    if r < NECK_ROWS {
+        return None;
+    }
+    let eye_ring = ((r == R_EYE_LO || r == R_EYE_UP) && (EYE_C0..=EYE_C1).contains(&c)) || (r == R_EYE && (EYE_C0..=EYE_C1).contains(&c));
+    let lid = r == R_SELLION && (EYE_C0 + 1..EYE_C1).contains(&c);
+    if eye_ring || lid {
+        return Some("eye");
+    }
+    if (EAR_R0..=EAR_R1).contains(&r) && (EAR_C0..=EAR_C1).contains(&c) {
+        return Some("ear");
+    }
+    // Column 4 on the nose's rows is the wing's crease (`CREASE_X`).
+    let nose = ((R_SUBNAS..=R_TIP).contains(&r) && c <= 4) || ((R_CHEEK..=R_SELLION).contains(&r) && c <= 2) || (r == R_ORBIT && c <= 1);
+    if nose {
+        return Some("nose");
+    }
+    if ((R_SUBLAB..=R_PHIL).contains(&r) && c <= CORNER_C) || ((R_LOWER..=R_UPPER).contains(&r) && c == CORNER_C + 1) {
+        return Some("lips");
+    }
+    if (R_MENTON..R_SUBLAB).contains(&r) && c < CORNER_C {
+        return Some("chin");
+    }
+    if [(R_BROW, 0), (R_BROW, 1), (R_BROW, 5), (R_ORBIT, 5), (R_MENTON, RING_C)].contains(&(r, c)) {
+        return Some("pin");
+    }
+    None
+}
+
+/// The cage's fairing (FORM_MEND 3.4, the lead's ruling of 2026-12-17): each vertex of plain skin
+/// moves along its normal this share of the way to the cubic through its four neighbours. On even
+/// spacing that is the filter `(-1, 4, 10, 4, -1) / 16`: it takes out a zigzag from one ring to the
+/// next whole, a quarter of a form four rings wide, a sixteenth of one six rings wide.
+const FAIR_SHARE: f64 = 0.375;
+/// Passes of the fairing, each along the columns and then along the rows (ESTIMATE of ours, by the
+/// cage probe's counts: `tests/cage_probe.rs`).
+pub(super) const FAIR_PASSES: usize = 0;
+/// No vertex moves more than this in all (m at a 230 mm head; ESTIMATE of ours): one that asks
+/// for more is not a zigzag but a step with a cause of its own, and is held where the form put it
+/// and listed ([`cage_fair_steps`](super::cage_fair_steps)).
+const FAIR_BOUND: f64 = 0.0015;
+
+fn cross(a: D3, b: D3) -> D3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// Whether the grid has a vertex at `(r, c)` (none inside the eye's or the ear's ring).
+fn grid_has(r: usize, c: usize) -> bool {
+    if r < NECK_ROWS {
+        return c < NECK_COLS;
+    }
+    let eye = r == R_EYE && c > EYE_C0 && c < EYE_C1;
+    let ear = r > EAR_R0 && r < EAR_R1 && c > EAR_C0 && c < EAR_C1;
+    c < COLS && !eye && !ear
+}
+
+/// The grid's lines for the fairing: the neck's columns under the head's ([`REDUCE`]) and the
+/// places a head column's line passes on the neck's rows where it has no vertex there.
+struct FairLines<'a> {
+    head_of_neck: [usize; NECK_COLS],
+    /// The point of the head's column `c` on the neck's row `r` (the grid as it stands).
+    neck_line: &'a dyn Fn(&[Vec<D3>], usize, usize) -> D3,
+}
+
+impl FairLines<'_> {
+    /// The point `k` steps from `(r, c)` along its column (`vertical`) or along its row; `None`
+    /// where the line ends (past the crown ring or the collar, or into the eye's or the ear's
+    /// opening). Across a midline a row's points are the mirror's; a head column's line runs on
+    /// down the neck's rows through the neck's own vertex where the column ends in one and
+    /// otherwise through the point of the neck's ring at its share of the reduction
+    /// (`neck_line`); a neck column's line runs on up the head's column it ends in.
+    fn at(&self, g: &[Vec<D3>], r: usize, c: usize, k: isize, vertical: bool) -> Option<D3> {
+        if vertical {
+            let rr = r as isize + k;
+            if rr < 0 || rr >= ROWS as isize {
+                return None;
+            }
+            let rr = rr as usize;
+            return match (r < NECK_ROWS, rr < NECK_ROWS) {
+                (true, true) => Some(g[rr][c]),
+                (true, false) => {
+                    let h = self.head_of_neck[c];
+                    grid_has(rr, h).then(|| g[rr][h])
+                }
+                (false, true) => Some((self.neck_line)(g, rr, c)),
+                (false, false) => grid_has(rr, c).then(|| g[rr][c]),
+            };
+        }
+        let n = if r < NECK_ROWS { NECK_COLS } else { COLS } as isize;
+        let cc = c as isize + k;
+        let (cc, mirror) = if cc < 0 {
+            (-cc, true)
+        } else if cc >= n {
+            (2 * (n - 1) - cc, true)
+        } else {
+            (cc, false)
+        };
+        let cc = cc as usize;
+        if !grid_has(r, cc) {
+            return None;
+        }
+        let p = g[r][cc];
+        Some(if mirror { [-p[0], p[1], p[2]] } else { p })
+    }
+
+    /// The surface's unit normal at `(r, c)` from its neighbours along its column and its row (one
+    /// side where the line ends); `None` where either line has no neighbour.
+    fn normal(&self, g: &[Vec<D3>], r: usize, c: usize) -> Option<D3> {
+        let p = g[r][c];
+        let tangent = |vertical: bool| -> Option<D3> {
+            match (self.at(g, r, c, -1, vertical), self.at(g, r, c, 1, vertical)) {
+                (Some(a), Some(b)) => Some(sub(b, a)),
+                (None, Some(b)) => Some(sub(b, p)),
+                (Some(a), None) => Some(sub(p, a)),
+                (None, None) => None,
+            }
+        };
+        let n = cross(tangent(true)?, tangent(false)?);
+        let l = norm(n);
+        (l > 1e-12).then(|| scale(n, 1.0 / l))
+    }
+}
+
+/// The cubic through four points (two before the vertex, two after) at their arc lengths `ts`
+/// from it (negative before), at the vertex: Lagrange's form.
+fn cubic_at_zero(pts: [D3; 4], ts: [f64; 4]) -> D3 {
+    let mut q = [0.0; 3];
+    for (i, (ti, pi)) in ts.iter().zip(pts.iter()).enumerate() {
+        let mut w = 1.0;
+        for (j, tj) in ts.iter().enumerate() {
+            if j != i {
+                w *= -tj / (ti - tj);
+            }
+        }
+        q = add(q, scale(*pi, w));
+    }
+    q
+}
+
+/// The cage's fairing (FORM_MEND 3.4, the lead's ruling of 2026-12-17: "plain skin carries no form
+/// narrower than six rings"), the last step of laying the grid. In each of `passes`, every vertex of
+/// plain skin ([`cage_zone`]) moves along its normal [`FAIR_SHARE`] of the way to the cubic through
+/// its four neighbours by arc length, first along its column and then along its row; every move
+/// of a sweep is computed from the places before it, and a held vertex takes part as a neighbour
+/// and does not move. A vertex whose line has no second neighbour on a side (by the crown ring, the
+/// collar, the eye's and the ear's openings) takes no move along that line. The half is faired
+/// with its mirror as the neighbours across each midline, so the whole head is faired mirrored. A
+/// vertex that would move more than `bound` in all is put back where the form put it and held, the
+/// fairing is done again, and the vertex is returned with its row, its column and the move it asked
+/// for (m), in the order found.
+fn fair_grid(gpos: &mut [Vec<D3>], passes: usize, bound: f64, lines: &FairLines) -> Vec<(usize, usize, f64)> {
+    let orig: Vec<Vec<D3>> = gpos.to_vec();
+    let mut steps: Vec<(usize, usize, f64)> = Vec::new();
+    loop {
+        let mut g = orig.clone();
+        let free = |r: usize, c: usize| grid_has(r, c) && cage_zone(r, c).is_none() && !steps.iter().any(|s| (s.0, s.1) == (r, c));
+        for _ in 0..passes {
+            for vertical in [true, false] {
+                let old = g.clone();
+                for (r, row) in g.iter_mut().enumerate() {
+                    for (c, slot) in row.iter_mut().enumerate() {
+                        if !free(r, c) {
+                            continue;
+                        }
+                        let at = |k: isize| lines.at(&old, r, c, k, vertical);
+                        let (Some(a2), Some(a1), Some(b1), Some(b2)) = (at(-2), at(-1), at(1), at(2)) else {
+                            continue;
+                        };
+                        let Some(n) = lines.normal(&old, r, c) else {
+                            continue;
+                        };
+                        let p = old[r][c];
+                        let ta1 = -norm(sub(p, a1));
+                        let tb1 = norm(sub(b1, p));
+                        let ts = [ta1 - norm(sub(a1, a2)), ta1, tb1, tb1 + norm(sub(b2, b1))];
+                        let q = cubic_at_zero([a2, a1, b1, b2], ts);
+                        let mut np = add(p, scale(n, FAIR_SHARE * dot(sub(q, p), n)));
+                        if c == 0 || c + 1 == old[r].len() {
+                            np[0] = 0.0;
+                        }
+                        *slot = np;
+                    }
+                }
+            }
+        }
+        let mut found: Vec<(usize, usize, f64)> = Vec::new();
+        for (r, row) in g.iter().enumerate() {
+            for (c, p) in row.iter().enumerate() {
+                let moved = norm(sub(*p, orig[r][c]));
+                if free(r, c) && moved > bound {
+                    found.push((r, c, moved));
+                }
+            }
+        }
+        if !found.is_empty() {
+            steps.extend(found);
+        } else {
+            for (dst, src) in gpos.iter_mut().zip(g) {
+                *dst = src;
+            }
+            return steps;
+        }
+    }
+}
+
 // =================================================================================================
 // Small numeric helpers
 
@@ -1223,6 +1452,11 @@ impl Form {
 /// forms (3.2), the eye's socket rings, the openable lips and closed oral pocket, the nostril,
 /// the ear lying back along the head, the crown cap and (when asked) the neck's bottom cap.
 pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_bottom: bool, cc_neck: bool) -> HalfHeadCage {
+    build_half_cage_with(lm, skin_c, lip_c, cap_neck_bottom, cc_neck, FAIR_PASSES)
+}
+
+/// [`build_half_cage`] with `fair_passes` passes of the fairing ([`fair_grid`]; `0`: none).
+fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_bottom: bool, cc_neck: bool, fair_passes: usize) -> HalfHeadCage {
     let pt = |n: &str| lm.req_pt(n);
     let menton = pt("head.face.menton");
     let head_h = (lm.vertex[1] - menton[1]).max(0.14 * lm.face_scale);
@@ -1645,6 +1879,31 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     gpos[R_EYE][EYE_C0] = eye_in;
     gpos[R_EYE][EYE_C1] = eye_out;
 
+    // --- The fairing (FORM_MEND 3.4): plain skin carries no form narrower than six rings. The
+    // last step of laying the grid: the weights above do not read the places, and everything
+    // below (the reductions' new vertices, the seam, the rings, the caps) is made from them.
+    // Where a head column has no vertex on a neck row (inside a reduction) its line passes the
+    // neck's ring at the column's share of the reduction, by azimuth, on the ring's own curve.
+    let neck_line = |g: &[Vec<D3>], r: usize, c: usize| -> D3 {
+        if let Some(j) = head_of_neck.iter().position(|&h| h == c) {
+            return g[r][j];
+        }
+        let j = head_of_neck.iter().rposition(|&h| h < c).unwrap_or(0);
+        let az = lerp(NECK_AZ[j], NECK_AZ[j + 1], (c - head_of_neck[j]) as f64 / REDUCE[j] as f64);
+        match r {
+            0 => {
+                let (bx, bz) = superellipse_pt(nb_rx, nb_rz, 2.0, az);
+                [bx, neck_bot_y, neck_z + bz]
+            }
+            1 => {
+                let (mx, mz) = superellipse_pt(r1_x, r1_z, 2.0, az);
+                [mx, neck_mid_y, z1 + mz]
+            }
+            _ => throat_pt(0.5 * (az + az_about_neck(g[R_SUB][c]))),
+        }
+    };
+    let fair_steps = fair_grid(&mut gpos, fair_passes, FAIR_BOUND * s, &FairLines { head_of_neck, neck_line: &neck_line });
+
     // --- Emit the grid's vertices with seam-clean UVs (u = 0.5 front midline .. 1.0 back). The
     // texture keeps the places the face's, the ring's and the cranium's columns had before the
     // side's columns came (sixteen equal steps); the side's columns divide the step from column 9
@@ -2047,5 +2306,13 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     let mut collar = [0usize; HEAD_COLLAR_COLS];
     collar.copy_from_slice(&gid[0]);
     debug_assert_eq!(mesh.quads.len(), open_half_quads() + if cap_neck_bottom { NECK_CAP_QUADS } else { 0 });
-    HalfHeadCage { mesh, pins, collar, seam_y_bounds }
+    HalfHeadCage {
+        mesh,
+        pins,
+        collar,
+        seam_y_bounds,
+        fair_steps,
+        #[cfg(test)]
+        grid: gpos,
+    }
 }

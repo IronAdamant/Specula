@@ -31,6 +31,7 @@ use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE, TAG_ORAL};
 
 mod rete;
 use rete::build_half_cage;
+pub use rete::cage_zone;
 
 /// Number of vertices along the `+X` half of the neck collar seam (front midline to back midline):
 /// the torso's neck columns (`forma.rs`), welded one to one.
@@ -1137,6 +1138,18 @@ struct HalfHeadCage {
     pins: Vec<(usize, D3)>,
     collar: [usize; HEAD_COLLAR_COLS],
     seam_y_bounds: Vec<(usize, f64, f64)>,
+    /// The grid vertices the fairing held at its bound: row, column and the move asked for (m).
+    fair_steps: Vec<(usize, usize, f64)>,
+    /// The grid's places after the fairing (`[row][column]`).
+    #[cfg(test)]
+    grid: Vec<Vec<D3>>,
+}
+
+/// The cage's fairing's steps for `lm`'s head (FORM_MEND 3.4): each grid vertex of plain skin that
+/// asked to move more than the fairing's bound, with its row, its column and the move it asked for
+/// (m); the fairing holds each where the form put it.
+pub fn cage_fair_steps(lm: &HeadLandmarks) -> Vec<(usize, usize, f64)> {
+    build_half_cage(lm, DEFAULT_SKIN, DEFAULT_LIP, true, false).fair_steps
 }
 
 /// Builds the `+X` half-head cage without the bottom neck cap so `homo::forma` welds its torso
