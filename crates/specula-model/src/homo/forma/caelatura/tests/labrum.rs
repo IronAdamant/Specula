@@ -235,6 +235,31 @@ pub(super) fn lip_at_leg_root(label: &str, body: &Body, level: u32) -> [Lip; 12]
         let text: Vec<String> = col.iter().map(|(n, (s, d))| format!("{n} s={s:6.1} d={d:6.1}")).collect();
         eprintln!("CAGE {label} L{level} k={k:2}: {}", text.join(" | "));
     }
+    // The trunk's level cut at the buttock's height (where the audit reads the hip's girth and
+    // the buttock's depth), the arms left out, beside what the pelvis's fit predicted.
+    {
+        let y = body.dimension("buttock_height").unwrap_or(0.0) / 1000.0 - man.drop;
+        let half = 0.62 * body.dimension("hip_breadth").unwrap_or(0.0) / 1000.0;
+        let mut cut: Vec<[f64; 2]> = Vec::new();
+        for t in triangles(&sd.mesh) {
+            for e in 0..3 {
+                let (a, b) = (pos[t[e]], pos[t[(e + 1) % 3]]);
+                if (a[1] - y) * (b[1] - y) < 0.0 {
+                    let s = (y - a[1]) / (b[1] - a[1]);
+                    let p = [a[0] + s * (b[0] - a[0]), a[2] + s * (b[2] - a[2])];
+                    if p[0].abs() <= half {
+                        cut.push(p);
+                    }
+                }
+            }
+        }
+        let (zmin, zmax) = cut.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+        eprintln!(
+            "CUT {label} L{level}: girth {:.4} depth {:.4} at y {y:.4}",
+            crate::homo::forma::hull_perimeter_2d(&cut),
+            zmax - zmin
+        );
+    }
     let worst = out.iter().map(|l| l.height_mm).fold(0.0f64, f64::max);
     eprintln!("LIP {label} L{level}: worst height {worst:.2} mm");
     out
