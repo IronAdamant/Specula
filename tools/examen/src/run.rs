@@ -200,17 +200,44 @@ mod tests {
         assert!(code == 0 && bytes.len() > 65_536 && bytes.trim_ascii_end().ends_with(b"}"), "exit {code}, {} bytes", bytes.len());
     }
 
+    /// What the waiter looks for among its arguments. To the test harness it is one more filter,
+    /// which names no test.
+    const WAITS: &str = "examen-run-waits-a-minute";
+
+    /// Waits a minute when this test binary was started by [`waiter`], and at once otherwise.
+    #[test]
+    fn the_waiter_waits_when_asked() {
+        if std::env::args().any(|a| a == WAITS) {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    /// A command that runs for a minute and needs nothing of the machine but this test binary:
+    /// the binary itself, started again with the waiter's name as its filter and [`WAITS`].
+    ///
+    /// It was `ping -n 60 127.0.0.1` on Windows until 2026-12-17. `ping` ends at once with 1
+    /// ("Unable to contact IP driver. General failure.") whenever it cannot open the IP driver,
+    /// and the test below then read a step that had ended by itself, `Code(1)`, where it wanted
+    /// one stopped at its limit: seventeen runs between 2026-12-14 and 2026-12-16, each with
+    /// that one line in the log it left. Why the driver could not be opened in those runs was
+    /// not found (`ping` answered from the same machine between them); the test no longer asks.
+    /// A waiter that ended by itself would still fail the test, with `Code(0)`.
+    fn waiter() -> Vec<String> {
+        let exe = std::env::current_exe().expect("the test binary has a path");
+        vec![exe.to_string_lossy().into_owned(), "run::tests::the_waiter_waits_when_asked".to_owned(), WAITS.to_owned(), "--test-threads=1".to_owned()]
+    }
+
     /// A step past its limit is stopped, and the run says so.
     #[test]
     fn a_run_past_its_limit_is_stopped() {
         let dir = scratch("limit");
-        let wait: &[&str] = if cfg!(windows) { &["ping", "-n", "60", "127.0.0.1"] } else { &["sleep", "60"] };
-        let cmd: Vec<String> = wait.iter().map(|s| (*s).to_owned()).collect();
+        let cmd = waiter();
+        let wait: Vec<&str> = cmd.iter().map(String::as_str).collect();
         let started = Instant::now();
         let ran = run(&cmd, &root(), &dir.join("w.log"), &[], Duration::from_secs(1));
-        assert_eq!(ran.exit, Exit::TimedOut);
+        assert_eq!(ran.exit, Exit::TimedOut, "the waiter's log: {}", ran.log);
         assert!(started.elapsed() < Duration::from_secs(45), "stopped, not waited for: {:?}", started.elapsed());
-        assert!(said(wait, &root(), Duration::from_secs(1)).is_none());
+        assert!(said(&wait, &root(), Duration::from_secs(1)).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
