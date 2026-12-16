@@ -975,6 +975,271 @@ fn section_table(mesh: &MeshData, floor: f32, stature: f32) -> String {
     out
 }
 
+/// FORM_MEND 2.1 / 2.5: what the shoulder, the armpit and the arm are judged on. Large orthographic
+/// clay views of the figure from the waist up (front, back, side, three quarters front and back,
+/// and from above), the left arm alone (front, outside, back, inside), and the numbers beside
+/// them: the level cuts from 0.55 to 0.92 of stature, and the arm's sections across its bones.
+#[test]
+fn forma_arm_visual_captures() {
+    let out_dir = capture_dir();
+    std::fs::create_dir_all(&out_dir).expect("create body capture dir");
+    let mut renderer = Renderer::new();
+    for sex in [Sex::Male, Sex::Female] {
+        let label = if sex == Sex::Male { "male" } else { "female" };
+        let man = typical_homo(sex);
+        let built = forma::build(&man, 1).expect("body");
+        let clay = clay_copy(&built.finalize(75.0));
+        let b = clay.bounds();
+        let stature = b.max[1] - b.min[1];
+        let zc = 0.5 * (b.min[2] + b.max[2]);
+        let d = 4.0f32;
+
+        // Waist up: centred at 0.76 of stature, 0.21 of stature above and below.
+        let c = [0.0f32, b.min[1] + 0.76 * stature, zc];
+        let half = 0.21 * stature;
+        let (w, h) = (560u32, 560u32);
+        let (s45, c45) = (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2);        let eyes: [[f32; 3]; 6] = [
+            [0.0, 0.0, d],              // front
+            [0.0, 0.0, -d],             // back
+            [d, 0.0, 0.0],              // side, from its left (+X)
+            [d * s45, 0.0, d * c45],    // three quarters front
+            [d * s45, 0.0, -d * c45],   // three quarters back
+            [0.0, d, 0.02 * d],         // from above (the front toward the bottom of the picture)
+        ];
+        let upper: Vec<Vec<u8>> = eyes
+            .iter()
+            .map(|o| renderer.render_form(&clay, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], c, w, h, true, half, specula_gpu::FormView::Clay))
+            .collect();
+        write_panels(&out_dir, &format!("upper_{label}_ortho.png"), &upper, w, h, "waist up: front back side 3/4-front 3/4-back above, clay, ortho");
+
+        // The left shoulder close: front, back, three quarters front and back, the outside, and
+        // from below into the armpit (the arm hides it from the front), 0.11 of stature each way.
+        let sh = built.rig.bones[BONE_UPPERARM_L as usize].head;
+        let sc = [sh[0] - 0.02, sh[1] - 0.04, sh[2]];
+        let close_eyes: [[f32; 3]; 6] = [
+            [0.0, 0.0, d],
+            [0.0, 0.0, -d],
+            [d * s45, 0.0, d * c45],
+            [d * s45, 0.0, -d * c45],
+            [d, 0.0, 0.0],
+            [d * 0.25, -d * 0.93, d * 0.27],
+        ];
+        let (cw, ch) = (480u32, 480u32);
+        let close: Vec<Vec<u8>> = close_eyes
+            .iter()
+            .map(|o| renderer.render_form(&clay, [sc[0] + o[0], sc[1] + o[1], sc[2] + o[2]], sc, cw, ch, true, 0.11 * stature, specula_gpu::FormView::Clay))
+            .collect();
+        write_panels(&out_dir, &format!("shoulder_{label}_ortho.png"), &close, cw, ch, "left shoulder close: front back 3/4-front 3/4-back outside below, clay, ortho");
+
+        // The left arm alone: the triangles whose three corners hang mostly from its bones.
+        let arm = arm_only(&clay);
+        let wr = built.rig.bones[BONE_FOREARM_L as usize].tail;
+        let mid = [0.5 * (sh[0] + wr[0]), 0.5 * (sh[1] + wr[1]), 0.5 * (sh[2] + wr[2])];
+        let ax = math3::normalize(math3::sub(wr, sh));
+        let out = math3::normalize(math3::cross([0.0, 0.0, 1.0], ax));
+        let half_a = 0.58 * math3::length(math3::sub(wr, sh));
+        let arm_eyes: [[f32; 3]; 4] = [
+            [0.0, 0.0, d],
+            [out[0] * d, out[1] * d, out[2] * d],
+            [0.0, 0.0, -d],
+            [-out[0] * d, -out[1] * d, -out[2] * d],
+        ];
+        let (aw, ah) = (360u32, 560u32);
+        let arm_panels: Vec<Vec<u8>> = arm_eyes
+            .iter()
+            .map(|o| renderer.render_form(&arm, [mid[0] + o[0], mid[1] + o[1], mid[2] + o[2]], mid, aw, ah, true, half_a, specula_gpu::FormView::Clay))
+            .collect();
+        write_panels(&out_dir, &format!("arm_{label}_ortho.png"), &arm_panels, aw, ah, "left arm alone: front outside back inside, clay, ortho");
+
+        let mut tsv = String::new();
+        let body = man.body();
+        for name in ["bideltoid_breadth", "biacromial_breadth", "chest_breadth", "chest_circumference", "biceps_circumference_flexed", "forearm_circumference_flexed", "wrist_circumference", "acromial_height", "stature"] {
+            tsv.push_str(&format!("# {name}\t{:.1} mm\n", body.dimension(name).unwrap_or(f64::NAN)));
+        }
+        tsv.push_str(&format!("# shoulder joint (mm)\t{:.0} {:.0} {:.0}\n", sh[0] * 1000.0, (sh[1] - b.min[1]) * 1000.0, sh[2] * 1000.0));
+        let fracs: Vec<f32> = (0..=74).map(|i| 0.55 + 0.005 * i as f32).collect();
+        tsv.push_str(&level_cuts(&clay, b.min[1], stature, &fracs));
+        tsv.push_str(&arm_sections(&clay, &built));
+        std::fs::write(out_dir.join(format!("upper_{label}.tsv")), tsv).expect("write upper TSV");
+    }
+}
+
+/// The triangles of `mesh` whose three corners carry at least half their weight on the left
+/// arm's bones (upper arm, forearm, hand): the arm alone, cut off below the armpit's ring.
+fn arm_only(mesh: &MeshData) -> MeshData {
+    let arm_w = |v: usize| -> u32 {
+        (0..4)
+            .filter(|&k| matches!(mesh.joints[v][k], j if j == BONE_UPPERARM_L || j == BONE_FOREARM_L || j == forma::BONE_HAND_L))
+            .map(|k| mesh.weights[v][k] as u32)
+            .sum()
+    };
+    let mut m = mesh.clone();
+    m.indices = mesh
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|t| t.iter().all(|&i| arm_w(i as usize) >= 128))
+        .flatten()
+        .copied()
+        .collect();
+    m.parts.clear();
+    m
+}
+
+/// Level cuts of `mesh` at each fraction of stature in `fracs`: the whole width, then each closed
+/// loop of the cut as its X and Z extent in millimetres, by X.
+fn level_cuts(mesh: &MeshData, floor: f32, stature: f32, fracs: &[f32]) -> String {
+    let mut out = String::from("y_frac\ty_mm\twhole_w_mm\tloops (x0 x1 w | z0 z1 d) mm\n");
+    for &frac in fracs {
+        let y = floor + frac * stature;
+        let (pts, segs) = plane_cut(mesh, [0.0, 1.0, 0.0], y, |_| true);
+        let loops = loops_of(&pts, &segs, |q| [q[0], q[2]]);
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for l in &loops {
+            lo = lo.min(l[0]);
+            hi = hi.max(l[1]);
+        }
+        let mut line = format!("{frac:.3}\t{:.0}\t{:.0}", (y - floor) * 1000.0, (hi - lo) * 1000.0);
+        for [x0, x1, z0, z1] in loops {
+            line.push_str(&format!("\t[{:.0} {:.0} {:.0} | {:.0} {:.0} {:.0}]", x0 * 1000.0, x1 * 1000.0, (x1 - x0) * 1000.0, z0 * 1000.0, z1 * 1000.0, (z1 - z0) * 1000.0));
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+/// The left arm cut across its bones (planes square to the upper arm, then to the forearm) every
+/// tenth of a bone: the section's extent toward the arm's outside (`out`, in the arm's plane with
+/// the body's front: the upper arm's breadth), its extent front to back (`fwd`: the upper arm's
+/// depth; the forearm's and the wrist's width, the hand resting with its thumb forward), their
+/// ratio, and the tight tape round it, in millimetres.
+fn arm_sections(mesh: &MeshData, built: &BuiltBody) -> String {
+    let arm = arm_only(mesh);
+    let mut out = String::from("bone\tt\tout_mm\tfwd_mm\tout/fwd\ttape_mm\n");
+    for (name, bi) in [("upper_arm", BONE_UPPERARM_L as usize), ("forearm", BONE_FOREARM_L as usize)] {
+        let (h, t) = (built.rig.bones[bi].head, built.rig.bones[bi].tail);
+        let ax = math3::normalize(math3::sub(t, h));
+        let side = math3::normalize(math3::cross([0.0, 0.0, 1.0], ax));
+        let fwd = math3::cross(ax, side);
+        for k in 0..=10 {
+            let tt = k as f32 / 10.0;
+            let p = math3::add(h, math3::scale(math3::sub(t, h), tt));
+            let (pts, _) = plane_cut(&arm, ax, math3::dot(ax, p), |_| true);
+            let near: Vec<[f32; 2]> = pts
+                .iter()
+                .map(|&q| {
+                    let r = math3::sub(q, p);
+                    [math3::dot(r, side), math3::dot(r, fwd)]
+                })
+                .filter(|q| q[0].hypot(q[1]) < 0.10)
+                .collect();
+            if near.len() < 3 {
+                out.push_str(&format!("{name}\t{tt:.1}\t-\t-\t-\t-\n"));
+                continue;
+            }
+            let (mut x0, mut x1, mut z0, mut z1) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+            for q in &near {
+                x0 = x0.min(q[0]);
+                x1 = x1.max(q[0]);
+                z0 = z0.min(q[1]);
+                z1 = z1.max(q[1]);
+            }
+            let (bw, dd) = ((x1 - x0) * 1000.0, (z1 - z0) * 1000.0);
+            out.push_str(&format!("{name}\t{tt:.1}\t{bw:.0}\t{dd:.0}\t{:.2}\t{:.0}\n", bw / dd.max(1e-3), hull_tape(&near) * 1000.0));
+        }
+    }
+    out
+}
+
+/// The points where the triangles of `mesh` that `keep` accepts cross the plane `n . p = off`,
+/// one point an edge, and the segments that join them within a triangle.
+fn plane_cut(mesh: &MeshData, n: V3, off: f32, keep: impl Fn([usize; 3]) -> bool) -> (Vec<V3>, Vec<(usize, usize)>) {
+    let mut ids: std::collections::BTreeMap<(u32, u32), usize> = std::collections::BTreeMap::new();
+    let mut pts: Vec<V3> = Vec::new();
+    let mut segs = Vec::new();
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let ix = tri.map(|k| k as usize);
+        if !keep(ix) {
+            continue;
+        }
+        let mut ends = Vec::with_capacity(2);
+        for e in 0..3 {
+            let (mut a, mut b) = (ix[e], ix[(e + 1) % 3]);
+            if a > b {
+                std::mem::swap(&mut a, &mut b);
+            }
+            let (da, db) = (math3::dot(n, mesh.positions[a]) - off, math3::dot(n, mesh.positions[b]) - off);
+            if da * db < 0.0 {
+                let id = *ids.entry((a as u32, b as u32)).or_insert_with(|| {
+                    let s = da / (da - db);
+                    pts.push(math3::add(mesh.positions[a], math3::scale(math3::sub(mesh.positions[b], mesh.positions[a]), s)));
+                    pts.len() - 1
+                });
+                ends.push(id);
+            }
+        }
+        if ends.len() == 2 {
+            segs.push((ends[0], ends[1]));
+        }
+    }
+    (pts, segs)
+}
+
+/// The closed loops of a cut (points joined by its segments), each as `[x0, x1, z0, z1]` of the
+/// 2D coordinates `to2` gives, sorted by `x0`.
+fn loops_of(pts: &[V3], segs: &[(usize, usize)], to2: impl Fn(V3) -> [f32; 2]) -> Vec<[f32; 4]> {
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parent: Vec<usize> = (0..pts.len()).collect();
+    for &(a, b) in segs {
+        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+        parent[ra] = rb;
+    }
+    let mut loops: std::collections::BTreeMap<usize, [f32; 4]> = std::collections::BTreeMap::new();
+    for (k, &p) in pts.iter().enumerate() {
+        let r = find(&mut parent, k);
+        let q = to2(p);
+        let e = loops.entry(r).or_insert([f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY]);
+        e[0] = e[0].min(q[0]);
+        e[1] = e[1].max(q[0]);
+        e[2] = e[2].min(q[1]);
+        e[3] = e[3].max(q[1]);
+    }
+    let mut list: Vec<[f32; 4]> = loops.into_values().collect();
+    list.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    list
+}
+
+/// The convex hull's perimeter of 2D points (a tight tape).
+fn hull_tape(pts: &[[f32; 2]]) -> f32 {
+    let mut s = pts.to_vec();
+    s.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    let cr = |o: [f32; 2], a: [f32; 2], b: [f32; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut hull: Vec<[f32; 2]> = Vec::new();
+    for pass in 0..2 {
+        let start = hull.len();
+        let iter: Box<dyn Iterator<Item = &[f32; 2]>> = if pass == 0 { Box::new(s.iter()) } else { Box::new(s.iter().rev()) };
+        for &p in iter {
+            while hull.len() >= start + 2 && cr(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop();
+    }
+    (0..hull.len()).map(|i| {
+        let (a, b) = (hull[i], hull[(i + 1) % hull.len()]);
+        (b[0] - a[0]).hypot(b[1] - a[1])
+    }).sum()
+}
+
 fn capture_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("SPECULA_BODY_CAPTURES") {
         return PathBuf::from(dir);
