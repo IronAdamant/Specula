@@ -1335,7 +1335,7 @@ pub fn sections_picture(measured: (&str, &Face), refs: &[(&str, &Face)]) -> Row 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// A closed figure extruded from a profile across x from `-reach` to `reach`: at each x the
@@ -1356,7 +1356,7 @@ mod tests {
             }
         }
         let id = |c: usize, i: usize| (c * m + i % m) as u32;
-        let mut push = |t: [u32; 3], want: [f64; 2], fig: &mut Figure| {
+        let push = |t: [u32; 3], want: [f64; 2], fig: &mut Figure| {
             let [a, b, c] = t.map(|i| fig.positions[i as usize]);
             let nrm = cross(sub(b, a), sub(c, a));
             let t = if nrm[2] * want[0] + nrm[1] * want[1] < 0.0 { [t[0], t[2], t[1]] } else { t };
