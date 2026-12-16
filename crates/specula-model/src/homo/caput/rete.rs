@@ -1325,13 +1325,17 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     let mut eye_ring2 = vec![0usize; n_eye];
     let mut eye_ring3 = vec![0usize; n_eye];
     // The lids hug the ball (FORM_MEND 3.2): the margin is a strip from the lid's skin (ring 0)
-    // straight in toward the ball's centre to the lid's inner edge, which stands off the ball by
-    // its clearance (ESTIMATE 1.6 mm: subdivision draws a ring in toward its axis, and the
-    // clearance read on the smooth skin must stay at least 0.8 mm); behind the lids the sac goes
-    // round the ball at 2.0 mm to the back pole, hidden by the ball. So the opening you see is the
-    // lids' own outline, and the iris does not stare out of a hole.
-    let r_lid = lm.eye_radius + 0.0016 * fs;
-    let r_sac = lm.eye_radius + 0.0020 * fs;
+    // straight in toward the ball's centre to the lid's inner edge. The strip is shallow (ESTIMATE
+    // 0.5 mm, and the edge at least 2.0 mm off the ball): subdivision draws the edge in toward the
+    // ball, a blink turns the lid on blended weights (a chord, about 0.9 mm further in), and the
+    // clearance read on the smooth skin must stay at least 0.8 mm through both (at 1.6 mm off the
+    // ball the edge read -0.2 mm at rest and -1.1 mm in a blink). Behind the lids the sac goes round
+    // the ball, hidden by it. So the opening you see is the lids' own outline, and the iris does not
+    // stare out of a hole.
+    let r_lid_min = lm.eye_radius + 0.0020 * fs;
+    // ESTIMATE: the hidden rings 6.5 mm off the ball (the ring under the lid 2.5 mm outside its edge, so that a blink's chord stays clear) (a cage ring at 45-degree steps lies about a
+    // tenth of its radius outside its smooth surface).
+    let r_back = lm.eye_radius + 0.0065 * fs;
     let on_ball = |r: f64, theta: f64, cs: f64, sn: f64| -> D3 {
         let (st, ct) = dmath::sin_cos_f64(theta);
         [eyec[0] + r * st * cs, eyec[1] + r * st * sn, eyec[2] + r * ct]
@@ -1344,17 +1348,24 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
         let (cs, sn) = (v0[0] / xy0, v0[1] / xy0);
         // The angle of the ring's own direction from the ball's axis.
         let theta0 = dmath::atan2_f64(xy0, v0[2]);
+        let r_lid = (norm(v0) - 0.0005 * fs).max(r_lid_min);
+        let r_sac = (r_lid + 0.0025 * fs).min(r_back);
         let p_lid = on_ball(r_lid, theta0, cs, sn);
         let c_lid = if k == canthus_in { lerp_c(skin_c, lip_c, 0.22) } else { lerp_c(skin_c, DEFAULT_SOCKET, 0.18) };
         eye_ring_lid[k] = mesh.push_vert(QVert::with_uv(p_lid, c_lid, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.25)));
-        let p_in = on_ball(r_sac, (theta0 + 0.45).min(1.95), cs, sn);
+        let theta_in = (theta0 + 0.45).min(1.95);
+        let p_in = on_ball(r_sac, theta_in, cs, sn);
         eye_ring_inner[k] = mesh.push_vert(QVert::with_uv(p_in, lerp_c(skin_c, DEFAULT_SOCKET, 0.52), [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.50)));
-        let p2 = on_ball(r_sac, 2.25, cs, sn);
+        // The hidden sac's two rings divide the arc from the inner ring to the back pole evenly
+        // (fixed angles left a quad of up to 84 degrees over the lids, whose smooth surface cut
+        // 3 mm into the ball), on a larger sphere (`r_back`) so that the smooth surface, which
+        // lies inside its cage, stays clear of the ball.
+        let p2 = on_ball(r_back, theta_in + (std::f64::consts::PI - theta_in) / 3.0, cs, sn);
         eye_ring2[k] = mesh.push_vert(QVert::with_uv(p2, DEFAULT_SOCKET, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.68)));
-        let p3 = on_ball(r_sac, 2.70, cs, sn);
+        let p3 = on_ball(r_back, theta_in + 2.0 * (std::f64::consts::PI - theta_in) / 3.0, cs, sn);
         eye_ring3[k] = mesh.push_vert(QVert::with_uv(p3, DEFAULT_SOCKET, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.84)));
     }
-    let eye_back = mesh.push_vert(QVert::with_uv([eyec[0], eyec[1], eyec[2] - r_sac], DEFAULT_SOCKET, [0.0, 1.0, 0.0], eye_uv_c));
+    let eye_back = mesh.push_vert(QVert::with_uv([eyec[0], eyec[1], eyec[2] - r_back], DEFAULT_SOCKET, [0.0, 1.0, 0.0], eye_uv_c));
     for k in 0..n_eye {
         let kn = (k + 1) % n_eye;
         mesh.push_quad([eye_ring0[k], eye_ring0[kn], eye_ring_lid[kn], eye_ring_lid[k]]);

@@ -344,9 +344,10 @@ fn the_brows_readings_over_the_forty() {
     // 0.005, least −4.89 and −5.27; at 40, `drop` 0, (1; −0.14) and (5; −1.17); at 40, `drop`
     // 0.005, least −5.14 and −6.17; at the default margin, `drop` 0.005, (0; 1.66) and (0; 1.03).
     // Each rounds to the text's figure; the counts at `drop` 0.005 at the two tops (20; 20: every
-    // body of the forty) are the coder's, 2026-12-10.
+    // body of the forty) are the coder's, 2026-12-10. R1 taken again (form mend, `FISSURE_DROP`: the
+    // upper lid a tenth of the fissure lower): 12.405 (29), 11.846 (28), where BR5 prints 11.37, 10.77.
     let want = [
-        "0 11.367 (29); 0 10.773 (28)",
+        "0 12.405 (29); 0 11.846 (28)",
         "0 6.656 (1); 0 6.031 (0)",
         "0 15.417 (1); 0 14.687 (0)",
         "0 7.992 (35); 0 5.793 (34)",
