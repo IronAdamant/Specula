@@ -1690,6 +1690,12 @@ pub(super) mod tests {
         let smooth = read_of(&extruded(&face_profile(true), 45.0, 0.5, &round));
         let got = value(&smooth, "level through pogonion: angle of the halves");
         assert!((got - 180.0).abs() < 1.0, "round chin {got}");
+        // A lopsided roof, 15 deg to the left (+x) and 30 to the right: the halves meet at
+        // 180 - 15 - 30 = 135, read from both sides (either side alone gives 150 or 120).
+        let tan30 = 30f64.to_radians().tan();
+        let lopsided = read_of(&extruded(&face_profile(true), 45.0, 0.5, &|x: f64| if x > 0.0 { x * tan15 } else { -x * tan30 }));
+        let got = value(&lopsided, "level through pogonion: angle of the halves");
+        assert!((got - 135.0).abs() < 1.0, "lopsided chin {got}");
     }
 
     #[test]
