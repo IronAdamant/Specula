@@ -854,6 +854,125 @@ fn forma_render_visual_captures() {
 
     let p_ortho = render_turnaround(&mut renderer, &mesh_m, true);
     write_sheet("body_ortho_spritesheet.png", &p_ortho, "Orthographic 2D sprite sheet front 3/4 profile back");
+
+    // FORM_MEND 0 / 2.3 / 2.4: large orthographic clay views (one colour, smooth normals) of the
+    // waist down and of the whole figure, front / side (+X, the left) / back / three quarters, and
+    // level cuts of the mesh (the silhouette's runs by height) written beside them as TSV.
+    for (label, mesh) in [("male", &mesh_m), ("female", &mesh_f)] {
+        let clay = clay_copy(mesh);
+        let b = clay.bounds();
+        let stature = b.max[1] - b.min[1];
+        let views = |r: &mut Renderer, cy: f32, half_h: f32, w: u32, h: u32, form: specula_gpu::FormView| -> Vec<Vec<u8>> {
+            let c = [0.0f32, b.min[1] + cy, 0.5 * (b.min[2] + b.max[2])];
+            let d = 4.0f32;
+            [[0.0, 0.0, d], [d, 0.0, 0.0], [0.0, 0.0, -d], [d * 0.62, 0.0, d * 0.78]]
+                .iter()
+                .map(|o| r.render_form(&clay, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], c, w, h, true, half_h, form))
+                .collect()
+        };
+        let (lw, lh) = (480u32, 720u32);
+        let legs = views(&mut renderer, 0.30 * stature, 0.32 * stature, lw, lh, specula_gpu::FormView::Clay);
+        write_panels(&out_dir, &format!("legs_{label}_ortho.png"), &legs, lw, lh, "waist down: front side back 3/4, clay, ortho");
+        let curv = views(&mut renderer, 0.30 * stature, 0.32 * stature, lw, lh, specula_gpu::FormView::Curvature);
+        write_panels(&out_dir, &format!("legs_{label}_curvature.png"), &curv, lw, lh, "waist down: front side back 3/4, curvature, ortho");
+        let (ww, wh) = (420u32, 720u32);
+        let whole = views(&mut renderer, 0.50 * stature, 0.53 * stature, ww, wh, specula_gpu::FormView::Clay);
+        write_panels(&out_dir, &format!("whole_{label}_ortho.png"), &whole, ww, wh, "whole figure: front side back 3/4, clay, ortho");
+        let tsv = section_table(&clay, b.min[1], stature);
+        std::fs::write(out_dir.join(format!("sections_{label}.tsv")), tsv).expect("write sections TSV");
+    }
+}
+
+/// A copy of `mesh` in one clay colour (no paint), for judging form.
+fn clay_copy(mesh: &MeshData) -> MeshData {
+    let mut m = mesh.clone();
+    for c in &mut m.colors {
+        *c = [196, 172, 156, 255];
+    }
+    m
+}
+
+fn write_panels(out_dir: &std::path::Path, name: &str, panels: &[Vec<u8>], pw: u32, ph: u32, desc: &str) {
+    let sheet = stitch_horizontal(panels, pw, ph);
+    let path = out_dir.join(name);
+    let bytes = png::encode_rgba8(pw * panels.len() as u32, ph, &sheet, Level::Fast);
+    std::fs::write(&path, bytes).expect("write PNG");
+    eprintln!("Screenshot: {} | {desc}", path.display());
+}
+
+/// Level cuts of a mesh from the floor to 0.60 of stature: at each height, the closed loops of
+/// the cut (segments joined where they share an edge's crossing point), each as its X and Z
+/// extent in millimetres, by X. Rows: `y/H  y_mm  [x0 x1 width | z0 z1 depth]...`.
+fn section_table(mesh: &MeshData, floor: f32, stature: f32) -> String {
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut out = String::from("y_frac\ty_mm\tloops (x0 x1 w | z0 z1 d) mm\n");
+    for i in 1..=60 {
+        let frac = i as f32 * 0.01;
+        let y = floor + frac * stature;
+        let mut ids: std::collections::BTreeMap<(u32, u32), usize> = std::collections::BTreeMap::new();
+        let mut pts: Vec<[f32; 2]> = Vec::new();
+        let mut segs: Vec<(usize, usize)> = Vec::new();
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let p = tri.map(|k| mesh.positions[k as usize]);
+            let mut ends = Vec::with_capacity(2);
+            for e in 0..3 {
+                let (mut a, mut b) = (p[e], p[(e + 1) % 3]);
+                if (a[1] - y) * (b[1] - y) < 0.0 {
+                    // One order for an edge, whichever triangle meets it, so both find one point.
+                    if (a[1], a[0], a[2]) > (b[1], b[0], b[2]) {
+                        std::mem::swap(&mut a, &mut b);
+                    }
+                    let t = (y - a[1]) / (b[1] - a[1]);
+                    let q = [a[0] + t * (b[0] - a[0]), a[2] + t * (b[2] - a[2])];
+                    let id = *ids.entry((q[0].to_bits(), q[1].to_bits())).or_insert_with(|| {
+                        pts.push(q);
+                        pts.len() - 1
+                    });
+                    ends.push(id);
+                }
+            }
+            if ends.len() == 2 {
+                segs.push((ends[0], ends[1]));
+            }
+        }
+        let mut parent: Vec<usize> = (0..pts.len()).collect();
+        for &(a, b) in &segs {
+            let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+            parent[ra] = rb;
+        }
+        let mut loops: std::collections::BTreeMap<usize, [f32; 4]> = std::collections::BTreeMap::new();
+        for k in 0..pts.len() {
+            let r = find(&mut parent, k);
+            let e = loops.entry(r).or_insert([f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY]);
+            e[0] = e[0].min(pts[k][0]);
+            e[1] = e[1].max(pts[k][0]);
+            e[2] = e[2].min(pts[k][1]);
+            e[3] = e[3].max(pts[k][1]);
+        }
+        let mut list: Vec<[f32; 4]> = loops.into_values().collect();
+        list.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut line = format!("{frac:.2}\t{:.0}", (y - floor) * 1000.0);
+        for [x0, x1, z0, z1] in list {
+            line.push_str(&format!(
+                "\t[{:.0} {:.0} {:.0} | {:.0} {:.0} {:.0}]",
+                x0 * 1000.0,
+                x1 * 1000.0,
+                (x1 - x0) * 1000.0,
+                z0 * 1000.0,
+                z1 * 1000.0,
+                (z1 - z0) * 1000.0
+            ));
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
 }
 
 fn capture_dir() -> PathBuf {
@@ -904,6 +1023,22 @@ impl Renderer {
 
     #[allow(clippy::too_many_arguments)]
     fn render(&mut self, mesh: &MeshData, eye: V3, target: V3, w: u32, h: u32, ortho: bool, ortho_half_h: f32) -> Vec<u8> {
+        self.render_form(mesh, eye, target, w, h, ortho, ortho_half_h, specula_gpu::FormView::World)
+    }
+
+    /// As [`Renderer::render`], in one of the GPU's form views (clay: a light that comes with the
+    /// camera, so the back is lit as the front; curvature: grooves dark, ridges light).
+    #[allow(clippy::too_many_arguments)]
+    fn render_form(&mut self, mesh: &MeshData, eye: V3, target: V3, w: u32, h: u32, ortho: bool, ortho_half_h: f32, form: specula_gpu::FormView) -> Vec<u8> {
+        if form != specula_gpu::FormView::World {
+            if let Some(gpu) = self.gpu.as_mut() {
+                // A form view's pipelines are built on a worker when asked for (a join, not a deadline).
+                if !gpu.pipeline_variants().form {
+                    gpu.request_form_pipelines();
+                    let _ = gpu.wait_for_pipelines();
+                }
+            }
+        }
         let aspect = w as f32 / h as f32;
         let view = look_at_rh(eye, target, [0.0, 1.0, 0.0]);
         let proj = if ortho {
@@ -930,6 +1065,8 @@ impl Renderer {
                         clear_color: [0.16, 0.19, 0.24, 1.0],
                         draws: &draws,
                         reverse_z: false,
+                        form,
+                        form_scale: 0.05,
                         ..Default::default()
                     },
                 );
