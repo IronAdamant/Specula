@@ -32,6 +32,8 @@ use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE};
 
 /// The relief: the body's second stage, after subdivision (FORM_MEND_RELIEF).
 mod caelatura;
+/// The pelvis's handles: monotone curves in height and the sizes a patch of the cage gives.
+mod coxa;
 
 /// 19-bone rig indices (`figure::BONES` 0..18 + jaw 18).
 pub const BONE_COUNT: usize = 19;
@@ -2386,31 +2388,6 @@ fn torso_ring_girth(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], subd
     hull_perimeter_2d(&sub_pts)
 }
 
-/// Predicts where the front (+Z) and the back (−Z) of a torso row (`cur`, between `prev` and
-/// `next`) lie after Catmull-Clark `subdiv`, with the same stencil as [`torso_ring_girth`]:
-/// `(front, back)`, the greatest and the least `z` of the subdivided ring's points.
-fn torso_ring_front_back(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], subdiv: u32) -> (f64, f64) {
-    let mut v = [0.0f64; COLS];
-    for c in 0..COLS {
-        v[c] = if subdiv == 0 { cur[c][2] } else { 0.125 * prev[c][2] + 0.75 * cur[c][2] + 0.125 * next[c][2] };
-    }
-    let (mut front, mut back) = (f64::MIN, f64::MAX);
-    for c in 0..COLS {
-        // The ring is mirrored at both midline columns, so a midline column's neighbours on
-        // either side are its one neighbour.
-        let (cm, cp) = (if c == 0 { 1 } else { c - 1 }, if c == COLS - 1 { COLS - 2 } else { c + 1 });
-        let mut zs = [v[c], 0.5 * (v[c] + v[cp])];
-        if subdiv > 0 {
-            zs[0] = 0.125 * v[cm] + 0.75 * v[c] + 0.125 * v[cp];
-        }
-        for z in zs {
-            front = front.max(z);
-            back = back.min(z);
-        }
-    }
-    (front, back)
-}
-
 /// The torso's column azimuths (degrees from the front, `c = 0`, round the `+X` side to the back,
 /// `c = 10`), as [`build_half_body`] lays every row.
 const TORSO_AZ: [f64; COLS] = [0.0, 15.0, 29.0, 44.0, 60.0, 77.0, 92.0, 108.0, 126.0, 152.0, 180.0];
@@ -3336,74 +3313,185 @@ fn build_half_body(
         }
     }
 
-    // 1) Exact 2-pass Catmull-Clark subdivided girth fitting on hip (1) and waist (4).
+    // The crotch's saddle (section 3 below) and the leg's measured girths, which the pelvis's fit
+    // reads through the thigh's first rings.
+    let cr_f: D3 = [0.0, y_crotch + 0.005 * s_h, seat_rz * 0.74];
+    let cr_m: D3 = [0.0, y_crotch, 0.0];
+    let cr_b: D3 = [0.0, y_crotch + 0.008 * s_h, -seat_rz * 0.38];
+    let th_f: D3 = [inner_x, y_crotch + 0.007 * s_h, seat_rz * 0.78];
+    let th_m: D3 = [inner_x, y_crotch + 0.002 * s_h, 0.0];
+    let th_b: D3 = [inner_x, y_crotch + 0.010 * s_h, -seat_rz * 0.46];
+    let thigh_bone = man.bones.iter().find(|b| b.name == "thigh_l");
+    let t_furrow = thigh_bone
+        .and_then(|b| b.stations.iter().find(|s| s.what == "thigh").map(|s| s.t))
+        .unwrap_or(0.18)
+        .clamp(0.08, 0.35);
+    let t_lower = thigh_bone
+        .and_then(|b| b.stations.iter().find(|s| s.what == "knee (lower thigh)").map(|s| s.t))
+        .unwrap_or(0.76)
+        .clamp(0.62, 0.86);
+    let thigh_r_raw = round("thigh_circumference")? * style.limb_slender;
+    let lower_thigh_r_raw = round("lower_thigh_circumference")? * style.limb_slender;
+    let calf_r_raw = round("calf_circumference")? * style.limb_slender;
+    let ankle_r_raw = round("ankle_circumference")? * style.limb_slender;
+    let malleoli_rx_raw = dim("bimalleolar_breadth")? * 0.5 * style.limb_slender;
+
+    // 1) The waist's girth (MEASURED), fitted on row 4 as subdivided between rows 3 and 5, row 3
+    // moved by a third of its factor.
     let scale_row = |row: &mut [D3; COLS], z_mid: f64, k: f64| {
         for p in row.iter_mut() {
             p[0] *= k;
             p[2] = z_mid + (p[2] - z_mid) * k;
         }
     };
-    // The hip's side, which row 0 and the thigh's top reach out to (FORM_MEND 2.3), is no
-    // further out than 1.03 of the MEASURED half hip: rows 1 and 2 at the side lie above the
-    // hip's measured height and are as broad as the hip girth makes them (on narrow hips
-    // up to 12 % past the breadth), and the hip breadth is read as the most across from the
-    // crotch up to that height.
-    const HIP_SIDE_MAX: f64 = 1.03;
-    let row0_z: [f64; COLS] = std::array::from_fn(|c| tpos[0][c][2]);
     for _ in 0..3 {
-        // The buttock's depth (MEASURED `buttock_depth`) at the seat's row: the row under it is
-        // the leg's first ring, much shallower behind, and subdivision draws the seat's back in
-        // toward it. The back columns are set further back by what subdivision takes away,
-        // so the depth holds after it (the cleft's column and the buttock's middle in full, the
-        // outer back corner by half, so the corner stays round).
-        if seat_room < 1.0 {
-            // A buttock measured low (see `seat_room`): behind, row 0 is drawn back toward the
-            // seat's row, so the seat's depth reaches down toward where it is measured.
-            for c in 8..COLS {
-                tpos[0][c][2] = row0_z[c] + (tpos[1][c][2] - row0_z[c]).min(0.0) * (1.0 - seat_room);
-            }
-            // And in front, at the midline (the pubis), forward toward it.
-            tpos[0][0][2] = row0_z[0] + (tpos[1][0][2] - row0_z[0]).max(0.0) * (1.0 - seat_room);
-        }
-        // FORM_MEND 2.3: at the side, the leg's first ring (row 0, lifted there toward the hip's
-        // row) reaches out as far as the hip, so from the front the outline runs from the hip
-        // into the thigh with no waist at the groin's row (it lay 3 % of the half hip inside:
-        // the hip girth's fit widens rows 1 and 2, and row 0 only a third as much). ESTIMATE:
-        // how much of the difference each column takes, all of it at the side, less toward the
-        // groin in front and the buttock behind.
-        const ROW0_OUT: [f64; COLS] = [0.0, 0.0, 0.0, 0.5, 0.85, 1.0, 1.0, 0.6, 0.2, 0.0, 0.0];
-        let hip_out = tpos[1].iter().chain(tpos[2].iter()).fold(0.0f64, |m, p| m.max(p[0])).min(HIP_SIDE_MAX * hip_rx);
-        let row0_out = tpos[0].iter().fold(0.0f64, |m, p| m.max(p[0]));
-        if row0_out > 1e-9 && hip_out > row0_out {
-            let k = hip_out / row0_out - 1.0;
-            for (c, p) in tpos[0].iter_mut().enumerate() {
-                p[0] *= 1.0 + k * ROW0_OUT[c];
-            }
-        }
-        let (front, back) = torso_ring_front_back(&tpos[0], &tpos[1], &tpos[2], subdiv);
-        let want_back = front - 2.0 * seat_rz;
-        let shift = (want_back - back) / 0.75;
-        for (c, p) in tpos[1].iter_mut().enumerate().skip(7) {
-            p[2] += shift * if c == 7 { 0.5 } else { 1.0 };
-        }
-        for &(r, target, lo_k, hi_k) in &[
-            (1usize, target_hip_girth, 0.96f64, 1.12f64),
-            (4usize, target_waist_girth, 0.94f64, 1.14f64),
-        ] {
-            let got = torso_ring_girth(&tpos[r - 1], &tpos[r], &tpos[r + 1], subdiv);
-            if got > 1e-6 {
-                let k = (target / got).clamp(lo_k, hi_k);
-                scale_row(&mut tpos[r], row_z_off[r], k);
-                let k_nb = 1.0 + 0.35 * (k - 1.0);
-                if r == 1 {
-                    scale_row(&mut tpos[0], row_z_off[0], k_nb);
-                    scale_row(&mut tpos[2], row_z_off[2], k_nb);
-                } else if r == 4 {
-                    scale_row(&mut tpos[3], row_z_off[3], k_nb);
-                }
-            }
+        let got = torso_ring_girth(&tpos[3], &tpos[4], &tpos[5], subdiv);
+        if got > 1e-6 {
+            let k = (target_waist_girth / got).clamp(0.94, 1.14);
+            scale_row(&mut tpos[4], row_z_off[4], k);
+            scale_row(&mut tpos[3], row_z_off[3], 1.0 + 0.35 * (k - 1.0));
         }
     }
+
+    // 2) The pelvis (FORM_MEND_RELIEF, the lead's rulings 12 to 14). Three sizes meet at the
+    // buttock's level, all MEASURED: the hip's breadth (the most across from the crotch up to the
+    // hip's height), the buttock's depth and the hip's girth (at the buttock's height). Each is held
+    // by one number of the section there and by nothing else: the breadth by the half-breadth
+    // (`kh`), the depth by the depth before and behind the axis together (`kd`; the split is the
+    // seat's row's own), the girth by the fullness between them (`fill`, the section's exponent:
+    // the columns between the side and the front and between the side and the back move along
+    // their own directions), by halving inside `FILL`. What the fullness cannot reach is left as an
+    // error the audit shows, never made up by the breadth or the depth. The sizes are read on the
+    // cage as it is subdivided (`coxa::sizes`), with the thigh's first rings under it as the leg
+    // lays them. (They were fitted by scaling row 1 alone for the girth and moving its back alone
+    // for the depth, and row 0 was pushed out toward the hip by a factor of its own: the lip.)
+    const HIP_SIDE_MAX: f64 = 1.03;
+    // ESTIMATE: the fullness's range, a superellipse's exponent: from a section a little more
+    // pointed than an ellipse at the diagonals to a rounded box (the old fit's clamp, 2 to 4, with
+    // room under it for narrow hips whose girth asks less than an ellipse).
+    const FILL: [f64; 2] = [1.7, 4.0];
+    let y_bh = sk.trunk_y(posed_y("buttock_height")?).max(y_crotch + 0.004 * s_h);
+    let y_hip_meas = sk.trunk_y(posed_y("hip_height")?);
+    let (h_rx, h_rzf, h_rzb, _, h_zoff) = row_spec(1);
+    // The section at the buttock's level, as the seat's row lays it, with its three handles.
+    let hip_sec = |kh: f64, kd: f64, fill: f64| -> [[f64; 2]; COLS] {
+        std::array::from_fn(|c| {
+            let az = AZ[c];
+            let (rx, rz) = (kh * h_rx, kd * if az <= 90.0 { h_rzf } else { h_rzb });
+            let (mut x, mut z) = superellipse_pt(rx, rz, fill, az);
+            if c == 0 || c == COLS - 1 {
+                x = 0.0;
+            }
+            if (7..=9).contains(&c) {
+                // The buttocks' columns across the pelvis by breadth, as the rows are laid.
+                let xt = BACK_X[c];
+                let pw = |v: f64, e: f64| if v <= 1e-12 { 0.0 } else { dmath::exp_f64(dmath::ln_f64(v) * e) };
+                let z_sq = pw(1.0 - pw(xt, fill), 1.0 / fill);
+                let z_el = (1.0 - xt * xt).max(0.0).sqrt();
+                x = xt * rx;
+                z = -rz * (z_sq + (z_el - z_sq) * BACK_ROUND[c]) - kd * glute_amp * [0.1, 1.0, 0.75][c - 7];
+            }
+            z += h_zoff;
+            if c == COLS - 1 {
+                z += 0.55 * glute_amp + 0.20 * seat_rz;
+            }
+            [x, z]
+        })
+    };
+    // The leg's first ring (its inner places beside the crotch, then row 0 from the back round to
+    // the front, as `leg_r0` below), and the thigh's first two rings the leg lays under it.
+    let leg_r0_pos = |row0: &[D3; COLS]| -> [D3; 12] {
+        std::array::from_fn(|k| match k {
+            0 => th_f,
+            1 => th_m,
+            2 => th_b,
+            _ => row0[12 - k],
+        })
+    };
+    let plan_leg = |row0: &[D3; COLS], hip_x: f64| -> [[D3; 12]; 2] {
+        let mut m = BodyQuadMesh::default();
+        let r0p = leg_r0_pos(row0);
+        let ids: [usize; 12] = std::array::from_fn(|k| m.push_vert(BVert::new_uv(r0p[k], skin_c, &[(BONE_HIPS, 1.0)], [0.0, 0.0])));
+        let (_, top) = build_leg_and_foot(
+            &mut m, ids, sk, foot, y_crotch, hip_x, s_h, t_furrow, t_lower, subdiv, thigh_r_raw, lower_thigh_r_raw, calf_r_raw, ankle_r_raw,
+            malleoli_rx_raw, inner_x, skin_c,
+        );
+        top.map(|ring| ring.map(|i| m.verts[i].pos))
+    };
+    // The patch the sizes are read on: the thigh's first two rings (a third under them only to
+    // hold them), rows 0 to 5; under the midline columns, the crotch's points.
+    let patch = |tp: &[[D3; COLS]; TORSO_ROWS], legs: &[[D3; 12]; 2]| -> [[D3; COLS]; 9] {
+        let leg = |i: usize| -> [D3; COLS] {
+            std::array::from_fn(|c| match c {
+                0 => if i == 0 { cr_f } else { cr_m },
+                10 => if i == 0 { cr_b } else { cr_m },
+                _ => legs[i][12 - c],
+            })
+        };
+        let (t0, t1) = (leg(0), leg(1));
+        let t2: [D3; COLS] = std::array::from_fn(|c| std::array::from_fn(|i| 2.0 * t1[c][i] - t0[c][i]));
+        [t2, t1, t0, tp[0], tp[1], tp[2], tp[3], tp[4], tp[5]]
+    };
+    // Each column of rows 0 to 2 (rows 1 and 2 at the midlines; row 0's midlines are the crotch's)
+    // follows one curve in height (ruling 13): a monotone cubic in its `x` and in its `z` through
+    // the thigh's second and first rings (as the leg lays them), the section at the buttock's level
+    // and rows 3 and 4, and every row between samples it at its own height. No row has a factor, a
+    // shift or a profile of its own, so none stands proud of its neighbours.
+    let row_y: [[f64; COLS]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| tpos[r][c][1]));
+    let lay = |tp: &mut [[D3; COLS]; TORSO_ROWS], legs: &[[D3; 12]; 2], kh: f64, kd: f64, fill: f64| {
+        let s = hip_sec(kh, kd, fill);
+        for c in 0..COLS {
+            let midline = c == 0 || c == COLS - 1;
+            let mut knots: Vec<D3> = Vec::with_capacity(5);
+            if midline {
+                knots.push([tp[0][c][1], tp[0][c][0], tp[0][c][2]]);
+            } else {
+                for p in [legs[1][12 - c], legs[0][12 - c]] {
+                    knots.push([p[1], p[0], p[2]]);
+                }
+            }
+            knots.push([y_bh, s[c][0], s[c][1]]);
+            for r in [3usize, 4] {
+                knots.push([tp[r][c][1], tp[r][c][0], tp[r][c][2]]);
+            }
+            let (mut ys, mut xs, mut zs) = (Vec::with_capacity(5), Vec::with_capacity(5), Vec::with_capacity(5));
+            for k in knots {
+                if ys.last().is_none_or(|&l: &f64| k[0] > l + 1e-6) {
+                    ys.push(k[0]);
+                    xs.push(k[1]);
+                    zs.push(k[2]);
+                }
+            }
+            for r in if midline { 1..=2 } else { 0..=2 } {
+                let y = row_y[r][c];
+                tp[r][c][0] = coxa::monotone_cubic(&ys, &xs, y);
+                tp[r][c][2] = coxa::monotone_cubic(&ys, &zs, y);
+            }
+        }
+    };
+    let (mut kh, mut kd, mut fill) = (1.0f64, 1.0f64, p_hip.clamp(FILL[0], FILL[1]));
+    // The thigh's top reaches out to the section's half-breadth there (FORM_MEND 2.3), no further
+    // than 1.03 of the MEASURED half hip.
+    let hip_x_at = |kh: f64, kd: f64, fill: f64| hip_sec(kh, kd, fill).iter().fold(0.0f64, |m, p| m.max(p[0])).min(HIP_SIDE_MAX * hip_rx);
+    let hip_x_leg = hip_x_at(kh, kd, fill);
+    let legs = plan_leg(&tpos[0], hip_x_leg);
+    let size_of = |tp: &[[D3; COLS]; TORSO_ROWS]| coxa::sizes(&patch(tp, &legs), subdiv.min(2), y_bh, y_crotch, y_hip_meas);
+    for _ in 0..3 {
+        let mut tp = tpos;
+        kh = coxa::bisect(0.85, 1.15, |k| {
+            lay(&mut tp, &legs, k, kd, fill);
+            size_of(&tp).breadth >= 2.0 * hip_rx
+        });
+        kd = coxa::bisect(0.80, 1.25, |k| {
+            lay(&mut tp, &legs, kh, k, fill);
+            size_of(&tp).depth >= 2.0 * seat_rz
+        });
+        fill = coxa::bisect(FILL[0], FILL[1], |f| {
+            lay(&mut tp, &legs, kh, kd, f);
+            size_of(&tp).girth >= target_hip_girth
+        });
+    }
+    lay(&mut tpos, &legs, kh, kd, fill);
 
     // 2) FORM_MEND 2.2, the chest's section (`chest_rule`), solved on the finished section: row 7
     // is the chest wall (a superellipse of the body's own waist exponent, as deep in front as
@@ -3595,12 +3683,12 @@ fn build_half_body(
     // of the seat's half depth (they were 0.38 and 0.44, so from the front the crotch was a dark
     // cave under a ledge), so the pubis runs down and under into the crotch.
     let c_wgt = &[(BONE_HIPS, 0.72), (BONE_THIGH_L, 0.14), (BONE_THIGH_R, 0.14)];
-    let c_f = mesh.push_vert(BVert::new_uv([0.0, y_crotch + 0.005 * s_h, seat_rz * 0.74], skin_c, c_wgt, [0.50, 0.32]));
-    let c_m = mesh.push_vert(BVert::new_uv([0.0, y_crotch, 0.0], skin_c, c_wgt, [0.50, 0.31]));
-    let c_b = mesh.push_vert(BVert::new_uv([0.0, y_crotch + 0.008 * s_h, -seat_rz * 0.38], skin_c, c_wgt, [0.99, 0.32]));
-    let t_f = mesh.push_vert(BVert::new_uv([inner_x, y_crotch + 0.007 * s_h, seat_rz * 0.78], skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)], [0.54, 0.32]));
-    let t_m = mesh.push_vert(BVert::new_uv([inner_x, y_crotch + 0.002 * s_h, 0.0], skin_c, &[(BONE_HIPS, 0.66), (BONE_THIGH_L, 0.34)], [0.54, 0.31]));
-    let t_b = mesh.push_vert(BVert::new_uv([inner_x, y_crotch + 0.010 * s_h, -seat_rz * 0.46], skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)], [0.95, 0.32]));
+    let c_f = mesh.push_vert(BVert::new_uv(cr_f, skin_c, c_wgt, [0.50, 0.32]));
+    let c_m = mesh.push_vert(BVert::new_uv(cr_m, skin_c, c_wgt, [0.50, 0.31]));
+    let c_b = mesh.push_vert(BVert::new_uv(cr_b, skin_c, c_wgt, [0.99, 0.32]));
+    let t_f = mesh.push_vert(BVert::new_uv(th_f, skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)], [0.54, 0.32]));
+    let t_m = mesh.push_vert(BVert::new_uv(th_m, skin_c, &[(BONE_HIPS, 0.66), (BONE_THIGH_L, 0.34)], [0.54, 0.31]));
+    let t_b = mesh.push_vert(BVert::new_uv(th_b, skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)], [0.95, 0.32]));
 
     mesh.push_quad([tgid[0][1], tgid[0][0], c_f, t_f]);
     mesh.push_quad([t_f, c_f, c_m, t_m]);
@@ -3613,33 +3701,22 @@ fn build_half_body(
     ];
 
     // --- 4. Leg Tube (12-vertex rings: hip -> knee -> ankle) + Foot & 5 Distinct Toes ---
-    let thigh_bone = man.bones.iter().find(|b| b.name == "thigh_l");
-    let t_furrow = thigh_bone
-        .and_then(|b| b.stations.iter().find(|s| s.what == "thigh").map(|s| s.t))
-        .unwrap_or(0.18)
-        .clamp(0.08, 0.35);
-    let t_lower = thigh_bone
-        .and_then(|b| b.stations.iter().find(|s| s.what == "knee (lower thigh)").map(|s| s.t))
-        .unwrap_or(0.76)
-        .clamp(0.62, 0.86);
-    let thigh_r_raw = round("thigh_circumference")? * style.limb_slender;
-    let lower_thigh_r_raw = round("lower_thigh_circumference")? * style.limb_slender;
     let (knee_ring, thigh_top) = build_leg_and_foot(
         &mut mesh,
         leg_r0,
         sk,
         foot,
         y_crotch,
-        tpos[1].iter().chain(tpos[2].iter()).fold(0.0f64, |m, p| m.max(p[0])).min(HIP_SIDE_MAX * hip_rx),
+        hip_x_leg,
         s_h,
         t_furrow,
         t_lower,
         subdiv,
         thigh_r_raw,
         lower_thigh_r_raw,
-        round("calf_circumference")? * style.limb_slender,
-        round("ankle_circumference")? * style.limb_slender,
-        dim("bimalleolar_breadth")? * 0.5 * style.limb_slender,
+        calf_r_raw,
+        ankle_r_raw,
+        malleoli_rx_raw,
         inner_x,
         skin_c,
     );

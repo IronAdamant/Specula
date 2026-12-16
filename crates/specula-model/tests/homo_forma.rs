@@ -881,7 +881,17 @@ fn forma_render_visual_captures() {
     // FORM_MEND 0 / 2.3 / 2.4: large orthographic clay views (one colour, smooth normals) of the
     // waist down and of the whole figure, front / side (+X, the left) / back / three quarters, and
     // level cuts of the mesh (the silhouette's runs by height) written beside them as TSV.
-    for (label, mesh) in [("male", &mesh_m), ("female", &mesh_f)] {
+    // The lean man and woman (typical stature, BMI 20 and 19, as `caelatura`'s lip probe reads
+    // them): the pelvis's handles are judged on them as well (FORM_MEND_RELIEF ruling 17).
+    let lean = |sex: Sex, bmi: f64| {
+        let st = Body::typical(sex).stature();
+        let [lo, hi] = Body::weights(sex, st);
+        let body = Body::new(sex, st, (bmi * st * st).clamp(lo, hi)).expect("lean body");
+        forma::build(&Homo::new(&body, &homo::SHAPING), level).expect("lean").finalize(75.0)
+    };
+    let mesh_lm = lean(Sex::Male, 20.0);
+    let mesh_lf = lean(Sex::Female, 19.0);
+    for (label, mesh) in [("male", &mesh_m), ("female", &mesh_f), ("lean_male", &mesh_lm), ("lean_female", &mesh_lf)] {
         let clay = clay_copy(mesh);
         let b = clay.bounds();
         let stature = b.max[1] - b.min[1];
