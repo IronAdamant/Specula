@@ -284,19 +284,46 @@ pub struct Tally {
     /// Rows where both ours and at least one reference have the run.
     pub compared: usize,
     pub outside: usize,
+    /// Of those outside, the rows outside by more than the tolerance ([`Within`]).
+    pub beyond: usize,
     /// Rows where ours has the run and no reference does, or the reverse.
     pub unmatched: usize,
     /// The largest excursion (signed) and its height.
     pub largest: Option<(f64, f64)>,
 }
 
+/// The tolerance a row outside is counted past (`--within`, `--within-shape`): a row lies outside
+/// by more than it when its excursion's size is greater.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Within {
+    /// For the columns in fractions of stature.
+    pub stature: f64,
+    /// For the shape columns, in their own units (`full`'s ratio, `widest_at`'s fraction of depth).
+    pub shape: f64,
+}
+
+impl Within {
+    /// The shape columns' tolerance unless told: 0.03 of `full` is a section a little rounder or
+    /// squarer (an ellipse 1, a box 1.273), 0.03 of `widest_at` its widest point moved by 3 per
+    /// cent of its depth. An ESTIMATE of ours (the lead's suggestion), not measured.
+    pub const SHAPE: f64 = 0.03;
+    /// No tolerance for stature columns, the shape columns' own.
+    pub const DEFAULT: Within = Within { stature: 0.0, shape: Within::SHAPE };
+
+    /// The tolerance of column `k`.
+    pub fn of(&self, k: usize) -> f64 {
+        if is_shape(k) { self.shape } else { self.stature }
+    }
+}
+
 /// Every column in every region.
-pub fn tally(env: &[[Cell; N]], regions: &[Region], span: Span) -> Vec<Tally> {
+pub fn tally(env: &[[Cell; N]], regions: &[Region], span: Span, within: Within) -> Vec<Tally> {
     let hs: Vec<f64> = span.fractions().collect();
     let mut out = Vec::with_capacity(N * regions.len());
     for k in 0..N {
+        let tol = within.of(k);
         for (ri, reg) in regions.iter().enumerate() {
-            let mut t = Tally { column: k, region: ri, compared: 0, outside: 0, unmatched: 0, largest: None };
+            let mut t = Tally { column: k, region: ri, compared: 0, outside: 0, beyond: 0, unmatched: 0, largest: None };
             for (row, &h) in env.iter().zip(&hs) {
                 if region_of(regions, h) != reg.name {
                     continue;
@@ -307,6 +334,9 @@ pub fn tally(env: &[[Cell; N]], regions: &[Region], span: Span) -> Vec<Tally> {
                         t.compared += 1;
                         if d != 0.0 {
                             t.outside += 1;
+                            if d.abs() > tol {
+                                t.beyond += 1;
+                            }
                             if t.largest.is_none_or(|(l, _)| d.abs() > l.abs()) {
                                 t.largest = Some((d, h));
                             }
@@ -433,23 +463,42 @@ fn said(t: &Tally, regions: &[Region], span: Span) -> String {
 }
 
 /// `envelope-summary.txt`.
-pub fn summary(env: &[[Cell; N]], regions: &[Region], about: &[String], span: Span) -> String {
-    let tallies = tally(env, regions, span);
-    let mut s = String::new();
+pub fn summary(env: &[[Cell; N]], regions: &[Region], about: &[String], span: Span, within: Within) -> String {
+    let tallies = tally(env, regions, span, within);
+    let sum = |shapes: bool, f: fn(&Tally) -> usize| tallies.iter().filter(|t| is_shape(t.column) == shapes).map(f).sum::<usize>();
+    // The first line: both totals, for a reader who reads one line.
+    let mut s = format!(
+        "ROWS OUTSIDE: {} of {} compared in fractions of stature, {} by more than {} (--within); shape columns {} of {}, {} by more than {} (--within-shape)\n",
+        sum(false, |t| t.outside),
+        sum(false, |t| t.compared),
+        sum(false, |t| t.beyond),
+        within.stature,
+        sum(true, |t| t.outside),
+        sum(true, |t| t.compared),
+        sum(true, |t| t.beyond),
+        within.shape
+    );
     for line in about {
         s.push_str(line);
         s.push('\n');
     }
-    let sum = |shapes: bool, f: fn(&Tally) -> usize| tallies.iter().filter(|t| is_shape(t.column) == shapes).map(f).sum::<usize>();
     s.push_str(&format!(
-        "\nRows outside, every column in fractions of stature and every region: {} of {} compared.\n",
-        sum(false, |t| t.outside),
-        sum(false, |t| t.compared)
+        "TOLERANCE: a row counted 'by more than' lies past the band by more than {} of stature (--within) in a column in fractions of stature, and by more than {} in a shape column's own units (--within-shape: full's ratio, widest_at's fraction of depth). The rows outside are counted whatever the tolerance.\n",
+        within.stature, within.shape
     ));
     s.push_str(&format!(
-        "Rows outside, the shape columns (full, widest_at; counted apart, not fractions of stature): {} of {} compared.\n",
+        "\nRows outside, every column in fractions of stature and every region: {} of {} compared, {} by more than {}.\n",
+        sum(false, |t| t.outside),
+        sum(false, |t| t.compared),
+        sum(false, |t| t.beyond),
+        within.stature
+    ));
+    s.push_str(&format!(
+        "Rows outside, the shape columns (full, widest_at; counted apart, not fractions of stature): {} of {} compared, {} by more than {}.\n",
         sum(true, |t| t.outside),
-        sum(true, |t| t.compared)
+        sum(true, |t| t.compared),
+        sum(true, |t| t.beyond),
+        within.shape
     ));
     s.push_str("\nLARGEST EXCURSIONS (the largest of each column and region, largest first; whole_w left out, as it says where the arms hang):\n");
     for t in largest(&tallies, 12, false) {
@@ -459,15 +508,17 @@ pub fn summary(env: &[[Cell; N]], regions: &[Region], about: &[String], span: Sp
     for t in largest(&tallies, 8, true) {
         s.push_str(&format!("  {}\n", said(&t, regions, span)));
     }
-    s.push_str("\nBY COLUMN AND REGION: rows outside of rows compared; unmatched (ours has the run and no reference does, or the reverse); the largest excursion and its height\n");
+    s.push_str("\nBY COLUMN AND REGION: rows outside of rows compared, and how many of them by more than the column's tolerance; unmatched (ours has the run and no reference does, or the reverse); the largest excursion and its height\n");
     for k in 0..N {
         s.push_str(&format!("{}{}\n", COLUMNS[k], if ARMS[k].starts_with("ARMS") { "  [depends on where the arms hang]" } else { "" }));
         for t in tallies.iter().filter(|t| t.column == k) {
             s.push_str(&format!(
-                "  {:<9} {:>3} of {:>3} outside{}{}\n",
+                "  {:<9} {:>3} of {:>3} outside, {:>3} by more than {}{}{}\n",
                 regions[t.region].name,
                 t.outside,
                 t.compared,
+                t.beyond,
+                within.of(k),
                 if t.unmatched > 0 { format!(", {} unmatched", t.unmatched) } else { String::new() },
                 t.largest.map_or_else(String::new, |(d, h)| format!("; largest {d:+.4} at h {}", span.h(h)))
             ));
@@ -552,7 +603,7 @@ mod tests {
             }
         }
         let env = envelope(&ours, &[block(0.25, 0.25), block(0.5, 0.5)]);
-        let t = tally(&env, &r, Span::WHOLE);
+        let t = tally(&env, &r, Span::WHOLE, Within::DEFAULT);
         let front: Vec<(&str, usize)> = t.iter().filter(|t| t.column == 3 && t.outside > 0).map(|t| (r[t.region].name, t.outside)).collect();
         assert_eq!(front, [("waist", 5)]);
         let w = t.iter().find(|t| t.column == 3 && r[t.region].name == "waist").unwrap();
@@ -596,7 +647,7 @@ mod tests {
         assert!(!two.iter().any(|l| l.starts_with("ONE REFERENCE")));
         assert!(two.iter().any(|l| l.contains("knee") && l.contains("0.250 to 0.310")), "{two:?}");
         let env = envelope(&block(0.625, 0.25), &[block(0.25, 0.25), block(0.5, 0.25)]);
-        let text = summary(&env, &r, &two, Span::WHOLE);
+        let text = summary(&env, &r, &two, Span::WHOLE, Within::DEFAULT);
         assert!(text.contains("\n  trunk_w      lower leg at h 0.005: +0.1250 (above the references' greatest)\n"), "{text}");
         let top = text.split("BY COLUMN AND REGION").next().unwrap();
         assert!(!top.contains("whole_w      ") && text.contains("whole_w  [depends on where the arms hang]"), "the whole width is left out of the largest: {top}");
@@ -604,5 +655,51 @@ mod tests {
         let t = tsv(&env, &r, &two, Span::WHOLE);
         assert!(t.contains("\n0.605\ttrunk_w\twaist\t2\t0.2500\t0.5000\t0.6250\t0.1250\n"), "{t}");
         assert_eq!(t.lines().filter(|l| !l.starts_with('#')).count(), 1 + sectio::LEVELS * N);
+    }
+
+    #[test]
+    fn rows_outside_by_more_than_the_tolerance_are_counted_above_and_below_the_band() {
+        // References 0.25 and 0.5 wide; ours inside but for the trunk's width, set row by row:
+        // 30 rows 0.125 above the band, 20 just (0.002) above it, 30 rows 0.125 below, 20 just below.
+        let refs = [block(0.25, 0.25), block(0.5, 0.25)];
+        let mut ours = block(0.375, 0.25);
+        let full = |i: usize| refs[0][i][SHAPES].unwrap();
+        for (i, row) in ours.iter_mut().enumerate() {
+            row[1] = Some(match i {
+                0..30 => 0.5 + 0.125,
+                30..50 => 0.5 + 0.002,
+                50..80 => 0.25 - 0.125,
+                _ => 0.25 - 0.002,
+            });
+            // The trunk's fullness: 10 rows 0.02 above the band (within 0.03), 10 rows 0.05 below.
+            row[SHAPES] = Some(match i {
+                0..10 => full(i) + 0.02,
+                10..20 => full(i) - 0.05,
+                _ => full(i),
+            });
+        }
+        assert_eq!(refs[1][0][SHAPES], refs[0][0][SHAPES], "two boxes, one fullness");
+        let env = envelope(&ours, &refs);
+        let r = regions(&joints(), Span::WHOLE);
+        let count = |w: Within, shapes: bool| {
+            let t = tally(&env, &r, Span::WHOLE, w);
+            let pick = |f: fn(&Tally) -> usize| t.iter().filter(|t| is_shape(t.column) == shapes).map(f).sum::<usize>();
+            (pick(|t| t.outside), pick(|t| t.beyond))
+        };
+        let w = |stature: f64| Within { stature, ..Within::DEFAULT };
+        assert_eq!(count(w(0.0), false), (100, 100));
+        assert_eq!(count(w(0.004), false), (100, 60), "0.125 past either side of the band counts; 0.002 does not");
+        assert_eq!(count(w(0.2), false), (100, 0));
+        assert_eq!(count(w(0.004), true), (20, 10), "0.05 below counts past 0.03; 0.02 above does not");
+        assert_eq!(count(Within { stature: 0.0, shape: 0.0 }, true), (20, 20));
+        // The summary's first line gives both totals, and each column's line its own count.
+        let text = summary(&env, &r, &["ENVELOPE".to_owned()], Span::WHOLE, w(0.004));
+        let first = text.lines().next().unwrap();
+        assert_eq!(
+            first,
+            "ROWS OUTSIDE: 100 of 500 compared in fractions of stature, 60 by more than 0.004 (--within); shape columns 20 of 200, 10 by more than 0.03 (--within-shape)"
+        );
+        assert!(text.contains("\n  waist      10 of  10 outside,  10 by more than 0.004; largest -0.1250 at h 0.565\n"), "{text}");
+        assert!(text.contains("\n  knee        6 of   6 outside,   5 by more than 0.004; largest +0.1250 at h 0.255\n"), "{text}");
     }
 }

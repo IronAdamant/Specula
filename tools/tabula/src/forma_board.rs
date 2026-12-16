@@ -60,6 +60,11 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
              above --from): the hundred levels, the figure pictures, the tables and the envelope
              all take that range (--from 0.84 --to 1: the head at its own scale, its regions cut
              at our face's landmarks)
+  --within   the envelope summary's tolerance, a fraction of stature, 0 to 0.1 (default 0): beside
+             each count of rows outside the band, how many lie outside by more than it; its first
+             line gives both totals. For the columns in fractions of stature only
+  --within-shape  the same for the shape columns (full, widest_at), in their own units, 0 to 1
+             (default 0.03)
 
 Writes figure.png (front, three quarters, side, back at one scale: stature 700 px), head.png,
 close.png (trunk, hand, knee, foot), cuts.tsv and INDEX.txt; with both, board-*.png side by side
@@ -772,7 +777,7 @@ fn write_envelope(ours: &Model, refs: &[Model], how: &How, dir: &Path, written: 
     said.extend(involucrum::positions_said(&leans, !how.from_ankles));
     let about = involucrum::about(&format!("{}: {}", ours.label, ours.about), &named, &regions, &said);
     write_text(dir.join("cuts-envelope.tsv"), &involucrum::tsv(&env, &regions, &about, how.span), written)?;
-    write_text(dir.join("envelope-summary.txt"), &involucrum::summary(&env, &regions, &about, how.span), written)?;
+    write_text(dir.join("envelope-summary.txt"), &involucrum::summary(&env, &regions, &about, how.span, how.within), written)?;
     let names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
     let plot = delineatio::Plot {
         title: format!(
@@ -838,13 +843,19 @@ struct How {
     from_ankles: bool,
     /// The heights cut, fractions of stature (`--from`, `--to`): the whole figure unless told.
     span: sectio::Span,
+    /// The envelope summary's tolerances (`--within`, `--within-shape`).
+    within: involucrum::Within,
 }
 
 impl Default for How {
     fn default() -> How {
-        How { from_ankles: false, span: sectio::Span::WHOLE }
+        How { from_ankles: false, span: sectio::Span::WHOLE, within: involucrum::Within::DEFAULT }
     }
 }
+
+/// The greatest `--within`: a tenth of stature (17.5 cm on a 1.75 m man), far past any form's
+/// difference the envelope is read for.
+const WITHIN_MAX: f64 = 0.1;
 
 struct Request {
     ours: Option<Ours>,
@@ -906,7 +917,13 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
             sectio::Span::LEAST
         ));
     }
-    let how = How { from_ankles, span };
+    let within_given = parse_f64(args.value("--within")?, "--within", 0.0, WITHIN_MAX)?;
+    let shape_given = parse_f64(args.value("--within-shape")?, "--within-shape", 0.0, 1.0)?;
+    let within = involucrum::Within {
+        stature: within_given.unwrap_or(involucrum::Within::DEFAULT.stature),
+        shape: shape_given.unwrap_or(involucrum::Within::DEFAULT.shape),
+    };
+    let how = How { from_ankles, span, within };
     let out = args.value("--out")?.map(PathBuf::from).ok_or("--out DIR is needed")?;
     args.done()?;
     if which.is_none() && refs.is_empty() {
@@ -923,6 +940,9 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     }
     if how.from_ankles && (which.is_none() || refs.is_empty()) {
         return Err("--from-ankles is for the envelope: give --ours and --ref".to_owned());
+    }
+    if (within_given.is_some() || shape_given.is_some()) && (which.is_none() || refs.is_empty()) {
+        return Err("--within and --within-shape are for the envelope: give --ours and --ref".to_owned());
     }
     Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refs, mesh, up, turn, accept_lean, how, out })
 }
@@ -1332,12 +1352,12 @@ mod tests {
         };
         let refs = vec![rows_of(widened(0.75)), rows_of(widened(1.25))];
         let regions = involucrum::regions(&standing_joints(), sectio::Span::WHOLE);
-        let inside = involucrum::tally(&involucrum::envelope(&rows_of(standing()), &refs), &regions, sectio::Span::WHOLE);
+        let inside = involucrum::tally(&involucrum::envelope(&rows_of(standing()), &refs), &regions, sectio::Span::WHOLE, involucrum::Within::DEFAULT);
         assert_eq!(inside.iter().map(|t| t.outside).sum::<usize>(), 0, "{inside:?}");
         assert!(inside.iter().map(|t| t.compared).sum::<usize>() > 800);
         assert_eq!(inside.iter().map(|t| t.unmatched).sum::<usize>(), 0);
         // Half again as wide: every width is past the greatest, every depth still inside.
-        let wide = involucrum::tally(&involucrum::envelope(&rows_of(widened(1.5)), &refs), &regions, sectio::Span::WHOLE);
+        let wide = involucrum::tally(&involucrum::envelope(&rows_of(widened(1.5)), &refs), &regions, sectio::Span::WHOLE, involucrum::Within::DEFAULT);
         let col = |name: &str| involucrum::COLUMNS.iter().position(|c| *c == name).unwrap();
         let count = |k: usize| wide.iter().filter(|t| t.column == k).map(|t| (t.outside, t.compared)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
         let (out, of) = count(col("trunk_w"));
@@ -1420,7 +1440,9 @@ mod tests {
         }
         assert_eq!(bytes[0], bytes[1], "two runs, the same bytes");
         let summary = String::from_utf8(bytes[0][1].clone()).unwrap();
-        assert!(summary.starts_with("ENVELOPE of 3 reference(s) round ours"), "{summary}");
+        let mut lines = summary.lines();
+        assert!(lines.next().unwrap().starts_with("ROWS OUTSIDE: "), "{summary}");
+        assert!(lines.next().unwrap().starts_with("ENVELOPE of 3 reference(s) round ours"), "{summary}");
         assert!(!summary.contains("ONE REFERENCE"));
         // With one reference the band is that one line, and the files say so.
         let d = dir.join("one");
@@ -1502,6 +1524,18 @@ mod tests {
         assert!(span(&["--from", "0.5", "--to", "0.505"]).is_err(), "under a hundredth");
         assert!(span(&["--from", "1"]).is_err(), "nothing above the top");
         assert!(span(&["--from", "-0.1"]).is_err() && span(&["--to", "1.1"]).is_err() && span(&["--from", "nan"]).is_err());
+        // The tolerances: within their limits, and only for the envelope.
+        let within = |v: &[&str]| {
+            let mut w = vec!["--ours", "male", "--ref", "a.glb", "--out", "x"];
+            w.extend_from_slice(v);
+            a(&w).map(|r| r.how.within)
+        };
+        assert_eq!(within(&[]).unwrap(), involucrum::Within { stature: 0.0, shape: 0.03 });
+        assert_eq!(within(&["--within", "0.004"]).unwrap(), involucrum::Within { stature: 0.004, shape: 0.03 });
+        assert_eq!(within(&["--within-shape", "0.1"]).unwrap(), involucrum::Within { stature: 0.0, shape: 0.1 });
+        assert!(within(&["--within", "-0.001"]).is_err() && within(&["--within", "0.2"]).is_err() && within(&["--within-shape", "1.5"]).is_err());
+        assert!(a(&["--ours", "male", "--within", "0.004", "--out", "x"]).is_err());
+        assert!(a(&["--ref", "a.glb", "--within-shape", "0.1", "--out", "x"]).is_err());
     }
 
     #[test]
