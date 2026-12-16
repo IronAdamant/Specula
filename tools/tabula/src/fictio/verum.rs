@@ -118,3 +118,81 @@ fn the_reference_body_has_no_helper_geometry() {
     }
     println!("body: {} triangles from {} vertices; {} helper and joint groups left out", tris.len(), body.len(), helpers.len());
 }
+
+/// The rest rows of the delivery's `JOINTS.csv` (beside the raw folder, in
+/// `../reference-models/posed/`) for the body `id`: bone, head and tail, metres, grounded.
+pub(crate) fn joints_csv(dir: &std::path::Path, id: &str) -> Option<Vec<(String, [f64; 3], [f64; 3])>> {
+    let path = dir.parent()?.join("reference-models").join("posed").join("JOINTS.csv");
+    let text = super::read_text_capped(&path, 16 << 20).ok()?;
+    let mut out = Vec::new();
+    for line in text.lines().skip(1) {
+        let f: Vec<&str> = line.split(',').collect();
+        if f.len() < 11 || f[0] != id || f[1] != "rest" {
+            continue;
+        }
+        let n = |i: usize| f[i].parse::<f64>().expect("a number in JOINTS.csv");
+        out.push((f[2].to_owned(), [n(4), n(5), n(6)], [n(7), n(8), n(9)]));
+    }
+    Some(out)
+}
+
+/// The joints (lectio step 4): every bone's head and tail placed by the rig file's rule on each
+/// rebuilt check body agrees with the delivery's `JOINTS.csv` rest rows of the body it was made
+/// from to 0.1 mm, after one lift in height that is the body's own grounding: the lowest vertex of
+/// the body group (helpers left out) taken to the floor.
+#[test]
+fn the_rig_s_joints_land_where_mpfb_put_them() {
+    let Some(dir) = raw_dir("the_rig_s_joints_land_where_mpfb_put_them") else { return };
+    let raw = Raw::open(&dir).expect("the raw folder");
+    let rig = super::articuli::open(&raw).expect("the rig");
+    assert_eq!(rig.len(), 163, "the default rig's bones");
+    // On MakeHuman's default body (every slider 0.5, a third of each race), the rule against the
+    // rig file's own positions (said, not held: the file does not say what body they are of).
+    let default_body = raw.build(&Sliders::default()).expect("the default body");
+    let base = super::articuli::place_all(&rig, &default_body.positions);
+    let mut base_worst = (0.0f64, String::new());
+    for (b, p) in rig.iter().zip(&base) {
+        for (got, want) in [(p.head, b.head_default), (p.tail, b.tail_default)] {
+            let d = (0..3).map(|k| (got[k] - want[k]).powi(2)).sum::<f64>().sqrt() * 100.0;
+            if d > base_worst.0 {
+                base_worst = (d, b.name.clone());
+            }
+        }
+    }
+    println!("joints on the default body against the rig file's default_position: greatest {:.4} mm ({})", base_worst.0, base_worst.1);
+    let mut matched = 0;
+    for (name, j) in check_bodies(&dir) {
+        let spec = j.get("from_spec").and_then(|s| s.as_str()).expect("from_spec").to_owned();
+        let Some(rows) = joints_csv(&dir, &spec) else {
+            println!("joints {name}: JOINTS.csv not found beside the raw folder; not checked");
+            continue;
+        };
+        assert_eq!(rows.len(), 163, "{spec}: rest rows");
+        let body = raw.build(&Sliders::from_json(&j).expect("sliders")).expect("body");
+        let placed = super::articuli::place_all(&rig, &body.positions);
+        let lowest_all = body.positions.iter().map(|p| p[1]).fold(f64::MAX, f64::min) * 0.1;
+        let lowest_body = body.positions[..13_380].iter().map(|p| p[1]).fold(f64::MAX, f64::min) * 0.1;
+        let lift = -lowest_body;
+        let (mut worst, mut worst_at, mut lifts) = (0.0f64, String::new(), Vec::new());
+        for (bone, head, tail) in &rows {
+            let p = placed.iter().find(|p| &p.name == bone).unwrap_or_else(|| panic!("{spec}: bone {bone} is not in the rig"));
+            for (ours, theirs, end) in [(p.head, head, "head"), (p.tail, tail, "tail")] {
+                let m = [ours[0] * 0.1, ours[1] * 0.1 + lift, ours[2] * 0.1];
+                lifts.push(theirs[1] - ours[1] * 0.1);
+                let d = (0..3).map(|k| (m[k] - theirs[k]).powi(2)).sum::<f64>().sqrt() * 1000.0;
+                if d > worst {
+                    worst = d;
+                    worst_at = format!("{bone} {end}");
+                }
+            }
+        }
+        let (lo, hi) = (lifts.iter().copied().fold(f64::MAX, f64::min), lifts.iter().copied().fold(f64::MIN, f64::max));
+        println!(
+            "joints {name} (as {spec}): 326 ends, greatest difference {worst:.4} mm at {worst_at}; JOINTS.csv lies {:.6} to {:.6} m above ours unlifted; the body's lowest vertex lifts {lift:.6} m, the lowest of all (helpers too) {:.6} m",
+            lo, hi, -lowest_all
+        );
+        assert!(worst <= 0.1, "{name}: {worst} mm at {worst_at}");
+        matched += 1;
+    }
+    println!("joints: {matched} of 4 check bodies held against JOINTS.csv");
+}
