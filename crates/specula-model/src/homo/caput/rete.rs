@@ -92,6 +92,11 @@ const FORE_ROWS: [f64; ROWS - R_FORE] = [0.105, 0.24, 0.41, 0.62, 0.86];
 /// that the forehead curves across evenly to the crown. A plane of 0.35 with a turn of 1.6 held up
 /// to the crown put the forehead's whole turn on one column each side, a stripe from the brow to the
 /// crown. ESTIMATES of ours, by the turning map.
+/// How far the temple's recess fades above the brow's outer end and below the zygion (m at a
+/// 230 mm head; ESTIMATE of ours, by the turning map).
+const TEMPLE_FADE: f64 = 0.025;
+/// The brow bar's reach above and below its height (m at a 230 mm head; ESTIMATE of ours).
+const BROW_BAR_W: f64 = 0.013;
 const GLAB_A: f64 = 0.35;
 const GLAB_PF: f64 = 1.6;
 const DOME_A: f64 = 0.10;
@@ -117,10 +122,6 @@ const LIP_V_AT: f64 = 0.5;
 const CHIN_A: f64 = 0.05;
 const CHIN_C: f64 = 0.80;
 const CHIN_PF: f64 = 3.0;
-/// The side's rows between the jaw's angle and the ear's lobe, spaced as the power `SIDE_ROWS_P`
-/// of their share of that span: closer at the jaw, wider toward the ear, so the spacing meets the
-/// ear's own rows with no jump (a jump drew a streak along the cheek in raking light).
-const SIDE_ROWS_P: f64 = 1.25;
 /// The masseter's swell: its height (a share of the way from the stomion up to the ear's lobe),
 /// its place in depth (a share from the gonion forward to the zygion), how far it stands out and
 /// its reach in depth and in height (m at a 230 mm head). ESTIMATES of ours.
@@ -457,9 +458,11 @@ struct Form {
     z_crown: f64,
     // Feature amounts, derived from the base at the named points (see `Form::new`).
     brow_h: f64,
+    brow_k_in: f64,
     cheek_h: f64,
     socket_d: f64,
     barrel_k: f64,
+    temple_d: f64,
     fit: Option<Fit>,
 }
 
@@ -613,9 +616,11 @@ impl Form {
             pb: lm.head_square.clamp(2.0, 2.4),
             z_crown: zs_cran,
             brow_h: 0.0,
+            brow_k_in: 0.0,
             cheek_h: 0.0,
             socket_d: 0.0,
             barrel_k: 0.0,
+            temple_d: 0.0,
             fit: None,
         };
         // Feature amounts from the base at the named points (each a share of what the base
@@ -624,11 +629,25 @@ impl Form {
         // ESTIMATE: the brow's bar takes half of what the base misses over the pupil, the cheek
         // all of it at its apex (a broad swell the grid can carry); the fit carries the rest.
         f.brow_h = 0.50 * (f.brow_pk[2] - base_z(&f, f.brow_pk)).max(0.0);
+        // The share of the bar the brow's inner end needs to stand at its point: the bar rose from
+        // the midline to two thirds of its height there whatever the point asked, the fit pulled
+        // the inner end back 2 mm within 9 mm of the glabella, and the midline stood up as a ridge
+        // between two grooves fanning up the forehead.
+        let bar_in = f.brow_h * gauss((f.brow_in[1] - f.brow_bar_y()) / (BROW_BAR_W * f.s));
+        f.brow_k_in = if bar_in > 1e-6 { ((f.brow_in[2] - base_z(&f, f.brow_in)) / bar_in).clamp(0.0, 1.0) } else { 0.0 };
         f.cheek_h = 1.0 * (f.cheek[2] - base_z(&f, f.cheek)).max(0.0);
         f.barrel_k = (base_z(&f, f.corner) - f.corner[2]).max(0.0);
         // The socket: the face over the eye's middle comes back to the lid's front (the pupil's
         // landmark plus ESTIMATE 3 mm).
         f.socket_d = 0.70 * (base_z(&f, f.pupil) - (f.pupil[2] + 0.003 * f.s)).max(0.0);
+        // The temple: what the form with its other features stands in front of the brow's outer
+        // end and the zygion, on the mean of the two (the fit carried each alone as a dent 40 mm
+        // across, and the face between them stood out as a ledge at the eyes' height).
+        let form_z = |f: &Form, p: D3| {
+            let b = f.base_x(p[0], p[1]);
+            b[2] + f.features(b)[2]
+        };
+        f.temple_d = (0.5 * (form_z(&f, f.brow_out) - f.brow_out[2] + form_z(&f, f.zygion) - f.zygion[2])).max(0.0);
         f
     }
 
@@ -729,11 +748,14 @@ impl Form {
         }
         // Brow ridge: a soft, level bar over each eye, from beside the root of the nose (which
         // stays a shallow saddle) to past the pupil, fading toward the brow's outer end
-        // (ESTIMATE widths).
+        // (ESTIMATE widths). From the midline it rises to the share its inner end needs
+        // (`brow_k_in`) at the inner end, and on to its full height three quarters of the way to
+        // the peak.
         {
-            let yb = lerp(self.brow_orb[1], self.brow_pk[1], 0.55);
-            let across = smooth(0.0, 1.6 * self.brow_in[0], x) * (1.0 - smooth(self.brow_pk[0], self.brow_out[0] + 0.010 * s, x));
-            let up = gauss((y - yb) / (0.013 * s));
+            let (xi, xf) = (self.brow_in[0].max(0.002 * s), (0.75 * self.brow_pk[0]).max(1.5 * self.brow_in[0]));
+            let rise = if x <= xi { self.brow_k_in * smooth(0.0, xi, x) } else { lerp(self.brow_k_in, 1.0, smooth(xi, xf, x)) };
+            let across = rise * (1.0 - smooth(self.brow_pk[0], self.brow_out[0] + 0.010 * s, x));
+            let up = gauss((y - self.brow_bar_y()) / (BROW_BAR_W * s));
             d[2] += self.brow_h * across * up * front;
         }
         // The midline's own profile (the lips, the fold under them) over the face's smooth plane,
@@ -762,6 +784,16 @@ impl Form {
             let w = self.w.at(y);
             let side = smooth(0.70 * w, 0.90 * w, x);
             d[0] += MASS_X * s * side * gauss((p[2] - zm) / (MASS_RZ * s)) * gauss((y - ym) / (MASS_RY * s));
+        }
+        // The temple (the temporal fossa over the zygomatic arch): the face beside the orbit comes
+        // back evenly from the zygion's height to the brow's outer end, from the eye's outer
+        // corner outward, fading over TEMPLE_FADE (of the head) above and below; to the side the
+        // features' own fade (`front`) ends it.
+        if self.temple_d > 0.0 {
+            let across = smooth(self.eye_out[0] - 0.006 * s, self.brow_out[0], x);
+            let (lo, hi) = (self.zygion[1].min(self.brow_out[1]), self.zygion[1].max(self.brow_out[1]));
+            let band = smooth(lo - TEMPLE_FADE * s, lo, y) * (1.0 - smooth(hi, hi + TEMPLE_FADE * s, y));
+            d[2] -= self.temple_d * across * band * front;
         }
         // Cheekbone: a broad swell at the cheek's apex, drawn out toward the zygion.
         {
@@ -801,6 +833,12 @@ impl Form {
             }
         }
         d
+    }
+
+    /// The height of the brow's bar (ESTIMATE: 55 % of the way from the orbit's rim up to the
+    /// brow's peak).
+    fn brow_bar_y(&self) -> f64 {
+        lerp(self.brow_orb[1], self.brow_pk[1], 0.55)
     }
 
     /// Where `(x, y)` lies against the wing's outline seen from the front: 1 on it, less inside,
@@ -1145,25 +1183,17 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
 
     // Row heights by column: level across the face, fanned up to the jaw's angle below the
     // mouth, along the ear at its columns, evenly up the back of the head.
-    // Above the ear (and up the back from the nape) the rows run through the forehead's rows from
-    // its second on by one smooth curve of the row's number, so that their spacing changes a
-    // little from row to row: four rows 4 mm apart over the ear's top under rows 15 mm apart
-    // drew a level band round the head at the temple.
-    let upper_rows = |r0: usize, y0: f64| Curve::new(std::iter::once((r0 as f64, y0)).chain((R_FORE + 1..ROWS).map(|r| (r as f64, yf[r]))).collect());
-    let back_rows = upper_rows(R_SUB, nape_y + 0.010 * s);
-    let side_rows = upper_rows(EAR_R1, ear_top[1]);
+    // On the side (from the jaw's angle through the ear's lobe and top) and up the back (from the
+    // nape) the rows run through their named heights and the forehead's rows from its second on by
+    // one smooth curve of the row's number, so that their spacing changes a little from row to
+    // row: rows 4 mm apart under the ear's lobe and over its top beside its own rows 8 mm apart,
+    // and under rows 15 mm apart on the forehead, drew level bands round the head at the ear's
+    // lobe and top.
+    let upper = |knots: &[(usize, f64)]| Curve::new(knots.iter().map(|&(r, y)| (r as f64, y)).chain((R_FORE + 1..ROWS).map(|r| (r as f64, yf[r]))).collect());
+    let back_rows = upper(&[(R_SUB, nape_y + 0.010 * s)]);
+    let side_rows = upper(&[(R_MENTON, gonion[1] - 0.004 * s), (EAR_R0, ear_bot[1]), (EAR_R1, ear_top[1])]);
     let y_back = |r: usize| -> f64 { if r > R_FORE { yf[r] } else { back_rows.at(r as f64) } };
-    let y_side = |r: usize| -> f64 {
-        if r < EAR_R0 {
-            lerp(gonion[1] - 0.004 * s, ear_bot[1], pw((r as f64 - R_MENTON as f64) / (EAR_R0 - R_MENTON) as f64, SIDE_ROWS_P))
-        } else if r <= EAR_R1 {
-            lerp(ear_bot[1], ear_top[1], (r - EAR_R0) as f64 / (EAR_R1 - EAR_R0) as f64)
-        } else if r > R_FORE {
-            yf[r]
-        } else {
-            side_rows.at(r as f64)
-        }
-    };
+    let y_side = |r: usize| -> f64 { if r > R_FORE { yf[r] } else { side_rows.at(r as f64) } };
     let row_y_face = |r: usize, c: usize| -> f64 {
         if c <= CORNER_C && (R_LOWER..=R_UPPER).contains(&r) && r != R_STOM {
             // The lips' rows close in on the corner (the red is tallest in the middle and ends at
