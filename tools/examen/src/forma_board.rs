@@ -1,0 +1,774 @@
+//! `examen form-board`: the looking rig of the form mend (FORM_MEND 1). For a body of ours, or
+//! for a reference model read from a GLB, the same clay pictures and the same numbers, so that
+//! ours beside a real one is something every lane can look at.
+//!
+//! ```text
+//! examen form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
+//! examen form-board --ref PATH.glb [--mesh NAME,#K] [--up +y] [--turn 0] --out DIR
+//! examen form-board --ours male --ref PATH.glb [...] --out DIR      (the board: side by side)
+//! ```
+//!
+//! A reference model is looked at and compared with; nothing is copied from it. Its path comes
+//! from the command line, and its pictures and tables go where `--out` says, never into this
+//! repository.
+
+mod lectio;
+mod littera;
+mod pictura;
+mod sectio;
+
+use std::path::{Path, PathBuf};
+
+use specula_corpus::{ansur, Body, Sex};
+use specula_model::homo::forma::{self, BodyStyleOverrides};
+use specula_model::homo::{self, Homo};
+
+use crate::cli;
+use pictura::{Camera, Clay, Row, Tile};
+use sectio::Figure;
+
+const HELP: &str = "\
+examen form-board: the same clay pictures and cut numbers for a body of ours and a reference
+
+  examen form-board --ours male|female|anime [--pct P] [--build B] [--subdiv 1] --out DIR
+  examen form-board --ref PATH.glb [--mesh NAME|#K,...] [--up +x|-x|+y|-y|+z|-z] [--turn 0|90|180|270] --out DIR
+  examen form-board --ours male --ref PATH.glb [...] --out DIR
+
+  --ours     our body, built through specula_model::homo::forma (anime: the female body, anime style)
+  --pct      its stature's percentile among the survey's people of its sex, 1 to 99 (default: the
+             mean body); --build: its weight in standard errors from the usual for that stature, -3 to 3
+  --subdiv   subdivision, 0 to 2 (default 1)
+  --ref      a GLB or glTF file, read as stored (no skinning); its meshes are listed
+  --mesh     which of its meshes (numbers from the list, or names), at most 16 (default: the one
+             with the most triangles)
+  --up/--turn  the file's up axis and a turn about up, when the guess (longest axis; toes ahead) is wrong
+
+Writes figure.png (front, three quarters, side, back at one scale: stature 700 px), head.png,
+close.png (trunk, hand, knee, foot), cuts.tsv and INDEX.txt; with both, board-*.png side by side,
+cuts-ours.tsv, cuts-ref.tsv and cuts-diff.tsv (ours minus the reference).
+";
+
+/// One of the six axes a file's up may be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Axis {
+    pub index: usize,
+    pub negative: bool,
+}
+
+impl Axis {
+    fn parse(s: &str) -> Option<Axis> {
+        let (neg, name) = match s.as_bytes().first()? {
+            b'-' => (true, &s[1..]),
+            b'+' => (false, &s[1..]),
+            _ => (false, s),
+        };
+        let index = ["x", "y", "z"].iter().position(|a| a.eq_ignore_ascii_case(name))?;
+        Some(Axis { index, negative: neg })
+    }
+    fn name(self) -> String {
+        format!("{}{}", if self.negative { "-" } else { "+" }, ["X", "Y", "Z"][self.index])
+    }
+}
+
+/// The figure brought to our convention, and what was done to bring it.
+pub struct Brought {
+    pub fig: Figure,
+    pub stature: f64,
+    pub notes: Vec<String>,
+}
+
+impl Brought {
+    fn short(&self) -> String {
+        self.notes.join("; ")
+    }
+}
+
+/// A proper rotation that takes the axis `a` to +Y.
+fn up_to_y(p: [f64; 3], a: Axis) -> [f64; 3] {
+    let [x, y, z] = p;
+    match (a.index, a.negative) {
+        (1, false) => [x, y, z],
+        (1, true) => [x, -y, -z],
+        (2, false) => [x, z, -y],
+        (2, true) => [x, -z, y],
+        (0, false) => [-y, x, z],
+        _ => [y, -x, z],
+    }
+}
+
+/// A turn about +Y by a whole number of quarter turns (exact).
+fn turn_y(p: [f64; 3], quarters: i32) -> [f64; 3] {
+    let [x, y, z] = p;
+    match quarters.rem_euclid(4) {
+        0 => [x, y, z],
+        1 => [z, y, -x],
+        2 => [-x, y, -z],
+        _ => [-z, y, x],
+    }
+}
+
+/// How many runs a level cut of the figure has across `x` and across `z`, the more of the two.
+fn runs_both_ways(fig: &Figure, y: f64) -> usize {
+    let segs = sectio::cut(fig, y);
+    let swapped: Vec<sectio::Segment> = segs.iter().map(|s| [[s[0][1], s[0][0]], [s[1][1], s[1][0]]]).collect();
+    sectio::runs(&segs).len().max(sectio::runs(&swapped).len())
+}
+
+/// Brings a figure to our convention: +Y up, facing +Z, its lowest point on the floor (`y = 0`),
+/// the head's midline at `x = 0`, the vertical through the ankles at `z = 0`, metres. Says
+/// what it did. `up` and `turn` (quarter turns about up) replace the guesses when given.
+pub fn bring(mut fig: Figure, up: Option<Axis>, turn: Option<i32>) -> Result<Brought, String> {
+    let mut notes = Vec::new();
+    let (lo, hi) = fig.bounds().ok_or("the figure has no vertices")?;
+    // Up: as told, or the longest axis.
+    let axis = match up {
+        Some(a) => {
+            notes.push(format!("up {} as told", a.name()));
+            a
+        }
+        None => {
+            let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+            let index = (0..3).max_by(|&a, &b| ext[a].total_cmp(&ext[b]).then(b.cmp(&a))).unwrap_or(1);
+            Axis { index, negative: false }
+        }
+    };
+    for p in &mut fig.positions {
+        *p = up_to_y(*p, axis);
+    }
+    if up.is_none() {
+        // Which end is up: two feet at the floor, one head at the crown.
+        let (lo, hi) = fig.bounds().ok_or("the figure has no vertices")?;
+        let s0 = hi[1] - lo[1];
+        let (foot, crown) = (runs_both_ways(&fig, lo[1] + 0.03 * s0), runs_both_ways(&fig, hi[1] - 0.03 * s0));
+        let flip = crown >= 2 && foot == 1;
+        if flip {
+            for p in &mut fig.positions {
+                *p = up_to_y(*p, Axis { index: 1, negative: true });
+            }
+        }
+        let found = Axis { index: axis.index, negative: flip };
+        notes.push(if found == (Axis { index: 1, negative: false }) {
+            "up +Y as stored".to_owned()
+        } else {
+            format!("up was {} (longest axis, feet {foot} runs vs crown {crown}): turned to +Y", found.name())
+        });
+    }
+    // Units: a person is between 0.3 and 3 metres.
+    let (lo, hi) = fig.bounds().ok_or("the figure has no vertices")?;
+    let tall = hi[1] - lo[1];
+    let unit = if tall > 300.0 {
+        notes.push(format!("{tall:.0} tall: read as millimetres"));
+        0.001
+    } else if tall > 30.0 {
+        notes.push(format!("{tall:.1} tall: read as centimetres"));
+        0.01
+    } else {
+        if !(0.3..=3.0).contains(&tall) {
+            notes.push(format!("{tall:.3} m tall: not a person's size; left as is"));
+        }
+        1.0
+    };
+    for p in &mut fig.positions {
+        *p = [p[0] * unit, (p[1] - lo[1]) * unit, p[2] * unit];
+    }
+    let stature = tall * unit;
+    // Facing: as told, or where the toes point from the ankles.
+    let quarters = match turn {
+        Some(q) => {
+            notes.push(format!("turned {} deg about up as told", q * 90));
+            q
+        }
+        None => {
+            // The middle of a cut's extent: through the soles it lies ahead of the ankles,
+            // since a foot reaches further forward of the ankle than its heel does behind.
+            let middle = |h: f64| {
+                let segs = sectio::cut(&fig, h * stature);
+                let pts: Vec<[f64; 2]> = segs.iter().flat_map(|s| [s[0], s[1]]).collect();
+                let ext = |k: usize| {
+                    let lo = pts.iter().map(|p| p[k]).fold(f64::MAX, f64::min);
+                    let hi = pts.iter().map(|p| p[k]).fold(f64::MIN, f64::max);
+                    (lo + hi) * 0.5
+                };
+                (!pts.is_empty()).then(|| [ext(0), ext(1)])
+            };
+            match (middle(0.01), middle(0.08)) {
+                (Some(f), Some(a)) => {
+                    let d = [f[0] - a[0], f[1] - a[1]];
+                    if d[0].hypot(d[1]) < 0.005 * stature {
+                        notes.push("facing not found (toes not ahead of the ankles): left as stored".to_owned());
+                        0
+                    } else {
+                        // The quarter turn that takes the toes' direction to +Z.
+                        let q = if d[1].abs() >= d[0].abs() {
+                            if d[1] > 0.0 { 0 } else { 2 }
+                        } else if d[0] > 0.0 {
+                            3
+                        } else {
+                            1
+                        };
+                        notes.push(if q == 0 {
+                            format!("facing +Z as stored (toes {:.3} of stature ahead)", d[1] / stature)
+                        } else {
+                            format!("facing was {}: turned {} deg about up", ["+Z", "-X", "-Z", "+X"][q as usize], q * 90)
+                        });
+                        q
+                    }
+                }
+                _ => {
+                    notes.push("facing not found (no feet): left as stored".to_owned());
+                    0
+                }
+            }
+        }
+    };
+    for p in &mut fig.positions {
+        *p = turn_y(*p, quarters);
+    }
+    // Midline: the middle of the head's cut.
+    let head = sectio::level(&fig, 0.93 * stature);
+    let dx = head.whole.map_or(0.0, |[a, b]| (a + b) * 0.5);
+    for p in &mut fig.positions {
+        p[0] -= dx;
+    }
+    // The ankles' vertical: the middle of the two legs where they are slimmest above the feet.
+    let mut best: Option<(f64, f64)> = None;
+    for i in 0..=14 {
+        let l = sectio::level(&fig, (0.05 + 0.005 * i as f64) * stature);
+        if let (Some(r), Some(lft)) = (l.leg_r, l.leg_l) {
+            let depth = r.depth() + lft.depth();
+            let z = (r.mid()[1] + lft.mid()[1]) * 0.5;
+            if best.is_none_or(|(d, _)| depth < d) {
+                best = Some((depth, z));
+            }
+        }
+    }
+    let dz = match best {
+        Some((_, z)) => z,
+        None => {
+            notes.push("ankles not found as two legs: the vertical is the middle of the cut at 0.08 of stature".to_owned());
+            let segs = sectio::cut(&fig, 0.08 * stature);
+            let zs: Vec<f64> = segs.iter().flat_map(|s| [s[0][1], s[1][1]]).collect();
+            if zs.is_empty() { 0.0 } else { (zs.iter().copied().fold(f64::MAX, f64::min) + zs.iter().copied().fold(f64::MIN, f64::max)) * 0.5 }
+        }
+    };
+    for p in &mut fig.positions {
+        p[2] -= dz;
+    }
+    notes.push(format!("floor y 0, midline x 0, ankles z 0 (moved x {:+.3}, z {:+.3} m)", -dx, -dz));
+    notes.push(format!("stature {stature:.3} m"));
+    Ok(Brought { fig, stature, notes })
+}
+
+/// The standard normal's quantile (Acklam's rational approximation, relative error under 1.2e-9).
+fn quantile(p: f64) -> f64 {
+    const A: [f64; 6] = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.383577518672690e2, -3.066479806614716e1, 2.506628277459239];
+    const B: [f64; 5] = [-5.447609879822406e1, 1.615858368580409e2, -1.556989798598866e2, 6.680131188771972e1, -1.328068155288572e1];
+    const C: [f64; 6] = [-7.784894002430293e-3, -3.223964580411365e-1, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+    const D: [f64; 4] = [7.784695709041462e-3, 3.224671290700398e-1, 2.445134137142996, 3.754408661907416];
+    let tail = |q: f64| (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5]) / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0);
+    if p < 0.02425 {
+        tail((-2.0 * p.ln()).sqrt())
+    } else if p > 1.0 - 0.02425 {
+        -tail((-2.0 * (1.0 - p).ln()).sqrt())
+    } else {
+        let q = p - 0.5;
+        let r = q * q;
+        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    }
+}
+
+/// What `--ours` asks for.
+struct Ours {
+    which: String,
+    pct: Option<f64>,
+    build: Option<f64>,
+    subdiv: u32,
+}
+
+/// Our body, built through `homo::forma`, with eyes, and what it is.
+fn build_ours(o: &Ours) -> Result<(Figure, String), String> {
+    let (sex, anime) = match o.which.as_str() {
+        "male" => (Sex::Male, false),
+        "female" => (Sex::Female, false),
+        "anime" => (Sex::Female, true),
+        w => return Err(format!("--ours takes male, female or anime, not {w:?}")),
+    };
+    let typical = Body::typical(sex);
+    let body = match (o.pct, o.build) {
+        (None, None) => typical,
+        (pct, build) => {
+            let stature = match pct {
+                Some(p) => {
+                    let row = ansur::row(sex, "stature").ok_or("the survey has no stature row")?;
+                    (row.mean + quantile(p / 100.0) * row.sd) / 1000.0
+                }
+                None => typical.stature(),
+            };
+            Body::with_build(sex, stature, build.unwrap_or(0.0)).map_err(|e| format!("our body: {e}"))?
+        }
+    };
+    let man = Homo::new(&body, &homo::SHAPING);
+    let built = if anime { forma::build_styled(&man, o.subdiv, &BodyStyleOverrides::anime()) } else { forma::build(&man, o.subdiv) }
+        .map_err(|e| format!("our body: {e}"))?;
+    let mesh = built.finalize(75.0);
+    let fig = Figure {
+        positions: mesh.positions.iter().map(|p| p.map(f64::from)).collect(),
+        tris: mesh.indices.as_chunks::<3>().0.to_vec(),
+    };
+    let about = format!(
+        "ours {} ({} body{}{}, stature {:.3} m, weight {:.1} kg; homo::forma subdivision {}, eyes included, {} triangles)",
+        o.which,
+        sex.name(),
+        o.pct.map_or_else(String::new, |p| format!(", stature percentile {p}")),
+        if anime { ", anime style" } else { "" },
+        body.stature(),
+        body.weight(),
+        o.subdiv,
+        fig.tris.len()
+    );
+    Ok((fig, about))
+}
+
+/// A model ready to look at: brought to the convention, its clay and what it is.
+struct Model {
+    label: String,
+    about: String,
+    brought: Brought,
+    clay: Clay,
+    meshes: Vec<String>,
+}
+
+/// The views of a sheet.
+struct ViewSet {
+    name: &'static str,
+    cams: Vec<(String, Camera)>,
+}
+
+const FIG_W: usize = 600;
+const FIG_H: usize = 800;
+const CLOSE: usize = 400;
+/// Stature on the figure's pictures, pixels: the same for every model.
+const STATURE_PX: f64 = 700.0;
+
+const FRONT: [f64; 3] = [0.0, 0.0, 1.0];
+const BACK: [f64; 3] = [0.0, 0.0, -1.0];
+const RIGHT_SIDE: [f64; 3] = [-1.0, 0.0, 0.0];
+const LEFT_SIDE: [f64; 3] = [1.0, 0.0, 0.0];
+const THREE_QUARTER: [f64; 3] = [std::f64::consts::FRAC_1_SQRT_2, 0.0, std::f64::consts::FRAC_1_SQRT_2];
+
+/// Where the left hand is (the figure's +x side): the lowest run of a cut beyond the body's
+/// run, and a hand's length above it.
+fn left_hand(fig: &Figure, s: f64) -> ([f64; 3], String) {
+    let outer = |y: f64| -> Option<sectio::Run> {
+        let rs = sectio::runs(&sectio::cut(fig, y));
+        let body = rs.iter().position(|r| r.x0 <= 0.0 && 0.0 <= r.x1).or_else(|| rs.iter().position(|r| r.x0 > 0.0))?;
+        rs.get(body + 1).copied()
+    };
+    for i in 0..=128 {
+        let y = (0.30 + 0.0025 * i as f64) * s;
+        if outer(y).is_some() {
+            // The middle of the hand: the mean of the outer runs' middles over a hand's length
+            // (0.1 of stature) above the fingertips, the hand slanting with the arm.
+            let mids: Vec<([f64; 2], f64)> =
+                (0..=16).filter_map(|j| { let yj = y + 0.00625 * j as f64 * s; outer(yj).map(|r| (r.mid(), yj)) }).collect();
+            let n = mids.len() as f64;
+            let c = [mids.iter().map(|m| m.0[0]).sum::<f64>() / n, mids.iter().map(|m| m.1).sum::<f64>() / n, mids.iter().map(|m| m.0[1]).sum::<f64>() / n];
+            return (c, format!("left hand: fingertips at {:.3} of stature", y / s));
+        }
+    }
+    let l = sectio::level(fig, 0.45 * s);
+    let x = l.whole.map_or(0.2 * s, |w| w[1] - 0.04 * s);
+    ([x, 0.45 * s, 0.0], "left hand: not apart from the body; the view is at 0.45 of stature, the outside".to_owned())
+}
+
+fn views(m: &Model) -> (ViewSet, ViewSet, ViewSet, Vec<String>) {
+    let s = m.brought.stature;
+    let fig = &m.brought.fig;
+    let mut notes = Vec::new();
+    let k = STATURE_PX / s;
+    // The floor at 95 % of the picture's height.
+    let centre = [0.0, (FIG_H as f64 * 0.95 - FIG_H as f64 * 0.5) / k, 0.0];
+    let figure_cam = |dir| {
+        let mut c = Camera::looking(dir, centre, k, FIG_W, FIG_H);
+        c.floor = true;
+        c
+    };
+    let figure = ViewSet {
+        name: "figure",
+        cams: vec![
+            ("front".to_owned(), figure_cam(FRONT)),
+            ("three quarters, front left".to_owned(), figure_cam(THREE_QUARTER)),
+            ("side, from its right".to_owned(), figure_cam(RIGHT_SIDE)),
+            ("back".to_owned(), figure_cam(BACK)),
+        ],
+    };
+    let close = |dir, at: [f64; 3], half: f64| Camera::looking(dir, at, CLOSE as f64 * 0.5 / (half * s), CLOSE, CLOSE);
+    let mid_z = |h: f64| sectio::level(fig, h * s).trunk.map_or(0.0, |r| r.mid()[1]);
+    let head_c = [0.0, 0.935 * s, mid_z(0.935)];
+    let head = ViewSet {
+        name: "head",
+        cams: vec![
+            ("head, front".to_owned(), close(FRONT, head_c, 0.075)),
+            ("head, three quarters".to_owned(), close(THREE_QUARTER, head_c, 0.075)),
+            ("head, profile from its right".to_owned(), close(RIGHT_SIDE, head_c, 0.075)),
+        ],
+    };
+    let trunk_c = [0.0, 0.635 * s, mid_z(0.70)];
+    // The body's own run at each height: the trunk's, or below it from the right leg's outside to
+    // the left leg's; a hand or an arm held away is outside it.
+    let step = 0.0025 * s;
+    let spans: Vec<Option<[f64; 2]>> = (0..=400)
+        .map(|i| {
+            let l = sectio::level(fig, i as f64 * step);
+            l.trunk.map(|r| [r.x0, r.x1]).or_else(|| Some([l.leg_r?.x0, l.leg_l?.x1]))
+        })
+        .collect();
+    let mut trunk_side = close(RIGHT_SIDE, trunk_c, 0.21);
+    trunk_side.keep = Some(pictura::Band { y0: 0.0, step, spans, margin: 0.004 * s });
+    let (hand_c, hand_note) = left_hand(fig, s);
+    notes.push(hand_note);
+    let leg_at = |h: f64| -> [f64; 3] {
+        let l = sectio::level(fig, h * s);
+        let c = l.leg_l.or(l.trunk).map_or([0.1 * s, 0.0], |r| r.mid());
+        [c[0], h * s, c[1]]
+    };
+    let knee_c = leg_at(0.28);
+    let foot = leg_at(0.02);
+    let foot_c = [foot[0], 0.05 * s, foot[2]];
+    let close_set = ViewSet {
+        name: "close",
+        cams: vec![
+            ("trunk, front".to_owned(), close(FRONT, trunk_c, 0.21)),
+            ("trunk, side from its right, arms cut away where apart from the body".to_owned(), trunk_side),
+            ("trunk, back".to_owned(), close(BACK, trunk_c, 0.21)),
+            ("left hand, front".to_owned(), close(FRONT, hand_c, 0.065)),
+            ("left hand, outside".to_owned(), close(LEFT_SIDE, hand_c, 0.065)),
+            ("left knee, front".to_owned(), close(FRONT, knee_c, 0.07)),
+            ("left knee, outside".to_owned(), close(LEFT_SIDE, knee_c, 0.07)),
+            ("left foot, outside".to_owned(), close(LEFT_SIDE, foot_c, 0.085)),
+            ("left foot, front".to_owned(), close(FRONT, foot_c, 0.085)),
+        ],
+    };
+    (figure, head, close_set, notes)
+}
+
+fn tiles(m: &Model, set: &ViewSet) -> Vec<Tile> {
+    set.cams
+        .iter()
+        .map(|(name, cam)| Tile { rgba: pictura::render(&m.clay, cam), w: cam.w, h: cam.h, caption: format!("{}: {name}", m.label) })
+        .collect()
+}
+
+fn write_sheet(dir: &Path, name: &str, rows: &[Row], written: &mut Vec<PathBuf>) -> Result<(), String> {
+    let (img, w, h) = pictura::sheet(rows);
+    let path = dir.join(name);
+    pictura::write_png(&path, &img, w, h)?;
+    written.push(path);
+    Ok(())
+}
+
+fn write_text(path: PathBuf, text: &str, written: &mut Vec<PathBuf>) -> Result<(), String> {
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    written.push(path);
+    Ok(())
+}
+
+fn header(m: &Model) -> String {
+    format!("{}. {}", m.about, m.brought.short())
+}
+
+fn table_about(m: &Model) -> Vec<String> {
+    let mut v = vec![m.about.clone()];
+    v.extend(m.brought.notes.iter().cloned());
+    v
+}
+
+/// Pictures, table and index of one model, into `dir`.
+fn one(m: &Model, dir: &Path, written: &mut Vec<PathBuf>) -> Result<Vec<String>, String> {
+    let (figure, head, close, notes) = views(m);
+    let head_line = header(m);
+    for set in [&figure, &head, &close] {
+        write_sheet(dir, &format!("{}.png", set.name), &[Row { header: head_line.clone(), tiles: tiles(m, set) }], written)?;
+    }
+    let rows = sectio::table(&m.brought.fig, m.brought.stature);
+    write_text(dir.join("cuts.tsv"), &sectio::tsv(&rows, &table_about(m)), written)?;
+    Ok(notes)
+}
+
+/// Ours and the reference side by side, view for view, and the difference table.
+fn board(ours: &Model, refr: &Model, dir: &Path, written: &mut Vec<PathBuf>) -> Result<Vec<String>, String> {
+    let (of, oh, oc, mut notes) = views(ours);
+    let (rf, rh, rc, rnotes) = views(refr);
+    notes.extend(rnotes);
+    for ((a, b), name) in [(&of, &rf), (&oh, &rh), (&oc, &rc)].into_iter().zip(["figure", "head", "close"]) {
+        let rows = [Row { header: header(ours), tiles: tiles(ours, a) }, Row { header: header(refr), tiles: tiles(refr, b) }];
+        write_sheet(dir, &format!("board-{name}.png"), &rows, written)?;
+    }
+    let ot = sectio::table(&ours.brought.fig, ours.brought.stature);
+    let rt = sectio::table(&refr.brought.fig, refr.brought.stature);
+    write_text(dir.join("cuts-ours.tsv"), &sectio::tsv(&ot, &table_about(ours)), written)?;
+    write_text(dir.join("cuts-ref.tsv"), &sectio::tsv(&rt, &table_about(refr)), written)?;
+    let mut about = vec![format!("OURS MINUS THE REFERENCE, as fractions of each one's own stature: {} minus {}", ours.label, refr.label)];
+    about.extend(table_about(ours));
+    about.extend(table_about(refr));
+    write_text(dir.join("cuts-diff.tsv"), &sectio::tsv(&sectio::difference(&ot, &rt), &about), written)?;
+    Ok(notes)
+}
+
+fn parse_f64(v: Option<String>, name: &str, lo: f64, hi: f64) -> Result<Option<f64>, String> {
+    match v {
+        None => Ok(None),
+        Some(s) => match s.parse::<f64>() {
+            Ok(x) if x.is_finite() && (lo..=hi).contains(&x) => Ok(Some(x)),
+            _ => Err(format!("{name} takes a number from {lo} to {hi}, not {s:?}")),
+        },
+    }
+}
+
+/// The most meshes `--mesh` may name.
+const MAX_MESH_NAMES: usize = 16;
+
+struct Request {
+    ours: Option<Ours>,
+    refr: Option<PathBuf>,
+    mesh: Vec<String>,
+    up: Option<Axis>,
+    turn: Option<i32>,
+    out: PathBuf,
+}
+
+fn parse(mut args: cli::Args) -> Result<Request, String> {
+    let which = args.value("--ours")?;
+    let pct = parse_f64(args.value("--pct")?, "--pct", 1.0, 99.0)?;
+    let build = parse_f64(args.value("--build")?, "--build", -3.0, 3.0)?;
+    let subdiv = args.number("--subdiv", 1)?;
+    if subdiv > 2 {
+        return Err(format!("--subdiv takes 0, 1 or 2, not {subdiv}"));
+    }
+    let refr = args.value("--ref")?.map(PathBuf::from);
+    let mesh = args.list("--mesh")?;
+    if mesh.len() > MAX_MESH_NAMES {
+        return Err(format!("--mesh names {} meshes; at most {MAX_MESH_NAMES}", mesh.len()));
+    }
+    let up = match args.value("--up")? {
+        None => None,
+        Some(s) => Some(Axis::parse(&s).ok_or_else(|| format!("--up takes +x, -x, +y, -y, +z or -z, not {s:?}"))?),
+    };
+    let turn = match args.value("--turn")? {
+        None => None,
+        Some(s) => match s.as_str() {
+            "0" => Some(0),
+            "90" => Some(1),
+            "180" => Some(2),
+            "270" => Some(3),
+            _ => return Err(format!("--turn takes 0, 90, 180 or 270, not {s:?}")),
+        },
+    };
+    let out = args.value("--out")?.map(PathBuf::from).ok_or("--out DIR is needed")?;
+    args.done()?;
+    if which.is_none() && refr.is_none() {
+        return Err("give --ours, --ref or both".to_owned());
+    }
+    if refr.is_none() && (!mesh.is_empty() || up.is_some() || turn.is_some()) {
+        return Err("--mesh, --up and --turn are for --ref".to_owned());
+    }
+    if which.is_none() && (pct.is_some() || build.is_some()) {
+        return Err("--pct and --build are for --ours".to_owned());
+    }
+    Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refr, mesh, up, turn, out })
+}
+
+fn model_of_ours(o: &Ours) -> Result<Model, String> {
+    let (fig, about) = build_ours(o)?;
+    let brought = bring(fig, None, None)?;
+    let clay = pictura::clay(&brought.fig);
+    Ok(Model { label: format!("ours {}", o.which), about, brought, clay, meshes: Vec::new() })
+}
+
+fn model_of_ref(path: &Path, mesh: &[String], up: Option<Axis>, turn: Option<i32>) -> Result<Model, String> {
+    let glb = lectio::open(path)?;
+    let meshes: Vec<String> = glb.instances.iter().enumerate().map(|(i, m)| m.line(i)).collect();
+    let picks = glb.pick(mesh)?;
+    let (fig, mut notes) = glb.figure(&picks)?;
+    notes.extend(glb.notes.iter().take(8).cloned());
+    let brought = bring(fig, up, turn)?;
+    let clay = pictura::clay(&brought.fig);
+    let name = path.file_stem().map_or_else(|| "reference".to_owned(), |s| s.to_string_lossy().into_owned());
+    let picked: Vec<String> = picks.iter().map(|&i| format!("#{i} {:?}", glb.instances[i].mesh_name)).collect();
+    let mut about = format!("reference {name}, mesh {} ({} triangles, as stored)", picked.join(" + "), brought.fig.tris.len());
+    if !notes.is_empty() {
+        about.push_str(&format!("; {}", notes.join("; ")));
+    }
+    Ok(Model { label: format!("ref {name}"), about, brought, clay, meshes })
+}
+
+pub fn main(args: cli::Args) -> i32 {
+    let req = match parse(args) {
+        Ok(r) => r,
+        Err(e) => {
+            println!("{e}\n\n{HELP}");
+            return 2;
+        }
+    };
+    match run(&req) {
+        Ok(()) => 0,
+        Err(e) => {
+            println!("form-board: {e}");
+            1
+        }
+    }
+}
+
+fn run(req: &Request) -> Result<(), String> {
+    std::fs::create_dir_all(&req.out).map_err(|e| format!("{}: {e}", req.out.display()))?;
+    let ours = req.ours.as_ref().map(model_of_ours).transpose()?;
+    let refr = req.refr.as_ref().map(|p| model_of_ref(p, &req.mesh, req.up, req.turn)).transpose()?;
+    let mut written = Vec::new();
+    let notes = match (&ours, &refr) {
+        (Some(o), Some(r)) => board(o, r, &req.out, &mut written)?,
+        (Some(m), None) | (None, Some(m)) => one(m, &req.out, &mut written)?,
+        (None, None) => unreachable!("parse asks for one"),
+    };
+    let mut index = String::from("examen form-board (FORM_MEND 1): clay, orthographic; key light from the upper left front, a weak fill from the right; smooth normals.\nFigure pictures: stature 700 px for every model, the floor line at the feet. Close views: a fixed fraction of stature across.\nCuts: exact, from the triangles, at the middle of each hundredth of stature.\n\n");
+    for m in ours.iter().chain(refr.iter()) {
+        index.push_str(&format!("{}\n  {}\n", m.label, m.about));
+        for n in &m.brought.notes {
+            index.push_str(&format!("  convention: {n}\n"));
+        }
+        for line in &m.meshes {
+            index.push_str(&format!("  file has {line}\n"));
+        }
+    }
+    for n in &notes {
+        index.push_str(&format!("{n}\n"));
+    }
+    write_text(req.out.join("INDEX.txt"), &index, &mut written)?;
+    print!("{index}");
+    for p in &written {
+        println!("wrote {}", p.display());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sectio::tests::boxed;
+    use super::*;
+
+    /// A plain standing figure: two feet with toes ahead (+Z), two legs, a trunk, a head.
+    fn standing() -> Figure {
+        let mut f = Figure::default();
+        boxed(&mut f, [-0.16, 0.0, -0.05], [-0.06, 0.05, 0.20]); // right foot, toes ahead
+        boxed(&mut f, [0.06, 0.0, -0.05], [0.16, 0.05, 0.20]); // left foot
+        boxed(&mut f, [-0.15, 0.05, -0.04], [-0.07, 0.85, 0.04]); // right leg
+        boxed(&mut f, [0.07, 0.05, -0.04], [0.15, 0.85, 0.04]); // left leg
+        boxed(&mut f, [-0.18, 0.85, -0.10], [0.18, 1.50, 0.10]); // trunk
+        boxed(&mut f, [-0.08, 1.50, -0.09], [0.08, 1.75, 0.09]); // head
+        f
+    }
+
+    fn moved(f: &Figure, m: impl Fn([f64; 3]) -> [f64; 3]) -> Figure {
+        Figure { positions: f.positions.iter().map(|&p| m(p)).collect(), tris: f.tris.clone() }
+    }
+
+    #[test]
+    fn a_figure_in_our_convention_is_left_as_it_is() {
+        let b = bring(standing(), None, None).unwrap();
+        assert!((b.stature - 1.75).abs() < 1e-12);
+        assert_eq!(b.notes[0], "up +Y as stored");
+        assert!(b.notes[1].starts_with("facing +Z as stored"), "{:?}", b.notes);
+        let (lo, hi) = b.fig.bounds().unwrap();
+        assert_eq!(lo[1], 0.0);
+        assert!((lo[0] + 0.18).abs() < 1e-12 && (hi[0] - 0.18).abs() < 1e-12);
+        // The legs are slimmest above the feet, centred on z 0.
+        assert!(lo[2] + 0.10 < 1e-12 && (hi[2] - 0.20).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_figure_lying_turned_and_in_centimetres_is_brought_to_the_convention() {
+        let want = bring(standing(), None, None).unwrap();
+        // Up along +Z, toes toward +X (a proper turn), in centimetres, and moved away.
+        let lying = moved(&standing(), |[x, y, z]| [z * 100.0 + 3.0, x * 100.0 - 7.0, y * 100.0 + 11.0]);
+        let b = bring(lying, None, None).unwrap();
+        assert!(b.notes.iter().any(|n| n.contains("centimetres")), "{:?}", b.notes);
+        assert!((b.stature - 1.75).abs() < 1e-9);
+        for (p, q) in b.fig.positions.iter().zip(&want.fig.positions) {
+            for k in 0..3 {
+                assert!((p[k] - q[k]).abs() < 1e-9, "{p:?} vs {q:?}\n{:?}", b.notes);
+            }
+        }
+        // Upside down is found from the feet.
+        let headstand = moved(&standing(), |[x, y, z]| [x, -y, -z]);
+        let b = bring(headstand, None, None).unwrap();
+        assert!(b.notes[0].starts_with("up was -Y"), "{:?}", b.notes);
+        assert!((b.fig.bounds().unwrap().1[1] - 1.75).abs() < 1e-12);
+        // What is told is done, and said.
+        let told = bring(moved(&standing(), |[x, y, z]| [-x, y, -z]), Some(Axis { index: 1, negative: false }), Some(2)).unwrap();
+        assert!(told.notes[0].contains("as told") && told.notes[1].contains("180"), "{:?}", told.notes);
+        for (p, q) in told.fig.positions.iter().zip(&want.fig.positions) {
+            assert!((p[2] - q[2]).abs() < 1e-12);
+        }
+    }
+
+    /// A reference model is never in this repository: the test reads one only when
+    /// `SPECULA_FORM_REF_GLB` names it, and says why it skips otherwise.
+    #[test]
+    fn a_reference_model_named_by_the_environment_is_brought_upright_and_cut() {
+        let Some(path) = std::env::var_os("SPECULA_FORM_REF_GLB") else {
+            println!("skipped: SPECULA_FORM_REF_GLB names no GLB (reference models are never in this repository)");
+            return;
+        };
+        let m = model_of_ref(Path::new(&path), &[], None, None).unwrap();
+        let s = m.brought.stature;
+        assert!((1.3..2.2).contains(&s), "stature {s}: {:?}", m.brought.notes);
+        // Two feet at the floor, one head at the crown, toes ahead of the ankles.
+        let feet = sectio::level(&m.brought.fig, 0.01 * s);
+        assert!(feet.leg_l.is_some() && feet.leg_r.is_some(), "{feet:?}");
+        assert_eq!(sectio::level(&m.brought.fig, 0.97 * s).runs, 1);
+        assert!(feet.leg_l.unwrap().mid()[1] > 0.0);
+        assert_eq!(sectio::table(&m.brought.fig, s).len(), sectio::LEVELS);
+    }
+
+    #[test]
+    fn our_body_is_built_upright_facing_ahead_and_needs_no_turn() {
+        let m = model_of_ours(&Ours { which: "male".to_owned(), pct: None, build: None, subdiv: 0 }).unwrap();
+        assert_eq!(m.brought.notes[0], "up +Y as stored");
+        assert!(m.brought.notes[1].starts_with("facing +Z as stored"), "{:?}", m.brought.notes);
+        let s = m.brought.stature;
+        assert!((1.6..1.9).contains(&s), "{s}");
+        let feet = sectio::level(&m.brought.fig, 0.01 * s);
+        assert!(feet.leg_l.is_some() && feet.leg_r.is_some(), "{feet:?}");
+        // The arms hang apart from the trunk at the chest: the whole cut is wider than the trunk.
+        let chest = sectio::level(&m.brought.fig, 0.72 * s);
+        assert!(chest.runs >= 3, "{chest:?}");
+        assert!(chest.whole.map(|w| w[1] - w[0]).unwrap() > chest.trunk.unwrap().width() * 1.2);
+    }
+
+    #[test]
+    fn the_quantile_is_the_normal_one() {
+        assert!(quantile(0.5).abs() < 1e-12);
+        assert!((quantile(0.975) - 1.959_963_985).abs() < 1e-8);
+        assert!((quantile(0.05) + 1.644_853_627).abs() < 1e-8);
+        assert!((quantile(0.01) + 2.326_347_874).abs() < 1e-8);
+        assert!((quantile(0.99) - 2.326_347_874).abs() < 1e-8);
+    }
+
+    #[test]
+    fn arguments_have_limits() {
+        let a = |v: &[&str]| parse(cli::Args::new(v.iter().map(|s| (*s).to_owned()).collect()));
+        assert!(a(&["--ours", "male", "--out", "x"]).is_ok());
+        assert!(a(&["--ours", "male"]).is_err());
+        assert!(a(&["--out", "x"]).is_err());
+        assert!(a(&["--ours", "male", "--pct", "0", "--out", "x"]).is_err());
+        assert!(a(&["--ours", "male", "--pct", "99.5", "--out", "x"]).is_err());
+        assert!(a(&["--ours", "male", "--build", "4", "--out", "x"]).is_err());
+        assert!(a(&["--ours", "male", "--subdiv", "3", "--out", "x"]).is_err());
+        assert!(a(&["--ours", "male", "--mesh", "body", "--out", "x"]).is_err());
+        assert!(a(&["--ref", "a.glb", "--turn", "45", "--out", "x"]).is_err());
+        assert!(a(&["--ref", "a.glb", "--up", "w", "--out", "x"]).is_err());
+        let many = vec!["m"; 17].join(",");
+        assert!(a(&["--ref", "a.glb", "--mesh", &many, "--out", "x"]).is_err());
+        let r = a(&["--ref", "a.glb", "--up", "-z", "--turn", "270", "--out", "x"]).unwrap();
+        assert_eq!((r.up, r.turn), (Some(Axis { index: 2, negative: true }), Some(3)));
+    }
+}

@@ -22,6 +22,10 @@ specula-sys = { workspace = true }
 specula-platform = { workspace = true }
 # (For `examen shaders`: compiles `.spesh` sources to SPIR-V 1.6 & MSL 3.x and runs guards.)
 specula-shader = { workspace = true }
+# (For `examen form-board`: our body built, a reference GLB read, both drawn in clay and cut.)
+specula-corpus = { workspace = true }
+specula-model = { workspace = true }
+specula-gltf = { workspace = true }
 
 [lints]
 workspace = true

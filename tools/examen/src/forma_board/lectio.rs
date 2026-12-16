@@ -1,0 +1,326 @@
+//! A reference model read from a GLB through `specula-gltf` (FORM_MEND 1): every mesh the
+//! scene places, listed, and the ones asked for gathered as they are stored (no skinning).
+
+use std::path::Path;
+
+use specula_gltf::doc::{self, Local, Loaded};
+use specula_gltf::{accessor, Limits};
+
+use super::sectio::Figure;
+
+/// One mesh as the scene places it.
+#[derive(Clone, Debug)]
+pub struct Instance {
+    pub node: usize,
+    pub mesh: usize,
+    pub mesh_name: String,
+    pub node_name: String,
+    /// A skinned mesh's node transform is ignored (glTF 2.0, 3.7.3.3): it is taken as stored.
+    pub skinned: bool,
+    /// Column-major, the node's place in the scene.
+    pub world: [f64; 16],
+    pub triangles: usize,
+    pub vertices: usize,
+}
+
+impl Instance {
+    pub fn line(&self, i: usize) -> String {
+        format!(
+            "#{i} mesh {:?} (mesh {}) on node {:?} (node {}): {} triangles, {} vertices{}",
+            self.mesh_name,
+            self.mesh,
+            self.node_name,
+            self.node,
+            self.triangles,
+            self.vertices,
+            if self.skinned { ", skinned (taken as stored)" } else { "" }
+        )
+    }
+}
+
+/// A GLB or glTF file, read, and the meshes its scene places.
+pub struct Glb {
+    loaded: Loaded,
+    pub instances: Vec<Instance>,
+    pub notes: Vec<String>,
+}
+
+const IDENTITY: [f64; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+
+fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
+    let mut o = [0.0; 16];
+    for c in 0..4 {
+        for r in 0..4 {
+            o[c * 4 + r] = (0..4).map(|k| a[k * 4 + r] * b[c * 4 + k]).sum();
+        }
+    }
+    o
+}
+
+fn local(l: &Local) -> [f64; 16] {
+    match *l {
+        Local::Matrix(m) => m.map(f64::from),
+        Local::Trs { t, r, s } => {
+            let [x, y, z, w] = r.map(f64::from);
+            let rot = [
+                [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+                [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+                [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+            ];
+            let mut m = IDENTITY;
+            for c in 0..3 {
+                for r in 0..3 {
+                    m[c * 4 + r] = rot[r][c] * f64::from(s[c]);
+                }
+                m[12 + c] = f64::from(t[c]);
+            }
+            m
+        }
+    }
+}
+
+fn apply(m: &[f64; 16], p: [f64; 3]) -> [f64; 3] {
+    let mut o = [0.0; 3];
+    for (r, v) in o.iter_mut().enumerate() {
+        *v = m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r];
+    }
+    o
+}
+
+/// How deep a node tree is walked (the reader's own limit is checked first).
+const MAX_DEPTH: usize = 64;
+
+/// Reads the file and lists the meshes its scene places.
+pub fn open(path: &Path) -> Result<Glb, String> {
+    let limits = Limits::default();
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.len() > limits.max_file_bytes {
+        return Err(format!("{}: {} bytes; the reader's limit is {}", path.display(), meta.len(), limits.max_file_bytes));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut warnings = Vec::new();
+    let loaded = doc::load(&bytes, path.parent(), &limits, &mut warnings).map_err(|e| format!("{}: {}", path.display(), e.to_json()))?;
+    let mut notes: Vec<String> = warnings.iter().map(|w| w.to_json().to_string()).collect();
+    let d = &loaded.doc;
+    let roots: Vec<usize> = match d.scene.or(if d.scenes.is_empty() { None } else { Some(0) }) {
+        Some(s) => d.scenes[s].nodes.clone(),
+        None => {
+            notes.push("the file has no scene: every node that is no one's child is taken".to_owned());
+            let mut child = vec![false; d.nodes.len()];
+            for n in &d.nodes {
+                for &c in &n.children {
+                    child[c] = true;
+                }
+            }
+            (0..d.nodes.len()).filter(|&i| !child[i]).collect()
+        }
+    };
+    let mut instances = Vec::new();
+    let mut stack: Vec<(usize, [f64; 16], usize)> = roots.iter().rev().map(|&n| (n, IDENTITY, 0)).collect();
+    while let Some((n, parent, depth)) = stack.pop() {
+        if depth > MAX_DEPTH {
+            return Err(format!("node {n} lies deeper than {MAX_DEPTH}"));
+        }
+        let node = &d.nodes[n];
+        let world = mul(&parent, &local(&node.local));
+        if let Some(m) = node.mesh {
+            let mesh = &d.meshes[m];
+            let (mut triangles, mut vertices) = (0, 0);
+            for p in &mesh.primitives {
+                let pos = p.attributes.iter().find(|(s, _)| s == "POSITION").map(|&(_, a)| d.accessors[a].count).unwrap_or(0);
+                let idx = p.indices.map_or(pos, |a| d.accessors[a].count);
+                vertices += pos;
+                triangles += match p.mode {
+                    4 => idx / 3,
+                    5 | 6 => idx.saturating_sub(2),
+                    _ => 0,
+                };
+            }
+            instances.push(Instance {
+                node: n,
+                mesh: m,
+                mesh_name: mesh.name.clone().unwrap_or_default(),
+                node_name: node.name.clone().unwrap_or_default(),
+                skinned: node.skin.is_some(),
+                world,
+                triangles,
+                vertices,
+            });
+        }
+        for &c in node.children.iter().rev() {
+            stack.push((c, world, depth + 1));
+        }
+    }
+    Ok(Glb { loaded, instances, notes })
+}
+
+impl Glb {
+    /// Which instances a `--mesh` list names: each item an instance's number (`#k`), or a mesh's or
+    /// a node's name (case ignored). An empty list takes the instance with the most triangles.
+    pub fn pick(&self, names: &[String]) -> Result<Vec<usize>, String> {
+        if self.instances.is_empty() {
+            return Err("the file places no mesh".to_owned());
+        }
+        if names.is_empty() {
+            let most = (0..self.instances.len()).max_by_key(|&i| (self.instances[i].triangles, usize::MAX - i)).unwrap_or(0);
+            return Ok(vec![most]);
+        }
+        let mut out = Vec::new();
+        for name in names {
+            let n = name.trim_start_matches('#');
+            let found: Vec<usize> = match n.parse::<usize>() {
+                Ok(k) if k < self.instances.len() => vec![k],
+                _ => (0..self.instances.len())
+                    .filter(|&i| self.instances[i].mesh_name.eq_ignore_ascii_case(n) || self.instances[i].node_name.eq_ignore_ascii_case(n))
+                    .collect(),
+            };
+            if found.is_empty() {
+                return Err(format!("--mesh {name:?} names no mesh of the file"));
+            }
+            for f in found {
+                if !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The triangles of the instances `picks`, in the scene's place (a skinned mesh as stored).
+    pub fn figure(&self, picks: &[usize]) -> Result<(Figure, Vec<String>), String> {
+        let d = &self.loaded.doc;
+        let bufs = &self.loaded.buffers;
+        let mut fig = Figure::default();
+        let mut notes = Vec::new();
+        for &k in picks {
+            let inst = &self.instances[k];
+            let start = fig.tris.len();
+            for (pi, p) in d.meshes[inst.mesh].primitives.iter().enumerate() {
+                let path = format!("meshes[{}].primitives[{pi}]", inst.mesh);
+                if !matches!(p.mode, 4..=6) {
+                    notes.push(format!("{path}: mode {} is not triangles; left out", p.mode));
+                    continue;
+                }
+                let Some(&(_, pa)) = p.attributes.iter().find(|(s, _)| s == "POSITION") else {
+                    notes.push(format!("{path}: no POSITION; left out"));
+                    continue;
+                };
+                let pos = accessor::floats(d, bufs, pa, &path).map_err(|e| e.to_json().to_string())?;
+                if pos.len() % 3 != 0 {
+                    return Err(format!("{path}: POSITION is not three numbers a vertex"));
+                }
+                let n = pos.len() / 3;
+                let idx: Vec<u32> = match p.indices {
+                    Some(a) => accessor::uints(d, bufs, a, &path).map_err(|e| e.to_json().to_string())?,
+                    None => (0..n as u32).collect(),
+                };
+                if let Some(bad) = idx.iter().find(|&&i| i as usize >= n) {
+                    return Err(format!("{path}: index {bad} past its {n} vertices"));
+                }
+                let base = fig.positions.len() as u32;
+                for v in pos.as_chunks::<3>().0 {
+                    let p = [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])];
+                    fig.positions.push(if inst.skinned { p } else { apply(&inst.world, p) });
+                }
+                let tri = |a: u32, b: u32, c: u32| [base + a, base + b, base + c];
+                match p.mode {
+                    4 => fig.tris.extend(idx.as_chunks::<3>().0.iter().map(|t| tri(t[0], t[1], t[2]))),
+                    5 => fig.tris.extend((2..idx.len()).map(|i| if i % 2 == 0 { tri(idx[i - 2], idx[i - 1], idx[i]) } else { tri(idx[i - 1], idx[i - 2], idx[i]) })),
+                    _ => fig.tris.extend((2..idx.len()).map(|i| tri(idx[0], idx[i - 1], idx[i]))),
+                }
+            }
+            let det = {
+                let m = &inst.world;
+                m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2])
+            };
+            if !inst.skinned && det < 0.0 {
+                notes.push(format!("#{k}: its node mirrors; its triangles' winding is turned back"));
+                for t in &mut fig.tris[start..] {
+                    t.swap(1, 2);
+                }
+            }
+        }
+        if fig.tris.is_empty() {
+            return Err("the meshes picked hold no triangles".to_owned());
+        }
+        Ok((fig, notes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::sectio::tests::boxed;
+    use super::*;
+
+    /// A GLB of two meshes: a box on a node that scales it by 2 and moves it by (1, 2, 3), and
+    /// a lone triangle.
+    fn glb() -> Vec<u8> {
+        let mut b = Figure::default();
+        boxed(&mut b, [-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]);
+        let mut bin = Vec::new();
+        for p in &b.positions {
+            for v in p {
+                bin.extend_from_slice(&(*v as f32).to_le_bytes());
+            }
+        }
+        for t in &b.tris {
+            for i in t {
+                bin.extend_from_slice(&(*i as u16).to_le_bytes());
+            }
+        }
+        for v in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(bin.len(), 204);
+        let json = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+"nodes":[{"mesh":0,"name":"big","translation":[1,2,3],"scale":[2,2,2]},{"mesh":1,"name":"small"}],
+"meshes":[{"name":"boxA","primitives":[{"attributes":{"POSITION":0},"indices":1}]},{"name":"tri","primitives":[{"attributes":{"POSITION":2}}]}],
+"buffers":[{"byteLength":204}],
+"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":96},{"buffer":0,"byteOffset":96,"byteLength":72},{"buffer":0,"byteOffset":168,"byteLength":36}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":8,"type":"VEC3","min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5]},
+{"bufferView":1,"componentType":5123,"count":36,"type":"SCALAR"},
+{"bufferView":2,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}"#;
+        let mut j = json.as_bytes().to_vec();
+        while j.len() % 4 != 0 {
+            j.push(b' ');
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&((12 + 8 + j.len() + 8 + bin.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&(j.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"JSON");
+        out.extend_from_slice(&j);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(b"BIN\0");
+        out.extend_from_slice(&bin);
+        out
+    }
+
+    #[test]
+    fn a_glb_lists_its_meshes_and_gives_the_one_asked_for_in_its_place() {
+        let dir = std::env::temp_dir().join(format!("examen-form-board-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("two.glb");
+        std::fs::write(&path, glb()).unwrap();
+        let g = open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(g.instances.len(), 2);
+        assert_eq!((g.instances[0].mesh_name.as_str(), g.instances[0].node_name.as_str()), ("boxA", "big"));
+        assert_eq!((g.instances[0].triangles, g.instances[0].vertices), (12, 8));
+        assert_eq!((g.instances[1].triangles, g.instances[1].vertices), (1, 3));
+        assert!(g.instances[0].line(0).contains("12 triangles"));
+        // By default the one with the most triangles; else by number or by name.
+        assert_eq!(g.pick(&[]).unwrap(), [0]);
+        assert_eq!(g.pick(&["tri".to_owned()]).unwrap(), [1]);
+        assert_eq!(g.pick(&["#1".to_owned(), "BIG".to_owned()]).unwrap(), [1, 0]);
+        assert!(g.pick(&["nothing".to_owned()]).is_err());
+        let (fig, notes) = g.figure(&[0]).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(fig.tris.len(), 12);
+        let (lo, hi) = fig.bounds().unwrap();
+        assert_eq!((lo, hi), ([0.0, 1.0, 2.0], [2.0, 3.0, 4.0]));
+        let (both, _) = g.figure(&[0, 1]).unwrap();
+        assert_eq!((both.tris.len(), both.positions.len()), (13, 11));
+    }
+}
