@@ -217,9 +217,12 @@ pub const UNPAIRED: [(&str, &str); 11] = [
     ("ME-LLeg Height", "the engine has no lower-leg-height measure"),
 ];
 
+/// One of the engine's measures: its name, what the mesh gives and what the survey wants, metres.
+type OursMark = (&'static str, f32, f32);
+
 /// The engine's measures on its typical body of `sex` (subdivision 1, the body without eyes): each
 /// mark's name, what was measured and what the survey wants, metres.
-fn ours_measured(sex: specula_corpus::Sex) -> Result<Vec<(&'static str, f32, f32)>, String> {
+fn ours_measured(sex: specula_corpus::Sex) -> Result<Vec<OursMark>, String> {
     use specula_model::homo::{self, forma, Homo};
     let man = Homo::new(&specula_corpus::Body::typical(sex), &homo::SHAPING);
     let built = forma::build(&man, 1).map_err(|e| format!("our body: {e}"))?;
@@ -236,7 +239,7 @@ fn tapes_table(raw: &Raw, made: &[Made]) -> Result<String, String> {
     let tapes = tapes(raw)?;
     let male = |m: &Made| m.sliders.gender >= 0.5;
     let sexes: Vec<Sex> = [(made.iter().any(male), Sex::Male), (made.iter().any(|m| !male(m)), Sex::Female)].into_iter().filter(|p| p.0).map(|p| p.1).collect();
-    let ours: Vec<(Sex, Vec<(&'static str, f32, f32)>)> = sexes.iter().map(|&s| ours_measured(s).map(|m| (s, m))).collect::<Result<_, _>>()?;
+    let ours: Vec<(Sex, Vec<OursMark>)> = sexes.iter().map(|&s| ours_measured(s).map(|m| (s, m))).collect::<Result<_, _>>()?;
     let mut t = String::from(
         "# MakeHuman's tapes (measure/modelling.json): the sum of the straight runs from each listed vertex to the next, centimetres, on each body made.\n\
          # Beside a paired tape, the engine's measure of the same name on our typical body (homo::forma, subdivision 1): what the mesh gives and what the survey wants. A different body: the columns are put beside each other, not compared.\n\

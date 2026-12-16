@@ -232,7 +232,8 @@ impl Sliders {
 
     /// Ranges, the adult age, known races and detail names.
     pub fn check(&self) -> Result<(), Error> {
-        if !(self.age >= AGE_ADULT) {
+        // NaN is refused with the rest.
+        if self.age.is_nan() || self.age < AGE_ADULT {
             return Err(Error::new(
                 "age_under_adult",
                 format!("age {} is under {AGE_ADULT} (25 years on MakeHuman's scale): only adult bodies are made", self.age),

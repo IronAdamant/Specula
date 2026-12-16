@@ -119,9 +119,12 @@ fn the_reference_body_has_no_helper_geometry() {
     println!("body: {} triangles from {} vertices; {} helper and joint groups left out", tris.len(), body.len(), helpers.len());
 }
 
+/// A bone of `JOINTS.csv`: its name, head and tail.
+type JointRow = (String, [f64; 3], [f64; 3]);
+
 /// The rest rows of the delivery's `JOINTS.csv` (beside the raw folder, in
 /// `../reference-models/posed/`) for the body `id`: bone, head and tail, metres, grounded.
-pub(crate) fn joints_csv(dir: &std::path::Path, id: &str) -> Option<Vec<(String, [f64; 3], [f64; 3])>> {
+pub(crate) fn joints_csv(dir: &std::path::Path, id: &str) -> Option<Vec<JointRow>> {
     let path = dir.parent()?.join("reference-models").join("posed").join("JOINTS.csv");
     let text = super::read_text_capped(&path, 16 << 20).ok()?;
     let mut out = Vec::new();
