@@ -88,7 +88,7 @@ const C: usize = 10;
 
 /// How each point is found, one line each, in the order found.
 pub const RULES: [&str; 14] = [
-    "the outline: the side view's outline of what lies within 2 mm of the midplane (five exact sections at -2, -1, 0, 1, 2 mm filled by winding on a 0.2 mm grid and united), traced from the top of the head forward and down to the range's foot; resampled every 0.25 mm and smoothed over +-0.5 mm. 'Forward' is +z, the figure's facing.",
+    "the outline: the side view's outline of what lies within 2 mm of the midplane (five exact sections at -2, -1, 0, 1, 2 mm filled by winding on a 0.2 mm grid and united), traced from the top of the head forward and down to the range's foot; resampled every 0.25 mm; a slit closed where the outline comes back within 3 mm of itself after 15 mm or more along it (the lips' slit and the mouth behind it), by a chord at the slit's narrowest place within 10 mm of its mouth; then smoothed over +-0.5 mm. 'Forward' is +z, the figure's facing.",
     "a point on a flat stretch (its depth or height within 0.05 mm) is the stretch's middle.",
     "PRN the nose's tip: the most forward point of the whole outline, taken as the tip only if it stands 5 mm or more before the nasion, the outline falls back 5 mm or more within 25 mm (along it) below it, and the chin's underside (when found) starts 40 mm or more below it.",
     "G glabella: of the points above the tip, the one that stands furthest before the deepest point between it and the tip.",
@@ -98,7 +98,7 @@ pub const RULES: [&str; 14] = [
     "SN subnasale: the point of greatest concave turn (chords 2 mm each way) between the tip and the upper lip's front (or the first forward point below the tip, or the underside's start); 15 deg or more.",
     "STO stomion: the deepest point between the two lips' fronts. SI the groove above the chin: the deepest point between the lower lip's front and pogonion.",
     "C the throat: the deepest point after pogonion (or the underside's start), if the neck then comes forward again by 1 mm or more; else the point of greatest concave turn (chords 5 mm each way) after the underside's start, 15 deg or more.",
-    "ME menton: the lowest point between pogonion (or the underside's start) and the throat; the underside must rise 0.5 mm or more behind it.",
+    "ME menton: the chin's first low point after pogonion (or the underside's start): the least height reached before the outline rises 0.5 mm above it, short of the throat; where it falls all the way to the throat, the chin's bottom: the point standing furthest outside the chord from pogonion to the throat, 1 mm or more.",
     "the columella's direction (for the angle under the nose): the line fitted through the outline from 2 to 6 mm (along it) from subnasale toward the tip.",
     "sections across: the nose's ridge cut square to the line nasion-tip at 0.1, 0.3, 0.5, 0.7 and 0.9 of the way; the mouth, the lips and the chin cut level through stomion, each lip's front and pogonion; the nose's base cut level 3 mm above subnasale, its breadth between the grooves beside the wings (the greatest concave turn, chords 1.5 mm, 6 to 30 mm out each side, 10 deg or more). Each is the frontmost surface across x.",
     "the angle at which the halves meet on the midplane: each side's slope at the midline from a quadratic fitted through the section from 0 to 4 mm out, 180 + atan(left slope) + atan(right slope): 180 a smooth surface, less a roof with a crease down the middle, more a groove.",
@@ -176,6 +176,8 @@ fn section(h: &Head, origin: V3, normal: V3, u: V3, v: V3) -> Vec<Seg> {
 struct Outline {
     pts: Vec<P2>,
     leaks: usize,
+    /// The slits closed: each one's middle `(z, y)` and width, metres.
+    closed: Vec<(P2, f64)>,
 }
 
 fn outline(h: &Head, y0: f64, y1: f64) -> Option<Outline> {
@@ -256,11 +258,61 @@ fn outline(h: &Head, y0: f64, y1: f64) -> Option<Outline> {
         }
     }
     let raw: Vec<P2> = cells.iter().map(|&(r, i)| [zlo + (i as f64 + 0.5) * CELL, y1 - (r as f64 + 0.5) * CELL]).collect();
-    let mut pts = resample(&raw, STEP);
+    let (mut pts, closed) = close_slits(&resample(&raw, STEP));
     for _ in 0..2 {
         pts = smooth(&pts, 2);
     }
-    Some(Outline { pts, leaks })
+    Some(Outline { pts, leaks, closed })
+}
+
+/// A slit is closed where the outline comes back within this of itself (metres)...
+const SLIT_GAP: f64 = 0.003;
+/// ... after this much of it (metres): a mouth's slit, or a pocket behind it.
+const SLIT_LEN: f64 = 0.015;
+/// The narrowest place of a slit is looked for this far (metres) inward from where it first
+/// narrows to [`SLIT_GAP`].
+const SLIT_LOOK: f64 = 0.010;
+
+/// The outline with each slit closed: where it comes back within [`SLIT_GAP`] of itself after
+/// [`SLIT_LEN`] or more along it (the lips' slit and the mouth behind it, which the slab's outline
+/// otherwise follows in), the part between is left out and the two sides are joined by a straight
+/// chord at the slit's narrowest place within [`SLIT_LOOK`] of its mouth. Returns each closing's
+/// middle and width (metres).
+fn close_slits(p: &[P2]) -> (Vec<P2>, Vec<(P2, f64)>) {
+    let n = p.len();
+    let (min_len, look) = ((SLIT_LEN / STEP).round() as usize, (SLIT_LOOK / STEP).round() as usize);
+    let d = |a: P2, b: P2| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut out = Vec::with_capacity(n);
+    let mut closed = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let Some(j) = (i + min_len..n).rev().find(|&j| d(p[i], p[j]) <= SLIT_GAP) else {
+            out.push(p[i]);
+            i += 1;
+            continue;
+        };
+        // The narrowest place: from the mouth inward on both sides; a place further in is taken
+        // only where it is narrower by half a cell or more, so a slit of even width is closed at
+        // its mouth.
+        let (mut bi, mut bj) = (i, j);
+        for a in i..=(i + look).min(j) {
+            for b in j.saturating_sub(look).max(a + min_len)..=j {
+                if d(p[a], p[b]) < d(p[bi], p[bj]) - CELL * 0.5 {
+                    (bi, bj) = (a, b);
+                }
+            }
+        }
+        out.extend_from_slice(&p[i..=bi]);
+        let (a, b) = (p[bi], p[bj]);
+        let steps = (d(a, b) / STEP).ceil() as usize;
+        for s in 1..steps {
+            let t = s as f64 / steps as f64;
+            out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+        }
+        closed.push(([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5], d(a, b)));
+        i = bj;
+    }
+    (out, closed)
 }
 
 /// A polyline resampled every `step` along it.
@@ -468,6 +520,7 @@ fn greatest_turn(p: &[P2], lo: usize, hi: usize, w: usize) -> Option<(usize, f64
     (lo <= hi).then(|| (lo..=hi).map(|i| (i, turn(p, i, w))).fold((lo, f64::MIN), |b, c| if c.1 > b.1 { c } else { b }))
 }
 
+
 fn mm(v: f64) -> f64 {
     v * 1000.0
 }
@@ -604,11 +657,38 @@ fn find(p: &[P2]) -> Points {
     pts.at[C] = ic;
     if let Some(ic) = ic {
         if ic > from {
-            let ime = settle(yf, arg(yf, from, ic, false), from, ic);
-            if (ime..=ic).map(y).fold(f64::MIN, f64::max) >= y(ime) + 0.0005 && ime < ic {
-                pts.at[ME] = Some(ime);
-            } else {
-                pts.missing.push(format!("menton: the underside does not rise 0.5 mm or more behind its lowest point ({})", say(ime)));
+            // The chin's first low point: the least height reached before the outline rises
+            // 0.5 mm above it (the throat, often lower still, is not the chin's).
+            let mut lo = from;
+            let mut first_low = None;
+            for i in from + 1..=ic {
+                if y(i) < y(lo) {
+                    lo = i;
+                } else if y(i) >= y(lo) + 0.0005 {
+                    first_low = Some(settle(yf, lo, from, i));
+                    break;
+                }
+            }
+            match first_low {
+                Some(k) => pts.at[ME] = Some(k),
+                // Else the chin's bottom: the point that stands furthest outside the chord from
+                // pogonion (or the underside's start) to the throat.
+                None => {
+                    let (a, c) = (p[from], p[ic]);
+                    let dc = [c[0] - a[0], c[1] - a[1]];
+                    let len = dc[0].hypot(dc[1]);
+                    let out = |i: usize| (dc[0] * (y(i) - a[1]) - dc[1] * (z(i) - a[0])) / len;
+                    let k = arg(&out, from, ic, true);
+                    if out(k) >= 0.001 {
+                        pts.at[ME] = Some(k);
+                    } else {
+                        pts.missing.push(format!(
+                            "menton: the outline falls all the way from pogonion to the throat ({}) and stands at most {:.1} mm outside the chord between them, under 1",
+                            say(ic),
+                            mm(out(k))
+                        ));
+                    }
+                }
             }
         } else {
             pts.missing.push("menton: the throat lies before pogonion".to_owned());
@@ -837,6 +917,9 @@ pub fn read(fig: &Figure, y0: f64, y1: f64) -> Face {
         Some(o) => {
             if o.leaks > 0 {
                 notes.push(format!("{} rows of the midline's five sections do not close (the mesh has a hole there); each is filled only between its first and last crossing", o.leaks));
+            }
+            for (m, w) in &o.closed {
+                notes.push(format!("a slit closed (the outline came back within {:.0} mm of itself after {:.0} mm or more): at h {:.1} mm, depth {:.1} mm, {:.2} mm wide", mm(SLIT_GAP), mm(SLIT_LEN), mm(m[1]), mm(m[0]), mm(*w)));
             }
             let p = find(&o.pts);
             (o.pts, p)
@@ -1561,6 +1644,46 @@ pub(super) mod tests {
                 assert!(m.value.is_none(), "{} read as {:?}", m.name, m.value);
             }
         }
+    }
+
+    /// The test face with `with` in place of the point `k`.
+    fn replaced(k: usize, with: &[P2]) -> Vec<P2> {
+        let at = PUT.iter().find(|q| q.0 == k).unwrap().1;
+        let mut p = face_profile(true);
+        let i = p.iter().position(|q| *q == at).unwrap();
+        p.splice(i..=i, with.iter().copied());
+        p
+    }
+
+    #[test]
+    fn a_mouths_slit_and_the_pocket_behind_it_are_closed_and_stomion_is_at_its_mouth() {
+        // The lips parted by 1.2 mm from depth 48 mm back to 10 mm, a pocket 30 mm tall behind:
+        // the slab's outline would follow it in.
+        let slit = [[48.0, 75.6], [10.0, 75.6], [10.0, 90.0], [-30.0, 90.0], [-30.0, 60.0], [10.0, 60.0], [10.0, 74.4], [48.0, 74.4]];
+        let face = read_of(&extruded(&replaced(STO, &slit), 45.0, 0.5, &round));
+        assert!(face.points.missing.is_empty(), "{:?}", face.points.missing);
+        assert!(face.outline.iter().all(|q| mm(q[0]) > 40.0 || mm(q[1]) > 100.0 || mm(q[1]) < 60.0), "the outline does not go into the slit");
+        let sto = face.point(STO).unwrap();
+        let off = (mm(sto[0]) - 48.0).hypot(mm(sto[1]) - 75.0);
+        assert!(off < 1.0, "stomion at {:?}, {off:.2} mm from the slit's mouth", [mm(sto[0]), mm(sto[1])]);
+        assert_eq!(face.notes.len(), 1, "{:?}", face.notes);
+        assert!(face.notes[0].starts_with("a slit closed") && face.notes[0].contains("h 75.0 mm"), "{:?}", face.notes);
+        // Every other point where it was put.
+        for (k, want) in PUT {
+            let got = face.point(k).unwrap();
+            assert!((mm(got[0]) - want[0]).hypot(mm(got[1]) - want[1]) < 1.0, "{}", POINTS[k].1);
+        }
+    }
+
+    #[test]
+    fn a_chin_that_falls_all_the_way_to_the_throat_has_menton_at_its_corner() {
+        // The throat 12 mm below menton: the underside falls from the chin's corner to it.
+        let face = read_of(&extruded(&replaced(C, &[[-10.0, 10.0]]), 45.0, 0.5, &round));
+        let me = face.point(ME).unwrap_or_else(|| panic!("{:?}", face.points.missing));
+        let off = (mm(me[0]) - 32.0).hypot(mm(me[1]) - 22.0);
+        assert!(off < 1.0, "menton at {:?}, {off:.2} mm from the corner", [mm(me[0]), mm(me[1])]);
+        let c = face.point(C).unwrap();
+        assert!((mm(c[0]) + 10.0).hypot(mm(c[1]) - 10.0) < 1.0, "throat at {:?}", [mm(c[0]), mm(c[1])]);
     }
 
     #[test]
