@@ -2358,8 +2358,22 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     let mut collar = [0usize; HEAD_COLLAR_COLS];
     collar.copy_from_slice(&gid[0]);
     debug_assert_eq!(mesh.quads.len(), open_half_quads() + if cap_neck_bottom { NECK_CAP_QUADS } else { 0 });
+    // Each cage vertex's zone (`cage_zone` for the grid's; the upper lip's seam is the lips';
+    // every other vertex off the grid, the openings' rings, the pocket, the caps, is "off-grid").
+    let mut zones: Vec<Option<&'static str>> = vec![Some("off-grid"); mesh.verts.len()];
+    for (r, row) in gid.iter().enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            if v != usize::MAX {
+                zones[v] = cage_zone(r, c);
+            }
+        }
+    }
+    for &v in &upper_seam[..CORNER_C] {
+        zones[v] = Some("lips");
+    }
     HalfHeadCage {
         mesh,
+        zones,
         pins,
         collar,
         seam_y_bounds,

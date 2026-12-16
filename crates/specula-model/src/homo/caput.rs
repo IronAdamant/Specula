@@ -1135,6 +1135,8 @@ pub(crate) struct OpenHalfHead {
 /// Internal result of [`build_half_cage`].
 struct HalfHeadCage {
     mesh: QuadMesh,
+    /// Each vertex's zone ([`cage_zone`] for the grid's, `"off-grid"` for the rest).
+    zones: Vec<Option<&'static str>>,
     pins: Vec<(usize, D3)>,
     collar: [usize; HEAD_COLLAR_COLS],
     seam_y_bounds: Vec<(usize, f64, f64)>,
@@ -1189,15 +1191,45 @@ pub(crate) fn build_eyeballs_styled(lm: &HeadLandmarks, style: &StyleOverrides) 
     build_eyeballs(lm, sclera_c, iris_c, iris_ratio)
 }
 
-/// [`build`] with colour and iris overrides from `style`.
-pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> BuiltHead {
-    let skin_c = style.skin_color.unwrap_or(DEFAULT_SKIN);
-    let lip_c = style.lip_color.unwrap_or(DEFAULT_LIP);
-    let iris_c = style.iris_color.unwrap_or(DEFAULT_IRIS);
-    let sclera_c = style.sclera_color.unwrap_or(DEFAULT_SCLERA);
-    let iris_ratio = style.iris_ratio.unwrap_or(0.44);
+/// The share of a midline pin's correction its first ring of cage vertices takes, and its second
+/// ring's (ESTIMATE, FORM_MEND 3.4: a smooth fall from the pin; see [`build_styled`]).
+const PIN_SHARE_1: f64 = 0.5;
+const PIN_SHARE_2: f64 = 1.0 / 7.0;
+/// Rounds of the pins' pre-compensation.
+const PIN_ROUNDS: usize = 12;
 
-    let half = build_half_cage(lm, skin_c, lip_c, true, subdiv > 0);
+/// The two rings of cage vertices round `vid` (every corner of its quads, then every corner of
+/// theirs), each with its share of the pin's correction, in ascending vertex order a ring.
+fn pin_rings(quads: &[[usize; 4]], inc_q: &[Vec<usize>], vid: usize) -> Vec<(usize, f64)> {
+    let mut ring1: Vec<usize> = Vec::new();
+    for &q in &inc_q[vid] {
+        for &v in &quads[q] {
+            if v != vid && !ring1.contains(&v) {
+                ring1.push(v);
+            }
+        }
+    }
+    let mut ring2: Vec<usize> = Vec::new();
+    for &n in &ring1 {
+        for &q in &inc_q[n] {
+            for &v in &quads[q] {
+                if v != vid && !ring1.contains(&v) && !ring2.contains(&v) {
+                    ring2.push(v);
+                }
+            }
+        }
+    }
+    ring1.sort_unstable();
+    ring2.sort_unstable();
+    ring1.iter().map(|&v| (v, PIN_SHARE_1)).chain(ring2.iter().map(|&v| (v, PIN_SHARE_2))).collect()
+}
+
+/// The whole cage (the half and its mirror image) with its pins pre-compensated for `subdiv`
+/// (Catmull-Clark control-cage pre-compensation only: cage vertices move BEFORE `subdivide`; the
+/// output is never post-snapped). Uses exact O(valence) local 1-ring evaluators
+/// (`subdiv1_pos_at` at subdiv=1, `subdiv2_pos_at` at subdiv=2) so subdiv=2 avoids running 12
+/// redundant full-mesh subdivisions.
+fn pinned_cage(lm: &HeadLandmarks, half: &HalfHeadCage, subdiv: u32) -> QuadMesh {
     let (mut full_cage, mirror_of) = half.mesh.mirror_x();
     let mut pins: Vec<(usize, D3)> = Vec::with_capacity(half.pins.len() * 2);
     for &(vid, target) in &half.pins {
@@ -1216,19 +1248,45 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
         }
     }
 
-    // Honest Catmull-Clark control-cage pre-compensation ONLY (moving cage vertices BEFORE
-    // `subdivide`; output vertices are NEVER post-snapped!). Uses exact O(valence) local 1-ring
-    // evaluators (`subdiv1_pos_at` at subdiv=1, `subdiv2_pos_at` at subdiv=2) so subdiv=2 avoids
-    // running 12 redundant full-mesh subdivisions.
     if subdiv > 0 {
         let orig_pos: Vec<D3> = full_cage.verts.iter().map(|v| v.pos).collect();
         let min_edge = full_cage.min_edge_lengths();
         let (inc_q, inc_n) = full_cage.one_rings();
         let max_cap = 0.018 * lm.face_scale.max(0.8);
         let step = if subdiv == 1 { 1.15 } else { 1.20 };
-        for _ in 0..12 {
+        // A midline pin's correction is shared with the two rings round it (FORM_MEND 3.4): moved
+        // alone, the pinned vertex stood out of its neighbours as a one-vertex crest down the
+        // middle of a convex chin. A ring vertex takes no share where it is pinned itself (its own
+        // pin moves it), lies off the grid, or belongs to another feature than the pin's (a zone
+        // of [`cage_zone`] other than the pin's own; plain skin shares).
+        let mut zone_full: Vec<Option<&'static str>> = vec![Some("off-grid"); full_cage.verts.len()];
+        for (v, &z) in half.zones.iter().enumerate() {
+            zone_full[v] = z;
+            zone_full[mirror_of[v]] = z;
+        }
+        let pinned: Vec<bool> = {
+            let mut p = vec![false; full_cage.verts.len()];
+            for &(vid, _) in &pins {
+                p[vid] = true;
+            }
+            p
+        };
+        let shares: Vec<Vec<(usize, f64)>> = pins
+            .iter()
+            .map(|&(vid, _)| {
+                if !full_cage.verts[vid].on_midline {
+                    return Vec::new();
+                }
+                let own = zone_full[vid];
+                pin_rings(&full_cage.quads, &inc_q, vid)
+                    .into_iter()
+                    .filter(|&(v, _)| !pinned[v] && zone_full[v] != Some("off-grid") && (zone_full[v].is_none() || zone_full[v] == own))
+                    .collect()
+            })
+            .collect();
+        for _ in 0..PIN_ROUNDS {
             let trial_multi = if subdiv > 2 { Some(full_cage.subdivide(subdiv)) } else { None };
-            for &(vid, target) in &pins {
+            for (pi, &(vid, target)) in pins.iter().enumerate() {
                 let cur_sub = match subdiv {
                     1 => full_cage.subdiv1_pos_at(vid, &inc_q[vid], &inc_n[vid]),
                     2 => full_cage.subdiv2_pos_at(vid, &inc_q[vid], &inc_n[vid]),
@@ -1251,11 +1309,34 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
                     }
                     let (y_lo, y_hi) = y_bounds[vid];
                     clamped[1] = clamped[1].clamp(y_lo, y_hi);
+                    let moved = sub(clamped, full_cage.verts[vid].pos);
                     full_cage.verts[vid].pos = clamped;
+                    for &(v, w) in &shares[pi] {
+                        let mut p = add(full_cage.verts[v].pos, scale(moved, w));
+                        if full_cage.verts[v].on_midline {
+                            p[0] = 0.0;
+                        }
+                        let (y_lo, y_hi) = y_bounds[v];
+                        p[1] = p[1].clamp(y_lo, y_hi);
+                        full_cage.verts[v].pos = p;
+                    }
                 }
             }
         }
     }
+    full_cage
+}
+
+/// [`build`] with colour and iris overrides from `style`.
+pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> BuiltHead {
+    let skin_c = style.skin_color.unwrap_or(DEFAULT_SKIN);
+    let lip_c = style.lip_color.unwrap_or(DEFAULT_LIP);
+    let iris_c = style.iris_color.unwrap_or(DEFAULT_IRIS);
+    let sclera_c = style.sclera_color.unwrap_or(DEFAULT_SCLERA);
+    let iris_ratio = style.iris_ratio.unwrap_or(0.44);
+
+    let half = build_half_cage(lm, skin_c, lip_c, true, subdiv > 0);
+    let full_cage = pinned_cage(lm, &half, subdiv);
 
     // Pure Catmull-Clark subdivided output — zero post-subdivision vertex snapping!
     let final_mesh = full_cage.subdivide(subdiv);
@@ -1646,6 +1727,53 @@ mod tests {
             let want = two.verts[vid].pos;
             for k in 0..3 {
                 assert!((got[k] - want[k]).abs() < 1e-14, "caput subdiv2 vert {vid} axis {k}: got={:?} want={:?}", got, want);
+            }
+        }
+    }
+
+    /// FORM_MEND 3.4: a midline pin's correction is shared with the rings round it, and each
+    /// midline pin's limit point (the drawn head's vertex at subdivision 1) still meets its
+    /// landmark within 0.05 mm, the mouth's seam aside; the pogonion's and the menton's first
+    /// rings moved with them (no vertex moved alone).
+    #[test]
+    fn midline_pins_meet_their_landmarks_with_their_rings_moved_along() {
+        for sex in [Sex::Male, Sex::Female] {
+            let man = Homo::new(&Body::typical(sex), &super::super::SHAPING);
+            let lm = HeadLandmarks::of_default(&man).unwrap();
+            let half = build_half_cage(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true);
+            let cage = pinned_cage(&lm, &half, 1);
+            let (inc_q, inc_n) = cage.one_rings();
+            let mut n = 0;
+            for &(vid, target) in &half.pins {
+                // The mouth's two seam pins are held in height by the seam's bounds (they miss by
+                // 0.15 and 0.39 mm on the man, 0.26 and 0.48 moved alone): not asked here.
+                if !half.mesh.verts[vid].on_midline || half.seam_y_bounds.iter().any(|&(v, _, _)| v == vid) {
+                    continue;
+                }
+                let miss = norm(sub(cage.subdiv1_pos_at(vid, &inc_q[vid], &inc_n[vid]), target));
+                assert!(miss < 0.000_05, "{sex:?}: the midline pin at vertex {vid} misses its landmark by {:.4} mm", miss * 1e3);
+                n += 1;
+            }
+            assert!(n >= 9, "{sex:?}: only {n} midline pins");
+            // The pogonion's and the menton's first rings moved with them: each unpinned vertex of
+            // the chin round the pin by at least three tenths of the pin's own move.
+            for name in ["head.chin.pogonion", "head.face.menton"] {
+                let pin = half.pins.iter().find(|&&(_, t)| t == lm.req_pt(name)).map(|&(v, _)| v).expect("pinned");
+                let pin_move = norm(sub(cage.verts[pin].pos, half.mesh.verts[pin].pos));
+                assert!(pin_move > 0.000_05, "{sex:?}: {name}'s pin did not move ({:.4} mm)", pin_move * 1e3);
+                let mut ring: Vec<usize> = half.mesh.quads.iter().filter(|q| q.contains(&pin)).flat_map(|q| q.iter().copied()).collect();
+                ring.sort_unstable();
+                ring.dedup();
+                let mut shared = 0;
+                for v in ring {
+                    if v == pin || half.pins.iter().any(|&(p, _)| p == v) || half.zones[v] != Some("chin") {
+                        continue;
+                    }
+                    let m = norm(sub(cage.verts[v].pos, half.mesh.verts[v].pos));
+                    assert!(m >= 0.3 * pin_move, "{sex:?}: {name}'s pin moved {:.3} mm and its neighbour {v} only {:.3} mm", pin_move * 1e3, m * 1e3);
+                    shared += 1;
+                }
+                assert!(shared > 0, "{sex:?}: {name} has no unpinned chin vertex in its first ring");
             }
         }
     }
