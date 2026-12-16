@@ -2389,6 +2389,35 @@ fn torso_ring_girth(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], subd
 /// Predicts where the front (+Z) and the back (−Z) of a torso row (`cur`, between `prev` and
 /// `next`) lie after Catmull-Clark `subdiv`, with the same stencil as [`torso_ring_girth`]:
 /// `(front, back)`, the greatest and the least `z` of the subdivided ring's points.
+/// FORM_MEND_RELIEF ruling 8: the one factor on the depth of rows 0, 1 and 2 (each about its own
+/// centre `z_off`) at which the subdivided ring at row 1 reads `target`, by halving within
+/// `[lo, hi]` (the girth grows with the factor).
+fn hip_depth_factor(rows: &[[D3; COLS]; 3], z_off: &[f64; TORSO_ROWS], target: f64, subdiv: u32, lo: f64, hi: f64) -> f64 {
+    let girth = |f: f64| -> f64 {
+        let s: [[D3; COLS]; 3] = std::array::from_fn(|r| std::array::from_fn(|c| {
+            let p = rows[r][c];
+            [p[0], p[1], z_off[r] + (p[2] - z_off[r]) * f]
+        }));
+        torso_ring_girth(&s[0], &s[1], &s[2], subdiv)
+    };
+    if girth(lo) >= target {
+        return lo;
+    }
+    if girth(hi) <= target {
+        return hi;
+    }
+    let (mut a, mut b) = (lo, hi);
+    for _ in 0..40 {
+        let m = 0.5 * (a + b);
+        if girth(m) < target {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    0.5 * (a + b)
+}
+
 fn torso_ring_front_back(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], subdiv: u32) -> (f64, f64) {
     let mut v = [0.0f64; COLS];
     for c in 0..COLS {
@@ -3365,42 +3394,45 @@ fn build_half_body(
             // And in front, at the midline (the pubis), forward toward it.
             tpos[0][0][2] = row0_z[0] + (tpos[1][0][2] - row0_z[0]).max(0.0) * (1.0 - seat_room);
         }
-        // FORM_MEND 2.3: at the side, the leg's first ring (row 0, lifted there toward the hip's
-        // row) reaches out as far as the hip, so from the front the outline runs from the hip
-        // into the thigh with no waist at the groin's row (it lay 3 % of the half hip inside:
-        // the hip girth's fit widens rows 1 and 2, and row 0 only a third as much). ESTIMATE:
-        // how much of the difference each column takes, all of it at the side, less toward the
-        // groin in front and the buttock behind.
-        const ROW0_OUT: [f64; COLS] = [0.0, 0.0, 0.0, 0.5, 0.85, 1.0, 1.0, 0.6, 0.2, 0.0, 0.0];
-        let hip_out = tpos[1].iter().chain(tpos[2].iter()).fold(0.0f64, |m, p| m.max(p[0])).min(HIP_SIDE_MAX * hip_rx);
-        let row0_out = tpos[0].iter().fold(0.0f64, |m, p| m.max(p[0]));
-        if row0_out > 1e-9 && hip_out > row0_out {
-            let k = hip_out / row0_out - 1.0;
-            for (c, p) in tpos[0].iter_mut().enumerate() {
-                p[0] *= 1.0 + k * ROW0_OUT[c];
-            }
-        }
+        // Row 0 is no longer drawn out to the hip at the side (`ROW0_OUT`, FORM_MEND 2.3): it is
+        // laid on its column's curve once the thigh's top exists (FORM_MEND_RELIEF ruling 8, after
+        // `build_leg_and_foot`), and the outline from hip into thigh is that curve.
+        // The buttock's depth (FORM_MEND_RELIEF ruling 8): the back columns of rows 0, 1 and 2
+        // move back together, so the subdivided ring at row 1 moves by the whole shift (it was
+        // row 1 alone, by the shift over its own share, 0.75).
         let (front, back) = torso_ring_front_back(&tpos[0], &tpos[1], &tpos[2], subdiv);
-        let want_back = front - 2.0 * seat_rz;
-        let shift = (want_back - back) / 0.75;
-        for (c, p) in tpos[1].iter_mut().enumerate().skip(7) {
-            p[2] += shift * if c == 7 { 0.5 } else { 1.0 };
+        let shift = front - 2.0 * seat_rz - back;
+        for row in tpos.iter_mut().take(3) {
+            for (c, p) in row.iter_mut().enumerate().skip(7) {
+                p[2] += shift * if c == 7 { 0.5 } else { 1.0 };
+            }
         }
         for &(r, target, lo_k, hi_k) in &[
             (1usize, target_hip_girth, 0.96f64, 1.12f64),
             (4usize, target_waist_girth, 0.94f64, 1.14f64),
         ] {
+            if r == 1 {
+                // FORM_MEND_RELIEF ruling 8: the hip girth is taken beside the leg's root (row 0),
+                // so the ring and its neighbours move together by one factor (row 1 alone, its
+                // neighbours by a third of the change, stood 4 % proud of both at the hip's side:
+                // the lip's ridge over the seam). The factor is on the rows' depth, so the hip's
+                // breadth stays as laid (`hip_rx`, MEASURED): on breadth and depth together it
+                // carried the breadth 5 % past the measured one.
+                let rows = [tpos[0], tpos[1], tpos[2]];
+                let f = hip_depth_factor(&rows, &row_z_off, target_hip_girth, subdiv, lo_k, hi_k);
+                for (row, &zo) in tpos.iter_mut().take(3).zip(&row_z_off) {
+                    for p in row.iter_mut() {
+                        p[2] = zo + (p[2] - zo) * f;
+                    }
+                }
+                continue;
+            }
             let got = torso_ring_girth(&tpos[r - 1], &tpos[r], &tpos[r + 1], subdiv);
             if got > 1e-6 {
                 let k = (target / got).clamp(lo_k, hi_k);
                 scale_row(&mut tpos[r], row_z_off[r], k);
                 let k_nb = 1.0 + 0.35 * (k - 1.0);
-                if r == 1 {
-                    scale_row(&mut tpos[0], row_z_off[0], k_nb);
-                    scale_row(&mut tpos[2], row_z_off[2], k_nb);
-                } else if r == 4 {
-                    scale_row(&mut tpos[3], row_z_off[3], k_nb);
-                }
+                scale_row(&mut tpos[3], row_z_off[3], k_nb);
             }
         }
     }
@@ -3643,6 +3675,63 @@ fn build_half_body(
         inner_x,
         skin_c,
     );
+    // FORM_MEND_RELIEF ruling 8: the leg's first ring (row 0, the seam) carries no form. Along each
+    // column the distance from the thigh's axis runs through rows 2 and 1 above it and the thigh's
+    // first two rings under it as one curve, and row 0 lies on that curve: a cubic from row 1 to the
+    // thigh's top (`T0`), its slope at each end the chord of the rings either side (row 2 to `T0`,
+    // row 1 to the first station's ring), at row 0's own height on the axis and its own bearing
+    // round it. Row 0 had been laid on the thigh's root (`on_root`) and drawn out to the hip at the
+    // side (it was `ROW0_OUT`): in front it lay 7 to 12 mm inside the line from row 1 to `T0` (the
+    // groove under the groin's ridge), at the side 2 to 5 mm outside it. Then the sizes taken
+    // beside the seam are fitted again on the three rows together, each by one factor: the hip
+    // girth (the depth of rows 0 to 2, by one factor) and the buttock's depth (their back columns
+    // moved back together), three times, the sizes last.
+    {
+        let axis = unit(sub(sk.knee, sk.hip));
+        let at = |p: D3| -> (f64, f64, D3) {
+            let s = dot(sub(p, sk.hip), axis);
+            let perp = sub(sub(p, sk.hip), scale(axis, s));
+            (s, norm(perp), unit(perp))
+        };
+        let row = |mesh: &BodyQuadMesh, r: usize| -> [D3; COLS] { std::array::from_fn(|c| mesh.verts[tgid[r][c]].pos) };
+        for _ in 0..3 {
+            // Columns 1 to 7 of row 0 (the ring's places 11 to 5: the groin, the hip's side and the
+            // back's outer corner). Behind (columns 8 and 9, under the buttock) the buttock's
+            // MEASURED depth and height ask for the fold row 0 makes there, and it stays as laid.
+            for c in 1..=7usize {
+                let k = 12 - c;
+                let (s2, d2, _) = at(mesh.verts[tgid[2][c]].pos);
+                let (s1, d1, _) = at(mesh.verts[tgid[1][c]].pos);
+                let (st, dt, _) = at(mesh.verts[thigh_top[0][k]].pos);
+                let (sn, dn, _) = at(mesh.verts[thigh_top[1][k]].pos);
+                let id = tgid[0][c];
+                let (s0, _, u0) = at(mesh.verts[id].pos);
+                let h = (st - s1).max(1e-6);
+                let m1 = (dt - d2) / (st - s2).max(1e-6);
+                let mt = (dn - d1) / (sn - s1).max(1e-6);
+                let t = ((s0 - s1) / h).clamp(0.0, 1.0);
+                let (t2, t3) = (t * t, t * t * t);
+                let d = (2.0 * t3 - 3.0 * t2 + 1.0) * d1 + (t3 - 2.0 * t2 + t) * h * m1 + (3.0 * t2 - 2.0 * t3) * dt + (t3 - t2) * h * mt;
+                let p = add(add(sk.hip, scale(axis, s0)), scale(u0, d));
+                mesh.verts[id].pos = p;
+            }
+            let rows = [row(&mesh, 0), row(&mesh, 1), row(&mesh, 2)];
+            let f = hip_depth_factor(&rows, &row_z_off, target_hip_girth, subdiv, 0.96, 1.12);
+            for (ids, &zo) in tgid.iter().zip(&row_z_off).take(3) {
+                for &id in ids {
+                    let p = &mut mesh.verts[id].pos;
+                    p[2] = zo + (p[2] - zo) * f;
+                }
+            }
+            let (front, back) = torso_ring_front_back(&row(&mesh, 0), &row(&mesh, 1), &row(&mesh, 2), subdiv);
+            let shift = front - 2.0 * seat_rz - back;
+            for ids in tgid.iter().take(3) {
+                for (c, &id) in ids.iter().enumerate().skip(7) {
+                    mesh.verts[id].pos[2] += shift * if c == 7 { 0.5 } else { 1.0 };
+                }
+            }
+        }
+    }
 
     // --- 5. Arm Tube (10-vertex rings: shoulder -> elbow -> wrist) + Palm & 5 Distinct Fingers ---
     let arm_r0: [usize; 10] = [

@@ -64,6 +64,7 @@ fn first_hit(o: D3, dir: D3, pos: &[D3], tris: &[[usize; 3]]) -> Option<(f64, D3
 }
 
 /// A least-squares cubic through `(x, y)`, its coefficients from the constant up.
+#[allow(clippy::needless_range_loop, reason = "a 4 by 5 matrix by its indices")]
 fn cubic_fit(xs: &[f64], ys: &[f64]) -> [f64; 4] {
     let mut m = [[0.0f64; 5]; 4];
     for (&x, &y) in xs.iter().zip(ys) {
@@ -162,6 +163,8 @@ fn read_place(pos: &[D3], tris: &[[usize; 3]], hip: D3, axis: D3, place: D3) -> 
         }
         width = STEP_M * (hi - lo + 1) as f64;
     }
+    let line: Vec<String> = dep.iter().map(|e| e.map_or("-".to_string(), |e| format!("{:.1}", e * 1e3))).collect();
+    eprintln!("RESID {}", line.join(" "));
     let lost = prof.iter().filter(|d| d.is_none()).count();
     let lip = Lip {
         height_mm: height * 1e3,
