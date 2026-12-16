@@ -37,7 +37,6 @@ pub struct Raw {
 /// mesh's units and frame (decimetres, Y up, facing +Z), not grounded.
 #[derive(Clone, Debug)]
 pub struct Body {
-    pub sliders: Sliders,
     pub stack: Vec<(String, f64)>,
     pub positions: Vec<[f64; 3]>,
 }
@@ -79,7 +78,7 @@ impl Raw {
         let targets = stack.iter().map(|(name, _)| scopus::load(&dir, name, n)).collect::<Result<Vec<_>, Error>>()?;
         let pairs: Vec<(&scopus::Target, f64)> = targets.iter().zip(&stack).map(|(t, (_, w))| (t, *w)).collect();
         let positions = mixtura::blend(&self.base.positions, &pairs);
-        Ok(Body { sliders: s.clone(), stack, positions })
+        Ok(Body { stack, positions })
     }
 
     /// The body's own triangles: the faces of the `.obj` group `body`, each corner a vertex of the

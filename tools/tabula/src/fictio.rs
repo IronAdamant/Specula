@@ -19,7 +19,7 @@ pub mod obj;
 pub mod scopus;
 pub mod taeniae;
 #[cfg(test)]
-mod verum;
+pub(crate) mod verum;
 
 use specula_core::json::Json;
 

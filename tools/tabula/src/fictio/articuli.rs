@@ -77,6 +77,8 @@ pub struct Placed {
     pub parent: String,
     pub head: [f64; 3],
     pub tail: [f64; 3],
+    /// How its ends were placed ([`Place::said`]).
+    pub rule: String,
 }
 
 /// Blender's frame, metres, to MakeHuman's, decimetres.
@@ -153,7 +155,7 @@ pub fn open(raw: &Raw) -> Result<Vec<Bone>, Error> {
 
 /// Every bone placed on `positions`.
 pub fn place_all(rig: &[Bone], positions: &[[f64; 3]]) -> Vec<Placed> {
-    rig.iter().map(|b| Placed { name: b.name.clone(), parent: b.parent.clone(), head: b.head.at(positions), tail: b.tail.at(positions) }).collect()
+    rig.iter().map(|b| Placed { name: b.name.clone(), parent: b.parent.clone(), head: b.head.at(positions), tail: b.tail.at(positions), rule: format!("head {}; tail {}", b.head.said(), b.tail.said()) }).collect()
 }
 
 #[cfg(test)]

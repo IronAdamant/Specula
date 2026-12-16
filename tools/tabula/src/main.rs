@@ -12,8 +12,6 @@
 #![forbid(unsafe_code)]
 
 mod cli;
-// Until the board reads it (step 5 of the lectio item), its readers are used by its tests only.
-#[allow(dead_code)]
 mod fictio;
 mod forma_board;
 

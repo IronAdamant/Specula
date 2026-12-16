@@ -17,6 +17,7 @@
 //! repository.
 
 mod delineatio;
+mod fictum;
 mod flexus;
 mod involucrum;
 mod lectio;
@@ -107,6 +108,15 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
              the mean miss, in INDEX.txt). The files name each reference by its file name only
   --credit   with --trace: the source and licence of a reference, in the order of --ref (one a
              reference at most, each at most 300 characters on one line), written beside its name
+  --ref-mh   MakeHuman's raw folder (base mesh, targets, macro rule, rig, tapes; CC0, read at run
+             time): each --sliders makes an adult reference body from slider numbers, after the --ref
+             files, the body group only, grounded and brought as a GLB is; NAME-joints.tsv (the
+             default rig placed) and NAME-vertices.tsv (MakeHuman's index and vertex groups) beside it
+  --sliders  a JSON file (an object of sliders, or one with a \"sliders\" object), or inline
+             gender=1,age=0.55,muscle=0.5,weight=0.5 (and proportions, height, cupsize, firmness,
+             african, asian, caucasian); 0 to 1 each; an age under 0.5 (25 years) is refused
+  --tapes    with --ref-mh: MakeHuman's twenty tapes on each body made, and beside each the
+             engine's measure of the same name on a body of ours, where one exists (tapes.tsv)
 
 Writes figure.png (front, three quarters, side, back at one scale: stature 700 px), head.png,
 close.png (trunk, hand, knee, foot), cuts.tsv and INDEX.txt; with both, board-*.png side by side
@@ -1139,9 +1149,19 @@ struct Request {
     accept_lean: bool,
     how: How,
     out: PathBuf,
+    /// MakeHuman reference bodies made from sliders (`--ref-mh`, `--sliders`), after the GLBs.
+    mh: Option<fictum::Ask>,
+    /// `--tapes`: MakeHuman's twenty tapes on each of them.
+    tapes: bool,
 }
 
 fn parse(mut args: cli::Args) -> Result<Request, String> {
+    let mh = fictum::parse(&mut args, MAX_REFS)?;
+    let tapes = args.flag("--tapes");
+    if tapes && mh.is_none() {
+        return Err("--tapes reads MakeHuman's tapes on a body made from sliders: give --ref-mh FOLDER --sliders ...".to_owned());
+    }
+    let mh_names: Vec<String> = mh.iter().flat_map(|a| a.bodies.iter().map(|(n, _)| n.clone())).collect();
     let which = args.value("--ours")?;
     let pct = parse_f64(args.value("--pct")?, "--pct", 1.0, 99.0)?;
     let build = parse_f64(args.value("--build")?, "--build", -3.0, 3.0)?;
@@ -1150,11 +1170,13 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
         return Err(format!("--subdiv takes 0, 1 or 2, not {subdiv}"));
     }
     let refs: Vec<PathBuf> = args.values("--ref")?.into_iter().map(PathBuf::from).collect();
-    if refs.len() > MAX_REFS {
-        return Err(format!("--ref is given {} times; at most {MAX_REFS}", refs.len()));
+    // Every reference: the GLBs, then the bodies made from sliders.
+    let n_refs = refs.len() + mh_names.len();
+    if n_refs > MAX_REFS {
+        return Err(format!("--ref and --sliders are given {n_refs} times; at most {MAX_REFS}"));
     }
     for (i, p) in refs.iter().enumerate() {
-        if refs[..i].iter().any(|q| file_name_of(q) == file_name_of(p)) {
+        if refs[..i].iter().any(|q| file_name_of(q) == file_name_of(p)) || mh_names.contains(&file_name_of(p)) {
             return Err(format!("two references are named {:?}: each needs a name of its own", file_name_of(p)));
         }
     }
@@ -1220,18 +1242,18 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     if !trace_on && !credits.is_empty() {
         return Err("--credit is for the trace: give --trace".to_owned());
     }
-    if trace_on && (which.is_none() || refs.is_empty()) {
+    if trace_on && (which.is_none() || n_refs == 0) {
         return Err("--trace reads our body against references: give --ours and at least one --ref".to_owned());
     }
-    if credits.len() > refs.len() {
-        return Err(format!("--credit is given {} times for {} references: one a reference at most, in their order", credits.len(), refs.len()));
+    if credits.len() > n_refs {
+        return Err(format!("--credit is given {} times for {n_refs} references: one a reference at most, in their order", credits.len()));
     }
     if let Some(c) = credits.iter().find(|c| c.chars().count() > MAX_CREDIT || c.contains(['\n', '\r'])) {
         return Err(format!("--credit takes one line of at most {MAX_CREDIT} characters, not {} characters", c.chars().count()));
     }
     if trace_on {
-        if let Some(p) = refs.iter().find(|p| trace_name_taken(&file_name_of(p))) {
-            return Err(format!("with --trace a reference may not be named {:?} (its tables would be another file of the trace): rename it", file_name_of(p)));
+        if let Some(n) = refs.iter().map(|p| file_name_of(p)).chain(mh_names.iter().cloned()).find(|n| trace_name_taken(n)) {
+            return Err(format!("with --trace a reference may not be named {n:?} (its tables would be another file of the trace): rename it"));
         }
     }
     let trace = trace_on.then(|| {
@@ -1254,18 +1276,23 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
         if up.is_some() || turn.is_some() || accept_lean {
             cmd.push("(with --up, --turn or --accept-lean as given)".to_owned());
         }
+        if let Some(a) = &mh {
+            cmd.push(a.command());
+        }
         cmd.push("--out DIR".to_owned());
         TraceAsk {
             command: cmd.join(" "),
             refs: refs
                 .iter()
+                .map(file)
+                .chain(mh_names.iter().cloned())
                 .enumerate()
-                .map(|(i, p)| format!("reference {}: {}; {}", i + 1, file(p), credits.get(i).map_or_else(|| "credit: not given (--credit)".to_owned(), |c| format!("credit: {c}"))))
+                .map(|(i, n)| format!("reference {}: {n}; {}", i + 1, credits.get(i).map_or_else(|| "credit: not given (--credit)".to_owned(), |c| format!("credit: {c}"))))
                 .collect(),
         }
     });
     let how = How { from_ankles, span, within, turning, profile, trace };
-    if which.is_none() && refs.is_empty() {
+    if which.is_none() && n_refs == 0 {
         return Err("give --ours, --ref or both".to_owned());
     }
     if refs.is_empty() && (!mesh.is_empty() || up.is_some() || turn.is_some() || accept_lean) {
@@ -1274,16 +1301,16 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     if which.is_none() && (pct.is_some() || build.is_some()) {
         return Err("--pct and --build are for --ours".to_owned());
     }
-    if which.is_none() && refs.len() > 1 && how.turning.is_none() && how.profile.is_none() {
+    if which.is_none() && n_refs > 1 && how.turning.is_none() && how.profile.is_none() && !tapes {
         return Err("several --ref are an envelope round our body: give --ours too (or --turning or --profile, to read the first reference against the others)".to_owned());
     }
-    if how.from_ankles && (which.is_none() || refs.is_empty()) {
+    if how.from_ankles && (which.is_none() || n_refs == 0) {
         return Err("--from-ankles is for the envelope: give --ours and --ref".to_owned());
     }
-    if (within_given.is_some() || shape_given.is_some()) && (which.is_none() || refs.is_empty()) {
+    if (within_given.is_some() || shape_given.is_some()) && (which.is_none() || n_refs == 0) {
         return Err("--within and --within-shape are for the envelope: give --ours and --ref".to_owned());
     }
-    Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refs, mesh, up, turn, accept_lean, how, out })
+    Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refs, mesh, up, turn, accept_lean, how, out, mh, tapes })
 }
 
 fn model_of_ours(o: &Ours) -> Result<Model, String> {
@@ -1337,7 +1364,16 @@ fn run(req: &Request) -> Result<(), String> {
         .iter()
         .map(|p| model_of_ref(p, &req.mesh, req.up, req.turn, req.accept_lean).map_err(|e| format!("{}: {e}", p.display())))
         .collect::<Result<Vec<Model>, String>>()?;
-    let (index, written) = write_all(ours.as_ref(), &refs, &req.how, &req.out)?;
+    let (refs, mh_written) = fictum::run(req, ours.as_ref(), refs)?;
+    if refs.is_empty() && ours.is_none() {
+        // --tapes alone on several bodies: no board is asked for.
+        for p in &mh_written {
+            println!("wrote {}", p.display());
+        }
+        return Ok(());
+    }
+    let (index, mut written) = write_all(ours.as_ref(), &refs, &req.how, &req.out)?;
+    written.extend(mh_written);
     print!("{index}");
     for p in &written {
         println!("wrote {}", p.display());
