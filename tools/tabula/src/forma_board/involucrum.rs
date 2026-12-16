@@ -35,22 +35,22 @@ pub const COLUMNS: [&str; N] = [
 
 /// What depends on where the arms hang, for each column: `""` for nothing.
 pub const ARMS: [&str; N] = [
-    "ARMS: the whole width takes in the arms and hands wherever they hang",
-    "arms where one touches the trunk in x",
-    "arms where one touches the trunk in x",
-    "arms where one touches the trunk in x",
-    "arms where one touches the trunk in x",
-    "hands where one overlaps the leg in x",
-    "hands where one overlaps the leg in x",
-    "hands where one overlaps the leg in x",
-    "hands where one overlaps the leg in x",
+    "ARMS: where the arms and hands hang (the whole width takes them in)",
+    "the arms, where one touches the trunk in x",
+    "the arms, where one touches the trunk in x",
+    "the arms, where one touches the trunk in x",
+    "the arms, where one touches the trunk in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
     "",
-    "hands where one overlaps the leg in x",
-    "hands where one overlaps the leg in x",
-    "hands where one overlaps the leg in x",
-    "hands where one overlaps the leg in x",
-    "hands where one overlaps the leg in x",
-    "hands where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
+    "the hands, where one overlaps the leg in x",
 ];
 
 /// One height's values, each a fraction of stature, `None` where the cut has no such run.
@@ -300,9 +300,10 @@ pub fn tsv(env: &[[Cell; N]], regions: &[Region], about: &[String]) -> String {
     s
 }
 
-/// The largest excursions, one for each column and region, largest first, at most `n`.
+/// The largest excursions, one for each column and region, largest first, at most `n`; the whole
+/// width is left out (it says where the arms hang, not the body's form).
 pub fn largest(tallies: &[Tally], n: usize) -> Vec<Tally> {
-    let mut v: Vec<Tally> = tallies.iter().copied().filter(|t| t.largest.is_some()).collect();
+    let mut v: Vec<Tally> = tallies.iter().copied().filter(|t| t.largest.is_some() && !ARMS[t.column].starts_with("ARMS")).collect();
     v.sort_by(|a, b| {
         let (x, y) = (a.largest.map_or(0.0, |l| l.0.abs()), b.largest.map_or(0.0, |l| l.0.abs()));
         y.total_cmp(&x).then(a.column.cmp(&b.column)).then(a.region.cmp(&b.region))
@@ -336,7 +337,7 @@ pub fn summary(env: &[[Cell; N]], regions: &[Region], about: &[String]) -> Strin
     let total: usize = tallies.iter().map(|t| t.outside).sum();
     let compared: usize = tallies.iter().map(|t| t.compared).sum();
     s.push_str(&format!("\nRows outside, all columns and regions: {total} of {compared} compared.\n"));
-    s.push_str("\nLARGEST EXCURSIONS (the largest of each column and region, largest first):\n");
+    s.push_str("\nLARGEST EXCURSIONS (the largest of each column and region, largest first; whole_w left out, as it says where the arms hang):\n");
     for t in largest(&tallies, 12) {
         s.push_str(&format!("  {}\n", said(&t, regions)));
     }
@@ -451,7 +452,10 @@ mod tests {
         assert!(two.iter().any(|l| l.contains("knee") && l.contains("0.250 to 0.310")), "{two:?}");
         let env = envelope(&block(0.625, 0.25), &[block(0.25, 0.25), block(0.5, 0.25)]);
         let text = summary(&env, &r, &two);
-        assert!(text.contains("whole_w      lower leg at h 0.005: +0.1250 (above the references' greatest) [arms]"), "{text}");
+        assert!(text.contains("\n  trunk_w      lower leg at h 0.005: +0.1250 (above the references' greatest)\n"), "{text}");
+        let top = text.split("BY COLUMN AND REGION").next().unwrap();
+        assert!(!top.contains("whole_w      ") && text.contains("whole_w  [depends on where the arms hang]"), "the whole width is left out of the largest: {top}");
+        assert!(two.iter().any(|l| l == "  whole_w: depends on where the arms and hands hang (the whole width takes them in)"), "{two:?}");
         let t = tsv(&env, &r, &two);
         assert!(t.contains("\n0.605\ttrunk_w\twaist\t2\t0.2500\t0.5000\t0.6250\t0.1250\n"), "{t}");
         assert_eq!(t.lines().filter(|l| !l.starts_with('#')).count(), 1 + sectio::LEVELS * N);

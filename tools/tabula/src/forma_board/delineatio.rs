@@ -267,6 +267,9 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
                 .collect();
             for i in 0..hs.len().saturating_sub(1) {
                 let (Some(a), Some(b)) = (band[i], band[i + 1]) else { continue };
+                if (b.0 - a.0).abs() > JUMP || (b.1 - a.1).abs() > JUMP {
+                    continue;
+                }
                 let (ya, yb) = (y_of(hs[i + 1]), y_of(hs[i]));
                 for py in ya.ceil() as i64..yb.ceil() as i64 {
                     let u = (yb - (py as f64 + 0.5)) / (yb - ya);
@@ -280,35 +283,41 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
             // Each reference's own line, thin.
             for (ri, (_, rows)) in p.refs.iter().enumerate() {
                 for run in runs(rows, t, &hs) {
-                    let pts: Vec<[f64; 2]> = run.iter().map(|&(h, v)| [g.px(v) * s, y_of(h)]).collect();
+                    let pts: Vec<[f64; 2]> = run.iter().map(|&(_, h, v)| [g.px(v) * s, y_of(h)]).collect();
                     cv.line(&pts, 1.6 * s, REF_INK[ri % MAX_REFS], t.arms.then_some(5.0 * s));
                 }
             }
         }
-        // Ours, strong, and its rows outside the band marked.
-        let mut marks = Vec::new();
+        // Ours, strong; where a row lies outside the band, its stretch of the line is red. The
+        // whole width (the arms) is drawn dashed and not marked: it says where the arms hang.
         for t in traces {
+            let outside_at: Vec<bool> = (0..hs.len())
+                .map(|i| {
+                    let Some(v) = p.ours.get(i).and_then(|row| (t.f)(row)) else { return false };
+                    match involucrum::band(p.refs.iter().map(|(_, r)| r.get(i).and_then(|row| (t.f)(row)))) {
+                        (_, Some(lo), Some(hi)) => involucrum::outside(v, lo, hi) != 0.0,
+                        _ => false,
+                    }
+                })
+                .collect();
             for run in runs(p.ours, t, &hs) {
-                let pts: Vec<[f64; 2]> = run.iter().map(|&(h, v)| [g.px(v) * s, y_of(h)]).collect();
+                let pts: Vec<[f64; 2]> = run.iter().map(|&(_, h, v)| [g.px(v) * s, y_of(h)]).collect();
                 if t.arms {
                     cv.line(&pts, 2.2 * s, ARMS_INK, Some(7.0 * s));
-                } else {
-                    cv.line(&pts, 3.4 * s, OURS, None);
+                    continue;
                 }
-            }
-            for (i, row) in p.ours.iter().enumerate() {
-                let Some(v) = (t.f)(row) else { continue };
-                if let (_, Some(lo), Some(hi)) = involucrum::band(p.refs.iter().map(|(_, r)| r.get(i).and_then(|row| (t.f)(row)))) {
-                    if involucrum::outside(v, lo, hi) != 0.0 {
-                        marks.push([g.px(v) * s, y_of(hs[i])]);
-                        outside[gi] += 1;
+                cv.line(&pts, 3.4 * s, OURS, None);
+                for (k, &(i, _, _)) in run.iter().enumerate() {
+                    if !outside_at[i] {
+                        continue;
                     }
+                    outside[gi] += 1;
+                    let mid = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+                    let before = if k > 0 { mid(pts[k - 1], pts[k]) } else { pts[k] };
+                    let after = if k + 1 < pts.len() { mid(pts[k], pts[k + 1]) } else { pts[k] };
+                    cv.line(&[before, pts[k], after], 4.6 * s, OUT, None);
                 }
             }
-        }
-        for m in marks {
-            cv.rect(m[0] - 5.0 * s, m[1] - 5.0 * s, m[0] + 5.0 * s, m[1] + 5.0 * s, WHITE, 1.0);
-            cv.rect(m[0] - 3.5 * s, m[1] - 3.5 * s, m[0] + 3.5 * s, m[1] + 3.5 * s, OUT, 1.0);
         }
     }
     // Legend swatches (drawn before the picture is brought down; their words after).
@@ -321,10 +330,7 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
             Swatch::Ours => cv.line(&[[x0, y * s], [x1, y * s]], 3.4 * s, OURS, None),
             Swatch::Ref(i) => cv.line(&[[x0, y * s], [x1, y * s]], 1.6 * s, REF_INK[i % MAX_REFS], None),
             Swatch::Band => cv.rect(x0, (y - 6.0) * s, x1, (y + 6.0) * s, BAND, BAND_ALPHA * 1.6),
-            Swatch::Out => {
-                let c = (MARGIN + 22.0) * s;
-                cv.rect(c - 3.5 * s, (y - 3.5) * s, c + 3.5 * s, (y + 3.5) * s, OUT, 1.0);
-            }
+            Swatch::Out => cv.line(&[[x0, y * s], [x1, y * s]], 4.6 * s, OUT, None),
             Swatch::Arms => cv.line(&[[x0, y * s], [x1, y * s]], 2.2 * s, ARMS_INK, Some(7.0 * s)),
             Swatch::None => {}
         }
@@ -357,12 +363,12 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
         while v as f64 * 0.1 <= g.hi + 1e-9 {
             let l = format!("{:.1}", v as f64 * 0.1);
             let l = if v == 0 { "0".to_owned() } else { l };
-            text(g.px(v as f64 * 0.1) - (l.len() * CH) as f64 * 0.5, bottom + 8.0, &l, INK_2);
+            text(g.px(v as f64 * 0.1) - (l.len() * CH) as f64 * 0.5, bottom + 12.0, &l, INK_2);
             v += 1;
         }
     }
-    text(front.x0, bottom + 30.0, "X: + IS THE FIGURE'S LEFT", INK_2);
-    text(side.x0, bottom + 30.0, "Z: + IS FORWARD; 0 THE ANKLES", INK_2);
+    text(front.x0, bottom + 34.0, "X: + IS THE FIGURE'S LEFT", INK_2);
+    text(side.x0, bottom + 34.0, "Z: + IS FORWARD; 0 THE ANKLES", INK_2);
     for r in p.regions {
         if r.to > r.from {
             text(side.x0 + side.width() + 10.0, top + (1.0 - (r.from + r.to) * 0.5) * PX_PER_STATURE - 7.0, &r.name.to_uppercase(), INK_2);
@@ -376,13 +382,24 @@ pub fn draw(p: &Plot) -> (Vec<u8>, usize, usize, [usize; 2]) {
     (img, w, h, outside)
 }
 
-/// The rows where a trace has a value, in unbroken runs: `(h, value)`.
-fn runs(rows: &[Row], t: &Trace, hs: &[f64]) -> Vec<Vec<(f64, f64)>> {
-    let mut out: Vec<Vec<(f64, f64)>> = Vec::new();
-    let mut cur = Vec::new();
-    for (row, &h) in rows.iter().zip(hs) {
+/// How far (fraction of stature) a line may move across from one hundredth to the next and still
+/// be one outline: past it the run has changed (an arm joining the trunk at the armpit, the hands
+/// ending), and the line is broken rather than drawn level across.
+const JUMP: f64 = 0.04;
+
+/// The rows where a trace has a value, in unbroken runs: `(row, h, value)`, broken also where it
+/// jumps more than [`JUMP`].
+fn runs(rows: &[Row], t: &Trace, hs: &[f64]) -> Vec<Vec<(usize, f64, f64)>> {
+    let mut out: Vec<Vec<(usize, f64, f64)>> = Vec::new();
+    let mut cur: Vec<(usize, f64, f64)> = Vec::new();
+    for (i, (row, &h)) in rows.iter().zip(hs).enumerate() {
         match (t.f)(row) {
-            Some(v) => cur.push((h, v)),
+            Some(v) => {
+                if cur.last().is_some_and(|&(_, _, u)| (v - u).abs() > JUMP) {
+                    out.push(std::mem::take(&mut cur));
+                }
+                cur.push((i, h, v));
+            }
             None => {
                 if !cur.is_empty() {
                     out.push(std::mem::take(&mut cur));
@@ -419,7 +436,7 @@ fn legend(p: &Plot) -> Vec<(Swatch, String)> {
             format!("THE REFERENCES' RANGE: THE LEAST TO THE GREATEST OF THE {} AT EACH HUNDREDTH OF STATURE", p.refs.len())
         },
     ));
-    v.push((Swatch::Out, "OURS OUTSIDE THE RANGE AT THAT HUNDREDTH".to_owned()));
+    v.push((Swatch::Out, "OURS WHERE IT LIES OUTSIDE THE RANGE (NOT MARKED ON THE WHOLE WIDTH, WHICH SAYS WHERE THE ARMS HANG)".to_owned()));
     v.push((Swatch::Arms, "HALF THE WHOLE WIDTH: IT TAKES IN THE ARMS AND HANDS, WHEREVER THEY HANG".to_owned()));
     v.push((
         Swatch::None,
@@ -445,6 +462,13 @@ mod tests {
         }
         let r = runs(&rows, &SIDE[0], &hs);
         assert_eq!(r.iter().map(Vec::len).collect::<Vec<_>>(), [40, 50]);
+        assert_eq!((r[1][0].0, r[1][0].1), (50, hs[50]));
+        // A move across of more than JUMP between two hundredths is a change of run: broken.
+        rows[70][3] = Some(0.1 + JUMP * 1.5);
+        let r = runs(&rows, &SIDE[0], &hs);
+        assert_eq!(r.iter().map(Vec::len).collect::<Vec<_>>(), [40, 20, 1, 29]);
+        rows[70][3] = Some(0.1 + JUMP * 0.5);
+        assert_eq!(runs(&rows, &SIDE[0], &hs).len(), 2);
     }
 
     #[test]
