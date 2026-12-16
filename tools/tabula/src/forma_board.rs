@@ -7,6 +7,7 @@
 //! tabula form-board --ref PATH.glb [--mesh NAME,#K] [--up +y] [--turn 0] --out DIR
 //! tabula form-board --ours male --ref PATH.glb [...] --out DIR      (the board: side by side)
 //! tabula form-board --ours male --ref A.glb --ref B.glb --ref C.glb [...] --out DIR  (and the envelope)
+//! tabula form-board ... --turning [--turn-scale L] [--turn-within 8] [--slack-h 0.005] [--slack-u 0.1]
 //! ```
 //!
 //! A reference model is looked at and compared with; nothing is copied from it. Its path comes
@@ -14,6 +15,7 @@
 //! repository.
 
 mod delineatio;
+mod flexus;
 mod involucrum;
 mod lectio;
 mod littera;
@@ -65,6 +67,19 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
              line gives both totals. For the columns in fractions of stature only
   --within-shape  the same for the shape columns (full, widest_at), in their own units, 0 to 1
              (default 0.03)
+  --turning  the turning map (a crease, a ledge, a ridge as numbers): in the front, side (the
+             figure's left) and back views, how far the shading normal turns in L, along (a level
+             crease) and across (a vertical one), ridge or groove; for ours alone, a reference alone,
+             ours against references, or (with several --ref and no --ours) the first reference
+             against the others. Writes turn-front.png, turn-side.png, turn-back.png,
+             turn-envelope.tsv and turn-summary.txt (the twenty worst places)
+  --turn-scale  L, a fraction of stature, 0.001 to 0.02 (default 0.004; 0.002 when --from/--to
+             span less than a quarter of stature)
+  --turn-within  degrees past the references' greatest (with none: degrees) that count, 0 to 90
+             (default 8)
+  --slack-h/--slack-u  how near a reference's place counts as the same place: in height, a
+             fraction of stature, 0.0005 to 0.05 (default 0.005); across the outline, 0.01 to 0.5
+             (default 0.1)
 
 Writes figure.png (front, three quarters, side, back at one scale: stature 700 px), head.png,
 close.png (trunk, hand, knee, foot), cuts.tsv and INDEX.txt; with both, board-*.png side by side
@@ -813,6 +828,74 @@ fn write_envelope(ours: &Model, refs: &[Model], how: &How, dir: &Path, written: 
     Ok(notes)
 }
 
+/// The turning map (FORM_MEND 1, "The turning map") of `measured`, against `refs` where there are
+/// any: `turn-front.png`, `turn-side.png`, `turn-back.png`, `turn-envelope.tsv` and
+/// `turn-summary.txt`.
+fn write_turning(measured: &Model, refs: &[Model], how: &How, t: Turning, dir: &Path, written: &mut Vec<PathBuf>) -> Result<Vec<String>, String> {
+    let l = t.scale.unwrap_or_else(|| flexus::default_scale(how.span));
+    let map_of = |m: &Model, view| flexus::map(&m.clay, view, m.brought.stature, how.span, l).map_err(|e| format!("{}: {e}", m.label));
+    let mut views = Vec::with_capacity(3);
+    for view in flexus::View::ALL {
+        let rs = refs.iter().map(|r| map_of(r, view)).collect::<Result<Vec<_>, String>>()?;
+        views.push(flexus::measure(map_of(measured, view)?, rs, t.slack, t.within));
+    }
+    let regions = measured.joints.map(|j| flexus::of_regions(&involucrum::regions(&j, how.span)));
+    let mut about = vec![format!("TURNING MAP of {}: {}", measured.label, measured.about)];
+    for (i, r) in refs.iter().enumerate() {
+        about.push(format!("reference {}: {}: {}", i + 1, r.label, r.about));
+    }
+    if refs.is_empty() {
+        about.push("NO REFERENCE: the rows and places are ours alone, against the limit in degrees".to_owned());
+    } else if refs.len() == 1 {
+        about.push("ONE REFERENCE: its greatest near a place is that one figure's".to_owned());
+    }
+    if !how.span.is_whole() {
+        about.push(range_said(how.span));
+    }
+    about.push(format!(
+        "L = {l} of stature{} ({:.1} mm on {}); a pixel is L/2. At each pixel and in each direction of the picture, the turning is the angle in degrees between the shading normals of the two pixels L/2 to either side: degrees turned in L. along: the pair one above the other (a level crease or ledge); across: side by side (a vertical ridge or groove). ridge: the normals fan out, (n2 - n1).(p2 - p1) > 0; groove: they close. A pair more than {} L apart in space is an overhang (the edge of something in front of something else): not a turning, counted apart.",
+        if t.scale.is_none() { " (the default for this range)" } else { " (--turn-scale)" },
+        l * measured.brought.stature * 1000.0,
+        measured.label,
+        flexus::OVERHANG
+    ));
+    about.push("The normal is the one the clay pictures are shaded with: the vertices welded by place, their triangles' normals summed by area, mixed across each triangle (a file's own normals are not read).".to_owned());
+    about.push(format!(
+        "Views: front, side (from the figure's left) and back, orthographic. h: the pixel's height, a fraction of stature. u: its place across the row's outline in that view: 0 at the midline (front, back) or the back edge (side), 1 at the outer or the front edge (the arms, where they reach further, are the outer edge). Each row's value of a kind: the {}th percentile over the row's pixels whose pair in that direction is whole (0 where it is of the other kind).",
+        (flexus::PERCENTILE * 100.0).round()
+    ));
+    about.push(format!(
+        "Slack: a reference's pixel within {} of stature in height and {} in u is at the same place (--slack-h, --slack-u). The envelope's least and greatest are over every reference's rows within the slack in height. The limit: {} deg (--turn-within).",
+        t.slack.h, t.slack.u, t.within
+    ));
+    match &regions {
+        Some(r) => {
+            about.push("Regions by height, fractions of stature, cut at OUR body's joints (as the cuts' envelope):".to_owned());
+            for b in r {
+                about.push(format!("  {:<9} {:.3} to {:.3}", b.name, b.from, b.to));
+            }
+        }
+        None => about.push("The measured figure has no joints (a reference): its rows are counted by tenth of the range only.".to_owned()),
+    }
+    about.push("What it does not say: whether a form is the right form (a smooth wrong nose passes), nor anything of a view it does not draw (under the chin, the top of the head). The references have creases where people have them (lids, lips, nostrils, ears, the buttock's fold): ours is read against theirs, place by place.".to_owned());
+    write_text(dir.join("turn-envelope.tsv"), &flexus::tsv(&views, &about, how.span), written)?;
+    let summary = flexus::summary(&views, &about, regions.as_deref(), how.span, t.within);
+    write_text(dir.join("turn-summary.txt"), &summary, written)?;
+    let worst = flexus::worst(&views);
+    let ref_labels: Vec<String> = refs.iter().map(|r| r.label.clone()).collect();
+    for m in &views {
+        let header = format!(
+            "TURNING MAP, {} VIEW: {} (red ridges, blue grooves, full at {} deg; dull yellow an overhang; grey where it turns little){}",
+            m.view.name().to_uppercase(),
+            measured.label,
+            flexus::FULL_DEG,
+            if refs.is_empty() { "" } else { "; last tile: ours past the references' greatest within the slack" }
+        );
+        write_sheet(dir, &format!("turn-{}.png", m.view.name()), &[Row { header, tiles: flexus::tiles(m, &measured.label, &ref_labels, &worst) }], written)?;
+    }
+    Ok(vec![format!("turning: {}", summary.lines().next().unwrap_or_default())])
+}
+
 fn parse_f64(v: Option<String>, name: &str, lo: f64, hi: f64) -> Result<Option<f64>, String> {
     match v {
         None => Ok(None),
@@ -845,12 +928,31 @@ struct How {
     span: sectio::Span,
     /// The envelope summary's tolerances (`--within`, `--within-shape`).
     within: involucrum::Within,
+    /// The turning map, when asked for (`--turning`).
+    turning: Option<Turning>,
 }
 
 impl Default for How {
     fn default() -> How {
-        How { from_ankles: false, span: sectio::Span::WHOLE, within: involucrum::Within::DEFAULT }
+        How { from_ankles: false, span: sectio::Span::WHOLE, within: involucrum::Within::DEFAULT, turning: None }
     }
+}
+
+/// How the turning map is measured (`--turn-scale`, `--turn-within`, `--slack-h`, `--slack-u`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Turning {
+    /// `L`, fraction of stature; `None`: the text's default for the range.
+    scale: Option<f64>,
+    within: f64,
+    slack: flexus::Slack,
+}
+
+impl Turning {
+    /// Degrees past the references (or, with none, degrees) that count, unless told: the text's.
+    const WITHIN: f64 = 8.0;
+    const WITHIN_MAX: f64 = 90.0;
+    #[cfg(test)]
+    const DEFAULT: Turning = Turning { scale: None, within: Turning::WITHIN, slack: flexus::Slack::DEFAULT };
 }
 
 /// The greatest `--within`: a tenth of stature (17.5 cm on a 1.75 m man), far past any form's
@@ -923,7 +1025,20 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
         stature: within_given.unwrap_or(involucrum::Within::DEFAULT.stature),
         shape: shape_given.unwrap_or(involucrum::Within::DEFAULT.shape),
     };
-    let how = How { from_ankles, span, within };
+    let turning_on = args.flag("--turning");
+    let turn_scale = parse_f64(args.value("--turn-scale")?, "--turn-scale", flexus::SCALE_MIN, flexus::SCALE_MAX)?;
+    let turn_within = parse_f64(args.value("--turn-within")?, "--turn-within", 0.0, Turning::WITHIN_MAX)?;
+    let slack_h = parse_f64(args.value("--slack-h")?, "--slack-h", flexus::Slack::H_MIN, flexus::Slack::H_MAX)?;
+    let slack_u = parse_f64(args.value("--slack-u")?, "--slack-u", flexus::Slack::U_MIN, flexus::Slack::U_MAX)?;
+    if !turning_on && (turn_scale.is_some() || turn_within.is_some() || slack_h.is_some() || slack_u.is_some()) {
+        return Err("--turn-scale, --turn-within, --slack-h and --slack-u are for the turning map: give --turning".to_owned());
+    }
+    let turning = turning_on.then(|| Turning {
+        scale: turn_scale,
+        within: turn_within.unwrap_or(Turning::WITHIN),
+        slack: flexus::Slack { h: slack_h.unwrap_or(flexus::Slack::DEFAULT.h), u: slack_u.unwrap_or(flexus::Slack::DEFAULT.u) },
+    });
+    let how = How { from_ankles, span, within, turning };
     let out = args.value("--out")?.map(PathBuf::from).ok_or("--out DIR is needed")?;
     args.done()?;
     if which.is_none() && refs.is_empty() {
@@ -935,8 +1050,8 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     if which.is_none() && (pct.is_some() || build.is_some()) {
         return Err("--pct and --build are for --ours".to_owned());
     }
-    if which.is_none() && refs.len() > 1 {
-        return Err("several --ref are an envelope round our body: give --ours too".to_owned());
+    if which.is_none() && refs.len() > 1 && how.turning.is_none() {
+        return Err("several --ref are an envelope round our body: give --ours too (or --turning, to read the first reference against the others)".to_owned());
     }
     if how.from_ankles && (which.is_none() || refs.is_empty()) {
         return Err("--from-ankles is for the envelope: give --ours and --ref".to_owned());
@@ -1008,16 +1123,21 @@ fn run(req: &Request) -> Result<(), String> {
 /// and INDEX.txt. Returns the index's text and the files written.
 fn write_all(ours: Option<&Model>, refs: &[Model], how: &How, out: &Path) -> Result<(String, Vec<PathBuf>), String> {
     let mut written = Vec::new();
-    let notes = match (ours, refs) {
-        (Some(o), []) => one(o, how, out, &mut written)?,
+    // The figure the turning map measures, and what it is read against.
+    let (mut notes, measured, against) = match (ours, refs) {
+        (Some(o), []) => (one(o, how, out, &mut written)?, o, refs),
         (Some(o), rs) => {
             let mut notes = board(o, rs, how, out, &mut written)?;
             notes.extend(write_envelope(o, rs, how, out, &mut written)?);
-            notes
+            (notes, o, rs)
         }
-        (None, [r]) => one(r, how, out, &mut written)?,
+        (None, [r]) => (one(r, how, out, &mut written)?, r, &refs[1..]),
+        (None, [r, rest @ ..]) if how.turning.is_some() => (one(r, how, out, &mut written)?, r, rest),
         (None, _) => return Err("give --ours with several references, and one of the two".to_owned()),
     };
+    if let Some(t) = how.turning {
+        notes.extend(write_turning(measured, against, how, t, out, &mut written)?);
+    }
     let mut index = String::from("tabula form-board (FORM_MEND 1): clay, orthographic; key light from the upper left front, a weak fill from the right; smooth normals.\nFigure pictures: stature 700 px for every model, the floor line at the feet. Close views: a fixed fraction of stature across.\nCuts: exact, from the triangles, at the middle of each hundredth of stature.\nA run of a cut is a span of x, not a loop: an arm or an object that overlaps the trunk or a leg in x is counted into that run (its width and its depth); arms are left out only where held apart.\n\n");
     if !how.span.is_whole() {
         index.push_str(&format!("{}; the figure pictures show that range, 700 px tall.\n\n", range_said(how.span)));
@@ -1576,6 +1696,108 @@ mod tests {
         assert!(within(&["--within", "-0.001"]).is_err() && within(&["--within", "0.2"]).is_err() && within(&["--within-shape", "1.5"]).is_err());
         assert!(a(&["--ours", "male", "--within", "0.004", "--out", "x"]).is_err());
         assert!(a(&["--ref", "a.glb", "--within-shape", "0.1", "--out", "x"]).is_err());
+        // The turning map: off unless asked; its numbers within their limits, and only with it.
+        let turning = |v: &[&str]| {
+            let mut w = vec!["--ours", "male", "--out", "x"];
+            w.extend_from_slice(v);
+            a(&w).map(|r| r.how.turning)
+        };
+        assert_eq!(turning(&[]).unwrap(), None);
+        assert_eq!(turning(&["--turning"]).unwrap(), Some(Turning::DEFAULT));
+        assert_eq!(Turning::DEFAULT.within, 8.0);
+        assert_eq!(flexus::Slack::DEFAULT, flexus::Slack { h: 0.005, u: 0.10 });
+        let told = turning(&["--turning", "--turn-scale", "0.003", "--turn-within", "12", "--slack-h", "0.01", "--slack-u", "0.2"]).unwrap().unwrap();
+        assert_eq!(told, Turning { scale: Some(0.003), within: 12.0, slack: flexus::Slack { h: 0.01, u: 0.2 } });
+        for bad in [
+            ["--turn-scale", "0.0009"],
+            ["--turn-scale", "0.021"],
+            ["--turn-scale", "nan"],
+            ["--turn-within", "-1"],
+            ["--turn-within", "91"],
+            ["--slack-h", "0.0004"],
+            ["--slack-h", "0.06"],
+            ["--slack-u", "0.009"],
+            ["--slack-u", "0.6"],
+        ] {
+            let mut v = vec!["--turning"];
+            v.extend_from_slice(&bad);
+            assert!(turning(&v).is_err(), "{bad:?}");
+            assert!(turning(&bad).is_err(), "{bad:?} without --turning");
+        }
+        // Several references with no --ours: only for the turning map, the first against the rest.
+        assert_eq!(with(&["--turning"], 3).unwrap().refs.len(), 3);
+        assert!(with(&["--within", "0.004", "--turning"], 3).is_err(), "the envelope still needs --ours");
+    }
+
+    /// The figures of [`standing`] in the turning map's tests: ours, and references a little
+    /// wider and narrower.
+    fn turning_models() -> (Model, Vec<Model>) {
+        let ours = model_of(standing(), "ours", Some(standing_joints()));
+        (ours, vec![model_of(widened(0.75), "narrow", None), model_of(widened(1.25), "wide", None)])
+    }
+
+    #[test]
+    fn the_turning_map_is_written_for_ours_alone_a_reference_alone_ours_against_references_and_a_reference_against_others() {
+        let dir = std::env::temp_dir().join(format!("tabula-turning-{}", std::process::id()));
+        let (ours, refs) = turning_models();
+        let how = How { turning: Some(Turning::DEFAULT), ..How::default() };
+        let turn_files = ["turn-envelope.tsv", "turn-summary.txt", "turn-front.png", "turn-side.png", "turn-back.png"];
+        let run = |name: &str, o: Option<&Model>, rs: &[Model], how: &How| {
+            let d = dir.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            let (index, written) = write_all(o, rs, how, &d).unwrap();
+            let names: Vec<String> = written.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+            (index, names, d)
+        };
+        let mut bytes = Vec::new();
+        for (name, o, rs) in [("ours", Some(&ours), &refs[..0]), ("ref", None, &refs[..1]), ("against", Some(&ours), &refs[..]), ("ref-against", None, &refs[..])] {
+            let (index, names, d) = run(name, o, rs, &how);
+            for f in turn_files {
+                assert!(names.iter().any(|n| n == f), "{name}: {f} in {names:?}");
+            }
+            assert!(index.contains("turning: TURNING ROWS"), "{index}");
+            let summary = std::fs::read_to_string(d.join("turn-summary.txt")).unwrap();
+            let first = summary.lines().next().unwrap();
+            let alone = rs.is_empty() || (o.is_none() && rs.len() == 1);
+            assert_eq!(first.contains("NO REFERENCE"), alone, "{name}: {first}");
+            assert!(summary.contains("THE 20 WORST PLACES") && summary.contains("BY TENTH OF THE RANGE AND VIEW"), "{summary}");
+            // Regions are our body's; a reference measured has none.
+            assert_eq!(summary.contains("BY REGION AND VIEW"), o.is_some(), "{name}");
+            let tsv = std::fs::read_to_string(d.join("turn-envelope.tsv")).unwrap();
+            let lines: Vec<&str> = tsv.lines().filter(|l| !l.starts_with('#')).collect();
+            assert_eq!(lines[0], "h\tview\tkind\tleast\tgreatest\tours\toutside");
+            // 500 rows of the whole at L 0.004, three views, four kinds.
+            assert_eq!(lines.len() - 1, 500 * 3 * 4, "{name}");
+            bytes.push(turn_files.map(|f| std::fs::read(d.join(f)).unwrap()));
+        }
+        // The same call, the same bytes.
+        let (_, _, d) = run("again", Some(&ours), &refs, &how);
+        assert!(turn_files.iter().enumerate().all(|(i, f)| std::fs::read(d.join(f)).unwrap() == bytes[2][i]));
+        // Without --turning nothing of it is written; with a range the rows follow it.
+        let (_, names, _) = run("off", Some(&ours), &refs, &How::default());
+        assert!(!names.iter().any(|n| n.starts_with("turn-")), "{names:?}");
+        let head = How { span: sectio::Span { from: 0.84, to: 1.0 }, ..how };
+        let (_, _, d) = run("head", Some(&ours), &refs, &head);
+        let tsv = std::fs::read_to_string(d.join("turn-envelope.tsv")).unwrap();
+        assert!(tsv.contains("L = 0.002 of stature (the default for this range)"), "{}", &tsv[..400]);
+        assert_eq!(tsv.lines().filter(|l| !l.starts_with('#')).count() - 1, 160 * 3 * 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reference model is never in this repository: the turning map of one is drawn only when
+    /// `SPECULA_FORM_REF_GLB` names it, and the test says why it skips otherwise.
+    #[test]
+    fn the_turning_map_of_a_reference_named_by_the_environment_is_drawn() {
+        let Some(path) = std::env::var_os("SPECULA_FORM_REF_GLB") else {
+            println!("skipped: SPECULA_FORM_REF_GLB names no GLB (reference models are never in this repository)");
+            return;
+        };
+        let m = model_of_ref(Path::new(&path), &[], None, None, false).unwrap();
+        let span = sectio::Span { from: 0.84, to: 1.0 };
+        let map = flexus::map(&m.clay, flexus::View::Front, m.brought.stature, span, flexus::default_scale(span)).unwrap();
+        let rows = flexus::row_values(&map);
+        assert_eq!(rows.len(), 160);
+        assert!(rows.iter().filter(|r| r.iter().any(Option::is_some)).count() > 100, "a head is seen in most rows");
     }
 
     #[test]
