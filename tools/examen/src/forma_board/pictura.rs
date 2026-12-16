@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn a_band_keeps_what_lies_in_the_body_run_at_its_height() {
         let band = Band { y0: 0.0, step: 0.5, spans: vec![Some([-0.2, 0.2]), None, Some([-0.1, 0.3])], margin: 0.01 };
-        assert!(band.holds([0.205, 0.1]));
+        assert!(band.holds([0.205, 0.1]) && band.holds([-0.205, 0.1]), "within the margin on both sides");
         assert!(!band.holds([0.25, 0.1]));
         assert!(!band.holds([-0.215, 0.2]));
         assert!(band.holds([5.0, 0.5]), "no run at that height: kept");
@@ -347,8 +347,20 @@ mod tests {
             t.swap(1, 2);
         }
         let c = clay(&fig);
-        // The top face's normal points up again.
-        let top = c.faces.iter().filter(|n| n[1] > 0.99).count();
-        assert_eq!(top, 2);
+        // The top face's normal points up again (and the bottom's down), whatever the clay
+        // was given.
+        for (t, n) in c.tris.iter().zip(&c.faces) {
+            let ys: Vec<f64> = t.iter().map(|&i| c.positions[i as usize][1]).collect();
+            if ys.iter().all(|&y| y == 1.0) {
+                assert!(n[1] > 0.99, "top {n:?}");
+            }
+            if ys.iter().all(|&y| y == 0.0) {
+                assert!(n[1] < -0.99, "bottom {n:?}");
+            }
+        }
+        // And a figure wound outward is left so.
+        let mut out = Figure::default();
+        boxed(&mut out, [-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]);
+        assert_eq!(clay(&out).tris, out.tris);
     }
 }

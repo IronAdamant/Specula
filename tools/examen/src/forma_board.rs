@@ -691,6 +691,7 @@ mod tests {
         let lying = moved(&standing(), |[x, y, z]| [z * 100.0 + 3.0, x * 100.0 - 7.0, y * 100.0 + 11.0]);
         let b = bring(lying, None, None).unwrap();
         assert!(b.notes.iter().any(|n| n.contains("centimetres")), "{:?}", b.notes);
+        assert!(b.notes[0].starts_with("up was +Z"), "{:?}", b.notes);
         assert!((b.stature - 1.75).abs() < 1e-9);
         for (p, q) in b.fig.positions.iter().zip(&want.fig.positions) {
             for k in 0..3 {

@@ -344,6 +344,48 @@ pub(crate) mod tests {
         assert_eq!(cut(&fig, 1.0).len(), 128);
     }
 
+    #[test]
+    fn a_tapering_block_cuts_to_its_width_at_that_height() {
+        // A square frustum: half-width 0.3 at the floor, 0.1 at 1 m, its sides slanting.
+        let mut fig = Figure::default();
+        for y in [0.0, 1.0] {
+            let h = if y == 0.0 { 0.3 } else { 0.1 };
+            for (x, z) in [(-h, -h), (h, -h), (h, h), (-h, h)] {
+                fig.positions.push([x, y, z]);
+            }
+        }
+        for [a, b, c, d] in [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [0, 3, 2, 1], [4, 5, 6, 7]] {
+            fig.tris.push([a, b, c]);
+            fig.tris.push([a, c, d]);
+        }
+        for y in [0.1, 0.25, 0.5, 0.9] {
+            let t = level(&fig, y).trunk.unwrap();
+            let want = 2.0 * (0.3 - 0.2 * y);
+            assert!((t.width() - want).abs() < 1e-12 && (t.depth() - want).abs() < 1e-12, "{y}: {t:?}");
+        }
+    }
+
+    #[test]
+    fn an_edge_crosses_at_one_point_whichever_end_it_is_given_from() {
+        // Two triangles that share an edge give it in opposite orders: the crossing is the
+        // same to the last bit, so their segments meet.
+        let mut differ = 0;
+        for i in 0..200 {
+            let f = i as f64;
+            let a = [0.1 + f * 0.0137, 0.013 * f, -0.3 + f * 0.0071];
+            let b = [-0.7 + f * 0.0029, 1.0 + 0.011 * f, 0.4 - f * 0.0053];
+            let y = 0.31 + f * 0.0041;
+            assert_eq!(crossing(a, b, y), crossing(b, a, y));
+            // (What the order saves: the two orders' arithmetic differs in the last bits.)
+            let t1 = (y - a[1]) / (b[1] - a[1]);
+            let t2 = (y - b[1]) / (a[1] - b[1]);
+            if a[0] + t1 * (b[0] - a[0]) != b[0] + t2 * (a[0] - b[0]) {
+                differ += 1;
+            }
+        }
+        assert!(differ > 0, "the case needs edges whose two orders differ");
+    }
+
     /// Two legs, a trunk over them and two arms held away from it.
     fn two_legs() -> Figure {
         let mut fig = Figure::default();
