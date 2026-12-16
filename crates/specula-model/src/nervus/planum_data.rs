@@ -1018,6 +1018,9 @@ pub struct BodyPlanData {
     pub plan: Plan,
     pub poses: BTreeMap<String, Vec<(String, [f64; 3])>>,
     pub ground_y: Option<f64>,
+    /// The surface-detail tier and atlas size the recipe asked for (`surface_tier`,
+    /// `atlas_size` on `body_plan`); read by the atlas baker, never by the mesh.
+    pub surface: crate::knobs::SurfaceSpec,
     base_sy: f64,
 }
 
@@ -1076,7 +1079,7 @@ impl BodyPlanData {
         }
         let ground_y = parse_ground_y(j)?;
         let base_sy = scales.get("overall").copied().unwrap_or(1.0) * scales.get("height").copied().unwrap_or(1.0);
-        Ok(BodyPlanData { name, subdiv, symmetry, scales, bones, trunk, mouth, branches, spheres, plan, poses, ground_y, base_sy })
+        Ok(BodyPlanData { name, subdiv, symmetry, scales, bones, trunk, mouth, branches, spheres, plan, poses, ground_y, surface: crate::knobs::SurfaceSpec::default(), base_sy })
     }
 
     fn ground_profile(&self) -> GroundProfile {
@@ -2458,6 +2461,7 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         tags: Vec::new(),
         bevel_tint: None,
         owners: Vec::new(),
+        zones: Vec::new(),
     };
     let mut extra_joints = Vec::new();
     let mut extra_weights = Vec::new();
@@ -2877,7 +2881,7 @@ impl GenQuadMesh {
             joints.push(j);
             weights.push(w);
         }
-        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new() }, joints, weights, tri_uvs)
+        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs)
     }
 }
 

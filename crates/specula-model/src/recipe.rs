@@ -3191,7 +3191,7 @@ fn partition_by_oral_tag(shape: &Shape) -> Option<(Shape, Shape)> {
             out_t.push(nt);
             out_tags.push(tag);
         }
-        Shape { positions, colors, tris: out_t, tags: out_tags, bevel_tint: shape.bevel_tint, owners: Vec::new() }
+        Shape { positions, colors, tris: out_t, tags: out_tags, bevel_tint: shape.bevel_tint, owners: Vec::new(), zones: Vec::new() }
     };
     Some((build_sub(&outer_tris), build_sub(&oral_tris)))
 }

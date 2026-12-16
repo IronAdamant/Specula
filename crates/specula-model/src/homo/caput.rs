@@ -186,6 +186,9 @@ pub struct StyleOverrides {
     pub sclera_color: Option<Rgba>,
     /// Optional iris angular radius fraction (default `0.41`; anime uses `0.50`).
     pub iris_ratio: Option<f64>,
+    /// The surface-detail tier and atlas size the recipe asked for (`surface_tier`,
+    /// `atlas_size` on `homo_head` / `homo_body`); read by the atlas baker, never by the mesh.
+    pub surface: crate::knobs::SurfaceSpec,
 }
 
 impl StyleOverrides {
@@ -197,6 +200,7 @@ impl StyleOverrides {
             iris_color: Some([0.23, 0.37, 0.72, 1.0]),
             sclera_color: Some([0.96, 0.95, 0.95, 1.0]),
             iris_ratio: Some(0.50),
+            surface: crate::knobs::SurfaceSpec::default(),
         }
     }
 }
@@ -1055,7 +1059,7 @@ impl QuadMesh {
             joints.push(j);
             weights.push(w);
         }
-        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new() }, joints, weights, tri_uvs)
+        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs)
     }
 }
 

@@ -106,6 +106,7 @@ pub mod inversa;
 pub mod exact;
 pub mod expr;
 pub mod facet;
+pub mod knobs;
 pub mod lod;
 pub mod made;
 pub mod math3;

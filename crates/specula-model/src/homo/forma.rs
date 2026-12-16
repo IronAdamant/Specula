@@ -143,6 +143,13 @@ pub struct BodyStyleOverrides {
     /// bones (`29..41`: `brow_in_l/r`, `brow_out_l/r`, `eyelid_lo_l/r`, `nose_l/r`, `lip_up`,
     /// `lip_lo`, `chin`, `tongue` — 41 bones total) with smooth C2 quartic skin weights.
     pub expressions_full: bool,
+    /// When true, appends 15 articulated finger bones per hand (`+30`: `thumb_1_l..3_l`,
+    /// `index_1_l..3_l`, `middle_1_l..3_l`, `ring_1_l..3_l`, `pinky_1_l..3_l` under `hand_l`, then
+    /// the mirrored `*_r` under `hand_r`) after whichever rig the other flags give (19, 29 or 41
+    /// bones → 49, 59 or 71), placed on the Greiner (1991) joints the hand is sculpted on, with
+    /// smooth phalanx skin weights. Default `false` keeps every existing rig and its skinning
+    /// bit-identical (owner decision 1A); the rest mesh is the same either way.
+    pub hands: bool,
 }
 
 impl Default for BodyStyleOverrides {
@@ -157,6 +164,7 @@ impl Default for BodyStyleOverrides {
             head_style: StyleOverrides::default(),
             expressions: false,
             expressions_full: false,
+            hands: false,
         }
     }
 }
@@ -175,12 +183,19 @@ impl BodyStyleOverrides {
             head_style: StyleOverrides::anime(),
             expressions: false,
             expressions_full: false,
+            hands: false,
         }
     }
 
     /// Enables or disables the 10-bone facial expression layer beneath `head` (29 bones total).
     pub fn with_expressions(mut self, enabled: bool) -> Self {
         self.expressions = enabled;
+        self
+    }
+
+    /// Enables or disables the 30 articulated finger bones (15 per hand, [`Self::hands`]).
+    pub fn with_hands(mut self, enabled: bool) -> Self {
+        self.hands = enabled;
         self
     }
 
@@ -1177,7 +1192,7 @@ impl BodyQuadMesh {
             joints.push(j);
             weights.push(w);
         }
-        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new() }, joints, weights, tri_uvs)
+        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs)
     }
 }
 

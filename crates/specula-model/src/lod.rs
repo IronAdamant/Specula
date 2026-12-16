@@ -54,7 +54,7 @@ pub fn cluster(shape: &Shape, cell: f32, origin: V3) -> Shape {
         .collect();
     let positions: Vec<V3> = sum.iter().zip(&count).map(|(s, &n)| s.map(|v| (v / n as f64) as f32)).collect();
     let colors = csum.iter().zip(&count).map(|(s, &n)| s.map(|v| (v / n as f64) as f32)).collect();
-    let mut out = Shape { positions, colors, tris: Vec::new(), tags: Vec::new(), bevel_tint: shape.bevel_tint, owners: Vec::new() };
+    let mut out = Shape { positions, colors, tris: Vec::new(), tags: Vec::new(), bevel_tint: shape.bevel_tint, owners: Vec::new(), zones: Vec::new() };
     let mut seen: BTreeMap<[u32; 3], ()> = BTreeMap::new();
     for (t, &tag) in shape.tris.iter().zip(&shape.tags) {
         let m = [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]];
@@ -806,7 +806,7 @@ impl PartQem {
             tris.push(nt);
             tags.push(self.tags[fi]);
         }
-        Shape { positions, colors, tris, tags, bevel_tint: self.bevel_tint, owners: Vec::new() }
+        Shape { positions, colors, tris, tags, bevel_tint: self.bevel_tint, owners: Vec::new(), zones: Vec::new() }
     }
 }
 
@@ -1031,6 +1031,7 @@ mod tests {
             tags: vec![crate::shape::TAG_FACE; built.mesh.indices.len() / 3],
             bevel_tint: None,
             owners: Vec::new(),
+            zones: Vec::new(),
         };
         let b = human.bounds();
         let s = b.size();

@@ -687,7 +687,7 @@ pub(super) fn mesh_to_shape(m: &MeshData) -> Shape {
         .collect();
     let tris: Vec<[u32; 3]> = m.indices.as_chunks::<3>().0.to_vec();
     let tags = vec![crate::shape::TAG_FACE; tris.len()];
-    Shape { positions: m.positions.clone(), colors, tris, tags, bevel_tint: None, owners: Vec::new() }
+    Shape { positions: m.positions.clone(), colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }
 }
 
 // ---------------------------------------------------------------------------------------------

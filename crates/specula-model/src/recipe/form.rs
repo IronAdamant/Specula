@@ -391,7 +391,7 @@ fn to_shape(m: &FMesh, path: &str, faceted: bool) -> Result<Shape, RecipeError> 
         }
         out.push(*t);
     }
-    Ok(Shape { colors: vec![[1.0; 4]; positions.len()], positions, tris: out, tags, bevel_tint: None, owners: Vec::new() })
+    Ok(Shape { colors: vec![[1.0; 4]; positions.len()], positions, tris: out, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() })
 }
 
 /// Open edges of a shape as it was made: points told apart by their exact bits, every triangle
