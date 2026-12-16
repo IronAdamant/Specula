@@ -1708,7 +1708,6 @@ mod tests {
         assert_eq!(turning(&[]).unwrap(), None);
         assert_eq!(turning(&["--turning"]).unwrap(), Some(Turning::DEFAULT));
         assert_eq!(turning(&["--turning"]).unwrap().unwrap().within, 3.0, "the limit a pixel is counted from: 3 deg");
-        assert_eq!(Turning::DEFAULT.within, 8.0);
         assert_eq!(flexus::Slack::DEFAULT, flexus::Slack { h: 0.005, u: 0.10 });
         let told = turning(&["--turning", "--turn-scale", "0.003", "--turn-within", "12", "--slack-h", "0.01", "--slack-u", "0.2"]).unwrap().unwrap();
         assert_eq!(told, Turning { scale: Some(0.003), within: 12.0, slack: flexus::Slack { h: 0.01, u: 0.2 } });
