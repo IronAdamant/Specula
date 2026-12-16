@@ -2841,23 +2841,26 @@ fn build_half_body(
                 if is_female { 0.024 } else { 0.032 } * chest_rz,
             ),
             // ESTIMATE (FORM_MEND 2.2, run 2): the chest stands forward of the belly (its centre
-            // 7 % of its half depth forward, it was 3.8 %; its depth is measured), and above it
-            // the back rounds out behind over the shoulder blades (rows 8 and 9 as deep behind as
-            // the chest's half depth and more; they were 0.86 to 0.97 of it, so the back leaned
-            // in from the chest up, a slab), compared with the reference bodies' side outline
-            // (the back furthest out at 0.77 of stature, ours at the chest's row).
-            7 => (chest_rx, chest_rz, chest_rz, 2.0, 0.070 * chest_rz),
+            // 11 % of its half depth forward, it was 3.8 %; its depth is measured), the upper
+            // chest (row 8) 6 % forward over it, and above it the back rounds out behind over the
+            // shoulder blades (rows 8 and 9 as deep behind as the chest's half depth and more;
+            // they were 0.86 to 0.97 of it, so the back leaned in from the chest up, a slab),
+            // compared with the reference bodies' side outline (the back furthest out at 0.77 of
+            // stature, ours at the chest's row). Under the armpit (row 8) the back muscle makes
+            // the trunk 1.10 of the chest's half breadth across a man (1.02 a woman; it was 1.01
+            // and 0.98): the reference bodies are 0.20 of stature across there, ours was 0.17.
+            7 => (chest_rx, chest_rz, chest_rz, 2.0, 0.110 * chest_rz),
             8 => (
-                if is_female { chest_rx * 0.98 } else { (chest_rx * 1.01).min(biacromial_rx * 0.98) },
+                if is_female { chest_rx * 1.02 } else { (chest_rx * 1.10).min(biacromial_rx * 0.98) },
                 chest_rz * if is_female { 0.89 } else { 0.94 },
-                chest_rz * if is_female { 1.03 } else { 1.08 },
+                chest_rz * if is_female { 1.06 } else { 1.12 },
                 2.0,
-                0.024 * chest_rz,
+                0.060 * chest_rz,
             ),
             9 => (
                 (biacromial_rx * if is_female { 0.94 } else { 0.96 }).max(chest_rx * 0.98),
                 chest_rz * if is_female { 0.78 } else { 0.85 },
-                chest_rz * if is_female { 0.94 } else { 1.00 },
+                chest_rz * if is_female { 0.98 } else { 1.06 },
                 if is_female { 2.15 } else { 2.20 },
                 0.0,
             ),
@@ -3053,10 +3056,10 @@ fn build_half_body(
             // ESTIMATE: proportional gluteal apex + natal cleft, lumbar lordosis + paraspinal
             // furrow, costal arch, female bust teardrop drape, and scapular relief.
             if r == 7 && is_female && (1..=3).contains(&c) {
-                // ESTIMATE (FORM_MEND 2.2, run 2: was 0.30): the breasts hang from the chest wall,
+                // ESTIMATE (FORM_MEND 2.2, run 2: was 0.30; 0.85 now): the breasts hang from the chest wall,
                 // their fullest point well under the chest's row.
                 let bell = if c == 2 { 1.0 } else { 0.62 };
-                y_adj -= 0.65 * bust_amp * bell;
+                y_adj -= 0.85 * bust_amp * bell;
             } else if r == 7 && !is_female && (1..=3).contains(&c) {
                 // ESTIMATE (FORM_MEND 2.2, run 2): the chest muscles' mass sits low, close over
                 // their lower border (row 6), 9 mm (of a 1.70 m body) under the chest's row.
@@ -3067,7 +3070,7 @@ fn build_half_body(
             } else if r == 8 && is_female && (1..=3).contains(&c) {
                 // ESTIMATE (FORM_MEND 2.2, run 2): above the breasts the chest is flat, so the
                 // breasts stand out of it below.
-                z -= 0.06 * chest_rz * if c == 2 { 1.0 } else { 0.75 };
+                z -= 0.10 * chest_rz * if c == 2 { 1.0 } else { 0.75 };
             } else if r == 6 && is_female && (1..=3).contains(&c) {
                 // Crisp-smooth inframammary crease (IMF) tucked underneath paired breasts.
                 let bell = if c == 2 { 1.0 } else { 0.72 };
@@ -3287,6 +3290,18 @@ fn build_half_body(
             sk.trunk_y(sst + (2.0 / 3.0) * (cerv - sst))
         },
     });
+    // The girdle moved row 8 (the folds) and row 7's armhole floor after the chest's solve: row
+    // 7 is scaled again so that, as subdivided between rows 6 and 8, the chest keeps its MEASURED
+    // breadth and depth (the folds and the back muscle under the armpit pull it out by an eighth).
+    for _ in 0..3 {
+        let (got_b, got_d, _) = chest_ring_metrics(&tpos[6], &tpos[7], &tpos[8], &arm0_bot, subdiv);
+        let kx = if got_b > 1e-6 { (2.0 * chest_rx / got_b).clamp(0.9, 1.1) } else { 1.0 };
+        let kz = if got_d > 1e-6 { (2.0 * chest_rz / got_d).clamp(0.9, 1.1) } else { 1.0 };
+        for p in tpos[7].iter_mut() {
+            p[0] *= kx;
+            p[2] = row_z_off[7] + (p[2] - row_z_off[7]) * kz;
+        }
+    }
 
     // Torso UVs: u ∈ [0.50, 0.99] (seamless front midline u = 0.50, posterior midline seam u = 0.99),
     // v ∈ [0.34, 0.66] flowing seamlessly into head collar at v = 0.68.
