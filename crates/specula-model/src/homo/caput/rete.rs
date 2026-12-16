@@ -1277,8 +1277,8 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     const JAW_ACROSS: [f64; COLS] = [1.0, 1.0, 1.0, 0.97, 0.94, 0.90, 0.84, 0.76, 0.66, 0.56, 0.18, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     const JAW_STOM: [f64; COLS] = [0.5, 0.5, 0.5, 0.5, 0.38, 0.22, 0.10, 0.04, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     const JAW_UPPER: [f64; COLS] = [0.0, 0.0, 0.0, 0.06, 0.14, 0.07, 0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    for r in R_SUB..ROWS {
-        for c in 0..COLS {
+    for (r, row) in gwgt.iter_mut().enumerate().skip(R_SUB) {
+        for (c, w) in row.iter_mut().enumerate().take(COLS) {
             let jw = match r {
                 R_SUB..=R_LOWER_V => JAW_ACROSS[c],
                 R_STOM => JAW_STOM[c],
@@ -1287,7 +1287,7 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
                 _ => 0.0,
             };
             let nw = if r <= R_POG && c > EAR_C0 { 0.12 } else { 0.0 };
-            gwgt[r][c] = [nw, 1.0 - nw - jw, jw];
+            *w = [nw, 1.0 - nw - jw, jw];
         }
     }
 
@@ -1508,7 +1508,7 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     let top = ROWS - 1;
     let vert_y = lm.vertex[1];
     let y_ring = gpos[top][0][1];
-    let mut crown_mid = vec![0usize; COLS];
+    let mut crown_mid = [0usize; COLS];
     for (i, slot) in crown_mid.iter_mut().enumerate().take(COLS - 2).skip(2) {
         let t = (i - 1) as f64 / (COLS - 3) as f64;
         let z = gpos[top][0][2] * (1.0 - t) + gpos[top][COLS - 1][2] * t;
@@ -1536,10 +1536,7 @@ pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap
     }
 
     // --- Feature 1: the recessed socket with its rolled lid margin, on the 12-vertex ring.
-    let mut eye_ring0: Vec<usize> = Vec::new();
-    for c in EYE_C0..=EYE_C1 {
-        eye_ring0.push(gid[R_EYE_LO][c]);
-    }
+    let mut eye_ring0: Vec<usize> = gid[R_EYE_LO][EYE_C0..=EYE_C1].to_vec();
     eye_ring0.push(gid[R_EYE][EYE_C1]);
     for c in (EYE_C0..=EYE_C1).rev() {
         eye_ring0.push(gid[R_EYE_UP][c]);

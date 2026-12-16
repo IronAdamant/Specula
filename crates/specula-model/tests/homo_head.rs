@@ -517,7 +517,7 @@ mod clay {
             let cam = Cam::new(c, az, el, extent, tile);
             let n = (tile * tile) as usize;
             let mut fb = vec![0u8; n * 4];
-            for p in fb.chunks_exact_mut(4) {
+            for p in fb.as_chunks_mut::<4>().0 {
                 p.copy_from_slice(&[BG[0], BG[1], BG[2], 255]);
             }
             let mut zb = vec![f32::NEG_INFINITY; n];
@@ -526,7 +526,7 @@ mod clay {
             if let Some(cg) = cage {
                 // A quad was split into triangles `2i` and `2i + 1`: its four edges are the two
                 // triangles' edges less the shared diagonal.
-                for pair in cg.head.tris.chunks_exact(2) {
+                for pair in cg.head.tris.as_chunks::<2>().0 {
                     let mut edges: Vec<(u32, u32)> = Vec::new();
                     for t in pair {
                         for k in 0..3 {
