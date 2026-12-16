@@ -146,8 +146,8 @@ pub fn cage_table(sex: Sex) -> String {
     out.push_str("# place of each grid vertex (x y z, mm)\n");
     for r in (3..ROWS).rev() {
         out.push_str(&format!("r{r:2} |"));
-        for c in 0..cols {
-            match g[r][c] {
+        for cell in &g[r] {
+            match cell {
                 Some(p) => out.push_str(&format!(" {:5.1} {:6.1} {:6.1} |", p[0] * 1e3, p[1] * 1e3, p[2] * 1e3)),
                 None => out.push_str("          .           |"),
             }
