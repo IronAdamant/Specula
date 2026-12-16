@@ -286,6 +286,11 @@ mod tests {
     /// A GLB of two meshes: a box on a node that scales it by 2 and moves it by (1, 2, 3), and
     /// a lone triangle.
     fn glb() -> Vec<u8> {
+        glb_scaled("[2,2,2]")
+    }
+
+    /// [`glb`] with the box's node scaled by `scale` (a JSON array).
+    fn glb_scaled(scale: &str) -> Vec<u8> {
         let mut b = Figure::default();
         boxed(&mut b, [-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]);
         let mut bin = Vec::new();
@@ -311,6 +316,7 @@ mod tests {
 "accessors":[{"bufferView":0,"componentType":5126,"count":8,"type":"VEC3","min":[-0.5,-0.5,-0.5],"max":[0.5,0.5,0.5]},
 {"bufferView":1,"componentType":5123,"count":36,"type":"SCALAR"},
 {"bufferView":2,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}]}"#;
+        let json = json.replace(r#""scale":[2,2,2]"#, &format!(r#""scale":{scale}"#));
         let mut j = json.as_bytes().to_vec();
         while !j.len().is_multiple_of(4) {
             j.push(b' ');
@@ -353,6 +359,31 @@ mod tests {
         }
         let e = nodes(&format!("[{}]", list.join(",")), "[0,1]").err().expect("refused");
         assert!(e.contains("node_reached_twice"), "{e}");
+    }
+
+    #[test]
+    fn a_mirroring_node_has_its_winding_turned_back() {
+        // Signed volume: positive for a closed figure wound outward.
+        let volume = |f: &Figure| -> f64 {
+            f.tris
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.map(|i| f.positions[i as usize]);
+                    a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+                })
+                .sum()
+        };
+        for (scale, mirrors) in [("[2,2,2]", false), ("[-2,2,2]", true)] {
+            let dir = std::env::temp_dir().join(format!("tabula-form-board-mirror-{}-{mirrors}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("box.glb");
+            std::fs::write(&path, glb_scaled(scale)).unwrap();
+            let g = open(&path).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            let (fig, notes) = g.figure(&[0]).unwrap();
+            assert_eq!(notes.iter().any(|n| n.contains("mirrors")), mirrors, "{notes:?}");
+            assert!((volume(&fig) / 6.0 - 8.0).abs() < 1e-9, "{scale}: volume {}", volume(&fig) / 6.0);
+        }
     }
 
     #[test]

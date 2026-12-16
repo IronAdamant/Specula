@@ -329,6 +329,20 @@ mod tests {
     }
 
     #[test]
+    fn the_key_light_comes_from_the_pictures_upper_left() {
+        // A round column seen from the front: its side on the picture's left is lit by the key,
+        // its side on the right only by the weak fill.
+        let mut fig = Figure::default();
+        super::super::sectio::tests::prism(&mut fig, 48, 0.5, 0.0, 0.0, 0.0, 2.0);
+        let cam = Camera::looking([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 100.0, 200, 200);
+        let img = render(&clay(&fig), &cam);
+        let lum = |x: usize, y: usize| (0..3).map(|k| u32::from(img[(y * 200 + x) * 4 + k])).sum::<u32>();
+        let (left, right) = (lum(100 - 35, 100), lum(100 + 35, 100));
+        assert!(left > right + 60, "left {left}, right {right}");
+        assert!((cam.right[0] - 1.0).abs() < 1e-12, "the picture's left is the figure's right (-x)");
+    }
+
+    #[test]
     fn a_band_keeps_what_lies_in_the_body_run_at_its_height() {
         let band = Band { y0: 0.0, step: 0.5, spans: vec![Some([-0.2, 0.2]), None, Some([-0.1, 0.3])], margin: 0.01 };
         assert!(band.holds([0.205, 0.1]) && band.holds([-0.205, 0.1]), "within the margin on both sides");

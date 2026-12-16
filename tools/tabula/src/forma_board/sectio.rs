@@ -285,7 +285,7 @@ pub(crate) mod tests {
     }
 
     /// A closed prism of `n` sides round the vertical through `(cx, cz)`, radius `r`.
-    fn prism(fig: &mut Figure, n: usize, r: f64, cx: f64, cz: f64, y0: f64, y1: f64) {
+    pub(crate) fn prism(fig: &mut Figure, n: usize, r: f64, cx: f64, cz: f64, y0: f64, y1: f64) {
         let b = fig.positions.len() as u32;
         for y in [y0, y1] {
             for k in 0..n {
@@ -423,9 +423,24 @@ pub(crate) mod tests {
         // At the legs' height the hands would be outer runs: the legs are the runs nearest the midline.
         let mut with_hands = fig.clone();
         boxed(&mut with_hands, [0.30, 0.30, -0.03], [0.36, 0.60, 0.03]);
+        boxed(&mut with_hands, [-0.37, 0.30, -0.04], [-0.31, 0.60, 0.02]);
         let l2 = level(&with_hands, 0.4);
-        assert_eq!(l2.runs, 3);
-        assert_eq!(l2.leg_l.unwrap().x1, 0.18);
+        assert_eq!(l2.runs, 4);
+        let (r2, l2l) = (l2.leg_r.unwrap(), l2.leg_l.unwrap());
+        assert_eq!((r2.x0, r2.x1, r2.z0, r2.z1), (-0.20, -0.04, -0.08, 0.07), "the right leg, not the right hand");
+        assert_eq!((l2l.x0, l2l.x1, l2l.z0, l2l.z1), (0.05, 0.18, -0.06, 0.09), "the left leg, not the left hand");
+        assert_eq!(l2.whole, Some([-0.37, 0.36]));
+    }
+
+    #[test]
+    fn legs_three_centimetres_apart_are_two_legs() {
+        let mut fig = Figure::default();
+        boxed(&mut fig, [-0.16, 0.0, -0.05], [-0.015, 0.80, 0.05]);
+        boxed(&mut fig, [0.015, 0.0, -0.05], [0.16, 0.80, 0.05]);
+        let l = level(&fig, 0.4);
+        assert_eq!((l.runs, l.trunk), (2, None));
+        assert!(near(l.gap(), 0.03), "{l:?}");
+        assert_eq!(l.leg_r.unwrap().x1, -0.015);
     }
 
     #[test]

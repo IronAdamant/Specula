@@ -874,6 +874,75 @@ mod tests {
         assert!(f.number("toward_z_deg").unwrap().abs() > 6.0, "{f}");
     }
 
+    #[test]
+    fn the_ankles_vertical_is_where_the_legs_are_slimmest() {
+        // Legs that narrow at the ankle (centred on z 0) over calves that are deeper and lie
+        // further back (centred on z -0.01): z 0 is the ankles', not the calves'.
+        let mut f = Figure::default();
+        boxed(&mut f, [-0.16, 0.0, -0.05], [-0.06, 0.05, 0.20]); // right foot
+        boxed(&mut f, [0.06, 0.0, -0.05], [0.16, 0.05, 0.20]); // left foot
+        boxed(&mut f, [-0.13, 0.05, -0.03], [-0.09, 0.13, 0.03]); // right ankle
+        boxed(&mut f, [0.09, 0.05, -0.03], [0.13, 0.13, 0.03]); // left ankle
+        boxed(&mut f, [-0.15, 0.13, -0.07], [-0.07, 0.85, 0.05]); // right calf and thigh
+        boxed(&mut f, [0.07, 0.13, -0.07], [0.15, 0.85, 0.05]); // left
+        boxed(&mut f, [-0.18, 0.85, -0.10], [0.18, 1.50, 0.10]); // trunk
+        boxed(&mut f, [-0.08, 1.50, -0.09], [0.08, 1.75, 0.09]); // head
+        let b = bring(f, None, None, false).unwrap();
+        let ankle = sectio::level(&b.fig, 0.10);
+        let (r, l) = (ankle.leg_r.unwrap(), ankle.leg_l.unwrap());
+        assert!(r.mid()[1].abs() < 1e-12 && l.mid()[1].abs() < 1e-12, "{ankle:?}\n{:?}", b.notes);
+        let calf = sectio::level(&b.fig, 0.5).leg_r.unwrap();
+        assert!((calf.mid()[1] + 0.01).abs() < 1e-12, "{calf:?}");
+    }
+
+    #[test]
+    fn the_midline_is_the_heads_on_a_figure_whose_head_is_not_over_its_trunk() {
+        // The head 3 cm to the figure's left of the trunk's middle.
+        let mut f = Figure::default();
+        boxed(&mut f, [-0.16, 0.0, -0.05], [-0.06, 0.05, 0.20]);
+        boxed(&mut f, [0.06, 0.0, -0.05], [0.16, 0.05, 0.20]);
+        boxed(&mut f, [-0.15, 0.05, -0.04], [-0.07, 0.85, 0.04]);
+        boxed(&mut f, [0.07, 0.05, -0.04], [0.15, 0.85, 0.04]);
+        boxed(&mut f, [-0.18, 0.85, -0.10], [0.18, 1.50, 0.10]);
+        boxed(&mut f, [-0.05, 1.50, -0.09], [0.11, 1.75, 0.09]);
+        let b = bring(f, None, None, false).unwrap();
+        let head = sectio::level(&b.fig, 0.93 * b.stature).whole.unwrap();
+        assert!((head[0] + 0.08).abs() < 1e-12 && (head[1] - 0.08).abs() < 1e-12, "{head:?}");
+        let trunk = sectio::level(&b.fig, 1.0).trunk.unwrap();
+        assert!((trunk.x0 + 0.21).abs() < 1e-12 && (trunk.x1 - 0.15).abs() < 1e-12, "{trunk:?}");
+    }
+
+    #[test]
+    fn every_figure_is_drawn_700_pixels_tall() {
+        let model = |f: Figure| {
+            let brought = bring(f, None, None, false).unwrap();
+            let clay = pictura::clay(&brought.fig);
+            Model { label: "t".to_owned(), about: String::new(), brought, clay, meshes: Vec::new() }
+        };
+        let back = [54u8, 58, 66];
+        let floor = [96u8, 100, 110];
+        let mut heights = Vec::new();
+        for f in [standing(), moved(&standing(), |p| p.map(|v| v * 1.2))] {
+            let m = model(f);
+            let (figure, _, _, _) = views(&m);
+            let cam = &figure.cams[0].1;
+            let img = pictura::render(&m.clay, cam);
+            let rows = (0..cam.h)
+                .filter(|&y| {
+                    (0..cam.w).any(|x| {
+                        let p = [img[(y * cam.w + x) * 4], img[(y * cam.w + x) * 4 + 1], img[(y * cam.w + x) * 4 + 2]];
+                        p != back && p != floor
+                    })
+                })
+                .count();
+            heights.push((m.brought.stature, rows));
+        }
+        assert!((heights[0].0 - 1.75).abs() < 1e-9 && (heights[1].0 - 2.1).abs() < 1e-9, "{heights:?}");
+        for (_, rows) in &heights {
+            assert!((699..=702).contains(rows), "{heights:?}");
+        }
+    }
+
     /// A reference model is never in this repository: the test reads one only when
     /// `SPECULA_FORM_REF_GLB` names it, and says why it skips otherwise.
     #[test]
