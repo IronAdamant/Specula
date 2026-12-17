@@ -211,12 +211,12 @@ mod tests {
         let rows: Vec<[D3; HALF]> = (0..6)
             .map(|r| std::array::from_fn(|c| {
                 let a = (c as f64) * std::f64::consts::PI / 10.0;
-                [0.1 * a.sin(), 0.05 * r as f64, 0.1 * a.cos()]
+                [0.1 * crate::dmath::sin_f64(a), 0.05 * r as f64, 0.1 * crate::dmath::cos_f64(a)]
             }))
             .collect();
         let s1 = sizes(&rows, 1, 0.12, 0.05, 0.20);
         let s2 = sizes(&rows, 2, 0.12, 0.05, 0.20);
-        let poly = 20.0 * 2.0 * 0.1 * (std::f64::consts::PI / 20.0).sin();
+        let poly = 20.0 * 2.0 * 0.1 * crate::dmath::sin_f64(std::f64::consts::PI / 20.0);
         assert!(s1.girth < poly && s1.girth > 0.97 * poly, "{s1:?}");
         assert!(s2.girth < s1.girth + 1e-9, "{s1:?} {s2:?}");
         assert!((s1.depth - s1.breadth).abs() < 0.01, "{s1:?}");

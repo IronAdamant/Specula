@@ -591,7 +591,10 @@ fn the_trunks_rings_measured() {
 
 /// Reads a trace's `trace-ours.tsv` (`tabula form-board --trace`): the anchors (shares of stature)
 /// from its header, and each station's `h, b, d, zc_axis, hull_girth` (shares of stature).
-fn read_trace(text: &str) -> (Option<[f64; 3]>, Vec<(String, [f64; 5])>) {
+/// A trace read back: the anchors, and each station's name with its five numbers.
+type Trace = (Option<[f64; 3]>, Vec<(String, [f64; 5])>);
+
+fn read_trace(text: &str) -> Trace {
     let mut anchors = None;
     let mut cols: Vec<String> = Vec::new();
     let mut rows = Vec::new();
@@ -717,7 +720,7 @@ fn glb(positions: &[[f32; 3]], tris: &[[u32; 3]]) -> Vec<u8> {
         }
     }
     let idx_len = bin.len() - pos_len;
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);

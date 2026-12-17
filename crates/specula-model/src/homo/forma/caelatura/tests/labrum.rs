@@ -83,8 +83,8 @@ fn cubic_fit(xs: &[f64], ys: &[f64]) -> [f64; 4] {
         if d.abs() < 1e-300 {
             continue;
         }
-        for j in col..5 {
-            m[col][j] /= d;
+        for v in m[col][col..5].iter_mut() {
+            *v /= d;
         }
         for r in 0..4 {
             if r != col {
