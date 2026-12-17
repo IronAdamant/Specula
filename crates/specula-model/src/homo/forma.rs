@@ -34,6 +34,10 @@ use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE};
 mod caelatura;
 /// The pelvis's handles: monotone curves in height and the sizes a patch of the cage gives.
 mod coxa;
+/// The trunk addressed: its rings, a level cut, the body's axis, the landmarks' heights and the
+/// stage that lays the trunk on a surface function (off by default).
+mod truncus;
+pub use truncus::{Region as TrunkRegion, TrunkFunction, TrunkLandmarks, TrunkStats, TrunkSurface, TruncusError};
 
 /// 19-bone rig indices (`figure::BONES` 0..18 + jaw 18).
 pub const BONE_COUNT: usize = 19;
@@ -177,6 +181,8 @@ pub enum FormaError {
     Foot(pes::Refused),
     Dimension { name: &'static str },
     InvalidScale { field: &'static str, value: f64 },
+    /// The trunk's stage refused (only a build that names a trunk function runs it).
+    Truncus(TruncusError),
 }
 
 impl fmt::Display for FormaError {
@@ -187,6 +193,7 @@ impl fmt::Display for FormaError {
             FormaError::Foot(e) => write!(f, "forma foot: {e}"),
             FormaError::Dimension { name } => write!(f, "forma: missing corpus dimension '{name}'"),
             FormaError::InvalidScale { field, value } => write!(f, "forma: '{field}' scale {value} is out of range (0.4..=2.0)"),
+            FormaError::Truncus(e) => write!(f, "forma: {e}"),
         }
     }
 }
@@ -555,6 +562,17 @@ pub fn build_with_landmarks(
     build_staged(man, raw_lm, subdiv, style, Relief::On)
 }
 
+/// [`build_styled`] with the trunk laid on a surface function (FORM_MEND 2.2, the fit): the hook
+/// of the trunk's stage, which no other build runs and no recipe names yet. Returns what the
+/// stage did beside the body.
+pub fn build_with_trunk(man: &Homo, subdiv: u32, style: &BodyStyleOverrides, trunk: TrunkFunction<'_>) -> Result<(BuiltBody, TrunkStats), FormaError> {
+    style.check()?;
+    let raw_lm = HeadLandmarks::of_overrides(man, &style.head_style.face).map_err(FormaError::Caput)?;
+    let (body, stats) = build_staged_with(man, raw_lm, subdiv, style, Relief::On, Some(trunk))?;
+    // The stage ran, so its stats are there.
+    stats.map(|s| (body, s)).ok_or(FormaError::Dimension { name: "trunk" })
+}
+
 /// Whether a build runs the relief. `Skipped` is for the relief's own tests only (the body
 /// without its second stage, to compare with); nothing outside this module can ask for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -578,6 +596,8 @@ struct Subdivided {
     sk: MorphedSkeleton,
     lm: HeadLandmarks,
     hand_l: HandFrame,
+    /// The trunk's cage rows round both halves (read only by the trunk's stage and its tests).
+    trunk: truncus::TrunkCage,
 }
 
 /// Everything of [`build_with_landmarks`] up to and including the subdivision.
@@ -656,7 +676,9 @@ fn subdivided_body(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyS
 
     // Pure Catmull-Clark subdivided output — zero post-subdivision landmark vertex snapping!
     let mesh = full_cage.subdivide(subdiv);
+    let trunk = truncus::TrunkCage::of(&half.trunk, &mirror_of);
     Ok(Subdivided {
+        trunk,
         #[cfg(test)]
         cage: full_cage.verts.iter().map(|v| v.pos).collect(),
         mesh,
@@ -669,7 +691,19 @@ fn subdivided_body(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyS
 }
 
 fn build_staged(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyStyleOverrides, relief: Relief) -> Result<BuiltBody, FormaError> {
-    let Subdivided { mesh: mut final_mesh, places, sk, lm, hand_l, .. } = subdivided_body(man, raw_lm, subdiv, style)?;
+    build_staged_with(man, raw_lm, subdiv, style, relief, None).map(|(body, _)| body)
+}
+
+/// [`build_staged`], and the trunk's stage when `trunk` names a function (never by default).
+fn build_staged_with(
+    man: &Homo,
+    raw_lm: HeadLandmarks,
+    subdiv: u32,
+    style: &BodyStyleOverrides,
+    relief: Relief,
+    trunk: Option<TrunkFunction<'_>>,
+) -> Result<(BuiltBody, Option<TrunkStats>), FormaError> {
+    let Subdivided { mesh: mut final_mesh, places, sk, lm, hand_l, trunk: trunk_cage, .. } = subdivided_body(man, raw_lm, subdiv, style)?;
     // The relief (FORM_MEND_RELIEF 1.1): after the subdivision, before the sole's clamp, which
     // stays the last word on the soles.
     if relief == Relief::On {
@@ -681,6 +715,12 @@ fn build_staged(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyStyl
             v.pos[1] = 0.0;
         }
     }
+    // The trunk's stage (FORM_MEND 2.2, the fit): only when a build names a function. It moves
+    // the trunk's ring vertices only, never a sole's, so it runs on the figure the tools cut.
+    let trunk_stats = match trunk {
+        None => None,
+        Some(f) => Some(truncus::stage(&mut final_mesh, &trunk_cage, man, &sk, subdiv, f).map_err(FormaError::Truncus)?),
+    };
 
     let (mut body, mut body_joints, mut body_weights, body_tri_uvs) = final_mesh.to_shape_and_skin();
     let (mut eyes, eye_tri_uvs) = caput::build_eyeballs_styled(&lm, &style.head_style);
@@ -709,7 +749,7 @@ fn build_staged(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyStyl
     }
     assign_body_zones(&mut body, &body_joints, &body_weights, &rig);
 
-    Ok(BuiltBody {
+    let built = BuiltBody {
         body,
         eyes,
         rig,
@@ -721,7 +761,8 @@ fn build_staged(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyStyl
         eye_tri_uvs,
         head_landmarks: lm,
         hand_l,
-    })
+    };
+    Ok((built, trunk_stats))
 }
 
 // =================================================================================================
@@ -2592,6 +2633,8 @@ struct HalfBodyCage {
     hand_l: HandFrame,
     /// The seams' rings and radii the relief reads (left half's cage ids).
     places: caelatura::ReliefPlaces,
+    /// The trunk's cage rows and heights (read only by the trunk's stage).
+    trunk: truncus::TrunkCageHalf,
 }
 
 /// What [`shape_shoulder_girdle`] reads: the arm's joint, the MEASURED half breadths and
@@ -3764,7 +3807,12 @@ fn build_half_body(
         thigh_top,
     };
 
-    Ok(HalfBodyCage { mesh, pins, seam_y_bounds, hand_l, places })
+    let trunk = truncus::TrunkCageHalf {
+        rows: std::array::from_fn(|r| tgid[r]),
+        arm_root: arm_r0,
+        heights: truncus::CageHeights { crotch: y_crotch, seat: y_seat, navel: y_waist, chest: y_chest, armpit: y_axilla, s_h: s_h * style.trunk_scale },
+    };
+    Ok(HalfBodyCage { mesh, pins, seam_y_bounds, hand_l, places, trunk })
 }
 
 /// Emits a quad strip connecting two closed `N`-vertex limb rings with a clean longitudinal UV seam
