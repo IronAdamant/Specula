@@ -1,7 +1,7 @@
-//! `tabula vestigium`: the reference face prepared for tracing (FORM_MEND_CAPUT C.2, "10a").
+//! `tabula caput`: the reference face prepared for tracing (FORM_MEND_CAPUT C.2, "10a").
 //!
 //! ```text
-//! tabula vestigium --ref FILE.glb --landmarks FILE.csv --skin-below N --face-below N
+//! tabula caput --ref FILE.glb --landmarks FILE.csv --skin-below N --face-below N
 //!                  --out DIR --emit DIR [--inspect FILE]
 //! ```
 //!
@@ -30,9 +30,9 @@ use crate::cli;
 use textura::{dist, length, V3};
 
 const HELP: &str = "\
-tabula vestigium: the reference face prepared for tracing (FORM_MEND_CAPUT C.2)
+tabula caput: the reference face prepared for tracing (FORM_MEND_CAPUT C.2)
 
-  tabula vestigium --ref FILE.glb --landmarks FILE.csv --skin-below N --face-below N
+  tabula caput --ref FILE.glb --landmarks FILE.csv --skin-below N --face-below N
                    --out DIR --emit DIR [--inspect FILE]
 
   --ref         the reference's GLB: one mesh, its source's vertex order, each quad written as
@@ -678,7 +678,7 @@ pub fn main(args: cli::Args) -> i32 {
     match run(&req) {
         Ok(()) => 0,
         Err(e) => {
-            println!("vestigium: {e}");
+            println!("caput: {e}");
             1
         }
     }
@@ -744,7 +744,7 @@ fn prepare(glb: &Path, marks_path: &Path, skin: u32, face: u32, log: &mut Log) -
 
 fn run(req: &Request) -> Result<(), String> {
     let mut log = Log::default();
-    log.say(format!("tabula vestigium (FORM_MEND_CAPUT C.2): the reference {}", super::file_name_of(&req.glb)));
+    log.say(format!("tabula caput (FORM_MEND_CAPUT C.2): the reference {}", super::file_name_of(&req.glb)));
     let prep = prepare(&req.glb, &req.marks, req.skin, req.face, &mut log)?;
     std::fs::create_dir_all(&req.out).map_err(|e| format!("{}: {e}", req.out.display()))?;
     std::fs::create_dir_all(&req.emit).map_err(|e| format!("{}: {e}", req.emit.display()))?;

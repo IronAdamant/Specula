@@ -31,7 +31,7 @@ fn main() {
     let args = cli::Args::new(args);
     let code = match command.as_str() {
         "form-board" => forma_board::main(args),
-        "vestigium" => forma_board::vestigium::main(args),
+        "caput" => forma_board::caput::main(args),
         "" | "help" | "--help" | "-h" => {
             print!("{HELP}");
             0
