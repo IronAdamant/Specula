@@ -617,8 +617,9 @@ fn unfilter_in_place(
                 }
             }
             2 => {
-                for i in 0..stride {
-                    cur[i] = cur[i].wrapping_add(up_at(i));
+                // Above the first row are zeros, which add nothing.
+                for (c, &u) in cur.iter_mut().zip(up) {
+                    *c = c.wrapping_add(u);
                 }
             }
             3 => {
@@ -1116,7 +1117,7 @@ mod tests {
                 // The header's interlace byte: signature 8, chunk length and type 8, then 12 in.
                 assert_eq!(bytes.get(28), Some(&1), "the file named is not interlaced");
                 let img = decode(&bytes).unwrap_or_else(|e| panic!("{e}"));
-                let clear = img.rgba.chunks_exact(4).filter(|p| p[3] == 0).count();
+                let clear = img.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] == 0).count();
                 format!("interlaced file: {}x{}, {clear} fully transparent pixels", img.width, img.height)
             }
         };
