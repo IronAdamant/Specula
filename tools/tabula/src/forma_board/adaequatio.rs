@@ -883,6 +883,21 @@ mod tests {
     }
 
     #[test]
+    fn the_fit_s_armpit_and_crotch_are_the_trace_s_on_one_body() {
+        // The fit refuses by the crotch and armpit it reads; the trace's anchors on the same body
+        // give the same two numbers, to the bit (one rule: vestigium::crotch_and_armpit).
+        let low = standing_arms(144, 0.75, &super_trunk);
+        let axis = super::super::sectio::BodyAxis { ankles: [0.08, 0.0], head: [0.93, 0.0], lean_deg: 0.0 };
+        let a = vestigium::anchors(&low, 1.0, &axis).unwrap();
+        match read(&low, 1.0, &HEIGHTS3) {
+            Err(Unread::Outside { crotch, armpit, .. }) => {
+                assert!(crotch == a.crotch && armpit == a.armpit, "the fit: crotch {crotch}, armpit {armpit}; the trace: {a:?}");
+            }
+            other => panic!("the chest at 0.80 over an armpit at 0.75 was not refused: {other:?}"),
+        }
+    }
+
+    #[test]
     fn the_tape_spans_a_hollow_as_a_tape_does() {
         // A box 0.30 by 0.20 with a notch 0.06 wide and 0.04 deep in its back: the tape is the
         // box's, the loop round is 0.08 longer.
