@@ -1587,8 +1587,9 @@ fn glb(positions: &[[f32; 3]], tris: &[[u32; 3]]) -> Vec<u8> {
     out
 }
 
-/// Writes `{male,female}-ellipse-l{1,2}.glb` (the mean man and woman laid on the shifted ellipse,
-/// through the public build) into `TRUNCUS_GLB_DIR`.
+/// Writes `{male,female}-{ellipse,inside}-l{1,2}.glb` (the mean man and woman laid on the shifted
+/// ellipse, and on it with the present inside kept, through the public build) into
+/// `TRUNCUS_GLB_DIR`.
 #[test]
 #[ignore = "writes the pictures' GLBs (TRUNCUS_GLB_DIR)"]
 fn the_ellipse_bodies_written_for_the_board() {
@@ -1599,10 +1600,12 @@ fn the_ellipse_bodies_written_for_the_board() {
     for (sex, word) in [(Sex::Male, "male"), (Sex::Female, "female")] {
         let man = Homo::new(&Body::typical(sex), &homo::SHAPING);
         for level in [1u32, 2] {
-            let (laid, st) = build_with_trunk(&man, level, &BodyStyleOverrides::default(), TrunkFunction::ShiftedEllipse).expect("laid");
-            let path = format!("{dir}/{word}-ellipse-l{level}.glb");
-            std::fs::write(&path, glb(&laid.body.positions, &laid.body.tris)).expect("write");
-            println!("GLB {path}: {} vertices, largest move {:.1} mm", laid.body.positions.len(), st.moved_max_m * 1e3);
+            for (name, f) in [("ellipse", TrunkFunction::ShiftedEllipse), ("inside", TrunkFunction::ShiftedEllipseInsideKept)] {
+                let (laid, st) = build_with_trunk(&man, level, &BodyStyleOverrides::default(), f).expect("laid");
+                let path = format!("{dir}/{word}-{name}-l{level}.glb");
+                std::fs::write(&path, glb(&laid.body.positions, &laid.body.tris)).expect("write");
+                println!("GLB {path}: {} vertices, largest move {:.1} mm", laid.body.positions.len(), st.moved_max_m * 1e3);
+            }
         }
     }
 }
