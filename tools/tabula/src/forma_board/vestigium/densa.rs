@@ -17,7 +17,7 @@
 use super::super::delineatio::{Canvas, SS};
 use super::super::pictura::{Row, Tile};
 use super::super::sectio::{self, Figure};
-use super::{ellipse_perimeter, hull, perimeter, rays_of, trunk_loop, Anchors, P2, WAIST_TIE, WAIST_WINDOW};
+use super::{ellipse_perimeter, hull, perimeter, rays_of, trunk_loop, Anchors, P2, SEAT_TIE, WAIST_TIE, WAIST_WINDOW};
 
 /// How many stations the table has, evenly from the crotch (0) to the armpit (1) inclusive
 /// (ESTIMATE, FORM_MEND T.4: about 5 mm apart on a man).
@@ -36,10 +36,12 @@ pub fn angle(j: usize) -> f64 {
     (j as f64 * 360.0 / ANGLES as f64).to_radians()
 }
 
-/// The step an end station is moved inward by, a share of stature, until its loop is clean, and
-/// how many such steps at most (0.01 of stature).
+/// The step an end station is moved inward by, a share of stature, until its loop is clean. It is
+/// moved by at most half a station's spacing on its own body ([`INWARD_CAP`], the lead's 2026-12-17:
+/// so that no station is cut beyond the next one); a station still not clean there takes the values
+/// of the nearest clean station and is flagged.
 const INWARD_STEP: f64 = 1e-5;
-const INWARD_MOST: usize = 1000;
+const INWARD_CAP: f64 = 0.5;
 
 /// What an end station's loop must be to be clean (ESTIMATES, the builder's): at least this share of
 /// the half-breadth of the trunk's loop `END_PROBE` of stature further inward, so that a sliver where
@@ -185,6 +187,9 @@ pub struct Cut {
     pub fullness: f64,
     /// Rays crossing the loop more than once.
     pub many: usize,
+    /// An end station with no clean loop within half a station's spacing inward: its numbers are
+    /// the nearest clean station's (its `y` too), flagged.
+    pub flagged: bool,
 }
 
 /// A body cut at every station.
@@ -193,6 +198,13 @@ pub struct Dense {
     pub stature: f64,
     pub anchors: Anchors,
     pub cuts: Vec<Cut>,
+}
+
+impl Dense {
+    /// The stations flagged ([`Cut::flagged`]), by number.
+    pub fn flagged(&self) -> Vec<usize> {
+        self.cuts.iter().enumerate().filter(|c| c.1.flagged).map(|c| c.0).collect()
+    }
 }
 
 /// The halves of a sampled `rho` averaged (`rho(t)` with `rho(-t)`), and their greatest difference.
@@ -245,36 +257,55 @@ fn cut_at(fig: &Figure, y: f64, s: f64, axis_z: f64) -> Option<Cut> {
         hull: hull_len / s,
         fullness: hull_len / ellipse_perimeter(b, d),
         many,
+        flagged: false,
     })
 }
 
 /// A body (stature `s`, axis, anchors) cut at the 96 stations, station `i` at the fraction
 /// `at(f_i)` of its own way from crotch to armpit. An end station whose loop is not clean is
-/// stepped inward by the least multiple of `1e-5` of stature that gives one (said in `inward`;
-/// clean: [`END_SHARE`]).
+/// stepped inward by the least multiple of `1e-5` of stature that gives one, by at most half a
+/// station's spacing on this body (said in `inward`; clean: [`END_SHARE`]); one still not clean
+/// takes the numbers of the nearest clean station (the next one inward) and is flagged.
 pub fn dense(fig: &Figure, s: f64, axis: &sectio::BodyAxis, anchors: Anchors, at: &dyn Fn(f64) -> f64) -> Result<Dense, String> {
     let (c, a) = (anchors.crotch, anchors.armpit);
-    let mut cuts = Vec::with_capacity(STATIONS);
+    let cap = INWARD_CAP * (a - c) / (STATIONS - 1) as f64;
+    let mut cuts: Vec<Option<Cut>> = Vec::with_capacity(STATIONS);
     for i in 0..STATIONS {
         let f = station_f(i);
         let g = at(f);
         let y0 = c + g * (a - c);
         let toward = if i == 0 { 1.0 } else if i == STATIONS - 1 { -1.0 } else { 0.0 };
-        let most = if toward == 0.0 { 0 } else { INWARD_MOST };
+        let most = if toward == 0.0 { 0 } else { (cap / (INWARD_STEP * s)).floor() as usize };
         let b_in = if toward == 0.0 { 0.0 } else { let y = y0 + toward * END_PROBE * s; cut_at(fig, y, s, axis.z_at(y)).map_or(0.0, |c| c.b) };
         let found = (0..=most).find_map(|k| {
             let y = y0 + toward * INWARD_STEP * s * k as f64;
             cut_at(fig, y, s, axis.z_at(y)).filter(|cut| toward == 0.0 || cut.b >= END_SHARE * b_in).map(|cut| (cut, (y - y0).abs()))
         });
-        let Some((mut cut, inward)) = found else {
-            return Err(format!("station {i} (f {f:.4}, height {:.4} of stature): no clean loop of the trunk{}", y0 / s, if most > 0 { " within 0.01 of stature inward" } else { "" }));
-        };
-        cut.f = f;
-        cut.g = g;
-        cut.inward = inward;
-        cuts.push(cut);
+        match found {
+            Some((mut cut, inward)) => {
+                cut.f = f;
+                cut.g = g;
+                cut.inward = inward;
+                cuts.push(Some(cut));
+            }
+            None if toward != 0.0 => cuts.push(None),
+            None => return Err(format!("station {i} (f {f:.4}, height {:.4} of stature): no clean loop of the trunk", y0 / s)),
+        }
     }
-    Ok(Dense { stature: s, anchors, cuts })
+    // An end with no clean loop within the cap: the next station's numbers, flagged.
+    for (i, next) in [(0, 1), (STATIONS - 1, STATIONS - 2)] {
+        if cuts[i].is_none() {
+            let (f, g) = (station_f(i), at(station_f(i)));
+            let y0 = c + g * (a - c);
+            let mut cut = cuts[next].clone().ok_or("the station next to an end has no loop")?;
+            cut.inward = (cut.y - y0).abs();
+            cut.f = f;
+            cut.g = g;
+            cut.flagged = true;
+            cuts[i] = Some(cut);
+        }
+    }
+    Ok(Dense { stature: s, anchors, cuts: cuts.into_iter().map(|c| c.expect("every station cut or taken")).collect() })
 }
 
 /// A table's station: what the generator reads.
@@ -295,6 +326,9 @@ pub struct Table {
     /// of the least levels is kept and said).
     pub waist_edge: bool,
     pub stations: Vec<Station>,
+    /// The stations whose numbers were taken from the next one on some body the table is made
+    /// from ([`Cut::flagged`]), by number.
+    pub flagged: Vec<usize>,
 }
 
 /// One body's own table (a woman's: FORM_MEND 2.2, step 0), cut at its own plain fractions.
@@ -307,7 +341,21 @@ pub fn own_table(d: &Dense) -> Result<Table, String> {
         return Err("one body's table is cut at its own plain fractions".to_owned());
     }
     let stations = d.cuts.iter().map(|c| Station { b: c.b, d: c.d, beta: c.beta, rho: c.rho.clone() }).collect();
-    Ok(Table { seat_f, waist_f: d.anchors.waist_share(), waist_edge: false, stations })
+    Ok(Table { seat_f, waist_f: d.anchors.waist_share(), waist_edge: false, stations, flagged: d.flagged() })
+}
+
+/// The seat on a table by the tool's rule ([`super::RULES`], the seat), applied to the table's own
+/// back line, `2 d beta` behind the axis (shares of stature; metres at stature `s`): among the
+/// stations strictly between the crotch (0) and `waist_f`, the middle of those whose back stands
+/// within 1 mm of the furthest behind. `None` when those reach the first or the last station
+/// scanned (no seat by the rule: flagged, not guessed).
+pub fn seat_on(stations: &[Station], waist_f: f64, s: f64) -> Option<f64> {
+    let backs: Vec<(f64, f64)> = stations.iter().enumerate().map(|(i, st)| (station_f(i), 2.0 * st.d * st.beta)).filter(|(f, _)| *f > 0.0 && *f < waist_f).collect();
+    let most = backs.iter().map(|b| b.1).fold(f64::MIN, f64::max);
+    let tied: Vec<f64> = backs.iter().filter(|b| (most - b.1) * s <= SEAT_TIE).map(|b| b.0).collect();
+    let (Some(a), Some(z)) = (tied.first(), tied.last()) else { return None };
+    let edge = backs.first().is_some_and(|w| w.0 >= *a) || backs.last().is_some_and(|w| w.0 <= *z);
+    (!edge).then_some((a + z) * 0.5)
 }
 
 /// The box's middle and half-sizes of the polygon `rho` draws (its samples at their angles).
@@ -345,8 +393,9 @@ pub fn waist_on(b: &[f64], s: f64) -> (f64, bool) {
     ((a + z) * 0.5, edge)
 }
 
-/// The map that brings a reference man to the table (step 0): through crotch, seat and armpit
-/// only (T.1, D2: not the waist), from the table's fractions to his.
+/// The alignment through crotch, seat and armpit only (not the waist), from a common seat to a
+/// man's own: since the lead's ruling of 2026-12-17 (FORM_MEND 2.2, step 0, mark 6m) a computed
+/// comparison only, printed beside the men's spread at plain fractions; the table is not made by it.
 pub fn alignment(table_seat: f64, a: &Anchors) -> Result<LandmarkMap, String> {
     let s = a.seat_share().ok_or("a reference man with no seat by the rule cannot be aligned")?;
     LandmarkMap::new(&[0.0, table_seat, 1.0], &[0.0, s, 1.0])
@@ -405,38 +454,49 @@ pub struct Body<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Men {
     pub table: Table,
-    /// Each man cut through his alignment map, and cut at plain fractions.
-    pub mapped: Vec<Dense>,
+    /// Each man cut at plain fractions of his own way (the table's), and, for the comparison
+    /// only, through the alignment from the men's mean seat to his own ([`alignment`]).
     pub plain: Vec<Dense>,
+    pub mapped: Vec<Dense>,
     pub maps: Vec<LandmarkMap>,
-    /// The spread about the mean, mapped and plain.
+    /// Each man's own seat (a fraction of his way) and their mean, beside the table's seat, which
+    /// is found on the mean table itself.
+    pub seats: Vec<f64>,
+    pub seat_mean: f64,
+    /// The spread about the mean, aligned (the comparison) and plain (the table's).
     pub spread_mapped: Vec<Spread>,
     pub spread_plain: Vec<Spread>,
 }
 
-/// The men's table (step 0): the seat the men's mean; each man cut through the map through
-/// crotch, seat and armpit; `rho` the mean angle by angle normalised by its box again; `b`, `d`
-/// and `beta` plain means; the waist found on the mean's `b` by the rule.
+/// The men's table (FORM_MEND 2.2, step 0, as the lead ruled on 2026-12-17, mark 6m): each man
+/// cut at the table's 96 stations by plain fractions of his own way from crotch to armpit; `rho`
+/// the mean angle by angle, normalised by its box again; `b`, `d` and `beta` plain means; then the
+/// table's waist found on its own `b` ([`waist_on`]) and its seat on its own back line
+/// ([`seat_on`]), by the tool's rules. The alignment through the seat is kept as a comparison.
 pub fn men(bodies: &[Body]) -> Result<Men, String> {
     if bodies.is_empty() {
         return Err("the men's table needs at least one reference".to_owned());
     }
     let seats = bodies.iter().map(|b| b.anchors.seat_share().ok_or("a reference man has no seat by the rule")).collect::<Result<Vec<f64>, _>>()?;
-    let seat_f = seats.iter().sum::<f64>() / seats.len() as f64;
-    let maps = bodies.iter().map(|b| alignment(seat_f, &b.anchors)).collect::<Result<Vec<_>, _>>()?;
+    let seat_mean = seats.iter().sum::<f64>() / seats.len() as f64;
+    let maps = bodies.iter().map(|b| alignment(seat_mean, &b.anchors)).collect::<Result<Vec<_>, _>>()?;
     let mapped = bodies.iter().zip(&maps).map(|(b, m)| dense(b.fig, b.stature, b.axis, b.anchors, &|f| m.at(f))).collect::<Result<Vec<_>, _>>()?;
     let plain = bodies.iter().map(|b| dense(b.fig, b.stature, b.axis, b.anchors, &|f| f)).collect::<Result<Vec<_>, _>>()?;
-    let n = mapped.len() as f64;
+    let n = plain.len() as f64;
     let stations: Vec<Station> = (0..STATIONS)
         .map(|i| {
-            let rhos: Vec<&[f64]> = mapped.iter().map(|m| m.cuts[i].rho.as_slice()).collect();
-            let mean = |name: &str| mapped.iter().map(|m| number(&m.cuts[i], name)).sum::<f64>() / n;
+            let rhos: Vec<&[f64]> = plain.iter().map(|m| m.cuts[i].rho.as_slice()).collect();
+            let mean = |name: &str| plain.iter().map(|m| number(&m.cuts[i], name)).sum::<f64>() / n;
             Station { b: mean("b"), d: mean("d"), beta: mean("beta"), rho: mean_loop(&rhos) }
         })
         .collect();
     let stature = bodies.iter().map(|b| b.stature).sum::<f64>() / n;
     let (waist_f, waist_edge) = waist_on(&stations.iter().map(|s| s.b).collect::<Vec<_>>(), stature);
-    Ok(Men { table: Table { seat_f, waist_f, waist_edge, stations }, spread_mapped: spread(&mapped), spread_plain: spread(&plain), mapped, plain, maps })
+    let seat_f = seat_on(&stations, waist_f, stature).ok_or("the men's mean table has no seat by the rule: its back's furthest stations reach the crotch's or the waist's end")?;
+    let mut flagged: Vec<usize> = plain.iter().flat_map(Dense::flagged).collect();
+    flagged.sort_unstable();
+    flagged.dedup();
+    Ok(Men { table: Table { seat_f, waist_f, waist_edge, stations, flagged }, spread_mapped: spread(&mapped), spread_plain: spread(&plain), plain, mapped, maps, seats, seat_mean })
 }
 
 /// The table read at fraction `f` (a monotone cubic over the stations, level past the ends).
@@ -467,8 +527,8 @@ fn rho_cols() -> String {
 /// `trace-dense-<name>.tsv`: one body's 96 cuts.
 pub fn dense_tsv(d: &Dense, head: &[String]) -> String {
     let mut out = hashed(head);
-    out.push_str("# f: the table's fraction of crotch (0) to armpit (1); g: this body's own fraction it was cut at; h: height, share of stature; inward_mm: how far an end cut was stepped inward for a clean loop; b, d: the box's half-sizes; back, front: the loop's back and front against the body's axis; hull: the convex hull's length round (all four shares of stature); beta: the share of the depth behind the axis; fullness: hull over the ellipse of b, d; halves: the greatest |rho(t) - rho(-t)|; many: rays crossing more than once; then rho at 144 angles from the front turning toward the left, halves averaged\n");
-    out.push_str("i\tf\tg\th\tinward_mm\tb\td\tbeta\tback\tfront\thull\tfullness\thalves\tmany");
+    out.push_str("# f: the table's fraction of crotch (0) to armpit (1); g: this body's own fraction it was cut at; h: height, share of stature; inward_mm: how far an end cut was stepped inward for a clean loop; b, d: the box's half-sizes; back, front: the loop's back and front against the body's axis; hull: the convex hull's length round (all four shares of stature); beta: the share of the depth behind the axis; fullness: hull over the ellipse of b, d; halves: the greatest |rho(t) - rho(-t)|; many: rays crossing more than once; flagged: 1 where an end station found no clean loop within half a station's spacing inward and took the next station's numbers; then rho at 144 angles from the front turning toward the left, halves averaged\n");
+    out.push_str("i\tf\tg\th\tinward_mm\tb\td\tbeta\tback\tfront\thull\tfullness\thalves\tmany\tflagged");
     out.push_str(&rho_cols());
     out.push('\n');
     for (i, c) in d.cuts.iter().enumerate() {
@@ -477,7 +537,7 @@ pub fn dense_tsv(d: &Dense, head: &[String]) -> String {
             out.push('\t');
             out.push_str(&num(v));
         }
-        out.push_str(&format!("\t{}", c.many));
+        out.push_str(&format!("\t{}\t{}", c.many, u8::from(c.flagged)));
         for r in &c.rho {
             out.push('\t');
             out.push_str(&num(*r));
@@ -491,6 +551,7 @@ pub fn dense_tsv(d: &Dense, head: &[String]) -> String {
 pub fn table_tsv(t: &Table, head: &[String]) -> String {
     let mut out = hashed(head);
     out.push_str(&format!("# seat_f {}, waist_f {}{}\n", num(t.seat_f), num(t.waist_f), if t.waist_edge { " (NO WAIST BY THE RULE on the table: its least breadth reaches the window's edge)" } else { "" }));
+    out.push_str(&format!("# {}\n", flagged_said(t)));
     out.push_str("i\tf\tb\td\tbeta");
     out.push_str(&rho_cols());
     out.push('\n');
@@ -556,6 +617,32 @@ pub fn bulge(d: &Dense, from: f64, to: f64) -> Option<(f64, f64, f64, f64)> {
     Some((w[k].y / s, w[lo].y / s, w[hi].y / s, top - least))
 }
 
+/// The spread's heading, on the page and above the emitted block.
+pub const SPREAD_HEAD: &str = "the men's spread about their mean (at each station the greatest |x - mean| over the men; b, d, back, front shares of stature): aligned through crotch, seat and armpit (a comparison only) | at plain fractions (the table's)";
+
+/// The flagged stations of a table, in words: their count and numbers.
+pub fn flagged_said(t: &Table) -> String {
+    if t.flagged.is_empty() {
+        "flagged stations: 0 (every end station found a clean loop within half a station's spacing inward)".to_owned()
+    } else {
+        format!(
+            "flagged stations: {} ({}): no clean loop within half a station's spacing inward on some body; the next station's numbers taken",
+            t.flagged.len(),
+            t.flagged.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")
+        )
+    }
+}
+
+/// The men's table's seat, found on the mean, beside each man's own seat and their mean.
+pub fn seats_said(m: &Men) -> String {
+    format!(
+        "the table's seat {:.4}, found on the mean table's own back line (2 d beta) by the seat's rule; the men's own seats {} (their mean {:.4})",
+        m.table.seat_f,
+        m.seats.iter().map(|s| format!("{s:.4}")).collect::<Vec<_>>().join(", "),
+        m.seat_mean
+    )
+}
+
 /// The four landmarks of a body as fractions of its way: crotch 0, seat, waist, armpit 1.
 fn four(a: &Anchors) -> (Option<f64>, f64) {
     (a.seat_share(), a.waist_share())
@@ -592,6 +679,10 @@ pub fn page(ask: &PageAsk) -> Result<(String, String), String> {
         ask.how
     ));
     out.push_str(&format!("  the table: seat {:.4}, waist {:.4} of crotch to armpit{}\n", t.seat_f, t.waist_f, if t.waist_edge { " (NO WAIST BY THE RULE on the table: kept, flagged)" } else { "" }));
+    out.push_str(&format!("  {}\n", flagged_said(t)));
+    if let Some(m) = ask.men {
+        out.push_str(&format!("  {}\n", seats_said(m)));
+    }
     out.push_str("  landmarks (shares of stature; in brackets, of crotch to armpit); inward: how far the end cuts were stepped in for a clean loop\n");
     let line = |label: &str, d: &Dense| -> String {
         let a = &d.anchors;
@@ -611,12 +702,12 @@ pub fn page(ask: &PageAsk) -> Result<(String, String), String> {
     }
     out.push_str(&line(ask.ours_label, ask.ours));
     if let Some(m) = ask.men {
-        out.push_str("  the men's spread about their mean (at each station the greatest |x - mean| over the men; b, d, back, front shares of stature): aligned through crotch, seat and armpit | at plain fractions\n");
+        out.push_str(&format!("  {SPREAD_HEAD}\n"));
         for (a, p) in m.spread_mapped.iter().zip(&m.spread_plain) {
             out.push_str(&format!("    {:<5} mean {:.4}, greatest {:.4} at f {:.3} | mean {:.4}, greatest {:.4} at f {:.3}\n", a.name, a.mean, a.most, a.at, p.mean, p.most, p.at));
         }
         for (label, map) in ask.refs.iter().map(|r| r.0).zip(&m.maps) {
-            out.push_str(&format!("    {label}: the table's seat {:.4} is his {:.4}; slopes {}\n", map.x[1], map.y[1], map.m.iter().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join(", ")));
+            out.push_str(&format!("    {label} (the comparison): the men's mean seat {:.4} is his {:.4}; slopes {}\n", map.x[1], map.y[1], map.m.iter().map(|v| format!("{v:.3}")).collect::<Vec<_>>().join(", ")));
         }
     }
     let (map, no_seat) = ours_map(&ask.ours.anchors, t)?;
@@ -755,6 +846,19 @@ mod tests {
         sectio::BodyAxis { ankles: [0.08, 0.0], head: [0.93, 0.0], lean_deg: 0.0 }
     }
 
+    /// No station is cut above the next one.
+    fn in_order(d: &Dense) -> bool {
+        d.cuts.windows(2).all(|w| w[0].y <= w[1].y)
+    }
+
+    fn of_station(s: &Station, name: &str) -> f64 {
+        match name {
+            "b" => s.b,
+            "d" => s.d,
+            _ => s.beta,
+        }
+    }
+
     /// A trunk of half-breadth `breadth(y)` (least at 0.62), its back `0.10 + back(y)` behind the
     /// axis and its front `0.10 + front(y)` before it.
     fn seated(back: &dyn Fn(f64) -> f64, front: &dyn Fn(f64) -> f64) -> Figure {
@@ -800,15 +904,33 @@ mod tests {
                 assert!((c.y - (a.crotch + c.f * (a.armpit - a.crotch))).abs() < 1e-12 && c.inward == 0.0);
             }
         }
-        // A trunk that is a sliver where the legs meet: no breadth at 0.46, full from the next ring
-        // at 0.465. The crotch's station is stepped up until its loop is 0.8 of the breadth 0.005
-        // further in: at 0.464 (the cut is linear between the rings).
+        assert!(d.flagged().is_empty() && in_order(&d));
+        // A trunk narrowed where the legs meet: 0.75 of its breadth at 0.46, full from the next ring
+        // at 0.465 (the cut is linear between the rings). The crotch's station is stepped up until
+        // its loop is 0.8 of the breadth 0.005 further in: about 1 mm, inside the cap of half a
+        // station's spacing (0.29 / 95 / 2, about 1.5 mm here).
+        let narrowed = body(&|y, t| [breadth(y) * (0.75 + 0.25 * ((y - 0.46) / 0.005).clamp(0.0, 1.0)) * t.sin(), 0.10 * t.cos()]);
+        let a = anchors(&narrowed, 1.0, &axis()).unwrap();
+        let d = dense(&narrowed, 1.0, &axis(), a, &|f| f).unwrap();
+        let cap = 0.5 * (a.armpit - a.crotch) / (STATIONS - 1) as f64;
+        let first = &d.cuts[0];
+        assert!(first.inward > 0.0005 && first.inward < cap && !first.flagged && (first.inward - (first.y - a.crotch)).abs() < 1e-12, "{} {} cap {cap}", first.y, first.inward);
+        assert!(first.b >= 0.8 * breadth(a.crotch + 0.005) - 1e-4 && first.many == 0, "{first:?}");
+        assert!(d.flagged().is_empty() && in_order(&d));
+        // A sliver where the legs meet: no breadth at 0.46, full from 0.465. A clean loop is 4 mm
+        // up, past the cap: the crotch's station takes station 1's numbers and is flagged, and is
+        // never cut above station 1.
         let sliver = body(&|y, t| [breadth(y) * ((y - 0.46) / 0.005).clamp(0.0, 1.0) * t.sin(), 0.10 * ((y - 0.46) / 0.005).clamp(0.0, 1.0) * t.cos()]);
         let a = anchors(&sliver, 1.0, &axis()).unwrap();
         let d = dense(&sliver, 1.0, &axis(), a, &|f| f).unwrap();
-        let first = &d.cuts[0];
-        assert!(first.y > 0.4635 && first.y < 0.4645 && (first.inward - (first.y - a.crotch)).abs() < 1e-12, "{} {}", first.y, first.inward);
-        assert!((first.d - 0.10 * (first.y - 0.46) / 0.005).abs() < 2e-3 && first.many == 0, "{first:?}");
+        let (first, second) = (&d.cuts[0], &d.cuts[1]);
+        assert!(first.flagged && d.flagged() == vec![0], "{:?}", d.flagged());
+        assert_eq!((first.y, first.b, first.d, first.beta, &first.rho), (second.y, second.b, second.d, second.beta, &second.rho), "station 1's numbers");
+        assert!((first.f, first.g) == (0.0, 0.0) && (first.inward - (second.y - a.crotch)).abs() < 1e-12);
+        assert!(in_order(&d));
+        let t = own_table(&Dense { anchors: Anchors { seat: Some(0.52), ..a }, ..d.clone() }).unwrap();
+        assert_eq!(t.flagged, vec![0]);
+        assert!(flagged_said(&t).starts_with("flagged stations: 1 (0)"), "{}", flagged_said(&t));
         // The box's corner at 45 degrees: sample 18 of 144.
         let sq = vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
         let (r, _, _) = rays_of(&sq, ANGLES);
@@ -872,6 +994,27 @@ mod tests {
     }
 
     #[test]
+    fn the_tool_s_landmark_map_and_the_model_s_give_the_same_numbers() {
+        use specula_model::homo::vestigium as reader;
+        let sets: [(&[f64], &[f64]); 6] = [
+            (CHECKED[0].0, CHECKED[0].1),
+            (CHECKED[2].0, CHECKED[2].1),
+            (CHECKED[3].0, CHECKED[3].1),
+            (&[0.0, 0.0840, 0.5818, 1.0], &[0.0, 0.1775, 0.6, 1.0]),
+            (&[0.0, 0.1135, 0.6327, 1.0], &[0.0, 0.1859, 0.6372, 1.0]),
+            (&[0.0, 0.30, 0.45, 1.0], &[0.0, 0.10, 0.70, 1.0]),
+        ];
+        for (x, y) in sets {
+            let (ours, theirs) = (LandmarkMap::new(x, y).unwrap(), reader::LandmarkMap::through(x, y).unwrap());
+            assert_eq!(ours.m.as_slice(), theirs.slopes(), "{x:?}");
+            for q in 0..50 {
+                let v = -0.02 + 1.04 * q as f64 / 49.0;
+                assert!((ours.at(v) - theirs.at(v)).abs() < 1e-15, "{x:?} at {v}: {} against {}", ours.at(v), theirs.at(v));
+            }
+        }
+    }
+
+    #[test]
     fn the_mean_loop_is_normalised_by_its_own_box_again() {
         // Two eggs, one broad behind and one broad in front: their mean is not boxed by itself.
         let egg = |front: f64, back: f64| -> Vec<f64> {
@@ -897,29 +1040,58 @@ mod tests {
     }
 
     #[test]
-    fn the_men_are_aligned_through_crotch_seat_and_armpit_and_not_the_waist() {
-        // Three men whose seats differ: through the map their backs line up; at plain fractions not.
+    fn the_men_are_cut_at_plain_fractions_and_the_table_s_seat_is_found_on_the_mean() {
         let men_of = |figs: &[Figure]| {
             let ax = axis();
             let bodies: Vec<Body> = figs.iter().map(|f| Body { fig: f, stature: 1.0, axis: &ax, anchors: anchors(f, 1.0, &ax).unwrap() }).collect();
             men(&bodies).unwrap()
         };
-        let figs = [
-            seated(&|y| cap(y, 0.50, 0.02, 0.03), &|_| 0.0),
-            seated(&|y| cap(y, 0.52, 0.02, 0.03), &|_| 0.0),
-            seated(&|y| cap(y, 0.55, 0.02, 0.03), &|_| 0.0),
-        ];
+        // Three men whose seats differ, one seat three times the others' height.
+        let (ys, hs) = ([0.50, 0.52, 0.55], [0.03, 0.01, 0.01]);
+        let figs = [0, 1, 2].map(|k| seated(&move |y| cap(y, ys[k], hs[k], 0.03), &|_| 0.0));
+        let m = men_of(&figs);
+        // The table is the men at plain fractions: each cut at his own f, b, d and beta plain means.
+        for d in &m.plain {
+            assert!(d.cuts.iter().all(|c| c.g == c.f), "plain fractions");
+        }
+        for i in 0..STATIONS {
+            for (name, of) in [("b", (|c: &Cut| c.b) as fn(&Cut) -> f64), ("d", |c| c.d), ("beta", |c| c.beta)] {
+                let mean = m.plain.iter().map(|d| of(&d.cuts[i])).sum::<f64>() / 3.0;
+                assert!((of_station(&m.table.stations[i], name) - mean).abs() < 1e-12, "{name} at {i}: the mean at plain fractions");
+            }
+        }
+        // The men's own seats and their mean, as the rule finds them.
+        let a = m.plain[0].anchors;
+        for (k, s) in m.seats.iter().enumerate() {
+            assert!((s - a.share(ys[k])).abs() < 0.004, "{k}: {s}");
+        }
+        assert!((m.seat_mean - m.seats.iter().sum::<f64>() / 3.0).abs() < 1e-15);
+        // The table's seat is the rule's on the mean's own back line (2 d beta), worked here on a
+        // fine grid of the three men's continuous lines: near the tall seat, not at the seats' mean.
+        let mean_back = |y: f64| {
+            let (mut d, mut beta) = (0.0, 0.0);
+            for k in 0..3 {
+                let back = 0.10 + cap(y, ys[k], hs[k], 0.03);
+                d += (0.10 + back) / 2.0 / 3.0;
+                beta += back / (0.10 + back) / 3.0;
+            }
+            2.0 * d * beta
+        };
+        let grid: Vec<(f64, f64)> = (1..2000).map(|q| a.crotch + (a.waist - a.crotch) * q as f64 / 2000.0).map(|y| (y, mean_back(y))).collect();
+        let most = grid.iter().map(|g| g.1).fold(f64::MIN, f64::max);
+        let tied: Vec<f64> = grid.iter().filter(|g| most - g.1 <= 0.001).map(|g| g.0).collect();
+        let want = a.share((tied[0] + tied[tied.len() - 1]) * 0.5);
+        let station = 1.0 / (STATIONS - 1) as f64;
+        assert!((m.table.seat_f - want).abs() < 1.5 * station, "the table's seat {} against the rule's {want}", m.table.seat_f);
+        assert!((m.table.seat_f - m.seat_mean).abs() > 2.0 * station, "not the men's mean seat: {} {}", m.table.seat_f, m.seat_mean);
+        assert!(seats_said(&m).contains(&format!("the table's seat {:.4}", m.table.seat_f)) && seats_said(&m).contains(&format!("(their mean {:.4})", m.seat_mean)));
+        // The comparison: aligned through crotch, seat and armpit, three like seats' backs line up.
+        let figs = [0.50, 0.52, 0.55].map(|y0| seated(&move |y| cap(y, y0, 0.02, 0.03), &|_| 0.0));
         let m = men_of(&figs);
         let back = |s: &[Spread]| s.iter().find(|x| x.name == "back").unwrap().mean;
         assert!(back(&m.spread_mapped) < 0.5 * back(&m.spread_plain), "{:?} {:?}", m.spread_mapped, m.spread_plain);
-        let seats: Vec<f64> = m.mapped.iter().map(|d| d.anchors.seat_share().unwrap()).collect();
-        assert!((m.table.seat_f - seats.iter().sum::<f64>() / 3.0).abs() < 1e-12);
-        // The beta's of the table are plain means of the men's.
-        for i in 0..STATIONS {
-            let mean = m.mapped.iter().map(|d| d.cuts[i].beta).sum::<f64>() / 3.0;
-            assert!((m.table.stations[i].beta - mean).abs() < 1e-12);
-        }
-        // Their waists differ and their seats do not: the map is the identity, each cut at plain fractions.
+        // Their waists differ and their seats do not: the comparison's map is the identity (it does
+        // not go through the waist).
         let w = [
             body(&|y, t| [(0.15 + 0.4 * (y - 0.58) * (y - 0.58)) * t.sin(), if t.cos() >= 0.0 { 0.10 } else { 0.10 + cap(y, 0.52, 0.02, 0.03) } * t.cos()]),
             body(&|y, t| [(0.15 + 0.4 * (y - 0.62) * (y - 0.62)) * t.sin(), if t.cos() >= 0.0 { 0.10 } else { 0.10 + cap(y, 0.52, 0.02, 0.03) } * t.cos()]),
@@ -948,13 +1120,25 @@ mod tests {
         assert!(!edge && (w - 0.46).abs() < 0.006, "{w}");
         let (_, edge) = waist_on(&(0..STATIONS).map(|i| 0.2 - 0.05 * station_f(i)).collect::<Vec<_>>(), 1.75);
         assert!(edge, "narrowing all the way up: no waist by the rule");
-        let t = Table { seat_f: 0.18, waist_f: 0.6, waist_edge: false, stations: b.iter().enumerate().map(|(i, v)| Station { b: *v, d: 0.07, beta: 0.4 + 0.001 * i as f64, rho: (0..ANGLES).map(|j| 1.0 + 0.001 * j as f64).collect() }).collect() };
+        let t = Table { seat_f: 0.18, waist_f: 0.6, waist_edge: false, stations: b.iter().enumerate().map(|(i, v)| Station { b: *v, d: 0.07, beta: 0.4 + 0.001 * i as f64, rho: (0..ANGLES).map(|j| 1.0 + 0.001 * j as f64).collect() }).collect(), flagged: Vec::new() };
         for i in [0, 17, 95] {
             let r = read(&t, station_f(i));
             assert_eq!((r.b, r.beta, r.rho[7]), (t.stations[i].b, t.stations[i].beta, t.stations[i].rho[7]));
         }
         assert_eq!(read(&t, -0.5).beta, t.stations[0].beta);
         assert_eq!(read(&t, 1.5).beta, t.stations[95].beta);
+        // The seat on a table: its back (2 d beta) furthest at station 20 and flat over 19 to 21.
+        let mut st = t.stations.clone();
+        for (i, s) in st.iter_mut().enumerate() {
+            s.beta = 0.5;
+            s.d = 0.10 - 0.002 * (i as f64 - 20.0).abs().max(1.0);
+        }
+        assert_eq!(seat_on(&st, 0.6, 1.0), Some(station_f(20)));
+        // A back furthest at the crotch's end of the scan: no seat by the rule.
+        for (i, s) in st.iter_mut().enumerate() {
+            s.d = 0.10 - 0.002 * i as f64 / 95.0;
+        }
+        assert_eq!(seat_on(&st, 0.6, 1.0), None);
     }
 
     #[test]

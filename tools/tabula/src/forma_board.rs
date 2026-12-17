@@ -1016,7 +1016,7 @@ fn write_dense(ours: &Model, ot: &vestigium::Trace, refs: &[Model], rts: &[vesti
     } else {
         let bodies: Vec<densa::Body> = refs.iter().zip(rts).map(|(r, t)| densa::Body { fig: &r.brought.fig, stature: r.brought.stature, axis: &r.brought.axis, anchors: t.anchors }).collect();
         let m = densa::men(&bodies)?;
-        (m.table.clone(), Some(m), format!("the men's table is the mean of {}, each cut through the landmark map through crotch, seat and armpit, the mean loop normalised by its own box again, b, d and beta plain means, the waist found on the mean's b by the rule", names.join(", ")))
+        (m.table.clone(), Some(m), format!("the men's table is the mean of {}, each cut at the table's stations by plain fractions of his own way from crotch to armpit, the mean loop normalised by its own box again, b, d and beta plain means, the waist found on the mean's b and the seat on the mean's back line by the rules", names.join(", ")))
     };
     let with = |m: &Model, a: &vestigium::Anchors| {
         let mut h = head.to_vec();
@@ -1050,13 +1050,18 @@ fn write_dense(ours: &Model, ot: &vestigium::Trace, refs: &[Model], rts: &[vesti
     mh.push(format!("ours: {}: {}", ours.label, ours.about));
     write_text(dir.join("trace-dense-miss.tsv"), &(mh.iter().map(|l| format!("# {l}\n")).collect::<String>() + &miss), written)?;
     let ref_cuts: Vec<&densa::Dense> = match &men {
-        Some(m) => m.mapped.iter().collect(),
+        Some(m) => m.plain.iter().collect(),
         None => own.iter().collect(),
     };
     write_sheet(dir, "trace-dense.png", &densa::sheet(&ask_page, &ref_cuts, &labels)?, written)?;
-    let mut lines = vec![format!("table: {how}"), format!("table: seat_f {:.6}, waist_f {:.6}{}", table.seat_f, table.waist_f, if table.waist_edge { " (NO WAIST BY THE RULE on the table: the middle of its least levels, at the window's edge)" } else { "" })];
+    let mut lines = vec![
+        format!("table: {how}"),
+        format!("table: seat_f {:.6}, waist_f {:.6}{}", table.seat_f, table.waist_f, if table.waist_edge { " (NO WAIST BY THE RULE on the table: the middle of its least levels, at the window's edge)" } else { "" }),
+        format!("table: {}", densa::flagged_said(&table)),
+    ];
     if let Some(m) = &men {
-        lines.push("the men's spread about their mean (at each station the greatest |x - mean|; b, d, back, front shares of stature): aligned through crotch, seat and armpit | at plain fractions".to_owned());
+        lines.push(format!("table: {}", densa::seats_said(m)));
+        lines.push(densa::SPREAD_HEAD.to_owned());
         for (a, p) in m.spread_mapped.iter().zip(&m.spread_plain) {
             lines.push(format!("  {}: mean {:.4}, greatest {:.4} at f {:.3} | mean {:.4}, greatest {:.4} at f {:.3}", a.name, a.mean, a.most, a.at, p.mean, p.most, p.at));
         }

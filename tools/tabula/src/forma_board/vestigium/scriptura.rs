@@ -54,8 +54,10 @@ pub fn header(kind: Kind, rules: &[&str]) -> String {
     line("box, the distance from the box's middle along the ray (1 on an ellipse), its two halves averaged; b, d: the");
     line("box's half-breadth and half-depth, shares of stature; beta: the share of the depth behind the body's axis");
     line("(ankles to head). seat_f, waist_f: the table's landmarks, fractions of crotch to armpit. The men's table is the");
-    line("mean of the reference men, each cut where the landmark map through crotch, seat and armpit puts the table's");
-    line("stations, the mean loop normalised by its own box again; the women's is the first reference's own.");
+    line("mean of the reference men, each cut at the table's stations by plain fractions of his own way from crotch to");
+    line("armpit, the mean loop normalised by its own box again, its seat and waist found on the mean table itself by");
+    line("the rules below; the women's is the first reference's own. An end station with no clean loop within half a");
+    line("station's spacing inward takes the next station's numbers and is flagged (each block says which).");
     line(&format!("Printed to {DECIMALS} decimals, rho to {RHO_DECIMALS}."));
     line("");
     for r in rules {
