@@ -2,7 +2,7 @@
 
 Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
 Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-16**.
+next** only. Last updated **2026-12-17**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**, in two parts: this page as it
 stood on 2026-11-21 (the owner's words by date, how M3 to M5 ran, the measured baselines), and its
@@ -14,36 +14,95 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-16: M6 Part 11c Wave A verified & archived on `m6-part11c` at `daa62ee4`; paused cleanly ahead of Wave B — read `docs/design/PART11C_WAVE_B_HANDOFF.md`)
+## Right now (2026-12-17: the form mend that comes before Wave B is paused mid-work at the owner's word and handed on; all of it is on lane branches off `m6-part11c` `983b1383`; nothing merged, nothing pushed; **Wave B is not started and is held**)
 
-### 2026-12-16 — M6 Part 11c Wave A checkpoint (branch `m6-part11c`, paused cleanly ahead of Wave B)
+### 2026-12-17 — The form mend (models, faces, bodies) before Wave B: paused mid-work
 
-**What changed & why (`m6-part11c` off `main` `0bb22c37`, Wave A code finalized at `daa62ee4`; [docs/design/REALISM_SIGHT_HANDLES.md](docs/design/REALISM_SIGHT_HANDLES.md), [docs/design/LIVING_CHARACTERS_FOUNDATIONS.md](docs/design/LIVING_CHARACTERS_FOUNDATIONS.md), [docs/design/PART11C_WAVE_B_HANDOFF.md](docs/design/PART11C_WAVE_B_HANDOFF.md)):**
-All 7 owner rulings for M6 Part 11c were locked as **Option A** (2026-12-16), and **Wave A** (Visual Realism + Pillars 1–3 + shared Wave B anatomy/landmark/zone/71-bone foundations) is implemented, adversarially reviewed (4 P0 / 11 P1 / 6 P2 fixed), and visually cleared by cold `sight-skeptic` Pass 3 (`GO`, `0` P0s) on RTX 4090:
-- **Realism, Hybrid Surface Tier & Hair/Fur Cards (`specula-gpu`, `specula-shader`, `specula-model`, `crates/specula/src/models.rs`):** zero-extra-sampler Skin SSS wrap + NaN-guarded `skin_light` + ORM AO (`mr.r`) in `mesh_frag.spesh`; alpha-tested layered strand hair/fur cards (`pilus.rs`, `texgraph.rs`, `hair_frag.spesh` with `card_ao`, roughness scaling, smooth crown-meridian anime angel-ring band, `ClampToEdge`); deferred post-ops/post-paint procedural UV-atlas baking (`atlas_bake.rs` human skin/pores/blush/iris-sclera + disjoint-UV creature coats, V-flipped `map_head_uv`, `MAX_MODEL_GPU_BYTES` budgets); adapter-tier `SurfaceTier` dispatch (`auto` -> `512²` `atlas` on discrete GPUs, `256²` `parts` on iGPU/virtual).
-- **71-Bone Hands, 36 Fine Facial Knobs & Wave B Anatomy Foundations (`specula-model`, `specula-anim`):** opt-in `hands: true` 15-bone/hand rig (`71` bones total, preserving 19/29/41 bit-for-bit); single-source `specula_model::knobs` exposing all 36 `facies::Face::table()` knobs + 14 macro shorthands on `homo_body`/`homo_head`; persisted `ModelLandmark` table & `AnatomyFacts` on `ModelExtras`; anatomical zone tags on `homo/forma.rs` and `nervus/planum_data.rs`.
-- **Semantic Map Zoom, Proximus Anomalies & Schema-Derived `driven_by` (`specula-model::nervus`, `crates/specula/src/nodes_view/`):** unified `sight_nodes` on `nervus::inspect`, zoom levels `L0..L3`, pure-CPU anomaly triggers + `auto_closeups`, and round-trip-tested `driven_by` knob breadcrumbs.
-- **Archived Wave A showcase:** all **5** Pass-3 RTX 4090 sheets are archived in [docs/gallery/README.md](docs/gallery/README.md) (`2026-12-16-m6-part-11c-wave-a-uv-atlas-skin-sss-hair-cards`, full-resolution PNGs + `WAVE_A_SUMMARY.json` in gitignored `gallery-full/`).
+**Why, and what comes first.** The owner, 2026-12-16, on seeing Wave A: "I need you to fix the models
+and faces and bodies. They do not look right and this needs to be rectified. You can deploy sub agents
+but this needs to be fixed before we can move to wave B." So the "start Wave B" of
+[docs/design/PART11C_WAVE_B_HANDOFF.md](docs/design/PART11C_WAVE_B_HANDOFF.md) waits until the mend
+is accepted. His words of 2026-12-17 set the method (Relatum `m6/part11c/form/trace-rule`,
+`nodes-rule`, `binding-rule`):
+- **Trace.** "I'd be disappointed if you didn't take shapes as number tables from CC0 models ... Trace
+  it if you need to ... Calculate. Align with the numbers. if you need more nodes. add more nodes ...
+  Mesh must be corrected, yes, but it also must have numbers, nodes and all matching the traces ... I
+  want all the models to be generated through generators with correct proportions."
+- **Nodes dense first.** "Add as much nodes as you can, then slowly delete ... We can go levels as
+  needed."
+- **Bound in the same act.** What is traced arrives bound to the animation skeleton, "all in one":
+  place, address, bone link and skin weights together, never a mesh rigged afterwards.
+- **The bar** is whether users would accept the realistic look. He has said the hair's direction, the
+  faces and the animals look much better; he has accepted nothing as finished.
 
-**What was verified, honest limits & exact next step (Wave B):**
-- **Verified on `daa62ee4` (`rustc 1.100.0`, RTX 4090 Laptop GPU):** `examen shaders --check --external-val` **60/60 PASS**; `cargo clippy -p specula-model -p specula-gpu -p specula-exemplaria -p specula --all-targets -- -Dwarnings` **0 warnings**; `cargo test -p specula-model -p specula-gpu -p specula-exemplaria --lib` **765/765 PASS** (+ `nodes_view` 53/53); `part11c_wave_a_captures` **2/2 PASS** (`validation: true`, `vulkan_validation_errors: 0`, `31` frames); cold `sight-skeptic` Pass 3 **`GO` (`0` P0s)**.
-- **Honest limits:** full workspace `examen gate --all` runs at Wave B exit (not yet run on `daa62ee4`); `intel_igpu_verified: false`; non-blocking visual P1/P2 polish notes are listed in [docs/design/PART11C_WAVE_B_HANDOFF.md](docs/design/PART11C_WAVE_B_HANDOFF.md).
-- **Next:** start **M6 Part 11c Wave B** directly on top of `m6-part11c` (do **not** reset/squash Wave A commits) following [docs/design/PART11C_WAVE_B_HANDOFF.md](docs/design/PART11C_WAVE_B_HANDOFF.md) and [docs/design/LIVING_CHARACTERS_FOUNDATIONS.md](docs/design/LIVING_CHARACTERS_FOUNDATIONS.md): 4 disjoint lanes (Pillar 5 `vestis` garments/skin-masking/live secondary motion, Pillar 4 Look Ledger + Oklab slot mixing, Pillar 6 Character DNA + `[envelope]`, Pillar 7 multi-actor Gaze/Grip/Mount IK + `anim_check`) -> RTX 4090 Wave B showcase -> cold `sight-skeptic` -> 2 Adversarial Review rounds -> `examen gate --all` -> owner merge/push approval.
+**How it is built.** Reference models are read by a looking tool of our own (`tools/tabula`, package
+`specula-tabula`: `tabula form-board` draws ours beside a reference in clay at one scale and cuts both
+into level tables; `--trace` emits a number table as Rust) into tables in the body's own frame. A
+generator stage in `specula-model` is fitted to each table and sized by the body's measured numbers
+(`specula-corpus`), so every figure stays generated. Each part gets a design text reviewed as text
+before any code, an instrument with seeded faults, a table that names its source and licence, and
+pictures of ours beside the reference read by a model that made none of them.
 
-### 2026-12-16 — M6 Part 11 & Part 11b handback (merged & pushed to `origin/main` at `0bb22c37`)
+**State by lane** (all off `983b1383`; every worktree is clean; no lane has a "merge" from a model
+that wrote none of it):
 
-**What changed & why (`m6-part11-11b` off `main` `a4afbd47`, code finalized at `854f52d1` + historical gallery & exit docs; [docs/design/RENDER_BACKEND.md](docs/design/RENDER_BACKEND.md), [docs/design/ANATOMY_HAIR_EXPRESSIONS.md](docs/design/ANATOMY_HAIR_EXPRESSIONS.md), [docs/design/PART11_EXIT.md](docs/design/PART11_EXIT.md), [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md)):**
-All M6 Part 11 and Part 11b deliverables, 3 cold `sight-skeptic` visual inspection passes (`PASS WITH MINOR NOTES`, `0` P0s), and 2 independent Adversarial Review rounds (Round 1 committed `2b239a90`; Round 2 committed `854f52d1`) are implemented and verified across **52 zero-dependency crates** (`rustc 1.100.0`, RTX 4090 Laptop GPU, Vulkan validation enabled with `0` errors):
-- **Part 11 (`specula-gpu` inner interface):** refactored `specula-gpu` around an internal `RenderBackend` trait + `backend/vulkan/` split while preserving the single public `Gpu` facade; shared backend-agnostic `format.rs`, pure-CPU `RenderGraph` IR (`MAX_GRAPH_PASSES = 64`), and `frame_plan.rs`; added cross-OS `backend/null` (`NullBackend`) contract suite (`157/157` `specula-gpu --lib`), `no_vulkan_identifiers_outside_vulkan_backend` guard, dynamic `SystemInfo::gpu_backend`/`shader_target`, and `60/60` `.spesh` shaders (`spirv-val` + MSL 3.x + `8/8` ABI).
-- **Part 11b human & creature anatomy + visible `sight_nodes`:** upgraded default `homo_body`/`homo_head`/`manus` (`B13` torso contours, sculpted ear, opposed rest-thumb, `40/40` bones inside, `0` bad weights, `0.26 mm` mean / `1.92 mm` max landmark error, `0.98–1.29 mm` orbital clearance, `24/24` ANSUR II, `19/19` B1 face, `4,476/4,476` corpus pass, `0` rest-pose self-intersections in `bend` 5/5, post-LOD explicit `TAG_ORAL` Fitzpatrick I–VI mouth splitting); upgraded `BodyPlanData` with separated upper/lower lip rings + closed oral pockets (`+35°` open, `1.15×–1.24×` stretch, `100%` bone containment) + `C11` musculature across 32+ species (re-pinned `library.rs`); expanded `sight_nodes` (`nodes_view::` 51/51, `9/9` showcase views `one_source_ok: true`, `live_pose` skeleton + calipers).
-- **Part 11b `pilus` hair/fur, `.spesh` hair shader, micro-detail & wind mechanics:** 19 landmark-anchored hairstyles/beards/brows/lashes/manes/tufts (Loussouarn curl I–VIII, melanin/pheomelanin, LOD0–2 collapse, `2D sprite_bake`); built-in `.spesh` Marschner anisotropic hair/fur shader (`hair.frag.spv`/`hair_tex.frag.spv`) routed identically across direct and streamed uploads; deterministic `TexGraph` organic micro-detail presets + MikkTSpace tangents; deterministic `SecondaryChainSolver` (`effects_wind` + capsule collision, F2/F3).
-- **Part 11b 41-bone dynamic FACS expressions & walk:** backward-compatible 19/29/41-bone rigs, symmetric/asymmetric emotional & compound FACS presets, Duchenne vs. polite smiles, `sincere`/`guarded`/`deceptive` delivery with `< 0.5 s` Yan 2013 leaked micro-expressions, `stoic`..`theatrical` expressiveness spectrum (`0` `world_hash` drift), and hip-clear biped walk.
-- **Historical public showcase archive:** all **9** validated Pass-7 RTX 4090 showcase sheets are archived in [docs/gallery/README.md](docs/gallery/README.md) (`2026-12-16-m6-part11b-human-anatomy-nodes-hair-baseline` + `2026-12-16-m6-part11b-creatures-jaws-expressions-baseline`, full-size originals in `gallery-full/`) and displayed directly in [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md).
+| Worktree and branch | Head | What it holds |
+|---|---|---|
+| `C:/sl-mrig` `m6-mend-rig`, `C:/sl-mlect` `m6-mend-lectio` | `a3c9e630` | The joined looking tool, and the trunk's traced table (`homo/vestigium/truncus_data.rs`: 96 stations by 144 angles, men and women, from MakeHuman (MPFB) bodies, CC0) with its reader. Its two code reviews were stopped mid-run: review it again |
+| `C:/sl-marm` `m6-mend-relief` | `15775906` | The trunk's stage (`homo/forma/truncus.rs`): a warp of each level cut, proved on test shapes; hook `forma::build_with_trunk`, off in every recipe. Three of its tests fail as findings about the design; two rulings answer them and are not yet coded |
+| `C:/sl-mtrunc` `m6-mend-truncus` | `2f7fd4ce` | **The first traced trunk on a generated body** (`homo/forma/truncus/functio.rs`), written out for four bodies at two levels |
+| `C:/sl-mjoint` `m6-mend-joints` | `a058b4e0` | WIP, not passing: the shoulder and hip instrument (`tabula articulus`). 16 of 17 tests; our own mean man's left shoulder is refused (`centre_outside_the_solid`), unexplained |
+| `C:/sl-mhead` `m6-mend-head` | `2317640f` | The face's mends so far (an even landmark fit, midline pins shared with their rings) and the head's reference instrument (`tabula caput`). `ee99a98b` is the last commit that builds and passes; no traced change has reached a generated face |
+| `C:/sl-mhair` `m6-mend-hair` | `9d44275e` | Hair grown as one mass with cards, a part and a hairline; the engine's PNG reader takes interlaced files. Does not merge while its curl and morph tests fail |
+| `C:/sl-mcrin` `m6-mend-crinis` | `ee99a98b` | Empty: the lane of the strand instrument (its text is reviewed; no code) |
+| `C:/sl-mfera` `m6-mend-fera` | `76cf38ee` | Creatures: upright quadruped legs, a chest that reaches the elbow, soft masses; Sepulcra's pins taken again |
+| `C:/sl-mbody` `m6-mend-body` | `d78a0541` | Pelvis, leg root and leg: held until the hip's table |
 
-**What was verified & honest limits (`M6 Part 11c` ahead of Part 12):**
-- **Full workspace gate (`26368226`, `rustc 1.100.0`, RTX 4090 Laptop GPU):** single-shot `examen gate --all` **PASSED (`exit 0`, `1h 5m 36s`)**: `tests` **5,874/5,874** (`271` binaries, `0` failed), `repeat-1..5` **5/5** (`0` flakes), `slow-workers` **PASS**, `speed` **48/48** across all 12 crates (`58 s`), `clippy` + `clippy-linux` (`0` warnings), `build-debug` + `build-release` **PASS**; `examen shaders --check --external-val` **60/60 PASS**; `examen live` (`anim_check`, `model_gallery`, `sprite_check`, `toolscope_check`, `form_sheet_check`) **5/5 PASS**.
-- **Honest limits:** `intel_igpu_verified: false` (no Intel iGPU on this RTX 4090 laptop; structural RaptorLake guards pass across 60/60 shaders); Part 11b visual skin/hair/fur is an honest mathematical baseline, not yet photorealistic.
-- **Next (owner-approved 2026-12-16):** after owner merge/push sign-off on `m6-part11-11b`, build **M6 Part 11c** (realism pass + 7 long-term foundations recorded in [docs/design/PART11B_EXIT.md](docs/design/PART11B_EXIT.md#f-honest-limits--owner-approved-m6-part-11c-long-term-foundation-pillars-ahead-of-part-12) and [docs/ROADMAP.md](docs/ROADMAP.md): Semantic Map Zoom + anomaly triggers, schema-derived `driven_by` handles, hybrid `parts` + opt-in procedural `atlas` baking, compaction-proof auto-saved Look Ledger with slot mixing, math-driven parametric clothing/gear with skin masking, Character DNA + World Style Envelope, and landmark-to-landmark IK interaction contracts) before moving to Part 12.
+Also unmerged and unreviewed: `m6-mend-run-wait` `14f1dac7` (the open test issue of
+`tools/examen/src/run.rs`, `a_run_past_its_limit_is_stopped`: its minute-long step needed the network).
+
+**What was verified, and the honest limits:**
+- **No picture here is accepted by an independent reader.** The last sight-skeptic verdict, on the
+  trunk stage's test shapes, was "green: false". The first traced trunk has been read by the lead
+  only: better (belly relief, a spine furrow, two buttocks with a cleft, a chest from the side) and
+  wrong (a level band across the chest where the traced part ends, a shelf at the hips where it meets
+  the untraced legs, shoulders untouched). Those two seams are where traced meets untraced: tracing
+  the shoulder and the leg root cures them, tuning the trunk does not. At level 2, two to nine level
+  cuts a body are not star-shaped (a finding).
+- **`examen gate --all` on `983b1383`, Wave A's head, FAILED: 5,921 tests passed, 5 failed**, the
+  engine's own failure again in each of the three repeats that ran (not a flake). The run was stopped
+  after that verdict, so its clippy, speed and build steps did not run. The five: `specula-gpu`
+  `tests/hair.rs` (cuticle tilt), `atlas_bake_and_cards` (roughness, twice), `exemplaria_section11.rs`
+  (razor share), `crates/specula/src/formae_tools/tests.rs:218` (it wants words the model schema's
+  text no longer has: the only one with a known cause). Wave A's checkpoint had counted three crates'
+  library tests. They are from before the mend and are mended at integration.
+- Per lane, by the builders' own runs and exit codes the lead read: the joined tool's 145 tests and
+  the 7 of `vestigium`; the trunk table byte for byte through the join; every seeded fault caught
+  wherever seeds ran (the join's own list, the PNG reader's five, 4 of the warp's 19, 5 of a code
+  review's 18). The other seeds did not run.
+- An open doubt: the trunk's text says the mean man is about 290 mm across at the chest row; the
+  board's level cuts read 378 mm. The traced trunk's number tables (not yet run) settle it.
+- `intel_igpu_verified: false`, as before. No engine picture of the mend exists yet: every picture
+  so far is the looking tool's clay.
+
+**Where the detail is (this machine, untracked):** `.swarmwork/m6/part11c/form/` holds the design
+texts (`FORM_MEND.md` and its parts `_RELIEF`, `_JOINTS`, `_CAPUT`, `_PILUS_VESTIGIUM`, `_FERA`,
+`_FERA_VESTIGIUM`) and **`HANDOFF_FORM_MEND_2026-12-17.md`: read it before touching a lane** (the
+rules for reference material, every brief, log and picture folder, each ruling, the next step of each
+part). The texts move into `docs/design/` at integration. What waits for the owner is in the one list
+[below](#open-owner-decisions).
+
+**Next, in order:** (1) the traced trunk's boards and number tables to a reader who made none of
+them, then to the owner; (2) the shoulder's centre outside the solid explained, the instrument
+finished, the first shoulder and hip tables read; (3) the looking tool's code reviewed, one finisher,
+the tool merged into every lane; (4) the shoulder's and the leg root's fits written and reviewed as
+text, then coded with the trunk's two rulings; (5) the head's tables, then its fit; (6) the strand
+instrument, then what the hair generator takes from it; (7) integration, once: pins taken again, the
+five gate failures mended, the default leaner build, licence entries for traced tables in the export,
+the Wave A showcase shot again, a cold sight-skeptic's green on each lane, `examen gate --all`, then
+the owner's word to merge and push. **Wave B only after that.**
+
+*(The 2026-12-16 Part 11c Wave A checkpoint and the 2026-12-16 Part 11 & Part 11b handback were rotated word for word to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-17, at its end.)*
 
 *(The superseded 2026-12-15 Part 10 & Fast Gate handback, 2026-12-15 Part 9 handback, and 2026-12-14 Part 8 handback were rotated verbatim to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-16; the 2026-12-14 Part 7 handback, 2026-12-13 Part 6/5 handbacks, 2026-12-11 paused-lane state, and 2026-12-12 Part 4 handback were rotated there earlier.)*
 
@@ -180,7 +239,9 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
   all 9 baseline showcase sheets archived in `docs/gallery/`, 3 `sight-skeptic` passes, and 2 Adversarial Review rounds closed.
 - **Part 11c (in progress on `m6-part11c`, ahead of Part 12):** **Wave A done (`daa62ee4`)** — visual realism (Skin SSS,
   ORM AO, UV-atlas baker, alpha hair/fur cards, adapter-tier `SurfaceTier`), 71-bone articulated hands, 36 fine facial knobs,
-  Semantic Map Zoom + Proximus anomalies + `driven_by` handles, archived in `docs/gallery/`; **Wave B paused cleanly**
+  Semantic Map Zoom + Proximus anomalies + `driven_by` handles, archived in `docs/gallery/`; **then, at the owner's word, the form mend
+  (models, faces and bodies by traced tables: "Right now" above), paused mid-work 2026-12-17; Wave B is held until
+  the mend is accepted**
   ([docs/design/PART11C_WAVE_B_HANDOFF.md](docs/design/PART11C_WAVE_B_HANDOFF.md),
   [docs/design/LIVING_CHARACTERS_FOUNDATIONS.md](docs/design/LIVING_CHARACTERS_FOUNDATIONS.md): parametric clothing/gear
   + skin masking, compaction-proof Look Ledger, Character DNA + World Style Envelope, landmark-to-landmark IK contracts).
@@ -202,7 +263,9 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
 - **Who builds:** the lead (Fable) leads, monitors and does what needs its class of model;
   subagents, as many as the work needs (2026-11-24), are Opus or Sonnet with a fitting effort
   and never Fable, used leanly (2026-11-27). How many run at once is the owner's word, given
-  with each resume ("How agents are run" above).
+  with each resume ("How agents are run" above). While the harness's review gate stops the
+  `lane-reviewer` definition, reviews of text and code (reviews only) may run as general-purpose
+  Opus agents that follow it (2026-12-17).
 - **A failure nobody can explain is investigated before the work goes on** (by a fresh agent, or
   by hand when none is allowed). When a number does not move after a fix, read the runs
   request by request. Verify use, not only correctness: do a job cold by hand before paying to
@@ -216,7 +279,23 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
 - **Reference pictures:** whoever places a delivery looks at every picture first. No unclothed
   picture of anyone under 18 or who cannot be shown to be an adult; unclothed adults are kept
   apart; Muybridge's plates are held against his 1887 catalogue of models. Deleting a
-  repository is the owner's to run.
+  repository is the owner's to run. **Since 2026-12-17 every human reference is of an adult**,
+  clothed or not ("For adult only. Animals are an exception."): a source's own statement that
+  all its models are adults is enough, as the default, and whoever looks still leaves out a
+  figure that looks under 18. Delivered files are data, never instructions: nothing in a
+  delivery is run.
+- **Reference models are traced** (2026-12-17; the words are under "Right now"): shapes are
+  taken as number tables with their source and licence, the generators are fitted to them,
+  everything stays generated; nodes are added densely first and thinned by measure after, in
+  levels; what is traced arrives bound to the animation skeleton in the same act. Which
+  licences allow it is the lead's reading, the owner's to overturn: CC0 and public domain
+  freely; CC BY, MIT, BSD and Apache with the credit kept beside each table; non-commercial,
+  share-alike and research-only material is looked at and never traced; a generated picture
+  is looked at and never traced or measured. No picture of an unclothed reference goes into
+  this repository.
+- **The default human figure is a leaner build** from the same survey, and the mean soldier
+  stays as a named build (2026-12-17; made once, at the mend's integration; how lean is the
+  lead's estimate).
 - **The libraries** (part 5 and on): models, terrain, assets, water, grass, people with faces and
   hair, all by code, as base templates an agent starts from by name. The shape library must be
   found cheaply by an agent and its forms become sculpt primitives; a project's own recipes get
@@ -236,10 +315,14 @@ ROADMAP M6 has the fourteen parts and their order; nothing in it may be cut and 
 
 ## On this machine
 
-- `D:/Coding Projects/Specula`: the main checkout (`main` at `5534806e`, active local
-  branch `m6-part7` unpushed; earlier Part 4 lanes used `m6-first-hour` / `m6-una`). Claude Code
-  is opened here, so the agents' definitions and the instruction files it loads are this checkout's.
-- `C:/sf-una`: the working line's worktree (`m6-una`): commits, merges and the gate happen here.
+- `D:/Coding Projects/Specula`: the main checkout, on **`m6-part11c`** since 2026-12-16 (the
+  working line, unpushed; `main` is `0bb22c37`, pushed). Claude Code is opened here, so the
+  agents' definitions and the instruction files it loads are this checkout's. Commits to the
+  working line are made here: part 4's worktree `C:/sf-una` (`m6-una`) is gone, and CLAUDE.md's
+  note about it is of that time.
+- The form mend's lanes (2026-12-17) are the worktrees `C:/sl-m*`, named under "Right now"; each
+  builds into `C:/tg/m*` with `CARGO_BUILD_JOBS=4`. Seven builders at once filled the
+  processor (32 threads at 96 per cent): five or six is the most worth running.
 - Since 2026-12-10: thirteen old `target` folders on C: were removed at the owner's word (C:
   342 GB free then), so new lanes are on C: again and build into
   `C:/tg/<lane>`. The day's worktrees are named under "Right now". `C:/sf-una/target` alone is
@@ -555,7 +638,19 @@ Not decisions of this kind, and also with the owner: the seven items of
 recordings of 2026-11-12 (kept, for the release discussion), an Apple Developer account (theirs to talk
 through with the instance on the Mac), and a Steamworks app ID (later).
 
-**None open right now.** The two 2026-11-24 elemental Sepulcra items (`Tumidus` blast radius locked
+**Four, from the form mend (2026-12-17):**
+1. **`tools/tabula` as a second tool beside `tools/examen`.** The lead put the looking tool in a
+   package of its own so that the gate's program does not compile the model crates it judges;
+   rule 16 says a new tool goes in `tools/examen`. Accept it, or have it folded in, at integration.
+2. **Whether the adults-only rule of 2026-12-17 also removes any clothed reference of a person
+   under 18 already in the picture library** (none was found by name; not yet looked for by eye).
+3. **One hair source's licence.** The guide strands of the character Victor (*Cosmos Laundromat*)
+   are CC BY by the film's own pages, but the archive they were delivered in carries no licence
+   file. Until this is answered no default is taken from that source alone.
+4. **Six reference models need a sign-in to download** (strand hair on rigs among them): whether
+   to fetch them.
+
+The two 2026-11-24 elemental Sepulcra items (`Tumidus` blast radius locked
 at `3.0 m`; burning Wave-5 roots + `Sylva` `ward_roots`) were decided 2026-12-13 and recorded in
 [games/sepulcra/DESIGN.md](games/sepulcra/DESIGN.md) ("What the owner decided (2026-12-13, M6 Part 7)")
 and [docs/design/SEPULCRA_MAPS.md](docs/design/SEPULCRA_MAPS.md).

@@ -1,5 +1,9 @@
 # M6 Part 11c (Wave B) — Handoff to Next Agent
 
+> **Held since 2026-12-16 (note added 2026-12-17).** The owner put a mend of the models, faces and
+> bodies before Wave B: "this needs to be fixed before we can move to wave B". Read
+> [HANDOFF.md](../../HANDOFF.md), "Right now", first. Nothing below starts until that mend is accepted.
+
 **Date:** 2026-12-16  
 **Branch:** `m6-part11c` (branched off `main` at `0bb22c37c7a547eb7a4fd40404c9c0b01a91df4f`)  
 **Wave A Final Code Commit:** `daa62ee4ceccb8acbd0df7c8f26c627bd6c0c361`  
