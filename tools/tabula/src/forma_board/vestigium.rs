@@ -19,6 +19,9 @@ use super::delineatio::{Canvas, SS};
 use super::pictura::{Row, Tile};
 use super::sectio::{self, Figure};
 
+pub mod densa;
+pub mod scriptura;
+
 /// A point of a section, `(x, z)`.
 pub type P2 = [f64; 2];
 
@@ -56,11 +59,22 @@ fn cross(a: P2, b: P2) -> f64 {
 /// The rays of a loop normalised by its box (its points in order; closed by the edge from the
 /// last point to the first).
 pub fn rays(pts: &[P2]) -> Rays {
+    let (v, many, none) = rays_of(pts, ANGLES);
     let mut rho = [0.0; ANGLES];
+    rho.copy_from_slice(&v);
+    Rays { rho, many, none }
+}
+
+/// The rays of a loop normalised by its box at `count` angles evenly round the turn (sample `j` at
+/// `j * 360 / count` degrees from the front, turning toward the left): `rho` (the outermost
+/// crossing; 0 where a ray meets nothing), how many rays cross more than once, how many meet nothing.
+pub fn rays_of(pts: &[P2], count: usize) -> (Vec<f64>, usize, usize) {
+    let mut rho = vec![0.0; count];
     let (mut many, mut none) = (0, 0);
     let n = pts.len();
     for (j, r) in rho.iter_mut().enumerate() {
-        let u = [angle(j).sin(), angle(j).cos()];
+        let th = (j as f64 * 360.0 / count as f64).to_radians();
+        let u = [th.sin(), th.cos()];
         let mut ts: Vec<f64> = Vec::new();
         for i in 0..n {
             let (a, b) = (pts[i], pts[(i + 1) % n]);
@@ -88,7 +102,7 @@ pub fn rays(pts: &[P2]) -> Rays {
             many += 1;
         }
     }
-    Rays { rho, many, none }
+    (rho, many, none)
 }
 
 /// A member with a left and a right half (the trunk): `rho(theta)` and `rho(-theta)` averaged,
@@ -306,11 +320,16 @@ const CROTCH_FROM: f64 = 0.30;
 const CROTCH_TO: f64 = 0.65;
 const ARMPIT_FROM: f64 = 0.86;
 
+/// The seat is the middle of the levels whose back stands within this of the furthest behind the
+/// body's axis (metres; FORM_MEND T.1).
+const SEAT_TIE: f64 = 0.001;
+
 /// The rules the anchors are found by, on every mesh alike (said in every file).
-pub const RULES: [&str; 3] = [
+pub const RULES: [&str; 4] = [
     "crotch: the lowest level (scanning up from 0.30 of stature) whose largest loop holds the midline (x = 0), bisected to 1e-6 of stature",
     "armpit: the highest level (scanning down from 0.86 of stature) whose cut has a run wholly to each side of the run that holds the midline (both arms apart from the trunk), bisected to 1e-6 of stature",
     "waist: the level of least breadth of the trunk's loop between the crotch and the armpit in the middle half of the way from the crotch to the armpit (WAIST_WINDOW, ESTIMATE: the six MPFB references put it at 0.53 to 0.65 of the way), the middle of the levels within 1 mm of the least; where those levels reach the window's edge the figure has no waist by this rule, and (ours) its waist is placed at the references' mean share of crotch to armpit, said beside its anchors",
+    "seat: the level between the crotch and the waist (by the rule above, before any placing) where the back of the trunk's loop stands furthest behind the body's axis, the middle of the levels within 1 mm of the furthest; where those levels reach the crotch's or the waist's end of the scan the figure has no seat by this rule (flagged, not guessed)",
 ];
 
 /// The anchors of a figure, heights from the floor in metres.
@@ -325,6 +344,15 @@ pub struct Anchors {
     pub edge_waist: f64,
     /// The share of crotch to armpit the waist was placed at instead, when it was.
     pub placed: Option<f64>,
+    /// The seat by [`RULES`], or `None` when the back's furthest levels reach an end of the scan
+    /// (a trunk with no back-most level between crotch and waist: flagged, not guessed).
+    pub seat: Option<f64>,
+    /// The middle of the back's furthest levels, whether or not it is a seat by the rule, and how
+    /// far the back stands behind the axis there (metres).
+    pub seat_level: f64,
+    pub seat_back: f64,
+    /// The second armpit by the loops ([`loop_armpit`]): printed beside the anchor, never used as one.
+    pub armpit_loops: Option<f64>,
 }
 
 impl Anchors {
@@ -332,11 +360,39 @@ impl Anchors {
     pub fn waist_share(&self) -> f64 {
         (self.waist - self.crotch) / (self.armpit - self.crotch)
     }
+    /// The seat's share of the way from the crotch to the armpit (`None` with no seat).
+    pub fn seat_share(&self) -> Option<f64> {
+        self.seat.map(|y| (y - self.crotch) / (self.armpit - self.crotch))
+    }
+    /// A height's share of the way from the crotch to the armpit.
+    pub fn share(&self, y: f64) -> f64 {
+        (y - self.crotch) / (self.armpit - self.crotch)
+    }
+}
+
+/// The seat between `crotch` and `waist` ([`RULES`]): the levels scanned every `step` from one
+/// step above the crotch to one step below the waist; at each, how far the back of the trunk's
+/// loop stands behind the axis. Returns the seat (`None` when the furthest levels reach an end of
+/// the scan), the middle of the furthest levels and the back's distance there.
+pub fn seat(fig: &Figure, axis: &sectio::BodyAxis, crotch: f64, waist: f64, step: f64) -> (Option<f64>, f64, f64) {
+    let n = ((waist - crotch) / step).floor() as usize;
+    let backs: Vec<(f64, f64)> = (1..n)
+        .filter_map(|i| {
+            let y = crotch + step * i as f64;
+            trunk_loop(fig, y).map(|l| (y, axis.z_at(y) - l.extent()[2]))
+        })
+        .collect();
+    let most = backs.iter().map(|b| b.1).fold(f64::MIN, f64::max);
+    let tied: Vec<f64> = backs.iter().filter(|b| b.1 >= most - SEAT_TIE).map(|b| b.0).collect();
+    let (Some(a), Some(b)) = (tied.first(), tied.last()) else { return (None, f64::NAN, f64::NAN) };
+    let level = (a + b) * 0.5;
+    let edge = backs.first().is_some_and(|w| w.0 >= *a) || backs.last().is_some_and(|w| w.0 <= *b);
+    ((!edge).then_some(level), level, most)
 }
 
 /// The largest loop (by area) of the cut at `y` whose `x` spans the midline: the trunk's,
 /// without arms held apart from it.
-fn trunk_loop(fig: &Figure, y: f64) -> Option<sectio::Loop> {
+pub(super) fn trunk_loop(fig: &Figure, y: f64) -> Option<sectio::Loop> {
     sectio::loops(&sectio::cut(fig, y))
         .into_iter()
         .filter(|l| {
@@ -356,6 +412,35 @@ fn arms_apart(fig: &Figure, y: f64) -> bool {
     rs.iter().any(|r| r.x1 < t.x0) && rs.iter().any(|r| r.x0 > t.x1)
 }
 
+/// Whether the cut at `y` shows the trunk's loop (the largest across the midline) as a loop of its
+/// own with a loop wholly to each side of the midline (each arm a loop apart), by the loops and
+/// not by spans of `x`: an arm before or behind the trunk may share its `x`.
+fn arms_loops_apart(fig: &Figure, y: f64) -> bool {
+    let ls = sectio::loops(&sectio::cut(fig, y));
+    let across = |l: &sectio::Loop| {
+        let e = l.extent();
+        e[0] < 0.0 && 0.0 < e[1]
+    };
+    ls.iter().any(|l| across(l) && l.closed) && ls.iter().any(|l| l.extent()[1] < 0.0) && ls.iter().any(|l| l.extent()[0] > 0.0)
+}
+
+/// How finely the second armpit is bisected (metres).
+const LOOP_ARMPIT_TOL: f64 = 0.0005;
+
+/// The second armpit (the lead, 2026-12-17: a number to decide from, not a landmark; the anchor
+/// stays [`Anchors::armpit`]): the highest level, scanning down from 0.86 of stature to the
+/// crotch, at which the trunk's loop is a loop of its own with each arm a loop apart
+/// ([`arms_loops_apart`]), bisected to 0.5 mm. `None` where no level shows it.
+pub fn loop_armpit(fig: &Figure, s: f64, crotch: f64) -> Option<f64> {
+    let step = SCAN * s;
+    let down = ((ARMPIT_FROM * s - crotch) / step).floor() as usize;
+    let hit = (0..=down).map(|i| ARMPIT_FROM * s - step * i as f64).find(|&y| arms_loops_apart(fig, y))?;
+    if hit >= ARMPIT_FROM * s {
+        return Some(hit);
+    }
+    Some(bisect(hit + step, hit, LOOP_ARMPIT_TOL, &|y| arms_loops_apart(fig, y)))
+}
+
 /// Bisects between `no` (where `holds` is false) and `yes` (where it is true) to `tol`.
 fn bisect(mut no: f64, mut yes: f64, tol: f64, holds: &dyn Fn(f64) -> bool) -> f64 {
     while (yes - no).abs() > tol {
@@ -369,8 +454,10 @@ fn bisect(mut no: f64, mut yes: f64, tol: f64, holds: &dyn Fn(f64) -> bool) -> f
     yes
 }
 
-/// The anchors by [`RULES`], for a figure of stature `s` in our convention.
-pub fn anchors(fig: &Figure, s: f64) -> Result<Anchors, String> {
+/// The crotch and the armpit by [`RULES`] (heights from the floor, metres), for a figure of
+/// stature `s` in our convention: the first two of [`anchors`], without the waist's scan. The
+/// trace's anchors and the fit (`adaequatio`) both take them from here: one rule.
+pub fn crotch_and_armpit(fig: &Figure, s: f64) -> Result<(f64, f64), String> {
     let step = SCAN * s;
     let tol = 1e-6 * s;
     let spans = |y: f64| trunk_loop(fig, y).is_some();
@@ -389,6 +476,13 @@ pub fn anchors(fig: &Figure, s: f64) -> Result<Anchors, String> {
     if armpit <= crotch {
         return Err(format!("the armpit ({:.4}) is not above the crotch ({:.4})", armpit / s, crotch / s));
     }
+    Ok((crotch, armpit))
+}
+
+/// The anchors by [`RULES`], for a figure of stature `s` in our convention, its axis `axis`.
+pub fn anchors(fig: &Figure, s: f64, axis: &sectio::BodyAxis) -> Result<Anchors, String> {
+    let step = SCAN * s;
+    let (crotch, armpit) = crotch_and_armpit(fig, s)?;
     let (lo, hi) = (crotch + WAIST_WINDOW[0] * (armpit - crotch), crotch + WAIST_WINDOW[1] * (armpit - crotch));
     let n = ((hi - lo) / step).floor() as usize;
     let widths: Vec<(f64, f64)> = (0..=n)
@@ -405,7 +499,9 @@ pub fn anchors(fig: &Figure, s: f64) -> Result<Anchors, String> {
     let (Some(a), Some(b)) = (tied.first(), tied.last()) else { return Err("no waist: the trunk has no loop between the crotch and the armpit".to_owned()) };
     let edge = widths.first().is_some_and(|w| w.0 >= *a) || widths.last().is_some_and(|w| w.0 <= *b);
     let waist = (a + b) * 0.5;
-    Ok(Anchors { crotch, waist, armpit, edge, edge_waist: waist, placed: None })
+    let (seat, seat_level, seat_back) = seat(fig, axis, crotch, waist, step);
+    let armpit_loops = loop_armpit(fig, s, crotch);
+    Ok(Anchors { crotch, waist, armpit, edge, edge_waist: waist, placed: None, seat, seat_level, seat_back, armpit_loops })
 }
 
 /// A member traced, and how its loop is taken.
@@ -493,7 +589,7 @@ fn loop_at(fig: &Figure, st: &Station) -> Option<(Vec<P2>, bool)> {
 /// edge) has its waist placed, a share of crotch to armpit (the references' mean, for ours);
 /// `None` leaves the rule's level, flagged.
 pub fn trace(fig: &Figure, s: f64, axis: &sectio::BodyAxis, waist_share: Option<f64>) -> Result<Trace, String> {
-    let mut anchors = anchors(fig, s)?;
+    let mut anchors = anchors(fig, s, axis)?;
     if let (true, Some(share)) = (anchors.edge, waist_share) {
         anchors.waist = anchors.crotch + share * (anchors.armpit - anchors.crotch);
         anchors.placed = Some(share);
@@ -533,7 +629,14 @@ pub fn about(command: &str, figures: &[(&str, &Trace)], refs: &[String]) -> Vec<
     let mut v = vec![format!("command: {command}"), "FORM_MEND T.1: rho at 72 angles from the front turning toward the body's left (a limb's outer side), the outermost crossing, of the loop normalised by its own box; harmonics a_k cos k theta + b_k sin k theta to order 8 (a box's corners give a_4 < 0); the remainder rho - rho_8".to_owned()];
     v.extend(refs.iter().cloned());
     v.extend(RULES.iter().map(|r| format!("anchor rule: {r}")));
-    for (label, t) in figures {
+    v.extend(figures.iter().map(|(label, t)| anchors_line(label, t)));
+    v.push(format!("stations: {PER_REGION} to a region at the middles of its eighths (ESTIMATE); trunk.lower: crotch to waist; trunk.upper: waist to armpit"));
+    v
+}
+
+/// A figure's stature and anchors, in a line.
+pub fn anchors_line(label: &str, t: &Trace) -> String {
+    {
         let s = t.stature;
         let a = &t.anchors;
         let waist = match (a.edge, a.placed) {
@@ -544,10 +647,27 @@ pub fn about(command: &str, figures: &[(&str, &Trace)], refs: &[String]) -> Vec<
             (true, None) => " (NO WAIST BY THE RULE: its least breadth lies at the edge of the window; the rule's level is kept)".to_owned(),
             _ => String::new(),
         };
-        v.push(format!("{label}: stature {:.4} m; crotch {:.4}, waist {:.4}{waist}, armpit {:.4} of stature", s, a.crotch / s, a.waist / s, a.armpit / s));
+        let seat = match a.seat {
+            Some(y) => format!("seat {:.4} ({:.4} of crotch to armpit, its back {:.1} mm behind the axis), ", y / s, a.share(y), a.seat_back * 1000.0),
+            None => format!("NO SEAT BY THE RULE (the back's furthest levels, middle {:.4}, reach an end of the scan), ", a.seat_level / s),
+        };
+        format!("{label}: stature {:.4} m; crotch {:.4}, {seat}waist {:.4}{waist} ({:.4} of crotch to armpit), armpit {:.4} of stature; {}", s, a.crotch / s, a.waist / s, a.waist_share(), a.armpit / s, armpit_loops_said(a, s))
     }
-    v.push(format!("stations: {PER_REGION} to a region at the middles of its eighths (ESTIMATE); trunk.lower: crotch to waist; trunk.upper: waist to armpit"));
-    v
+}
+
+/// The second armpit beside the anchor's, in words: a share of stature, millimetres from the
+/// floor, and its difference from the armpit by spans of `x`.
+pub fn armpit_loops_said(a: &Anchors, s: f64) -> String {
+    match a.armpit_loops {
+        Some(y) => format!(
+            "second armpit by the loops (each arm a loop apart from the trunk's; not a landmark) {:.4} of stature, {:.1} mm, {:+.1} mm from the armpit by spans of x ({:.1} mm)",
+            y / s,
+            y * 1000.0,
+            (y - a.armpit) * 1000.0,
+            a.armpit * 1000.0
+        ),
+        None => "second armpit by the loops: none found (no level shows the trunk's loop with each arm a loop apart)".to_owned(),
+    }
 }
 
 /// `trace-<name>.tsv`: a row a station.
@@ -1077,6 +1197,16 @@ pub(super) mod tests {
         0.15 + 0.4 * (y - 0.62) * (y - 0.62)
     }
 
+    /// How far a seated trunk's back stands out beyond 0.10 at `y`: a cap 0.02 high at 0.52, 0.04
+    /// wide each side (the seat, for the trace's tests).
+    pub fn seat_bump(y: f64) -> f64 {
+        (0.02 * (1.0 - ((y - 0.52) / 0.04) * ((y - 0.52) / 0.04))).max(0.0)
+    }
+
+    /// A trunk's depth before (`front`) and behind (`front + seat_bump`) the axis at `(y, t)`.
+    pub fn seated_z(y: f64, t: f64, front: f64) -> f64 {
+        if t.cos() >= 0.0 { front * t.cos() } else { (front + seat_bump(y)) * t.cos() }
+    }
     fn axis() -> sectio::BodyAxis {
         sectio::BodyAxis { ankles: [0.08, 0.0], head: [0.93, 0.0], lean_deg: 0.0 }
     }
@@ -1099,7 +1229,7 @@ pub(super) mod tests {
         // The armpit needs both arms apart: with one arm, none is found.
         for arms in [&[1.0][..], &[-1.0]] {
             let one = body_arms(arms, &|y, t| [breadth(y) * t.sin(), 0.10 * t.cos()]);
-            assert!(anchors(&one, 1.0).unwrap_err().starts_with("no armpit"), "{arms:?}");
+            assert!(anchors(&one, 1.0, &axis()).unwrap_err().starts_with("no armpit"), "{arms:?}");
         }
         assert_eq!(t.rows.len(), 2 * PER_REGION);
         for r in &t.rows {

@@ -10,13 +10,17 @@
 //! tabula form-board ... --turning [--turn-scale L] [--turn-within 3] [--slack-h 0.005] [--slack-u 0.1] [--turn-arms]
 //! tabula form-board ... --profile                                  (the face's profile board, FORM_MEND 3.4)
 //! tabula form-board --ours male --ref A.glb [--ref B.glb ...] --trace [--credit TEXT ...]  (the trace, FORM_MEND T.1)
+//! tabula form-board --ours male --ref A.glb [...] --trace --credit TEXT [...] --emit-rust FILE|--check-rust FILE
 //! ```
 //!
-//! A reference model is looked at and compared with; nothing is copied from it. Its path comes
-//! from the command line, and its pictures and tables go where `--out` says, never into this
-//! repository.
+//! A reference model is looked at and compared with. Its path comes from the command line, and
+//! its pictures and tables go where `--out` says, never into this repository; the one exception
+//! is the trace's number table (owner, 2026-12-17: Relatum `m6/part11c/form/trace-rule`), which
+//! `--emit-rust` writes as Rust data for `specula-model`, references named by file name only.
 
+mod adaequatio;
 mod delineatio;
+mod fictum;
 mod flexus;
 mod involucrum;
 mod lectio;
@@ -107,6 +111,26 @@ tabula form-board: the same clay pictures and cut numbers for a body of ours and
              the mean miss, in INDEX.txt). The files name each reference by its file name only
   --credit   with --trace: the source and licence of a reference, in the order of --ref (one a
              reference at most, each at most 300 characters on one line), written beside its name
+  --emit-rust FILE  with --trace, --ours male|female and a --credit for each reference: writes
+             that sex's block of the Rust data file (specula-model homo/vestigium/truncus_data.rs):
+             the references' stations and their mean, six decimals; the other sex's block is kept
+  --check-rust FILE  the same file made again from this run; exits 1 on any difference
+  --ref-mh   MakeHuman's raw folder (base mesh, targets, macro rule, rig, tapes; CC0, read at run
+             time): each --sliders makes an adult reference body from slider numbers, after the --ref
+             files, the body group only, grounded and brought as a GLB is; NAME-joints.tsv (the
+             default rig placed) and NAME-vertices.tsv (MakeHuman's index and vertex groups) beside it
+  --sliders  a JSON file (an object of sliders, or one with a \"sliders\" object), or inline
+             gender=1,age=0.55,muscle=0.5,weight=0.5 (and proportions, height, cupsize, firmness,
+             african, asian, caucasian); 0 to 1 each; an age under 0.5 (25 years) is refused
+  --tapes    with --ref-mh: MakeHuman's twenty tapes on each body made, and beside each the
+             engine's measure of the same name on a body of ours, where one exists (tapes.tsv)
+  --fit-survey  male, female or both, with --ref-mh and --out only: the sliders (muscle, weight,
+             proportions; a woman's cupsize and firmness) whose body reads the survey's mean hip,
+             waist and chest at the survey's mean heights (shares of stature), by a deterministic
+             search; writes fit-SEX-RUN.tsv (the measures, the fullness of each level against the
+             survey's and the default body's, the heights, MakeHuman's tapes) and
+             fit-SEX-RUN.sliders.json (for --sliders)
+  --fit-run  a (default; age 0.5, height 0.5), b (age free from 0.5 to 0.75) or c (height free)
 
 Writes figure.png (front, three quarters, side, back at one scale: stature 700 px), head.png,
 close.png (trunk, hand, knee, foot), cuts.tsv and INDEX.txt; with both, board-*.png side by side
@@ -983,6 +1007,86 @@ fn write_profile(measured: &Model, refs: &[Model], span: sectio::Span, dir: &Pat
     Ok(vec![format!("profile: {}", profilum::first_line(&rows, &measured.label, refs.len()))])
 }
 
+/// What the dense table's part of a trace gives back: the page's section, the lines said above the
+/// emitted block, and the table.
+struct DenseOut {
+    page: String,
+    lines: Vec<String>,
+    table: vestigium::densa::Table,
+}
+
+/// The dense table (FORM_MEND 2.2, the fit, step 0): every body cut at 96 stations by 144 angles
+/// (`trace-dense-NAME.tsv`, the men also through their alignment, `trace-dense-mapped-NAME.tsv`),
+/// the table (`--ours male`: the references' mean aligned through crotch, seat and armpit;
+/// `--ours female`: the first reference's own; `trace-dense-table.tsv`), ours against it through
+/// the landmark map and at plain fractions (`trace-dense-miss.tsv`) and the sheet
+/// (`trace-dense.png`).
+#[allow(clippy::too_many_arguments, reason = "the trace's own parts, passed through once")]
+fn write_dense(ours: &Model, ot: &vestigium::Trace, refs: &[Model], rts: &[vestigium::Trace], ask: &TraceAsk, head: &[String], dir: &Path, written: &mut Vec<PathBuf>) -> Result<DenseOut, String> {
+    use vestigium::densa;
+    let cut = |m: &Model, t: &vestigium::Trace| densa::dense(&m.brought.fig, m.brought.stature, &m.brought.axis, t.anchors, &|f| f).map_err(|e| format!("the dense cut of {}: {e}", m.label));
+    let ours_d = cut(ours, ot)?;
+    let own = refs.iter().zip(rts).map(|(r, t)| cut(r, t)).collect::<Result<Vec<_>, _>>()?;
+    let names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
+    let (table, men, how) = if ask.which == "female" {
+        let t = densa::own_table(&own[0]).map_err(|e| format!("the women's table ({}): {e}", refs[0].label))?;
+        (t, None, format!("the women's table is {}'s own (the first reference), cut at its own plain fractions; {} kept as tables for later (their TSVs), not in the table", names[0], if names.len() > 1 { names[1..].join(", ") } else { "no other".to_owned() }))
+    } else {
+        let bodies: Vec<densa::Body> = refs.iter().zip(rts).map(|(r, t)| densa::Body { fig: &r.brought.fig, stature: r.brought.stature, axis: &r.brought.axis, anchors: t.anchors }).collect();
+        let m = densa::men(&bodies)?;
+        (m.table.clone(), Some(m), format!("the men's table is the mean of {}, each cut at the table's stations by plain fractions of his own way from crotch to armpit, the mean loop normalised by its own box again, b, d and beta plain means, the waist found on the mean's b and the seat on the mean's back line by the rules", names.join(", ")))
+    };
+    let with = |m: &Model, a: &vestigium::Anchors| {
+        let mut h = head.to_vec();
+        h.push(format!("this file: {}: {}", m.label, m.about));
+        h.push(vestigium::armpit_loops_said(a, m.brought.stature));
+        h
+    };
+    write_text(dir.join("trace-dense-ours.tsv"), &densa::dense_tsv(&ours_d, &with(ours, &ot.anchors)), written)?;
+    for (i, (r, d)) in refs.iter().zip(&own).enumerate() {
+        write_text(dir.join(format!("trace-dense-{}.tsv", r.name)), &densa::dense_tsv(d, &with(r, &d.anchors)), written)?;
+        if let Some(m) = &men {
+            write_text(dir.join(format!("trace-dense-mapped-{}.tsv", r.name)), &densa::dense_tsv(&m.mapped[i], &with(r, &d.anchors)), written)?;
+        }
+    }
+    let mut th = head.to_vec();
+    th.push(format!("this file: the table: {how}"));
+    write_text(dir.join("trace-dense-table.tsv"), &densa::table_tsv(&table, &th), written)?;
+    let labels: Vec<String> = refs.iter().map(|r| r.label.clone()).collect();
+    let pairs: Vec<(&str, &densa::Dense)> = labels.iter().map(String::as_str).zip(&own).collect();
+    let ask_page = densa::PageAsk {
+        ours_label: &ours.label,
+        ours: &ours_d,
+        table: &table,
+        how: &how,
+        refs: &pairs,
+        men: men.as_ref(),
+        bulge_of: (ask.which == "female").then(|| (labels[0].as_str(), &own[0])),
+    };
+    let (page, miss) = densa::page(&ask_page)?;
+    let mut mh = th.clone();
+    mh.push(format!("ours: {}: {}", ours.label, ours.about));
+    write_text(dir.join("trace-dense-miss.tsv"), &(mh.iter().map(|l| format!("# {l}\n")).collect::<String>() + &miss), written)?;
+    let ref_cuts: Vec<&densa::Dense> = match &men {
+        Some(m) => m.plain.iter().collect(),
+        None => own.iter().collect(),
+    };
+    write_sheet(dir, "trace-dense.png", &densa::sheet(&ask_page, &ref_cuts, &labels)?, written)?;
+    let mut lines = vec![
+        format!("table: {how}"),
+        format!("table: seat_f {:.6}, waist_f {:.6}{}", table.seat_f, table.waist_f, if table.waist_edge { " (NO WAIST BY THE RULE on the table: the middle of its least levels, at the window's edge)" } else { "" }),
+        format!("table: {}", densa::flagged_said(&table)),
+    ];
+    if let Some(m) = &men {
+        lines.push(format!("table: {}", densa::seats_said(m)));
+        lines.push(densa::SPREAD_HEAD.to_owned());
+        for (a, p) in m.spread_mapped.iter().zip(&m.spread_plain) {
+            lines.push(format!("  {}: mean {:.4}, greatest {:.4} at f {:.3} | mean {:.4}, greatest {:.4} at f {:.3}", a.name, a.mean, a.most, a.at, p.mean, p.most, p.at));
+        }
+    }
+    Ok(DenseOut { page, lines, table })
+}
+
 /// The trace (FORM_MEND T.1) of ours against `refs`: `trace-ours.tsv`, `trace-NAME.tsv` and
 /// `trace-rho-NAME.tsv` (ours: `trace-rho-ours.tsv`), `trace-mean.tsv`, `trace-miss.tsv`,
 /// `trace-MEMBER.png` and `trace.txt`. Returns the page's first line for INDEX.txt.
@@ -1014,15 +1118,41 @@ fn write_trace(ours: &Model, refs: &[Model], ask: &TraceAsk, dir: &Path, written
     head.push(format!("ours: {}: {}", ours.label, ours.about));
     write_text(dir.join("trace-mean.tsv"), &vestigium::mean_tsv(&cs, &head), written)?;
     write_text(dir.join("trace-miss.tsv"), &vestigium::miss_tsv(&cs, &head), written)?;
-    let page = vestigium::page(&cs, &ours.label, refs.len(), &head);
+    let mut page = vestigium::page(&cs, &ours.label, refs.len(), &head);
+    let dense = write_dense(ours, &ot, refs, &rts, ask, &head, dir, written)?;
+    page.push_str(&dense.page);
     write_text(dir.join("trace.txt"), &page, written)?;
+    let mut notes = Vec::new();
+    if let Some((mode, path)) = &ask.rust {
+        let mut lines = vec![format!("generated by: {} --emit-rust FILE", ask.command)];
+        lines.extend(ask.refs.iter().cloned());
+        lines.extend(refs.iter().zip(&rts).map(|(r, t)| vestigium::anchors_line(&r.label, t)));
+        lines.extend(dense.lines.iter().cloned());
+        let block = vestigium::scriptura::block(&ask.which, &lines, &dense.table)?;
+        let existing = std::fs::read_to_string(path).ok();
+        let text = vestigium::scriptura::file(TRUNK_DATA, &vestigium::RULES, &ask.which, &block, existing.as_deref());
+        match mode {
+            RustMode::Emit => {
+                write_text(path.clone(), &text, written)?;
+                notes.push(format!("emit-rust: the {} block written", ask.which));
+            }
+            RustMode::Check => {
+                let Some(e) = existing else { return Err(format!("--check-rust: {} cannot be read", path.display())) };
+                if let Some((i, a, b)) = vestigium::scriptura::first_difference(&e, &text) {
+                    return Err(format!("--check-rust: {} differs from a fresh trace at line {i}:\n  file:  {a}\n  trace: {b}", path.display()));
+                }
+                notes.push(format!("check-rust: {} is what a fresh trace writes", path.display()));
+            }
+        }
+    }
     let ref_labels: Vec<String> = refs.iter().map(|r| r.label.clone()).collect();
     let mut members: Vec<vestigium::Member> = cs.iter().map(|c| c.station.member).collect();
     members.dedup();
     for m in members {
         write_sheet(dir, &format!("trace-{}.png", m.name()), &vestigium::sheet(m, &cs, &ot, &rr, &ours.label, &ref_labels), written)?;
     }
-    Ok(vec![format!("trace: {}", page.lines().next().unwrap_or_default())])
+    notes.insert(0, format!("trace: {}", page.lines().next().unwrap_or_default()));
+    Ok(notes)
 }
 
 /// Each row's spans of `x` (metres) that are the body ([`body_spans`]).
@@ -1089,14 +1219,34 @@ struct How {
 struct TraceAsk {
     command: String,
     refs: Vec<String>,
+    /// `--ours`'s word (`male`, `female`), and each reference's file name.
+    which: String,
+    files: Vec<String>,
+    /// `--emit-rust FILE` or `--check-rust FILE`.
+    rust: Option<(RustMode, PathBuf)>,
 }
+
+/// What `--emit-rust` and `--check-rust` do with the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RustMode {
+    /// Write the sex's block (the other sex's kept as the file has it).
+    Emit,
+    /// Make the file again from this run and refuse any difference.
+    Check,
+}
+
+/// What the trunk's data file holds, in words.
+const TRUNK_DATA: vestigium::scriptura::Kind = vestigium::scriptura::Kind { what: "the trunk" };
+
+/// The longest path `--emit-rust` and `--check-rust` take.
+const MAX_RUST_PATH: usize = 400;
 
 /// The longest `--credit`.
 const MAX_CREDIT: usize = 300;
 
 /// Names a reference may not have with `--trace`: its files would be another file of the trace.
 fn trace_name_taken(name: &str) -> bool {
-    matches!(name, "ours" | "mean" | "miss") || name.starts_with("rho-")
+    matches!(name, "ours" | "mean" | "miss" | "table") || name.starts_with("rho-") || name.starts_with("mapped-")
 }
 
 impl Default for How {
@@ -1139,22 +1289,38 @@ struct Request {
     accept_lean: bool,
     how: How,
     out: PathBuf,
+    /// MakeHuman reference bodies made from sliders (`--ref-mh`, `--sliders`), after the GLBs.
+    mh: Option<fictum::Ask>,
+    /// `--tapes`: MakeHuman's twenty tapes on each of them.
+    tapes: bool,
+    /// `--fit-survey`: a MakeHuman body fitted to the survey's means (nothing else is asked).
+    fit: Option<adaequatio::Ask>,
 }
 
 fn parse(mut args: cli::Args) -> Result<Request, String> {
+    let fit = adaequatio::parse(&mut args)?;
+    let mh = fictum::parse(&mut args, MAX_REFS, fit.is_some())?;
+    let tapes = args.flag("--tapes");
+    if tapes && mh.is_none() {
+        return Err("--tapes reads MakeHuman's tapes on a body made from sliders: give --ref-mh FOLDER --sliders ...".to_owned());
+    }
+    let mh_names: Vec<String> = mh.iter().flat_map(|a| a.bodies.iter().map(|(n, _)| n.clone())).collect();
     let which = args.value("--ours")?;
     let pct = parse_f64(args.value("--pct")?, "--pct", 1.0, 99.0)?;
     let build = parse_f64(args.value("--build")?, "--build", -3.0, 3.0)?;
+    let subdiv_given = args.has("--subdiv");
     let subdiv = args.number("--subdiv", 1)?;
     if subdiv > 2 {
         return Err(format!("--subdiv takes 0, 1 or 2, not {subdiv}"));
     }
     let refs: Vec<PathBuf> = args.values("--ref")?.into_iter().map(PathBuf::from).collect();
-    if refs.len() > MAX_REFS {
-        return Err(format!("--ref is given {} times; at most {MAX_REFS}", refs.len()));
+    // Every reference: the GLBs, then the bodies made from sliders.
+    let n_refs = refs.len() + mh_names.len();
+    if n_refs > MAX_REFS {
+        return Err(format!("--ref and --sliders are given {n_refs} times; at most {MAX_REFS}"));
     }
     for (i, p) in refs.iter().enumerate() {
-        if refs[..i].iter().any(|q| file_name_of(q) == file_name_of(p)) {
+        if refs[..i].iter().any(|q| file_name_of(q) == file_name_of(p)) || mh_names.contains(&file_name_of(p)) {
             return Err(format!("two references are named {:?}: each needs a name of its own", file_name_of(p)));
         }
     }
@@ -1215,23 +1381,74 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     let profile = args.flag("--profile").then_some(if from.is_some() || to.is_some() { span } else { head });
     let trace_on = args.flag("--trace");
     let credits = args.values("--credit")?;
+    let emit_rust = args.value("--emit-rust")?;
+    let check_rust = args.value("--check-rust")?;
     let out = args.value("--out")?.map(PathBuf::from).ok_or("--out DIR is needed")?;
     args.done()?;
+    if let Some(f) = fit {
+        let alone = which.is_none()
+            && pct.is_none()
+            && build.is_none()
+            && refs.is_empty()
+            && mesh.is_empty()
+            && up.is_none()
+            && turn.is_none()
+            && !accept_lean
+            && mh_names.is_empty()
+            && !tapes
+            && !trace_on
+            && credits.is_empty()
+            && emit_rust.is_none()
+            && check_rust.is_none()
+            && turning.is_none()
+            && profile.is_none()
+            && from.is_none()
+            && to.is_none()
+            && within_given.is_none()
+            && shape_given.is_none()
+            && !subdiv_given;
+        if mh.is_none() || !alone {
+            return Err("--fit-survey takes --ref-mh FOLDER and --out DIR (and --fit-run), and nothing of the board's: no --ours, --ref, --sliders, --tapes, --trace, --emit-rust, --check-rust, --turning, --profile, --from, --to, --within, --within-shape or --subdiv".to_owned());
+        }
+        let how = How::default();
+        return Ok(Request { ours: None, refs, mesh, up, turn, accept_lean, how, out, mh, tapes, fit: Some(f) });
+    }
     if !trace_on && !credits.is_empty() {
         return Err("--credit is for the trace: give --trace".to_owned());
     }
-    if trace_on && (which.is_none() || refs.is_empty()) {
+    if !trace_on && (emit_rust.is_some() || check_rust.is_some()) {
+        return Err("--emit-rust and --check-rust are for the trace: give --trace".to_owned());
+    }
+    let rust = match (emit_rust, check_rust) {
+        (Some(_), Some(_)) => return Err("give --emit-rust or --check-rust, not both".to_owned()),
+        (Some(p), None) => Some((RustMode::Emit, p)),
+        (None, Some(p)) => Some((RustMode::Check, p)),
+        (None, None) => None,
+    };
+    if let Some((_, p)) = &rust {
+        if p.is_empty() || p.chars().count() > MAX_RUST_PATH {
+            return Err(format!("--emit-rust and --check-rust take a path of 1 to {MAX_RUST_PATH} characters"));
+        }
+        if !matches!(which.as_deref(), Some("male" | "female")) {
+            return Err("--emit-rust and --check-rust write a sex's block: give --ours male or --ours female".to_owned());
+        }
+        if credits.len() != n_refs {
+            return Err("--emit-rust and --check-rust write each reference's credit: give one --credit a reference".to_owned());
+        }
+    }
+    let rust = rust.map(|(m, p)| (m, PathBuf::from(p)));
+    if trace_on && (which.is_none() || n_refs == 0) {
         return Err("--trace reads our body against references: give --ours and at least one --ref".to_owned());
     }
-    if credits.len() > refs.len() {
-        return Err(format!("--credit is given {} times for {} references: one a reference at most, in their order", credits.len(), refs.len()));
+    if credits.len() > n_refs {
+        return Err(format!("--credit is given {} times for {n_refs} references: one a reference at most, in their order", credits.len()));
     }
     if let Some(c) = credits.iter().find(|c| c.chars().count() > MAX_CREDIT || c.contains(['\n', '\r'])) {
         return Err(format!("--credit takes one line of at most {MAX_CREDIT} characters, not {} characters", c.chars().count()));
     }
     if trace_on {
-        if let Some(p) = refs.iter().find(|p| trace_name_taken(&file_name_of(p))) {
-            return Err(format!("with --trace a reference may not be named {:?} (its tables would be another file of the trace): rename it", file_name_of(p)));
+        if let Some(n) = refs.iter().map(|p| file_name_of(p)).chain(mh_names.iter().cloned()).find(|n| trace_name_taken(n)) {
+            return Err(format!("with --trace a reference may not be named {n:?} (its tables would be another file of the trace): rename it"));
         }
     }
     let trace = trace_on.then(|| {
@@ -1254,18 +1471,26 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
         if up.is_some() || turn.is_some() || accept_lean {
             cmd.push("(with --up, --turn or --accept-lean as given)".to_owned());
         }
+        if let Some(a) = &mh {
+            cmd.push(a.command());
+        }
         cmd.push("--out DIR".to_owned());
         TraceAsk {
+            which: which.clone().unwrap_or_default(),
+            files: refs.iter().map(file).collect(),
+            rust: rust.clone(),
             command: cmd.join(" "),
             refs: refs
                 .iter()
+                .map(file)
+                .chain(mh_names.iter().cloned())
                 .enumerate()
-                .map(|(i, p)| format!("reference {}: {}; {}", i + 1, file(p), credits.get(i).map_or_else(|| "credit: not given (--credit)".to_owned(), |c| format!("credit: {c}"))))
+                .map(|(i, n)| format!("reference {}: {n}; {}", i + 1, credits.get(i).map_or_else(|| "credit: not given (--credit)".to_owned(), |c| format!("credit: {c}"))))
                 .collect(),
         }
     });
     let how = How { from_ankles, span, within, turning, profile, trace };
-    if which.is_none() && refs.is_empty() {
+    if which.is_none() && n_refs == 0 {
         return Err("give --ours, --ref or both".to_owned());
     }
     if refs.is_empty() && (!mesh.is_empty() || up.is_some() || turn.is_some() || accept_lean) {
@@ -1274,16 +1499,16 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     if which.is_none() && (pct.is_some() || build.is_some()) {
         return Err("--pct and --build are for --ours".to_owned());
     }
-    if which.is_none() && refs.len() > 1 && how.turning.is_none() && how.profile.is_none() {
+    if which.is_none() && n_refs > 1 && how.turning.is_none() && how.profile.is_none() && !tapes {
         return Err("several --ref are an envelope round our body: give --ours too (or --turning or --profile, to read the first reference against the others)".to_owned());
     }
-    if how.from_ankles && (which.is_none() || refs.is_empty()) {
+    if how.from_ankles && (which.is_none() || n_refs == 0) {
         return Err("--from-ankles is for the envelope: give --ours and --ref".to_owned());
     }
-    if (within_given.is_some() || shape_given.is_some()) && (which.is_none() || refs.is_empty()) {
+    if (within_given.is_some() || shape_given.is_some()) && (which.is_none() || n_refs == 0) {
         return Err("--within and --within-shape are for the envelope: give --ours and --ref".to_owned());
     }
-    Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refs, mesh, up, turn, accept_lean, how, out })
+    Ok(Request { ours: which.map(|which| Ours { which, pct, build, subdiv: subdiv as u32 }), refs, mesh, up, turn, accept_lean, how, out, mh, tapes, fit: None })
 }
 
 fn model_of_ours(o: &Ours) -> Result<Model, String> {
@@ -1331,13 +1556,25 @@ pub fn main(args: cli::Args) -> i32 {
 
 fn run(req: &Request) -> Result<(), String> {
     std::fs::create_dir_all(&req.out).map_err(|e| format!("{}: {e}", req.out.display()))?;
+    if let (Some(f), Some(mh)) = (&req.fit, &req.mh) {
+        return adaequatio::run(f, &mh.dir, &req.out);
+    }
     let ours = req.ours.as_ref().map(model_of_ours).transpose()?;
     let refs = req
         .refs
         .iter()
         .map(|p| model_of_ref(p, &req.mesh, req.up, req.turn, req.accept_lean).map_err(|e| format!("{}: {e}", p.display())))
         .collect::<Result<Vec<Model>, String>>()?;
-    let (index, written) = write_all(ours.as_ref(), &refs, &req.how, &req.out)?;
+    let (refs, mh_written) = fictum::run(req, ours.as_ref(), refs)?;
+    if refs.is_empty() && ours.is_none() {
+        // --tapes alone on several bodies: no board is asked for.
+        for p in &mh_written {
+            println!("wrote {}", p.display());
+        }
+        return Ok(());
+    }
+    let (index, mut written) = write_all(ours.as_ref(), &refs, &req.how, &req.out)?;
+    written.extend(mh_written);
     print!("{index}");
     for p in &written {
         println!("wrote {}", p.display());
@@ -1707,7 +1944,7 @@ mod tests {
         assert!(a(&["--ours", "male", "--ref", "a.glb", "--trace", "--credit", &"c".repeat(MAX_CREDIT), "--out", "x"]).is_ok());
         assert!(a(&["--ours", "male", "--ref", "d/mean.glb", "--out", "x"]).is_ok(), "the name is free without --trace");
         // Written: our boxier trunk against two elliptical ones (the trace's own test figures).
-        use vestigium::tests::{body, breadth, super_rho};
+        use vestigium::tests::{body, breadth, seated_z, super_rho};
         let model = |fig: Figure, name: &str| {
             let axis = sectio::BodyAxis { ankles: [0.08, 0.0], head: [0.93, 0.0], lean_deg: 0.0 };
             let clay = pictura::clay(&fig);
@@ -1717,15 +1954,15 @@ mod tests {
         // Ours boxy and with no waist (narrowing all the way up): its waist is placed at the
         // references' share.
         let ours = model(body(&|y, t| { let r = super_rho(4.0, t); [(0.25 - 0.15 * y) * r * t.sin(), 0.10 * r * t.cos()] }), "ours male");
-        let refs = [model(body(&|y, t| [breadth(y) * t.sin(), 0.10 * t.cos()]), "m01"), model(body(&|y, t| [breadth(y) * t.sin(), 0.11 * t.cos()]), "f02")];
+        let refs = [model(body(&|y, t| [breadth(y) * t.sin(), seated_z(y, t, 0.10)]), "m01"), model(body(&|y, t| [breadth(y) * t.sin(), seated_z(y, t, 0.11)]), "f02")];
         let dir = std::env::temp_dir().join(format!("tabula-trace-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut written = Vec::new();
         let lines = write_trace(&ours, &refs, &ask, &dir, &mut written).unwrap();
         let names: Vec<String> = written.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        let want = ["trace-ours.tsv", "trace-rho-ours.tsv", "trace-m01.tsv", "trace-rho-m01.tsv", "trace-f02.tsv", "trace-rho-f02.tsv", "trace-mean.tsv", "trace-miss.tsv", "trace.txt", "trace-trunk.png"];
+        let want = ["trace-ours.tsv", "trace-rho-ours.tsv", "trace-m01.tsv", "trace-rho-m01.tsv", "trace-f02.tsv", "trace-rho-f02.tsv", "trace-mean.tsv", "trace-miss.tsv", "trace-dense-ours.tsv", "trace-dense-m01.tsv", "trace-dense-mapped-m01.tsv", "trace-dense-f02.tsv", "trace-dense-mapped-f02.tsv", "trace-dense-table.tsv", "trace-dense-miss.tsv", "trace-dense.png", "trace.txt", "trace-trunk.png"];
         assert_eq!(names, want);
-        for f in &want[..9] {
+        for f in want.iter().filter(|f| f.ends_with(".tsv") || f.ends_with(".txt")) {
             let text = std::fs::read_to_string(dir.join(f)).unwrap();
             let head: Vec<&str> = text.lines().filter(|l| l.starts_with('#')).collect();
             assert!(head.iter().any(|l| l.contains("command: tabula form-board --trace --ours male")), "{f}");
@@ -1741,6 +1978,98 @@ mod tests {
         assert!(line.contains(&format!("PLACED at the references' mean share {share:.3}")), "{line}");
         let waist: f64 = line.split("waist ").nth(1).unwrap()[..6].parse().unwrap();
         assert!((waist - (0.46 + share * 0.29)).abs() < 0.002, "{line}");
+        for want in ["DENSE TABLE", "the men's spread about their mean", "ours through the map", "OURS HAS NO SEAT BY THE RULE", "ours' miss against the table", "second armpit by the loops"] {
+            assert!(page.contains(want), "{want}: {page}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_trace_emits_its_rust_data_the_same_twice_and_check_refuses_one_changed_digit() {
+        let a = |v: &[&str]| parse(cli::Args::new(v.iter().map(|s| (*s).to_owned()).collect()));
+        let base = ["--ref", "C:/private/folder/m01.glb", "--ref", "D:/other/f02.glb", "--trace", "--credit", "MakeHuman (MPFB) body, CC0 1.0", "--credit", "MakeHuman (MPFB) body, CC0 1.0", "--out", "x"];
+        let with = |ours: &str, extra: &[&str]| {
+            let mut v = vec!["--ours", ours];
+            v.extend_from_slice(&base);
+            v.extend_from_slice(extra);
+            v.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>()
+        };
+        let ask_of = |ours: &str, extra: &[&str]| {
+            let v = with(ours, extra);
+            a(&v.iter().map(String::as_str).collect::<Vec<_>>()).unwrap().how.trace.unwrap()
+        };
+        let long = "p".repeat(MAX_RUST_PATH + 1);
+        for bad in [
+            vec!["--ours", "male", "--ref", "a.glb", "--emit-rust", "f.rs", "--out", "x"],
+            vec!["--ours", "male", "--ref", "a.glb", "--trace", "--emit-rust", "f.rs", "--out", "x"],
+            vec!["--ours", "anime", "--ref", "a.glb", "--trace", "--credit", "c", "--emit-rust", "f.rs", "--out", "x"],
+            vec!["--ours", "male", "--ref", "a.glb", "--trace", "--credit", "c", "--emit-rust", "f.rs", "--check-rust", "f.rs", "--out", "x"],
+            vec!["--ours", "male", "--ref", "a.glb", "--trace", "--credit", "c", "--emit-rust", &long, "--out", "x"],
+        ] {
+            assert!(a(&bad).is_err(), "{bad:?}");
+        }
+        use vestigium::tests::{body, breadth, seated_z};
+        let model = |fig: Figure, name: &str| {
+            let axis = sectio::BodyAxis { ankles: [0.08, 0.0], head: [0.93, 0.0], lean_deg: 0.0 };
+            let clay = pictura::clay(&fig);
+            let brought = Brought { fig, stature: 1.0, notes: Vec::new(), axis };
+            Model { label: name.to_owned(), about: format!("{name}, made in the test"), brought, clay, meshes: Vec::new(), joints: None, sex: None, name: name.to_owned() }
+        };
+        let ours = model(body(&|y, t| [breadth(y) * t.sin(), 0.09 * t.cos()]), "ours");
+        let refs = [model(body(&|y, t| [breadth(y) * t.sin(), seated_z(y, t, 0.10)]), "m01"), model(body(&|y, t| { let r = 1.0 + 0.04 * (3.0 * t).cos(); [breadth(y - 0.02) * r * t.sin(), seated_z(y, t, 0.11 * r)] }), "f02")];
+        let dir = std::env::temp_dir().join(format!("tabula-emit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |sub: &str, ask: &TraceAsk| {
+            let d = dir.join(sub);
+            std::fs::create_dir_all(&d).unwrap();
+            let mut written = Vec::new();
+            write_trace(&ours, &refs, ask, &d, &mut written).map(|notes| (notes, written))
+        };
+        let (f1, f2) = (dir.join("one").join("t.rs"), dir.join("two").join("t.rs"));
+        let (n1, w1) = run("one", &ask_of("male", &["--emit-rust", f1.to_str().unwrap()])).unwrap();
+        run("two", &ask_of("male", &["--emit-rust", f2.to_str().unwrap()])).unwrap();
+        assert!(w1.contains(&f1) && n1.iter().any(|l| l == "emit-rust: the male block written"), "{n1:?}");
+        let (t1, t2) = (std::fs::read(&f1).unwrap(), std::fs::read(&f2).unwrap());
+        assert_eq!(t1, t2, "a second run writes the same bytes");
+        let text = String::from_utf8(t1).unwrap();
+        assert!(text.starts_with("//! The trunk as traced from reference bodies (FORM_MEND T.1, 2.2 the fit step 0): GENERATED"), "{}", &text[..200]);
+        for want in ["LICENSE-MPFB-ASSETS-CC0.md", "MakeHuman (MPFB) body, CC0 1.0", "Anchor rule: crotch:", "Anchor rule: seat:", "// BEGIN male", "// END male", "// BEGIN female", "// not traced yet", "pub static WOMEN: Table = Table::UNTRACED;", "// reference 1: m01.glb; credit: MakeHuman (MPFB) body, CC0 1.0", "// generated by: tabula form-board --trace --ours male", "// m01: stature 1.0000 m", "// table: the men's table is the mean of m01, f02", "// the men's spread about their mean", "//   beta: mean ", "pub static MEN: Table = Table {", "    seat_f: 0.", "96 stations"] {
+            assert!(text.contains(want), "{want}");
+        }
+        assert!(!text.contains("private") && !text.contains(":/") && !text.contains("ours:"), "no folder, nothing of ours");
+        assert_eq!(text.matches("Station { b: ").count(), vestigium::densa::STATIONS, "one table, its 96 stations");
+        // Each station's rho has 144 numbers of five decimals; b, d, beta six.
+        let first = text.lines().find(|l| l.contains("Station { b: ")).unwrap();
+        let rho: Vec<&str> = first.split("rho: [").nth(1).unwrap().trim_end_matches(" },").trim_end_matches(']').split(", ").collect();
+        assert_eq!(rho.len(), vestigium::densa::ANGLES);
+        assert!(rho.iter().all(|r| r.split('.').nth(1).unwrap().len() == 5), "{first}");
+        let field = |l: &str, name: &str| -> f64 { l.split(&format!("{name}: ")).nth(1).unwrap().split([',', ' ']).next().unwrap().parse().unwrap() };
+        // Both references stand with their loop's middle on the axis: half the depth behind it.
+        assert!((field(first, "beta") - 0.5).abs() < 0.05, "{first}");
+        // The half-breadth (about 0.16 at the crotch) and the half-depth (about 0.105) each as itself.
+        assert!(field(first, "b") > 0.15 && (0.09..0.12).contains(&field(first, "d")), "{first}");
+        assert!(text.contains("// table: flagged stations: "), "the flagged stations said above the block");
+        let seat = field(&text, "seat_f");
+        assert!(seat > 0.1 && seat < 0.3, "the seat at 0.52, (0.52 - 0.46) / 0.29 of the way: {seat}");
+        // The woman's block is written beside the man's, which is kept to the byte.
+        run("one", &ask_of("female", &["--emit-rust", f1.to_str().unwrap()])).unwrap();
+        let both = std::fs::read_to_string(&f1).unwrap();
+        let male = |t: &str| t[t.find("// BEGIN male").unwrap()..t.find("// END male").unwrap()].to_owned();
+        assert_eq!(male(&both), male(&text));
+        assert!(both.contains("// generated by: tabula form-board --trace --ours female") && !both.contains("not traced yet"));
+        // The check: the file as written passes; one digit of the woman's block changed fails,
+        // naming the line (a run checks its own sex's block and the header).
+        let (n, _) = run("three", &ask_of("female", &["--check-rust", f1.to_str().unwrap()])).unwrap();
+        assert!(n.iter().any(|l| l.starts_with("check-rust: ")), "{n:?}");
+        let i = both.rfind("beta: 0.").unwrap() + 9;
+        assert!(i > both.find("// BEGIN female").unwrap());
+        let digit = both.as_bytes()[i];
+        let mut seeded = both.clone().into_bytes();
+        seeded[i] = if digit == b'9' { b'8' } else { digit + 1 };
+        std::fs::write(&f1, &seeded).unwrap();
+        let e = run("four", &ask_of("female", &["--check-rust", f1.to_str().unwrap()])).unwrap_err();
+        assert!(e.contains("differs from a fresh trace at line"), "{e}");
+        assert!(run("five", &ask_of("male", &["--check-rust", dir.join("none.rs").to_str().unwrap()])).unwrap_err().contains("cannot be read"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

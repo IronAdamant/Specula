@@ -627,6 +627,7 @@ pub mod junctura;
 pub mod manus;
 pub mod pes;
 pub mod plan_data;
+pub mod vestigium;
 
 /// Why the person's plan was not made: the face's numbers, the fingers' or the toes'.
 #[derive(Clone, Debug, PartialEq)]
