@@ -22,6 +22,9 @@ pub struct Inspected {
     pub gonion: u32,
     pub ear_box: [f64; 6],
     pub nostril_rim: Vec<u32>,
+    /// The rim is an ESTIMATE: its line's comment starts with `ESTIMATE` (no loop met the rule;
+    /// its numbers are printed and the run goes on, where otherwise a failed check stops it).
+    pub rim_estimate: bool,
     pub text: String,
 }
 
@@ -38,8 +41,10 @@ impl Inspected {
     pub fn parse_for(text: &str, skin: u32) -> Result<Inspected, String> {
         let mut out = Inspected { text: text.to_owned(), ..Inspected::default() };
         let mut seen = BTreeSet::new();
-        for line in text.lines() {
-            let line = line.split('#').next().unwrap_or("").trim();
+        for whole in text.lines() {
+            let mut halves = whole.splitn(2, '#');
+            let line = halves.next().unwrap_or("").trim();
+            let said = halves.next().unwrap_or("").trim();
             if line.is_empty() {
                 continue;
             }
@@ -65,7 +70,10 @@ impl Inspected {
                         out.ear_box[k] = v;
                     }
                 }
-                "nostril_rim_l" if (3..=MAX_RIM).contains(&rest.len()) => out.nostril_rim = rest.iter().map(|s| vertex(s)).collect::<Result<_, _>>()?,
+                "nostril_rim_l" if (3..=MAX_RIM).contains(&rest.len()) => {
+                    out.nostril_rim = rest.iter().map(|s| vertex(s)).collect::<Result<_, _>>()?;
+                    out.rim_estimate = said.starts_with("ESTIMATE");
+                }
                 _ => return Err(format!("inspection: the line {line:?} is not tragion_l V, gonion_l V, ear_box_l X0 X1 Y0 Y1 Z0 Z1 or nostril_rim_l V V V ... (3 to {MAX_RIM})")),
             }
             seen.insert(key.to_owned());
@@ -628,7 +636,21 @@ pub fn rest(p: Prepared, ins: Option<Inspected>, out: &Path, emit: &Path, log: &
     let Some(ins) = ins else {
         return Err("no --inspect file: the aids to choose the tragion, the gonion, the ear's box and the nostril's rim are drawn; the run stops before the points".to_owned());
     };
-    let rim = mensurae::rim_check(&p.r.nb, &p.r.pos, p.r.skin, &mensurae::normals(&s0), &ins.nostril_rim, log)?;
+    let rim = if ins.rim_estimate {
+        let r = mensurae::rim_numbers(&p.r.nb, &p.r.pos, p.r.skin, &mensurae::normals(&s0), &ins.nostril_rim)?;
+        log.say(format!(
+            "the nostril's rim: ESTIMATE, by inspection: no loop met the rule; {} vertices, a closed chain of edges; every normal within {:.1} deg of straight down (bar 60: {}); the tube inside it {} vertices, {:.1} mm deep above the rim's mean height (bar more than 5: {})",
+            ins.nostril_rim.len(),
+            r.worst_deg,
+            if r.worst_deg <= 60.0 { "met" } else { "not met" },
+            r.tube,
+            r.depth * 1e3,
+            if r.depth > 0.005 { "met" } else { "not met" }
+        ));
+        r
+    } else {
+        mensurae::rim_check(&p.r.nb, &p.r.pos, p.r.skin, &mensurae::normals(&s0), &ins.nostril_rim, log)?
+    };
     log.say("step 5, the points (the reference as read):".to_owned());
     let f0 = find(&p, &s0, &ins, log)?;
     log.say("step 6, the pose:".to_owned());
@@ -704,6 +726,20 @@ mod tests {
             tris.push([top, at(rows - 1, j), at(rows - 1, j + 1)]);
         }
         (pos, tris)
+    }
+
+    #[test]
+    fn the_rim_is_an_estimate_only_where_its_line_says_so() {
+        let lines = "tragion_l 1\ngonion_l 2\near_box_l 0 1 0 1 0 1\n";
+        let plain = Inspected::parse_for(&format!("{lines}nostril_rim_l 3 4 5 # the outermost loop\n"), 10).unwrap();
+        assert!(!plain.rim_estimate);
+        assert_eq!(plain.nostril_rim, vec![3, 4, 5]);
+        let est = Inspected::parse_for(&format!("{lines}nostril_rim_l 3 4 5 # ESTIMATE, by inspection: no loop met the rule\n"), 10).unwrap();
+        assert!(est.rim_estimate);
+        assert_eq!(est.nostril_rim, vec![3, 4, 5]);
+        // The word elsewhere in a comment, or on another line, makes no estimate.
+        let other = Inspected::parse_for(&format!("# ESTIMATE\n{lines}nostril_rim_l 3 4 5 # not an ESTIMATE\n"), 10).unwrap();
+        assert!(!other.rim_estimate);
     }
 
     #[test]

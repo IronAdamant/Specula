@@ -195,6 +195,72 @@ pub fn tube_end(p: &Prepared, n: &[V3]) -> Result<u32, String> {
         .ok_or_else(|| "no skin vertex within 25 mm of the file's 35 faces down".to_owned())
 }
 
+/// The straight edge loops about the tube's end that could be the nostril's rim, for the aid
+/// only (the rim itself is chosen by inspection). Seeds: the vertices on the shortest path from
+/// the tube's end `apex` to the file's 35 (`v35`), the end left out. From each seed, along each
+/// of its edges, the walk goes straight on through the quads: at a vertex of four edges reached
+/// along `v`-`w`, to the neighbour of `w` that shares no quad with that edge; it stops at a
+/// vertex of another count of edges, at a repeat, or past 400 vertices. A walk back at its seed
+/// is a loop. Loops are kept once each (by their sorted vertices) and only where
+/// `rim_numbers` takes them and the tube inside is deeper than the rim; in the order found.
+fn candidate_rims(p: &Prepared, nrm: &[V3], apex: u32, v35: u32) -> Vec<(Vec<u32>, Rim)> {
+    let nb = &p.r.nb;
+    let mut of: Vec<Vec<usize>> = vec![Vec::new(); nb.len()];
+    for (k, q) in p.r.quads.iter().enumerate() {
+        for &v in q {
+            if let Some(o) = of.get_mut(v as usize) {
+                o.push(k);
+            }
+        }
+    }
+    // Whether some quad holds the edge `a`-`b` and the vertex `c`.
+    let share = |a: u32, b: u32, c: u32| of[b as usize].iter().any(|&k| p.r.quads[k].contains(&a) && p.r.quads[k].contains(&c));
+    let straight = |v: u32, w: u32| -> Option<u32> {
+        let around = &nb[w as usize];
+        if around.len() != 4 {
+            return None;
+        }
+        let on: Vec<u32> = around.iter().copied().filter(|&u| u != v && !share(v, w, u)).collect();
+        (on.len() == 1).then(|| on[0])
+    };
+    let seeds = textura::shortest(&p.r.pos, nb, apex, v35).unwrap_or_default();
+    let mut kept: std::collections::BTreeSet<Vec<u32>> = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for &s in seeds.iter().filter(|&&s| s != apex) {
+        for &d in &nb[s as usize] {
+            let mut lp = vec![s];
+            let (mut v, mut w) = (s, d);
+            let closed = loop {
+                if w == s {
+                    break true;
+                }
+                if lp.len() > 400 || lp.contains(&w) {
+                    break false;
+                }
+                lp.push(w);
+                match straight(v, w) {
+                    Some(u) => (v, w) = (w, u),
+                    None => break false,
+                }
+            };
+            if !closed || lp.len() < 3 {
+                continue;
+            }
+            let mut key = lp.clone();
+            key.sort_unstable();
+            if !kept.insert(key) {
+                continue;
+            }
+            if let Ok(r) = super::mensurae::rim_numbers(nb, &p.r.pos, p.r.skin, nrm, &lp) {
+                if r.depth > 0.0 {
+                    out.push((lp, r));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The aids to choose the points by inspection on (C.2 step 5 and step 3's rim): close views of
 /// the dense skin with the reference's vertex numbers, for the ear from the side and from behind,
 /// the jaw's angle from the side, and the nostril from below with the rings of edges about the
@@ -250,6 +316,19 @@ pub fn aids(p: &Prepared, s: &Surf, ins: Option<&Inspected>, out: &Path, log: &m
         }
     }, &f)?;
     names.push((f, n, "the ear from behind (-z), 22 px a mm, the grid every 5 mm (x across, y up)"));
+    // The ear's front from the front (-z), on slabs of the skin in depth (file frame, within 40 mm
+    // of the ear's centre): the slab's outline on the right is how far out (x) the skin stands
+    // at each height there, so a flap (the tragus) and a notch above it show as outline.
+    for (z0, z1) in [(0.004, 0.007), (0.0065, 0.0095), (0.008, 0.011), (0.013, 0.017)] {
+        let slab = pictura::clay(&super::super::sectio::Figure {
+            positions: pos.clone(),
+            tris: s.tris.iter().copied().filter(|t| t.iter().all(|&v| dist(pos[v as usize], ear_c) < 0.040 && (z0..=z1).contains(&pos[v as usize][2]))).collect(),
+        });
+        let front = camera(x, y, [ear_c[0], ear_c[1], ear_c[2] + 0.2], 22_000.0, 1500, 1500);
+        let f = out.join(format!("aid-ear-front-z{:.1}-{:.1}.png", z0 * 1e3, z1 * 1e3));
+        let n = aid(&slab, s, p, &front, 0.005, &[(0, "x"), (1, "y")], &|cv, _| ins_marks(cv, false), &f)?;
+        names.push((f, n, "the ear's front from the front (-z) on a slab of the skin in depth (the file's z in the name, mm), 22 px a mm, the grid every 5 mm (x across, y up): the outline on the right is how far out the skin stands"));
+    }
     let nrm = super::mensurae::normals(s);
     // Where the skin's normal turns to face 30 deg below level (red) and 30 deg toward the back
     // (green), on the left side (x > 30 mm): the jaw's lower edge and the ramus's back.
@@ -291,12 +370,15 @@ pub fn aids(p: &Prepared, s: &Surf, ins: Option<&Inspected>, out: &Path, log: &m
     let loops = candidate_rims(p, &nrm, apex, p.marks.get(35).map_err(|e| e.to_string())?);
     for (k, (l, r)) in loops.iter().enumerate() {
         log.say(format!(
-            "  candidate rim {k}: {} vertices ({}); its normals at most {:.1} deg from straight down; the tube inside it {} vertices, {:.1} mm deep",
+            "  candidate rim c{k}: {} vertices ({}); its normals at most {:.1} deg from straight down; the tube inside it {} vertices, {:.1} mm deep; its mean height y {:.2} mm, its mean distance from the tube's end {:.2} mm; rule (60 deg, more than 5 mm): {}",
             l.len(),
             l.iter().map(u32::to_string).collect::<Vec<_>>().join(" "),
             r.worst_deg,
             r.tube,
-            r.depth * 1e3
+            r.depth * 1e3,
+            l.iter().map(|&v| p.r.pos[v as usize][1]).sum::<f64>() / l.len() as f64 * 1e3,
+            l.iter().map(|&v| dist(p.r.pos[v as usize], p.r.pos[apex as usize])).sum::<f64>() / l.len() as f64 * 1e3,
+            if r.worst_deg <= 60.0 && r.depth > 0.005 { "passes" } else { "fails" }
         ));
     }
     let (m33, m35) = (m(33)?, m(35)?);
@@ -335,6 +417,18 @@ pub fn aids(p: &Prepared, s: &Surf, ins: Option<&Inspected>, out: &Path, log: &m
             }
         }
         let q = cv.at(pos[apex as usize]);
+        // The candidate rims, thick, each labelled `c{k}` at its vertex furthest out in +x.
+        for (k, (l, _)) in loops.iter().enumerate() {
+            let ink = RING_INK[(k + 3) % RING_INK.len()];
+            for j in 0..l.len() {
+                let (a, b) = (l[j], l[(j + 1) % l.len()]);
+                cv.line(cv.at(pos[a as usize]), cv.at(pos[b as usize]), 4, ink);
+            }
+            if let Some(&far) = l.iter().max_by(|&&a, &&b| pos[a as usize][0].total_cmp(&pos[b as usize][0])) {
+                let f = cv.at(pos[far as usize]);
+                cv.label([f[0] + 6.0, f[1] - 8.0], &format!("c{k}"), ink, true);
+            }
+        }
         cv.dot(q, 7, CHOSEN);
         if let Some(i) = ins {
             let r = &i.nostril_rim;
