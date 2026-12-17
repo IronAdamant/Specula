@@ -556,8 +556,8 @@ impl<'a> Sections<'a> {
         let mut sec = Sections { pos, tris, span, lo, step, buckets: vec![Vec::new(); n] };
         for i in 0..tris.len() {
             let (k0, k1) = (sec.bucket(sec.span[i][0]), sec.bucket(sec.span[i][1]));
-            for k in k0..=k1 {
-                sec.buckets[k].push(i);
+            for b in &mut sec.buckets[k0..=k1] {
+                b.push(i);
             }
         }
         sec

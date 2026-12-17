@@ -670,6 +670,10 @@ fn landmarks_out_of_order_are_not_in_order() {
     }
 }
 
+/// One body at one level in [`TOOL`]: its label, the level, the crotch and the armpit (shares of
+/// stature) and the axis at two stations (`[h, zc_axis]`).
+type ToolRow = (&'static str, u32, f64, f64, [[f64; 2]; 2]);
+
 /// The looking tool's anchors (crotch and armpit, shares of the figure's stature to 4 places)
 /// and its body's axis read at two stations (`h`, and the box's middle less the axis there,
 /// `zc_axis`, both shares of stature to 5 places), from `trace-ours.tsv` of these runs:
@@ -682,7 +686,7 @@ fn landmarks_out_of_order_are_not_in_order() {
 ///   builds `Body::build` gives the lean bodies of `four_bodies` (at `a8cb6de7`).
 ///
 /// With the stage off the four bodies are bit for bit the same at both tips.
-const TOOL: [(&str, u32, f64, f64, [[f64; 2]; 2]); 8] = [
+const TOOL: [ToolRow; 8] = [
     ("man", 1, 0.4821, 0.7573, [[0.48905, -0.00451], [0.74706, 0.00366]]),
     ("man", 2, 0.4826, 0.7582, [[0.48957, -0.00455], [0.74787, 0.00378]]),
     ("woman", 1, 0.4808, 0.7629, [[0.49052, -0.00390], [0.75497, -0.00212]]),
