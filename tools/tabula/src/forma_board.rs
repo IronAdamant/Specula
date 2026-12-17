@@ -19,6 +19,7 @@
 //! `--emit-rust` writes as Rust data for `specula-model`, references named by file name only.
 
 mod adaequatio;
+pub mod articulus;
 mod delineatio;
 mod fictum;
 mod flexus;
@@ -561,6 +562,11 @@ fn joints_of(man: &Homo, fig: &Figure, lm: &homo::caput::HeadLandmarks) -> Resul
 
 /// Our body, built through `homo::forma`, with eyes, what it is, and where its joints are.
 fn build_ours(o: &Ours) -> Result<(Figure, String, involucrum::Joints), String> {
+    build_ours_with_man(o).map(|(fig, about, joints, _)| (fig, about, joints))
+}
+
+/// [`build_ours`], and the body it was built from (its skeleton's joints in the mesh's place).
+fn build_ours_with_man(o: &Ours) -> Result<(Figure, String, involucrum::Joints, Homo), String> {
     let (sex, anime) = match o.which.as_str() {
         "male" => (Sex::Male, false),
         "female" => (Sex::Female, false),
@@ -601,7 +607,7 @@ fn build_ours(o: &Ours) -> Result<(Figure, String, involucrum::Joints), String> 
         fig.tris.len()
     );
     let joints = joints_of(&man, &fig, &built.head_landmarks)?;
-    Ok((fig, about, joints))
+    Ok((fig, about, joints, man))
 }
 
 /// A model ready to look at: brought to the convention, its clay and what it is.
