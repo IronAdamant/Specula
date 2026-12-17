@@ -744,7 +744,10 @@ mod tests {
     fn half_breadth(y: f64) -> f64 {
         0.10 + 0.10 * (y - 0.46)
     }
-    const HALF_DEPTH: f64 = 0.09;
+    /// Its half-depth at `y`: deepening upward at another rate.
+    fn half_depth(y: f64) -> f64 {
+        0.08 + 0.05 * (y - 0.46)
+    }
     const P: f64 = 3.0;
     const HEIGHTS3: [f64; 3] = [0.50, 0.62, 0.80];
 
@@ -764,20 +767,28 @@ mod tests {
     fn a_superellipse_trunk_reads_its_closed_form_breadth_depth_and_tape_at_each_height() {
         let fig = standing(144, &|y, t| {
             let r = super_rho(P, t);
-            [half_breadth(y) * r * t.sin(), HALF_DEPTH * r * t.cos()]
+            [half_breadth(y) * r * t.sin(), half_depth(y) * r * t.cos()]
         });
         let r = read(&fig, 1.0, &HEIGHTS3).unwrap();
-        for (k, (name, level, kind)) in MEASURES.iter().enumerate() {
-            let (b, d) = (half_breadth(HEIGHTS3[*level]), HALF_DEPTH);
-            let want = match kind {
-                Kind::Breadth => 2.0 * b,
-                Kind::Depth => 2.0 * d,
-                Kind::Tape => super_length(b, d),
-            };
-            assert!(((r.values[k] - want) / want).abs() < 1e-3, "{name}: {} against {want}", r.values[k]);
+        // Each measure's height and what it is, written here apart from MEASURES: the hip and the
+        // buttock at the first height, the waist at the second, the chest at the third.
+        let (b, d) = (|y: f64| half_breadth(y), |y: f64| half_depth(y));
+        let want: [(&str, f64); 8] = [
+            ("hip_breadth", 2.0 * b(0.50)),
+            ("buttock_depth", 2.0 * d(0.50)),
+            ("buttock_circumference", super_length(b(0.50), d(0.50))),
+            ("waist_breadth", 2.0 * b(0.62)),
+            ("waist_depth", 2.0 * d(0.62)),
+            ("waist_circumference", super_length(b(0.62), d(0.62))),
+            ("chest_depth", 2.0 * d(0.80)),
+            ("chest_circumference", super_length(b(0.80), d(0.80))),
+        ];
+        for (k, (name, w)) in want.iter().enumerate() {
+            assert_eq!(MEASURES[k].0, *name);
+            assert!(((r.values[k] - w) / w).abs() < 1e-3, "{name}: {} against {w}", r.values[k]);
         }
         for (k, g) in r.girths.iter().enumerate() {
-            let (b, d) = (half_breadth(HEIGHTS3[k]), HALF_DEPTH);
+            let (b, d) = (half_breadth(HEIGHTS3[k]), half_depth(HEIGHTS3[k]));
             let want = super_length(b, d) / vestigium::ellipse_perimeter(b, d);
             assert!((g.fullness - want).abs() < 1e-3 && want > 1.04, "fullness {} against {want}", g.fullness);
             assert!((g.y - HEIGHTS3[k]).abs() < 1e-12);
