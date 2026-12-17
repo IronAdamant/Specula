@@ -940,7 +940,8 @@ mod tests {
     /// The checked values of the landmark map, the same table in the model's reader's tests:
     /// knots (x, y), then (v, the map at v). Worked by hand from the module's rule (`awk` in the
     /// builder's scratch, not this code).
-    pub const CHECKED: [(&[f64], &[f64], &[(f64, f64)], &[f64]); 4] = [
+    pub type Checked = (&'static [f64], &'static [f64], &'static [(f64, f64)], &'static [f64]);
+    pub const CHECKED: [Checked; 4] = [
         (&[0.0, 0.09, 0.527, 1.0], &[0.0, 0.18, 0.6, 1.0], &[(0.045, 0.0986716), (0.3, 0.4102546), (0.8, 0.8375384)], &[2.1774215, 1.4066164, 0.9004534, 0.7856665]),
         (&[0.0, 0.2, 1.0], &[0.0, 0.2, 1.0], &[(0.1, 0.1), (0.5, 0.5), (0.9, 0.9)], &[1.0, 1.0, 1.0]),
         (&[0.0, 0.12, 0.5, 1.0], &[0.0, 0.18, 0.62, 1.0], &[(0.06, 0.0936803), (0.31, 0.4194914), (0.75, 0.8345304)], &[1.5821053, 1.336754, 0.9264091, 0.5339234]),

@@ -293,7 +293,8 @@ mod tests {
     /// The checked values of the landmark map, the same table as in the tool's tests
     /// (`tools/tabula`, `forma_board/vestigium/densa.rs`): knots (x, y), then (v, the map at v),
     /// then the slopes at the knots. Worked apart from both codes (`awk`, in the builder's scratch).
-    const CHECKED: [(&[f64], &[f64], &[(f64, f64)], &[f64]); 4] = [
+    type Checked = (&'static [f64], &'static [f64], &'static [(f64, f64)], &'static [f64]);
+    const CHECKED: [Checked; 4] = [
         (&[0.0, 0.09, 0.527, 1.0], &[0.0, 0.18, 0.6, 1.0], &[(0.045, 0.0986716), (0.3, 0.4102546), (0.8, 0.8375384)], &[2.1774215, 1.4066164, 0.9004534, 0.7856665]),
         (&[0.0, 0.2, 1.0], &[0.0, 0.2, 1.0], &[(0.1, 0.1), (0.5, 0.5), (0.9, 0.9)], &[1.0, 1.0, 1.0]),
         (&[0.0, 0.12, 0.5, 1.0], &[0.0, 0.18, 0.62, 1.0], &[(0.06, 0.0936803), (0.31, 0.4194914), (0.75, 0.8345304)], &[1.5821053, 1.336754, 0.9264091, 0.5339234]),
@@ -408,11 +409,11 @@ mod tests {
             let s = &t.stations[i];
             assert_eq!(half_sizes(&t, f), (s.b, s.d));
             assert_eq!(beta(&t, f), s.beta);
-            for j in 0..ANGLES {
+            for (j, want) in s.rho.iter().enumerate() {
                 let th = TAU * j as f64 / ANGLES as f64;
-                assert!((rho(&t, f, th) - s.rho[j]).abs() < 1e-12, "{i} {j}");
+                assert!((rho(&t, f, th) - want).abs() < 1e-12, "{i} {j}");
                 // By the turn and the body's symmetry.
-                assert!((rho(&t, f, th - TAU) - s.rho[j]).abs() < 1e-12 && (rho(&t, f, -th) - s.rho[j]).abs() < 1e-12, "{i} {j}");
+                assert!((rho(&t, f, th - TAU) - want).abs() < 1e-12 && (rho(&t, f, -th) - want).abs() < 1e-12, "{i} {j}");
             }
         }
         // Between two angles: linear.
