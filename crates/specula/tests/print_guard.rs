@@ -69,7 +69,9 @@ const ALLOWED: [(&str, usize); 70] = [
     // `Watchdog`'s "hung: .." line, written to stderr just before it aborts a hung test: the
     // harness captures a panic's message and the abort loses it, and no trace sink outlives it.
     ("crates/specula-core/src/lib.rs", 1),
-    ("crates/specula-core/src/png.rs", 2),
+    // (And one test's line: the real interlaced file it was named decoded to this size with
+    // this many clear pixels, or "skipped" when no file is named: AGENTS.md rule 7.)
+    ("crates/specula-core/src/png.rs", 3),
     ("crates/specula-core/src/profile.rs", 1),
     ("crates/specula-gpu/src/backend/vulkan/gpu.rs", 10),
     ("crates/specula-gpu/src/backend/vulkan/idbuffer_vk.rs", 4),
