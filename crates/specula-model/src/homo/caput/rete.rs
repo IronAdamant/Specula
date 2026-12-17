@@ -2460,8 +2460,8 @@ mod tests {
             let fit = built.fit.expect("the form is fitted");
             let e = 0.002 * lm.face_scale;
             let mut checked = 0;
-            for r in R_MENTON..R_MENTON + 20 {
-                let p = built.grid[r][0];
+            for (r, row) in built.grid.iter().enumerate().skip(R_MENTON).take(20) {
+                let p = row[0];
                 let at = |dx: f64| fit.at([p[0] + dx, p[1], p[2]]);
                 let (f0, fp, fm, fh) = (at(0.0), at(e), at(-e), at(0.5 * e));
                 assert!(f0[0].abs() < 1e-12, "{name}: row {r}: the fit adds {:.3e} m to x on the midline", f0[0]);
