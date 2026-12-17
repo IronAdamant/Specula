@@ -38,6 +38,23 @@ pub struct Rim {
 /// The check on the skin's edges `nb` and places `pos` (the first `skin` vertices), with each
 /// vertex's normal `n` (the skin's outside).
 pub fn rim_check(nb: &[Vec<u32>], pos: &[V3], skin: u32, n: &[V3], rim: &[u32], log: &mut Log) -> Result<Rim, String> {
+    let r = rim_numbers(nb, pos, skin, n, rim)?;
+    log.say(format!(
+        "the nostril's rim (by inspection): {} vertices, a closed chain of edges; every normal within {:.1} deg of straight down (bar 60); the tube inside it {} vertices, {:.1} mm deep above the rim's mean height (bar more than 5)",
+        rim.len(),
+        r.worst_deg,
+        r.tube,
+        r.depth * 1e3
+    ));
+    if r.worst_deg > 60.0 || r.depth <= 0.005 {
+        return Err("the nostril's rim (by inspection) fails its check".to_owned());
+    }
+    Ok(r)
+}
+
+/// The rim's numbers, with no bar: refused only where it is no closed chain of edges or does
+/// not part the skin in two.
+pub fn rim_numbers(nb: &[Vec<u32>], pos: &[V3], skin: u32, n: &[V3], rim: &[u32]) -> Result<Rim, String> {
     for k in 0..rim.len() {
         let (a, b) = (rim[k], rim[(k + 1) % rim.len()]);
         if !nb[a as usize].contains(&b) {
@@ -74,18 +91,7 @@ pub fn rim_check(nb: &[Vec<u32>], pos: &[V3], skin: u32, n: &[V3], rim: &[u32], 
     let tube = (0..sizes.len()).min_by_key(|&k| sizes[k]).unwrap_or(0) as u32;
     let rim_y = rim.iter().map(|&v| pos[v as usize][1]).sum::<f64>() / rim.len() as f64;
     let depth = (0..skin).filter(|&v| part[v as usize] == tube).map(|v| pos[v as usize][1] - rim_y).fold(0.0, f64::max);
-    let r = Rim { worst_deg, depth, tube: sizes[tube as usize] };
-    log.say(format!(
-        "the nostril's rim (by inspection): {} vertices, a closed chain of edges; every normal within {:.1} deg of straight down (bar 60); the tube inside it {} vertices, {:.1} mm deep above the rim's mean height (bar more than 5)",
-        rim.len(),
-        r.worst_deg,
-        r.tube,
-        r.depth * 1e3
-    ));
-    if r.worst_deg > 60.0 || r.depth <= 0.005 {
-        return Err("the nostril's rim (by inspection) fails its check".to_owned());
-    }
-    Ok(r)
+    Ok(Rim { worst_deg, depth, tube: sizes[tube as usize] })
 }
 
 /// The eyeball's fit (step 8).
