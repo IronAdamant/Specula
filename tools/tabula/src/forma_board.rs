@@ -989,6 +989,81 @@ fn write_profile(measured: &Model, refs: &[Model], span: sectio::Span, dir: &Pat
     Ok(vec![format!("profile: {}", profilum::first_line(&rows, &measured.label, refs.len()))])
 }
 
+/// What the dense table's part of a trace gives back: the page's section, the lines said above the
+/// emitted block, and the table.
+struct DenseOut {
+    page: String,
+    lines: Vec<String>,
+    table: vestigium::densa::Table,
+}
+
+/// The dense table (FORM_MEND 2.2, the fit, step 0): every body cut at 96 stations by 144 angles
+/// (`trace-dense-NAME.tsv`, the men also through their alignment, `trace-dense-mapped-NAME.tsv`),
+/// the table (`--ours male`: the references' mean aligned through crotch, seat and armpit;
+/// `--ours female`: the first reference's own; `trace-dense-table.tsv`), ours against it through
+/// the landmark map and at plain fractions (`trace-dense-miss.tsv`) and the sheet
+/// (`trace-dense.png`).
+#[allow(clippy::too_many_arguments, reason = "the trace's own parts, passed through once")]
+fn write_dense(ours: &Model, ot: &vestigium::Trace, refs: &[Model], rts: &[vestigium::Trace], ask: &TraceAsk, head: &[String], dir: &Path, written: &mut Vec<PathBuf>) -> Result<DenseOut, String> {
+    use vestigium::densa;
+    let cut = |m: &Model, t: &vestigium::Trace| densa::dense(&m.brought.fig, m.brought.stature, &m.brought.axis, t.anchors, &|f| f).map_err(|e| format!("the dense cut of {}: {e}", m.label));
+    let ours_d = cut(ours, ot)?;
+    let own = refs.iter().zip(rts).map(|(r, t)| cut(r, t)).collect::<Result<Vec<_>, _>>()?;
+    let names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
+    let (table, men, how) = if ask.which == "female" {
+        let t = densa::own_table(&own[0]).map_err(|e| format!("the women's table ({}): {e}", refs[0].label))?;
+        (t, None, format!("the women's table is {}'s own (the first reference), cut at its own plain fractions; {} kept as tables for later (their TSVs), not in the table", names[0], if names.len() > 1 { names[1..].join(", ") } else { "no other".to_owned() }))
+    } else {
+        let bodies: Vec<densa::Body> = refs.iter().zip(rts).map(|(r, t)| densa::Body { fig: &r.brought.fig, stature: r.brought.stature, axis: &r.brought.axis, anchors: t.anchors }).collect();
+        let m = densa::men(&bodies)?;
+        (m.table.clone(), Some(m), format!("the men's table is the mean of {}, each cut through the landmark map through crotch, seat and armpit, the mean loop normalised by its own box again, b, d and beta plain means, the waist found on the mean's b by the rule", names.join(", ")))
+    };
+    let with = |m: &Model, a: &vestigium::Anchors| {
+        let mut h = head.to_vec();
+        h.push(format!("this file: {}: {}", m.label, m.about));
+        h.push(vestigium::armpit_loops_said(a, m.brought.stature));
+        h
+    };
+    write_text(dir.join("trace-dense-ours.tsv"), &densa::dense_tsv(&ours_d, &with(ours, &ot.anchors)), written)?;
+    for (i, (r, d)) in refs.iter().zip(&own).enumerate() {
+        write_text(dir.join(format!("trace-dense-{}.tsv", r.name)), &densa::dense_tsv(d, &with(r, &d.anchors)), written)?;
+        if let Some(m) = &men {
+            write_text(dir.join(format!("trace-dense-mapped-{}.tsv", r.name)), &densa::dense_tsv(&m.mapped[i], &with(r, &d.anchors)), written)?;
+        }
+    }
+    let mut th = head.to_vec();
+    th.push(format!("this file: the table: {how}"));
+    write_text(dir.join("trace-dense-table.tsv"), &densa::table_tsv(&table, &th), written)?;
+    let labels: Vec<String> = refs.iter().map(|r| r.label.clone()).collect();
+    let pairs: Vec<(&str, &densa::Dense)> = labels.iter().map(String::as_str).zip(&own).collect();
+    let ask_page = densa::PageAsk {
+        ours_label: &ours.label,
+        ours: &ours_d,
+        table: &table,
+        how: &how,
+        refs: &pairs,
+        men: men.as_ref(),
+        bulge_of: (ask.which == "female").then(|| (labels[0].as_str(), &own[0])),
+    };
+    let (page, miss) = densa::page(&ask_page)?;
+    let mut mh = th.clone();
+    mh.push(format!("ours: {}: {}", ours.label, ours.about));
+    write_text(dir.join("trace-dense-miss.tsv"), &(mh.iter().map(|l| format!("# {l}\n")).collect::<String>() + &miss), written)?;
+    let ref_cuts: Vec<&densa::Dense> = match &men {
+        Some(m) => m.mapped.iter().collect(),
+        None => own.iter().collect(),
+    };
+    write_sheet(dir, "trace-dense.png", &densa::sheet(&ask_page, &ref_cuts, &labels)?, written)?;
+    let mut lines = vec![format!("table: {how}"), format!("table: seat_f {:.6}, waist_f {:.6}{}", table.seat_f, table.waist_f, if table.waist_edge { " (NO WAIST BY THE RULE on the table: the middle of its least levels, at the window's edge)" } else { "" })];
+    if let Some(m) = &men {
+        lines.push("the men's spread about their mean (at each station the greatest |x - mean|; b, d, back, front shares of stature): aligned through crotch, seat and armpit | at plain fractions".to_owned());
+        for (a, p) in m.spread_mapped.iter().zip(&m.spread_plain) {
+            lines.push(format!("  {}: mean {:.4}, greatest {:.4} at f {:.3} | mean {:.4}, greatest {:.4} at f {:.3}", a.name, a.mean, a.most, a.at, p.mean, p.most, p.at));
+        }
+    }
+    Ok(DenseOut { page, lines, table })
+}
+
 /// The trace (FORM_MEND T.1) of ours against `refs`: `trace-ours.tsv`, `trace-NAME.tsv` and
 /// `trace-rho-NAME.tsv` (ours: `trace-rho-ours.tsv`), `trace-mean.tsv`, `trace-miss.tsv`,
 /// `trace-MEMBER.png` and `trace.txt`. Returns the page's first line for INDEX.txt.
@@ -1020,14 +1095,17 @@ fn write_trace(ours: &Model, refs: &[Model], ask: &TraceAsk, dir: &Path, written
     head.push(format!("ours: {}: {}", ours.label, ours.about));
     write_text(dir.join("trace-mean.tsv"), &vestigium::mean_tsv(&cs, &head), written)?;
     write_text(dir.join("trace-miss.tsv"), &vestigium::miss_tsv(&cs, &head), written)?;
-    let page = vestigium::page(&cs, &ours.label, refs.len(), &head);
+    let mut page = vestigium::page(&cs, &ours.label, refs.len(), &head);
+    let dense = write_dense(ours, &ot, refs, &rts, ask, &head, dir, written)?;
+    page.push_str(&dense.page);
     write_text(dir.join("trace.txt"), &page, written)?;
     let mut notes = Vec::new();
     if let Some((mode, path)) = &ask.rust {
         let mut lines = vec![format!("generated by: {} --emit-rust FILE", ask.command)];
         lines.extend(ask.refs.iter().cloned());
         lines.extend(refs.iter().zip(&rts).map(|(r, t)| vestigium::anchors_line(&r.label, t)));
-        let block = vestigium::scriptura::block(&ask.which, &lines, &ask.files, &rr, &cs)?;
+        lines.extend(dense.lines.iter().cloned());
+        let block = vestigium::scriptura::block(&ask.which, &lines, &dense.table)?;
         let existing = std::fs::read_to_string(path).ok();
         let text = vestigium::scriptura::file(TRUNK_DATA, &vestigium::RULES, &ask.which, &block, existing.as_deref());
         match mode {
@@ -1145,7 +1223,7 @@ const MAX_CREDIT: usize = 300;
 
 /// Names a reference may not have with `--trace`: its files would be another file of the trace.
 fn trace_name_taken(name: &str) -> bool {
-    matches!(name, "ours" | "mean" | "miss") || name.starts_with("rho-")
+    matches!(name, "ours" | "mean" | "miss" | "table") || name.starts_with("rho-") || name.starts_with("mapped-")
 }
 
 impl Default for How {
@@ -1782,7 +1860,7 @@ mod tests {
         assert!(a(&["--ours", "male", "--ref", "a.glb", "--trace", "--credit", &"c".repeat(MAX_CREDIT), "--out", "x"]).is_ok());
         assert!(a(&["--ours", "male", "--ref", "d/mean.glb", "--out", "x"]).is_ok(), "the name is free without --trace");
         // Written: our boxier trunk against two elliptical ones (the trace's own test figures).
-        use vestigium::tests::{body, breadth, super_rho};
+        use vestigium::tests::{body, breadth, seated_z, super_rho};
         let model = |fig: Figure, name: &str| {
             let axis = sectio::BodyAxis { ankles: [0.08, 0.0], head: [0.93, 0.0], lean_deg: 0.0 };
             let clay = pictura::clay(&fig);
@@ -1792,15 +1870,15 @@ mod tests {
         // Ours boxy and with no waist (narrowing all the way up): its waist is placed at the
         // references' share.
         let ours = model(body(&|y, t| { let r = super_rho(4.0, t); [(0.25 - 0.15 * y) * r * t.sin(), 0.10 * r * t.cos()] }), "ours male");
-        let refs = [model(body(&|y, t| [breadth(y) * t.sin(), 0.10 * t.cos()]), "m01"), model(body(&|y, t| [breadth(y) * t.sin(), 0.11 * t.cos()]), "f02")];
+        let refs = [model(body(&|y, t| [breadth(y) * t.sin(), seated_z(y, t, 0.10)]), "m01"), model(body(&|y, t| [breadth(y) * t.sin(), seated_z(y, t, 0.11)]), "f02")];
         let dir = std::env::temp_dir().join(format!("tabula-trace-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut written = Vec::new();
         let lines = write_trace(&ours, &refs, &ask, &dir, &mut written).unwrap();
         let names: Vec<String> = written.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        let want = ["trace-ours.tsv", "trace-rho-ours.tsv", "trace-m01.tsv", "trace-rho-m01.tsv", "trace-f02.tsv", "trace-rho-f02.tsv", "trace-mean.tsv", "trace-miss.tsv", "trace.txt", "trace-trunk.png"];
+        let want = ["trace-ours.tsv", "trace-rho-ours.tsv", "trace-m01.tsv", "trace-rho-m01.tsv", "trace-f02.tsv", "trace-rho-f02.tsv", "trace-mean.tsv", "trace-miss.tsv", "trace-dense-ours.tsv", "trace-dense-m01.tsv", "trace-dense-mapped-m01.tsv", "trace-dense-f02.tsv", "trace-dense-mapped-f02.tsv", "trace-dense-table.tsv", "trace-dense-miss.tsv", "trace-dense.png", "trace.txt", "trace-trunk.png"];
         assert_eq!(names, want);
-        for f in &want[..9] {
+        for f in want.iter().filter(|f| f.ends_with(".tsv") || f.ends_with(".txt")) {
             let text = std::fs::read_to_string(dir.join(f)).unwrap();
             let head: Vec<&str> = text.lines().filter(|l| l.starts_with('#')).collect();
             assert!(head.iter().any(|l| l.contains("command: tabula form-board --trace --ours male")), "{f}");
@@ -1816,6 +1894,9 @@ mod tests {
         assert!(line.contains(&format!("PLACED at the references' mean share {share:.3}")), "{line}");
         let waist: f64 = line.split("waist ").nth(1).unwrap()[..6].parse().unwrap();
         assert!((waist - (0.46 + share * 0.29)).abs() < 0.002, "{line}");
+        for want in ["DENSE TABLE", "the men's spread about their mean", "ours through the map", "OURS HAS NO SEAT BY THE RULE", "ours' miss against the table", "second armpit by the loops"] {
+            assert!(page.contains(want), "{want}: {page}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1843,7 +1924,7 @@ mod tests {
         ] {
             assert!(a(&bad).is_err(), "{bad:?}");
         }
-        use vestigium::tests::{body, breadth};
+        use vestigium::tests::{body, breadth, seated_z};
         let model = |fig: Figure, name: &str| {
             let axis = sectio::BodyAxis { ankles: [0.08, 0.0], head: [0.93, 0.0], lean_deg: 0.0 };
             let clay = pictura::clay(&fig);
@@ -1851,7 +1932,7 @@ mod tests {
             Model { label: name.to_owned(), about: format!("{name}, made in the test"), brought, clay, meshes: Vec::new(), joints: None, sex: None, name: name.to_owned() }
         };
         let ours = model(body(&|y, t| [breadth(y) * t.sin(), 0.09 * t.cos()]), "ours");
-        let refs = [model(body(&|y, t| [breadth(y) * t.sin(), 0.10 * t.cos()]), "m01"), model(body(&|y, t| { let r = 1.0 + 0.04 * (3.0 * t).cos(); [breadth(y - 0.02) * r * t.sin(), 0.01 + 0.11 * r * t.cos()] }), "f02")];
+        let refs = [model(body(&|y, t| [breadth(y) * t.sin(), seated_z(y, t, 0.10)]), "m01"), model(body(&|y, t| { let r = 1.0 + 0.04 * (3.0 * t).cos(); [breadth(y - 0.02) * r * t.sin(), seated_z(y, t, 0.11 * r)] }), "f02")];
         let dir = std::env::temp_dir().join(format!("tabula-emit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let run = |sub: &str, ask: &TraceAsk| {
@@ -1867,44 +1948,22 @@ mod tests {
         let (t1, t2) = (std::fs::read(&f1).unwrap(), std::fs::read(&f2).unwrap());
         assert_eq!(t1, t2, "a second run writes the same bytes");
         let text = String::from_utf8(t1).unwrap();
-        assert!(text.starts_with("//! The trunk as traced from reference bodies (FORM_MEND T.1): GENERATED"), "{}", &text[..200]);
-        for want in ["LICENSE-MPFB-ASSETS-CC0.md", "MakeHuman (MPFB) body, CC0 1.0", "Anchor rule: crotch:", "// BEGIN male", "// END male", "// BEGIN female", "// not traced yet", "pub const WOMEN: Traced = Traced { references: &[], mean: &[] };", "// reference 1: m01.glb; credit: MakeHuman (MPFB) body, CC0 1.0", "// generated by: tabula form-board --trace --ours male", "Reference { file: \"m01.glb\"", "Reference { file: \"f02.glb\"", "// m01: stature 1.0000 m", "anchor_names: &[\"crotch\", \"waist\", \"armpit\"], anchors: &[0.4"] {
+        assert!(text.starts_with("//! The trunk as traced from reference bodies (FORM_MEND T.1, 2.2 the fit step 0): GENERATED"), "{}", &text[..200]);
+        for want in ["LICENSE-MPFB-ASSETS-CC0.md", "MakeHuman (MPFB) body, CC0 1.0", "Anchor rule: crotch:", "Anchor rule: seat:", "// BEGIN male", "// END male", "// BEGIN female", "// not traced yet", "pub static WOMEN: Table = Table::UNTRACED;", "// reference 1: m01.glb; credit: MakeHuman (MPFB) body, CC0 1.0", "// generated by: tabula form-board --trace --ours male", "// m01: stature 1.0000 m", "// table: the men's table is the mean of m01, f02", "// the men's spread about their mean", "//   beta: mean ", "pub static MEN: Table = Table {", "    seat_f: 0.", "96 stations"] {
             assert!(text.contains(want), "{want}");
         }
         assert!(!text.contains("private") && !text.contains(":/") && !text.contains("ours:"), "no folder, nothing of ours");
-        assert_eq!(text.matches("Station {").count(), 3 * 2 * vestigium::PER_REGION, "two references and their mean");
-        // The mean is computed: its a_3 is half f02's (m01 an ellipse), printed to six places.
-        let a3 = |file: &str| -> Vec<f64> {
-            let from = text.find(file).unwrap();
-            let l = text[from..].lines().find(|l| l.contains("Station { region: \"lower\", k: 4")).unwrap();
-            l.split("a: [").nth(1).unwrap().split(']').next().unwrap().split(", ").map(|v| v.parse().unwrap()).collect()
-        };
-        let (m01, f02, mean) = (a3("file: \"m01.glb\""), a3("file: \"f02.glb\""), a3("    mean: &["));
-        assert!(f02[3] > 0.03 && m01[3].abs() < 1e-3 && ((m01[3] + f02[3]) / 2.0 - mean[3]).abs() < 1.5e-6, "{m01:?} {f02:?} {mean:?}");
-        // Each station's height and half-sizes, shares of stature: m01's half-depth is 0.10, f02's 0.11 a little more.
-        let field = |file: &str, name: &str| -> f64 {
-            let from = text.find(file).unwrap();
-            let l = text[from..].lines().find(|l| l.contains("Station { region: \"lower\", k: 4")).unwrap();
-            l.split(&format!("{name}: ")).nth(1).unwrap().split([',', ' ']).next().unwrap().parse().unwrap()
-        };
-        assert!((field("file: \"m01.glb\"", "half_depth") - 0.10).abs() < 1e-5);
-        assert!((field("file: \"m01.glb\"", "half_breadth") - breadth(field("file: \"m01.glb\"", "height"))).abs() < 1e-3);
-        for name in ["half_depth", "half_breadth", "height", "centre"] {
-            let v = |f: &str| field(f, name);
-            assert!(((v("file: \"m01.glb\"") + v("file: \"f02.glb\"")) / 2.0 - v("    mean: &[")).abs() < 1.5e-6, "{name}");
-        }
-        assert!(field("file: \"f02.glb\"", "centre") > 0.005 && field("file: \"m01.glb\"", "centre").abs() < 1e-6, "f02 sits 0.01 forward");
-        // The mean's anchors are the references' mean.
-        let anchors = |file: &str| -> Vec<f64> {
-            let from = text.find(file).unwrap();
-            let l = text[from..].lines().find(|l| l.contains("anchors: &[")).unwrap();
-            l.split("anchors: &[").nth(1).unwrap().split(']').next().unwrap().split(", ").map(|v| v.parse().unwrap()).collect()
-        };
-        let (am, af, amean) = (anchors("file: \"m01.glb\""), anchors("file: \"f02.glb\""), anchors("    mean: &["));
-        assert!(amean.len() == 3 && (af[1] - am[1]).abs() > 0.01, "f02's waist lies 0.02 higher: {am:?} {af:?}");
-        for i in 0..3 {
-            assert!(((am[i] + af[i]) / 2.0 - amean[i]).abs() < 1.5e-6, "anchor {i}: {am:?} {af:?} {amean:?}");
-        }
+        assert_eq!(text.matches("Station { b: ").count(), vestigium::densa::STATIONS, "one table, its 96 stations");
+        // Each station's rho has 144 numbers of five decimals; b, d, beta six.
+        let first = text.lines().find(|l| l.contains("Station { b: ")).unwrap();
+        let rho: Vec<&str> = first.split("rho: [").nth(1).unwrap().trim_end_matches(" },").trim_end_matches(']').split(", ").collect();
+        assert_eq!(rho.len(), vestigium::densa::ANGLES);
+        assert!(rho.iter().all(|r| r.split('.').nth(1).unwrap().len() == 5), "{first}");
+        let field = |l: &str, name: &str| -> f64 { l.split(&format!("{name}: ")).nth(1).unwrap().split([',', ' ']).next().unwrap().parse().unwrap() };
+        // Both references stand with their loop's middle on the axis: half the depth behind it.
+        assert!((field(first, "beta") - 0.5).abs() < 0.05, "{first}");
+        let seat = field(&text, "seat_f");
+        assert!(seat > 0.1 && seat < 0.3, "the seat at 0.52, (0.52 - 0.46) / 0.29 of the way: {seat}");
         // The woman's block is written beside the man's, which is kept to the byte.
         run("one", &ask_of("female", &["--emit-rust", f1.to_str().unwrap()])).unwrap();
         let both = std::fs::read_to_string(&f1).unwrap();
@@ -1915,7 +1974,7 @@ mod tests {
         // naming the line (a run checks its own sex's block and the header).
         let (n, _) = run("three", &ask_of("female", &["--check-rust", f1.to_str().unwrap()])).unwrap();
         assert!(n.iter().any(|l| l.starts_with("check-rust: ")), "{n:?}");
-        let i = both.rfind("spread: 0.000000").unwrap() - 4;
+        let i = both.rfind("beta: 0.").unwrap() + 9;
         assert!(i > both.find("// BEGIN female").unwrap());
         let digit = both.as_bytes()[i];
         let mut seeded = both.clone().into_bytes();

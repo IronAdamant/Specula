@@ -1,18 +1,19 @@
-//! The trace written as Rust data for `specula-model` (`homo/vestigium/*_data.rs`):
+//! The trace written as Rust data for `specula-model` (`homo/vestigium/truncus_data.rs`):
 //! `tabula form-board --trace ... --emit-rust FILE` writes a sex's block of the file from the
 //! run's own numbers, keeping the other sex's block as it stands; `--check-rust FILE` makes the
 //! same file again and refuses any difference.
 //!
-//! What goes in is the references' alone (never ours, which changes with the generator): each
-//! reference's stations and their mean, member by member, computed here and printed to six
-//! decimals, so that a second run writes the same bytes.
+//! What goes in is the references' alone (never ours, which changes with the generator): the
+//! dense table of the trunk ([`super::densa`]), 96 stations by 144 angles, computed here and
+//! printed to a fixed number of decimals, so that a second run writes the same bytes.
 
-use super::{Compared, Member, Trace, ORDER};
+use super::densa::{Table, ANGLES, STATIONS};
 
-/// How many decimals every number is printed to.
+/// How many decimals the fractions, `b`, `d` and `beta` are printed to, and `rho`.
 pub const DECIMALS: usize = 6;
+pub const RHO_DECIMALS: usize = 5;
 
-/// The two sexes' blocks, in the file's order: the word of `--ours` and the constant's name.
+/// The two sexes' blocks, in the file's order: the word of `--ours` and the static's name.
 pub const SEXES: [(&str, &str); 2] = [("male", "MEN"), ("female", "WOMEN")];
 
 /// The file a run writes into, by what it holds.
@@ -26,10 +27,6 @@ fn n(v: f64) -> String {
     format!("{v:.DECIMALS$}")
 }
 
-fn list(v: &[f64]) -> String {
-    format!("[{}]", v.iter().map(|x| n(*x)).collect::<Vec<_>>().join(", "))
-}
-
 /// The header every such file begins with (the same for both sexes).
 pub fn header(kind: Kind, rules: &[&str]) -> String {
     let mut h = String::new();
@@ -38,7 +35,7 @@ pub fn header(kind: Kind, rules: &[&str]) -> String {
         h.push_str(s);
         h.push('\n');
     };
-    line(&format!("{} as traced from reference bodies (FORM_MEND T.1): GENERATED, do not edit by hand.", capital(kind.what)));
+    line(&format!("{} as traced from reference bodies (FORM_MEND T.1, 2.2 the fit step 0): GENERATED, do not edit by hand.", capital(kind.what)));
     line("");
     line("Written by `tabula form-board --trace ... --emit-rust FILE` (tools/tabula, `forma_board/vestigium/scriptura.rs`),");
     line("one sex's block a run, from the run's own numbers: the command of each block is above it, with each");
@@ -50,19 +47,20 @@ pub fn header(kind: Kind, rules: &[&str]) -> String {
     line("`LICENSE-MPFB-ASSETS-CC0.md` lies beside the bodies in the reference library). The bodies were made with");
     line("MPFB from the MakeHuman system assets, whose author is the MakeHuman Team.");
     line("");
-    line("Each reference's stations, and their mean member by member (computed by the tool, never typed), printed to");
-    line(&format!("{DECIMALS} decimals. Harmonics: rho(theta) = a_0 + sum_k (a_k cos k theta + b_k sin k theta) to order {ORDER},"));
-    line("theta from the front turning toward the body's left, of the loop normalised by its own box (a box's corners");
-    line("give a negative a_4). centre: the box's middle front to back less the body's axis, a share of stature.");
-    line("spread: the mean over 72 angles of the references' greatest less least rho (0 in one reference's table).");
-    line("height, half_breadth, half_depth: the station's height and its loop's box's half-sizes, shares of stature.");
-    line("anchors: the heights of the anchors that bound the regions (anchor_names), shares of stature.");
+    line(&format!("Each table: {STATIONS} stations, evenly from the crotch (f = 0) to the armpit (f = 1), by {ANGLES} angles (every"));
+    line(&format!("{} degrees from the front, turning toward the body's left). rho: the loop of the trunk normalised by its own", 360.0 / ANGLES as f64));
+    line("box, the distance from the box's middle along the ray (1 on an ellipse), its two halves averaged; b, d: the");
+    line("box's half-breadth and half-depth, shares of stature; beta: the share of the depth behind the body's axis");
+    line("(ankles to head). seat_f, waist_f: the table's landmarks, fractions of crotch to armpit. The men's table is the");
+    line("mean of the reference men, each cut where the landmark map through crotch, seat and armpit puts the table's");
+    line("stations, the mean loop normalised by its own box again; the women's is the first reference's own.");
+    line(&format!("Printed to {DECIMALS} decimals, rho to {RHO_DECIMALS}."));
     line("");
     for r in rules {
         line(&format!("Anchor rule: {r}"));
     }
-    h.push_str("#![allow(clippy::approx_constant, reason = \"traced numbers, which may by chance read like a constant\")]\n\n");
-    h.push_str("use super::{Reference, Station, Table, Traced};\n");
+    h.push_str("#![allow(clippy::approx_constant, clippy::excessive_precision, reason = \"traced numbers, which may by chance read like a constant\")]\n\n");
+    h.push_str("use super::{Station, Table};\n");
     h
 }
 
@@ -81,97 +79,28 @@ fn end(sex: &str) -> String {
 
 /// The block of a sex not traced yet.
 fn untraced(sex: &str, name: &str) -> String {
-    format!("{}// not traced yet: `tabula form-board --trace --ours {sex} ... --emit-rust FILE` writes it\npub const {name}: Traced = Traced {{ references: &[], mean: &[] }};\n{}", begin(sex), end(sex))
+    format!("{}// not traced yet: `tabula form-board --trace --ours {sex} ... --emit-rust FILE` writes it\npub static {name}: Table = Table::UNTRACED;\n{}", begin(sex), end(sex))
 }
 
-/// A station's numbers, in the order of the reader's `Station`: region, eighth, fraction in the
-/// region, fraction along the member, `a`, `b`, then centre, spread, height, half-breadth and
-/// half-depth.
-type Numbers<'a> = (&'a str, usize, f64, f64, &'a [f64], &'a [f64], [f64; 5]);
-
-fn station(pad: usize, (region, k, frac, at, a, b, [centre, spread, height, hb, hd]): Numbers) -> Result<String, String> {
-    if a.iter().chain(b).chain([&frac, &at, &centre, &spread, &height, &hb, &hd]).any(|v| !v.is_finite()) {
-        return Err(format!("{region}.{k}: a number that is not finite"));
-    }
-    Ok(format!(
-        "{:pad$}Station {{ region: {region:?}, k: {k}, frac: {}, at: {}, a: {}, b: {}, centre: {}, spread: {}, height: {}, half_breadth: {}, half_depth: {} }},\n",
-        "",
-        n(frac),
-        n(at),
-        list(a),
-        list(b),
-        n(centre),
-        n(spread),
-        n(height),
-        n(hb),
-        n(hd)
-    ))
-}
-
-fn table(pad: usize, member: Member, anchors: &[f64], stations: &str) -> Result<String, String> {
-    let words = |v: &[&str]| v.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>().join(", ");
-    let (regions, names) = (words(member.regions()), words(member.anchor_names()));
-    if anchors.len() != member.anchor_names().len() || anchors.iter().any(|v| !v.is_finite()) {
-        return Err(format!("{}: its anchors are not {} finite numbers", member.name(), member.anchor_names().len()));
-    }
-    let anchors = anchors.iter().map(|v| n(*v)).collect::<Vec<_>>().join(", ");
-    Ok(format!(
-        "{:pad$}Table {{ member: {:?}, regions: &[{regions}], anchor_names: &[{names}], anchors: &[{anchors}], stations: &[\n{stations}{:pad$}] }},\n",
-        "",
-        member.name(),
-        ""
-    ))
-}
-
-/// The fraction along the member of a station.
-fn at_of(member: Member, region: &str, frac: f64) -> f64 {
-    let rs = member.regions();
-    let i = rs.iter().position(|r| *r == region).unwrap_or(0);
-    (i as f64 + frac) / rs.len() as f64
-}
-
-/// A sex's block: `lines` (the command, the references with their credits, their anchors) as
-/// comments, then the constant. `files[i]` is the file's name of `refs[i]`; `cs` is the
-/// comparison of the run (its means and spreads).
-pub fn block(sex: &str, lines: &[String], files: &[String], refs: &[&Trace], cs: &[Compared]) -> Result<String, String> {
+/// A sex's block: `lines` (the command, the references with their credits, their anchors, how
+/// the table was made) as comments, then the static.
+pub fn block(sex: &str, lines: &[String], t: &Table) -> Result<String, String> {
     let name = SEXES.iter().find(|s| s.0 == sex).ok_or_else(|| format!("--emit-rust writes a block for male or female, not {sex:?}"))?.1;
-    let mut members: Vec<Member> = cs.iter().map(|c| c.station.member).collect();
-    members.dedup();
+    if t.stations.len() != STATIONS || t.stations.iter().any(|s| s.rho.len() != ANGLES) {
+        return Err(format!("the table is not {STATIONS} stations of {ANGLES} angles"));
+    }
+    let mut all = [t.seat_f, t.waist_f].into_iter().chain(t.stations.iter().flat_map(|s| [s.b, s.d, s.beta].into_iter().chain(s.rho.iter().copied())));
+    if all.any(|v| !v.is_finite()) {
+        return Err("the table holds a number that is not finite".to_owned());
+    }
     let mut out = begin(sex);
     for l in lines {
         out.push_str(&format!("// {l}\n"));
     }
-    out.push_str(&format!("pub const {name}: Traced = Traced {{\n    references: &[\n"));
-    for (file, t) in files.iter().zip(refs) {
-        out.push_str(&format!("        Reference {{ file: {file:?}, tables: &[\n"));
-        for &m in &members {
-            let mut s = String::new();
-            for r in t.rows.iter().filter(|r| r.station.member == m) {
-                let Some(c) = &r.section else { continue };
-                let st = &r.station;
-                let sh = t.stature;
-                s.push_str(&station(16, (st.region, st.k, st.frac, at_of(m, st.region, st.frac), &c.h.a, &c.h.b, [(c.zc - r.axis_z) / sh, 0.0, st.y / sh, c.b / sh, c.d / sh]))?);
-            }
-            out.push_str(&table(12, m, &m.anchors_of(t), &s)?);
-        }
-        out.push_str("        ] },\n");
-    }
-    out.push_str("    ],\n    mean: &[\n");
-    for &m in &members {
-        let mut s = String::new();
-        for (i, c) in cs.iter().enumerate().filter(|(_, c)| c.station.member == m && c.n > 0) {
-            // The references' mean of each number, over those with a section here.
-            let of: Vec<[f64; 4]> = refs
-                .iter()
-                .filter_map(|t| t.rows.get(i).and_then(|r| r.section.as_ref().map(|c| [(c.zc - r.axis_z) / t.stature, r.station.y / t.stature, c.b / t.stature, c.d / t.stature])))
-                .collect();
-            let mean = |j: usize| of.iter().map(|v| v[j]).sum::<f64>() / of.len() as f64;
-            let st = &c.station;
-            s.push_str(&station(12, (st.region, st.k, st.frac, at_of(m, st.region, st.frac), &c.mean.a, &c.mean.b, [mean(0), c.spread, mean(1), mean(2), mean(3)]))?);
-        }
-        let each: Vec<Vec<f64>> = refs.iter().map(|t| m.anchors_of(t)).collect();
-        let anchors: Vec<f64> = (0..m.anchor_names().len()).map(|j| each.iter().map(|v| v[j]).sum::<f64>() / each.len().max(1) as f64).collect();
-        out.push_str(&table(8, m, &anchors, &s)?);
+    out.push_str(&format!("pub static {name}: Table = Table {{\n    seat_f: {},\n    waist_f: {},\n    stations: [\n", n(t.seat_f), n(t.waist_f)));
+    for s in &t.stations {
+        let rho = s.rho.iter().map(|r| format!("{r:.RHO_DECIMALS$}")).collect::<Vec<_>>().join(", ");
+        out.push_str(&format!("        Station {{ b: {}, d: {}, beta: {}, rho: [{rho}] }},\n", n(s.b), n(s.d), n(s.beta)));
     }
     out.push_str("    ],\n};\n");
     out.push_str(&end(sex));
