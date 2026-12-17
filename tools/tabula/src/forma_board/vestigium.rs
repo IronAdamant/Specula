@@ -19,6 +19,8 @@ use super::delineatio::{Canvas, SS};
 use super::pictura::{Row, Tile};
 use super::sectio::{self, Figure};
 
+pub mod scriptura;
+
 /// A point of a section, `(x, z)`.
 pub type P2 = [f64; 2];
 
@@ -429,6 +431,25 @@ impl Member {
     fn two_halves(self) -> bool {
         matches!(self, Member::Trunk)
     }
+    /// Its regions in order along it (the station's `region`).
+    pub fn regions(self) -> &'static [&'static str] {
+        match self {
+            Member::Trunk => &["lower", "upper"],
+        }
+    }
+    /// The anchors bounding its regions, in order (one more than the regions).
+    pub fn anchor_names(self) -> &'static [&'static str] {
+        match self {
+            Member::Trunk => &["crotch", "waist", "armpit"],
+        }
+    }
+    /// A figure's anchors of this member, as shares of its stature, in [`Member::anchor_names`]'s order.
+    pub fn anchors_of(self, t: &Trace) -> Vec<f64> {
+        let a = &t.anchors;
+        match self {
+            Member::Trunk => vec![a.crotch / t.stature, a.waist / t.stature, a.armpit / t.stature],
+        }
+    }
 }
 
 /// A station: a fraction inside a region between two anchors.
@@ -533,7 +554,14 @@ pub fn about(command: &str, figures: &[(&str, &Trace)], refs: &[String]) -> Vec<
     let mut v = vec![format!("command: {command}"), "FORM_MEND T.1: rho at 72 angles from the front turning toward the body's left (a limb's outer side), the outermost crossing, of the loop normalised by its own box; harmonics a_k cos k theta + b_k sin k theta to order 8 (a box's corners give a_4 < 0); the remainder rho - rho_8".to_owned()];
     v.extend(refs.iter().cloned());
     v.extend(RULES.iter().map(|r| format!("anchor rule: {r}")));
-    for (label, t) in figures {
+    v.extend(figures.iter().map(|(label, t)| anchors_line(label, t)));
+    v.push(format!("stations: {PER_REGION} to a region at the middles of its eighths (ESTIMATE); trunk.lower: crotch to waist; trunk.upper: waist to armpit"));
+    v
+}
+
+/// A figure's stature and anchors, in a line.
+pub fn anchors_line(label: &str, t: &Trace) -> String {
+    {
         let s = t.stature;
         let a = &t.anchors;
         let waist = match (a.edge, a.placed) {
@@ -544,10 +572,8 @@ pub fn about(command: &str, figures: &[(&str, &Trace)], refs: &[String]) -> Vec<
             (true, None) => " (NO WAIST BY THE RULE: its least breadth lies at the edge of the window; the rule's level is kept)".to_owned(),
             _ => String::new(),
         };
-        v.push(format!("{label}: stature {:.4} m; crotch {:.4}, waist {:.4}{waist}, armpit {:.4} of stature", s, a.crotch / s, a.waist / s, a.armpit / s));
+        format!("{label}: stature {:.4} m; crotch {:.4}, waist {:.4}{waist}, armpit {:.4} of stature", s, a.crotch / s, a.waist / s, a.armpit / s)
     }
-    v.push(format!("stations: {PER_REGION} to a region at the middles of its eighths (ESTIMATE); trunk.lower: crotch to waist; trunk.upper: waist to armpit"));
-    v
 }
 
 /// `trace-<name>.tsv`: a row a station.
