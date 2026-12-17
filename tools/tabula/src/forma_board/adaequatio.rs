@@ -160,8 +160,50 @@ pub struct Reading {
     pub values: [f64; 8],
 }
 
+/// Why a body was not read.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Unread {
+    /// A level outside the trunk: at or above the body's armpit anchor, where the arms join the
+    /// trunk's loop, or at or below its crotch anchor (all shares of the body's stature).
+    Outside { level: &'static str, share: f64, crotch: f64, armpit: f64 },
+    /// Anything else: no anchors, no trunk loop, a body not made.
+    Other(String),
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unread::Outside { level, share, crotch, armpit } => {
+                write!(f, "the {level} level ({share:.4} of stature) is outside the trunk, which runs from the crotch at {crotch:.4} to the armpit at {armpit:.4}")
+            }
+            Unread::Other(s) => f.write_str(s),
+        }
+    }
+}
+
+impl From<String> for Unread {
+    fn from(s: String) -> Unread {
+        Unread::Other(s)
+    }
+}
+
+impl From<Unread> for String {
+    fn from(u: Unread) -> String {
+        u.to_string()
+    }
+}
+
 /// Reads a figure (in our convention, of stature `stature`) at `heights` (shares of stature).
-pub fn read(fig: &Figure, stature: f64, heights: &[f64; 3]) -> Result<Reading, String> {
+/// A level at or above the figure's armpit anchor, or at or below its crotch anchor
+/// ([`vestigium::crotch_and_armpit`]), is refused: there the loop is not the trunk's alone.
+pub fn read(fig: &Figure, stature: f64, heights: &[f64; 3]) -> Result<Reading, Unread> {
+    let (crotch, armpit) = vestigium::crotch_and_armpit(fig, stature)?;
+    for (k, h) in heights.iter().enumerate() {
+        let y = h * stature;
+        if y >= armpit || y <= crotch {
+            return Err(Unread::Outside { level: LEVELS[k].0, share: *h, crotch: crotch / stature, armpit: armpit / stature });
+        }
+    }
     let mut girths = [Girth { y: 0.0, b: 0.0, d: 0.0, tape: 0.0, fullness: 0.0 }; 3];
     for (k, g) in girths.iter_mut().enumerate() {
         *g = girth_at(fig, stature, heights[k]).ok_or_else(|| format!("no trunk loop at {} ({:.4} of stature)", LEVELS[k].0, heights[k]))?;
@@ -231,7 +273,7 @@ impl Maker {
     }
 
     /// The body made from `s`, read at `heights`.
-    pub fn read(&mut self, s: &Sliders, heights: &[f64; 3]) -> Result<(Brought, Reading), String> {
+    pub fn read(&mut self, s: &Sliders, heights: &[f64; 3]) -> Result<(Brought, Reading), Unread> {
         let b = self.figure(s)?;
         let r = read(&b.fig, b.stature, heights)?;
         Ok((b, r))
@@ -430,6 +472,8 @@ pub struct Fit {
     pub apart: Vec<&'static str>,
     /// Bodies the board could not read (cost taken as infinite).
     pub failed: usize,
+    /// Of those, the bodies refused for a level outside the trunk ([`Unread::Outside`]).
+    pub outside: usize,
 }
 
 impl Fit {
@@ -444,12 +488,13 @@ impl Fit {
 /// Fits a body of `sex` to `aim` by `run`'s free sliders, from both starts.
 pub fn fit(maker: &mut Maker, sex: Sex, run: Run, aim: &Aim) -> Fit {
     let space = space(sex, run);
-    let mut failed = 0;
+    let (mut failed, mut outside) = (0, 0);
     let ends = starts(&space).map(|st| {
         let mut f = |x: &[f64]| match maker.read(&sliders_of(sex, &space, x), &aim.heights) {
             Ok((_, r)) => cost(&r.values, aim),
-            Err(_) => {
+            Err(e) => {
                 failed += 1;
+                outside += usize::from(matches!(e, Unread::Outside { .. }));
                 f64::INFINITY
             }
         };
@@ -457,7 +502,7 @@ pub fn fit(maker: &mut Maker, sex: Sex, run: Run, aim: &Aim) -> Fit {
     });
     let kept = usize::from(ends[1].cost < ends[0].cost);
     let apart = space.names.iter().enumerate().filter(|(i, _)| (ends[0].x[*i] - ends[1].x[*i]).abs() > ENDS_APART).map(|(_, n)| *n).collect();
-    Fit { sex, run, space, ends, kept, apart, failed }
+    Fit { sex, run, space, ends, kept, apart, failed, outside }
 }
 
 /// What `--fit-survey` asked: the sexes and the run.
@@ -581,7 +626,10 @@ pub fn report(maker: &mut Maker, sv: &Survey, f: &Fit, folder: &str) -> Result<(
         f.kept + 1,
         if f.apart.is_empty() { format!("agree within {ENDS_APART} in every slider") } else { format!("DIFFER by more than {ENDS_APART} in: {}", f.apart.join(", ")) }
     ));
-    t.push_str(&format!("# bodies the board could not read during the search (cost taken as infinite): {}\n", f.failed));
+    t.push_str(&format!(
+        "# bodies the board could not read during the search (cost taken as infinite): {}, of which {} were refused for a level outside the trunk (at or above the body's armpit anchor or at or below its crotch anchor)\n",
+        f.failed, f.outside
+    ));
     t.push_str(&format!("# fitted: {}; its stature {:.4} m as made\n", fitted.line(), fb.stature));
     t.push_str(&format!("# start: {}\n# default: {} (the sex's body, every other slider 0.5)\n# neutral: MakeHuman's default body, every slider 0.5 (gender too)\n\n", start.line(), default.line()));
 
@@ -620,6 +668,7 @@ pub fn report(maker: &mut Maker, sv: &Survey, f: &Fit, folder: &str) -> Result<(
         pct(cb(&dr), sv.chest_breadth)
     ));
     lines.push(format!("  residuals: {}", res.join(", ")));
+    lines.push(format!("  bodies not read in the search: {}, of which {} refused for a level outside the trunk (crotch to armpit)", f.failed, f.outside));
 
     // Fullness and breadth over depth.
     t.push_str("# fullness: the tape over the perimeter of the ellipse of the same breadth and depth (1: an ellipse; a box 1.273). The survey's at the chest is blank: its breadth there is not a skin measure\n");
@@ -725,13 +774,20 @@ mod tests {
     use super::*;
 
     /// A figure of stature 1 in our convention: two legs to 0.50, two arms held apart from 0.40
-    /// to 0.75, a head above 0.88, and a trunk from 0.46 to 0.88 of `cols` columns whose ring at
-    /// `y` is `trunk(y, t)`.
+    /// to 0.85 (its armpit anchor at 0.85, above every level read; its crotch at 0.46), a head
+    /// above 0.88, and a trunk from 0.46 to 0.88 of `cols` columns whose ring at `y` is
+    /// `trunk(y, t)`.
     fn standing(cols: usize, trunk: &dyn Fn(f64, f64) -> P2) -> Figure {
+        standing_arms(cols, 0.85, trunk)
+    }
+
+    /// [`standing`] with the arms' top (the armpit anchor) at `arm_top`.
+    fn standing_arms(cols: usize, arm_top: f64, trunk: &dyn Fn(f64, f64) -> P2) -> Figure {
         let mut f = Figure::default();
+        let arm_rings = ((arm_top - 0.40) / 0.01).round() as usize + 1;
         for side in [-1.0, 1.0] {
             tube(&mut f, 0.0, 0.50, 51, 48, &|_, t| [side * 0.08 + 0.06 * t.sin(), 0.06 * t.cos()]);
-            tube(&mut f, 0.40, 0.75, 36, 24, &|_, t| [side * 0.30 + 0.04 * t.sin(), 0.04 * t.cos()]);
+            tube(&mut f, 0.40, arm_top, arm_rings, 24, &|_, t| [side * 0.30 + 0.04 * t.sin(), 0.04 * t.cos()]);
         }
         tube(&mut f, 0.46, 0.88, 85, cols, trunk);
         tube(&mut f, 0.88, 1.0, 13, 48, &|_, t| [0.07 * t.sin(), 0.08 * t.cos()]);
@@ -792,6 +848,31 @@ mod tests {
             let want = super_length(b, d) / vestigium::ellipse_perimeter(b, d);
             assert!((g.fullness - want).abs() < 1e-3 && want > 1.04, "fullness {} against {want}", g.fullness);
             assert!((g.y - HEIGHTS3[k]).abs() < 1e-12);
+        }
+    }
+
+    /// The superellipse trunk of the closed-form test.
+    fn super_trunk(y: f64, t: f64) -> P2 {
+        let r = super_rho(P, t);
+        [half_breadth(y) * r * t.sin(), half_depth(y) * r * t.cos()]
+    }
+
+    #[test]
+    fn a_level_at_or_above_the_armpit_or_at_or_below_the_crotch_is_refused() {
+        // The arms end at 0.75: the armpit anchor is there, under the chest's level at 0.80.
+        let low = standing_arms(144, 0.75, &super_trunk);
+        match read(&low, 1.0, &HEIGHTS3) {
+            Err(Unread::Outside { level: "chest", share, crotch, armpit }) => {
+                assert!(share == HEIGHTS3[2] && (armpit - 0.75).abs() < 2e-3 && (crotch - 0.46).abs() < 2e-3, "{share} {crotch} {armpit}");
+            }
+            other => panic!("the chest at 0.80 over an armpit at 0.75 was not refused: {other:?}"),
+        }
+        // The same trunk with the arms to 0.85 is read at the same heights.
+        let fig = standing(144, &super_trunk);
+        assert!(read(&fig, 1.0, &HEIGHTS3).is_ok());
+        // A level at the crotch (0.46) or under it is refused, by its name.
+        for under in [0.45, 0.455] {
+            assert!(matches!(read(&fig, 1.0, &[under, 0.62, 0.80]), Err(Unread::Outside { level: "buttock", .. })), "{under}");
         }
     }
 

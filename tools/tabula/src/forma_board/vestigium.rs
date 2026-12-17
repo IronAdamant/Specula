@@ -369,8 +369,9 @@ fn bisect(mut no: f64, mut yes: f64, tol: f64, holds: &dyn Fn(f64) -> bool) -> f
     yes
 }
 
-/// The anchors by [`RULES`], for a figure of stature `s` in our convention.
-pub fn anchors(fig: &Figure, s: f64) -> Result<Anchors, String> {
+/// The crotch and the armpit by [`RULES`] (heights from the floor, metres), for a figure of
+/// stature `s` in our convention: the first two of [`anchors`], without the waist's scan.
+pub fn crotch_and_armpit(fig: &Figure, s: f64) -> Result<(f64, f64), String> {
     let step = SCAN * s;
     let tol = 1e-6 * s;
     let spans = |y: f64| trunk_loop(fig, y).is_some();
@@ -389,6 +390,13 @@ pub fn anchors(fig: &Figure, s: f64) -> Result<Anchors, String> {
     if armpit <= crotch {
         return Err(format!("the armpit ({:.4}) is not above the crotch ({:.4})", armpit / s, crotch / s));
     }
+    Ok((crotch, armpit))
+}
+
+/// The anchors by [`RULES`], for a figure of stature `s` in our convention.
+pub fn anchors(fig: &Figure, s: f64) -> Result<Anchors, String> {
+    let step = SCAN * s;
+    let (crotch, armpit) = crotch_and_armpit(fig, s)?;
     let (lo, hi) = (crotch + WAIST_WINDOW[0] * (armpit - crotch), crotch + WAIST_WINDOW[1] * (armpit - crotch));
     let n = ((hi - lo) / step).floor() as usize;
     let widths: Vec<(f64, f64)> = (0..=n)
