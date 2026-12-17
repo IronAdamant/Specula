@@ -685,6 +685,15 @@ pub(super) fn convex_hull(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
 /// edge on a ray, none through the origin) and goes round it once: then its angle rises (or
 /// falls) through one turn and no ray meets it twice or not at all. (The tests hold this against
 /// the rays themselves, through every point of the loop and midway between neighbours.)
+///
+/// A point repeated in a row is one point: a cut at a vertex's own height meets that vertex once
+/// on each of its edges that runs down from it, so the loop holds it twice or more in a row, and
+/// the edge of no length between the copies neither turns nor meets a ray. The copies are the
+/// same to within the crossing's rounding, not always to the bit (`p + 1 * (q - p)` need not be
+/// `q`: on the mean man at subdivision 1 they lie 2e-17 apart in the box's units, and that edge's
+/// turn has either sign), so an edge whose two ends lie within [`SAME`] of each other in both
+/// coordinates is taken as such a copy (1e-13 m in a box of 0.1 m; the rays' own test in the
+/// tests takes two crossings within 1e-9 as one).
 pub(super) fn star_shaped(q: &[[f64; 2]]) -> bool {
     let n = q.len();
     if n < 3 {
@@ -692,8 +701,13 @@ pub(super) fn star_shaped(q: &[[f64; 2]]) -> bool {
     }
     let mut sign = 0.0f64;
     let mut sum = 0.0;
+    let mut edges = 0;
     for i in 0..n {
         let (a, b) = (q[i], q[(i + 1) % n]);
+        if (b[0] - a[0]).abs() <= SAME && (b[1] - a[1]).abs() <= SAME {
+            continue;
+        }
+        edges += 1;
         let cr = cross2(a, b);
         if cr == 0.0 || !cr.is_finite() {
             return false;
@@ -706,7 +720,7 @@ pub(super) fn star_shaped(q: &[[f64; 2]]) -> bool {
         }
         sum += dmath::atan2_f64(cr, a[0] * b[0] + a[1] * b[1]);
     }
-    (sum.abs() - 2.0 * dmath::PI).abs() < 1e-6
+    edges >= 3 && (sum.abs() - 2.0 * dmath::PI).abs() < 1e-6
 }
 
 /// The level frame at a height (2.2, the fit, step 1a): the trunk's loop, its box (half-breadth

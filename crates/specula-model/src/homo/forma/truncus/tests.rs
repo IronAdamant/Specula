@@ -469,12 +469,63 @@ fn lobes() -> Vec<[f64; 2]> {
 fn two_lobes_and_a_neck_with_the_middle_outside_are_not_star_shaped() {
     let pts = lobes();
     let f = frame_of_tube(&pts);
-    // The middle (0, zc) lies below the neck, outside the loop: rays downward meet nothing.
-    assert!(f.zc.abs() < 1e-9, "zc {}", f.zc);
+    // The middle (0, zc) lies below the neck, outside the loop: rays downward meet nothing. The
+    // box's middle is the circles' middle height, 0, to within the sag of one sample's step of
+    // arc (the 181 samples need not fall on a circle's top or bottom): the step is
+    // (2 pi - acos(40/60) - acos(55/60)) / 180 = 0.0326 rad, its sag r (1 - cos(step / 2)) = 8.0e-6 m,
+    // so each end of the box lies within 8.0e-6 of +-r and the middle within half of that.
+    // (Measured: zc = -9.94e-7. The first form asked 1e-9, as if a sample fell on each.)
+    let step = (2.0 * PI - (0.04f64 / 0.06).acos() - (0.055f64 / 0.06).acos()) / 180.0;
+    let sag = 0.06 * (1.0 - (0.5 * step).cos());
+    assert!(f.zc.abs() <= 0.5 * sag + 1e-15 && f.zc < 0.04, "zc {}, the sag {sag}", f.zc);
     assert_eq!(crossings(&f.q, PI), 0);
     assert!(crossings(&f.q, 0.0) >= 2);
     assert!(!f.star && !rays_once(&f.q));
     println!("LOBES: star-shaped {} (rays {}); R_p at 180 deg {:?}", f.star, rays_once(&f.q), f.outline(PI));
+}
+
+/// A point repeated in a row (as a cut at a vertex's own height holds that vertex, once for each
+/// edge running down from it) is one point to the star test: the loop is the same curve.
+#[test]
+fn a_point_repeated_in_a_row_is_one_point_to_the_star_test() {
+    let circle: Vec<[f64; 2]> = (0..72).map(|i| 2.0 * PI * i as f64 / 72.0).map(|t| [0.9 * t.sin(), 0.9 * t.cos()]).collect();
+    assert!(star_shaped(&circle));
+    for (at, copies) in [(0usize, 1usize), (10, 2), (71, 3)] {
+        let mut q = circle.clone();
+        for _ in 0..copies {
+            q.insert(at, circle[at]);
+        }
+        assert!(star_shaped(&q), "the point {at} repeated {copies} times");
+        assert!(rays_once(&q));
+    }
+    // A copy one unit in the last place off, as the crossing's rounding leaves it, whose edge
+    // turns the wrong way by 1e-17.
+    let mut q = circle.clone();
+    let p = circle[9];
+    q.insert(10, [p[0], f64::from_bits(p[1].to_bits() + 1)]);
+    // The loop turns with cross2 < 0 (sin(t - t') between neighbours); the copy's edge has
+    // x * 1 ulp > 0 at the point 9 (x = z = 0.9 sin 45 deg, both above 0).
+    assert!(cross2(q[8], q[9]) < 0.0 && cross2(q[9], q[10]) > 0.0);
+    assert!(star_shaped(&q), "a copy one unit in the last place off");
+    // Three copies of one point are no loop.
+    assert!(!star_shaped(&[[1.0, 0.0], [1.0, 0.0], [1.0, 0.0]]));
+    // On the mean man: the cuts at the heights of taken vertices hold a vertex twice in a row,
+    // and every one above y_s and below the upper fade's start is star-shaped.
+    let man = Homo::new(&Body::typical(Sex::Male), &homo::SHAPING);
+    let (_, before, _, st) = staged(&man, 1, TrunkFunction::Present, Weighting::Fades);
+    let m = st.stats.landmarks;
+    let sec = Sections::new(&before, &st.tris);
+    let (mut repeated, mut looked) = (0, 0);
+    for l in st.laid.iter().filter(|l| l.y > m.star_from && l.y < upper_fade_from(&m)) {
+        let lv = Level::at(&sec, l.y).expect("frame");
+        looked += 1;
+        if (0..lv.q.len()).any(|i| lv.q[i] == lv.q[(i + 1) % lv.q.len()]) {
+            repeated += 1;
+        }
+        assert!(lv.star, "vertex {} at {:.2} mm: its cut not star-shaped", l.vid, l.y * 1e3);
+    }
+    println!("REPEATED man L1: of {looked} cuts at taken vertices' heights, {repeated} hold a point twice in a row; every one star-shaped");
+    assert!(repeated > 0);
 }
 
 /// The frame's star test against the rays' own on the four bodies' cuts from the crotch up 30 mm.
@@ -809,7 +860,58 @@ fn laid_on_the_present_with_every_weight_at_one_nothing_moves_to_the_bit() {
             let (_, before, after, st) = staged(&man, level, TrunkFunction::Present, Weighting::One);
             assert_eq!(before, after, "{label} L{level}");
             assert!(st.laid.iter().filter(|l| l.w == 1.0).count() + st.stats.unread == st.laid.len());
-            println!("PRESENT {label} L{level}: {} vertices laid at weight 1, {} unread; nothing moved", st.stats.moved, st.stats.unread);
+            // The count of taken vertices with a weight above 0 whose cut is not star-shaped, taken
+            // again here by the rays' own test (not by the stage's `star_shaped`): with every
+            // weight at 1 the cuts from the crotch to y_s are in it, and they are not star-shaped.
+            let sec = Sections::new(&before, &st.tris);
+            let recount = st.laid.iter().filter(|l| l.w > 0.0 && !Level::at(&sec, l.y).is_some_and(|lv| lv.closed && rays_once(&lv.q))).count();
+            println!("PRESENT {label} L{level}: {} vertices laid at weight 1, {} unread; nothing moved; not star-shaped {} (by the rays {recount})", st.stats.moved, st.stats.unread, st.stats.not_star);
+            assert_eq!(st.stats.not_star, recount, "{label} L{level}");
+            assert!(recount > 0, "{label} L{level}: no cut under y_s was taken");
+        }
+    }
+}
+
+/// A vertex inside the outline keeps its share of the radius (2.2, the fit, step 1a, "the move"):
+/// on a made tube whose loop has a groove (so the hull and the outline differ), a lone vertex at
+/// half the outline's radius, laid on the shifted ellipse with the present inside kept and on the
+/// plain shifted ellipse, lands at half the target's radius on its own ray of the target box.
+#[test]
+fn a_vertex_inside_the_outline_keeps_its_share_of_the_radius() {
+    let mut pts = superellipse(0.15, 0.11, 2.6, 720);
+    for (k, w) in [(358usize, 0.25), (359, 0.75), (360, 1.0), (361, 0.75), (362, 0.25)] {
+        pts[k][1] += 0.008 * w;
+    }
+    let (mut pos, tris) = tube(&pts, 0.0, 1.0);
+    let y = 0.4;
+    let sec0 = Sections::new(&pos, &tris);
+    let lv = Level::at(&sec0, y).expect("frame");
+    // Lone vertices at angles in the groove (180 deg), beside it and on a side, at half the
+    // outline's radius; and one on the outline itself.
+    let mut lone = Vec::new();
+    for (deg, share) in [(180.0f64, 0.5), (179.9, 0.5), (100.0, 0.5), (33.0, 0.25), (33.0, 1.0)] {
+        let t = deg.to_radians();
+        let r = share * lv.outline(t).expect("R_p");
+        pos.push([lv.b * r * t.sin(), y, lv.zc + lv.d * r * t.cos()]);
+        lone.push((pos.len() - 1, t, share));
+    }
+    let taken: Vec<usize> = lone.iter().map(|l| l.0).collect();
+    let on_midline = vec![false; pos.len()];
+    let man = Homo::new(&Body::typical(Sex::Male), &homo::SHAPING);
+    let marks = marks_of(&man, &figure(&man, 1), 1);
+    for f in [TrunkFunction::ShiftedEllipse, TrunkFunction::ShiftedEllipseInsideKept] {
+        let mut frames = Frames::new(Sections::new(&pos, &tris));
+        let laid = warp(&mut frames, &pos, &on_midline, &taken, &marks, f, Weighting::One);
+        for (l, &(vid, t, share)) in laid.iter().zip(&lone) {
+            assert_eq!(l.vid, vid);
+            assert!((l.r - share * l.r_p).abs() < 1e-12, "the vertex's share {}", l.r / l.r_p);
+            let [bt, dt, zt] = l.target_box;
+            let qn = [l.to[0] / bt, (l.to[2] - zt) / dt];
+            let r = (qn[0] * qn[0] + qn[1] * qn[1]).sqrt();
+            let turned = (angle(qn) - t).abs().min(2.0 * PI - (angle(qn) - t).abs());
+            println!("INNER at {:.1} deg, share {share}: R_p {:.5}, T {:.5}, landed at {:.5} of T", t.to_degrees(), l.r_p, l.t, r / l.t);
+            assert!((r - share * l.t).abs() < 1e-12 && turned < 1e-9, "at {:.1} deg: landed at {r}, wanted {} (T {}), turned {turned}", t.to_degrees(), share * l.t, l.t);
+            assert!(l.t != l.r_p, "the target is the outline: nothing tested");
         }
     }
 }
@@ -889,6 +991,9 @@ struct Run {
     after: Vec<D3>,
     st: Staged,
     joints: [(&'static str, D3); 3],
+    /// The same surface laid with every weight at 1: the move the surface asks of each taken vertex.
+    full: Vec<D3>,
+    full_laid: Vec<Laid>,
 }
 
 fn runs() -> &'static [Run] {
@@ -901,7 +1006,9 @@ fn runs() -> &'static [Run] {
                 for (surface, f) in [("ellipse", TrunkFunction::ShiftedEllipse), ("ellipse, inside kept", TrunkFunction::ShiftedEllipseInsideKept)] {
                     let (fig, before, after, st) = staged(&man, level, f, Weighting::Fades);
                     let joints = [("pelvis", fig.sk.pelvis), ("spine (waist)", fig.sk.waist), ("chest", fig.sk.chest)];
-                    out.push(Run { label, level, surface, before, after, st, joints });
+                    let (_, _, full, fst) = staged(&man, level, f, Weighting::One);
+                    let full_laid = fst.laid;
+                    out.push(Run { label, level, surface, before, after, st, joints, full, full_laid });
                 }
             }
         }
@@ -916,8 +1023,28 @@ fn moved_xz(a: D3, b: D3) -> f64 {
 /// *Ends*: no vertex outside the two levels, none between the crotch and `y_s`, none not taken,
 /// moves at all; a vertex at `e` inside a fade of length `L` from its zero end moves less than
 /// `3 (e / L)^2` times the greatest move at its angle (bins of 15 degrees) in that fade.
+///
+/// "The greatest move" is the move the surface asks there, at full weight (the same surface laid
+/// with every weight at 1), as review 5's D4 worked it ("0.00174 x 65 to 125 mm": the weight times
+/// the whole gap between the legs). The first form of this test took the greatest move the
+/// weighted stage made in the fade, which is not a bound of the design: the full move changes
+/// along a fade (at the mean man's front, subdivision 1, it is 31.5 mm just above `y_s` and 5.1 mm
+/// 14 mm higher), so the weighted move near the fade's zero end exceeded the greatest weighted
+/// move by up to 9.9 times on a stage laid as written (the relief lane's builder 5b, by a probe).
+///
+/// And the move is not the weight times the full move: the target box is blended by `w` and the
+/// shape in it by `w` too, so `x' = (b + w Db) q_x (1 + w k1)` (and `z'` alike, with the middle's
+/// shift), `k1 = T1 / R_p - 1` at full weight: the move is `w A + w^2 B`, `B = (Db q_x k1, Dd q_z
+/// k1)`, the text's own cross term (step 1a, "the cross term is about 1 mm at the chest"). Then
+/// `|A| <= |A + B| + |B|` and the move is at most `w (full + 2 |B|)`, with `w <= 3 (e / L)^2`. So the
+/// greatest move at an angle is read as the greatest of `full + 2 |B|` in the bin. (Without the
+/// cross term the full move alone was passed by up to 4.5 per cent, at 0.0002 to 0.18 mm, 30
+/// times over the sixteen runs, the relief lane's builder 5b.) Where the inside is carried, `s_T`
+/// is not linear in `w` either; that part is not in the bound, and a vertex past it would show
+/// here (with it, the worst over the sixteen runs is 0.998 of the bound).
 #[test]
 fn seamless_ends_the_ends_hold_still_and_fade_as_the_square() {
+    let mut over = Vec::new();
     for r in runs() {
         let m = r.st.stats.landmarks;
         let taken: BTreeSet<usize> = r.st.laid.iter().map(|l| l.vid).collect();
@@ -927,16 +1054,23 @@ fn seamless_ends_the_ends_hold_still_and_fade_as_the_square() {
             }
         }
         let top = upper_fade_from(&m);
-        let mut worst: f64 = 0.0;
-        for (fade, lo, hi, zero_low) in [("lower", m.star_from, m.seat, true), ("upper", top, m.armpit, false)] {
+        let mut worst = [0.0f64; 2];
+        for (k, (fade, lo, hi, zero_low)) in [("lower", m.star_from, m.seat, true), ("upper", top, m.armpit, false)].into_iter().enumerate() {
             let len = hi - lo;
             let inside: Vec<&Laid> = r.st.laid.iter().filter(|l| l.y > lo && l.y < hi).collect();
             let bin = |l: &Laid| ((l.theta / (PI / 12.0)) as usize).min(23);
+            let sec0 = Sections::new(&r.before, &r.st.tris);
             let mut most = [0.0f64; 24];
-            for l in &inside {
-                if l.theta.is_finite() {
-                    most[bin(l)] = most[bin(l)].max(moved_xz(r.before[l.vid], r.after[l.vid]));
+            for (l, lf) in r.st.laid.iter().zip(&r.full_laid) {
+                if !(l.y > lo && l.y < hi && l.theta.is_finite() && lf.r_p.is_finite()) {
+                    continue;
                 }
+                assert_eq!(l.vid, lf.vid);
+                let lv = Level::at(&sec0, l.y).expect("frame");
+                let k1 = lf.t / lf.r_p - 1.0;
+                let q = [l.r * l.theta.sin(), l.r * l.theta.cos()];
+                let cross = ((lf.target_box[0] - lv.b) * q[0] * k1).hypot((lf.target_box[1] - lv.d) * q[1] * k1);
+                most[bin(l)] = most[bin(l)].max(moved_xz(r.before[l.vid], r.full[l.vid]) + 2.0 * cross);
             }
             for l in &inside {
                 let mv = moved_xz(r.before[l.vid], r.after[l.vid]);
@@ -945,12 +1079,15 @@ fn seamless_ends_the_ends_hold_still_and_fade_as_the_square() {
                 }
                 let e = if zero_low { l.y - lo } else { hi - l.y };
                 let bound = 3.0 * (e / len) * (e / len) * most[bin(l)];
-                worst = worst.max(mv / bound);
-                assert!(mv <= bound + 1e-12, "{} L{} {} {fade} fade: vertex {} at e/L {:.3} moved {:.4} mm, the bound {:.4} mm", r.label, r.level, r.surface, l.vid, e / len, mv * 1e3, bound * 1e3);
+                worst[k] = worst[k].max(mv / bound);
+                if mv > bound + 1e-12 {
+                    over.push(format!("{} L{} {} {fade} fade: vertex {} at e/L {:.3} (w {:.4}, theta {:.0} deg) moved {:.4} mm, the bound {:.4} mm", r.label, r.level, r.surface, l.vid, e / len, l.w, l.theta.to_degrees(), mv * 1e3, bound * 1e3));
+                }
             }
         }
-        println!("ENDS {} L{} {}: the largest move over its bound {worst:.3}; largest move {:.1} mm", r.label, r.level, r.surface, r.st.stats.moved_max_m * 1e3);
+        println!("ENDS {} L{} {}: the largest move over its bound, lower fade {:.3}, upper {:.3}; largest move {:.1} mm", r.label, r.level, r.surface, worst[0], worst[1], r.st.stats.moved_max_m * 1e3);
     }
+    assert!(over.is_empty(), "{} over the bound: {over:#?}", over.len());
 }
 
 /// *Reach*: every taken vertex on the present outline lands within 0.01 mm of `T` at its angle,
@@ -1001,6 +1138,7 @@ fn seamless_ends_reach_every_vertex_on_the_outline_lands_on_the_target() {
 /// not star-shaped, and no ring is out of order in `theta`.
 #[test]
 fn seamless_ends_no_triangle_turns_over_and_every_cut_is_star_shaped() {
+    let mut stars = Vec::new();
     for r in runs() {
         let taken: BTreeSet<usize> = r.st.laid.iter().map(|l| l.vid).collect();
         let (mut looked, mut least_dot, mut least_area): (usize, f64, f64) = (0, 1.0, f64::MAX);
@@ -1017,15 +1155,20 @@ fn seamless_ends_no_triangle_turns_over_and_every_cut_is_star_shaped() {
             least_area = least_area.min(a1 / a0);
             assert!(dot3(n0, n1) > 0.0 && a1 >= 0.2 * a0, "{} L{} {}: triangle {t:?} turned (cos {cos:.3}, area {:.3} of before)", r.label, r.level, r.surface, a1 / a0);
         }
-        let bad: usize = r.st.laid.iter().filter(|l| l.w > 0.0 && !l.star).count();
+        let not_star: Vec<String> = r.st.laid.iter().filter(|l| l.w > 0.0 && !l.star).map(|l| format!("{:.3} mm (w {:.5})", (l.y - r.st.stats.landmarks.crotch) * 1e3, l.w)).collect();
+        let bad = not_star.len();
         println!(
-            "TURN {} L{} {}: {looked} triangles with a taken vertex; least cosine of the turn {least_dot:.4}, least area over before {least_area:.3}; star-shaped count {} (stats {}); rings out of order {}",
-            r.label, r.level, r.surface, bad, r.st.stats.not_star, r.st.stats.out_of_order
+            "TURN {} L{} {}: {looked} triangles with a taken vertex; least cosine of the turn {least_dot:.4}, least area over before {least_area:.3}; star-shaped count {} (stats {}); rings out of order {}{}",
+            r.label, r.level, r.surface, bad, r.st.stats.not_star, r.st.stats.out_of_order,
+            if bad > 0 { format!("; not star-shaped over the crotch at {not_star:?}") } else { String::new() }
         );
-        assert_eq!(bad, 0, "{} L{} {}: taken vertices with a weight above 0 on cuts not star-shaped", r.label, r.level, r.surface);
         assert_eq!(r.st.stats.not_star, bad);
         assert_eq!(r.st.stats.out_of_order, 0);
+        if bad > 0 {
+            stars.push(format!("{} L{} {}: {bad}", r.label, r.level, r.surface));
+        }
     }
+    assert!(stars.is_empty(), "taken vertices with a weight above 0 on cuts not star-shaped: {stars:?}");
 }
 
 /// The point at `theta` on the trunk's outline at `y`, in the level frame of `y`.
@@ -1048,6 +1191,7 @@ fn turn_at(sec: &Sections, y: f64, h: f64, theta: f64) -> Option<f64> {
 #[test]
 fn seamless_ends_no_crease_at_the_fades_ends_or_the_chests_row() {
     let mut fails = Vec::new();
+    let mut today_over = 0;
     for r in runs() {
         let m = r.st.stats.landmarks;
         let sec = Sections::new(&r.after, &r.st.tris);
@@ -1068,15 +1212,29 @@ fn seamless_ends_no_crease_at_the_fades_ends_or_the_chests_row() {
                 }
                 if let (Some(t0), Some(lo0), Some(hi0)) = (turn_at(&sec0, e, h, th), turn_at(&sec0, e - h, h, th), turn_at(&sec0, e + h, h, th)) {
                     worst0 = worst0.max(t0 - lo0.max(hi0));
+                    if t0 - lo0.max(hi0) > 3.0 {
+                        today_over += 1;
+                    }
                 }
                 if excess > 3.0 {
                     fails.push(format!("{} L{} {} at the {name}, {:.0} deg: {t:.2} against {:.2} and {:.2}", r.label, r.level, r.surface, th.to_degrees(), lo, hi));
                 }
             }
+            if lines == 0 {
+                // At y_s the trunk's loop reaches only y_s - crotch (4 to 4.5 mm) below it, short of
+                // the 2h (7 mm) the turn under it needs: nothing is read there, and it is said so
+                // (the first form printed f64::MIN and passed). Below y_s nothing moves (the ends).
+                line += &format!(" {name}: not read (the trunk's loop does not reach {:.1} mm under it);", 2.0 * h * 1e3);
+                if name != "y_s" {
+                    fails.push(format!("{} L{} {}: nothing read at the {name}", r.label, r.level, r.surface));
+                }
+                continue;
+            }
             line += &format!(" {name}: worst excess {worst:+.2} deg at {at:.0} deg over {lines} lines (today {worst0:+.2});");
         }
         println!("{line}");
     }
+    println!("CREASE: past the 3-degree bar, the stage's figure at {} places, the present figure (today) at {today_over} of the same lines and ends", fails.len());
     assert!(fails.is_empty(), "creases: {fails:#?}");
 }
 
@@ -1179,31 +1337,51 @@ fn inside(pts: &[[f64; 2]], p: [f64; 2]) -> bool {
     c
 }
 
+/// The least distance from a point to a closed polygon's edges.
+fn to_loop(pts: &[[f64; 2]], p: [f64; 2]) -> f64 {
+    let n = pts.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let (e, w) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+            let l2 = e[0] * e[0] + e[1] * e[1];
+            let t = if l2 > 0.0 { ((w[0] * e[0] + w[1] * e[1]) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            ((w[0] - t * e[0]).powi(2) + (w[1] - t * e[1]).powi(2)).sqrt()
+        })
+        .fold(f64::MAX, f64::min)
+}
+
 /// The binding (Relatum `m6/part11c/form/binding-rule`): on the mean man and woman, for the two
-/// shifted surfaces, the trunk's joints between the two levels and whether each lies inside its
-/// level cut's loop before and after the move. A joint that leaves the loop is reported, not
-/// mended: this table is printed, not held.
+/// shifted surfaces, each trunk joint (pelvis, waist, chest) and how far it stands inside the
+/// trunk's loop of the level cut at its own height, before the move and after it (mm; negative:
+/// outside). A joint within 5 mm of the skin, or outside it, is a finding: this table is printed,
+/// not held, and a finding is reported, not mended.
 #[test]
 fn the_trunks_joints_inside_their_level_cut_before_and_after() {
+    println!("JOINTS body level surface | joint: height mm, between the levels | inside before mm | inside after mm");
+    let mut findings = Vec::new();
     for r in runs().iter().filter(|r| r.label == "man" || r.label == "woman") {
         let m = r.st.stats.landmarks;
         let (sec0, sec1) = (Sections::new(&r.before, &r.st.tris), Sections::new(&r.after, &r.st.tris));
-        let (mut n, mut before, mut after) = (0, 0, 0);
-        let mut line = String::new();
         for (name, j) in r.joints {
-            if !(m.crotch < j[1] && j[1] < m.armpit) {
-                line += &format!(" {name} at {:.0} mm: not between the levels;", j[1] * 1e3);
-                continue;
+            let depth = |sec: &Sections| {
+                sec.trunk_loop(j[1]).map(|l| {
+                    let d = to_loop(&l.pts, [j[0], j[2]]);
+                    if inside(&l.pts, [j[0], j[2]]) { d } else { -d }
+                })
+            };
+            let (b, a) = (depth(&sec0), depth(&sec1));
+            let between = m.crotch < j[1] && j[1] < m.armpit;
+            let mm = |d: Option<f64>| d.map_or_else(|| "no loop".to_owned(), |d| format!("{:.1}", d * 1e3));
+            println!("JOINTS {} L{} {} | {name}: {:.1}, {between} | {} | {}", r.label, r.level, r.surface, j[1] * 1e3, mm(b), mm(a));
+            for (when, d) in [("before", b), ("after", a)] {
+                if d.is_none_or(|d| d < 0.005) {
+                    findings.push(format!("{} L{} {}: {name} {when}: {}", r.label, r.level, r.surface, mm(d)));
+                }
             }
-            n += 1;
-            let at = |sec: &Sections| sec.trunk_loop(j[1]).is_some_and(|l| inside(&l.pts, [j[0], j[2]]));
-            let (b, a) = (at(&sec0), at(&sec1));
-            before += usize::from(b);
-            after += usize::from(a);
-            line += &format!(" {name} at {:.0} mm: inside before {b}, after {a};", j[1] * 1e3);
         }
-        println!("JOINTS {} L{} {}: {before} of {n} inside before, {after} of {n} after;{line}", r.label, r.level, r.surface);
     }
+    println!("JOINTS: within 5 mm of the skin or outside it: {findings:?}");
 }
 
 /// No skin weight changes: through the public build the stage leaves every joint and weight as it
