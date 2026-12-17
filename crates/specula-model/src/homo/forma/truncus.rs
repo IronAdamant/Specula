@@ -1,27 +1,31 @@
 //! The trunk addressed (Latin *truncus*, the trunk): FORM_MEND T.1, T.4 and 2.2, "The fit (the
-//! trunk's builder), on T.4's terms", the part that needs no traced table (the relief lane's
-//! fourth builder).
+//! trunk's builder), on T.4's terms", the parts that need no traced table: the relief lane's fourth
+//! builder (the rings, the cut, the axis, the landmarks' heights) and its fifth (step 1a, the
+//! trunk's surface laid as a warp of each level, and step 4, the weights).
 //!
-//! What is here: the trunk's rings by index on the subdivided figure (the cage's own rows and the
-//! rings subdivision put between them, from the first above the crotch's seam to the last under
-//! the arm's seam); a level cut of a figure with its box, convex hull, tape and fullness; the
-//! body's axis by the looking tool's rule; the landmarks' heights on our body (four region ends, three regions, and the navel's and the chest's rows named); each trunk
-//! vertex's address (region, fraction, angle); and a stage that lays every addressed vertex on a
-//! surface function `(height, theta) -> (x, z)`, with the fit's two fades. The stage runs only
-//! when a build names a function ([`super::build_with_trunk`]); every other build is untouched.
+//! What is here: the trunk's rings by index on the subdivided figure (kept as a check: none may be
+//! out of order in `theta`); a level cut of a figure, read through an index of its triangles by
+//! height; the level frame at a height (the trunk's loop, its box with its middle on the midline,
+//! the place, angle and radius of a point, the outline `R_p`, its hull `H_p`, how far the outline
+//! lies inside the hull, and whether the loop is star-shaped about the box's middle); the body's
+//! axis, the crotch and the armpit by the looking tool's rules; the landmarks' heights; which
+//! vertices the stage moves (by connection between the crotch's level and the armpit's); and the
+//! warp itself, which lays every taken vertex between its place and a surface function's at its
+//! own height, by one weight that fades at both ends. The stage runs only when a build names a
+//! function ([`super::build_with_trunk`]); every other build is untouched.
 //!
 //! Deterministic: f64, `dmath` for every function past `sqrt`, ordered maps only, every loop in
 //! index order.
 
-// The cut, the axis and the triangles are read by the probe and its tests now and by the fifth
-// builder's function (2.2, the fit, step 6) next; no build reads them yet.
-#![cfg_attr(not(test), allow(dead_code, reason = "the cut and the axis wait for the fit's function; the probe reads them"))]
+// The probe and its tests read the cut, the axis and the rings; the sixth builder's function
+// (2.2, the fit, steps 0 to 3) reads the frame and the anchors next. No build reads them yet.
+#![cfg_attr(not(test), allow(dead_code, reason = "the stage runs only through build_with_trunk, which no recipe names yet"))]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
-use super::coxa::monotone_cubic;
-use super::{hull_perimeter_2d, smoothstep_f64, BodyQuadMesh, MorphedSkeleton, COLS, D3};
+use super::{smoothstep_f64, BodyQuadMesh, MorphedSkeleton, BONE_THIGH_L, BONE_THIGH_R, BONE_UPPERARM_L, BONE_UPPERARM_R, COLS, D3};
+use super::hull_perimeter_2d;
 use crate::dmath;
 use crate::homo::Homo;
 
@@ -36,7 +40,7 @@ pub(super) const ARM_ROOT: usize = 10;
 
 /// The waist's floors, shares of the cage's stature scale `s_h` (ESTIMATES, the lead's,
 /// 2026-12-17): at least this far above the navel's row, and at least this far below the
-/// armpit's row.
+/// armpit (the armpit by the looking tool's rule, step 3 of the fifth builder's brief).
 pub(super) const WAIST_OVER_NAVEL: f64 = 0.010;
 pub(super) const WAIST_UNDER_ARMPIT: f64 = 0.030;
 
@@ -45,10 +49,39 @@ pub(super) const WAIST_UNDER_ARMPIT: f64 = 0.030;
 pub(super) const AXIS_ANKLES: f64 = 0.08;
 pub(super) const AXIS_HEAD: f64 = 0.93;
 
-/// The upper fade starts at the lower of the chest's row and this share of stature under the
-/// armpit, and ends at the armpit (the lead, 2026-12-17, correcting 2.2's "three quarters of the
-/// way from the chest point", which was 10 mm on the mean man with no ring inside it).
+/// The upper fade starts at the higher of the chest's row and this share of stature under the
+/// armpit, and no higher than [`UPPER_FADE_LEAST_UNDER_ARMPIT`] under it (2.2, the fit, step 4,
+/// 4r D5).
 pub(super) const UPPER_FADE_UNDER_ARMPIT: f64 = 0.025;
+pub(super) const UPPER_FADE_LEAST_UNDER_ARMPIT: f64 = 0.012;
+
+/// The looking tool's anchor rules (`tools/tabula/src/forma_board/vestigium.rs`, `anchors`),
+/// written again here: the scans' step and where they start and end, shares of stature.
+pub(super) const SCAN: f64 = 0.001;
+pub(super) const CROTCH_FROM: f64 = 0.30;
+pub(super) const CROTCH_TO: f64 = 0.65;
+pub(super) const ARMPIT_FROM: f64 = 0.86;
+/// The bisections end within this share of stature.
+pub(super) const BISECT: f64 = 1e-6;
+
+/// The cuts that find `y_s`, the level from which every cut up to the seat is star-shaped, stand
+/// this far apart from the crotch up (metres; 2.2, the fit, step 1a).
+pub(super) const STAR_STEP: f64 = 0.0005;
+
+/// The two test surfaces' box against the present one (2.2, the fit, step 6, "seamless ends"):
+/// breadth times 1.10, depth times 0.92, the middle 10 mm forward.
+pub(super) const SHIFT_BREADTH: f64 = 1.10;
+pub(super) const SHIFT_DEPTH: f64 = 0.92;
+pub(super) const SHIFT_FORWARD: f64 = 0.010;
+
+/// The index's buckets are about this tall (metres; ESTIMATE: a trunk triangle at subdivision 2
+/// spans a few of them), and never more than [`MAX_BUCKETS`].
+const BUCKET: f64 = 0.001;
+const MAX_BUCKETS: usize = 8192;
+
+/// Two crossings of one ray nearer than this (in the box's units) are one, and a crossing this
+/// far past an edge's end still counts: a ray through a vertex meets the two edges that share it.
+const SAME: f64 = 1e-12;
 
 /// What the trunk's stage refuses, with the numbers that made it refuse (rule 5).
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +93,16 @@ pub enum TruncusError {
     Dimension { name: &'static str },
     /// The cut at a height the axis is read at is empty.
     NoAxis { at: &'static str, y_m: f64 },
+    /// No level from `from` to `to` (shares of stature) has a loop across the midline.
+    NoCrotch { from: f64, to: f64 },
+    /// The arms are nowhere apart from the trunk between the crotch and 0.86 of stature (`at`:
+    /// where the scan found them, when it found them apart at its start already).
+    NoArmpit { crotch_m: f64, at_m: Option<f64> },
+    /// The landmarks are not in order (crotch, `y_s`, seat, navel, waist, armpit; chest under
+    /// the armpit), heights in metres.
+    Order { ends: [f64; 6], chest: f64 },
+    /// No midline vertex of the trunk lies between the crotch's level and the armpit's.
+    NoStart { crotch_m: f64, armpit_m: f64 },
 }
 
 impl fmt::Display for TruncusError {
@@ -70,6 +113,11 @@ impl fmt::Display for TruncusError {
             }
             TruncusError::Dimension { name } => write!(f, "trunk landmarks: the body has no '{name}'"),
             TruncusError::NoAxis { at, y_m } => write!(f, "body axis: the cut at the {at} ({y_m:.4} m) is empty"),
+            TruncusError::NoCrotch { from, to } => write!(f, "no crotch: no level from {from} to {to} of stature has a loop across the midline"),
+            TruncusError::NoArmpit { crotch_m, at_m: None } => write!(f, "no armpit: the arms are nowhere apart from the trunk above the crotch ({crotch_m:.4} m)"),
+            TruncusError::NoArmpit { at_m: Some(at), .. } => write!(f, "no armpit: the arms are apart from the trunk already at {at:.4} m, where the scan starts"),
+            TruncusError::Order { ends, chest } => write!(f, "trunk landmarks out of order: crotch, y_s, seat, navel, waist, armpit {ends:?} m; chest {chest:.4} m"),
+            TruncusError::NoStart { crotch_m, armpit_m } => write!(f, "no midline vertex of the trunk between the crotch ({crotch_m:.4} m) and the armpit ({armpit_m:.4} m)"),
         }
     }
 }
@@ -113,8 +161,9 @@ pub(super) struct TrunkCageHalf {
 pub(super) struct TrunkCage {
     /// Row `r`'s vertices in ring order ([`ROUND`]).
     pub(super) rows: [[usize; ROUND]; CAGE_ROWS],
-    /// The left arm's first ring.
+    /// The left arm's first ring, and the right's (its mirror).
     pub(super) arm_root: [usize; ARM_ROOT],
+    pub(super) arm_root_r: [usize; ARM_ROOT],
     pub(super) heights: CageHeights,
 }
 
@@ -122,7 +171,8 @@ impl TrunkCage {
     /// Both halves from the left's ids and the mirror's map (`BodyQuadMesh::mirror_x`).
     pub(super) fn of(half: &TrunkCageHalf, mirror_of: &[usize]) -> TrunkCage {
         let rows = std::array::from_fn(|r| std::array::from_fn(|k| if k < COLS { half.rows[r][k] } else { mirror_of[half.rows[r][ROUND - k]] }));
-        TrunkCage { rows, arm_root: half.arm_root, heights: half.heights }
+        let arm_root_r = half.arm_root.map(|i| mirror_of[i]);
+        TrunkCage { rows, arm_root: half.arm_root, arm_root_r, heights: half.heights }
     }
 }
 
@@ -211,10 +261,23 @@ pub(super) fn rings(mesh: &BodyQuadMesh, cage: &TrunkCage, level: u32) -> Result
     Ok(out)
 }
 
+/// The cage row `r` round both halves on the subdivided figure (row 0: the legs' seam; row 7:
+/// the chest's row).
+pub(super) fn row_loop(mesh: &BodyQuadMesh, cage: &TrunkCage, r: usize, level: u32) -> Result<Vec<usize>, TruncusError> {
+    let (_, nbrs) = mesh.one_rings();
+    refine_loop(&nbrs, &cage.rows[r], 1usize << level)
+}
+
 /// The left arm's first ring on the subdivided figure.
 pub(super) fn arm_ring(mesh: &BodyQuadMesh, cage: &TrunkCage, level: u32) -> Result<Vec<usize>, TruncusError> {
     let (_, nbrs) = mesh.one_rings();
     refine_loop(&nbrs, &cage.arm_root, 1usize << level)
+}
+
+/// The right arm's first ring on the subdivided figure.
+pub(super) fn arm_ring_r(mesh: &BodyQuadMesh, cage: &TrunkCage, level: u32) -> Result<Vec<usize>, TruncusError> {
+    let (_, nbrs) = mesh.one_rings();
+    refine_loop(&nbrs, &cage.arm_root_r, 1usize << level)
 }
 
 // =================================================================================================
@@ -270,6 +333,11 @@ impl Loop {
             .sum();
         twice.abs() * 0.5
     }
+    /// Whether its `x` spans the midline.
+    fn across_midline(&self) -> bool {
+        let e = self.extent();
+        e[0] < 0.0 && 0.0 < e[1]
+    }
 }
 
 /// Where the edge `a`-`b` meets the plane `y`, from its lower end in a fixed order (the looking
@@ -283,9 +351,9 @@ fn crossing(a: D3, b: D3, y: f64) -> [f64; 2] {
 /// One piece of a cut: each end's point and the mesh edge it lies on.
 type Piece = [((usize, usize), [f64; 2]); 2];
 
-/// The figure (`pos`, `tris`) cut by the level plane `y`, its pieces joined into loops by the
-/// edges they cross (a vertex at `y` or above counts as above, as the tool's cut).
-pub(super) fn cut_loops(pos: &[D3], tris: &[[usize; 3]], y: f64) -> Vec<Loop> {
+/// The pieces the level plane `y` cuts from the triangles given, in their order (a vertex at `y`
+/// or above counts as above, as the tool's cut).
+fn pieces_of<'t>(pos: &[D3], tris: impl Iterator<Item = &'t [usize; 3]>, y: f64) -> Vec<Piece> {
     let mut pieces: Vec<Piece> = Vec::new();
     for t in tris {
         let above = t.map(|i| pos[i][1] >= y);
@@ -305,6 +373,11 @@ pub(super) fn cut_loops(pos: &[D3], tris: &[[usize; 3]], y: f64) -> Vec<Loop> {
             pieces.push(ends);
         }
     }
+    pieces
+}
+
+/// The pieces joined into loops by the edges they cross.
+fn join(pieces: &[Piece]) -> Vec<Loop> {
     let mut at: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
     for (i, p) in pieces.iter().enumerate() {
         for (e, end) in p.iter().enumerate() {
@@ -352,18 +425,27 @@ pub(super) fn cut_loops(pos: &[D3], tris: &[[usize; 3]], y: f64) -> Vec<Loop> {
     out
 }
 
-/// The trunk's loop at `y`: of the cut's loops whose `x` spans the midline, the largest by area
-/// (arms and legs apart from it left out), as the looking tool's `trunk_loop`.
-pub(super) fn trunk_loop(pos: &[D3], tris: &[[usize; 3]], y: f64) -> Option<Loop> {
-    cut_loops(pos, tris, y)
+/// The figure (`pos`, `tris`) cut by the level plane `y`, its pieces joined into loops by the
+/// edges they cross (a vertex at `y` or above counts as above, as the tool's cut). Every triangle
+/// is looked at; [`Sections`] looks only at those that span `y`.
+pub(super) fn cut_loops(pos: &[D3], tris: &[[usize; 3]], y: f64) -> Vec<Loop> {
+    join(&pieces_of(pos, tris.iter(), y))
+}
+
+/// Of a cut's loops whose `x` spans the midline, the largest by area (arms and legs apart from it
+/// left out), as the looking tool's `trunk_loop`.
+fn largest_across_midline(loops: Vec<Loop>) -> Option<Loop> {
+    loops
         .into_iter()
-        .filter(|l| {
-            let e = l.extent();
-            e[0] < 0.0 && 0.0 < e[1]
-        })
+        .filter(Loop::across_midline)
         .map(|l| (l.area(), l))
         .fold(None::<(f64, Loop)>, |best, (a, l)| if best.as_ref().is_none_or(|(b, _)| a > *b) { Some((a, l)) } else { best })
         .map(|(_, l)| l)
+}
+
+/// The trunk's loop at `y`, every triangle looked at.
+pub(super) fn trunk_loop(pos: &[D3], tris: &[[usize; 3]], y: f64) -> Option<Loop> {
+    largest_across_midline(cut_loops(pos, tris, y))
 }
 
 /// A loop's box, hull and tape (T.1). Lengths in metres.
@@ -440,6 +522,272 @@ pub(super) fn trunk_section(pos: &[D3], tris: &[[usize; 3]], y: f64) -> Option<(
 }
 
 // =================================================================================================
+// The index of the triangles by height (2.2, the fit, step 1a, "what it costs")
+
+/// A figure's triangles indexed by height, so that a cut looks only at the triangles that span
+/// it. A triangle spans the level `y` when its lowest vertex lies under `y` and its highest at `y`
+/// or over it: **a vertex exactly at `y` counts as above**, as in [`cut_loops`] and the looking
+/// tool's cut, so a triangle whose top vertex lies on the plane is in the cut (its piece ends at
+/// that vertex) and one whose bottom vertex lies on it is not. The triangles of a bucket keep
+/// their order in the figure, so a cut through the index is [`cut_loops`]'s to the bit.
+pub(super) struct Sections<'a> {
+    pos: &'a [D3],
+    tris: &'a [[usize; 3]],
+    /// Each triangle's lowest and highest `y`.
+    span: Vec<[f64; 2]>,
+    lo: f64,
+    step: f64,
+    buckets: Vec<Vec<usize>>,
+}
+
+impl<'a> Sections<'a> {
+    pub(super) fn new(pos: &'a [D3], tris: &'a [[usize; 3]]) -> Sections<'a> {
+        let span: Vec<[f64; 2]> = tris
+            .iter()
+            .map(|t| {
+                let (a, b, c) = (pos[t[0]][1], pos[t[1]][1], pos[t[2]][1]);
+                [a.min(b).min(c), a.max(b).max(c)]
+            })
+            .collect();
+        let (lo, hi) = span.iter().fold((f64::MAX, f64::MIN), |(lo, hi), s| (lo.min(s[0]), hi.max(s[1])));
+        let (lo, hi) = if lo <= hi { (lo, hi) } else { (0.0, 0.0) };
+        let n = if hi > lo { (dmath::ceil_f64((hi - lo) / BUCKET) as usize).clamp(1, MAX_BUCKETS) } else { 1 };
+        let step = if hi > lo { (hi - lo) / n as f64 } else { 1.0 };
+        let mut sec = Sections { pos, tris, span, lo, step, buckets: vec![Vec::new(); n] };
+        for i in 0..tris.len() {
+            let (k0, k1) = (sec.bucket(sec.span[i][0]), sec.bucket(sec.span[i][1]));
+            for k in k0..=k1 {
+                sec.buckets[k].push(i);
+            }
+        }
+        sec
+    }
+
+    /// The bucket a height falls in (monotone in `y`, so a triangle is in every bucket from its
+    /// lowest vertex's to its highest's).
+    fn bucket(&self, y: f64) -> usize {
+        let k = dmath::floor_f64((y - self.lo) / self.step);
+        if k >= 0.0 { (k as usize).min(self.buckets.len() - 1) } else { 0 }
+    }
+
+    /// The triangles that span `y`, in the figure's order.
+    pub(super) fn spanning(&self, y: f64) -> impl Iterator<Item = usize> + '_ {
+        self.buckets[self.bucket(y)].iter().copied().filter(move |&i| self.span[i][0] < y && y <= self.span[i][1])
+    }
+
+    /// The cut's pieces at `y`.
+    fn pieces(&self, y: f64) -> Vec<Piece> {
+        pieces_of(self.pos, self.spanning(y).map(|i| &self.tris[i]), y)
+    }
+
+    /// The cut's loops at `y`.
+    pub(super) fn loops(&self, y: f64) -> Vec<Loop> {
+        join(&self.pieces(y))
+    }
+
+    /// The trunk's loop at `y` (the tool's: the largest across the midline).
+    pub(super) fn trunk_loop(&self, y: f64) -> Option<Loop> {
+        largest_across_midline(self.loops(y))
+    }
+
+    /// The cut's runs across `x` (the tool's `sectio::runs`): spans of `x` the cut covers without
+    /// a break, left to right.
+    fn runs(&self, y: f64) -> Vec<[f64; 2]> {
+        let mut spans: Vec<[f64; 2]> = self.pieces(y).iter().map(|p| [p[0].1[0].min(p[1].1[0]), p[0].1[0].max(p[1].1[0])]).collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for s in spans {
+            match out.last_mut() {
+                Some(r) if s[0] <= r[1] + JOIN => r[1] = r[1].max(s[1]),
+                _ => out.push(s),
+            }
+        }
+        out
+    }
+}
+
+// =================================================================================================
+// The level frame (2.2, the fit, step 1a)
+
+/// `a x b`, the `y` part of the cross product of two vectors of the level plane.
+fn cross2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+/// The angle of a place `q` (T.1's convention): from the front (`+z`, 0) toward the body's left
+/// (`+x`), in `[0, 2 pi)`.
+pub(super) fn angle(q: [f64; 2]) -> f64 {
+    let t = dmath::atan2_f64(q[0], q[1]);
+    if t < 0.0 { t + 2.0 * dmath::PI } else { t }
+}
+
+/// `s(theta)`: the length in metres of one unit of radius along the ray at `theta` in a box of
+/// half-breadth `b` and half-depth `d`.
+pub(super) fn unit_length(b: f64, d: f64, theta: f64) -> f64 {
+    let (s, c) = dmath::sin_cos_f64(theta);
+    ((b * s) * (b * s) + (d * c) * (d * c)).sqrt()
+}
+
+/// The outermost crossing of the ray from the origin at `theta` with the closed polygon `pts`
+/// (its radius), or `None` when the ray meets it nowhere.
+pub(super) fn outermost(pts: &[[f64; 2]], theta: f64) -> Option<f64> {
+    let (s, c) = dmath::sin_cos_f64(theta);
+    let u = [s, c];
+    let n = pts.len();
+    let mut best: Option<f64> = None;
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        let e = [b[0] - a[0], b[1] - a[1]];
+        let den = cross2(u, e);
+        if den.abs() < 1e-300 {
+            continue;
+        }
+        // origin + r u = a + t e.
+        let r = cross2(a, e) / den;
+        let t = cross2(a, u) / den;
+        if r > 0.0 && (-SAME..=1.0 + SAME).contains(&t) && best.is_none_or(|b| r > b) {
+            best = Some(r);
+        }
+    }
+    best
+}
+
+/// The convex hull of points (Andrew's monotone chain), its corners in order round.
+pub(super) fn convex_hull(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    if pts.len() < 3 {
+        return pts.to_vec();
+    }
+    let mut s = pts.to_vec();
+    s.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    let turn = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut lo: Vec<[f64; 2]> = Vec::with_capacity(s.len());
+    for &p in &s {
+        while lo.len() >= 2 && turn(lo[lo.len() - 2], lo[lo.len() - 1], p) <= 0.0 {
+            lo.pop();
+        }
+        lo.push(p);
+    }
+    let mut hi: Vec<[f64; 2]> = Vec::with_capacity(s.len());
+    for &p in s.iter().rev() {
+        while hi.len() >= 2 && turn(hi[hi.len() - 2], hi[hi.len() - 1], p) <= 0.0 {
+            hi.pop();
+        }
+        hi.push(p);
+    }
+    lo.pop();
+    hi.pop();
+    lo.extend(hi);
+    lo
+}
+
+/// Whether the closed loop `q` is star-shaped about the origin: every ray from it crosses the
+/// loop once. Exactly when the loop turns about the origin the same way along every edge (no
+/// edge on a ray, none through the origin) and goes round it once: then its angle rises (or
+/// falls) through one turn and no ray meets it twice or not at all. (The tests hold this against
+/// the rays themselves, through every point of the loop and midway between neighbours.)
+pub(super) fn star_shaped(q: &[[f64; 2]]) -> bool {
+    let n = q.len();
+    if n < 3 {
+        return false;
+    }
+    let mut sign = 0.0f64;
+    let mut sum = 0.0;
+    for i in 0..n {
+        let (a, b) = (q[i], q[(i + 1) % n]);
+        let cr = cross2(a, b);
+        if cr == 0.0 || !cr.is_finite() {
+            return false;
+        }
+        let sg = if cr > 0.0 { 1.0 } else { -1.0 };
+        if sign == 0.0 {
+            sign = sg;
+        } else if sg != sign {
+            return false;
+        }
+        sum += dmath::atan2_f64(cr, a[0] * b[0] + a[1] * b[1]);
+    }
+    (sum.abs() - 2.0 * dmath::PI).abs() < 1e-6
+}
+
+/// The level frame at a height (2.2, the fit, step 1a): the trunk's loop, its box (half-breadth
+/// `b`, half-depth `d`, its middle `(0, zc)`: the middle in `x` is the midline, exactly), the loop
+/// and its convex hull in the box's units, and whether the loop is star-shaped about the middle.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Level {
+    pub(super) y: f64,
+    pub(super) b: f64,
+    pub(super) d: f64,
+    pub(super) zc: f64,
+    /// The loop, `q = (x / b, (z - zc) / d)`, in order round.
+    pub(super) q: Vec<[f64; 2]>,
+    /// Its convex hull's corners, in the same units (a hull stays a hull when the box is scaled).
+    pub(super) hull: Vec<[f64; 2]>,
+    pub(super) closed: bool,
+    pub(super) star: bool,
+}
+
+impl Level {
+    /// The frame of a loop at `y`, or `None` for one of no breadth or depth.
+    pub(super) fn of(l: &Loop, y: f64) -> Option<Level> {
+        let [x0, x1, z0, z1] = l.extent();
+        let (b, d) = (0.5 * (x1 - x0), 0.5 * (z1 - z0));
+        if !(b > 0.0 && d > 0.0) {
+            return None;
+        }
+        let zc = 0.5 * (z0 + z1);
+        let q: Vec<[f64; 2]> = l.pts.iter().map(|p| [p[0] / b, (p[1] - zc) / d]).collect();
+        let hull = convex_hull(&q);
+        let star = l.closed && star_shaped(&q);
+        Some(Level { y, b, d, zc, q, hull, closed: l.closed, star })
+    }
+
+    /// The frame of the figure's trunk at `y`.
+    pub(super) fn at(sec: &Sections, y: f64) -> Option<Level> {
+        Level::of(&sec.trunk_loop(y)?, y)
+    }
+
+    /// A point's place `q` in the box's units.
+    pub(super) fn place(&self, x: f64, z: f64) -> [f64; 2] {
+        [x / self.b, (z - self.zc) / self.d]
+    }
+
+    /// `R_p(theta)`: the outermost crossing of the ray at `theta` with the loop.
+    pub(super) fn outline(&self, theta: f64) -> Option<f64> {
+        outermost(&self.q, theta)
+    }
+
+    /// `H_p(theta)`: the same with the loop's hull.
+    pub(super) fn hull_at(&self, theta: f64) -> Option<f64> {
+        outermost(&self.hull, theta)
+    }
+
+    /// `delta_p(theta) = H_p - R_p`, never negative: how far the outline lies inside its hull.
+    pub(super) fn inside(&self, theta: f64) -> Option<f64> {
+        Some((self.hull_at(theta)? - self.outline(theta)?).max(0.0))
+    }
+}
+
+/// A figure's level frames, each height's cut once.
+pub(super) struct Frames<'a> {
+    pub(super) sec: Sections<'a>,
+    cache: BTreeMap<u64, Option<Level>>,
+}
+
+impl<'a> Frames<'a> {
+    pub(super) fn new(sec: Sections<'a>) -> Frames<'a> {
+        Frames { sec, cache: BTreeMap::new() }
+    }
+    pub(super) fn at(&mut self, y: f64) -> Option<&Level> {
+        let sec = &self.sec;
+        self.cache.entry(y.to_bits()).or_insert_with(|| Level::at(sec, y)).as_ref()
+    }
+    /// How many heights were cut.
+    pub(super) fn cuts(&self) -> usize {
+        self.cache.len()
+    }
+}
+
+// =================================================================================================
 // The body's axis
 
 /// The body's axis by the looking tool's rule (`BodyAxis`): the line from the middle, front to
@@ -462,6 +810,12 @@ impl Axis {
 
 /// Two runs closer than this (metres) are one (the tool's `JOIN`).
 const JOIN: f64 = 1e-7;
+
+/// A figure's floor (its lowest point) and its stature (lowest to highest), metres.
+pub(super) fn floor_and_stature(pos: &[D3]) -> (f64, f64) {
+    let (lo, hi) = pos.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+    (lo, hi - lo)
+}
 
 /// The body's axis of the figure (`pos`, `tris`).
 pub(super) fn body_axis(pos: &[D3], tris: &[[usize; 3]]) -> Result<Axis, TruncusError> {
@@ -527,38 +881,107 @@ pub(super) fn body_axis(pos: &[D3], tris: &[[usize; 3]]) -> Result<Axis, Truncus
 }
 
 // =================================================================================================
+// The crotch and the armpit by the looking tool's rules (2.2, the fit, step 4; review 5, D8)
+
+/// Bisects between `no` (where `holds` is false) and `yes` (where it is true) to `tol`; the
+/// tool's `bisect`.
+fn bisect(mut no: f64, mut yes: f64, tol: f64, holds: &dyn Fn(f64) -> bool) -> f64 {
+    while (yes - no).abs() > tol {
+        let mid = (no + yes) * 0.5;
+        if holds(mid) {
+            yes = mid;
+        } else {
+            no = mid;
+        }
+    }
+    yes
+}
+
+/// The crotch and the armpit of the figure whose floor and stature are given, heights from the
+/// floor's level in metres, by the looking tool's rules
+/// (`tools/tabula/src/forma_board/vestigium.rs`, `anchors`; the rules are written twice and held
+/// to the same numbers by a test):
+/// - the crotch: the lowest level, scanning up from 0.30 of stature by 0.001, whose largest loop
+///   holds the midline, bisected to 1e-6 of stature;
+/// - the armpit: the highest level, scanning down from 0.86 of stature, whose cut has a run wholly
+///   to each side of the run that holds the midline (both arms apart from the trunk), bisected to
+///   1e-6 of stature. It is not the cage's row 8, nor the arm ring's lowest vertex.
+pub(super) fn anchors(sec: &Sections, floor: f64, s: f64) -> Result<(f64, f64), TruncusError> {
+    let step = SCAN * s;
+    let tol = BISECT * s;
+    // Heights are the tool's, from the floor; a cut is at `floor + h`.
+    let spans = |h: f64| sec.loops(floor + h).iter().any(Loop::across_midline);
+    let steps = dmath::floor_f64((CROTCH_TO - CROTCH_FROM) / SCAN + 0.5) as usize;
+    let first = (0..=steps).map(|i| (CROTCH_FROM + SCAN * i as f64) * s).find(|&h| spans(h)).ok_or(TruncusError::NoCrotch { from: CROTCH_FROM, to: CROTCH_TO })?;
+    let crotch = if first <= CROTCH_FROM * s { first } else { bisect(first - step, first, tol, &spans) };
+    let apart = |h: f64| {
+        let rs = sec.runs(floor + h);
+        let Some(t) = rs.iter().find(|r| r[0] <= 0.0 && 0.0 <= r[1]) else { return false };
+        rs.iter().any(|r| r[1] < t[0]) && rs.iter().any(|r| r[0] > t[1])
+    };
+    let down = dmath::floor_f64((ARMPIT_FROM * s - crotch) / step) as usize;
+    let hit = (0..=down).map(|i| ARMPIT_FROM * s - step * i as f64).find(|&h| apart(h)).ok_or(TruncusError::NoArmpit { crotch_m: floor + crotch, at_m: None })?;
+    if hit >= ARMPIT_FROM * s {
+        return Err(TruncusError::NoArmpit { crotch_m: floor + crotch, at_m: Some(floor + hit) });
+    }
+    let armpit = bisect(hit + step, hit, tol, &apart);
+    Ok((floor + crotch, floor + armpit))
+}
+
+/// `y_s` (2.2, the fit, step 1a; review 5, D3): of the cuts [`STAR_STEP`] apart from the crotch
+/// up to the seat, the highest whose trunk's loop is not star-shaped about its box's middle (or
+/// has none), so that every cut above it up to the seat is; the crotch when every one is.
+pub(super) fn star_from(sec: &Sections, crotch: f64, seat: f64) -> f64 {
+    let mut out = crotch;
+    let mut k = 0usize;
+    loop {
+        let y = crotch + STAR_STEP * k as f64;
+        if y >= seat {
+            break;
+        }
+        if !Level::at(sec, y).is_some_and(|l| l.star) {
+            out = y;
+        }
+        k += 1;
+    }
+    out
+}
+
+// =================================================================================================
 // The landmarks
 
-/// The trunk's landmarks on our body, heights from the floor in metres (T.1, as the lead corrected
-/// it on 2026-12-17): four region ends (crotch, seat, waist, armpit; three regions) and two named
-/// heights the survey's sizes are taken at (navel, chest point). Every height but the waist's is
-/// the cage's own row (`build_half_body`).
+/// The trunk's landmarks on our body, heights from the floor in metres (T.1; 2.2, the fit, steps
+/// 1 and 4): the crotch and the armpit found on the figure by the looking tool's rules, the seat
+/// (the cage's row), the waist (read from the survey, between its floors), the navel's and the
+/// chest's rows, and `y_s`, where the lower fade begins.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrunkLandmarks {
-    /// The cage's `y_crotch`.
+    /// By the tool's rule: the lowest level whose largest loop holds the midline.
     pub crotch: f64,
     /// The cage's `y_seat` (the buttock's height, floored at the crotch + 0.042 `s_h`).
     pub seat: f64,
     /// The waist (the narrowest level): midway between the survey's tenth rib and iliac crest
     /// heights, through the same `posed_y` and `trunk_y` as the rows, held between its floors.
     pub waist: f64,
-    /// The cage's `y_axilla` (row 8).
+    /// By the tool's rule: the highest level at which both arms are apart from the trunk.
     pub armpit: f64,
     /// The cage's `y_waist` (`waist_height_omphalion`, row 4): the navel.
     pub navel: f64,
     /// The cage's `y_chest` (row 7).
     pub chest: f64,
+    /// `y_s`: the lowest level above which every cut up to the seat is star-shaped.
+    pub star_from: f64,
     /// The waist before its floors (the rib's and the crest's mean), and which floor holds it, if
     /// one does.
     pub waist_unfloored: f64,
     pub waist_floor: Option<&'static str>,
     /// The body's stature, metres (the upper fade's unit).
     pub stature: f64,
-    /// For comparison with the looking tool's anchors: the lowest vertex of the figure's midline
-    /// (the crotch's saddle as subdivided) and the lowest vertex of the arm's first ring as
-    /// subdivided.
-    pub crotch_on_mesh: f64,
-    pub armpit_on_mesh: f64,
+    /// For comparison only: the cage's crotch row (`y_crotch`), its armpit row (`y_axilla`, row
+    /// 8) and the lowest vertex of the arm's first ring as subdivided.
+    pub crotch_cage: f64,
+    pub armpit_cage: f64,
+    pub arm_ring_low: f64,
 }
 
 impl TrunkLandmarks {
@@ -566,11 +989,11 @@ impl TrunkLandmarks {
     pub fn ends(&self) -> [f64; 4] {
         [self.crotch, self.seat, self.waist, self.armpit]
     }
-    /// Whether every region end stands above the one below it, and the navel lies between the
-    /// seat and the waist and the chest point between the navel and the armpit.
+    /// Whether the crotch, `y_s`, the seat, the navel, the waist and the armpit rise in that
+    /// order (`y_s` may be the crotch itself), and the chest's row lies between the navel and the
+    /// armpit.
     pub fn in_order(&self) -> bool {
-        let e = self.ends();
-        e[0] < e[1] && e[1] < e[2] && e[2] < e[3] && self.seat < self.navel && self.navel < self.waist && self.navel < self.chest && self.chest < self.armpit
+        self.crotch <= self.star_from && self.star_from < self.seat && self.seat < self.navel && self.navel < self.waist && self.waist < self.armpit && self.navel < self.chest && self.chest < self.armpit
     }
     /// Each region's length, metres.
     pub fn region_lengths(&self) -> [f64; 3] {
@@ -579,17 +1002,20 @@ impl TrunkLandmarks {
     }
 }
 
-/// The landmarks of `man`'s figure from the cage's heights, the waist read from the survey; the
-/// mesh's crotch and armpit (`arm_ring` the arm's first ring as subdivided) for comparison only.
-pub(super) fn landmarks(man: &Homo, sk: &MorphedSkeleton, h: &CageHeights, mesh: &BodyQuadMesh, arm_ring: &[usize]) -> Result<TrunkLandmarks, TruncusError> {
+/// The landmarks of `man`'s figure (`pos`, cut through `sec`): the crotch and the armpit by the
+/// tool's rules, the rows from the cage's heights, the waist from the survey, `y_s` from the cuts;
+/// `arm_ring` (the arm's first ring as subdivided) for comparison only.
+pub(super) fn landmarks(man: &Homo, sk: &MorphedSkeleton, h: &CageHeights, sec: &Sections, pos: &[D3], arm_ring: &[usize]) -> Result<TrunkLandmarks, TruncusError> {
     let body = man.body();
+    let (floor, s) = floor_and_stature(pos);
+    let (crotch, armpit) = anchors(sec, floor, s)?;
     // `posed_y` and `trunk_y` as `build_half_body` takes every row's height.
     let at = |name: &'static str| -> Result<f64, TruncusError> {
         let mm = body.dimension(name).ok_or(TruncusError::Dimension { name })?;
         Ok(sk.trunk_y(mm / 1000.0 - man.drop))
     };
     let waist_unfloored = 0.5 * (at("tenth_rib_height")? + at("iliocristale_height")?);
-    let (lo, hi) = (h.navel + WAIST_OVER_NAVEL * h.s_h, h.armpit - WAIST_UNDER_ARMPIT * h.s_h);
+    let (lo, hi) = (h.navel + WAIST_OVER_NAVEL * h.s_h, armpit - WAIST_UNDER_ARMPIT * h.s_h);
     let (waist, waist_floor) = if waist_unfloored < lo {
         (lo, Some("navel"))
     } else if waist_unfloored > hi {
@@ -598,20 +1024,23 @@ pub(super) fn landmarks(man: &Homo, sk: &MorphedSkeleton, h: &CageHeights, mesh:
         (waist_unfloored, None)
     };
     let marks = TrunkLandmarks {
-        crotch: h.crotch,
+        crotch,
         seat: h.seat,
         waist,
-        armpit: h.armpit,
+        armpit,
         navel: h.navel,
         chest: h.chest,
+        star_from: star_from(sec, crotch, h.seat),
         waist_unfloored,
         waist_floor,
         stature: body.stature(),
-        crotch_on_mesh: mesh.verts.iter().filter(|v| v.on_midline).map(|v| v.pos[1]).fold(f64::MAX, f64::min),
-        armpit_on_mesh: arm_ring.iter().map(|&i| mesh.verts[i].pos[1]).fold(f64::MAX, f64::min),
+        crotch_cage: h.crotch,
+        armpit_cage: h.armpit,
+        arm_ring_low: arm_ring.iter().map(|&i| pos[i][1]).fold(f64::MAX, f64::min),
     };
-    // The cage's floors and the waist's keep the order for every body the corpus gives.
-    debug_assert!(marks.in_order(), "trunk landmarks out of order: {marks:?}");
+    if !marks.in_order() {
+        return Err(TruncusError::Order { ends: [marks.crotch, marks.star_from, marks.seat, marks.navel, marks.waist, marks.armpit], chest: marks.chest });
+    }
     Ok(marks)
 }
 
@@ -638,7 +1067,8 @@ impl Region {
 }
 
 /// The region a height falls in and its fraction from the region's lower end, or `None` below
-/// the crotch or above the armpit.
+/// the crotch or above the armpit (the fourth builder's piecewise address; the sixth builder's
+/// landmark map replaces it).
 pub(super) fn region_of(y: f64, marks: &TrunkLandmarks) -> Option<(Region, f64)> {
     let h = marks.ends();
     if y < h[0] || y > h[3] {
@@ -648,100 +1078,166 @@ pub(super) fn region_of(y: f64, marks: &TrunkLandmarks) -> Option<(Region, f64)>
     Some((Region::ALL[i], (y - h[i]) / (h[i + 1] - h[i])))
 }
 
-/// A ring's present box: half-breadth, half-depth and middle, from its own vertices.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct RingBox {
-    pub(super) b: f64,
-    pub(super) d: f64,
-    pub(super) xc: f64,
-    pub(super) zc: f64,
-}
+// =================================================================================================
+// Which vertices (2.2, the fit, step 1a, "by connection"; review 5, D5)
 
-pub(super) fn ring_box(mesh: &BodyQuadMesh, ring: &Ring) -> RingBox {
-    let e = ring.ids.iter().fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |e, &i| {
-        let p = mesh.verts[i].pos;
-        [e[0].min(p[0]), e[1].max(p[0]), e[2].min(p[2]), e[3].max(p[2])]
-    });
-    RingBox { b: 0.5 * (e[1] - e[0]), d: 0.5 * (e[3] - e[2]), xc: 0.5 * (e[0] + e[1]), zc: 0.5 * (e[2] + e[3]) }
-}
-
-/// A vertex's angle about the middle of its ring's present box, in units of the box's
-/// half-breadth and half-depth (T.1's normalisation): from the front (0) toward the body's left,
-/// in `[0, 2 pi)`.
-pub(super) fn theta(p: D3, bx: &RingBox) -> f64 {
-    let t = dmath::atan2_f64(p[0] / bx.b, (p[2] - bx.zc) / bx.d);
-    if t < 0.0 { t + 2.0 * dmath::PI } else { t }
-}
-
-/// One trunk vertex's address.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Address {
-    pub(super) vid: usize,
-    pub(super) ring: usize,
-    /// Its own height, its region and the fraction inside it (`None` outside the three).
-    pub(super) y: f64,
-    pub(super) region: Option<(Region, f64)>,
-    pub(super) theta: f64,
-}
-
-/// Every ring vertex's address, ring by ring, each ring in its order round.
-pub(super) fn addresses(mesh: &BodyQuadMesh, rings: &[Ring], marks: &TrunkLandmarks) -> Vec<Address> {
-    let mut out = Vec::new();
-    for (ri, ring) in rings.iter().enumerate() {
-        let bx = ring_box(mesh, ring);
-        for &vid in &ring.ids {
-            let p = mesh.verts[vid].pos;
-            out.push(Address { vid, ring: ri, y: p[1], region: region_of(p[1], marks), theta: theta(p, &bx) });
+/// Each vertex's neighbours over the triangles' edges, in rising order.
+pub(super) fn neighbours(n: usize, tris: &[[usize; 3]]) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for t in tris {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            out[a].push(b);
+            out[b].push(a);
         }
+    }
+    for v in &mut out {
+        v.sort_unstable();
+        v.dedup();
     }
     out
 }
 
-/// Whether a ring's vertices rise in `theta` from the first round to the last.
-pub(super) fn in_order(mesh: &BodyQuadMesh, ring: &Ring) -> bool {
-    let bx = ring_box(mesh, ring);
-    let t: Vec<f64> = ring.ids.iter().map(|&i| theta(mesh.verts[i].pos, &bx)).collect();
-    t.windows(2).all(|w| w[1] > w[0])
+/// The vertices the stage moves, in rising order: from `start` (a vertex of the trunk on the
+/// midline), spread over the triangles' edges whose two ends both lie strictly between the
+/// crotch's level and the armpit's. Not by the cage's member lists and not by skin weights.
+pub(super) fn taken(pos: &[D3], nbrs: &[Vec<usize>], marks: &TrunkLandmarks, start: usize) -> Vec<usize> {
+    let inside = |v: usize| marks.crotch < pos[v][1] && pos[v][1] < marks.armpit;
+    if !inside(start) {
+        return Vec::new();
+    }
+    let mut seen = vec![false; pos.len()];
+    seen[start] = true;
+    let mut queue = VecDeque::from([start]);
+    while let Some(u) = queue.pop_front() {
+        for &v in &nbrs[u] {
+            if !seen[v] && inside(v) {
+                seen[v] = true;
+                queue.push_back(v);
+            }
+        }
+    }
+    (0..pos.len()).filter(|&v| seen[v]).collect()
+}
+
+/// The start of [`taken`]: the front's midline vertex of the ring nearest the middle height
+/// between the crotch and the armpit.
+pub(super) fn start_of(pos: &[D3], rings: &[Ring], marks: &TrunkLandmarks) -> Result<usize, TruncusError> {
+    let mid = 0.5 * (marks.crotch + marks.armpit);
+    rings
+        .iter()
+        .map(|r| r.ids[0])
+        .filter(|&v| marks.crotch < pos[v][1] && pos[v][1] < marks.armpit)
+        .min_by(|&a, &b| (pos[a][1] - mid).abs().total_cmp(&(pos[b][1] - mid).abs()).then(a.cmp(&b)))
+        .ok_or(TruncusError::NoStart { crotch_m: marks.crotch, armpit_m: marks.armpit })
+}
+
+/// What the taken vertices are, counted for the printout (each in the first kind it is of).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrunkCounts {
+    /// All taken; of them, off the trunk's closed rings.
+    pub taken: usize,
+    pub off_rings: usize,
+    /// On the legs' seam row (row 0) and on the chest's row (row 7).
+    pub seam_row: usize,
+    pub chest_row: usize,
+    /// On either arm's first ring, or whose greatest skin weight is an upper arm's.
+    pub arm_root: usize,
+    /// Whose greatest skin weight is a thigh's (the legs' tops above the crotch's level).
+    pub legs: usize,
+    /// Off the rings and none of the above.
+    pub other: usize,
+}
+
+/// The kinds of the taken vertices (the skin weights are read for this count only).
+pub(super) fn counts(mesh: &BodyQuadMesh, taken: &[usize], rings: &[Ring], seam: &[usize], chest: &[usize], arms: &[usize]) -> TrunkCounts {
+    let mut kind = vec![0u8; mesh.verts.len()];
+    for &v in arms {
+        kind[v] = 4;
+    }
+    for &v in chest {
+        kind[v] = 3;
+    }
+    for &v in seam {
+        kind[v] = 2;
+    }
+    for r in rings {
+        for &v in &r.ids {
+            kind[v] = 1;
+        }
+    }
+    let mut c = TrunkCounts { taken: taken.len(), ..TrunkCounts::default() };
+    for &v in taken {
+        let top = mesh.verts[v].weights.iter().enumerate().fold((0usize, f64::MIN), |best, (i, &w)| if w > best.1 { (i, w) } else { best }).0;
+        let bone = u8::try_from(top).unwrap_or(0);
+        match kind[v] {
+            1 => {}
+            2 => c.seam_row += 1,
+            3 => c.chest_row += 1,
+            4 => c.arm_root += 1,
+            _ if bone == BONE_UPPERARM_L || bone == BONE_UPPERARM_R => c.arm_root += 1,
+            _ if bone == BONE_THIGH_L || bone == BONE_THIGH_R => c.legs += 1,
+            _ => c.other += 1,
+        }
+        if kind[v] != 1 {
+            c.off_rings += 1;
+        }
+    }
+    c
 }
 
 // =================================================================================================
-// The stage
+// The function's side, the weights and the warp (2.2, the fit, steps 1a and 4)
 
-/// A surface for the trunk: at the height `y` and the angle `theta` (from the front toward the
-/// body's left, T.1), where the skin is, `[x, z]` in metres.
+/// A surface function's level at a height: its box (half-breadth `b`, half-depth `d`, middle
+/// `(0, zc)`) and its whole loop in that box's units, in order round. The stage takes the loop's
+/// hull `H_f` and how far the loop lies inside it, `delta_f`, from it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceLevel {
+    pub b: f64,
+    pub d: f64,
+    pub zc: f64,
+    pub pts: Vec<[f64; 2]>,
+}
+
+/// A surface for the trunk (the sixth builder implements it for the traced table): its level at
+/// the height `y` on the body whose landmarks are `marks`, or `None` where it has none (the stage
+/// then leaves that vertex where it is).
 pub trait TrunkSurface {
-    fn at(&self, y: f64, theta: f64) -> [f64; 2];
+    fn level(&self, y: f64, marks: &TrunkLandmarks) -> Option<SurfaceLevel>;
 }
 
 /// Which surface the trunk's stage lays the trunk on.
 #[derive(Clone, Copy)]
 pub enum TrunkFunction<'a> {
-    /// The present surface, made from the present rings themselves (each ring's box and each
-    /// vertex's own normalised radius, run between rings by a monotone cubic in height): laying
-    /// on it moves nothing. The stage's round trip.
+    /// The present loop in the present box: laying on it moves nothing, to the bit, at any
+    /// weight. The stage's round trip.
     Present,
-    /// An ellipse in the present box (each ring's half-breadth, half-depth and middle, run between
-    /// rings by a monotone cubic in their mean heights): a check that the stage moves things.
-    PresentBoxEllipse,
+    /// An ellipse in a box that is not the present one: breadth times 1.10, depth times 0.92, the
+    /// middle 10 mm forward (the first test surface of 2.2, the fit, step 6).
+    ShiftedEllipse,
+    /// The same box, with the ellipse as its hull and the present inside kept (`delta_f =
+    /// delta_p`): the second test surface.
+    ShiftedEllipseInsideKept,
     /// A surface given.
     Surface(&'a dyn TrunkSurface),
 }
 
-/// Where the upper fade starts: the lower of the chest's row and
-/// [`UPPER_FADE_UNDER_ARMPIT`] of stature under the armpit.
+/// Where the upper fade starts (2.2, the fit, step 4): the higher of the chest's row and
+/// [`UPPER_FADE_UNDER_ARMPIT`] of stature under the armpit, and no higher than
+/// [`UPPER_FADE_LEAST_UNDER_ARMPIT`] under it.
 pub(super) fn upper_fade_from(marks: &TrunkLandmarks) -> f64 {
-    marks.chest.min(marks.armpit - UPPER_FADE_UNDER_ARMPIT * marks.stature)
+    marks.chest.max(marks.armpit - UPPER_FADE_UNDER_ARMPIT * marks.stature).min(marks.armpit - UPPER_FADE_LEAST_UNDER_ARMPIT * marks.stature)
 }
 
-/// The weight a vertex at `y` is laid on the function with (2.2, the fit, step 4, with the
-/// lead's correction above): a smooth step from 0 at the crotch to 1 at the seat; 1 up to
-/// [`upper_fade_from`]; a smooth step down to 0 at the armpit.
-pub(super) fn fade(y: f64, marks: &TrunkLandmarks) -> f64 {
-    if y <= marks.crotch || y >= marks.armpit {
+/// The weight `w` a vertex at `y` is laid with (2.2, the fit, step 4; one weight for the hull and
+/// the inside, `u = w`): 0 up to `y_s`, a smooth step to 1 at the seat, 1 to the upper fade's
+/// start, a smooth step to 0 at the armpit, 0 above.
+pub(super) fn weight(y: f64, marks: &TrunkLandmarks) -> f64 {
+    if y <= marks.star_from || y >= marks.armpit {
         return 0.0;
     }
     if y < marks.seat {
-        return smoothstep_f64(marks.crotch, marks.seat, y);
+        return smoothstep_f64(marks.star_from, marks.seat, y);
     }
     let top = upper_fade_from(marks);
     if y <= top {
@@ -751,170 +1247,223 @@ pub(super) fn fade(y: f64, marks: &TrunkLandmarks) -> f64 {
     }
 }
 
-/// One ring as the made surfaces read it: its box, its vertices normalised by it, their heights.
-struct RingSample {
-    bx: RingBox,
-    mean_y: f64,
-    q: Vec<[f64; 2]>,
-    h: Vec<f64>,
+/// The weights the stage lays with: the fades', or 1 everywhere (the round trip's test).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Weighting {
+    Fades,
+    One,
 }
 
-impl RingSample {
-    fn of(mesh: &BodyQuadMesh, ring: &Ring) -> RingSample {
-        let bx = ring_box(mesh, ring);
-        let q = ring.ids.iter().map(|&i| mesh.verts[i].pos).map(|p| [p[0] / bx.b, (p[2] - bx.zc) / bx.d]).collect();
-        let h: Vec<f64> = ring.ids.iter().map(|&i| mesh.verts[i].pos[1]).collect();
-        let mean_y = h.iter().sum::<f64>() / h.len() as f64;
-        RingSample { bx, mean_y, q, h }
-    }
+/// One taken vertex as the warp read and laid it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Laid {
+    pub(super) vid: usize,
+    pub(super) y: f64,
+    /// Its weight (0: skipped, not moved).
+    pub(super) w: f64,
+    /// Its place in the present frame: angle and radius; `R_p`, `H_p` at that angle; whether the
+    /// cut is star-shaped. `NaN` where no frame or no outline was read.
+    pub(super) theta: f64,
+    pub(super) r: f64,
+    pub(super) r_p: f64,
+    pub(super) h_p: f64,
+    pub(super) star: bool,
+    /// The target outline at its angle, in the target box's units, and the target box `(b, d, zc)`.
+    pub(super) t: f64,
+    pub(super) target_box: [f64; 3],
+    /// Where it goes (its height unchanged).
+    pub(super) to: D3,
+}
 
-    /// The outermost crossing of the ray at `theta` with the normalised ring: its radius and the
-    /// ring's height there (linear along the edge crossed).
-    fn ray(&self, theta: f64) -> Option<(f64, f64)> {
-        let (s, c) = dmath::sin_cos_f64(theta);
-        let u = [s, c];
-        let cross = |a: [f64; 2], b: [f64; 2]| a[0] * b[1] - a[1] * b[0];
-        let n = self.q.len();
-        let mut best: Option<(f64, f64)> = None;
-        for i in 0..n {
-            let j = (i + 1) % n;
-            let (qi, qj) = (self.q[i], self.q[j]);
-            let e = [qj[0] - qi[0], qj[1] - qi[1]];
-            let den = cross(u, e);
-            if den.abs() < 1e-300 {
-                continue;
-            }
-            let r = cross(qi, e) / den;
-            let t = cross(qi, u) / den;
-            if r > 0.0 && (-1e-12..=1.0 + 1e-12).contains(&t) {
-                let t = t.clamp(0.0, 1.0);
-                let y = self.h[i] + t * (self.h[j] - self.h[i]);
-                if best.is_none_or(|(br, _)| r > br) {
-                    best = Some((r, y));
-                }
-            }
+/// The function's box and `(H_f, delta_f)` at a height and an angle.
+struct FunctionAt {
+    bx: [f64; 3],
+    h_f: f64,
+    delta_f: f64,
+}
+
+/// A [`SurfaceLevel`] with its hull, as the warp reads it.
+struct SurfaceFrame {
+    level: SurfaceLevel,
+    hull: Vec<[f64; 2]>,
+}
+
+/// The warp (2.2, the fit, step 1a): every taken vertex with a weight above 0 goes from `q` to
+/// `q + q (T - R_p) / R_p`, placed in the target box, its height unchanged; `T - R_p` is formed as
+/// written, `w (H_f - H_p)` plus the inside's difference, so that where the function is the present
+/// the move is nothing to the bit. Every target is computed from the positions before any is moved.
+pub(super) fn warp(frames: &mut Frames, pos: &[D3], on_midline: &[bool], taken: &[usize], marks: &TrunkLandmarks, f: TrunkFunction<'_>, weighting: Weighting) -> Vec<Laid> {
+    let mut surfaces: BTreeMap<u64, Option<SurfaceFrame>> = BTreeMap::new();
+    let mut out = Vec::with_capacity(taken.len());
+    for &vid in taken {
+        let p = pos[vid];
+        let y = p[1];
+        let w = match weighting {
+            Weighting::Fades => weight(y, marks),
+            Weighting::One => 1.0,
+        };
+        let mut laid = Laid { vid, y, w, theta: f64::NAN, r: f64::NAN, r_p: f64::NAN, h_p: f64::NAN, star: false, t: f64::NAN, target_box: [f64::NAN; 3], to: p };
+        let Some(lv) = frames.at(y) else {
+            laid.w = 0.0;
+            out.push(laid);
+            continue;
+        };
+        let q = lv.place(p[0], p[2]);
+        let theta = angle(q);
+        laid.theta = theta;
+        laid.r = (q[0] * q[0] + q[1] * q[1]).sqrt();
+        laid.star = lv.star;
+        let (Some(r_p), Some(h_p)) = (lv.outline(theta), lv.hull_at(theta)) else {
+            laid.w = 0.0;
+            out.push(laid);
+            continue;
+        };
+        laid.r_p = r_p;
+        laid.h_p = h_p;
+        let delta_p = (h_p - r_p).max(0.0);
+        let (b, d, zc) = (lv.b, lv.d, lv.zc);
+        if w == 0.0 {
+            // A vertex whose weight is 0 is skipped: "no move" is exact to the bit.
+            out.push(laid);
+            continue;
         }
-        best
-    }
-}
-
-/// [`TrunkFunction::Present`].
-struct PresentSurface {
-    rings: Vec<RingSample>,
-}
-
-impl TrunkSurface for PresentSurface {
-    fn at(&self, y: f64, theta: f64) -> [f64; 2] {
-        // Each ring's radius, height, box at this angle; knots kept only where heights rise.
-        let (mut hs, mut rs, mut bs, mut ds, mut zs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        for ring in &self.rings {
-            let Some((r, h)) = ring.ray(theta) else { continue };
-            if hs.last().is_some_and(|&last: &f64| h <= last) {
-                continue;
+        let fa = match f {
+            TrunkFunction::Present => FunctionAt { bx: [b, d, zc], h_f: h_p, delta_f: delta_p },
+            TrunkFunction::ShiftedEllipse => FunctionAt { bx: [SHIFT_BREADTH * b, SHIFT_DEPTH * d, zc + SHIFT_FORWARD], h_f: 1.0, delta_f: 0.0 },
+            TrunkFunction::ShiftedEllipseInsideKept => FunctionAt { bx: [SHIFT_BREADTH * b, SHIFT_DEPTH * d, zc + SHIFT_FORWARD], h_f: 1.0, delta_f: delta_p },
+            TrunkFunction::Surface(s) => {
+                let frame = surfaces.entry(y.to_bits()).or_insert_with(|| {
+                    s.level(y, marks).filter(|l| l.b > 0.0 && l.d > 0.0 && l.pts.len() >= 3).map(|level| {
+                        let hull = convex_hull(&level.pts);
+                        SurfaceFrame { level, hull }
+                    })
+                });
+                let at = frame.as_ref().and_then(|fr| {
+                    let rho = outermost(&fr.level.pts, theta)?;
+                    let h_f = outermost(&fr.hull, theta)?;
+                    Some(FunctionAt { bx: [fr.level.b, fr.level.d, fr.level.zc], h_f, delta_f: (h_f - rho).max(0.0) })
+                });
+                let Some(at) = at else {
+                    laid.w = 0.0;
+                    out.push(laid);
+                    continue;
+                };
+                at
             }
-            hs.push(h);
-            rs.push(r);
-            bs.push(ring.bx.b);
-            ds.push(ring.bx.d);
-            zs.push(ring.bx.zc);
+        };
+        let u = w;
+        // The target box, `(1 - w)(b_p, d_p, z_p) + w (B, D, Z)`, as the present one and its
+        // change, so that a box that does not change is the present one to the bit.
+        let (db, dd, dz) = (w * (fa.bx[0] - b), w * (fa.bx[1] - d), w * (fa.bx[2] - zc));
+        let (bt, dt, zt) = (b + db, d + dd, zc + dz);
+        let (s_p, s_f, s_t) = (unit_length(b, d, theta), unit_length(fa.bx[0], fa.bx[1], theta), unit_length(bt, dt, theta));
+        // T - R_p = w (H_f - H_p) + delta_p - ((1 - u) delta_p s_p + u delta_f s_F) / s_T, with the
+        // inside's part gathered over s_T: what lies inside the hull is carried in millimetres.
+        let t_less_r = w * (fa.h_f - h_p) + ((1.0 - u) * delta_p * (s_t - s_p) + u * (delta_p * s_t - fa.delta_f * s_f)) / s_t;
+        let k = t_less_r / r_p;
+        let qn = [q[0] + q[0] * k, q[1] + q[1] * k];
+        // x' = b_T q'_x, written as x plus its change (b_p q_x is x); likewise z'.
+        let mut dx = db * qn[0] + p[0] * k;
+        if on_midline[vid] {
+            dx = 0.0;
         }
-        let rho = monotone_cubic(&hs, &rs, y);
-        let (b, d, zc) = (monotone_cubic(&hs, &bs, y), monotone_cubic(&hs, &ds, y), monotone_cubic(&hs, &zs, y));
-        let (s, c) = dmath::sin_cos_f64(theta);
-        [b * rho * s, zc + d * rho * c]
+        let dzz = dz + dd * qn[1] + (p[2] - zc) * k;
+        laid.t = r_p + t_less_r;
+        laid.target_box = [bt, dt, zt];
+        laid.to = [p[0] + dx, y, p[2] + dzz];
+        out.push(laid);
     }
-}
-
-/// [`TrunkFunction::PresentBoxEllipse`].
-struct BoxEllipse {
-    ys: Vec<f64>,
-    bs: Vec<f64>,
-    ds: Vec<f64>,
-    zs: Vec<f64>,
-}
-
-impl TrunkSurface for BoxEllipse {
-    fn at(&self, y: f64, theta: f64) -> [f64; 2] {
-        let (b, d, zc) = (monotone_cubic(&self.ys, &self.bs, y), monotone_cubic(&self.ys, &self.ds, y), monotone_cubic(&self.ys, &self.zs, y));
-        let (s, c) = dmath::sin_cos_f64(theta);
-        [b * s, zc + d * c]
-    }
+    out
 }
 
 /// What the trunk's stage did.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrunkStats {
-    /// Rings, and vertices on them (each laid once).
+    /// The trunk's rings (a check), and how many are not in rising order of `theta` in the level
+    /// frames of their vertices' own heights (must be 0).
     pub rings: usize,
-    pub vertices: usize,
-    /// Rings whose vertices are not in rising order of `theta` (must be 0).
     pub out_of_order: usize,
+    /// The taken vertices by kind.
+    pub counts: TrunkCounts,
+    /// How many were moved (weight above 0); how many with a weight above 0 have a cut that is not
+    /// star-shaped (must be 0); how many had no frame or no outline and were left.
+    pub moved: usize,
+    pub not_star: usize,
+    pub unread: usize,
+    /// How many heights were cut.
+    pub cuts: usize,
     pub landmarks: TrunkLandmarks,
     /// The largest move of a vertex, metres.
     pub moved_max_m: f64,
 }
 
-/// The stage (2.2, the fit, steps 1 and 4): every vertex of the trunk's rings laid between its
-/// place and the function's at its own height and angle, by [`fade`]. Writes positions only; a
-/// midline vertex keeps `x = 0`.
-pub(super) fn lay(mesh: &mut BodyQuadMesh, rings: &[Ring], marks: &TrunkLandmarks, f: TrunkFunction<'_>) -> TrunkStats {
-    let addrs = addresses(mesh, rings, marks);
-    let out_of_order = rings.iter().filter(|r| !in_order(mesh, r)).count();
-    let samples: Vec<RingSample> = match f {
-        TrunkFunction::Surface(_) => Vec::new(),
-        _ => rings.iter().map(|r| RingSample::of(mesh, r)).collect(),
-    };
-    let present;
-    let ellipse;
-    let surface: &dyn TrunkSurface = match f {
-        TrunkFunction::Present => {
-            present = PresentSurface { rings: samples };
-            &present
-        }
-        TrunkFunction::PresentBoxEllipse => {
-            ellipse = BoxEllipse {
-                ys: samples.iter().map(|s| s.mean_y).collect(),
-                bs: samples.iter().map(|s| s.bx.b).collect(),
-                ds: samples.iter().map(|s| s.bx.d).collect(),
-                zs: samples.iter().map(|s| s.bx.zc).collect(),
-            };
-            &ellipse
-        }
-        TrunkFunction::Surface(s) => s,
-    };
-    // Every target is computed from the positions before any is moved.
-    let targets: Vec<(usize, D3)> = addrs
-        .iter()
-        .map(|a| {
-            let p = mesh.verts[a.vid].pos;
-            let w = fade(a.y, marks);
-            if w <= 0.0 {
-                return (a.vid, p);
-            }
-            let [x, z] = surface.at(a.y, a.theta);
-            (a.vid, [p[0] + w * (x - p[0]), p[1], p[2] + w * (z - p[2])])
-        })
-        .collect();
-    let mut moved_max_m: f64 = 0.0;
-    for (vid, q) in targets {
-        let v = &mut mesh.verts[vid];
-        let mut q = q;
-        if v.on_midline {
-            q[0] = 0.0;
-        }
-        let dx = [q[0] - v.pos[0], q[2] - v.pos[2]];
-        moved_max_m = moved_max_m.max((dx[0] * dx[0] + dx[1] * dx[1]).sqrt());
-        v.pos = q;
-    }
-    TrunkStats { rings: rings.len(), vertices: addrs.len(), out_of_order, landmarks: *marks, moved_max_m }
+/// Everything the stage read, for its tests and the probe.
+pub(super) struct Staged {
+    pub(super) stats: TrunkStats,
+    pub(super) laid: Vec<Laid>,
+    pub(super) rings: Vec<Ring>,
+    pub(super) tris: Vec<[usize; 3]>,
 }
 
-/// The whole stage on a built figure: rings, landmarks, then [`lay`].
-pub(super) fn stage(mesh: &mut BodyQuadMesh, cage: &TrunkCage, man: &Homo, sk: &MorphedSkeleton, level: u32, f: TrunkFunction<'_>) -> Result<TrunkStats, TruncusError> {
+/// Whether a ring's vertices rise in `theta`, each in the level frame of its own height.
+fn ring_in_order(frames: &mut Frames, pos: &[D3], ring: &Ring) -> bool {
+    let mut last = f64::NEG_INFINITY;
+    for &v in &ring.ids {
+        let Some(lv) = frames.at(pos[v][1]) else { return false };
+        let t = angle(lv.place(pos[v][0], pos[v][2]));
+        if t <= last {
+            return false;
+        }
+        last = t;
+    }
+    true
+}
+
+/// The whole stage on a built figure, with the weights given: the cut's index, the rings, the
+/// landmarks, the taken vertices, then [`warp`]. Writes positions only (no skin weight, no
+/// address changes).
+pub(super) fn stage_with(mesh: &mut BodyQuadMesh, cage: &TrunkCage, man: &Homo, sk: &MorphedSkeleton, level: u32, f: TrunkFunction<'_>, weighting: Weighting) -> Result<Staged, TruncusError> {
+    let pos: Vec<D3> = mesh.verts.iter().map(|v| v.pos).collect();
+    let on_midline: Vec<bool> = mesh.verts.iter().map(|v| v.on_midline).collect();
+    let tris = triangles(mesh);
     let rings = rings(mesh, cage, level)?;
     let arm = arm_ring(mesh, cage, level)?;
-    let marks = landmarks(man, sk, &cage.heights, mesh, &arm)?;
-    Ok(lay(mesh, &rings, &marks, f))
+    let arm_r = arm_ring_r(mesh, cage, level)?;
+    let seam = row_loop(mesh, cage, 0, level)?;
+    let chest = row_loop(mesh, cage, CAGE_ROWS - 1, level)?;
+    let mut frames = Frames::new(Sections::new(&pos, &tris));
+    let marks = landmarks(man, sk, &cage.heights, &frames.sec, &pos, &arm)?;
+    let start = start_of(&pos, &rings, &marks)?;
+    let nbrs = neighbours(pos.len(), &tris);
+    let taken = taken(&pos, &nbrs, &marks, start);
+    let arms: Vec<usize> = arm.iter().chain(&arm_r).copied().collect();
+    let counts = counts(mesh, &taken, &rings, &seam, &chest, &arms);
+    let out_of_order = rings.iter().filter(|r| !ring_in_order(&mut frames, &pos, r)).count();
+    let laid = warp(&mut frames, &pos, &on_midline, &taken, &marks, f, weighting);
+    let mut moved_max_m: f64 = 0.0;
+    let (mut moved, mut not_star, mut unread) = (0, 0, 0);
+    for l in &laid {
+        if l.w > 0.0 {
+            moved += 1;
+            if !l.star {
+                not_star += 1;
+            }
+        }
+        if l.r_p.is_nan() {
+            unread += 1;
+        }
+        let p = &mut mesh.verts[l.vid].pos;
+        let (dx, dz) = (l.to[0] - p[0], l.to[2] - p[2]);
+        moved_max_m = moved_max_m.max((dx * dx + dz * dz).sqrt());
+        *p = l.to;
+    }
+    let stats = TrunkStats { rings: rings.len(), out_of_order, counts, moved, not_star, unread, cuts: frames.cuts(), landmarks: marks, moved_max_m };
+    Ok(Staged { stats, laid, rings, tris })
+}
+
+/// The stage with the fades' weights (what [`super::build_with_trunk`] runs).
+pub(super) fn stage(mesh: &mut BodyQuadMesh, cage: &TrunkCage, man: &Homo, sk: &MorphedSkeleton, level: u32, f: TrunkFunction<'_>) -> Result<TrunkStats, TruncusError> {
+    stage_with(mesh, cage, man, sk, level, f, Weighting::Fades).map(|s| s.stats)
 }
 
 #[cfg(test)]
