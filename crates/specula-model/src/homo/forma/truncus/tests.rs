@@ -1613,3 +1613,708 @@ fn the_ellipse_bodies_written_for_the_board() {
         }
     }
 }
+
+// -------------------------------------------------------------------------------------------------
+// 11. The traced function (2.2, the fit, steps 1, 2, 3 and 5; T.2, 6v): its pieces, its pictures
+// and its numbers
+
+use super::functio::{limited, loop_at, tape, three_knot_slopes, TrunkFit, LOOP_POINTS};
+use crate::homo::vestigium::{self, station_f, Table};
+
+/// What the stage read laying a body on its traced function at a level, with the fades and with
+/// every weight at 1 (the move the function asks of each taken vertex), and the fit.
+struct Traced {
+    fig: Fig,
+    before: Vec<D3>,
+    after: Vec<D3>,
+    st: Staged,
+    fit: TrunkFit,
+    full: Vec<D3>,
+}
+
+fn traced(man: &Homo, level: u32) -> Traced {
+    let tt = TracedTrunk::of(man).expect("traced function");
+    let (fig, before, after, st) = staged(man, level, TrunkFunction::Surface(&tt), Weighting::Fades);
+    let fit = tt.fit(&st.stats.landmarks).expect("fit");
+    let (_, _, full, _) = staged(man, level, TrunkFunction::Surface(&tt), Weighting::One);
+    Traced { fig, before, after, st, fit, full }
+}
+
+/// The mean man's figure at level 1, his landmarks and his function.
+fn mean_man_fit() -> (Homo, TrunkLandmarks, TracedTrunk, TrunkFit) {
+    let man = Homo::new(&Body::typical(Sex::Male), &homo::SHAPING);
+    let m = marks_of(&man, &figure(&man, 1), 1);
+    let tt = TracedTrunk::of(&man).expect("traced function");
+    let fit = tt.fit(&m).expect("fit");
+    (man, m, tt, fit)
+}
+
+/// The ellipse's perimeter by summing 200,000 chords (apart from the series the code uses).
+fn ellipse_by_chords(b: f64, d: f64) -> f64 {
+    let n = 200_000;
+    let p = |i: usize| {
+        let t = 2.0 * PI * i as f64 / n as f64;
+        [b * t.sin(), d * t.cos()]
+    };
+    (0..n).map(|i| {
+        let (a, c) = (p(i), p(i + 1));
+        ((c[0] - a[0]).powi(2) + (c[1] - a[1]).powi(2)).sqrt()
+    }).sum()
+}
+
+/// The landmark map sends our four landmarks to the table's four (step 1).
+/// Seed: in `TracedTrunk::fit`, `waist: marks.waist` -> `waist: marks.navel`.
+#[test]
+fn the_traced_map_sends_our_four_landmarks_to_the_tables_four() {
+    for (label, body) in four_bodies() {
+        let man = Homo::new(&body, &homo::SHAPING);
+        let m = marks_of(&man, &figure(&man, 1), 1);
+        let tt = TracedTrunk::of(&man).expect("traced");
+        let t = tt.table();
+        let fit = tt.fit(&m).expect("fit");
+        for (ours, theirs) in [(m.crotch, 0.0), (m.seat, t.seat_f), (m.waist, t.waist_f), (m.armpit, 1.0)] {
+            assert!((fit.map.table_f(ours) - theirs).abs() < 1e-12, "{label}: {ours} went to {} not {theirs}", fit.map.table_f(ours));
+        }
+        // And the navel's and the chest's rows lie strictly between, read where the map puts them.
+        assert!(fit.rows[1].f > t.seat_f && fit.rows[2].f > fit.rows[1].f && fit.rows[2].f < 1.0, "{label}");
+        assert_eq!(tt.table_name(), if body.sex() == Sex::Male { "men" } else { "women" });
+    }
+}
+
+/// The box at the three rows (6v and step 3), worked again apart from the code on the mean man:
+/// at the seat's and the navel's rows the depth over the breadth is the survey's, and the table's
+/// loop laid in the box is the survey's girth round; breadth and depth are `C_s / (F_tab(q) E(1,
+/// q))` and `q` times it, with the ellipse's perimeter summed by chords and the hull taken by the
+/// stage's own hull and summed here; at the chest's row the depth is the survey's half.
+///
+/// The mean man, worked (half-sizes, mm, at subdivision 1; the test prints them as WORKED):
+/// - seat: the calipers' box 172.867 by 122.925, so `q` = 0.711097; the table's loop at the seat's
+///   `f` in the box (1, q) has `F_tab` 1.045116; the survey's trio has `F_s` 1.089356; so the box is
+///   the calipers' times `F_s / F_tab` = 1.04233: 180.184 by 128.128 (`k_b` 1.10821, `k_d` 1.17065);
+/// - navel: calipers 163.219 by 118.887, `q` 0.728387, `F_tab` 1.030090, `F_s` 1.054772, factor
+///   1.02396: 167.130 by 121.735 (`k_b` 1.23595, `k_d` 1.31357);
+/// - chest: the survey's half-depth 126.924; the half-breadth whose hull is the girth (1,058.70)
+///   round: 187.691 (the caliper's 144.721; `k_b` 1.10220, `k_d` 1.10826).
+/// Seeds: `let q = depth / breadth` -> `breadth / depth` in `fit` (seat/navel proportion);
+/// `let b = girth / (f_tab * e)` -> `girth / e` (no fullness); `let d = 0.5 * depth` (chest) ->
+/// `let d = 0.5 * depth * 1.01`.
+#[test]
+fn the_traced_box_at_the_three_rows_is_6vs_and_the_chests_rule() {
+    let (man, _m, tt, fit) = mean_man_fit();
+    let sz = tt.sizes();
+    let t = tt.table();
+    for (name, row, [girth, breadth, depth]) in [("seat", fit.rows[0], sz.seat), ("navel", fit.rows[1], sz.navel)] {
+        let pts = loop_at(t, row.f);
+        let q = depth / breadth;
+        let hull = convex_hull(&pts.iter().map(|p| [p[0], q * p[1]]).collect::<Vec<_>>());
+        let hull_len = perimeter(&hull);
+        let f_tab = hull_len / ellipse_by_chords(1.0, q);
+        let b = girth / (f_tab * ellipse_by_chords(1.0, q));
+        println!("WORKED {name}: q {q:.6}, F_tab {f_tab:.6}, F_s {:.6}, half-breadth {:.3} mm (calipers {:.3}), half-depth {:.3} mm (calipers {:.3}), k_b {:.5}, k_d {:.5}", girth / ellipse_by_chords(0.5 * breadth, 0.5 * depth), b * 1e3, 0.5 * breadth * 1e3, q * b * 1e3, 0.5 * depth * 1e3, row.k_b, row.k_d);
+        assert!((row.b - b).abs() < 1e-7 && (row.d - q * b).abs() < 1e-7, "{name}: {} {} against {b} {}", row.b, row.d, q * b);
+        assert!((row.d / row.b - q).abs() < 1e-12, "{name}: the survey's proportion");
+        assert!((tape(&pts, row.b, row.d) - girth).abs() < 1e-9, "{name}: the tape is the girth");
+        assert!((row.f_tab - f_tab).abs() < 1e-6 && (row.b / (0.5 * breadth) - row.f_s / row.f_tab).abs() < 1e-9, "{name}: the factor over the calipers is F_s / F_tab");
+        let (b2, d2, _, f2) = fit.box_at(t, row.y);
+        assert!((b2 - row.b).abs() < 1e-12 && (d2 - row.d).abs() < 1e-12 && f2 == row.f, "{name}: the box at the row is the row's");
+    }
+    let c = fit.rows[2];
+    assert_eq!(c.d, 0.5 * sz.chest[1], "the chest's depth is the survey's");
+    let (b2, d2, _, _) = fit.box_at(t, c.y);
+    assert!((b2 - c.b).abs() < 1e-12 && (d2 - c.d).abs() < 1e-12);
+    println!("WORKED chest: half-depth {:.3} mm, solved half-breadth {:.3} mm (caliper {:.3}), k_b {:.5}, k_d {:.5}", c.d * 1e3, c.b * 1e3, c.caliper_b * 1e3, c.k_b, c.k_d);
+    // The table's half-sizes on our stature at a row are the table's shares times it.
+    let (tb, td) = vestigium::half_sizes(t, fit.rows[1].f);
+    assert!((fit.rows[1].table_b - tb * man.body().stature()).abs() < 1e-15 && (fit.rows[1].table_d - td * man.body().stature()).abs() < 1e-15);
+}
+
+/// The chest's bisection meets the tape: the solved half-breadth's hull is the girth round within
+/// a micrometre, a micrometre either side brackets it, and on the mean woman the depth is her bust's.
+/// Seed: `if tape(&pts, mid, d) < girth` -> `if tape(&pts, mid, d) > girth` in `fit`.
+#[test]
+fn the_chests_breadth_is_bisected_on_the_hulls_tape() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = Homo::new(&Body::typical(sex), &homo::SHAPING);
+        let m = marks_of(&man, &figure(&man, 1), 1);
+        let tt = TracedTrunk::of(&man).expect("traced");
+        let fit = tt.fit(&m).expect("fit");
+        let c = fit.rows[2];
+        let pts = loop_at(tt.table(), c.f);
+        let girth = tt.sizes().chest[0];
+        assert!((tape(&pts, c.b, c.d) - girth).abs() < 1e-6, "{sex:?}: {} against {girth}", tape(&pts, c.b, c.d));
+        assert!(tape(&pts, c.b - 1e-6, c.d) < girth && tape(&pts, c.b + 1e-6, c.d) > girth, "{sex:?}");
+        println!("CHEST {sex:?}: half-breadth {:.2} mm, half-depth {:.2} mm, tape {:.2} mm, girth {:.2} mm", c.b * 1e3, c.d * 1e3, c.tape * 1e3, girth * 1e3);
+    }
+}
+
+/// Front to back, one rule at every level (step 2): the back's line is `axis - 2 beta d` and the
+/// front's the back's plus `2 d`, `beta` the table's at the mapped height.
+/// Seed: in `box_at`, `d * (1.0 - 2.0 * beta)` -> `d * (1.0 - beta)`.
+#[test]
+fn beta_divides_the_depth_about_the_axis_at_every_level() {
+    let (_man, m, tt, fit) = mean_man_fit();
+    let t = tt.table();
+    for k in 1..60 {
+        let y = m.crotch + (m.armpit - m.crotch) * k as f64 / 60.0;
+        let (_, d, zc, f) = fit.box_at(t, y);
+        let (back, front) = (zc - d, zc + d);
+        let beta = vestigium::beta(t, f);
+        assert!(((m.axis_z(y) - back) - 2.0 * beta * d).abs() < 1e-12, "at {y}: the back stands {} behind the axis, not {}", m.axis_z(y) - back, 2.0 * beta * d);
+        assert!(((front - back) - 2.0 * d).abs() < 1e-12);
+    }
+}
+
+/// The box's run between the rows (step 2): level half-breadth from the crotch to the seat,
+/// no slope of the half-breadth just above the seat unless the limit held (then the slope left is
+/// the one printed), `k_d` level below the seat, `k` level above the chest's row with no slope at
+/// it, and the cubic's limit.
+/// Seeds: `let b = if y < r[0].y { r[0].b }` -> `if y < r[0].y { r[0].k_b * tb * s }` (the breadth
+/// not level below the seat); `three_knot_slopes(ys, .., seat_slope_wanted)` -> `.., 0.0)` for
+/// `slopes_b` (no slope wanted); `[a, b, c]` -> `[a, b, limited(1.0, s1)]` (a slope at the chest).
+#[test]
+fn the_box_runs_level_below_the_seat_and_above_the_chest_and_smooth_between() {
+    for (label, body) in four_bodies() {
+        let man = Homo::new(&body, &homo::SHAPING);
+        let m = marks_of(&man, &figure(&man, 1), 1);
+        let tt = TracedTrunk::of(&man).expect("traced");
+        let t = tt.table();
+        let fit = tt.fit(&m).expect("fit");
+        let r = fit.rows;
+        let bx = |y: f64| fit.box_at(t, y);
+        for k in 0..20 {
+            let y = m.crotch + (r[0].y - m.crotch) * k as f64 / 20.0;
+            assert_eq!(bx(y).0, r[0].b, "{label}: the breadth below the seat is the seat's");
+            let (_, td) = vestigium::half_sizes(t, fit.map.table_f(y));
+            assert!((bx(y).1 - r[0].k_d * td * m.stature).abs() < 1e-15, "{label}: k_d level below the seat");
+        }
+        let h = 1e-6;
+        let left = (bx(r[0].y + h).0 - r[0].b) / h;
+        assert!((left - fit.seat_breadth_slope).abs() < 1e-4, "{label}: the breadth's slope above the seat {left} against {}", fit.seat_breadth_slope);
+        if fit.slopes_b[0] == fit.seat_slope_wanted {
+            assert!(left.abs() < 1e-4, "{label}: the breadth has a slope {left} at the seat");
+        }
+        assert_eq!((fit.slopes_b[2], fit.slopes_d[2], fit.slopes_d[0]), (0.0, 0.0, 0.0), "{label}");
+        let kb_at = |y: f64| {
+            let (tb, _) = vestigium::half_sizes(t, fit.map.table_f(y));
+            bx(y).0 / (tb * m.stature)
+        };
+        for y in [r[2].y, r[2].y + 0.3 * (m.armpit - r[2].y), m.armpit - 1e-4] {
+            assert!((kb_at(y) - r[2].k_b).abs() < 1e-12, "{label}: k_b level above the chest's row");
+        }
+        assert!(((kb_at(r[2].y - h) - r[2].k_b) / h).abs() < 1e-3, "{label}: no slope at the chest's row");
+        // Between the rows the cubic stays within its knots' values on each piece (monotone).
+        for i in 0..2 {
+            let (lo, hi) = (r[i].k_b.min(r[i + 1].k_b), r[i].k_b.max(r[i + 1].k_b));
+            for q in 1..50 {
+                let y = r[i].y + (r[i + 1].y - r[i].y) * q as f64 / 50.0;
+                let v = kb_at(y);
+                assert!(v >= lo - 1e-12 && v <= hi + 1e-12, "{label}: k_b {v} outside {lo}..{hi}");
+            }
+        }
+        println!(
+            "BOX {label} L1: k_b {:.4} {:.4} {:.4}, k_d {:.4} {:.4} {:.4}; k_b's slope at the seat wanted {:.4} /m, laid {:.4} /m; the breadth's slope left there {:.5}",
+            r[0].k_b, r[1].k_b, r[2].k_b, r[0].k_d, r[1].k_d, r[2].k_d, fit.seat_slope_wanted, fit.slopes_b[0], fit.seat_breadth_slope
+        );
+    }
+    // The limit, by itself.
+    assert_eq!(limited(1.0, 0.0), 0.0);
+    assert_eq!(limited(-1.0, 2.0), 0.0);
+    assert_eq!(limited(7.0, 2.0), 6.0);
+    assert_eq!(limited(-7.0, -2.0), -6.0);
+    assert_eq!(limited(1.5, 2.0), 1.5);
+    let s = three_knot_slopes([0.0, 1.0, 2.0], [1.0, 2.0, 1.5], 9.0);
+    assert_eq!(s, [3.0, 0.0, 0.0], "a hump: no slope at its top; the first slope limited to 3 times the secant");
+}
+
+/// The table's loop as laid is the reader's own: at every point `rho` is [`vestigium::rho`] at its
+/// angle, linearly between the table's angles; and the reader's slope along `f` is its cubic's.
+/// Seeds: `let kk = if k > LOOP_POINTS / 2 { LOOP_POINTS - k } else { k }` -> `let kk = k % (LOOP_POINTS / 2)`;
+/// `(6.0 * t * t - 6.0 * t)` -> `(6.0 * t * t + 6.0 * t)` in `along_slope`.
+#[test]
+fn the_laid_loop_is_the_tables_reading_and_the_slope_its_cubics() {
+    let t = &vestigium::truncus_data::WOMEN;
+    for f in [0.0, 0.013, 0.3, 0.6372, 0.84, 0.97, 1.0] {
+        let pts = loop_at(t, f);
+        assert_eq!(pts.len(), LOOP_POINTS);
+        for (k, p) in pts.iter().enumerate() {
+            let th = 2.0 * PI * k as f64 / LOOP_POINTS as f64;
+            let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            assert!((r - vestigium::rho(t, f, th)).abs() < 1e-12, "f {f}, point {k}: {r} against {}", vestigium::rho(t, f, th));
+            assert!((angle(*p) - th).abs() < 1e-9 || r == 0.0, "f {f}, point {k}: on its own ray");
+        }
+    }
+    for f in [0.0105, 0.2, 0.5, 0.77, 0.95] {
+        let h = 1e-6;
+        let (b1, d1) = vestigium::half_sizes(t, f + h);
+        let (b0, d0) = vestigium::half_sizes(t, f - h);
+        let (sb, sd) = vestigium::half_sizes_slope(t, f);
+        assert!((sb - (b1 - b0) / (2.0 * h)).abs() < 1e-6 && (sd - (d1 - d0) / (2.0 * h)).abs() < 1e-6, "f {f}: {sb} {sd}");
+    }
+    assert_eq!(vestigium::half_sizes_slope(t, 0.0), (0.0, 0.0));
+    assert_eq!(vestigium::half_sizes_slope(t, 1.0), (0.0, 0.0));
+}
+
+/// A body whose table is not traced is refused, by the table's name (no function is laid).
+/// Seed: `if table.stations.iter().any(|s| !(s.b > 0.0 && s.d > 0.0))` -> `.all(..)`.
+#[test]
+fn an_untraced_table_is_refused_by_name() {
+    static HALF: OnceLock<Table> = OnceLock::new();
+    let man = Homo::new(&Body::typical(Sex::Female), &homo::SHAPING);
+    match TracedTrunk::with_table(&man, &Table::UNTRACED, "untraced test") {
+        Err(TruncusError::Untraced { table }) => assert_eq!(table, "untraced test"),
+        other => panic!("not refused: {:?}", other.map(|t| t.table_name())),
+    }
+    // A table with one station of no size is not a traced table either.
+    let half = HALF.get_or_init(|| {
+        let mut t = vestigium::truncus_data::WOMEN.clone();
+        t.stations[40].b = 0.0;
+        t
+    });
+    assert!(matches!(TracedTrunk::with_table(&man, half, "one station"), Err(TruncusError::Untraced { table: "one station" })));
+    assert!(TracedTrunk::with_table(&man, &vestigium::truncus_data::WOMEN, "women").is_ok());
+    let e = TruncusError::Untraced { table: "women" };
+    assert!(e.to_string().contains("women's table is not traced"), "{e}");
+}
+
+/// The traced function laid on the mean man and woman through the public build: it moves the
+/// trunk, changes no skin weight and leaves every other vertex.
+#[test]
+fn the_traced_function_lays_through_the_public_build_and_changes_no_skin_weight() {
+    for sex in [Sex::Male, Sex::Female] {
+        let man = Homo::new(&Body::typical(sex), &homo::SHAPING);
+        let tt = TracedTrunk::of(&man).expect("traced");
+        let plain = build(&man, 1).expect("body");
+        let (laid, st) = build_with_trunk(&man, 1, &BodyStyleOverrides::default(), TrunkFunction::Surface(&tt)).expect("laid");
+        assert!(st.moved > 100 && st.moved_max_m > 0.002, "{sex:?}: {} moved, {} m", st.moved, st.moved_max_m);
+        println!("TRACED {sex:?} L1: moved {}, unread {}, not star-shaped {}, largest move {:.1} mm", st.moved, st.unread, st.not_star, st.moved_max_m * 1e3);
+        assert_eq!(plain.body_joints, laid.body_joints);
+        assert_eq!(plain.body_weights, laid.body_weights);
+        let m = st.landmarks;
+        for (a, b) in plain.body.positions.iter().zip(&laid.body.positions) {
+            let y = f64::from(a[1]);
+            if y <= m.crotch - 1e-6 || y >= m.armpit + 1e-6 {
+                assert_eq!(a, b, "{sex:?}: a vertex outside the trunk's levels moved");
+            }
+        }
+    }
+}
+
+/// Writes `{male,female,leanmale,leanfemale}-traced-l{1,2}.glb` (the four bodies laid on the
+/// traced function, through the public build) into `TRUNCUS_GLB_DIR`.
+#[test]
+#[ignore = "writes the traced bodies' GLBs (TRUNCUS_GLB_DIR)"]
+fn the_traced_bodies_written_for_the_board() {
+    let Ok(dir) = std::env::var("TRUNCUS_GLB_DIR") else {
+        println!("TRUNCUS_GLB_DIR not set: nothing written");
+        return;
+    };
+    for (label, body) in four_bodies() {
+        let man = Homo::new(&body, &homo::SHAPING);
+        let word = label.replace("lean ", "lean").replace("woman", "female").replace("man", "male");
+        let tt = TracedTrunk::of(&man).expect("traced");
+        for level in [1u32, 2] {
+            let (laid, st) = build_with_trunk(&man, level, &BodyStyleOverrides::default(), TrunkFunction::Surface(&tt)).expect("laid");
+            let path = format!("{dir}/{word}-traced-l{level}.glb");
+            std::fs::write(&path, glb(&laid.body.positions, &laid.body.tris)).expect("write");
+            println!("GLB {path}: {} vertices, moved {}, unread {}, not star-shaped {}, largest move {:.1} mm", laid.body.positions.len(), st.moved, st.unread, st.not_star, st.moved_max_m * 1e3);
+        }
+    }
+}
+
+// ---- the numbers (the brief's ten questions), printed as tables, a prefix a question ----
+
+/// The trunk's section at `y` of a figure through its index.
+fn sect(sec: &Sections, y: f64) -> Option<Section> {
+    section(&sec.trunk_loop(y)?.pts)
+}
+
+/// The worst crease excess at `e` (the crease test's measure) on the figure and on today's.
+fn crease_at(sec: &Sections, sec0: &Sections, e: f64, h: f64) -> (Option<f64>, Option<f64>) {
+    let (mut worst, mut worst0) = (None::<f64>, None::<f64>);
+    for k in 0..24 {
+        let th = k as f64 * PI / 12.0;
+        if let (Some(t), Some(lo), Some(hi)) = (turn_at(sec, e, h, th), turn_at(sec, e - h, h, th), turn_at(sec, e + h, h, th)) {
+            worst = Some(worst.map_or(t - lo.max(hi), |w| w.max(t - lo.max(hi))));
+        }
+        if let (Some(t), Some(lo), Some(hi)) = (turn_at(sec0, e, h, th), turn_at(sec0, e - h, h, th), turn_at(sec0, e + h, h, th)) {
+            worst0 = Some(worst0.map_or(t - lo.max(hi), |w| w.max(t - lo.max(hi))));
+        }
+    }
+    (worst, worst0)
+}
+
+/// The greatest rise of evenly spaced samples over the straight line between the first and the
+/// last (`None` where any is missing).
+fn bulge(v: &[Option<f64>]) -> Option<f64> {
+    let n = v.len() - 1;
+    let (a, b) = ((*v.first()?)?, (*v.last()?)?);
+    let mut most = f64::MIN;
+    for (k, x) in v.iter().enumerate().take(n).skip(1) {
+        most = most.max((*x)? - (a + (b - a) * k as f64 / n as f64));
+    }
+    Some(most)
+}
+
+fn opt(v: Option<f64>, digits: usize) -> String {
+    v.map_or_else(|| "-".to_owned(), |v| format!("{v:+.digits$}"))
+}
+
+/// The greatest exterior turn (degrees) of the trunk's loop at `y` at a point within `lo..hi` of
+/// `theta` (degrees, either side) in its level frame.
+fn corner_at(sec: &Sections, y: f64, lo: f64, hi: f64) -> Option<f64> {
+    let lv = Level::at(sec, y)?;
+    let n = lv.q.len();
+    let real: Vec<[f64; 2]> = lv.q.iter().map(|q| [q[0] * lv.b, q[1] * lv.d]).collect();
+    let mut worst: Option<f64> = None;
+    for i in 0..n {
+        let deg = angle(lv.q[i]).to_degrees();
+        let fold = if deg > 180.0 { 360.0 - deg } else { deg };
+        if fold < lo || fold > hi {
+            continue;
+        }
+        let (a, b, c) = (real[(i + n - 1) % n], real[i], real[(i + 1) % n]);
+        let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+        if u[0].hypot(u[1]) < 1e-7 || v[0].hypot(v[1]) < 1e-7 {
+            continue;
+        }
+        let turn = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).abs().to_degrees();
+        worst = Some(worst.map_or(turn, |w| w.max(turn)));
+    }
+    worst
+}
+
+/// The brief's ten questions on the four bodies at both levels: one table a question, each line
+/// prefixed with `N<k> ` so that the run's log splits into the tables.
+#[test]
+#[ignore = "prints the traced function's numbers (the brief's ten tables)"]
+fn the_traced_trunks_numbers_printed() {
+    println!("N1 | body | L | row | weight | tape mm | over girth % | today tape | today % | 2b mm | 2d mm | today 2b | today 2d | 6v/rule 2b | 6v/rule 2d | calipers 2b | calipers 2d | d/b | survey q | today d/b | F_s/F_tab | k_b | k_d | today k_b | today k_d | function's own tape | other choice's tape |");
+    println!("N1 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("N2 | body | L | waist girth / navel girth | today | least breadth at (share of S) | minus placed waist mm | today at | today minus | greatest breadth seat-navel / hip breadth | today | greatest depth crotch-navel / buttock depth | today | breadth slope left at the seat |");
+    println!("N2 |---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("N3 | body | L | fade | from mm | to mm | length mm | M mm | atan(1.5 M / L) deg | M on the 24 lines (0, 15, .. 345 deg), mm | crease worst excess deg at its low end (today) | at its high end (today) |");
+    println!("N3 |---|---|---|---|---|---|---|---|---|---|---|");
+    println!("N4 | body | L | y_s - crotch mm | taken with w > 0 on cuts not star-shaped | 0.5 mm cuts not star-shaped crotch to seat | station 0: height mm over crotch, weight | station 1 | station 2 | greatest move below the seat mm |");
+    println!("N4 |---|---|---|---|---|---|---|---|---|");
+    println!("N5 | body | L | joint | height mm | inside before mm | inside after mm |");
+    println!("N5 |---|---|---|---|---|---|");
+    println!("N6 | body | L | left arm least gap before mm (at mm) | after | right arm before | after | contact |");
+    println!("N6 |---|---|---|---|---|---|---|");
+    println!("N7 | body | L | triangles with a taken vertex | least cosine of the turn | least area / before | split the other way (public build) | joints and weights equal (public build) |");
+    println!("N7 |---|---|---|---|---|---|---|");
+    println!("N8 | body | L | ring | height mm | f | table bands with inside > 0.02 of the box (deg, folded) | table's greatest inside there | ring vertices | of them in the bands | ours after: greatest inside in the bands |");
+    println!("N8 |---|---|---|---|---|---|---|---|---|---|---|");
+    println!("N9 | body | L | table f | our height mm (share of S) | weight | table rho at the front | table's greatest rho 0-45 deg | ours before: front, greatest 0-45 | ours after: front, greatest 0-45 |");
+    println!("N9 |---|---|---|---|---|---|---|---|---|");
+    println!("N10 | body | L | what | before | after |");
+    println!("N10 |---|---|---|---|---|---|");
+    for (label, body) in four_bodies() {
+        let man = Homo::new(&body, &homo::SHAPING);
+        for level in [1u32, 2] {
+            let tr = traced(&man, level);
+            let m = tr.st.stats.landmarks;
+            let s = m.stature;
+            let tt = TracedTrunk::of(&man).expect("traced");
+            let t = tt.table();
+            let fit = &tr.fit;
+            let (sec0, sec1) = (Sections::new(&tr.before, &tr.st.tris), Sections::new(&tr.after, &tr.st.tris));
+            let mm = |v: f64| format!("{:.1}", v * 1e3);
+            // 1. Sizes at the rows.
+            for (name, row) in ["seat", "navel", "chest"].iter().zip(fit.rows) {
+                let (a, b) = (sect(&sec1, row.y), sect(&sec0, row.y));
+                let (Some(a), Some(b)) = (a, b) else {
+                    println!("N1 | {label} | {level} | {name} | no cut |");
+                    continue;
+                };
+                let survey_q = if *name == "chest" { f64::NAN } else { row.caliper_d / row.caliper_b };
+                println!(
+                    "N1 | {label} | {level} | {name} | {:.3} | {} | {:+.2} | {} | {:+.2} | {} | {} | {} | {} | {} | {} | {} | {} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {} | {} |",
+                    weight(row.y, &m),
+                    mm(a.tape),
+                    100.0 * (a.tape / row.girth - 1.0),
+                    mm(b.tape),
+                    100.0 * (b.tape / row.girth - 1.0),
+                    mm(2.0 * a.b),
+                    mm(2.0 * a.d),
+                    mm(2.0 * b.b),
+                    mm(2.0 * b.d),
+                    mm(2.0 * row.b),
+                    mm(2.0 * row.d),
+                    mm(2.0 * row.caliper_b),
+                    mm(2.0 * row.caliper_d),
+                    a.d / a.b,
+                    survey_q,
+                    b.d / b.b,
+                    row.f_s / row.f_tab,
+                    row.k_b,
+                    row.k_d,
+                    b.b / row.table_b,
+                    b.d / row.table_d,
+                    mm(row.tape),
+                    if row.f_s.is_finite() { mm(row.calipers_tape()) } else { "-".to_owned() },
+                );
+            }
+            // 2. The waist.
+            let girth_ratio = |sec: &Sections| Some(sect(sec, m.waist)?.tape / sect(sec, m.navel)?.tape);
+            let scan = |sec: &Sections, lo: f64, hi: f64, of: &dyn Fn(&Section) -> f64, least: bool| {
+                let mut best: Option<(f64, f64)> = None;
+                let n = ((hi - lo) / 0.001) as usize;
+                for k in 0..=n {
+                    let y = lo + (hi - lo) * k as f64 / n.max(1) as f64;
+                    if let Some(c) = sect(sec, y) {
+                        let v = of(&c);
+                        if best.is_none_or(|(b, _)| if least { v < b } else { v > b }) {
+                            best = Some((v, y));
+                        }
+                    }
+                }
+                best
+            };
+            let way = m.armpit - m.crotch;
+            let (w_lo, w_hi) = (m.crotch + 0.25 * way, m.crotch + 0.75 * way);
+            let br = |c: &Section| 2.0 * c.b;
+            let dp = |c: &Section| 2.0 * c.d;
+            let (hip_b, butt_d) = (2.0 * fit.rows[0].caliper_b, 2.0 * fit.rows[0].caliper_d);
+            let least1 = scan(&sec1, w_lo, w_hi, &br, true);
+            let least0 = scan(&sec0, w_lo, w_hi, &br, true);
+            let fmt_least = |l: Option<(f64, f64)>| l.map_or_else(|| "- | -".to_owned(), |(_, y)| format!("{:.4} | {:+.1}", y / s, (y - m.waist) * 1e3));
+            println!(
+                "N2 | {label} | {level} | {} | {} | {} | {} | {} | {} | {} | {} | {:.5} |",
+                girth_ratio(&sec1).map_or("-".to_owned(), |v| format!("{v:.4}")),
+                girth_ratio(&sec0).map_or("-".to_owned(), |v| format!("{v:.4}")),
+                fmt_least(least1),
+                fmt_least(least0),
+                scan(&sec1, m.seat, m.navel, &br, false).map_or("-".to_owned(), |(v, y)| format!("{:.4} (at {:.1} mm over the seat)", v / hip_b, (y - m.seat) * 1e3)),
+                scan(&sec0, m.seat, m.navel, &br, false).map_or("-".to_owned(), |(v, y)| format!("{:.4} (at {:.1})", v / hip_b, (y - m.seat) * 1e3)),
+                scan(&sec1, m.crotch + 0.001, m.navel, &dp, false).map_or("-".to_owned(), |(v, y)| format!("{:.4} (at {:.1} mm over the crotch)", v / butt_d, (y - m.crotch) * 1e3)),
+                scan(&sec0, m.crotch + 0.001, m.navel, &dp, false).map_or("-".to_owned(), |(v, y)| format!("{:.4} (at {:.1})", v / butt_d, (y - m.crotch) * 1e3)),
+                fit.seat_breadth_slope,
+            );
+            // 3. The fades.
+            let top = upper_fade_from(&m);
+            let h = 0.004 * s;
+            for (fade, lo, hi) in [("lower", m.star_from, m.seat), ("upper", top, m.armpit)] {
+                let mut lines = [0.0f64; 24];
+                let mut big = 0.0f64;
+                for l in tr.st.laid.iter().filter(|l| l.y > lo && l.y < hi && l.theta.is_finite()) {
+                    let mv = moved_xz(tr.before[l.vid], tr.full[l.vid]);
+                    big = big.max(mv);
+                    let k = ((l.theta / (PI / 12.0)) as usize).min(23);
+                    lines[k] = lines[k].max(mv);
+                }
+                let (c_lo, c_lo0) = crease_at(&sec1, &sec0, lo, h);
+                let (c_hi, c_hi0) = crease_at(&sec1, &sec0, hi, h);
+                println!(
+                    "N3 | {label} | {level} | {fade} | {} | {} | {} | {} | {:.1} | {} | {} ({}) | {} ({}) |",
+                    mm(lo),
+                    mm(hi),
+                    mm(hi - lo),
+                    mm(big),
+                    (1.5 * big / (hi - lo)).atan().to_degrees(),
+                    lines.iter().map(|v| format!("{:.1}", v * 1e3)).collect::<Vec<_>>().join(" "),
+                    opt(c_lo, 1),
+                    opt(c_lo0, 1),
+                    opt(c_hi, 1),
+                    opt(c_hi0, 1)
+                );
+            }
+            let (c, c0) = crease_at(&sec1, &sec0, m.chest, h);
+            println!("N3 | {label} | {level} | the chest's row | {} | | | | | | {} ({}) | |", mm(m.chest), opt(c, 1), opt(c0, 1));
+            // 4. The lowest stations.
+            let mut cuts_bad = 0;
+            let mut k = 0usize;
+            loop {
+                let y = m.crotch + STAR_STEP * k as f64;
+                if y >= m.seat {
+                    break;
+                }
+                if !Level::at(&sec0, y).is_some_and(|l| l.star) {
+                    cuts_bad += 1;
+                }
+                k += 1;
+            }
+            let st_at = |i: usize| {
+                let y = fit.map.height_of(station_f(i));
+                format!("{:.2}, {:.5}", (y - m.crotch) * 1e3, weight(y, &m))
+            };
+            let below = tr.st.laid.iter().filter(|l| l.y < m.seat).map(|l| moved_xz(tr.before[l.vid], tr.after[l.vid])).fold(0.0f64, f64::max);
+            println!("N4 | {label} | {level} | {:.2} | {} | {cuts_bad} | {} | {} | {} | {} |", (m.star_from - m.crotch) * 1e3, tr.st.stats.not_star, st_at(0), st_at(1), st_at(2), mm(below));
+            // 5. Joints.
+            let joints = [("pelvis", tr.fig.sk.pelvis), ("spine (waist)", tr.fig.sk.waist), ("chest", tr.fig.sk.chest)];
+            for (name, j) in joints {
+                let depth = |sec: &Sections| {
+                    sec.trunk_loop(j[1]).map(|l| {
+                        let d = to_loop(&l.pts, [j[0], j[2]]);
+                        if inside(&l.pts, [j[0], j[2]]) { d } else { -d }
+                    })
+                };
+                println!("N5 | {label} | {level} | {name} | {} | {} | {} |", mm(j[1]), depth(&sec0).map_or("-".to_owned(), mm), depth(&sec1).map_or("-".to_owned(), mm));
+            }
+            // 6. Arms.
+            let (ab, aa) = (arm_gaps(&sec0, &m), arm_gaps(&sec1, &m));
+            let g = |x: (f64, f64)| format!("{:.1} ({:.0})", x.0 * 1e3, x.1 * 1e3);
+            let contact: Vec<String> = [("left", aa[0]), ("right", aa[1])].iter().filter(|(_, x)| x.0 <= 0.0).map(|(n, x)| format!("{n} at {:.0} mm", x.1 * 1e3)).collect();
+            println!("N6 | {label} | {level} | {} | {} | {} | {} | {} |", g(ab[0]), g(aa[0]), g(ab[1]), g(aa[1]), if contact.is_empty() { "none".to_owned() } else { contact.join(", ") });
+            // 7. Turn-over, and the public build's skin.
+            let taken: BTreeSet<usize> = tr.st.laid.iter().map(|l| l.vid).collect();
+            let (mut looked, mut least_dot, mut least_area) = (0usize, 1.0f64, f64::MAX);
+            for tri in &tr.st.tris {
+                if !tri.iter().any(|v| taken.contains(v)) {
+                    continue;
+                }
+                let n0 = cross3(sub3(tr.before[tri[1]], tr.before[tri[0]]), sub3(tr.before[tri[2]], tr.before[tri[0]]));
+                let n1 = cross3(sub3(tr.after[tri[1]], tr.after[tri[0]]), sub3(tr.after[tri[2]], tr.after[tri[0]]));
+                looked += 1;
+                least_dot = least_dot.min(dot3(n0, n1) / (norm3(n0) * norm3(n1)));
+                least_area = least_area.min(norm3(n1) / norm3(n0));
+            }
+            let plain = build(&man, level).expect("body");
+            let (laid, _) = build_with_trunk(&man, level, &BodyStyleOverrides::default(), TrunkFunction::Surface(&tt)).expect("laid");
+            let split: Vec<usize> = (0..plain.body.tris.len()).filter(|&i| plain.body.tris[i] != laid.body.tris[i]).collect();
+            let skin_same = plain.body_joints == laid.body_joints && plain.body_weights == laid.body_weights;
+            println!("N7 | {label} | {level} | {looked} | {least_dot:.4} | {least_area:.3} | {} | {skin_same} |", split.len());
+            // 8. The cleft and the midline forms, at the rings between the crotch and the waist.
+            let mut frames1 = Frames::new(Sections::new(&tr.after, &tr.st.tris));
+            for (ri, ring) in tr.st.rings.iter().enumerate() {
+                let ym = ring.ids.iter().map(|&i| tr.before[i][1]).sum::<f64>() / ring.ids.len() as f64;
+                if !(ym > m.crotch && ym < m.waist) {
+                    continue;
+                }
+                let f = fit.map.table_f(ym);
+                let pts = loop_at(t, f);
+                let hull = convex_hull(&pts);
+                let deep = |deg: f64| {
+                    let th = deg.to_radians();
+                    match (outermost(&hull, th), outermost(&pts, th)) {
+                        (Some(hh), Some(r)) => (hh - r).max(0.0),
+                        _ => 0.0,
+                    }
+                };
+                let mut bands: Vec<[f64; 2]> = Vec::new();
+                let mut greatest = 0.0f64;
+                for k in 0..=360 {
+                    let deg = 0.5 * k as f64;
+                    let v = deep(deg);
+                    if v > 0.02 {
+                        greatest = greatest.max(v);
+                        match bands.last_mut() {
+                            Some(b) if (deg - b[1]) < 0.75 => b[1] = deg,
+                            _ => bands.push([deg, deg]),
+                        }
+                    }
+                }
+                let in_band = |deg: f64| bands.iter().any(|b| deg >= b[0] - 0.25 && deg <= b[1] + 0.25);
+                let mut n_in = 0;
+                let mut ours = 0.0f64;
+                for &v in &ring.ids {
+                    let l = tr.st.laid.iter().find(|l| l.vid == v);
+                    let Some(l) = l else { continue };
+                    if !l.theta.is_finite() {
+                        continue;
+                    }
+                    let deg = l.theta.to_degrees();
+                    let fold = if deg > 180.0 { 360.0 - deg } else { deg };
+                    if in_band(fold) {
+                        n_in += 1;
+                        if let Some(lv) = frames1.at(tr.after[v][1]) {
+                            let a = tr.after[v];
+                            let q = lv.place(a[0], a[2]);
+                            if let Some(d) = lv.inside(angle(q)) {
+                                ours = ours.max(d);
+                            }
+                        }
+                    }
+                }
+                let bands_s = if bands.is_empty() { "none".to_owned() } else { bands.iter().map(|b| format!("{:.1}-{:.1}", b[0], b[1])).collect::<Vec<_>>().join(", ") };
+                println!("N8 | {label} | {level} | {ri} | {} | {f:.4} | {bands_s} | {greatest:.3} | {} | {n_in} | {ours:.3} |", mm(ym), ring.ids.len());
+            }
+            // 9. A woman's chest.
+            if body.sex() == Sex::Female {
+                for ft in [0.82, 0.84, 0.86, 0.90] {
+                    let y = fit.map.height_of(ft);
+                    let pts = loop_at(t, ft);
+                    let front_max = |r: &dyn Fn(f64) -> Option<f64>| {
+                        let f0 = r(0.0);
+                        let mx = (0..=90).filter_map(|k| r((0.5 * k as f64).to_radians())).fold(f64::MIN, f64::max);
+                        format!("{}, {:.4}", f0.map_or("-".to_owned(), |v| format!("{v:.4}")), mx)
+                    };
+                    let ours = |sec: &Sections| match Level::at(sec, y) {
+                        Some(lv) => front_max(&|th| lv.outline(th)),
+                        None => "-".to_owned(),
+                    };
+                    println!(
+                        "N9 | {label} | {level} | {ft:.2} | {} ({:.4}) | {:.3} | {:.4} | {} | {} | {} |",
+                        mm(y),
+                        y / s,
+                        weight(y, &m),
+                        vestigium::rho(t, ft, 0.0),
+                        front_max(&|th| outermost(&pts, th)).split(", ").nth(1).unwrap_or("-"),
+                        ours(&sec0),
+                        ours(&sec1)
+                    );
+                }
+                let (lo, hi) = (m.chest - 0.05 * s, m.armpit);
+                let moved: Vec<f64> = tr
+                    .st
+                    .laid
+                    .iter()
+                    .filter(|l| l.y >= lo && l.y <= hi && l.theta.is_finite() && (l.theta <= 60f64.to_radians() || l.theta >= 300f64.to_radians()))
+                    .map(|l| moved_xz(tr.before[l.vid], tr.after[l.vid]))
+                    .collect();
+                println!(
+                    "N9 | {label} | {level} | the bust's place (front within 60 deg, {} to {} mm) | moved over 1 mm: {} of {} | greatest move {} mm | | | | |",
+                    mm(lo),
+                    mm(hi),
+                    moved.iter().filter(|&&v| v > 0.001).count(),
+                    moved.len(),
+                    mm(moved.iter().copied().fold(0.0, f64::max))
+                );
+            }
+            // 10. What a reader of the ellipse boards saw.
+            // (a) A lump behind the arm, from the side, 0.72 to 0.78 of stature: the trunk's back
+            // line (its least z) and its outline at 135 degrees, against the straight line between
+            // the window's ends, the greatest bulge outward.
+            let ys: Vec<f64> = (0..=60).map(|k| 0.72 * s + 0.06 * s * k as f64 / 60.0).collect();
+            let back = |sec: &Sections| ys.iter().map(|&y| sec.trunk_loop(y).map(|l| -l.extent()[2])).collect::<Vec<_>>();
+            let at135 = |sec: &Sections| {
+                ys.iter()
+                    .map(|&y| {
+                        let lv = Level::at(sec, y)?;
+                        let th = 135f64.to_radians();
+                        Some(lv.outline(th)? * unit_length(lv.b, lv.d, th))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mmo = |v: Option<f64>| v.map_or("-".to_owned(), |v| format!("{:+.1} mm", v * 1e3));
+            println!("N10 | {label} | {level} | (a) the back line's greatest bulge out of its chord, 0.72-0.78 S | {} | {} |", mmo(bulge(&back(&sec0))), mmo(bulge(&back(&sec1))));
+            println!("N10 | {label} | {level} | (a) the outline at 135 deg, greatest bulge out of its chord, 0.72-0.78 S | {} | {} |", mmo(bulge(&at135(&sec0))), mmo(bulge(&at135(&sec1))));
+            // (b) The front near 0.74 of stature: the front middle line's greatest turn over 2 mm
+            // steps from 0.72 to 0.76, and the triangles there split the other way.
+            let front_turn = |sec: &Sections| {
+                let mut most = f64::MIN;
+                let mut k = 0;
+                loop {
+                    let y = 0.72 * s + 0.002 * k as f64;
+                    if y > 0.76 * s {
+                        break;
+                    }
+                    if let Some(t) = turn_at(sec, y, 0.002, 0.0) {
+                        most = most.max(t);
+                    }
+                    k += 1;
+                }
+                most
+            };
+            let band = |i: usize| {
+                let y = f64::from(plain.body.positions[plain.body.tris[i][0] as usize][1]);
+                y > 0.72 * s && y < 0.76 * s
+            };
+            println!("N10 | {label} | {level} | (b) the front middle line's greatest turn, 2 mm steps, 0.72-0.76 S (deg) | {:.2} | {:.2} |", front_turn(&sec0), front_turn(&sec1));
+            println!("N10 | {label} | {level} | (b) triangles split the other way, 0.72-0.76 S | 0 | {} |", split.iter().filter(|&&i| band(i)).count());
+            // (c) The corner where the trunk meets the arm's root: the trunk's loop's greatest
+            // exterior turn at a point within 45 to 135 degrees, from 25 mm to 2 mm under the armpit.
+            let corner = |sec: &Sections| (2..=25).filter_map(|k| corner_at(sec, m.armpit - 0.001 * k as f64, 45.0, 135.0)).fold(f64::MIN, f64::max);
+            println!("N10 | {label} | {level} | (c) the trunk loop's sharpest corner at its side, 2-25 mm under the armpit (deg) | {:.1} | {:.1} |", corner(&sec0), corner(&sec1));
+        }
+    }
+}

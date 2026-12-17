@@ -29,6 +29,9 @@ use super::hull_perimeter_2d;
 use crate::dmath;
 use crate::homo::Homo;
 
+mod functio;
+pub use functio::TracedTrunk;
+
 /// The cage's trunk rows the rings are read between: row 0 (the crotch's seam, on the leg's first
 /// ring) to row 7 (the chest's row and the armhole's floor, on the arm's first ring).
 pub(super) const CAGE_ROWS: usize = 8;
@@ -103,6 +106,15 @@ pub enum TruncusError {
     Order { ends: [f64; 6], chest: f64 },
     /// No midline vertex of the trunk lies between the crotch's level and the armpit's.
     NoStart { crotch_m: f64, armpit_m: f64 },
+    /// The traced function was asked for a sex whose table is not traced yet
+    /// ([`crate::homo::vestigium::Table::UNTRACED`]): `table` names it.
+    Untraced { table: &'static str },
+    /// The landmark map from ours to the table cannot be made (our four landmarks, metres, and the
+    /// table's seat and waist fractions).
+    NoMap { ours: [f64; 4], table: [f64; 2] },
+    /// No breadth of the chest's box makes the table's loop's hull as long round as the survey's
+    /// chest girth (`least`: the tape at no breadth), metres.
+    ChestTape { girth_m: f64, least_m: f64 },
 }
 
 impl fmt::Display for TruncusError {
@@ -118,6 +130,9 @@ impl fmt::Display for TruncusError {
             TruncusError::NoArmpit { at_m: Some(at), .. } => write!(f, "no armpit: the arms are apart from the trunk already at {at:.4} m, where the scan starts"),
             TruncusError::Order { ends, chest } => write!(f, "trunk landmarks out of order: crotch, y_s, seat, navel, waist, armpit {ends:?} m; chest {chest:.4} m"),
             TruncusError::NoStart { crotch_m, armpit_m } => write!(f, "no midline vertex of the trunk between the crotch ({crotch_m:.4} m) and the armpit ({armpit_m:.4} m)"),
+            TruncusError::Untraced { table } => write!(f, "the trunk's function: the {table}'s table is not traced (Table::UNTRACED)"),
+            TruncusError::NoMap { ours, table } => write!(f, "the trunk's function: no landmark map from crotch, seat, waist, armpit {ours:?} m to the table's seat and waist {table:?}"),
+            TruncusError::ChestTape { girth_m, least_m } => write!(f, "the trunk's function: the chest's girth {girth_m:.4} m is under the table loop's tape at no breadth ({least_m:.4} m)"),
         }
     }
 }
@@ -996,9 +1011,19 @@ pub struct TrunkLandmarks {
     pub crotch_cage: f64,
     pub armpit_cage: f64,
     pub arm_ring_low: f64,
+    /// The body's axis by the looking tool's rule, `(y, z)` at the ankles and at the head, metres:
+    /// the line the table's `beta` divides the depth about (2.2, the fit, step 2). Read by the
+    /// traced function only.
+    pub axis_ankles: [f64; 2],
+    pub axis_head: [f64; 2],
 }
 
 impl TrunkLandmarks {
+    /// Where the body's axis lies front to back at the height `y`.
+    pub fn axis_z(&self, y: f64) -> f64 {
+        let (a, h) = (self.axis_ankles, self.axis_head);
+        a[1] + (y - a[0]) * (h[1] - a[1]) / (h[0] - a[0])
+    }
     /// The four region ends from the lowest.
     pub fn ends(&self) -> [f64; 4] {
         [self.crotch, self.seat, self.waist, self.armpit]
@@ -1023,6 +1048,7 @@ pub(super) fn landmarks(man: &Homo, sk: &MorphedSkeleton, h: &CageHeights, sec: 
     let body = man.body();
     let (floor, s) = floor_and_stature(pos);
     let (crotch, armpit) = anchors(sec, floor, s)?;
+    let axis = body_axis(pos, sec.tris)?;
     // `posed_y` and `trunk_y` as `build_half_body` takes every row's height.
     let at = |name: &'static str| -> Result<f64, TruncusError> {
         let mm = body.dimension(name).ok_or(TruncusError::Dimension { name })?;
@@ -1051,6 +1077,8 @@ pub(super) fn landmarks(man: &Homo, sk: &MorphedSkeleton, h: &CageHeights, sec: 
         crotch_cage: h.crotch,
         armpit_cage: h.armpit,
         arm_ring_low: arm_ring.iter().map(|&i| pos[i][1]).fold(f64::MAX, f64::min),
+        axis_ankles: axis.ankles,
+        axis_head: axis.head,
     };
     if !marks.in_order() {
         return Err(TruncusError::Order { ends: [marks.crotch, marks.star_from, marks.seat, marks.navel, marks.waist, marks.armpit], chest: marks.chest });

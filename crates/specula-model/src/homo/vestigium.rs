@@ -133,6 +133,29 @@ fn along(t: &Table, of: &dyn Fn(&Station) -> f64, f: f64) -> f64 {
     piece(x(i), x(i + 1), y(i), y(i + 1), knot_slope(&x, &y, STATIONS, i), knot_slope(&x, &y, STATIONS, i + 1), f)
 }
 
+/// The slope along `f` of a number of the stations at `f` (per unit of `f`): the derivative of
+/// [`along`]'s cubic piece; 0 past the ends, where the number is held level.
+fn along_slope(t: &Table, of: &dyn Fn(&Station) -> f64, f: f64) -> f64 {
+    let st = &t.stations;
+    if f <= 0.0 || f >= 1.0 {
+        return 0.0;
+    }
+    let i = (dmath::floor_f64(f * (STATIONS - 1) as f64) as usize).min(STATIONS - 2);
+    let x = |j: usize| station_f(j);
+    let y = |j: usize| of(&st[j]);
+    let (x0, x1) = (x(i), x(i + 1));
+    let (m0, m1) = (knot_slope(&x, &y, STATIONS, i), knot_slope(&x, &y, STATIONS, i + 1));
+    let h = x1 - x0;
+    let t = (f - x0) / h;
+    (6.0 * t * t - 6.0 * t) * (y(i) - y(i + 1)) / h + (3.0 * t * t - 4.0 * t + 1.0) * m0 + (3.0 * t * t - 2.0 * t) * m1
+}
+
+/// The slopes along `f` of the box's half-breadth and half-depth at `f` (shares of stature per
+/// unit of `f`): the derivative of [`half_sizes`]' cubic, 0 past the ends.
+pub fn half_sizes_slope(table: &Table, f: f64) -> (f64, f64) {
+    (along_slope(table, &|s| s.b, f), along_slope(table, &|s| s.d, f))
+}
+
 /// The sample index and the share toward the next of `theta` (radians, any), by the turn and the
 /// body's symmetry: `theta` and `-theta` read the same, so only 0 to 180 degrees is read.
 fn sample_of(theta: f64) -> (usize, f64) {

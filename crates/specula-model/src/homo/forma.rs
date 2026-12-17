@@ -37,7 +37,7 @@ mod coxa;
 /// The trunk addressed: its rings, a level cut, the body's axis, the landmarks' heights and the
 /// stage that lays the trunk on a surface function (off by default).
 mod truncus;
-pub use truncus::{Region as TrunkRegion, SurfaceLevel, TrunkCounts, TrunkFunction, TrunkLandmarks, TrunkStats, TrunkSurface, TruncusError};
+pub use truncus::{Region as TrunkRegion, SurfaceLevel, TracedTrunk, TrunkCounts, TrunkFunction, TrunkLandmarks, TrunkStats, TrunkSurface, TruncusError};
 
 /// 19-bone rig indices (`figure::BONES` 0..18 + jaw 18).
 pub const BONE_COUNT: usize = 19;
