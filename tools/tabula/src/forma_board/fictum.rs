@@ -16,6 +16,10 @@ use crate::fictio::taeniae::{self, Tape};
 
 use super::{bring, pictura, sectio::Figure, write_text, Model};
 
+/// What the delivery's check bodies do not reach (its four: gender 0 and 1, age 0.5 to 0.65,
+/// muscle up to 0.5, proportions 0.5 only): said wherever a made body is described.
+pub(super) const UNCHECKED_BLENDS: &str = "proportions, muscle above 0.5, cup below 0.5, firmness above 0.5, gender between 0 and 1 and age above 0.65 follow the delivery's rule text and are not checked against a body MakeHuman made";
+
 /// The largest sliders file read.
 const MAX_SLIDERS_FILE: u64 = 1 << 20;
 
@@ -120,7 +124,7 @@ pub fn make(ask: &Ask) -> Result<(Raw, Vec<Made>), String> {
             .collect();
         let clay = pictura::clay(&brought.fig);
         let about = format!(
-            "MakeHuman reference {name}, made from sliders ({}): {} targets; the body group only ({} triangles, {} vertices, no helper geometry); MakeHuman's frame in metres moved by ({:.6}, {:.6}, {:.6}) m to the board's",
+            "MakeHuman reference {name}, made from sliders ({}): {} targets; the body group only ({} triangles, {} vertices, no helper geometry); MakeHuman's frame in metres moved by ({:.6}, {:.6}, {:.6}) m to the board's; {UNCHECKED_BLENDS}",
             s.line(),
             body.stack.len(),
             brought.fig.tris.len(),

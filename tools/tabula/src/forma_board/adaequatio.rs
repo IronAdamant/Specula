@@ -606,6 +606,7 @@ pub fn report(maker: &mut Maker, sv: &Survey, f: &Fit, folder: &str) -> Result<(
     ));
     t.push_str("# a level: the trunk's loop there (the largest loop across the midline, as the trace takes it); breadth and depth: its box; tape: its convex hull's length round; fullness: the tape over the perimeter of the ellipse of the same breadth and depth\n");
     t.push_str("# the cost: the sum over the eight measures of ((made - survey) / survey)^2\n");
+    t.push_str(&format!("# the made bodies: {}\n", super::fictum::UNCHECKED_BLENDS));
     let ranges: Vec<String> = f.space.names.iter().enumerate().map(|(i, n)| format!("{n} {} to {}", f.space.lo[i], f.space.hi[i])).collect();
     t.push_str(&format!(
         "# the search: free {}; fixed gender {}, age {} unless free, height {} unless free, the three races a third each; coordinate by coordinate, a golden-section search over each slider's whole range to {GOLDEN_TOL} of it, a slider moved only where the cost falls; sweeps until one lowers the cost by less than {SWEEP_GAIN}, or {SWEEPS}\n",
