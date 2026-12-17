@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod cli;
+mod fictio;
 mod forma_board;
 
 const HELP: &str = "\

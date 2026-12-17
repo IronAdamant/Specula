@@ -9,6 +9,11 @@ impl Args {
         Args(args)
     }
 
+    /// Whether `--name` is among the arguments still to be read (nothing is taken out).
+    pub fn has(&self, name: &str) -> bool {
+        self.0.iter().any(|a| a == name)
+    }
+
     /// Whether `--name` was given (it is taken out).
     pub fn flag(&mut self, name: &str) -> bool {
         match self.0.iter().position(|a| a == name) {

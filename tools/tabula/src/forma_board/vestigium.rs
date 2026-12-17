@@ -392,7 +392,7 @@ pub fn seat(fig: &Figure, axis: &sectio::BodyAxis, crotch: f64, waist: f64, step
 
 /// The largest loop (by area) of the cut at `y` whose `x` spans the midline: the trunk's,
 /// without arms held apart from it.
-fn trunk_loop(fig: &Figure, y: f64) -> Option<sectio::Loop> {
+pub(super) fn trunk_loop(fig: &Figure, y: f64) -> Option<sectio::Loop> {
     sectio::loops(&sectio::cut(fig, y))
         .into_iter()
         .filter(|l| {
@@ -454,8 +454,10 @@ fn bisect(mut no: f64, mut yes: f64, tol: f64, holds: &dyn Fn(f64) -> bool) -> f
     yes
 }
 
-/// The anchors by [`RULES`], for a figure of stature `s` in our convention, its axis `axis`.
-pub fn anchors(fig: &Figure, s: f64, axis: &sectio::BodyAxis) -> Result<Anchors, String> {
+/// The crotch and the armpit by [`RULES`] (heights from the floor, metres), for a figure of
+/// stature `s` in our convention: the first two of [`anchors`], without the waist's scan. The
+/// trace's anchors and the fit (`adaequatio`) both take them from here: one rule.
+pub fn crotch_and_armpit(fig: &Figure, s: f64) -> Result<(f64, f64), String> {
     let step = SCAN * s;
     let tol = 1e-6 * s;
     let spans = |y: f64| trunk_loop(fig, y).is_some();
@@ -474,6 +476,13 @@ pub fn anchors(fig: &Figure, s: f64, axis: &sectio::BodyAxis) -> Result<Anchors,
     if armpit <= crotch {
         return Err(format!("the armpit ({:.4}) is not above the crotch ({:.4})", armpit / s, crotch / s));
     }
+    Ok((crotch, armpit))
+}
+
+/// The anchors by [`RULES`], for a figure of stature `s` in our convention, its axis `axis`.
+pub fn anchors(fig: &Figure, s: f64, axis: &sectio::BodyAxis) -> Result<Anchors, String> {
+    let step = SCAN * s;
+    let (crotch, armpit) = crotch_and_armpit(fig, s)?;
     let (lo, hi) = (crotch + WAIST_WINDOW[0] * (armpit - crotch), crotch + WAIST_WINDOW[1] * (armpit - crotch));
     let n = ((hi - lo) / step).floor() as usize;
     let widths: Vec<(f64, f64)> = (0..=n)
