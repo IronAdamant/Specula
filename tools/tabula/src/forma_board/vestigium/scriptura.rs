@@ -44,8 +44,10 @@ pub fn header(kind: Kind, rules: &[&str]) -> String {
     line("repository.");
     line("");
     line("Source: MakeHuman (MPFB) body, CC0 1.0 (Creative Commons CC0 1.0 Universal; the licence file");
-    line("`LICENSE-MPFB-ASSETS-CC0.md` lies beside the bodies in the reference library). The bodies were made with");
-    line("MPFB from the MakeHuman system assets, whose author is the MakeHuman Team.");
+    line("`LICENSE-MPFB-ASSETS-CC0.md` lies beside the rest-pose bodies in the reference library, and");
+    line("`LICENCES/CC0-1.0-MPFB-LICENSE.ASSETS.md` beside the posed ones, the arms 35 degrees out, which are read here).");
+    line("The bodies were made with MPFB from the MakeHuman system assets, whose author is the MakeHuman Team, and posed");
+    line("by their own rig.");
     line("");
     line(&format!("Each table: {STATIONS} stations, evenly from the crotch (f = 0) to the armpit (f = 1), by {ANGLES} angles (every"));
     line(&format!("{} degrees from the front, turning toward the body's left). rho: the loop of the trunk normalised by its own", 360.0 / ANGLES as f64));

@@ -1,468 +1,421 @@
-//! The trace as data (FORM_MEND T.1 and T.2): a member's sections as traced from reference
-//! bodies, a table of harmonics at stations along the member, and the reader a generator fits its
-//! rings with.
+//! The trunk as traced (FORM_MEND T.1, T.4 point 1, and 2.2 "the fit", steps 0 and 1): the loops
+//! of the trunk from the crotch to the armpit as a dense table, and the reader a generator lays
+//! its rings from.
 //!
-//! **What a station holds.** A station is a fraction inside a region between two anchors (the
-//! trunk: `lower` from the crotch to the waist, `upper` from the waist to the armpit), eight to a
-//! region at the middles of its eighths. Its section is the loop of the member there normalised
-//! by its own box (`x / b`, `(z - z_c) / d`, the origin at the box's middle), read as `rho(theta)`,
-//! the distance from the origin to the loop along the ray at `theta` from the front turning toward
-//! the body's left (a limb's outer side), and kept as its harmonics to order 8:
-//! `rho(theta) = a_0 + sum_k (a_k cos k theta + b_k sin k theta)`. An ellipse is `a_0 = 1` and
-//! nothing else. Signs: a positive `a_1` is fullness to the front; a box is a **negative** `a_4`
-//! (its corners lie at 45 degrees from the front, where `cos 4 theta` is -1). A member with two
-//! halves (the trunk) has every `b_k` 0. With each station go the line of centres (`centre`: the
-//! box's middle front to back less the body's axis there, a share of stature), the station's
-//! height and its box's half-breadth and half-depth (shares of stature: the profile of breadth
-//! and depth along the member, which the generator scales to pass through the survey's sizes at
-//! the survey's levels) and, in a mean of several references, their spread (the mean over 72
-//! angles of the greatest less the least of their `rho`; 0 in one reference's own table). Each
-//! table carries its regions' anchors as shares of stature ([`Table::height_at`] turns a fraction
-//! along the member into a height, [`Table::fraction_at_height`] back).
+//! **What a table holds.** 96 stations, evenly in the fraction `f` of the way from the crotch
+//! (`f = 0`) to the armpit (`f = 1`) on the table's own body, `f_i = i / 95`. At each: the loop of
+//! the trunk normalised by its own box (`x / b`, `(z - z_c) / d`, the origin at the box's middle)
+//! as `rho` at 144 angles, every 2.5 degrees from the front turning toward the body's left, the
+//! distance from the origin to the loop along that ray (1 on an ellipse; the two halves averaged,
+//! so `rho(theta) = rho(-theta)`); `b` and `d`, the box's half-breadth and half-depth as shares of
+//! stature; and `beta`, the share of the loop's depth that lies behind the body's axis (the line
+//! from the ankles to the head). With the stations go the table's two inner landmarks, the seat's
+//! and the waist's fractions. A man's table is the mean of three reference men, a woman's one
+//! body's ([`truncus_data`]'s header says how, from what, under which licence).
 //!
-//! **Along the member** every harmonic, and the line of centres, runs as a monotone cubic through
-//! the stations: Fritsch and Carlson's monotone piecewise cubic Hermite interpolation (1980), with
-//! Fritsch and Butland's weighted harmonic-mean tangents at the inner stations (1984; the PCHIP of
-//! Moler's *Numerical Computing with MATLAB*, 3.6) and its shape-preserving three-point tangent
-//! at the two ends. Between two stations a number never leaves the range of its two neighbours'
-//! values (no overshoot), and past the first and the last station it is held level.
+//! **Reading it** ([`rho`], [`half_sizes`], [`beta`]): every number runs along `f` as a monotone
+//! cubic through the stations (Fritsch and Carlson's monotone class: Fritsch and Butland's
+//! weighted harmonic mean of the two secants at an inner station, the three-point rule made
+//! shape-preserving at the two ends; a value between two stations needs only the four nearest),
+//! and is held level past the first and the last station; `rho` is linear between two sampled
+//! angles, with `theta` taken modulo a turn and by the body's symmetry.
 //!
-//! **The fit's gain** (T.2): where breadth, depth and girth are all measured on the skin, the
-//! traced fullness is scaled by one number `g` for the ring, `rho' = 1 + g (rho - 1)`
-//! ([`gain`]): `g = 1` is the reference's own shape and `g = 0` the ellipse.
+//! **The landmark map** ([`LandmarkMap`]): a height on our body is turned into the table's `f` by
+//! the monotone cubic through four pairs (crotch, seat, waist, armpit), each a fraction of its own
+//! body's way from crotch to armpit, with Fritsch and Butland's slopes inside, the three-point
+//! rule at the ends, and Fritsch and Carlson's limiter (each slope at most 3 times its piece's
+//! secant). One slope a knot, so the map's slope has no jump. The tool that makes the tables
+//! (`tabula form-board --trace`) writes the same map again and shares no code with this one; one
+//! table of checked values tests both.
 //!
-//! **A woman's bust is not traced as a ring** (FORM_MEND 2.2, "The trunk as traced", point 8).
-//! The tables keep what was measured at every station, but **`upper.3` to `upper.6` of a woman
-//! are to be fitted on the back half only** (90 to 270 degrees from the front): there the three
-//! women differ more than ours misses (the spread of `a_3` and `a_4` is 0.07 to 0.14), the
-//! breasts being volumes hung on the wall, sized by the survey. The front half of the wall runs
-//! smoothly between `upper.2` and `upper.8`; that is the generator's to do, and no front wall is
-//! invented here. [`BUST_BACK_HALF_ONLY`] names the stations.
-//!
-//! The tables are generated by `tabula form-board --trace --emit-rust` (each data file's header
-//! says how, from what, under which licence), and checked against a fresh trace by
-//! `--check-rust`; the gate cannot run that check, since the references are not in the
-//! repository. The tests here hold the reader; the data's own test holds that each mean is the
-//! mean of its references.
+//! The tables are generated by `tabula form-board --trace --emit-rust` and checked against a fresh
+//! trace by `--check-rust`; the gate cannot run that check, since the references are not in the
+//! repository.
 
 use specula_core::dmath;
 
 pub mod truncus_data;
 
-/// The highest order of the harmonics.
-pub const ORDER: usize = 8;
+/// How many stations a table has, and how many angles each station's `rho`.
+pub const STATIONS: usize = 96;
+pub const ANGLES: usize = 144;
 
-/// A woman's stations whose front half is not fitted (the bust): their region and eighths.
-pub const BUST_BACK_HALF_ONLY: (&str, [u8; 4]) = ("upper", [3, 4, 5, 6]);
-
-/// One traced station.
+/// One station of a table.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Station {
-    /// The region (`lower`, `upper` for the trunk) and which of its eighths (1 to 8).
-    pub region: &'static str,
-    pub k: u8,
-    /// The fraction inside the region, from its first anchor.
-    pub frac: f64,
-    /// The fraction along the whole member: `(i + frac) / n` for the `i`-th of `n` regions.
-    pub at: f64,
-    /// The harmonics `a_0` to `a_8`, and `b_0` (always 0) to `b_8`.
-    pub a: [f64; ORDER + 1],
-    pub b: [f64; ORDER + 1],
-    /// The line of centres: the box's middle front to back less the body's axis, a share of
-    /// stature (positive: forward).
-    pub centre: f64,
-    /// The station's height from the floor, and its loop's box's half-breadth and half-depth, as
-    /// shares of stature (the `h`, `b` and `d` of the trace's tables).
-    pub height: f64,
-    pub half_breadth: f64,
-    pub half_depth: f64,
-    /// The references' spread (a mean's table; 0 in one reference's own).
-    pub spread: f64,
+    /// The box's half-breadth and half-depth, shares of stature.
+    pub b: f64,
+    pub d: f64,
+    /// The share of the depth behind the body's axis.
+    pub beta: f64,
+    /// `rho` at the 144 angles (module doc).
+    pub rho: [f64; ANGLES],
 }
 
-/// A member's table: its regions in order up (or out) along it, the anchors that bound them,
-/// and its stations in order of [`Station::at`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A table: the seat's and the waist's fractions of the way from crotch to armpit, and the 96
+/// stations at `f_i = i / 95`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Table {
-    pub member: &'static str,
-    pub regions: &'static [&'static str],
-    /// The anchors bounding the regions, one more than the regions (the trunk: `crotch`,
-    /// `waist`, `armpit`), and their heights as shares of stature (a mean's: the references'
-    /// mean). Region `i` runs from anchor `i` to anchor `i + 1`.
-    pub anchor_names: &'static [&'static str],
-    pub anchors: &'static [f64],
-    pub stations: &'static [Station],
-}
-
-/// One reference's tables, by its file's name.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Reference {
-    pub file: &'static str,
-    pub tables: &'static [Table],
-}
-
-/// A sex's trace: each reference's tables, and their mean (computed by the tool, member by member).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Traced {
-    pub references: &'static [Reference],
-    pub mean: &'static [Table],
-}
-
-impl Traced {
-    /// The mean table of a member.
-    pub fn mean_of(&self, member: &str) -> Option<&'static Table> {
-        self.mean.iter().find(|t| t.member == member)
-    }
+    pub seat_f: f64,
+    pub waist_f: f64,
+    pub stations: [Station; STATIONS],
 }
 
 impl Table {
-    /// The fraction along the member of a fraction `frac` inside `region`, or `None` for a region
-    /// the member has not.
-    pub fn fraction(&self, region: &str, frac: f64) -> Option<f64> {
-        let i = self.regions.iter().position(|r| *r == region)?;
-        Some((i as f64 + frac) / self.regions.len() as f64)
-    }
-
-    /// The height (a share of stature) of fraction `f` along the member: linear inside each
-    /// region between its two anchors (a station's own `frac` is so placed), the ends held to the
-    /// first and last anchor. `None` when the anchors are not one more than the regions.
-    pub fn height_at(&self, f: f64) -> Option<f64> {
-        let n = self.regions.len();
-        if n == 0 || self.anchors.len() != n + 1 {
-            return None;
-        }
-        let x = f.clamp(0.0, 1.0) * n as f64;
-        let i = (x as usize).min(n - 1);
-        let t = x - i as f64;
-        Some(self.anchors[i] + t * (self.anchors[i + 1] - self.anchors[i]))
-    }
-
-    /// The fraction along the member at height `h` (a share of stature), the inverse of
-    /// [`Table::height_at`] for anchors that rise; held to 0 and 1 past the ends. `None` when the
-    /// anchors do not rise strictly or are not one more than the regions.
-    pub fn fraction_at_height(&self, h: f64) -> Option<f64> {
-        let n = self.regions.len();
-        if n == 0 || self.anchors.len() != n + 1 || self.anchors.windows(2).any(|w| w[1] <= w[0]) {
-            return None;
-        }
-        if h <= self.anchors[0] {
-            return Some(0.0);
-        }
-        let Some(i) = (0..n).find(|&i| h < self.anchors[i + 1]) else { return Some(1.0) };
-        Some((i as f64 + (h - self.anchors[i]) / (self.anchors[i + 1] - self.anchors[i])) / n as f64)
-    }
+    /// A sex's table before it is traced: the ellipse (`rho` 1), no size, `beta` a half, the
+    /// landmarks at the references' usual shares (ESTIMATE).
+    pub const UNTRACED: Table = Table { seat_f: 0.18, waist_f: 0.6, stations: [Station { b: 0.0, d: 0.0, beta: 0.5, rho: [1.0; ANGLES] }; STATIONS] };
 }
 
-/// The slope at knot `i` of the monotone cubic through `(x_j, y_j)` (module doc).
-fn slope(x: &dyn Fn(usize) -> f64, y: &dyn Fn(usize) -> f64, n: usize, i: usize) -> f64 {
+/// The fraction of station `i`.
+pub fn station_f(i: usize) -> f64 {
+    i as f64 / (STATIONS - 1) as f64
+}
+
+/// The slope at knot `i` of the monotone cubic through `(x(j), y(j))`, `n` knots: Fritsch and
+/// Butland inside, the three-point rule at the ends (0 where its sign is not the end secant's, at
+/// most 3 times it where the secants turn).
+fn knot_slope(x: &dyn Fn(usize) -> f64, y: &dyn Fn(usize) -> f64, n: usize, i: usize) -> f64 {
     if n < 2 {
         return 0.0;
     }
-    let d = |j: usize| (y(j + 1) - y(j)) / (x(j + 1) - x(j));
     let h = |j: usize| x(j + 1) - x(j);
+    let s = |j: usize| (y(j + 1) - y(j)) / h(j);
     if n == 2 {
-        return d(0);
+        return s(0);
     }
-    // The two ends: the three-point tangent, made shape-preserving.
-    let end = |h0: f64, h1: f64, d0: f64, d1: f64| {
-        let m = ((2.0 * h0 + h1) * d0 - h0 * d1) / (h0 + h1);
-        if m * d0 <= 0.0 {
+    let end = |h0: f64, h1: f64, s0: f64, s1: f64| {
+        let m = ((2.0 * h0 + h1) * s0 - h0 * s1) / (h0 + h1);
+        if m * s0 <= 0.0 {
             0.0
-        } else if d0 * d1 < 0.0 && m.abs() > 3.0 * d0.abs() {
-            3.0 * d0
+        } else if s0 * s1 < 0.0 && m.abs() > 3.0 * s0.abs() {
+            3.0 * s0
         } else {
             m
         }
     };
     if i == 0 {
-        return end(h(0), h(1), d(0), d(1));
+        return end(h(0), h(1), s(0), s(1));
     }
     if i == n - 1 {
-        return end(h(n - 2), h(n - 3), d(n - 2), d(n - 3));
+        return end(h(n - 2), h(n - 3), s(n - 2), s(n - 3));
     }
-    let (h0, h1, d0, d1) = (h(i - 1), h(i), d(i - 1), d(i));
-    if d0 * d1 <= 0.0 {
+    let (h0, h1, s0, s1) = (h(i - 1), h(i), s(i - 1), s(i));
+    if s0 * s1 <= 0.0 {
         return 0.0;
     }
     let (w1, w2) = (2.0 * h1 + h0, h1 + 2.0 * h0);
-    (w1 + w2) / (w1 / d0 + w2 / d1)
+    (w1 + w2) / (w1 / s0 + w2 / s1)
 }
 
-/// The monotone cubic through the stations' values `y(j)` at their `at`, read at `f`; held level
-/// past the first and the last. `NaN`-free for any finite table; 0 for an empty one.
-fn along(st: &[Station], y: &dyn Fn(&Station) -> f64, f: f64) -> f64 {
-    let n = st.len();
-    let (Some(first), Some(last)) = (st.first(), st.last()) else { return 0.0 };
-    if n == 1 || f <= first.at {
-        return y(first);
-    }
-    if f >= last.at {
-        return y(last);
-    }
-    let i = st.windows(2).position(|w| f < w[1].at).unwrap_or(n - 2);
-    let x = |j: usize| st[j].at;
-    let yy = |j: usize| y(&st[j]);
-    let h = x(i + 1) - x(i);
-    let t = (f - x(i)) / h;
-    let (m0, m1) = (slope(&x, &yy, n, i), slope(&x, &yy, n, i + 1));
+/// The cubic Hermite piece over `[x0, x1]` at `v`.
+fn piece(x0: f64, x1: f64, y0: f64, y1: f64, m0: f64, m1: f64, v: f64) -> f64 {
+    let h = x1 - x0;
+    let t = (v - x0) / h;
     let u = 1.0 - t;
-    (1.0 + 2.0 * t) * u * u * yy(i) + t * u * u * h * m0 + t * t * (3.0 - 2.0 * t) * yy(i + 1) + t * t * (t - 1.0) * h * m1
+    (1.0 + 2.0 * t) * u * u * y0 + t * u * u * h * m0 + t * t * (3.0 - 2.0 * t) * y1 + t * t * (t - 1.0) * h * m1
 }
 
-/// The harmonics `(a, b)` of the member at fraction `f` along it.
-pub fn harmonics(table: &Table, f: f64) -> ([f64; ORDER + 1], [f64; ORDER + 1]) {
-    let mut a = [0.0; ORDER + 1];
-    let mut b = [0.0; ORDER + 1];
-    for k in 0..=ORDER {
-        a[k] = along(table.stations, &|s| s.a[k], f);
-        b[k] = along(table.stations, &|s| s.b[k], f);
+/// A number of the stations, `of(station)`, read at `f` along the table: the monotone cubic,
+/// level past the ends.
+fn along(t: &Table, of: &dyn Fn(&Station) -> f64, f: f64) -> f64 {
+    let st = &t.stations;
+    if f <= 0.0 {
+        return of(&st[0]);
     }
-    if table.stations.is_empty() {
-        a[0] = 1.0;
+    if f >= 1.0 {
+        return of(&st[STATIONS - 1]);
     }
-    (a, b)
+    let i = (dmath::floor_f64(f * (STATIONS - 1) as f64) as usize).min(STATIONS - 2);
+    // The four nearest stations are enough: the slopes at i and i + 1 read i - 1 to i + 2.
+    let x = |j: usize| station_f(j);
+    let y = |j: usize| of(&st[j]);
+    piece(x(i), x(i + 1), y(i), y(i + 1), knot_slope(&x, &y, STATIONS, i), knot_slope(&x, &y, STATIONS, i + 1), f)
 }
 
-/// The harmonic sum at `theta` (radians from the front, turning toward the body's left).
-pub fn sum(a: &[f64; ORDER + 1], b: &[f64; ORDER + 1], theta: f64) -> f64 {
-    let mut r = a[0];
-    for k in 1..=ORDER {
-        let (s, c) = dmath::sin_cos_f64(k as f64 * theta);
-        r += a[k] * c + b[k] * s;
+/// The sample index and the share toward the next of `theta` (radians, any), by the turn and the
+/// body's symmetry: `theta` and `-theta` read the same, so only 0 to 180 degrees is read.
+fn sample_of(theta: f64) -> (usize, f64) {
+    let turn = std::f64::consts::TAU;
+    let mut t = theta - turn * dmath::floor_f64(theta / turn);
+    if t > std::f64::consts::PI {
+        t = turn - t;
     }
-    r
+    let u = t * ANGLES as f64 / turn;
+    let j = (dmath::floor_f64(u) as usize).min(ANGLES / 2 - 1);
+    (j, u - j as f64)
 }
 
-/// `rho` of the member at fraction `f` along it and angle `theta`: the box's units, 1 on an
-/// ellipse. An empty table (a sex not traced yet) reads as the ellipse.
+/// `rho` at `f` along the table and the angle `theta` (radians from the front, turning toward the
+/// body's left): the box's units, 1 on an ellipse.
 pub fn rho(table: &Table, f: f64, theta: f64) -> f64 {
-    let (a, b) = harmonics(table, f);
-    sum(&a, &b, theta)
+    let (j, w) = sample_of(theta);
+    let a = along(table, &|s| s.rho[j], f);
+    let b = along(table, &|s| s.rho[j + 1], f);
+    a + w * (b - a)
 }
 
-/// T.2's gain: `1 + g (rho - 1)`.
-pub fn gain(rho: f64, g: f64) -> f64 {
-    1.0 + g * (rho - 1.0)
-}
-
-/// [`rho`] with T.2's gain `g`.
-pub fn rho_gained(table: &Table, f: f64, theta: f64, g: f64) -> f64 {
-    gain(rho(table, f, theta), g)
-}
-
-/// The line of centres at fraction `f` along the member (a share of stature; 0 for an empty
-/// table).
-pub fn centre(table: &Table, f: f64) -> f64 {
-    along(table.stations, &|s| s.centre, f)
-}
-
-/// The stations' half-breadth and half-depth at fraction `f` along the member (shares of
-/// stature; 0 for an empty table), each the monotone cubic through the stations: the profile of
-/// breadth and depth along the member, which the generator scales to the survey's sizes.
+/// The box's half-breadth and half-depth at `f`, shares of stature.
 pub fn half_sizes(table: &Table, f: f64) -> (f64, f64) {
-    (along(table.stations, &|s| s.half_breadth, f), along(table.stations, &|s| s.half_depth, f))
+    (along(table, &|s| s.b, f), along(table, &|s| s.d, f))
 }
 
-/// The stations' height at fraction `f` along the member, read as the others are (a share of
-/// stature; 0 for an empty table). [`Table::height_at`] gives it from the anchors alone.
-pub fn height(table: &Table, f: f64) -> f64 {
-    along(table.stations, &|s| s.height, f)
+/// The share of the depth behind the axis at `f`.
+pub fn beta(table: &Table, f: f64) -> f64 {
+    along(table, &|s| s.beta, f)
+}
+
+/// A body's four landmarks, heights in any one unit: crotch, seat, waist, armpit, rising.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Landmarks {
+    pub crotch: f64,
+    pub seat: f64,
+    pub waist: f64,
+    pub armpit: f64,
+}
+
+/// The landmark map (module doc): the monotone cubic through two to four knots.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LandmarkMap {
+    n: usize,
+    x: [f64; 4],
+    y: [f64; 4],
+    m: [f64; 4],
+    /// The height of our crotch and our armpit, turning a height into our fraction.
+    crotch: f64,
+    armpit: f64,
+}
+
+impl LandmarkMap {
+    /// The map through `(x_k, y_k)`, 2 to 4 knots rising strictly on both sides and finite, from
+    /// one body's fraction (`x`) to another's (`y`). `None` otherwise.
+    pub fn through(x: &[f64], y: &[f64]) -> Option<LandmarkMap> {
+        let n = x.len();
+        if n != y.len() || !(2..=4).contains(&n) || x.iter().chain(y).any(|v| !v.is_finite()) || x.windows(2).any(|w| w[1] <= w[0]) || y.windows(2).any(|w| w[1] <= w[0]) {
+            return None;
+        }
+        let (mut xs, mut ys, mut m) = ([0.0; 4], [0.0; 4], [0.0; 4]);
+        xs[..n].copy_from_slice(x);
+        ys[..n].copy_from_slice(y);
+        for (i, mi) in m.iter_mut().enumerate().take(n) {
+            *mi = knot_slope(&|j| xs[j], &|j| ys[j], n, i);
+        }
+        // Fritsch and Carlson's limiter: each slope at most 3 times its piece's secant, never below 0.
+        for k in 0..n - 1 {
+            let s = (ys[k + 1] - ys[k]) / (xs[k + 1] - xs[k]);
+            m[k] = m[k].clamp(0.0, 3.0 * s);
+            m[k + 1] = m[k + 1].clamp(0.0, 3.0 * s);
+        }
+        Some(LandmarkMap { n, x: xs, y: ys, m, crotch: 0.0, armpit: 1.0 })
+    }
+
+    /// The map from heights of our body to the table's `f`: through our four landmarks, each as a
+    /// fraction of our way from crotch to armpit, and the table's (0, seat, waist, 1).
+    pub fn of(ours: Landmarks, table: &Table) -> Option<LandmarkMap> {
+        let way = ours.armpit - ours.crotch;
+        if way.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return None;
+        }
+        let at = |h: f64| (h - ours.crotch) / way;
+        let mut map = LandmarkMap::through(&[0.0, at(ours.seat), at(ours.waist), 1.0], &[0.0, table.seat_f, table.waist_f, 1.0])?;
+        map.crotch = ours.crotch;
+        map.armpit = ours.armpit;
+        Some(map)
+    }
+
+    /// The other body's fraction at our fraction `v`, held to the end knots' past them (in [0, 1]
+    /// for a map between two trunks).
+    pub fn at(&self, v: f64) -> f64 {
+        let n = self.n;
+        if v <= self.x[0] {
+            return self.y[0];
+        }
+        if v >= self.x[n - 1] {
+            return self.y[n - 1];
+        }
+        let k = (0..n - 1).find(|&k| v < self.x[k + 1]).unwrap_or(n - 2);
+        piece(self.x[k], self.x[k + 1], self.y[k], self.y[k + 1], self.m[k], self.m[k + 1], v)
+    }
+
+    /// The table's `f` for a height `h` of ours (a map made by [`LandmarkMap::of`]).
+    pub fn table_f(&self, h: f64) -> f64 {
+        self.at((h - self.crotch) / (self.armpit - self.crotch))
+    }
+
+    /// The slope at each knot (the other body's fraction per ours).
+    pub fn slopes(&self) -> &[f64] {
+        &self.m[..self.n]
+    }
+
+    /// The slope of piece `k` at `t` in [0, 1] along it.
+    pub fn slope_of_piece(&self, k: usize, t: f64) -> f64 {
+        let h = self.x[k + 1] - self.x[k];
+        (6.0 * t * t - 6.0 * t) * (self.y[k] - self.y[k + 1]) / h + (3.0 * t * t - 4.0 * t + 1.0) * self.m[k] + (3.0 * t * t - 2.0 * t) * self.m[k + 1]
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f64::consts::TAU;
+    use std::f64::consts::{PI, TAU};
 
-    const REGIONS: &[&str] = &["lower", "upper"];
-    const NAMES: &[&str] = &["crotch", "waist", "armpit"];
-    const ANCHORS: &[f64] = &[0.48, 0.64, 0.76];
-
-    fn st(i: usize, a: [f64; ORDER + 1], b: [f64; ORDER + 1], centre: f64) -> Station {
-        let (r, k) = (i / 8, i % 8 + 1);
-        let frac = (k as f64 - 0.5) / 8.0;
-        let height = ANCHORS[r] + frac * (ANCHORS[r + 1] - ANCHORS[r]);
-        let x = i as f64;
-        // A waist at station 7: the breadth falls, then rises; the depth stands, then grows.
-        let half_breadth = 0.09 + 0.0004 * (x - 7.0) * (x - 7.0);
-        let half_depth = 0.06 + if i > 9 { 0.002 * (x - 9.0) } else { 0.0 };
-        Station { region: REGIONS[r], k: k as u8, frac, at: (r as f64 + frac) / 2.0, a, b, centre, spread: 0.0, height, half_breadth, half_depth }
-    }
-
-    fn table(stations: Vec<Station>) -> Table {
-        Table { member: "trunk", regions: REGIONS, anchor_names: NAMES, anchors: ANCHORS, stations: Box::leak(stations.into_boxed_slice()) }
-    }
-
-    /// Sixteen stations whose harmonics rise, fall, stand still and turn, as a real table does.
-    fn wavy() -> &'static Table {
-        let stations: Vec<Station> = (0..16)
-            .map(|i| {
-                let x = i as f64;
-                let mut a = [0.0; ORDER + 1];
-                let mut b = [0.0; ORDER + 1];
-                a[0] = 1.0 + 0.01 * dmath::sin_f64(0.9 * x);
-                for k in 1..=ORDER {
-                    // Steps and turns: a plateau over stations 5 to 7, a jump at 10.
-                    let plateau = if (5..=7).contains(&i) { 0.0 } else { x - 6.0 };
-                    a[k] = 0.02 * (dmath::sin_f64(k as f64 * 0.7 * x) + if i >= 10 { 1.5 } else { 0.0 }) - 0.001 * plateau;
-                    b[k] = 0.015 * dmath::cos_f64(k as f64 * 1.3 * x + 0.4);
-                }
-                st(i, a, b, 0.01 * dmath::cos_f64(0.5 * x))
-            })
-            .collect();
-        Box::leak(Box::new(table(stations)))
-    }
+    /// The checked values of the landmark map, the same table as in the tool's tests
+    /// (`tools/tabula`, `forma_board/vestigium/densa.rs`): knots (x, y), then (v, the map at v),
+    /// then the slopes at the knots. Worked apart from both codes (`awk`, in the builder's scratch).
+    const CHECKED: [(&[f64], &[f64], &[(f64, f64)], &[f64]); 4] = [
+        (&[0.0, 0.09, 0.527, 1.0], &[0.0, 0.18, 0.6, 1.0], &[(0.045, 0.0986716), (0.3, 0.4102546), (0.8, 0.8375384)], &[2.1774215, 1.4066164, 0.9004534, 0.7856665]),
+        (&[0.0, 0.2, 1.0], &[0.0, 0.2, 1.0], &[(0.1, 0.1), (0.5, 0.5), (0.9, 0.9)], &[1.0, 1.0, 1.0]),
+        (&[0.0, 0.12, 0.5, 1.0], &[0.0, 0.18, 0.62, 1.0], &[(0.06, 0.0936803), (0.31, 0.4194914), (0.75, 0.8345304)], &[1.5821053, 1.336754, 0.9264091, 0.5339234]),
+        (&[0.0, 0.05, 1.0], &[0.0, 0.25, 1.0], &[(0.02, 0.1171437), (0.3, 0.6152263), (0.7, 0.9359185)], &[5.2105263, 1.744186, 0.0]),
+    ];
 
     #[test]
-    fn at_a_station_rho_is_the_table_s_own_sum() {
-        let t = wavy();
-        for s in t.stations {
-            for j in 0..72 {
-                let th = TAU * j as f64 / 72.0;
-                let mut want = s.a[0];
-                for k in 1..=ORDER {
-                    want += s.a[k] * dmath::cos_f64(k as f64 * th) + s.b[k] * dmath::sin_f64(k as f64 * th);
-                }
-                assert!((rho(t, s.at, th) - want).abs() < 1e-12, "{} {} at {j}", s.region, s.k);
+    fn the_landmark_map_passes_its_knots_is_monotone_smooth_and_gives_the_checked_values() {
+        for (x, y, at, m) in CHECKED {
+            let map = LandmarkMap::through(x, y).unwrap();
+            for (k, (xk, yk)) in x.iter().zip(y).enumerate() {
+                assert!((map.at(*xk) - yk).abs() < 1e-15, "{k}");
+                assert!((map.slopes()[k] - m[k]).abs() < 1e-6, "slope {k}: {} against {}", map.slopes()[k], m[k]);
             }
-            assert!((centre(t, s.at) - s.centre).abs() < 1e-12);
-            assert_eq!(half_sizes(t, s.at), (s.half_breadth, s.half_depth));
-            assert_eq!(height(t, s.at), s.height);
-            assert_eq!(t.fraction(s.region, s.frac), Some(s.at));
-            // The anchors place the station's fraction at its own height, and back.
-            assert!((t.height_at(s.at).unwrap() - s.height).abs() < 1e-15);
-            assert!((t.fraction_at_height(s.height).unwrap() - s.at).abs() < 1e-14);
+            for (v, want) in at {
+                assert!((map.at(*v) - want).abs() < 1e-6, "{v}: {} against {want}", map.at(*v));
+            }
         }
-        assert_eq!(t.fraction("neck", 0.5), None);
-    }
-
-    #[test]
-    fn between_two_stations_every_number_lies_between_its_neighbours() {
-        let t = wavy();
-        let mut moved = 0;
-        for w in t.stations.windows(2) {
-            for q in 1..40 {
-                let f = w[0].at + (w[1].at - w[0].at) * q as f64 / 40.0;
-                let (a, b) = harmonics(t, f);
-                for k in 0..=ORDER {
-                    for (v, lo, hi) in [(a[k], w[0].a[k], w[1].a[k]), (b[k], w[0].b[k], w[1].b[k])] {
-                        let (lo, hi) = (lo.min(hi), lo.max(hi));
-                        assert!(v >= lo - 1e-15 && v <= hi + 1e-15, "k {k} at {f}: {v} outside {lo}..{hi}");
+        let id = LandmarkMap::through(&[0.0, 0.17, 0.6, 1.0], &[0.0, 0.17, 0.6, 1.0]).unwrap();
+        for q in 0..=100 {
+            let v = q as f64 / 100.0;
+            assert!((id.at(v) - v).abs() < 1e-14, "{v}");
+        }
+        let mut sets = 0;
+        for sa in 0..=27 {
+            for sb in 0..=15 {
+                for wa in 0..=6 {
+                    for wb in 0..=6 {
+                        let (s0, s1) = (0.03 + 0.01 * sa as f64, 0.10 + 0.01 * sb as f64);
+                        let (w0, w1) = (0.40 + 0.05 * wa as f64, 0.40 + 0.05 * wb as f64);
+                        for map in [LandmarkMap::through(&[0.0, s0, w0, 1.0], &[0.0, s1, w1, 1.0]).unwrap(), LandmarkMap::through(&[0.0, s1, w1, 1.0], &[0.0, s0, w0, 1.0]).unwrap(), LandmarkMap::through(&[0.0, s0, 1.0], &[0.0, s1, 1.0]).unwrap()] {
+                            let mut last = -1.0;
+                            for q in 0..=400 {
+                                let v = map.at(q as f64 / 400.0);
+                                assert!((0.0..=1.0).contains(&v) && v >= last, "{s0} {s1} {w0} {w1} at {q}: {v} after {last}");
+                                last = v;
+                            }
+                            for k in 1..map.n - 1 {
+                                assert!((map.slope_of_piece(k - 1, 1.0) - map.slope_of_piece(k, 0.0)).abs() < 1e-9, "knot {k}");
+                            }
+                            sets += 1;
+                        }
                     }
                 }
-                let (hb, hd) = half_sizes(t, f);
-                for (v, lo, hi) in [(centre(t, f), w[0].centre, w[1].centre), (hb, w[0].half_breadth, w[1].half_breadth), (hd, w[0].half_depth, w[1].half_depth), (height(t, f), w[0].height, w[1].height)] {
-                    assert!(v >= lo.min(hi) - 1e-15 && v <= lo.max(hi) + 1e-15, "at {f}: {v} outside {lo}..{hi}");
+            }
+        }
+        assert_eq!(sets, 3 * 28 * 16 * 49);
+        assert!(LandmarkMap::through(&[0.0, 0.5, 0.4, 1.0], &[0.0, 0.2, 0.6, 1.0]).is_none());
+    }
+
+    #[test]
+    fn the_map_turns_our_heights_into_the_table_s_fraction() {
+        let mut t = Table::UNTRACED;
+        t.seat_f = 0.18;
+        t.waist_f = 0.6;
+        let ours = Landmarks { crotch: 0.84, seat: 0.84 + 0.09 * 0.46, waist: 0.84 + 0.527 * 0.46, armpit: 1.30 };
+        let map = LandmarkMap::of(ours, &t).unwrap();
+        assert!((map.table_f(ours.seat) - 0.18).abs() < 1e-12 && (map.table_f(ours.waist) - 0.6).abs() < 1e-12);
+        assert_eq!((map.table_f(0.5), map.table_f(2.0)), (0.0, 1.0));
+        assert!((map.table_f(0.84 + 0.3 * 0.46) - 0.4102546).abs() < 1e-6, "the first checked row");
+        assert!(LandmarkMap::of(Landmarks { armpit: 0.84, ..ours }, &t).is_none());
+    }
+
+    /// A table whose numbers rise smoothly along `f` and differ at every angle.
+    fn table() -> Box<Table> {
+        let mut t = Box::new(Table::UNTRACED);
+        for (i, s) in t.stations.iter_mut().enumerate() {
+            let f = station_f(i);
+            s.b = 0.1 + 0.05 * (f + 1.0) * (f + 1.0);
+            s.d = 0.07 + 0.01 * f;
+            s.beta = 0.4 + 0.1 * f * f;
+            for j in 0..=ANGLES / 2 {
+                let v = 1.0 + 0.0005 * j as f64 + 0.01 * dmath::sin_f64(3.0 * f + 0.1 * j as f64);
+                s.rho[j] = v;
+                s.rho[(ANGLES - j) % ANGLES] = v;
+            }
+        }
+        t
+    }
+
+    #[test]
+    fn at_a_station_and_a_sampled_angle_the_reader_returns_the_table_s_number() {
+        let t = table();
+        for i in [0, 1, 37, 94, 95] {
+            let f = station_f(i);
+            let s = &t.stations[i];
+            assert_eq!(half_sizes(&t, f), (s.b, s.d));
+            assert_eq!(beta(&t, f), s.beta);
+            for j in 0..ANGLES {
+                let th = TAU * j as f64 / ANGLES as f64;
+                assert!((rho(&t, f, th) - s.rho[j]).abs() < 1e-12, "{i} {j}");
+                // By the turn and the body's symmetry.
+                assert!((rho(&t, f, th - TAU) - s.rho[j]).abs() < 1e-12 && (rho(&t, f, -th) - s.rho[j]).abs() < 1e-12, "{i} {j}");
+            }
+        }
+        // Between two angles: linear.
+        let s = &t.stations[10];
+        let th = TAU * 4.25 / ANGLES as f64;
+        assert!((rho(&t, station_f(10), th) - (0.75 * s.rho[4] + 0.25 * s.rho[5])).abs() < 1e-12);
+        assert!((rho(&t, station_f(10), PI) - s.rho[ANGLES / 2]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn between_two_stations_a_number_stays_between_them_and_follows_the_curve_not_the_chord() {
+        let t = table();
+        let (mut cubic, mut chord) = (0.0f64, 0.0f64);
+        for i in 0..STATIONS - 1 {
+            let (a, z) = (&t.stations[i], &t.stations[i + 1]);
+            for q in 1..10 {
+                let f = station_f(i) + (station_f(i + 1) - station_f(i)) * q as f64 / 10.0;
+                let (b, d) = half_sizes(&t, f);
+                for (v, lo, hi) in [(b, a.b, z.b), (d, a.d, z.d), (beta(&t, f), a.beta, z.beta)] {
+                    assert!(v >= lo.min(hi) - 1e-15 && v <= lo.max(hi) + 1e-15, "{i} {q}: {v} outside {lo}..{hi}");
                 }
-                // Not a step: the cubic moves off its ends between them.
-                if (a[3] - w[0].a[3]).abs() > 1e-9 && (a[3] - w[1].a[3]).abs() > 1e-9 {
-                    moved += 1;
+                for j in [0, 7, 50, 72] {
+                    let v = along(&t, &|s| s.rho[j], f);
+                    let (lo, hi) = (a.rho[j].min(z.rho[j]), a.rho[j].max(z.rho[j]));
+                    assert!(v >= lo - 1e-15 && v <= hi + 1e-15, "{i} {q} {j}");
+                }
+                if q == 5 {
+                    let truth = 0.1 + 0.05 * (f + 1.0) * (f + 1.0);
+                    cubic = cubic.max((b - truth).abs());
+                    chord = chord.max(((a.b + z.b) * 0.5 - truth).abs());
                 }
             }
         }
-        assert!(moved > 300, "a cubic, not a step: {moved}");
+        assert!(cubic < chord / 5.0, "a cubic, not the chord: {cubic} against {chord}");
     }
 
     #[test]
-    fn past_the_ends_every_number_is_held_level() {
-        let t = wavy();
-        let (first, last) = (t.stations[0], t.stations[15]);
-        for f in [-1.0, 0.0, first.at] {
-            assert_eq!(harmonics(t, f), (first.a, first.b));
-            assert_eq!(centre(t, f), first.centre);
+    fn past_the_ends_every_number_is_level() {
+        let t = table();
+        let (first, last) = (&t.stations[0], &t.stations[STATIONS - 1]);
+        for f in [-1.0, -0.01, 0.0] {
+            assert_eq!((half_sizes(&t, f), beta(&t, f), rho(&t, f, 0.0)), ((first.b, first.d), first.beta, first.rho[0]));
         }
-        for f in [last.at, 1.0, 2.0] {
-            assert_eq!(harmonics(t, f), (last.a, last.b));
-        }
-    }
-
-    #[test]
-    fn a_straight_run_stays_straight_and_a_smooth_one_is_followed() {
-        // Values on a line: the monotone cubic gives the line back (its tangents are the slope).
-        let line: Vec<Station> = (0..16).map(|i| { let mut a = [0.0; ORDER + 1]; a[0] = 1.0; a[4] = -0.02 - 0.003 * i as f64; st(i, a, [0.0; ORDER + 1], 0.0) }).collect();
-        let t = table(line);
-        for q in 0..=100 {
-            let f = 1.0 / 32.0 + (15.0 / 16.0) * q as f64 / 100.0;
-            let want = -0.02 - 0.003 * (f * 16.0 - 0.5);
-            assert!((harmonics(&t, f).0[4] - want).abs() < 1e-12, "{f}");
+        for f in [1.0, 1.01, 3.0] {
+            assert_eq!((half_sizes(&t, f), beta(&t, f), rho(&t, f, 0.0)), ((last.b, last.d), last.beta, last.rho[0]));
         }
     }
 
     #[test]
-    fn the_anchors_turn_a_fraction_into_a_height_and_back() {
-        let t = wavy();
-        assert_eq!(t.height_at(0.0), Some(0.48));
-        assert_eq!(t.height_at(0.5), Some(0.64));
-        assert_eq!(t.height_at(1.0), Some(0.76));
-        assert_eq!(t.height_at(-3.0), Some(0.48));
-        assert_eq!(t.fraction_at_height(0.30), Some(0.0));
-        assert_eq!(t.fraction_at_height(0.90), Some(1.0));
-        assert_eq!(t.fraction_at_height(0.64), Some(0.5));
-        for q in 0..=50 {
-            let f = q as f64 / 50.0;
-            assert!((t.fraction_at_height(t.height_at(f).unwrap()).unwrap() - f).abs() < 1e-14, "{f}");
-        }
-        let bad = Table { anchors: &[0.48, 0.64], ..*t };
-        assert_eq!((bad.height_at(0.5), bad.fraction_at_height(0.5)), (None, None));
-        let falling = Table { anchors: &[0.48, 0.70, 0.64], ..*t };
-        assert_eq!(falling.fraction_at_height(0.6), None);
-    }
-
-    #[test]
-    fn an_ellipse_table_gives_one_everywhere() {
-        let ell: Vec<Station> = (0..16).map(|i| { let mut a = [0.0; ORDER + 1]; a[0] = 1.0; st(i, a, [0.0; ORDER + 1], 0.0) }).collect();
-        let t = table(ell);
-        let empty = Table { member: "trunk", regions: REGIONS, anchor_names: NAMES, anchors: ANCHORS, stations: &[] };
-        for q in -2..=42 {
-            let f = q as f64 / 40.0;
-            for j in 0..72 {
-                let th = TAU * j as f64 / 72.0;
-                assert_eq!(rho(&t, f, th), 1.0, "{f} {j}");
-                assert_eq!(rho(&empty, f, th), 1.0, "an empty table reads as the ellipse");
-            }
-        }
-    }
-
-    #[test]
-    fn the_gain_of_one_changes_nothing_and_of_zero_gives_the_ellipse() {
-        let t = wavy();
-        for q in 0..=40 {
-            let f = q as f64 / 40.0;
-            for j in 0..72 {
-                let th = TAU * j as f64 / 72.0;
-                let r = rho(t, f, th);
-                assert_eq!(rho_gained(t, f, th, 1.0), r);
-                assert_eq!(rho_gained(t, f, th, 0.0), 1.0);
-                // Half the gain: half the way from the ellipse.
-                assert!((rho_gained(t, f, th, 0.5) - (1.0 + r) * 0.5).abs() < 1e-15);
-            }
-        }
-    }
-
-    #[test]
-    fn the_traced_trunk_s_means_are_their_references_means() {
-        for (sex, tr) in [("men", truncus_data::MEN), ("women", truncus_data::WOMEN)] {
-            let Some(m) = tr.mean_of("trunk") else { continue };
-            assert!(m.stations.windows(2).all(|w| w[0].at < w[1].at), "{sex}: stations in order");
-            assert_eq!((m.anchor_names, m.anchors.len()), (&["crotch", "waist", "armpit"][..], 3));
-            for (i, a) in m.anchors.iter().enumerate() {
-                let refs: Vec<f64> = tr.references.iter().filter_map(|r| r.tables.iter().find(|t| t.member == "trunk").map(|t| t.anchors[i])).collect();
-                assert!((refs.iter().sum::<f64>() / refs.len() as f64 - a).abs() < 1.5e-6, "{sex} anchor {i}");
-            }
-            for s in m.stations {
-                let at: Vec<&Station> = tr.references.iter().filter_map(|r| r.tables.iter().find(|t| t.member == "trunk")?.stations.iter().find(|x| x.region == s.region && x.k == s.k)).collect();
-                assert!(!at.is_empty(), "{sex} {} {}", s.region, s.k);
-                let n = at.len() as f64;
-                for k in 0..=ORDER {
-                    let mean = at.iter().map(|x| x.a[k]).sum::<f64>() / n;
-                    // Each printed to six places: the mean of the printed within a unit of the last.
-                    assert!((mean - s.a[k]).abs() < 1.5e-6, "{sex} {} {} a_{k}: {} against {mean}", s.region, s.k, s.a[k]);
+    fn the_traced_tables_are_whole_their_rho_near_one_on_average_and_within_bounds() {
+        for (sex, t) in [("men", &truncus_data::MEN), ("women", &truncus_data::WOMEN)] {
+            assert!(0.0 < t.seat_f && t.seat_f < t.waist_f && t.waist_f < 1.0, "{sex}: landmarks in order");
+            for (i, s) in t.stations.iter().enumerate() {
+                let mean = s.rho.iter().sum::<f64>() / ANGLES as f64;
+                assert!((mean - 1.0).abs() < 0.1, "{sex} {i}: mean rho {mean}");
+                assert!(s.rho.iter().all(|r| (0.3..=1.6).contains(r)), "{sex} {i}: {:?}", s.rho);
+                for j in 1..ANGLES {
+                    assert_eq!(s.rho[j], s.rho[ANGLES - j], "{sex} {i} {j}: the halves averaged");
                 }
-                for (name, of) in [("centre", (|x: &Station| x.centre) as fn(&Station) -> f64), ("height", |x| x.height), ("half_breadth", |x| x.half_breadth), ("half_depth", |x| x.half_depth)] {
-                    let mean = at.iter().map(|x| of(x)).sum::<f64>() / n;
-                    assert!((mean - of(s)).abs() < 1.5e-6, "{sex} {} {} {name}: {} against {mean}", s.region, s.k, of(s));
-                }
-                assert!(s.b.iter().all(|v| *v == 0.0), "the trunk has two halves: no sines");
+                assert!(s.b > 0.0 && s.d > 0.0 && (0.0..=1.0).contains(&s.beta), "{sex} {i}");
             }
         }
     }

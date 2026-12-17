@@ -41,6 +41,13 @@ pub fn angle(j: usize) -> f64 {
 const INWARD_STEP: f64 = 1e-5;
 const INWARD_MOST: usize = 1000;
 
+/// What an end station's loop must be to be clean (ESTIMATES, the builder's): at least this share of
+/// the half-breadth of the trunk's loop `END_PROBE` of stature further inward, so that a sliver where
+/// the legs first meet, or the pinch where the arm parts, is not taken for the trunk. (Asking it to be
+/// star-shaped too stepped a woman's crotch station 10 mm up, past the next two stations.)
+const END_SHARE: f64 = 0.8;
+const END_PROBE: f64 = 0.005;
+
 /// The slope at knot `i` of the monotone cubic through `(x, y)` (the module's doc): Fritsch and
 /// Butland's at an inner knot, the three-point rule at an end (0 where its sign is not the
 /// secant's, and at most 3 times the secant where the secants turn).
@@ -243,7 +250,8 @@ fn cut_at(fig: &Figure, y: f64, s: f64, axis_z: f64) -> Option<Cut> {
 
 /// A body (stature `s`, axis, anchors) cut at the 96 stations, station `i` at the fraction
 /// `at(f_i)` of its own way from crotch to armpit. An end station whose loop is not clean is
-/// stepped inward by the least multiple of `1e-5` of stature that gives one (said in `inward`).
+/// stepped inward by the least multiple of `1e-5` of stature that gives one (said in `inward`;
+/// clean: [`END_SHARE`]).
 pub fn dense(fig: &Figure, s: f64, axis: &sectio::BodyAxis, anchors: Anchors, at: &dyn Fn(f64) -> f64) -> Result<Dense, String> {
     let (c, a) = (anchors.crotch, anchors.armpit);
     let mut cuts = Vec::with_capacity(STATIONS);
@@ -253,9 +261,10 @@ pub fn dense(fig: &Figure, s: f64, axis: &sectio::BodyAxis, anchors: Anchors, at
         let y0 = c + g * (a - c);
         let toward = if i == 0 { 1.0 } else if i == STATIONS - 1 { -1.0 } else { 0.0 };
         let most = if toward == 0.0 { 0 } else { INWARD_MOST };
+        let b_in = if toward == 0.0 { 0.0 } else { let y = y0 + toward * END_PROBE * s; cut_at(fig, y, s, axis.z_at(y)).map_or(0.0, |c| c.b) };
         let found = (0..=most).find_map(|k| {
             let y = y0 + toward * INWARD_STEP * s * k as f64;
-            cut_at(fig, y, s, axis.z_at(y)).map(|cut| (cut, (y - y0).abs()))
+            cut_at(fig, y, s, axis.z_at(y)).filter(|cut| toward == 0.0 || cut.b >= END_SHARE * b_in).map(|cut| (cut, (y - y0).abs()))
         });
         let Some((mut cut, inward)) = found else {
             return Err(format!("station {i} (f {f:.4}, height {:.4} of stature): no clean loop of the trunk{}", y0 / s, if most > 0 { " within 0.01 of stature inward" } else { "" }));
@@ -791,6 +800,15 @@ mod tests {
                 assert!((c.y - (a.crotch + c.f * (a.armpit - a.crotch))).abs() < 1e-12 && c.inward == 0.0);
             }
         }
+        // A trunk that is a sliver where the legs meet: no breadth at 0.46, full from the next ring
+        // at 0.465. The crotch's station is stepped up until its loop is 0.8 of the breadth 0.005
+        // further in: at 0.464 (the cut is linear between the rings).
+        let sliver = body(&|y, t| [breadth(y) * ((y - 0.46) / 0.005).clamp(0.0, 1.0) * t.sin(), 0.10 * ((y - 0.46) / 0.005).clamp(0.0, 1.0) * t.cos()]);
+        let a = anchors(&sliver, 1.0, &axis()).unwrap();
+        let d = dense(&sliver, 1.0, &axis(), a, &|f| f).unwrap();
+        let first = &d.cuts[0];
+        assert!(first.y > 0.4635 && first.y < 0.4645 && (first.inward - (first.y - a.crotch)).abs() < 1e-12, "{} {}", first.y, first.inward);
+        assert!((first.d - 0.10 * (first.y - 0.46) / 0.005).abs() < 2e-3 && first.many == 0, "{first:?}");
         // The box's corner at 45 degrees: sample 18 of 144.
         let sq = vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
         let (r, _, _) = rays_of(&sq, ANGLES);
