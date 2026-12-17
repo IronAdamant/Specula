@@ -1176,6 +1176,7 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     let which = args.value("--ours")?;
     let pct = parse_f64(args.value("--pct")?, "--pct", 1.0, 99.0)?;
     let build = parse_f64(args.value("--build")?, "--build", -3.0, 3.0)?;
+    let subdiv_given = args.has("--subdiv");
     let subdiv = args.number("--subdiv", 1)?;
     if subdiv > 2 {
         return Err(format!("--subdiv takes 0, 1 or 2, not {subdiv}"));
@@ -1251,9 +1252,27 @@ fn parse(mut args: cli::Args) -> Result<Request, String> {
     let out = args.value("--out")?.map(PathBuf::from).ok_or("--out DIR is needed")?;
     args.done()?;
     if let Some(f) = fit {
-        let alone = which.is_none() && pct.is_none() && build.is_none() && refs.is_empty() && mesh.is_empty() && up.is_none() && turn.is_none() && !accept_lean && mh_names.is_empty() && !tapes && !trace_on && credits.is_empty() && turning.is_none() && profile.is_none();
+        let alone = which.is_none()
+            && pct.is_none()
+            && build.is_none()
+            && refs.is_empty()
+            && mesh.is_empty()
+            && up.is_none()
+            && turn.is_none()
+            && !accept_lean
+            && mh_names.is_empty()
+            && !tapes
+            && !trace_on
+            && credits.is_empty()
+            && turning.is_none()
+            && profile.is_none()
+            && from.is_none()
+            && to.is_none()
+            && within_given.is_none()
+            && shape_given.is_none()
+            && !subdiv_given;
         if mh.is_none() || !alone {
-            return Err("--fit-survey takes --ref-mh FOLDER and --out DIR (and --fit-run), and nothing of the board's: no --ours, --ref, --sliders, --tapes, --trace, --turning or --profile".to_owned());
+            return Err("--fit-survey takes --ref-mh FOLDER and --out DIR (and --fit-run), and nothing of the board's: no --ours, --ref, --sliders, --tapes, --trace, --turning, --profile, --from, --to, --within, --within-shape or --subdiv".to_owned());
         }
         let how = How::default();
         return Ok(Request { ours: None, refs, mesh, up, turn, accept_lean, how, out, mh, tapes, fit: Some(f) });
@@ -1380,7 +1399,7 @@ fn run(req: &Request) -> Result<(), String> {
     if let (Some(f), Some(mh)) = (&req.fit, &req.mh) {
         return adaequatio::run(f, &mh.dir, &req.out);
     }
-    let ours =req.ours.as_ref().map(model_of_ours).transpose()?;
+    let ours = req.ours.as_ref().map(model_of_ours).transpose()?;
     let refs = req
         .refs
         .iter()

@@ -1069,6 +1069,11 @@ mod tests {
         assert!(board(&["--ref-mh", "x", "--fit-survey", "male", "--ours", "male", "--out", "o"]).contains("--fit-survey takes"));
         assert!(board(&["--fit-survey", "male", "--out", "o"]).contains("--fit-survey takes"));
         assert!(board(&["--ref-mh", "x", "--fit-survey", "male", "--out", "o"]).is_empty());
+        // The board's levels, envelope and subdivision too: refused, not ignored.
+        for extra in [["--from", "0.2"], ["--to", "0.8"], ["--within", "0.01"], ["--within-shape", "0.1"], ["--subdiv", "1"]] {
+            let got = board(&["--ref-mh", "x", "--fit-survey", "male", "--out", "o", extra[0], extra[1]]);
+            assert!(got.contains("--fit-survey takes"), "{extra:?}: {got:?}");
+        }
     }
 
     #[test]
