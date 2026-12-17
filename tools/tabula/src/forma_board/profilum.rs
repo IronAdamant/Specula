@@ -116,11 +116,11 @@ struct Seg {
 }
 
 /// The triangles near the head, wound outward (a figure wound inward as a whole is turned).
-struct Head {
+pub(super) struct Head {
     tris: Vec<[V3; 3]>,
 }
 
-fn head(fig: &Figure, y0: f64, y1: f64) -> Head {
+pub(super) fn head(fig: &Figure, y0: f64, y1: f64) -> Head {
     let p = &fig.positions;
     let volume: f64 = fig.tris.iter().map(|t| dot(p[t[0] as usize], cross(p[t[1] as usize], p[t[2] as usize]))).sum();
     let margin = 0.01;
@@ -858,23 +858,26 @@ impl Across {
     /// The breadth (mm) between the greatest concave turns 6 to 30 mm out on each side (chords
     /// 1.5 mm), each 10 deg or more.
     fn groove_breadth(&self) -> Option<f64> {
+        Some(mm(self.groove_out(1.0)? + self.groove_out(-1.0)?))
+    }
+
+    /// How far out (metres) the groove beside the wing lies on the side `s` (+1 the figure's left,
+    /// -1 its right): the greatest concave turn 6 to 30 mm out (chords 1.5 mm), 10 deg or more.
+    pub(super) fn groove_out(&self, s: f64) -> Option<f64> {
         let h = 0.0015;
-        let side = |s: f64| -> Option<f64> {
-            let f = |u: f64| self.at(s * u);
-            let mut best: Option<(f64, f64)> = None;
-            let mut u = 0.006;
-            while u <= 0.030 + 1e-12 {
-                if let (Some(a), Some(b), Some(c)) = (f(u - h), f(u), f(u + h)) {
-                    let t = ((c - b) / h).atan().to_degrees() - ((b - a) / h).atan().to_degrees();
-                    if best.is_none_or(|bb| t > bb.1) {
-                        best = Some((u, t));
-                    }
+        let f = |u: f64| self.at(s * u);
+        let mut best: Option<(f64, f64)> = None;
+        let mut u = 0.006;
+        while u <= 0.030 + 1e-12 {
+            if let (Some(a), Some(b), Some(c)) = (f(u - h), f(u), f(u + h)) {
+                let t = ((c - b) / h).atan().to_degrees() - ((b - a) / h).atan().to_degrees();
+                if best.is_none_or(|bb| t > bb.1) {
+                    best = Some((u, t));
                 }
-                u += self.xs[1] - self.xs[0];
             }
-            best.filter(|b| b.1 >= 10.0).map(|b| b.0)
-        };
-        Some(mm(side(1.0)? + side(-1.0)?))
+            u += self.xs[1] - self.xs[0];
+        }
+        best.filter(|b| b.1 >= 10.0).map(|b| b.0)
     }
 }
 
@@ -935,7 +938,7 @@ impl Face {
 }
 
 /// The level section at height `y` across x from `-reach` to `reach`, every `dx` (metres).
-fn level(h: &Head, name: String, y: f64, reach: f64, dx: f64) -> Across {
+pub(super) fn level(h: &Head, name: String, y: f64, reach: f64, dx: f64) -> Across {
     let segs = section(h, [0.0, y, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
     let n = (2.0 * reach / dx).round() as usize;
     let xs: Vec<f64> = (0..=n).map(|k| -reach + k as f64 * dx).map(|x| if x.abs() < dx * 1e-6 { 0.0 } else { x }).collect();
