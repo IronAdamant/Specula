@@ -225,6 +225,9 @@ pub struct Reference {
     /// The eyeballs' vertices, the left one first.
     pub ball_l: Vec<u32>,
     pub ball_r: Vec<u32>,
+    /// The other closed parts near the left eye, not taken as its eyeball (the lead's ruling:
+    /// their fits are printed beside the eyeball's, so a reader can see which is the white).
+    pub others_l: Vec<Vec<u32>>,
     pub pupil_l: u32,
     pub pupil_r: u32,
 }
@@ -270,7 +273,7 @@ fn parts(n: usize, tris: &[[u32; 3]], from: u32) -> Vec<Vec<u32>> {
 /// loop's middle, the closed one (no edge on one triangle) that comes furthest forward (the outer
 /// surface, the white and the cornea: a closed part inside it is not the eyeball's skin); its pupil the
 /// vertex of greatest `z` (the front pole, in the file's own frame).
-fn eyeball(pos: &[V3], tris: &[[u32; 3]], all: &[Vec<u32>], eye: &[u32], log: &mut Log, side: &str) -> Result<(Vec<u32>, u32), Refused> {
+fn eyeball(pos: &[V3], tris: &[[u32; 3]], all: &[Vec<u32>], eye: &[u32], log: &mut Log, side: &str) -> Result<(Vec<u32>, u32, Vec<Vec<u32>>), Refused> {
     let c = centroid(pos, eye.iter().copied());
     let near: Vec<&Vec<u32>> = all.iter().filter(|p| dist(centroid(pos, p.iter().copied()), c) < 0.020).collect();
     let mut closed = Vec::new();
@@ -301,7 +304,8 @@ fn eyeball(pos: &[V3], tris: &[[u32; 3]], all: &[Vec<u32>], eye: &[u32], log: &m
     let front_z = |p: &&Vec<u32>| p.iter().map(|&v| pos[v as usize][2]).fold(f64::MIN, f64::max);
     let ball = closed.iter().max_by(|a, b| front_z(a).total_cmp(&front_z(b)).then(b[0].cmp(&a[0]))).ok_or_else(|| Refused::new("no_eyeball", format!("no closed part outside the skin lies within 20 mm of the {side} eye's loop"), &[]))?;
     let pupil = *ball.iter().max_by(|&&a, &&b| pos[a as usize][2].total_cmp(&pos[b as usize][2]).then(b.cmp(&a))).unwrap_or(&ball[0]);
-    Ok(((*ball).clone(), pupil))
+    let others = closed.iter().filter(|p| p[0] != ball[0]).map(|p| (*p).clone()).collect();
+    Ok(((*ball).clone(), pupil, others))
 }
 
 /// The subject's left is at +X (C.2 step 1): the file's point 0 at `x < 0` and the left
@@ -354,8 +358,8 @@ impl Reference {
         let nb = textura::neighbours(skin as usize, &e);
         let all = parts(pos.len(), &fig.tris, skin);
         log.say(format!("parts outside the skin: {}", all.len()));
-        let (ball_l, pupil_l) = eyeball(&pos, &fig.tris, &all, &lps[kl], log, "left")?;
-        let (ball_r, pupil_r) = eyeball(&pos, &fig.tris, &all, &lps[kr], log, "right")?;
+        let (ball_l, pupil_l, others_l) = eyeball(&pos, &fig.tris, &all, &lps[kl], log, "left")?;
+        let (ball_r, pupil_r, _) = eyeball(&pos, &fig.tris, &all, &lps[kr], log, "right")?;
         log.held("the left eyeball's front pole (pupil)", "21458", pupil_l);
         log.say(format!("the left eyeball: {} vertices from {}; the right: {} from {} (pole {pupil_r})", ball_l.len(), ball_l[0], ball_r.len(), ball_r[0]));
         sides(pos[marks.get(mp::FIRST)? as usize], pos[pupil_l as usize])?;
@@ -370,6 +374,7 @@ impl Reference {
             mouth: lps[km].clone(),
             neck: lps[kn].clone(),
             ball_l,
+            others_l,
             ball_r,
             pupil_l,
             pupil_r,
@@ -585,6 +590,14 @@ pub fn lines(r: &Reference, marks: &Marks, log: &mut Log) -> Result<Lines, Refus
         length(pos, &l.lower_chain) * 1e3,
     ));
     log.say(format!("the two chains first share vertex {} (ring {}), {:.2} mm from the cheilion", l.chains_meet, ring_name(l.mouth_rings[l.chains_meet as usize]), dist(pos[l.chains_meet as usize], pos[cheilion as usize]) * 1e3));
+    let shared: Vec<u32> = l.upper_chain.iter().copied().filter(|v| l.lower_chain.contains(v)).collect();
+    log.say(format!(
+        "the vertices the two lips' chains share: {} of the upper chain's {} ({}){}",
+        shared.len(),
+        l.upper_chain.len(),
+        shared.iter().map(u32::to_string).collect::<Vec<_>>().join(" "),
+        if shared.len() == l.upper_chain.len() { ": the lips' chains share the upper lip's whole chain" } else { "" }
+    ));
     // The greatest x of each ring, the rule review 2 refused: printed for the record.
     let greatest: Vec<u32> = (rl.min(ru)..=13).map(|k| *textura::ring_members(&l.mouth_rings, k).iter().max_by(|a, b| pos[**a as usize][0].total_cmp(&pos[**b as usize][0])).unwrap_or(&0)).collect();
     log.say(format!("(refused rule, for the record: the greatest x of rings {} to 13 is {:?}; ring 13's lies {:.2} mm from the cheilion)", rl.min(ru), greatest, dist(pos[*greatest.last().unwrap_or(&0) as usize], pos[cheilion as usize]) * 1e3));
