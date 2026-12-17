@@ -1967,6 +1967,9 @@ mod tests {
         let field = |l: &str, name: &str| -> f64 { l.split(&format!("{name}: ")).nth(1).unwrap().split([',', ' ']).next().unwrap().parse().unwrap() };
         // Both references stand with their loop's middle on the axis: half the depth behind it.
         assert!((field(first, "beta") - 0.5).abs() < 0.05, "{first}");
+        // The half-breadth (about 0.16 at the crotch) and the half-depth (about 0.105) each as itself.
+        assert!(field(first, "b") > 0.15 && (0.09..0.12).contains(&field(first, "d")), "{first}");
+        assert!(text.contains("// table: flagged stations: "), "the flagged stations said above the block");
         let seat = field(&text, "seat_f");
         assert!(seat > 0.1 && seat < 0.3, "the seat at 0.52, (0.52 - 0.46) / 0.29 of the way: {seat}");
         // The woman's block is written beside the man's, which is kept to the byte.

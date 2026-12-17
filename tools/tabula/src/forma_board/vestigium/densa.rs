@@ -1127,11 +1127,17 @@ mod tests {
         }
         assert_eq!(read(&t, -0.5).beta, t.stations[0].beta);
         assert_eq!(read(&t, 1.5).beta, t.stations[95].beta);
-        // The seat on a table: its back (2 d beta) furthest at station 20 and flat over 19 to 21.
+        // The seat on a table: its back (2 d beta) furthest at station 21, and 19 and 20 within 1 mm
+        // of it (18 and 22 are 4 mm short): the middle of the three, 20.
         let mut st = t.stations.clone();
         for (i, s) in st.iter_mut().enumerate() {
             s.beta = 0.5;
-            s.d = 0.10 - 0.002 * (i as f64 - 20.0).abs().max(1.0);
+            s.d = match i {
+                19 => 0.0997,
+                20 => 0.0995,
+                21 => 0.0999,
+                _ => 0.10 - 0.002 * (i as f64 - 20.0).abs(),
+            };
         }
         assert_eq!(seat_on(&st, 0.6, 1.0), Some(station_f(20)));
         // A back furthest at the crotch's end of the scan: no seat by the rule.
