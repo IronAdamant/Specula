@@ -500,9 +500,14 @@ pub fn fit(maker: &mut Maker, sex: Sex, run: Run, aim: &Aim) -> Fit {
         };
         search(&mut f, &space, &st)
     });
-    let kept = usize::from(ends[1].cost < ends[0].cost);
+    let kept = kept(&ends);
     let apart = space.names.iter().enumerate().filter(|(i, _)| (ends[0].x[*i] - ends[1].x[*i]).abs() > ENDS_APART).map(|(_, n)| *n).collect();
     Fit { sex, run, space, ends, kept, apart, failed, outside }
+}
+
+/// Which of a fit's two ends is kept: the one of the lower cost (the first on a tie).
+pub fn kept(ends: &[Searched; 2]) -> usize {
+    usize::from(ends[1].cost < ends[0].cost)
 }
 
 /// What `--fit-survey` asked: the sexes and the run.
@@ -912,6 +917,100 @@ mod tests {
             // The heights in order up the body.
             assert!(s.aim.heights[0] < s.aim.heights[1] && s.aim.heights[1] < s.aim.heights[2], "{:?}", s.aim.heights);
         }
+    }
+
+    #[test]
+    fn the_survey_s_fullnesses_and_heights_are_the_corpus_means_worked_by_hand() {
+        // specula-corpus's means (ansur_data.rs, millimetres), women then men:
+        //   stature 1628.47, 1756.21; buttock_height 833.742, 887.867;
+        //   waist_height_omphalion 980.149, 1056.49; chest_height 1171.64, 1291.12;
+        //   hip_breadth 353.837, 345.733; buttock_depth 232.927, 245.849;
+        //   buttock_circumference 1021.25, 1019.52; waist_breadth 299.894, 326.437;
+        //   waist_depth 213.031, 237.771; waist_circumference 860.905, 940.577;
+        //   chest_breadth 269.33, 289.441; chest_depth 247.404, 253.847;
+        //   chest_circumference 946.858, 1058.71.
+        // A height is its mean over the stature (women's buttock 833.742 / 1628.47 = 0.511979).
+        // A fullness is the girth over the perimeter of the ellipse of half the breadth and half
+        // the depth, by Ramanujan's second formula pi (a + b) (1 + 3h / (10 + sqrt(4 - 3h))),
+        // h = ((a - b) / (a + b))^2 (within a millionth of the perimeter at these shapes):
+        // women's buttock a 176.9185, b 116.4635, h 0.042462, perimeter 931.497, fullness
+        // 1021.25 / 931.497 = 1.096353; the waist from the waist's three, the chest's (arms in)
+        // from chest_breadth, chest_depth and chest_circumference.
+        let want = [
+            (Sex::Female, [0.511979, 0.601883, 0.719473], [1.096353, 1.060897], 1.166011),
+            (Sex::Male, [0.505559, 0.601574, 0.735174], [1.089359, 1.054770], 1.239256),
+        ];
+        for (sex, heights, full, arms_in) in want {
+            let s = survey(sex).unwrap();
+            for k in 0..3 {
+                assert!((s.aim.heights[k] - heights[k]).abs() < 2e-6, "{sex:?} {}: {} against {}", LEVELS[k].0, s.aim.heights[k], heights[k]);
+            }
+            for k in 0..2 {
+                let f = s.fullness[k].unwrap();
+                assert!((f - full[k]).abs() < 2e-6, "{sex:?} {}: fullness {f} against {}", LEVELS[k].0, full[k]);
+            }
+            assert!(s.fullness[2].is_none());
+            assert!((s.chest_fullness_arms_in - arms_in).abs() < 2e-6, "{sex:?}: chest (arms in) {} against {arms_in}", s.chest_fullness_arms_in);
+        }
+    }
+
+    #[test]
+    fn the_fullness_spans_a_hollow_as_the_tape_does() {
+        // The notched box of the test above: the fullness is the box's tape (1.0) over the
+        // perimeter of the ellipse of half-axes 0.15 and 0.10, not the loop's 1.08 over it.
+        let corners: [P2; 8] = [[-0.15, -0.10], [-0.03, -0.10], [-0.03, -0.06], [0.03, -0.06], [0.03, -0.10], [0.15, -0.10], [0.15, 0.10], [-0.15, 0.10]];
+        let fig = standing(8, &|_, t| corners[((t / std::f64::consts::TAU * 8.0).round() as usize) % 8]);
+        let want = 1.0 / vestigium::ellipse_perimeter(0.15, 0.10);
+        for g in read(&fig, 1.0, &HEIGHTS3).unwrap().girths {
+            assert!((g.fullness - want).abs() < 1e-9, "fullness {} against {want}", g.fullness);
+        }
+    }
+
+    #[test]
+    fn a_fit_keeps_the_end_of_the_lower_cost() {
+        let end = |cost: f64| Searched { start: vec![0.5], start_cost: 1.0, x: vec![cost], cost, sweeps: 1, evals: 1 };
+        assert_eq!(kept(&[end(0.2), end(0.1)]), 1);
+        assert_eq!(kept(&[end(0.1), end(0.2)]), 0);
+        assert_eq!(kept(&[end(0.1), end(0.1)]), 0, "the first on a tie");
+    }
+
+    #[test]
+    fn the_search_never_takes_a_move_that_raises_the_cost() {
+        // The start is the least (nought), alone: every other point costs at least 0.5, and the
+        // least along each slider lies elsewhere. No move is taken.
+        let space = Space { names: vec!["muscle", "weight"], lo: vec![0.0, 0.0], hi: vec![1.0, 1.0] };
+        let start = [0.5, 0.5];
+        let mut f = |x: &[f64]| if x == start { 0.0 } else { 0.5 + (x[0] - 0.9).powi(2) + (x[1] - 0.1).powi(2) };
+        let s = search(&mut f, &space, &start);
+        assert_eq!((s.x.as_slice(), s.cost, s.start_cost), (&start[..], 0.0, 0.0), "{s:?}");
+    }
+
+    #[test]
+    fn the_two_starts_differ_in_the_weight_alone() {
+        for sex in Sex::BOTH {
+            for run in [Run::A, Run::B, Run::C] {
+                let sp = space(sex, run);
+                let [a, b] = starts(&sp);
+                assert_ne!(a, b, "{sex:?} {run:?}");
+                let k = sp.names.iter().position(|n| *n == "weight").unwrap();
+                assert_eq!((a[k], b[k]), (0.5, 0.8));
+                assert!((0..a.len()).filter(|i| *i != k).all(|i| a[i] == b[i]), "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_back_stands_furthest_behind_where_the_figure_puts_it() {
+        // A trunk whose back alone swells behind round 0.55 (a bell 0.03 deep and 0.03 wide):
+        // its back is furthest behind there, and its loop deepest there.
+        let fig = standing(144, &|y: f64, t: f64| {
+            let back = if t.cos() < 0.0 { 0.03 * (-((y - 0.55) / 0.03).powi(2)).exp() } else { 0.0 };
+            [0.12 * t.sin(), (0.09 + back) * t.cos()]
+        });
+        let a = vestigium::Anchors { crotch: 0.47, waist: 0.66, armpit: 0.85, edge: false, edge_waist: 0.66, placed: None };
+        let (deep, behind) = back_levels(&fig, 1.0, &a).unwrap();
+        assert!((behind - 0.55).abs() < 3e-3, "furthest behind at {behind}");
+        assert!((deep - 0.55).abs() < 3e-3, "deepest at {deep}");
     }
 
     #[test]
