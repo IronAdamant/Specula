@@ -1,18 +1,576 @@
-//! Step 5 on: the anatomical points, the pose, and what follows from them.
+//! Steps 5 and 6 of C.2: the anatomical points on the dense surface, each by its rule, and the
+//! pose; then steps 7 to 10 in their order.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::{Log, Prepared};
+use specula_corpus::{Body, Sex};
+use specula_model::homo::{self, forma, Homo};
 
-/// The points chosen by inspection on the sheets.
-pub struct Inspected {}
+use super::super::profilum;
+use super::super::sectio::Figure;
+use super::propinquus::Near;
+use super::subdivisio::Dense;
+use super::textura::{dist, V3};
+use super::{aptatio, mensurae, mp, tabulae, Log, Prepared};
+
+/// The points chosen by inspection on the sheets (C.2 step 5): vertices of the reference (the
+/// left side), and the ear's box in the file's own frame (metres).
+#[derive(Clone, Debug, Default)]
+pub struct Inspected {
+    pub tragion: u32,
+    pub gonion: u32,
+    pub ear_box: [f64; 6],
+    pub nostril_rim: Vec<u32>,
+    pub text: String,
+}
+
+/// The longest nostril rim read.
+const MAX_RIM: usize = 200;
 
 impl Inspected {
-    pub fn parse(_text: &str, _p: &Prepared) -> Result<Inspected, String> {
-        Ok(Inspected {})
+    /// Reads `key values...` lines (`#` starts a comment): `tragion_l V`, `gonion_l V`,
+    /// `ear_box_l X0 X1 Y0 Y1 Z0 Z1` (metres) and `nostril_rim_l V V V ...` (a closed chain).
+    pub fn parse(text: &str, p: &Prepared) -> Result<Inspected, String> {
+        Inspected::parse_for(text, p.r.skin)
+    }
+
+    pub fn parse_for(text: &str, skin: u32) -> Result<Inspected, String> {
+        let mut out = Inspected { text: text.to_owned(), ..Inspected::default() };
+        let mut seen = BTreeSet::new();
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let mut f = line.split_whitespace();
+            let key = f.next().unwrap_or_default();
+            let rest: Vec<&str> = f.collect();
+            let vertex = |s: &str| -> Result<u32, String> {
+                let v: u32 = s.parse().map_err(|_| format!("inspection: {key} takes vertex numbers, not {s:?}"))?;
+                if v >= skin {
+                    return Err(format!("inspection: {key}'s vertex {v} is not skin"));
+                }
+                Ok(v)
+            };
+            match key {
+                "tragion_l" if rest.len() == 1 => out.tragion = vertex(rest[0])?,
+                "gonion_l" if rest.len() == 1 => out.gonion = vertex(rest[0])?,
+                "ear_box_l" if rest.len() == 6 => {
+                    for (k, s) in rest.iter().enumerate() {
+                        let v: f64 = s.parse().map_err(|_| format!("inspection: ear_box_l takes six numbers (metres), not {s:?}"))?;
+                        if !v.is_finite() || v.abs() > 10.0 {
+                            return Err(format!("inspection: ear_box_l's {v} is not a place in metres"));
+                        }
+                        out.ear_box[k] = v;
+                    }
+                }
+                "nostril_rim_l" if (3..=MAX_RIM).contains(&rest.len()) => out.nostril_rim = rest.iter().map(|s| vertex(s)).collect::<Result<_, _>>()?,
+                _ => return Err(format!("inspection: the line {line:?} is not tragion_l V, gonion_l V, ear_box_l X0 X1 Y0 Y1 Z0 Z1 or nostril_rim_l V V V ... (3 to {MAX_RIM})")),
+            }
+            seen.insert(key.to_owned());
+        }
+        for k in ["tragion_l", "gonion_l", "ear_box_l", "nostril_rim_l"] {
+            if !seen.contains(k) {
+                return Err(format!("inspection: no {k} line"));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether a place (in the file's own frame) lies inside the ear's box.
+    pub fn in_box(&self, q: V3) -> bool {
+        let b = &self.ear_box;
+        (b[0]..=b[1]).contains(&q[0]) && (b[2]..=b[3]).contains(&q[1]) && (b[4]..=b[5]).contains(&q[2])
     }
 }
 
-pub fn rest(_p: Prepared, _i: Option<Inspected>, _out: &Path, _emit: &Path, _log: &mut Log, _written: &mut Vec<PathBuf>) -> Result<(), String> {
+/// How a point was found.
+#[derive(Clone, Debug)]
+pub enum How {
+    Rule(&'static str),
+    Board(&'static str),
+    File(usize),
+    Inspection,
+}
+
+impl How {
+    pub fn said(&self) -> String {
+        match self {
+            How::Rule(r) => format!("rule: {r}"),
+            How::Board(k) => format!("the profile board's {k} (profilum RULES)"),
+            How::File(n) => format!("the landmark file's point {n}"),
+            How::Inspection => "by inspection (chosen on the sheets; not a test of anything)".to_owned(),
+        }
+    }
+}
+
+/// A point of the reference.
+#[derive(Clone, Debug)]
+pub struct Point {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub how: How,
+    pub p: V3,
+    /// The reference's vertex it is, where it is one.
+    pub vertex: Option<u32>,
+    /// The dense triangle it lies on and its weights there (with the dense face's source quad and
+    /// `(u, v)`, its address on the reference), where it is on the skin.
+    pub on: Option<(usize, [f64; 3])>,
+    /// How far the rule's place was moved to reach the surface, metres.
+    pub moved: f64,
+    pub note: String,
+}
+
+/// The dense whole surface in one pose, with its search grid.
+pub struct Surf {
+    pub dense: Dense,
+    pub tris: Vec<[u32; 3]>,
+    pub near: Near,
+    /// Every vertex of the file in the same pose (the eyeballs among them).
+    pub base: Vec<V3>,
+    /// For each dense vertex, a triangle it is a corner of and which corner.
+    corner: Vec<(u32, u8)>,
+}
+
+impl Surf {
+    pub fn new(dense: Dense, base: Vec<V3>) -> Surf {
+        let tris = dense.tris();
+        let near = Near::new(&dense.pos, &tris, 0.004);
+        let mut corner = vec![(u32::MAX, 0u8); dense.pos.len()];
+        for (t, tri) in tris.iter().enumerate() {
+            for (k, &v) in tri.iter().enumerate() {
+                if corner[v as usize].0 == u32::MAX {
+                    corner[v as usize] = (t as u32, k as u8);
+                }
+            }
+        }
+        Surf { dense, tris, near, base, corner }
+    }
+    pub fn figure(&self) -> Figure {
+        Figure { positions: self.dense.pos.clone(), tris: self.tris.clone() }
+    }
+    /// The dense vertex `v`'s place and a triangle it lies on.
+    pub fn vertex(&self, v: u32) -> (V3, Option<(usize, [f64; 3])>) {
+        let (t, k) = self.corner[v as usize];
+        let on = (t != u32::MAX).then(|| {
+            let mut w = [0.0; 3];
+            w[k as usize] = 1.0;
+            (t as usize, w)
+        });
+        (self.dense.pos[v as usize], on)
+    }
+    /// The address on the reference of a place on the dense triangle `t` with weights `w`: the
+    /// source quad and `(u, v)` in quarters.
+    pub fn address(&self, t: usize, w: [f64; 3]) -> (u32, [f64; 2]) {
+        let q = t / 2;
+        let uv = self.dense.uv[q];
+        let corners = if t % 2 == 0 { [0, 1, 2] } else { [0, 2, 3] };
+        let mut a = [0.0; 2];
+        for (k, &c) in corners.iter().enumerate() {
+            a[0] += w[k] * f64::from(uv[c][0]);
+            a[1] += w[k] * f64::from(uv[c][1]);
+        }
+        (self.dense.src[q], a)
+    }
+}
+
+/// The point named by a place: moved onto the surface, the distance kept.
+fn onto(s: &Surf, key: &'static str, name: &'static str, how: How, q: V3, note: String) -> Point {
+    match s.near.nearest(q, 0.05) {
+        Some(h) => Point { key, name, how, p: h.p, vertex: None, on: Some((h.tri, h.w)), moved: h.d, note },
+        None => Point { key, name, how, p: q, vertex: None, on: None, moved: f64::NAN, note: format!("{note}; no surface within 50 mm") },
+    }
+}
+
+fn at_vertex(s: &Surf, key: &'static str, name: &'static str, how: How, v: u32, note: String) -> Point {
+    let (p, on) = s.vertex(v);
+    Point { key, name, how, p, vertex: Some(v), on, moved: 0.0, note }
+}
+
+/// The pieces where the plane `p[axis] = value` meets the triangles, each with the keys of the
+/// two edges it crosses (so that the pieces chain exactly).
+pub type Piece = ([V3; 2], [(u32, u32); 2]);
+
+pub fn section(pos: &[V3], tris: &[[u32; 3]], axis: usize, value: f64) -> Vec<Piece> {
+    let mut out = Vec::new();
+    for t in tris {
+        let p = t.map(|v| pos[v as usize]);
+        let above = p.map(|q| q[axis] >= value);
+        if above[0] == above[1] && above[1] == above[2] {
+            continue;
+        }
+        let mut ends = [[0.0; 3]; 2];
+        let mut keys = [(0, 0); 2];
+        let mut k = 0;
+        for (a, b) in [(0usize, 1usize), (1, 2), (2, 0)] {
+            if above[a] != above[b] && k < 2 {
+                let (i, j) = if t[a] < t[b] { (a, b) } else { (b, a) };
+                let s = (value - p[i][axis]) / (p[j][axis] - p[i][axis]);
+                ends[k] = [0, 1, 2].map(|c| p[i][c] + s * (p[j][c] - p[i][c]));
+                keys[k] = (t[i], t[j]);
+                k += 1;
+            }
+        }
+        if k == 2 {
+            out.push((ends, keys));
+        }
+    }
+    out
+}
+
+/// The section's pieces chained into polylines (a closed one ends where it began).
+pub fn chains(segs: &[Piece]) -> Vec<Vec<V3>> {
+    let mut by: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    for (i, s) in segs.iter().enumerate() {
+        for k in s.1 {
+            by.entry(k).or_default().push(i);
+        }
+    }
+    let mut used = vec![false; segs.len()];
+    let mut out = Vec::new();
+    for start in 0..segs.len() {
+        if used[start] {
+            continue;
+        }
+        used[start] = true;
+        let mut line: Vec<V3> = vec![segs[start].0[0], segs[start].0[1]];
+        let mut keys: Vec<(u32, u32)> = vec![segs[start].1[0], segs[start].1[1]];
+        for dir in 0..2 {
+            loop {
+                let key = if dir == 0 { keys[keys.len() - 1] } else { keys[0] };
+                let Some(&next) = by.get(&key).and_then(|l| l.iter().find(|&&i| !used[i])) else { break };
+                used[next] = true;
+                let (pts, ks) = segs[next];
+                let (far_p, far_k) = if ks[0] == key { (pts[1], ks[1]) } else { (pts[0], ks[0]) };
+                if dir == 0 {
+                    line.push(far_p);
+                    keys.push(far_k);
+                } else {
+                    line.insert(0, far_p);
+                    keys.insert(0, far_k);
+                }
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+
+/// The wing's side at the level `h` (C.2 step 5, r2 change 5): the groove beside the wing by the
+/// profile board's own rule on the level cut (the frontmost surface across `x`; the greatest
+/// concave turn 6 to 30 mm out, chords 1.5 mm, 10 deg or more), then the greatest `x` of the
+/// cut's outline walked from the midline's front outward to where it meets the groove. Returns
+/// the place and the groove's `x`.
+pub fn wing_at(pos: &[V3], tris: &[[u32; 3]], head: &profilum::Head, h: f64) -> Option<(V3, f64)> {
+    let across = profilum::level(head, String::new(), h, 0.035, 0.00025);
+    let xg = across.groove_out(1.0)?;
+    let k = across.xs.iter().position(|&x| (x - xg).abs() < 1e-9)?;
+    let zg = across.v[k]?;
+    let lines = chains(&section(pos, tris, 1, h));
+    // The outline that holds the frontmost place within 1 mm of the midline.
+    let (li, pi) = lines
+        .iter()
+        .enumerate()
+        .flat_map(|(li, l)| l.iter().enumerate().filter(|(_, p)| p[0].abs() <= 0.001).map(move |(pi, p)| (li, pi, p[2])))
+        .max_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(li, pi, _)| (li, pi))?;
+    let line = &lines[li];
+    let n = line.len();
+    let closed = n > 2 && dist(line[0], line[n - 1]) < 1e-12;
+    // Walk toward +x.
+    let next = |i: usize, step: isize| -> Option<usize> {
+        let j = i as isize + step;
+        if closed {
+            Some(j.rem_euclid(n as isize - 1) as usize)
+        } else {
+            (j >= 0 && (j as usize) < n).then_some(j as usize)
+        }
+    };
+    let step: isize = match (next(pi, 1), next(pi, -1)) {
+        (Some(a), Some(b)) => {
+            if line[a][0] >= line[b][0] {
+                1
+            } else {
+                -1
+            }
+        }
+        (Some(_), None) => 1,
+        _ => -1,
+    };
+    let mut i = pi;
+    let mut best = line[pi];
+    for _ in 0..n {
+        let j = next(i, step)?;
+        let (a, b) = (line[i], line[j]);
+        if b[0] > best[0] {
+            best = b;
+        }
+        // The outline reaches the groove: it crosses x = xg at the frontmost surface's depth.
+        if (a[0] - xg) * (b[0] - xg) <= 0.0 && a[0] != b[0] {
+            let t = (xg - a[0]) / (b[0] - a[0]);
+            let z = a[2] + t * (b[2] - a[2]);
+            if (z - zg).abs() < 0.0003 {
+                return Some((best, xg));
+            }
+        }
+        i = j;
+    }
+    None
+}
+
+/// What the points' pass found, beside the points.
+pub struct Found {
+    pub points: Vec<Point>,
+    pub face: profilum::Face,
+    /// The wing's side at each level, `(height over subnasale, x)`, metres.
+    pub wing: Vec<(f64, f64)>,
+    pub ear: Vec<u32>,
+}
+
+impl Found {
+    pub fn get(&self, key: &str) -> Option<&Point> {
+        self.points.iter().find(|p| p.key == key)
+    }
+    pub fn p(&self, key: &str) -> Result<V3, String> {
+        self.get(key).map(|p| p.p).ok_or_else(|| format!("the point {key} was not found"))
+    }
+}
+
+/// The board's points, in the order of [`profilum::POINTS`], with their keys.
+pub const BOARD: [(&str, &str, &str); 10] = [
+    ("glabella", "glabella", "G"),
+    ("sellion", "sellion (nasion)", "N"),
+    ("pronasale", "the nose's tip", "PRN"),
+    ("subnasale", "subnasale", "SN"),
+    ("labrale_sup", "the upper lip's front", "LS"),
+    ("stomion", "stomion", "STO"),
+    ("labrale_inf", "the lower lip's front", "LI"),
+    ("sublabiale", "the groove above the chin", "SI"),
+    ("pogonion", "pogonion", "PG"),
+    ("menton", "menton", "ME"),
+];
+
+/// Step 5: every point of the table, by its rule, on the surface `s`.
+pub fn find(p: &Prepared, s: &Surf, ins: &Inspected, log: &mut Log) -> Result<Found, String> {
+    let mut pts: Vec<Point> = Vec::new();
+    let skin = p.r.skin as usize;
+    let fig = s.figure();
+    let (lo, hi) = (0..skin).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(s.dense.pos[v][1]), b.max(s.dense.pos[v][1])));
+    let face = profilum::read(&fig, lo, hi);
+    for m in &face.points.missing {
+        log.say(format!("  the board found no {m}"));
+    }
+    for (k, (key, name, short)) in BOARD.iter().enumerate() {
+        let Some([z, y]) = face.point(k) else { return Err(format!("the profile board found no {short} on the reference")) };
+        pts.push(onto(s, key, name, How::Board(short), [0.0, y, z], String::new()));
+    }
+    let get = |pts: &[Point], k: &str| pts.iter().find(|q| q.key == k).map(|q| q.p).ok_or_else(|| format!("no {k}"));
+    let gl = get(&pts, "glabella")?;
+    // The vertex: the highest point.
+    let top = (0..s.dense.pos.len()).max_by(|&a, &b| s.dense.pos[a][1].total_cmp(&s.dense.pos[b][1])).unwrap_or(0) as u32;
+    pts.push(at_vertex(s, "vertex", "vertex (the top of the head)", How::Rule("the highest point (of the dense skin's vertices)"), top, String::new()));
+    // The opisthocranion: the rearmost midline point at the glabella's height or above.
+    let mid = section(&s.dense.pos, &s.tris, 0, 0.0);
+    let back = mid.iter().flat_map(|(e, _)| e.iter().copied()).filter(|q| q[1] >= gl[1]).min_by(|a, b| a[2].total_cmp(&b[2])).ok_or("no midline section above the glabella")?;
+    pts.push(onto(s, "opisthocranion", "opisthocranion", How::Rule("the rearmost point of the midplane's section at the glabella's height or above"), back, String::new()));
+    // The ear's vertices (the box, in the file's frame) and its points.
+    let ear: Vec<u32> = (0..p.r.skin).filter(|&v| ins.in_box(p.r.pos[v as usize])).collect();
+    if ear.is_empty() {
+        return Err("the ear's box holds no skin vertex".to_owned());
+    }
+    let by = |f: &dyn Fn(V3) -> f64| *ear.iter().max_by(|&&a, &&b| f(s.dense.pos[a as usize]).total_cmp(&f(s.dense.pos[b as usize])).then(b.cmp(&a))).unwrap_or(&ear[0]);
+    let (et, eb, er, eo) = (by(&|q| q[1]), by(&|q| -q[1]), by(&|q| -q[2]), by(&|q| q[0]));
+    pts.push(at_vertex(s, "ear_top_l", "the ear's top", How::Rule("the highest of the ear's vertices (those the inspected box encloses)"), et, String::new()));
+    pts.push(at_vertex(s, "ear_bottom_l", "the ear's bottom", How::Rule("the lowest of the ear's vertices"), eb, String::new()));
+    pts.push(at_vertex(s, "ear_back_l", "the ear's rearmost point", How::Rule("the rearmost of the ear's vertices"), er, String::new()));
+    pts.push(at_vertex(s, "ear_out_l", "the ear's most lateral point", How::Rule("the most lateral (greatest x) of the ear's vertices"), eo, String::new()));
+    pts.push(at_vertex(s, "tragion_l", "tragion", How::Inspection, ins.tragion, "the notch above the tragus".to_owned()));
+    pts.push(at_vertex(s, "gonion_l", "gonion", How::Inspection, ins.gonion, "the jaw's corner on the side view".to_owned()));
+    // The euryon: the greatest half breadth of the skull above the ear's top.
+    let ear_top_y = s.dense.pos[et as usize][1];
+    let eu = (0..s.dense.pos.len()).filter(|&v| s.dense.pos[v][1] > ear_top_y).max_by(|&a, &b| s.dense.pos[a][0].total_cmp(&s.dense.pos[b][0])).ok_or("nothing above the ear's top")?;
+    pts.push(at_vertex(s, "euryon_l", "euryon", How::Rule("the greatest x of the dense skin above the ear's top"), eu as u32, String::new()));
+    // The file's points.
+    let m = |k: usize| p.marks.get(k).map_err(|e| e.to_string());
+    for (key, name, k) in [
+        ("border_upper", "the upper vermilion border at the midline", mp::BORDER_UPPER_MID),
+        ("border_lower", "the lower vermilion border at the midline", mp::BORDER_LOWER_MID),
+        ("cheilion_l", "cheilion", mp::CHEILION_L),
+        ("cheilion_r", "cheilion (right)", mp::CHEILION_R),
+        ("endocanthion_l", "the eye's inner corner", mp::INNER_L),
+        ("exocanthion_l", "the eye's outer corner", mp::OUTER_L),
+        ("endocanthion_r", "the eye's inner corner (right)", mp::INNER_R),
+        ("exocanthion_r", "the eye's outer corner (right)", mp::OUTER_R),
+    ] {
+        pts.push(at_vertex(s, key, name, How::File(k), m(k)?, String::new()));
+    }
+    // The lid's margin: its ends, and its arcs where they cross the pupil's x.
+    let l = &p.lines;
+    pts.push(at_vertex(s, "margin_inner_l", "the lid margin's inner end", How::Rule("the margin's vertex of least x (step 3)"), l.margin_ends.0, String::new()));
+    pts.push(at_vertex(s, "margin_outer_l", "the lid margin's outer end", How::Rule("the margin's vertex of greatest x (step 3)"), l.margin_ends.1, String::new()));
+    let pupil = s.base[p.r.pupil_l as usize];
+    pts.push(Point { key: "pupil_l", name: "pupil (the left eyeball's front pole)", how: How::Rule("the left eyeball's vertex of greatest z in the file's frame"), p: pupil, vertex: Some(p.r.pupil_l), on: None, moved: 0.0, note: "not skin".to_owned() });
+    pts.push(Point { key: "pupil_r", name: "pupil (right)", how: How::Rule("the right eyeball's vertex of greatest z in the file's frame"), p: s.base[p.r.pupil_r as usize], vertex: Some(p.r.pupil_r), on: None, moved: 0.0, note: "not skin".to_owned() });
+    for (key, name, arc) in [("lid_upper_l", "the upper lid's point", &l.margin_upper), ("lid_lower_l", "the lower lid's point", &l.margin_lower)] {
+        let q = cross_x(&s.dense.pos, arc, pupil[0]).ok_or_else(|| format!("the margin's arc does not cross the pupil's x for {key}"))?;
+        pts.push(onto(s, key, name, How::Rule("the margin's arc where it crosses the pupil's x"), q, String::new()));
+    }
+    // The alare and the wing's side at subnasale's height.
+    let (sn, tip) = (get(&pts, "subnasale")?, get(&pts, "pronasale")?);
+    let head = profilum::head(&fig, sn[1] - 0.002, tip[1] + 0.002);
+    let mut wing = Vec::new();
+    let mut best: Option<(V3, f64)> = None;
+    let mut k = 0;
+    while sn[1] + f64::from(k) * 0.0005 <= tip[1] + 1e-12 {
+        let h = sn[1] + f64::from(k) * 0.0005;
+        if let Some((q, _)) = wing_at(&s.dense.pos, &s.tris, &head, h) {
+            wing.push((h - sn[1], q[0]));
+            if best.is_none_or(|b| q[0] > b.0[0]) {
+                best = Some((q, h));
+            }
+        }
+        k += 1;
+    }
+    let (al, ah) = best.ok_or("no level from subnasale to the tip has a groove beside the wing")?;
+    pts.push(onto(s, "alare_l", "alare", How::Rule("the wing's side (the greatest x of the level cut's outline from the midline out to the groove beside the wing, by the board's groove rule) at the level, every 0.5 mm from subnasale to the tip, where it is greatest"), al, format!("{:.1} mm above subnasale, {:.2} mm out", (ah - sn[1]) * 1e3, al[0] * 1e3)));
+    let (w0, _) = wing_at(&s.dense.pos, &s.tris, &head, sn[1]).ok_or("no groove beside the wing at subnasale's height")?;
+    pts.push(onto(s, "wing_sn_l", "the wing's side at subnasale's height", How::Rule("the same rule on the one level cut at subnasale's height"), w0, String::new()));
+    // The zygion.
+    let tr = s.dense.pos[ins.tragion as usize];
+    let mo = s.dense.pos[l.margin_ends.1 as usize];
+    let zy = (0..skin)
+        .filter(|&v| {
+            let q = s.dense.pos[v];
+            (q[1] - tr[1]).abs() <= 0.015 && q[2] >= tr[2].min(mo[2]) && q[2] <= tr[2].max(mo[2])
+        })
+        .max_by(|&a, &b| s.dense.pos[a][0].total_cmp(&s.dense.pos[b][0]))
+        .ok_or("nothing between the tragion's depth and the outer lid end's")?;
+    let in_ear = ear.contains(&(zy as u32));
+    pts.push(at_vertex(s, "zygion_l", "zygion", How::Rule("the greatest x of the skin within 15 mm above or below the tragion's height, between the tragion's depth and the outer lid end's"), zy as u32, if in_ear { "inside the ear's box".to_owned() } else { String::new() }));
+    // Where a rule's point and a file point name the same thing: printed, never used.
+    for (key, k, said) in [("sellion", 27usize, "the file's 27 (the text: 4 to 7 mm under the board's N)"), ("pronasale", 30, "the file's 30 (the text: 3 mm from the board's tip)"), ("subnasale", 33, "the file's 33"), ("menton", 8, "the file's 8 (the text: not the menton)")] {
+        let a = get(&pts, key)?;
+        let b = s.dense.pos[m(k)? as usize];
+        log.say(format!("  {said}: {:.2} mm from the rule's {key} (dy {:.2}, dz {:.2})", dist(a, b) * 1e3, (b[1] - a[1]) * 1e3, (b[2] - a[2]) * 1e3));
+    }
+    Ok(Found { points: pts, face, wing, ear })
+}
+
+/// Where a chain of dense vertices crosses `x = x0` (the first crossing).
+fn cross_x(pos: &[V3], chain: &[u32], x0: f64) -> Option<V3> {
+    chain.windows(2).find_map(|w| {
+        let (a, b) = (pos[w[0] as usize], pos[w[1] as usize]);
+        ((a[0] - x0) * (b[0] - x0) <= 0.0 && a[0] != b[0]).then(|| {
+            let t = (x0 - a[0]) / (b[0] - a[0]);
+            [x0, a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]
+        })
+    })
+}
+
+/// Our mean man's points for the pose: the board's midline points, and the eye's corners and the
+/// mouth's corner where they lie on our skin (within 0.5 mm), each `(y, z)` metres.
+pub struct Ours {
+    pub pts: BTreeMap<&'static str, [f64; 2]>,
+    pub outline: Vec<[f64; 2]>,
+    pub about: String,
+}
+
+pub fn ours(log: &mut Log) -> Result<Ours, String> {
+    let body = Body::typical(Sex::Male);
+    let man = Homo::new(&body, &homo::SHAPING);
+    let built = forma::build(&man, 1).map_err(|e| format!("our body: {e}"))?;
+    let mesh = built.finalize(75.0);
+    let fig = Figure { positions: mesh.positions.iter().map(|p| p.map(f64::from)).collect(), tris: mesh.indices.as_chunks::<3>().0.to_vec() };
+    let lm = &built.head_landmarks;
+    let me = lm.pt("head.face.menton").ok_or("our head has no menton")?;
+    let (y0, y1) = (me[1] - 0.06, lm.vertex[1] + 0.01);
+    let face = profilum::read(&fig, y0, y1);
+    let mut pts = BTreeMap::new();
+    for (k, (key, _, short)) in BOARD.iter().enumerate() {
+        let [z, y] = face.point(k).ok_or_else(|| format!("the profile board found no {short} on our mean man"))?;
+        pts.insert(*key, [y, z]);
+    }
+    let head: Vec<[u32; 3]> = fig.tris.iter().copied().filter(|t| t.iter().any(|&v| fig.positions[v as usize][1] > y0)).collect();
+    let near = Near::new(&fig.positions, &head, 0.006);
+    for (key, name) in [("endocanthion_l", "head.eye_l.inner"), ("exocanthion_l", "head.eye_l.outer"), ("cheilion_l", "head.mouth.corner_l")] {
+        let q = lm.pt(name).ok_or_else(|| format!("our head has no {name}"))?;
+        let d = near.nearest(q, 0.05).map_or(f64::INFINITY, |h| h.d);
+        log.say(format!("  ours: {name} lies {:.2} mm from our skin{}", d * 1e3, if d <= 0.0005 { "" } else { ": not a surface point, left out of the pose" }));
+        if d <= 0.0005 {
+            pts.insert(key, [q[1], q[2]]);
+        }
+    }
+    let about = format!("our mean man: the typical male body (stature {:.3} m), homo::forma subdivision 1", body.stature());
+    Ok(Ours { pts, outline: face.outline.clone(), about })
+}
+
+/// The reference's points paired with ours for the pose: midline points as they are, a pair by
+/// its mean, each `(y, z)`.
+pub fn pairs_for_pose(f: &Found, ours: &Ours) -> Result<(Vec<[f64; 2]>, Vec<[f64; 2]>, Vec<&'static str>), String> {
+    let pairs = [("endocanthion_l", "endocanthion_r"), ("exocanthion_l", "exocanthion_r"), ("cheilion_l", "cheilion_r")];
+    let (mut from, mut to, mut used) = (Vec::new(), Vec::new(), Vec::new());
+    for (key, o) in &ours.pts {
+        let q = match pairs.iter().find(|p| p.0 == *key) {
+            Some((l, r)) => {
+                let (a, b) = (f.p(l)?, f.p(r)?);
+                [(a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5]
+            }
+            None => {
+                let a = f.p(key)?;
+                [a[1], a[2]]
+            }
+        };
+        from.push(q);
+        to.push(*o);
+        used.push(*key);
+    }
+    Ok((from, to, used))
+}
+
+/// Steps 5 to 10, after the reference is prepared.
+pub fn rest(p: Prepared, ins: Option<Inspected>, out: &Path, emit: &Path, log: &mut Log, written: &mut Vec<PathBuf>) -> Result<(), String> {
+    let s0 = Surf::new(p.whole.clone(), p.r.pos.clone());
+    tabulae::aids(&p, &s0, ins.as_ref(), out, log, written)?;
+    let Some(ins) = ins else {
+        return Err("no --inspect file: the aids to choose the tragion, the gonion, the ear's box and the nostril's rim are drawn; the run stops before the points".to_owned());
+    };
+    let rim = mensurae::rim_check(&p, &s0, &ins.nostril_rim, log)?;
+    log.say("step 5, the points (the reference as read):".to_owned());
+    let f0 = find(&p, &s0, &ins, log)?;
+    log.say("step 6, the pose:".to_owned());
+    let ours = ours(log)?;
+    let (from, to, used) = pairs_for_pose(&f0, &ours)?;
+    let pose = aptatio::pose(&from, &to).map_err(|e| e.to_string())?;
+    log.say(format!(
+        "the pose: the reference is turned {:+.3} deg about the tragion's axis (+ turns the top of the head forward), from {} points ({}); the fit's scale {:.4}, its miss {:.2} mm rms",
+        pose.deg,
+        used.len(),
+        used.join(", "),
+        pose.scale,
+        pose.rms * 1e3
+    ));
+    // The turn about the tragion's axis (the line along x through the tragion and its mirror).
+    let t = s0.dense.pos[ins.tragion as usize];
+    let pivot = [0.0, t[1], t[2]];
+    let turn = |q: V3| aptatio::turn_about_x(q, pivot, pose.deg);
+    let mut dense = p.whole.clone();
+    dense.pos = dense.pos.iter().map(|&q| turn(q)).collect();
+    let s1 = Surf::new(dense, p.r.pos.iter().map(|&q| turn(q)).collect());
+    log.say(format!("step 5 again, on the reference turned {:+.3} deg about the axis through y {:.2}, z {:.2} mm:", pose.deg, pivot[1] * 1e3, pivot[2] * 1e3));
+    let f1 = find(&p, &s1, &ins, log)?;
+    for q in &f1.points {
+        if let Some(a) = f0.get(q.key) {
+            let d = dist(turn(a.p), q.p);
+            if d > 0.0002 {
+                log.say(format!("  {} is {:.2} mm from its first reading turned (its rule reads the pose)", q.key, d * 1e3));
+            }
+        }
+    }
+    let ball = mensurae::eyeball(&p, &s1, &f1, log)?;
+    let numbers = mensurae::measures(&p, &s1, &f1, &ins, &ball, log)?;
+    let posed = tabulae::Posed { ours: &ours, first: &f0, pose: &pose, used: &used, from: &from, to: &to };
+    tabulae::sheets(&p, &s1, &f1, &ins, &numbers, &ball, &rim, &posed, out, log, written)?;
+    tabulae::emit(&p, &s1, &f1, &ins, &numbers, &ball, &posed, pivot, emit, log, written)?;
     Ok(())
 }
