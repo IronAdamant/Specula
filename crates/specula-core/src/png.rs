@@ -311,8 +311,10 @@ fn apply_filter(t: u8, row: &[u8], up: &[u8], out: &mut [u8]) {
     }
 }
 
-/// Decode 8-bit non-interlaced PNGs of colour types 0 (grey), 2 (RGB), 3 (palette, incl. tRNS),
-/// 4 (grey+alpha) and 6 (RGBA) to RGBA8. Validates chunk CRCs. Interlaced or 16-bit → error.
+/// Decode 8-bit PNGs of colour types 0 (grey), 2 (RGB), 3 (palette, incl. tRNS), 4 (grey+alpha)
+/// and 6 (RGBA) to RGBA8, stored plain or interlaced (Adam7): an interlaced file decodes to the
+/// same pixels as the same picture stored plain. Validates chunk CRCs, and that the inflated data
+/// is exactly as long as the header says. 16-bit and sub-byte (1, 2, 4-bit) depths → error.
 pub fn decode(bytes: &[u8]) -> Result<Image, PngError> {
     if bytes.len() < 8 || bytes[..8] != SIGNATURE {
         return Err(PngError::new("missing PNG signature"));
@@ -379,20 +381,66 @@ pub fn decode(bytes: &[u8]) -> Result<Image, PngError> {
         return Err(PngError::new("no IDAT chunks"));
     }
 
+    // No size below can overflow: `Header::parse` holds width × height ≤ MAX_PIXELS (2^28), so a
+    // row is at most 2^30 bytes, and the inflated length (the pixels' bytes, at most 2^30, plus
+    // one filter byte per line: `height` lines plain, at most 15·height/8 + 7 over Adam7's seven
+    // passes) stays under 2^31, within `usize` on 32- and 64-bit targets alike.
     let channels = h.channels();
-    let stride = h.width as usize * channels;
-    let expected = (stride + 1) * h.height as usize;
-    let raw = deflate::zlib_decompress_limited(&idat, expected, true)
-        .map_err(|e| PngError::new(format!("image data: {}", e.message)))?;
+    let (width, height) = (h.width as usize, h.height as usize);
+    let stride = width * channels;
+    let passes = h.interlaced.then(|| adam7_passes(width, height, channels));
+    let (expected, kind) = match &passes {
+        Some(p) => (p.iter().map(|p| p.bytes).sum(), " interlaced (Adam7)"),
+        None => ((stride + 1) * height, ""),
+    };
+    // The inflater stops at `expected` bytes, so a longer stream allocates no more than that.
+    let mut raw = deflate::zlib_decompress_limited(&idat, expected, true).map_err(|e| {
+        if e.message == format!("decompressed data exceeds the {expected}-byte limit") {
+            PngError::new(format!(
+                "image data is longer than the {expected} bytes expected for {width}×{height}{kind}"
+            ))
+        } else {
+            PngError::new(format!("image data: {}", e.message))
+        }
+    })?;
     if raw.len() != expected {
         return Err(PngError::new(format!(
-            "image data is {} bytes, expected {expected} for {}×{}",
-            raw.len(),
-            h.width,
-            h.height
+            "image data is {} bytes, shorter than the {expected} expected for {width}×{height}{kind}",
+            raw.len()
         )));
     }
-    let pixels = unfilter(&raw, stride, h.height as usize, channels)?;
+    let pixels = match passes {
+        None => {
+            unfilter_in_place(&mut raw, 0, stride, height, channels, None)?;
+            // Drop each line's filter byte, moving the rows down in place.
+            for y in 0..height {
+                let line = y * (stride + 1);
+                raw.copy_within(line + 1..line + 1 + stride, y * stride);
+            }
+            raw.truncate(stride * height);
+            raw
+        }
+        Some(passes) => {
+            let mut pixels = vec![0u8; stride * height];
+            for (n, p) in passes.iter().enumerate() {
+                if p.bytes == 0 {
+                    continue;
+                }
+                let line = p.width * channels + 1;
+                unfilter_in_place(&mut raw, p.offset, line - 1, p.height, channels, Some(n + 1))?;
+                for j in 0..p.height {
+                    let src = p.offset + j * line + 1;
+                    let y = p.y0 + j * p.dy;
+                    for i in 0..p.width {
+                        let x = p.x0 + i * p.dx;
+                        let (s, d) = (src + i * channels, (y * width + x) * channels);
+                        pixels[d..d + channels].copy_from_slice(&raw[s..s + channels]);
+                    }
+                }
+            }
+            pixels
+        }
+    };
 
     let n = h.width as usize * h.height as usize;
     let mut rgba = Vec::with_capacity(n * 4);
@@ -446,6 +494,44 @@ struct Header {
     width: u32,
     height: u32,
     color_type: u8,
+    /// Interlace method 1 (Adam7); method 0 is `false`, any other is refused.
+    interlaced: bool,
+}
+
+/// Adam7's seven passes (PNG specification, "Adam7 interlacing"), in their order in the file:
+/// pass `n` is the reduced image of the pixels at `(x0 + i·dx, y0 + j·dy)`, given as
+/// `(x0, y0, dx, dy)`.
+const ADAM7: [(usize, usize, usize, usize); 7] =
+    [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+
+/// One Adam7 pass of a picture: its place in the grid, its size in pixels, and where its lines
+/// start in the inflated data and how many bytes they take.
+#[derive(Clone, Copy, Debug)]
+struct Pass {
+    x0: usize,
+    y0: usize,
+    dx: usize,
+    dy: usize,
+    width: usize,
+    height: usize,
+    offset: usize,
+    bytes: usize,
+}
+
+/// The seven passes of a `width`×`height` picture of `channels`-byte pixels. A pass's width is
+/// `ceil((width - x0) / dx)` (zero when `width <= x0`), its height likewise; a pass with no width
+/// or no height has no bytes at all, not even filter bytes. The passes follow one another in the
+/// inflated data, each line a filter byte and then the pass's row.
+fn adam7_passes(width: usize, height: usize, channels: usize) -> [Pass; 7] {
+    let mut offset = 0;
+    ADAM7.map(|(x0, y0, dx, dy)| {
+        let pw = if width > x0 { (width - x0).div_ceil(dx) } else { 0 };
+        let ph = if height > y0 { (height - y0).div_ceil(dy) } else { 0 };
+        let bytes = if pw == 0 || ph == 0 { 0 } else { (pw * channels + 1) * ph };
+        let pass = Pass { x0, y0, dx, dy, width: pw, height: ph, offset, bytes };
+        offset += bytes;
+        pass
+    })
 }
 
 impl Header {
@@ -473,12 +559,12 @@ impl Header {
         if compression != 0 || filter != 0 {
             return Err(PngError::new(format!("unknown compression ({compression}) or filter ({filter}) method")));
         }
-        match interlace {
-            0 => {}
-            1 => return Err(PngError::new("interlaced (Adam7) PNGs are not supported")),
+        let interlaced = match interlace {
+            0 => false,
+            1 => true,
             m => return Err(PngError::new(format!("invalid interlace method {m}"))),
-        }
-        Ok(Header { width, height, color_type })
+        };
+        Ok(Header { width, height, color_type, interlaced })
     }
 
     fn channels(&self) -> usize {
@@ -501,45 +587,59 @@ fn trns_key<const N: usize>(trns: &Option<Vec<u8>>) -> Result<Option<[u16; N]>, 
     Ok(Some(std::array::from_fn(|i| u16::from_be_bytes([t[2 * i], t[2 * i + 1]]))))
 }
 
-/// Undo per-row filters. `raw` holds `height` rows of `1 + stride` bytes.
-fn unfilter(raw: &[u8], stride: usize, height: usize, bpp: usize) -> Result<Vec<u8>, PngError> {
-    let mut out = vec![0u8; stride * height];
+/// Undo the row filters of the `height` lines that start at `data[at..]`, in place. Each line is
+/// a filter-type byte and then `stride` filtered bytes; afterwards those bytes are the row's
+/// pixels. The line above the first is zeros: an Adam7 pass is filtered as an image of its own,
+/// so its first row never predicts from the pass before. `pass` (1 to 7) is named in an error.
+fn unfilter_in_place(
+    data: &mut [u8],
+    at: usize,
+    stride: usize,
+    height: usize,
+    bpp: usize,
+    pass: Option<usize>,
+) -> Result<(), PngError> {
     for y in 0..height {
-        let line = &raw[y * (stride + 1)..(y + 1) * (stride + 1)];
-        let (prev, cur) = out.split_at_mut(y * stride);
-        let up: &[u8] = if y == 0 { &[] } else { &prev[(y - 1) * stride..] };
-        let cur = &mut cur[..stride];
-        let src = &line[1..];
-        let up_at = |i: usize| if y == 0 { 0 } else { up[i] };
-        match line[0] {
-            0 => cur.copy_from_slice(src),
+        let start = at + y * (stride + 1);
+        let (before, rest) = data.split_at_mut(start + 1);
+        let filter = before[start];
+        let cur = &mut rest[..stride];
+        // The row above, already unfiltered: the `stride` bytes just before this filter byte.
+        let up: &[u8] = if y == 0 { &[] } else { &before[start - stride..start] };
+        let up_at = |i: usize| if up.is_empty() { 0 } else { up[i] };
+        // Each byte adds its prediction to its own filtered value; the bytes it predicts from
+        // (to its left, and above) are already unfiltered.
+        match filter {
+            0 => {}
             1 => {
-                for i in 0..stride {
-                    let left = if i >= bpp { cur[i - bpp] } else { 0 };
-                    cur[i] = src[i].wrapping_add(left);
+                for i in bpp..stride {
+                    cur[i] = cur[i].wrapping_add(cur[i - bpp]);
                 }
             }
             2 => {
                 for i in 0..stride {
-                    cur[i] = src[i].wrapping_add(up_at(i));
+                    cur[i] = cur[i].wrapping_add(up_at(i));
                 }
             }
             3 => {
                 for i in 0..stride {
-                    let left = if i >= bpp { cur[i - bpp] as u16 } else { 0 };
-                    cur[i] = src[i].wrapping_add(((left + up_at(i) as u16) / 2) as u8);
+                    let left = if i >= bpp { u16::from(cur[i - bpp]) } else { 0 };
+                    cur[i] = cur[i].wrapping_add(((left + u16::from(up_at(i))) / 2) as u8);
                 }
             }
             4 => {
                 for i in 0..stride {
                     let (a, c) = if i >= bpp { (cur[i - bpp], up_at(i - bpp)) } else { (0, 0) };
-                    cur[i] = src[i].wrapping_add(paeth(a, up_at(i), c));
+                    cur[i] = cur[i].wrapping_add(paeth(a, up_at(i), c));
                 }
             }
-            f => return Err(PngError::new(format!("invalid filter type {f} on row {y}"))),
+            f => {
+                let place = pass.map(|p| format!(" of pass {p}")).unwrap_or_default();
+                return Err(PngError::new(format!("invalid filter type {f} on row {y}{place}")));
+            }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -806,8 +906,6 @@ mod tests {
         let z = deflate::zlib_compress(&[0, 0, 0], Level::Default);
         let e = decode(&png_from_parts(ihdr(1, 1, 16, 0, 0), &[], &z)).unwrap_err();
         assert!(e.message.contains("bit depth 16"), "{e}");
-        let e = decode(&png_from_parts(ihdr(1, 1, 8, 0, 1), &[], &z)).unwrap_err();
-        assert!(e.message.contains("interlaced"), "{e}");
         let e = decode(&png_from_parts(ihdr(1, 1, 8, 5, 0), &[], &z)).unwrap_err();
         assert!(e.message.contains("colour type"), "{e}");
         // Wrong amount of image data, invalid filter byte.
@@ -824,4 +922,204 @@ mod tests {
         assert!(decode(&png_from_parts(ihdr(1, 1, 8, 0, 0), &[(b"tEXt", b"k\0v")], &z)).is_ok());
     }
 
+    // --- Interlaced (Adam7) files, made here by a writer of the test's own ---------------------
+
+    /// Adam7's passes as `(x0, y0, dx, dy)`, written out again from the PNG specification for the
+    /// test's writer, apart from the reader's table.
+    const PASSES: [(usize, usize, usize, usize); 7] =
+        [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+
+    /// A plain file is one "pass" of every pixel.
+    const PLAIN: [(usize, usize, usize, usize); 1] = [(0, 0, 1, 1)];
+
+    /// Paeth's predictor as the specification defines it (p = a + b - c; the nearest of a, b, c
+    /// to p, ties in that order).
+    fn paeth_by_definition(a: u8, b: u8, c: u8) -> u8 {
+        let p = i16::from(a) + i16::from(b) - i16::from(c);
+        let (pa, pb, pc) = ((p - i16::from(a)).abs(), (p - i16::from(b)).abs(), (p - i16::from(c)).abs());
+        if pa <= pb && pa <= pc {
+            a
+        } else if pb <= pc {
+            b
+        } else {
+            c
+        }
+    }
+
+    /// The filtered line of `row` (filter type `t`, then the bytes) with `up` the row above
+    /// (zeros for a pass's first row). A type above 4 is written with no prediction (a file the
+    /// reader must refuse).
+    fn filtered_line(t: u8, row: &[u8], up: &[u8], bpp: usize) -> Vec<u8> {
+        let mut line = vec![t];
+        for i in 0..row.len() {
+            let a = if i >= bpp { row[i - bpp] } else { 0 };
+            let (b, c) = (up[i], if i >= bpp { up[i - bpp] } else { 0 });
+            let predicted = match t {
+                1 => a,
+                2 => b,
+                3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
+                4 => paeth_by_definition(a, b, c),
+                _ => 0,
+            };
+            line.push(row[i].wrapping_sub(predicted));
+        }
+        line
+    }
+
+    /// The uncompressed image data of a `w`×`h` picture of `bpp`-byte pixels, split into
+    /// `passes`: each pass the pixels at `(x0 + i·dx, y0 + j·dy)`, found by stepping (not by the
+    /// reader's formula), its rows filtered within the pass alone; a pass with no pixels writes
+    /// nothing. `filter(pass, row)` picks each row's filter type.
+    fn image_data(
+        w: usize,
+        h: usize,
+        bpp: usize,
+        px: &[u8],
+        passes: &[(usize, usize, usize, usize)],
+        filter: &dyn Fn(usize, usize) -> u8,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (n, &(x0, y0, dx, dy)) in passes.iter().enumerate() {
+            let xs: Vec<usize> = (x0..w).step_by(dx).collect();
+            let ys: Vec<usize> = (y0..h).step_by(dy).collect();
+            if xs.is_empty() || ys.is_empty() {
+                continue;
+            }
+            let mut up = vec![0u8; xs.len() * bpp];
+            for (j, &y) in ys.iter().enumerate() {
+                let row: Vec<u8> = xs.iter().flat_map(|&x| px[(y * w + x) * bpp..][..bpp].iter().copied()).collect();
+                out.extend(filtered_line(filter(n, j), &row, &up, bpp));
+                up = row;
+            }
+        }
+        out
+    }
+
+    /// A colour type the reader takes, with the chunks it needs and how its samples are drawn.
+    struct Kind {
+        label: &'static str,
+        color: u8,
+        bpp: usize,
+        extra: Vec<(&'static [u8; 4], Vec<u8>)>,
+        /// Palette images draw indices below this; others any byte.
+        index_below: Option<u8>,
+    }
+
+    fn kinds() -> Vec<Kind> {
+        let plte: Vec<u8> = (0..13u8).flat_map(|i| [i * 19, 255 - i * 7, i * 3 + 40]).collect();
+        let trns = vec![0, 255, 128, 0, 17, 254, 3];
+        let kind = |label, color, bpp, extra, index_below| Kind { label, color, bpp, extra, index_below };
+        vec![
+            kind("grey", 0, 1, vec![], None),
+            kind("rgb", 2, 3, vec![], None),
+            kind("palette", 3, 1, vec![(b"PLTE", plte.clone())], Some(13)),
+            kind("palette+tRNS", 3, 1, vec![(b"PLTE", plte), (b"tRNS", trns)], Some(13)),
+            kind("grey+alpha", 4, 2, vec![], None),
+            kind("rgba", 6, 4, vec![], None),
+        ]
+    }
+
+    /// Random samples for a `w`×`h` picture of `kind`.
+    fn samples(kind: &Kind, w: usize, h: usize, seed: u32) -> Vec<u8> {
+        let mut s = seed | 1;
+        (0..w * h * kind.bpp)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                match kind.index_below {
+                    Some(n) => (s >> 8) as u8 % n,
+                    None => (s >> 8) as u8,
+                }
+            })
+            .collect()
+    }
+
+    /// A whole file: header (interlace method `interlace`), `kind`'s chunks, and `data`
+    /// compressed by the crate's own compressor, in chunks with the crate's own checksums.
+    fn file(kind: &Kind, w: usize, h: usize, interlace: u8, data: &[u8]) -> Vec<u8> {
+        let extra: Vec<(&[u8; 4], &[u8])> = kind.extra.iter().map(|(k, d)| (*k, d.as_slice())).collect();
+        let z = deflate::zlib_compress(data, Level::Default);
+        png_from_parts(ihdr(w as u32, h as u32, 8, kind.color, interlace), &extra, &z)
+    }
+
+    /// The interlaced and the plain file of one picture, rows filtered by `filter`.
+    fn both_files(kind: &Kind, w: usize, h: usize, seed: u32, filter: &dyn Fn(usize, usize) -> u8) -> (Vec<u8>, Vec<u8>) {
+        let px = samples(kind, w, h, seed);
+        let adam7 = file(kind, w, h, 1, &image_data(w, h, kind.bpp, &px, &PASSES, filter));
+        let plain = file(kind, w, h, 0, &image_data(w, h, kind.bpp, &px, &PLAIN, filter));
+        (adam7, plain)
+    }
+
+    #[test]
+    fn adam7_decodes_as_the_plain_file_for_every_colour_type_and_size() {
+        let sizes: Vec<(usize, usize)> = (1..=9).flat_map(|w| (1..=9).map(move |h| (w, h))).chain([(67, 41)]).collect();
+        // Every filter type turns up, in every pass, at each row of a pass in turn.
+        let filter = |n: usize, j: usize| ((n * 3 + j) % 5) as u8;
+        for kind in kinds() {
+            for &(w, h) in &sizes {
+                let (adam7, plain) = both_files(&kind, w, h, (w * 131 + h * 7) as u32, &filter);
+                let plain = decode(&plain).unwrap_or_else(|e| panic!("{} {w}x{h} plain: {e}", kind.label));
+                let got = decode(&adam7).unwrap_or_else(|e| panic!("{} {w}x{h} interlaced: {e}", kind.label));
+                assert!(got == plain, "{} {w}x{h}: the interlaced file decodes differently from the plain", kind.label);
+            }
+        }
+    }
+
+    #[test]
+    fn adam7_unfilters_each_row_filter_within_its_pass() {
+        // Every row of every pass written with one filter: with Up, Average and Paeth a pass's
+        // first row decodes right only if it predicts from zeros, not from the pass before.
+        for t in 0..=4u8 {
+            for kind in kinds() {
+                for (w, h) in [(9, 9), (67, 41), (16, 3)] {
+                    let (adam7, plain) = both_files(&kind, w, h, 99 + u32::from(t), &|_, _| t);
+                    let got = decode(&adam7).unwrap_or_else(|e| panic!("filter {t} {} {w}x{h}: {e}", kind.label));
+                    assert!(got == decode(&plain).unwrap(), "filter {t} {} {w}x{h}: pixels differ", kind.label);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn adam7_refuses_wrong_lengths_bad_filters_and_unknown_methods() {
+        let rgba = &kinds()[5];
+        let (w, h) = (9, 9);
+        let px = samples(rgba, w, h, 5);
+        let data = image_data(w, h, 4, &px, &PASSES, &|_, _| 0);
+        let n = data.len();
+        // One byte short.
+        let e = decode(&file(rgba, w, h, 1, &data[..n - 1])).unwrap_err();
+        let want = format!("image data is {} bytes, shorter than the {n} expected for 9×9 interlaced (Adam7)", n - 1);
+        assert_eq!(e.message, want);
+        // One byte long.
+        let mut long = data.clone();
+        long.push(0);
+        let e = decode(&file(rgba, w, h, 1, &long)).unwrap_err();
+        assert_eq!(e.message, format!("image data is longer than the {n} bytes expected for 9×9 interlaced (Adam7)"));
+        // A filter byte of 5 on the third pass's first row.
+        let bad = image_data(w, h, 4, &px, &PASSES, &|pass, row| if pass == 2 && row == 0 { 5 } else { 0 });
+        let e = decode(&file(rgba, w, h, 1, &bad)).unwrap_err();
+        assert_eq!(e.message, "invalid filter type 5 on row 0 of pass 3");
+        // Interlace method 2 does not exist.
+        let e = decode(&file(rgba, w, h, 2, &data)).unwrap_err();
+        assert_eq!(e.message, "invalid interlace method 2");
+    }
+
+    #[test]
+    fn a_real_interlaced_file_named_by_the_environment_decodes() {
+        // The file is data the environment names (AGENTS.md rule 7: without it, say so and pass).
+        let report = match std::env::var_os("SPECULA_TEST_INTERLACED_PNG") {
+            None => "skipped: SPECULA_TEST_INTERLACED_PNG is not set (it names an interlaced PNG file)".to_string(),
+            Some(path) => {
+                let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("reading {path:?}: {e}"));
+                // The header's interlace byte: signature 8, chunk length and type 8, then 12 in.
+                assert_eq!(bytes.get(28), Some(&1), "the file named is not interlaced");
+                let img = decode(&bytes).unwrap_or_else(|e| panic!("{e}"));
+                let clear = img.rgba.chunks_exact(4).filter(|p| p[3] == 0).count();
+                format!("interlaced file: {}x{}, {clear} fully transparent pixels", img.width, img.height)
+            }
+        };
+        println!("{report}");
+    }
 }
