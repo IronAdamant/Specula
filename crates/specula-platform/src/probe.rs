@@ -120,58 +120,6 @@ mod imp {
     pub fn title(_window: Outside) -> Result<String, String> {
         Err("another process's window title cannot be read on this platform".to_owned())
     }
-    pub fn client_size(window: Outside) -> Result<(u32, u32), String> {
-        if window.0 == 0 {
-            return Err("the window is gone".to_owned());
-        }
-        in_real_pixels();
-        let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
-        // SAFETY: GetClientRect validates the handle and writes one RECT through a valid pointer.
-        if unsafe { GetClientRect(window.0 as Hwnd, &mut rect) } == 0 {
-            return Err("the window is gone".to_owned());
-        }
-        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
-        if width <= 0 || height <= 0 {
-            return Err(format!("the window's client area is {width} x {height}"));
-        }
-        Ok((width as u32, height as u32))
-    }
-
-    fn point_lparam(x: i32, y: i32) -> isize {
-        (((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF)) as isize
-    }
-
-    pub fn pointer_move(window: Outside, x: i32, y: i32, left_down: bool) -> bool {
-        if window.0 == 0 {
-            return false;
-        }
-        // SAFETY: PostMessageW validates the handle and only queues the message on `window`.
-        unsafe { PostMessageW(window.0 as Hwnd, WM_MOUSEMOVE, usize::from(left_down), point_lparam(x, y)) != 0 }
-    }
-
-    pub fn pointer_button(window: Outside, x: i32, y: i32, down: bool) -> bool {
-        if window.0 == 0 {
-            return false;
-        }
-        let (msg, wparam) = if down { (WM_LBUTTONDOWN, 1usize) } else { (WM_LBUTTONUP, 0usize) };
-        // SAFETY: PostMessageW validates the handle and only queues the message on `window`.
-        unsafe { PostMessageW(window.0 as Hwnd, msg, wparam, point_lparam(x, y)) != 0 }
-    }
-
-    pub fn title(window: Outside) -> Result<String, String> {
-        if window.0 == 0 {
-            return Err("the window is gone".to_owned());
-        }
-        let mut buf = [0u16; 512];
-        // SAFETY: `buf` is a writable UTF-16 buffer of `buf.len()` code units; GetWindowTextW
-        // validates the handle and writes at most `max_count - 1` units plus a NUL terminator.
-        let n = unsafe { GetWindowTextW(window.0 as Hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-        if n < 0 {
-            return Err("the window title could not be read".to_owned());
-        }
-        Ok(String::from_utf16_lossy(&buf[..n as usize]))
-    }
-
     pub fn foreground_pid() -> Option<u32> {
         None
     }
