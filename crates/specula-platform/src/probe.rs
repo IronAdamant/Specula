@@ -53,6 +53,40 @@ pub fn shot(window: Outside) -> Result<Shot, String> {
     imp::shot(window)
 }
 
+/// `window`'s client area size `(width, height)` in physical pixels.
+pub fn client_size(window: Outside) -> Result<(u32, u32), String> {
+    imp::client_size(window)
+}
+
+/// Queues a mouse-move message at client pixel `(x, y)` in `window` (never moves the real pointer).
+pub fn pointer_move(window: Outside, x: i32, y: i32, left_down: bool) -> bool {
+    imp::pointer_move(window, x, y, left_down)
+}
+
+/// Queues a left mouse button press (`down`) or release at client pixel `(x, y)` in `window`.
+pub fn pointer_button(window: Outside, x: i32, y: i32, down: bool) -> bool {
+    imp::pointer_button(window, x, y, down)
+}
+
+/// Posts a complete left click (move, press, release) at client pixel `(x, y)` in `window`.
+/// Never moves the real pointer or takes focus.
+pub fn click(window: Outside, x: i32, y: i32) -> bool {
+    if !pointer_move(window, x, y, false) {
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    if !pointer_button(window, x, y, true) {
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    pointer_button(window, x, y, false)
+}
+
+/// Reads `window`'s title text (read-only; never focuses or raises the window).
+pub fn title(window: Outside) -> Result<String, String> {
+    imp::title(window)
+}
+
 /// The process whose window is in front and has the keyboard (`None`: no window has).
 pub fn foreground_pid() -> Option<u32> {
     imp::foreground_pid()
@@ -74,6 +108,70 @@ mod imp {
     pub fn shot(_window: Outside) -> Result<Shot, String> {
         Err("another process's window cannot be pictured on this platform".to_owned())
     }
+    pub fn client_size(_window: Outside) -> Result<(u32, u32), String> {
+        Err("another process's window size cannot be read on this platform".to_owned())
+    }
+    pub fn pointer_move(_window: Outside, _x: i32, _y: i32, _left_down: bool) -> bool {
+        false
+    }
+    pub fn pointer_button(_window: Outside, _x: i32, _y: i32, _down: bool) -> bool {
+        false
+    }
+    pub fn title(_window: Outside) -> Result<String, String> {
+        Err("another process's window title cannot be read on this platform".to_owned())
+    }
+    pub fn client_size(window: Outside) -> Result<(u32, u32), String> {
+        if window.0 == 0 {
+            return Err("the window is gone".to_owned());
+        }
+        in_real_pixels();
+        let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: GetClientRect validates the handle and writes one RECT through a valid pointer.
+        if unsafe { GetClientRect(window.0 as Hwnd, &mut rect) } == 0 {
+            return Err("the window is gone".to_owned());
+        }
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        if width <= 0 || height <= 0 {
+            return Err(format!("the window's client area is {width} x {height}"));
+        }
+        Ok((width as u32, height as u32))
+    }
+
+    fn point_lparam(x: i32, y: i32) -> isize {
+        (((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF)) as isize
+    }
+
+    pub fn pointer_move(window: Outside, x: i32, y: i32, left_down: bool) -> bool {
+        if window.0 == 0 {
+            return false;
+        }
+        // SAFETY: PostMessageW validates the handle and only queues the message on `window`.
+        unsafe { PostMessageW(window.0 as Hwnd, WM_MOUSEMOVE, usize::from(left_down), point_lparam(x, y)) != 0 }
+    }
+
+    pub fn pointer_button(window: Outside, x: i32, y: i32, down: bool) -> bool {
+        if window.0 == 0 {
+            return false;
+        }
+        let (msg, wparam) = if down { (WM_LBUTTONDOWN, 1usize) } else { (WM_LBUTTONUP, 0usize) };
+        // SAFETY: PostMessageW validates the handle and only queues the message on `window`.
+        unsafe { PostMessageW(window.0 as Hwnd, msg, wparam, point_lparam(x, y)) != 0 }
+    }
+
+    pub fn title(window: Outside) -> Result<String, String> {
+        if window.0 == 0 {
+            return Err("the window is gone".to_owned());
+        }
+        let mut buf = [0u16; 512];
+        // SAFETY: `buf` is a writable UTF-16 buffer of `buf.len()` code units; GetWindowTextW
+        // validates the handle and writes at most `max_count - 1` units plus a NUL terminator.
+        let n = unsafe { GetWindowTextW(window.0 as Hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if n < 0 {
+            return Err("the window title could not be read".to_owned());
+        }
+        Ok(String::from_utf16_lossy(&buf[..n as usize]))
+    }
+
     pub fn foreground_pid() -> Option<u32> {
         None
     }
@@ -120,6 +218,7 @@ mod imp {
         fn IsWindowVisible(hwnd: Hwnd) -> i32;
         fn GetForegroundWindow() -> Hwnd;
         fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
+        fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max_count: i32) -> i32;
         fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
         fn GetDC(hwnd: Hwnd) -> Handle;
         fn ReleaseDC(hwnd: Hwnd, dc: Handle) -> i32;
@@ -140,6 +239,9 @@ mod imp {
     const WM_KEYDOWN: u32 = 0x0100;
     const WM_KEYUP: u32 = 0x0101;
     const WM_CHAR: u32 = 0x0102;
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_LBUTTONDOWN: u32 = 0x0201;
+    const WM_LBUTTONUP: u32 = 0x0202;
     /// `PW_CLIENTONLY | PW_RENDERFULLCONTENT`: the client area, as a window that draws with the
     /// GPU presents it.
     const PRINT_CLIENT_AS_RENDERED: u32 = 3;
@@ -279,6 +381,58 @@ mod imp {
         Ok(Shot { width: width as u32, height: height as u32, bgra })
     }
 
+    pub fn client_size(window: Outside) -> Result<(u32, u32), String> {
+        if window.0 == 0 {
+            return Err("the window is gone".to_owned());
+        }
+        in_real_pixels();
+        let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: GetClientRect validates the handle and writes one RECT through a valid pointer.
+        if unsafe { GetClientRect(window.0 as Hwnd, &mut rect) } == 0 {
+            return Err("the window is gone".to_owned());
+        }
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        if width <= 0 || height <= 0 {
+            return Err(format!("the window's client area is {width} x {height}"));
+        }
+        Ok((width as u32, height as u32))
+    }
+
+    fn point_lparam(x: i32, y: i32) -> isize {
+        (((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF)) as isize
+    }
+
+    pub fn pointer_move(window: Outside, x: i32, y: i32, left_down: bool) -> bool {
+        if window.0 == 0 {
+            return false;
+        }
+        // SAFETY: PostMessageW validates the handle and only queues the message on `window`.
+        unsafe { PostMessageW(window.0 as Hwnd, WM_MOUSEMOVE, usize::from(left_down), point_lparam(x, y)) != 0 }
+    }
+
+    pub fn pointer_button(window: Outside, x: i32, y: i32, down: bool) -> bool {
+        if window.0 == 0 {
+            return false;
+        }
+        let (msg, wparam) = if down { (WM_LBUTTONDOWN, 1usize) } else { (WM_LBUTTONUP, 0usize) };
+        // SAFETY: PostMessageW validates the handle and only queues the message on `window`.
+        unsafe { PostMessageW(window.0 as Hwnd, msg, wparam, point_lparam(x, y)) != 0 }
+    }
+
+    pub fn title(window: Outside) -> Result<String, String> {
+        if window.0 == 0 {
+            return Err("the window is gone".to_owned());
+        }
+        let mut buf = [0u16; 512];
+        // SAFETY: `buf` is a writable UTF-16 buffer of `buf.len()` code units; GetWindowTextW
+        // validates the handle and writes at most `max_count - 1` units plus a NUL terminator.
+        let n = unsafe { GetWindowTextW(window.0 as Hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        if n < 0 {
+            return Err("the window title could not be read".to_owned());
+        }
+        Ok(String::from_utf16_lossy(&buf[..n as usize]))
+    }
+
     pub fn foreground_pid() -> Option<u32> {
         // SAFETY: no preconditions; a null answer (no foreground window) is handled.
         let front = unsafe { GetForegroundWindow() };
@@ -304,6 +458,7 @@ mod tests {
         assert_eq!(window_of(u32::MAX), None);
         let gone = Outside(0);
         assert!(!key(gone, ENTER, true) && !key(gone, ESCAPE, false) && !character(gone, 'a'));
-        assert!(shot(gone).is_err());
+        assert!(!pointer_move(gone, 1, 2, false) && !pointer_button(gone, 1, 2, true) && !click(gone, 1, 2));
+        assert!(shot(gone).is_err() && client_size(gone).is_err() && title(gone).is_err());
     }
 }

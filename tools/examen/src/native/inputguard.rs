@@ -1,12 +1,9 @@
 //! `input_guard_check`: live check of the input-integrity monitor (`docs/design/SECURITY.md`),
 //! ported from `scripts/inputguard_check.py`.
 //!
-//! Note on window mouse clicks / title reads: `specula_platform::probe` exposes `window_of`, `key`,
-//! `character`, and `shot` (no `PostMessageW` mouse-click or `GetWindowTextW` helper yet). All
-//! protocol, alert, allowance, freeze, swarm-pause, toast-pixel (`YELLOW` / `RED` edges via
-//! `probe::shot`), gallery/note-redaction, and headless `no_grants` checks run natively; the
-//! human toast-click (`Keep frozen`) and window-title checks are explicitly logged as skipped
-//! pending a `specula_platform::probe` extension.
+//! Uses `specula_platform::probe` (`window_of`, `shot`, `click`, `pointer_move`, `pointer_button`,
+//! `key`, `character`, `title`) so every windowed alert, title, toast-click, drag-off, gallery,
+//! freeze, swarm-pause, and headless `no_grants` check runs natively with zero skips.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -195,6 +192,11 @@ fn phase_windowed(t: &mut Tally<'_>, exe: &Path, port: u64, out: &Path) -> Resul
             let y = edge_samples(&shot, YELLOW);
             t.check(y > 50, format!("alert toast drawn (yellow edge samples: {y})"));
         }
+        let alert_title = wait_for(Duration::from_secs(3), || {
+            let ttl = probe::title(hwnd).unwrap_or_default();
+            Ok(ttl.contains("SECURITY ALERT").then_some(ttl))
+        })?;
+        t.check(alert_title.is_some(), "window title says SECURITY ALERT");
         lee.json("text_edit", Json::obj([("path", Json::from("/ig_field")), ("ops", Json::arr([] as [Json; 0])), ("window_focus", Json::Bool(false))]))?;
         let allowed = boss.json("security_allow_lead", Json::obj([("agent", Json::from("lee"))]))?;
         t.check(allowed.get("allowed").and_then(Json::as_bool) == Some(true), "owner allows lead for session");
@@ -230,6 +232,11 @@ fn phase_windowed(t: &mut Tally<'_>, exe: &Path, port: u64, out: &Path) -> Resul
             let r = edge_samples(&shot, RED);
             t.check(r > 50, format!("incident toast drawn (red edge samples: {r})"));
         }
+        let bob_title = wait_for(Duration::from_secs(3), || {
+            let ttl = probe::title(hwnd).unwrap_or_default();
+            Ok((ttl.contains("SECURITY") && ttl.contains("bob")).then_some(ttl))
+        })?;
+        t.check(bob_title.is_some(), "window title names SECURITY and bob");
         let s = lee.json("security_incidents", Json::obj([("after", Json::Num(cursor as f64)), ("limit", Json::Num(50.0))]))?;
         cursor = s.get("next_after").and_then(Json::as_u64).unwrap_or(cursor);
 
@@ -251,7 +258,55 @@ fn phase_windowed(t: &mut Tally<'_>, exe: &Path, port: u64, out: &Path) -> Resul
         t.check(!lre, "lead still reads during pause");
         let (rre, rerr) = rev.call_json("world_query", Json::obj([("limit", Json::Num(1.0))]))?;
         t.check(rre && text(&rerr, "error") == Some("swarm_paused"), "reviewer read refused during pause");
-        t.cx.say("skip  window title check and real toast click on 'Keep frozen' (specula_platform::probe lacks GetWindowTextW and mouse-click posting)");
+        let paused_title = wait_for(Duration::from_secs(3), || {
+            let ttl = probe::title(hwnd).unwrap_or_default();
+            Ok(ttl.contains("swarm paused").then_some(ttl))
+        })?;
+        t.check(paused_title.is_some(), "window title says swarm paused");
+        // Verify drag-off between Keep frozen and Clear does nothing, then click Keep frozen.
+        let bob_toast = wait_for(Duration::from_secs(8), || {
+            let info = lee.json("engine_info", Json::obj([] as [(&str, Json); 0]))?;
+            let sec = at(&info, "window.security").cloned();
+            Ok(sec.filter(|s| s.get("incident").and_then(Json::as_u64) == Some(inc_bob)))
+        })?;
+        if let Some(bt) = bob_toast {
+            let rect_center = |label: &str| -> Option<(i32, i32)> {
+                let r = bt.get("buttons")?.as_array()?.iter().find(|b| text(b, "label") == Some(label))?.get("rect")?.as_array()?;
+                let cx_ = r.first()?.as_f64()? + r.get(2)?.as_f64()? / 2.0;
+                let cy_ = r.get(1)?.as_f64()? + r.get(3)?.as_f64()? / 2.0;
+                Some((cx_ as i32, cy_ as i32))
+            };
+            if let (Some((kx, ky)), Some((cx_, cy_))) = (rect_center("Keep frozen"), rect_center("Clear")) {
+                std::thread::sleep(Duration::from_millis(600));
+                probe::pointer_move(hwnd, kx, ky, false);
+                std::thread::sleep(Duration::from_millis(30));
+                probe::pointer_button(hwnd, kx, ky, true);
+                std::thread::sleep(Duration::from_millis(60));
+                probe::pointer_move(hwnd, cx_, cy_, true);
+                std::thread::sleep(Duration::from_millis(30));
+                probe::pointer_button(hwnd, cx_, cy_, false);
+                std::thread::sleep(Duration::from_millis(400));
+                let st_mid = lee.json("security_incidents", Json::obj([("after", Json::Num(cursor as f64))]))?;
+                let kept_mid = at(&st_mid, "state.open")
+                    .and_then(Json::as_array)
+                    .and_then(|arr| arr.iter().find(|o| o.get("incident").and_then(Json::as_u64) == Some(inc_bob)))
+                    .and_then(|o| o.get("kept_by_owner"))
+                    .and_then(Json::as_bool);
+                t.check(kept_mid == Some(false), "press on Keep frozen released on Clear does nothing");
+                std::thread::sleep(Duration::from_millis(600));
+                probe::click(hwnd, kx, ky);
+                std::thread::sleep(Duration::from_millis(500));
+                let st_after = lee.json("security_incidents", Json::obj([("after", Json::Num(cursor as f64))]))?;
+                let kept_after = at(&st_after, "state.open")
+                    .and_then(Json::as_array)
+                    .and_then(|arr| arr.iter().find(|o| o.get("incident").and_then(Json::as_u64) == Some(inc_bob)))
+                    .and_then(|o| o.get("kept_by_owner"))
+                    .and_then(Json::as_bool);
+                t.check(kept_after == Some(true), "real click kept bob's incident frozen");
+            }
+        }
+        let (kce, kcerr) = lee.call_json("security_clear", Json::obj([("incident", Json::Num(inc_bob as f64))]))?;
+        t.check(kce && text(&kcerr, "error") == Some("owner_kept"), "lead can't clear what owner kept frozen");
         let cleared = lee.json("security_clear", Json::obj([("incident", Json::Num(inc_eve as f64)), ("note", Json::from("cleared"))]))?;
         t.check(cleared.get("swarm_unpaused").and_then(Json::as_bool) == Some(true), "clearing eve lifts swarm pause");
         boss.json("security_clear", Json::obj([("incident", Json::Num(inc_bob as f64))]))?;

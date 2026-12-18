@@ -134,7 +134,7 @@ fn the_tooling_and_the_window_probe_keep_their_hands_off_too() {
     // What the probe may call is a list, so that a new import is a decision: every function
     // it declares from user32 and gdi32 is one of these.
     let allowed = [
-        "EnumWindows", "GetWindowThreadProcessId", "IsWindowVisible", "GetForegroundWindow", "PostMessageW", "GetClientRect", "GetDC", "ReleaseDC", "PrintWindow", "SetProcessDpiAwarenessContext",
+        "EnumWindows", "GetWindowThreadProcessId", "IsWindowVisible", "GetForegroundWindow", "PostMessageW", "GetWindowTextW", "GetClientRect", "GetDC", "ReleaseDC", "PrintWindow", "SetProcessDpiAwarenessContext",
         "CreateCompatibleDC", "CreateCompatibleBitmap", "SelectObject", "GetDIBits", "DeleteObject", "DeleteDC",
     ];
     // (Every line inside an `extern` block is read: a declaration is one line, `fn NAME(..);`,

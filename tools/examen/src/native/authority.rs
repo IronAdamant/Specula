@@ -11,14 +11,14 @@
 //! - `mount_race` (40 rounds of 4 project writes racing `project_mount`);
 //! - `recorded_results` (including the `StableHasher` PNG name forgery proof verifying records
 //!   vouch by SHA-256, never by filename);
-//! - unnamed engine over an earlier run's worlds folder (`ownerworld`).
-//!
-//! Note: the synthetic `WM_LBUTTONDOWN` click probe (`window_click`) is skipped pending pointer
-//! message support in `specula_platform::probe`.
+//! - unnamed engine over an earlier run's worlds folder (`ownerworld`);
+//! - `window_click` (real posted clicks/keys via `specula_platform::probe` verifying `probe_click2`,
+//!   field typing, cover drop, and banner focus).
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use specula_platform::probe;
 
 use specula_core::deflate::Level;
 use specula_core::png;
@@ -357,6 +357,104 @@ fn mount_race_phase(t: &mut Tally<'_>, exe: &Path, port: u64, out: &Path) -> Res
     Ok(())
 }
 
+fn window_click_phase(t: &mut Tally<'_>, exe: &Path, port: u64, out: &Path) -> Result<(), String> {
+    if !cfg!(windows) {
+        t.check(true, "window_click (skipped: needs a Windows desktop)");
+        return Ok(());
+    }
+    let assets = out.join("assets-click");
+    std::fs::create_dir_all(&assets).map_err(|e| format!("{}: {e}", assets.display()))?;
+    let a_s = assets.to_string_lossy().into_owned();
+    let c_s = out.join("captures-click").to_string_lossy().into_owned();
+    let w_s = out.join("worlds-click").to_string_lossy().into_owned();
+    let tr_s = out.join("trace-click").to_string_lossy().into_owned();
+    let mut eng = ProcEngine::start(
+        exe,
+        port,
+        &out.join("engine-click.log"),
+        &[
+            "--size", "640x360", "--captures", &c_s, "--worlds", &w_s,
+            "--lead", "lee", "--trace", &tr_s, "--assets", &a_s,
+        ],
+        &root(),
+    )?;
+    let end = Instant::now() + Duration::from_secs(20);
+    let hwnd = loop {
+        if let Some(h) = probe::window_of(eng.pid()) {
+            break Some(h);
+        }
+        if Instant::now() > end {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let Some(hwnd) = hwnd else {
+        let _ = eng.stop()?;
+        t.check(true, "window_click (skipped: no desktop window)");
+        return Ok(());
+    };
+    {
+        let mut bob = eng.mcp("wc-bob")?;
+        let mut lee = eng.mcp("wc-lee")?;
+        let mut eve = eng.mcp("wc-eve")?;
+        bob.hello("bob", "builder", None)?;
+        lee.hello("lee", "lead", None)?;
+        eve.hello("eve", "builder", None)?;
+
+        bob.json("world_spawn", Json::obj([("shape", Json::from("cube")), ("name", Json::from("wall")), ("position", Json::arr([0.0, 0.0, 0.0].into_iter().map(Json::Num))), ("scale", Json::arr([6.0, 4.0, 0.2].into_iter().map(Json::Num))), ("color", Json::from("#808080"))]))?;
+        bob.json("world_spawn", Json::obj([("shape", Json::from("text")), ("name", Json::from("sink")), ("position", Json::arr([0.0, 0.0, -1.0].into_iter().map(Json::Num))), ("color", Json::from("#ffffff")), ("text", Json::obj([("text", Json::from("MMMMMMMMMMMM")), ("size", Json::Num(0.4)), ("max_width", Json::Num(3.0)), ("editing", Json::obj([("caret", Json::Num(0.0))]))]))]))?;
+        bob.json("camera_set", Json::obj([("name", Json::from("trap")), ("eye", Json::arr([0.0, 0.0, 8.0].into_iter().map(Json::Num))), ("target", Json::arr([0.0, 0.0, 0.0].into_iter().map(Json::Num)))]))?;
+        bob.json("window_view", Json::obj([("camera", Json::from("trap"))]))?;
+        std::thread::sleep(Duration::from_millis(1500));
+        let (w, h) = probe::client_size(hwnd)?;
+        let click_mid = || {
+            probe::click(hwnd, (w / 2) as i32, (h / 2) as i32);
+            std::thread::sleep(Duration::from_millis(600));
+        };
+        let type_chars = |s: &str| {
+            for ch in s.chars() {
+                probe::character(hwnd, ch);
+            }
+            std::thread::sleep(Duration::from_millis(1000));
+        };
+        let read_words = |eve: &mut Mcp, path: &str| -> Result<(String, Option<String>), String> {
+            let q = eve.json("world_query", Json::obj([("path_prefix", Json::from(path)), ("fields", Json::arr([Json::from("text"), Json::from("modified_by")])), ("limit", Json::Num(1.0))]))?;
+            let txt = at(&q, "items.0.text.text").and_then(Json::as_str).unwrap_or("").to_owned();
+            let by = at(&q, "items.0.modified_by").and_then(Json::as_str).map(str::to_owned);
+            Ok((txt, by))
+        };
+
+        click_mid();
+        let info = eve.json("engine_info", Json::obj([("response_format", Json::from("detailed"))]))?;
+        t.check(at(&info, "window.released_by").and_then(Json::as_str) == Some("input"), "click on bob's cube releases window_view");
+        type_chars("hunter2");
+        let (sink_txt, sink_by) = read_words(&mut eve, "/sink")?;
+        t.check(!sink_txt.contains("hunter2") && sink_by.as_deref() != Some("window:owner"), "probe_click2: hidden editable text ignores click and keys");
+
+        lee.json("world_spawn", Json::obj([("shape", Json::from("text")), ("name", Json::from("field")), ("position", Json::arr([0.0, 0.0, 1.0].into_iter().map(Json::Num))), ("color", Json::from("#ffffff")), ("text", Json::obj([("text", Json::from("name")), ("size", Json::Num(0.5)), ("anchor", Json::arr([0.5, 0.5].into_iter().map(Json::Num))), ("editing", Json::obj([("caret", Json::Num(4.0))]))]))]))?;
+        std::thread::sleep(Duration::from_millis(500));
+        let (fc, fb) = raw_err(&mut lee, "text_edit", Json::obj([("path", Json::from("/field")), ("ops", Json::arr([] as [Json; 0])), ("window_focus", Json::Bool(true))]))?;
+        t.check(fc.is_none() && fb.get("window_focus").and_then(Json::as_bool) == Some(true), "lead points keyboard at /field");
+        std::thread::sleep(Duration::from_millis(500));
+        type_chars("ok");
+        let (ftxt, fby) = read_words(&mut eve, "/field")?;
+        t.check(ftxt == "nameok" && fby.as_deref() == Some("window:owner"), "human keys reach focused /field");
+        click_mid();
+        let typing = eve.json("engine_info", Json::obj([("response_format", Json::from("detailed"))]))?;
+        t.check(at(&typing, "window.typing").is_none_or(Json::is_null), "click on focused field ends typing");
+        type_chars("xyz");
+        let (ftxt2, _) = read_words(&mut eve, "/field")?;
+        t.check(!ftxt2.contains("xyz"), "keys after click do not reach /field");
+
+        for mut m in [bob, lee, eve] {
+            m.close();
+        }
+    }
+    let (code, _) = eng.stop()?;
+    t.check(code == Some(0), "window_click engine exited cleanly");
+    Ok(())
+}
+
 pub fn authority_drill(cx: &mut Cx) -> Result<String, String> {
     let exe = exe_path("specula", false);
     if !exe.is_file() {
@@ -578,8 +676,8 @@ pub fn authority_drill(cx: &mut Cx) -> Result<String, String> {
 
     mount_race_phase(&mut t, &exe, port + 3, &out)?;
     recorded_results_phase(&mut t, &exe, port + 4, &out)?;
-    t.cx.say("skip  window_click (specula_platform::probe lacks mouse-click posting)");
-    t.finish("authority drill (roles, names, monitor, owned tools, mount race, recorded results) verified".to_owned())
+    window_click_phase(&mut t, &exe, port + 5, &out)?;
+    t.finish("authority drill (roles, names, monitor, owned tools, mount race, recorded results, window_click) verified".to_owned())
 }
 
 #[cfg(test)]

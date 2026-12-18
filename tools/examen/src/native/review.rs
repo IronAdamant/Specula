@@ -1,11 +1,8 @@
 //! `review_queue_check`: live check of the review queue, critiques, three-way merges and task
 //! planning (`docs/design/REVIEW.md`), ported from `scripts/review_check.py`.
 //!
-//! Note on window mouse clicks: `specula_platform::probe` exposes `window_of`, `key`, `character`,
-//! and `shot` (no `PostMessageW` mouse-click helper yet). So the review-screen check verifies
-//! `sight_frame` occluders, `probe::shot` capture, initial focus on `rv_close`, and `F9` /
-//! `owner_closed`, and approves submission #1 via the reviewer role (explicitly logging the
-//! probe-API skip for the synthetic `WM_LBUTTONDOWN` click on `rv_approve`).
+//! Verifies the review queue end to end, including real window approval clicks on `rv_approve`
+//! via `specula_platform::probe::click`, initial focus on `rv_close`, and `F9` / `owner_closed`.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -463,6 +460,40 @@ pub fn review_check(cx: &mut Cx) -> Result<String, String> {
                     is_focused("rv_close") && !is_focused("rv_approve"),
                     "review screen opens with focus on Close, not Approve",
                 );
+                // Owner clicks Approve directly on the window (posted to hwnd, never moves cursor).
+                let approve_rect = widgets
+                    .iter()
+                    .find(|w| text(w, "id") == Some("rv_approve"))
+                    .and_then(|w| w.get("rect"))
+                    .and_then(Json::as_array);
+                if let Some(r) = approve_rect {
+                    let cx_p = (r.first().and_then(Json::as_f64).unwrap_or(0.0)
+                        + r.get(2).and_then(Json::as_f64).unwrap_or(0.0) / 2.0) as i32;
+                    let cy_p = (r.get(1).and_then(Json::as_f64).unwrap_or(0.0)
+                        + r.get(3).and_then(Json::as_f64).unwrap_or(0.0) / 2.0) as i32;
+                    probe::click(hwnd, cx_p, cy_p);
+                }
+                let decided_b1 = wait_for(Duration::from_secs(5), || {
+                    let s = rev.json("review_list", Json::obj([("id", Json::Num(subs[0] as f64))]))?;
+                    Ok((text(&s, "status") != Some("pending")).then_some(s))
+                })?;
+                let s1 = decided_b1.unwrap_or(Json::Null);
+                t.check(
+                    text(&s1, "status") == Some("approved")
+                        && text(&s1, "decision.by") == Some("window:owner"),
+                    "owner click approved b1 as window:owner",
+                );
+                t.check(
+                    at(&s1, "decision.promoted.moved").is_some(),
+                    "window approval promoted b1 into /world/props",
+                );
+                // Hasty second Enter must decide nothing new.
+                probe::key(hwnd, probe::ENTER, true);
+                std::thread::sleep(Duration::from_millis(50));
+                probe::key(hwnd, probe::ENTER, false);
+                std::thread::sleep(Duration::from_millis(800));
+                let s2_st = rev.json("review_list", Json::obj([("id", Json::Num(subs[1] as f64))]))?;
+                t.check(text(&s2_st, "status") == Some("pending"), "hasty second Enter decides nothing new");
                 // F9 toggles the review screen closed/open; agent can't reopen after owner closes.
                 probe::key(hwnd, (0x78, 0x43), true);
                 std::thread::sleep(Duration::from_millis(50));
@@ -474,15 +505,24 @@ pub fn review_check(cx: &mut Cx) -> Result<String, String> {
                 t.check(closed.is_some(), "F9 closes review screen");
                 let (oe, oerr) = lead.call_json("review_screen", Json::obj([("action", Json::from("open"))]))?;
                 t.check(oe && text(&oerr, "error") == Some("owner_closed"), "agent can't reopen after owner closed");
-                t.cx.say("skip  owner click on rv_approve (specula_platform::probe lacks mouse-click posting; approving b1 as reviewer)");
+                probe::key(hwnd, (0x78, 0x43), true);
+                std::thread::sleep(Duration::from_millis(50));
+                probe::key(hwnd, (0x78, 0x43), false);
+                let reopened = wait_for(Duration::from_secs(5), || {
+                    let s = lead.json("review_screen", Json::obj([] as [(&str, Json); 0]))?;
+                    Ok((s.get("open").and_then(Json::as_bool) == Some(true)).then_some(()))
+                })?;
+                t.check(reopened.is_some(), "F9 opens review screen again");
+                lead.json("review_screen", Json::obj([("action", Json::from("close"))]))?;
+            } else {
+                rev.json(
+                    "review_decide",
+                    Json::obj([
+                        ("ids", Json::arr([Json::Num(subs[0] as f64)])),
+                        ("verdict", Json::from("approve")),
+                    ]),
+                )?;
             }
-            rev.json(
-                "review_decide",
-                Json::obj([
-                    ("ids", Json::arr([Json::Num(subs[0] as f64)])),
-                    ("verdict", Json::from("approve")),
-                ]),
-            )?;
 
             // Batch approval; b3 refused while claimed.
             let br = rev.json(
