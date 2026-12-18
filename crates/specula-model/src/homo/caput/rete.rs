@@ -1,0 +1,2481 @@
+//! The head's grid (`rete`, a net) and its large forms (FORM_MEND 3.1 and 3.2).
+//!
+//! - **The grid is data.** Rows by height and columns round the head, a half built and mirrored,
+//!   quads only: [`COLS`] columns a half on the head, [`ROWS`] rows from the collar to the crown.
+//!   The neck's three rows keep the collar's [`HEAD_COLLAR_COLS`] columns; the head's extra
+//!   columns end in the band above the throat by three-into-one reductions ([`REDUCE`]), two
+//!   under the jaw and one on the nape.
+//! - **A vertex's place is a function of its row and column.** Each row has a height (a function
+//!   of the column) and each column an `x` on the face or an azimuth round the cranium; the point
+//!   is the base surface there plus features ([`Form::at`]), all placed and sized by the named
+//!   points of `facies`. No vertex is written by hand.
+//! - **Base:** each height's section is an egg ([`Form::section`]): a front quarter whose
+//!   squareness flattens the face into a front plane with a corner at the side, its widest point
+//!   behind the face, and a rounder back quarter; the midline's profile runs through the named
+//!   points of the midline.
+//! - **Features** ([`Form::features`]): the nose's wedge, the brow's ridge, the socket's hollow,
+//!   the cheekbone, the lips' barrel; then a fit ([`Fit`]), a smooth field that carries what is
+//!   left between the form and each named point to zero at the point and to nothing 26 mm away.
+//! - **The neck** keeps its measured girths; its rings sit over the spine (the neck's bone), a
+//!   little forward of it and more so as it rises, so that it leans forward and the jaw and the
+//!   back of the skull overhang it.
+//! - **The eye, the mouth, the nostril and the ear** keep their mechanisms (rings, the closed
+//!   pocket, the tags), seated on the grid's patches; the ear's plane lies back along the head.
+//!
+//! Every shaping amount here is an ESTIMATE of ours, set by looking at clay pictures of the head
+//! (`tests/homo_head.rs`, `render_multi_angle_head_captures`) and scaled by the person's own head
+//! height (`s`, 1.0 at a 230 mm head) or by named points; sizes and places are measured (the
+//! landmarks and `specula-corpus`).
+
+use super::*;
+
+/// Columns a half on the head (`0` front midline .. `COLS - 1` back midline): the face's columns
+/// `0..SIDE_C0`, the side's [`SIDE_N`] columns, the ring column [`RING_C`] where the face turns to
+/// the side, then the cranium's by azimuth.
+pub(super) const COLS: usize = 19;
+/// The side's columns (FORM_MEND 3.4, the lead's ruling of 2026-12-17): between the face's last
+/// column (9, through the zygion) and the ring column the side was one quad 35 to 55 mm wide on rows
+/// 4 to 8 mm apart, and each row brought its own feature's depth across it to the ear as a level
+/// band. Two columns stand there, placed by arc length, on one smooth surface of the side of their
+/// own ([`SideSurface`]) that carries no feature. Two and not one: the neck's reductions take the
+/// head's columns three into one, so a half has an even number of the head's intervals over the
+/// neck's ten (`16` or `18`, never `17`).
+const SIDE_C0: usize = 10;
+const SIDE_N: usize = 2;
+/// The ring column: the side at 99.5 % of the section's half-breadth, the ear's ring's front.
+const RING_C: usize = SIDE_C0 + SIDE_N;
+/// Rows from the collar (`0`) to the crown ring (`ROWS - 1`).
+pub(super) const ROWS: usize = 31;
+/// Rows that keep the collar's columns: the collar, the middle of the neck, the throat.
+const NECK_ROWS: usize = 3;
+const NECK_COLS: usize = HEAD_COLLAR_COLS;
+/// The neck's column azimuths (degrees, `0` front, `180` back): the torso's own, so the collar
+/// welds column to column (`forma.rs`).
+const NECK_AZ: [f64; NECK_COLS] = [0.0, 15.0, 29.0, 44.0, 60.0, 77.0, 92.0, 108.0, 126.0, 152.0, 180.0];
+/// For each of the neck's ten intervals, how many of the head's sixteen end in it: `1` is a plain
+/// quad, `3` a reduction (three quads into one: a top edge of four vertices, a bottom edge of two,
+/// two new vertices, four quads). Two under the jaw, one under the side's columns (the face's last
+/// column, the side's two and the ring over the neck's 77 to 92 degrees), one on the nape;
+/// `18 - 10 = 8` is even.
+const REDUCE: [usize; NECK_COLS - 1] = [1, 3, 1, 3, 1, 3, 1, 3, 1, 1];
+/// Columns placed by `x` across the face: the face's own `0..SIDE_C0` and the ring column, the
+/// eleven of [`Form::front_xs`] (its index `FRONT_COLS - 1` is the ring's).
+const FRONT_COLS: usize = 11;
+/// Azimuths of columns `RING_C + 1..COLS` round the cranium (degrees from the front).
+const BACK_AZ: [f64; COLS - RING_C - 1] = [100.0, 116.0, 131.0, 146.0, 162.0, 180.0];
+
+// Named rows (front heights in [`Form::row_front_y`]).
+const R_THROAT: usize = 2;
+const R_SUB: usize = 3;
+const R_MENTON: usize = 4;
+const R_POG: usize = 5;
+const R_SUBLAB: usize = 7;
+const R_LOWER: usize = 8;
+/// The rows through the middles of the lower and the upper lip's red (between their borders and
+/// the stomion): each lip a roll with a row along its fullest line.
+const R_LOWER_V: usize = 9;
+const R_STOM: usize = 10;
+const R_UPPER_V: usize = 11;
+const R_UPPER: usize = 12;
+/// The row halfway from the upper lip's border to the nose's base (the philtrum).
+const R_PHIL: usize = 13;
+const R_SUBNAS: usize = 14;
+/// Two rows under the nose's tip: the columella's front and the nostrils (a third of the way up
+/// to the tip), the lobule's underside and the wings' middle (two thirds).
+const R_NOS_LO: usize = 15;
+const R_NOS_HI: usize = 16;
+const R_TIP: usize = 17;
+/// The row through the cheek's apex and the column there; the row level with the zygion.
+const R_CHEEK: usize = 18;
+const R_CHEEK_C: usize = 7;
+const R_ZYG: usize = 19;
+const R_EYE_LO: usize = 20;
+const R_EYE: usize = 21;
+const R_EYE_UP: usize = 22;
+const R_SELLION: usize = 23;
+const R_ORBIT: usize = 24;
+const R_BROW: usize = 25;
+/// The forehead's first row.
+const R_FORE: usize = R_BROW + 1;
+/// The forehead's rows, shares of the way from the glabella up to the vertex. The first step is
+/// near the rows' spacing under the glabella (about a tenth) and each step is a little longer than
+/// the one before: rows that went from 8 mm apart under the glabella to 16 mm over it drew a level
+/// ridge across the forehead under subdivision (ESTIMATE of ours, by the turning map).
+const FORE_ROWS: [f64; ROWS - R_FORE] = [0.105, 0.24, 0.41, 0.62, 0.86];
+/// The front plane at the glabella (its share of the half-breadth and the squareness of its turn
+/// to the side: the brow's outer end lies on it within 3 mm), and over the dome: the plane narrows to
+/// `DOME_A` and its turn rounds to a circle's (2.0) by `DOME_AT` of the way up to the vertex, so
+/// that the forehead curves across evenly to the crown. A plane of 0.35 with a turn of 1.6 held up
+/// to the crown put the forehead's whole turn on one column each side, a stripe from the brow to the
+/// crown. ESTIMATES of ours, by the turning map.
+/// How far the temple's recess fades above the brow's outer end and below the zygion (m at a
+/// 230 mm head; ESTIMATE of ours, by the turning map).
+const TEMPLE_FADE: f64 = 0.025;
+/// The brow bar's reach above and below its height (m at a 230 mm head; ESTIMATE of ours).
+const BROW_BAR_W: f64 = 0.013;
+const GLAB_A: f64 = 0.35;
+const GLAB_PF: f64 = 1.6;
+const DOME_A: f64 = 0.10;
+const DOME_AT: f64 = 0.25;
+/// The eye's patch: columns `EYE_C0..=EYE_C1`, rows `R_EYE_LO..=R_EYE_UP` (a ring of 12).
+const EYE_C0: usize = 3;
+const EYE_C1: usize = 7;
+/// The ear's patch: columns `EAR_C0..=EAR_C1`, rows `EAR_R0..=EAR_R1` (a ring of 20).
+const EAR_C0: usize = RING_C;
+const EAR_C1: usize = RING_C + 2;
+const EAR_R0: usize = R_PHIL;
+const EAR_R1: usize = R_EYE;
+/// The mouth's corner column on the stomion row.
+const CORNER_C: usize = 4;
+
+/// The lips' middle rows, a share of the way from the seam to each lip's border; each lip row's
+/// height above or below the seam at columns `0..=CORNER_C`, a share of its height on the midline
+/// (the upper border's second column the bow's peak); and each lip's roll, its height in front of
+/// the midline's profile (m at a 230 mm head) and its reach (of the lip's height). ESTIMATES of
+/// ours, set by looking at the clay pictures beside the reference heads.
+const LIP_V_AT: f64 = 0.5;
+/// The section's planes at the menton and the pogonion (see `Form::new`; ESTIMATES of ours).
+const CHIN_A: f64 = 0.05;
+const CHIN_C: f64 = 0.80;
+const CHIN_PF: f64 = 3.0;
+/// The masseter's swell: its height (a share of the way from the stomion up to the ear's lobe),
+/// its place in depth (a share from the gonion forward to the zygion), how far it stands out and
+/// its reach in depth and in height (m at a 230 mm head). ESTIMATES of ours.
+const MASS_Y: f64 = 0.45;
+const MASS_Z: f64 = 0.35;
+const MASS_X: f64 = 0.0030;
+const MASS_RZ: f64 = 0.024;
+const MASS_RY: f64 = 0.030;
+const LIP_UP_TAPER: [f64; CORNER_C + 1] = [1.0, 1.12, 0.92, 0.62, 0.18];
+const LIP_UPV_TAPER: [f64; CORNER_C + 1] = [1.0, 1.0, 0.88, 0.60, 0.18];
+const LIP_LO_TAPER: [f64; CORNER_C + 1] = [1.0, 0.98, 0.88, 0.62, 0.18];
+const LIP_UP_ROLL: f64 = 0.0025;
+const LIP_LO_ROLL: f64 = 0.0022;
+const LIP_ROLL_W: f64 = 0.45;
+
+/// The nose's shares (FORM_MEND 3.2; every one an ESTIMATE of ours, set by looking at the clay
+/// pictures beside the reference heads): the two rows under the tip, a share of the tip's rise
+/// above the subnasale.
+const NOS_LO_AT: f64 = 0.35;
+const NOS_HI_AT: f64 = 0.70;
+/// The columns at the nose's rows, shares of the wing's half-breadth (column 3 is the wing's
+/// landmark itself).
+const NOSE_COL1: f64 = 0.22;
+const NOSE_COL2: f64 = 0.62;
+/// The face beside the nose falls back by this share of the tip's protrusion.
+const RECESS: f64 = 0.30;
+/// The soft maximum's width where the nose meets the face (m at a 230 mm head).
+const NOSE_SOFT: f64 = 0.0015;
+/// The lobule: its depth (share of the protrusion), half-width (of the wing's half-breadth) and
+/// reach below and above the tip (of the tip's rise).
+const LOB_RZ: f64 = 0.42;
+const LOB_RX: f64 = 0.62;
+const LOB_RY_DOWN: f64 = 0.80;
+const LOB_RY_UP: f64 = 0.60;
+/// The columella: its length (of the rise), half-width (of the wing's half-breadth) and how far
+/// forward it reaches (of the protrusion).
+const COL_LEN: f64 = 0.50;
+const COL_W: f64 = 0.20;
+const COL_REACH: f64 = 0.85;
+/// The wing, seen from above an ellipse at each height whose outer end is the wing's widest point
+/// (`nose.ala`): its centre across and its half-width at its fullest (of the wing's half-breadth
+/// `A`), its fullest height and its reach below and above (of the rise `H`), and in depth its
+/// centre behind the landmark and its half-depth at the subnasale and at the tip's height (of the
+/// protrusion `P`), so that it leans forward as it rises into the lobule.
+const WING_XC: f64 = 0.40;
+const WING_RX: f64 = 0.63;
+const WING_Y: f64 = 0.15;
+const WING_RY_DOWN: f64 = 0.30;
+const WING_RY_UP: f64 = 0.75;
+const WING_ZC: f64 = 0.14;
+const WING_ZC_RISE: f64 = 0.20;
+const WING_RZ: f64 = 0.55;
+const WING_RZ_RISE: f64 = 0.55;
+/// The groove where the wing meets the cheek (the alar crease): the face's column there at the
+/// nose's rows (of `A`), the ring it follows round the wing ([`Form::wing_ring`], 1 on the
+/// outline), its width on that ring and its depth (of `P`).
+const CREASE_X: f64 = 1.20;
+const CREASE_AT: f64 = 1.15;
+const CREASE_W: f64 = 0.25;
+const CREASE_D: f64 = 0.20;
+
+/// The number of quads of the open `+X` half (no neck cap), counted from the grid's data.
+pub(super) const fn open_half_quads() -> usize {
+    let mut reduce = 0;
+    let mut i = 0;
+    while i < NECK_COLS - 1 {
+        reduce += if REDUCE[i] == 3 { 4 } else { 1 };
+        i += 1;
+    }
+    let neck = (NECK_ROWS - 1) * (NECK_COLS - 1);
+    let patches = (EYE_C1 - EYE_C0) * (R_EYE_UP - R_EYE_LO) + (EAR_C1 - EAR_C0) * (EAR_R1 - EAR_R0) + 1;
+    let head = (ROWS - 1 - NECK_ROWS) * (COLS - 1) - patches;
+    let crown = COLS - 3;
+    let eye_ring = 2 * ((EYE_C1 - EYE_C0) + (R_EYE_UP - R_EYE_LO));
+    let eye = eye_ring * 4 + eye_ring / 2;
+    let ear_ring = 2 * ((EAR_C1 - EAR_C0) + (EAR_R1 - EAR_R0));
+    let ear = ear_ring * 4 + (EAR_C1 - EAR_C0) * (EAR_R1 - EAR_R0);
+    let nostril = 9;
+    let mouth = 2 * CORNER_C * 3 + CORNER_C;
+    neck + reduce + head + crown + eye + ear + nostril + mouth
+}
+
+/// Quads of the neck's bottom cap on a closed head's `+X` half.
+pub(super) const NECK_CAP_QUADS: usize = NECK_COLS - 3;
+
+/// The grid vertices that carry a feature's own form and that the cage's fairing holds still, by
+/// zone; `None` is plain skin (the forehead, the temple, the cheek, the jaw's side and its
+/// underside, the throat, the scalp, behind the ear and the nape). `r` is the grid's row
+/// and `c` its column on the `+X` half (on the neck's rows, `r < 3`, the neck's own column). Each
+/// zone is told by rows and columns (FORM_MEND 3.4, "plain skin carries no form narrower than six
+/// rings"):
+///
+/// - `"neck"`: the collar (welded to the torso column to column) and the middle of the neck (its
+///   measured girth): rows 0 and 1.
+/// - `"eye"`: the opening's ring (columns 3 to 7 on rows 20 and 22, the canthi on row 21) and the
+///   upper lid's shell on the ball (row 23, columns 4 to 6).
+/// - `"nose"`: its base, the nostrils' rows and its tip with the wing and its crease (rows 14 to 17,
+///   columns 0 to 4), its bridge and sides from the tip up to the sellion (rows 18 to 23, columns 0
+///   to 2) and its root under the glabella (row 24, columns 0 and 1).
+/// - `"lips"`: the sublabial row up to the philtrum (rows 7 to 13, columns 0 to 4) and the mouth's
+///   corner fan, the column outside the corner on the lips' rows (rows 8 to 12, column 5).
+/// - `"chin"`: the chin's breadth from the menton up to the sublabial row (rows 4 to 6, columns 0
+///   to 3; its middle, its side and its lower border are pinned landmarks).
+/// - `"ear"`: the ear's ring (rows 13 to 21, columns 12 to 14).
+/// - `"jaw"`: the jaw's lower border from the chin's side back to its angle (row 4, columns 4 to
+///   12, the gonion pinned at 12) and the submental row under it (row 3, columns 0 to 12): a turn
+///   from the jaw's side to its underside over these two rows, laid so on purpose (the submental
+///   row tucked 55 % of the way to the throat). Faired as skin, the submental row asked 1.5 to 2.8
+///   mm (past the bound) and the jaw's angle lost a tenth of its height in two passes.
+/// - `"pin"`: every other grid vertex a landmark is pinned to (the glabella, the brow's inner end
+///   and peak, the orbit's rim).
+/// - `"landmark"`: the grid vertices laid on a named point's column at its row that are not pinned
+///   (the brow's outer end, the cheek's apex, the zygion): the landmarks the head is measured at
+///   (two passes took the anime head's brow's outer end to 1.998 mm from its point, the limit 2).
+pub fn cage_zone(r: usize, c: usize) -> Option<&'static str> {
+    if r < R_THROAT {
+        return Some("neck");
+    }
+    if r < NECK_ROWS {
+        return None;
+    }
+    let eye_ring = ((r == R_EYE_LO || r == R_EYE_UP) && (EYE_C0..=EYE_C1).contains(&c)) || (r == R_EYE && (EYE_C0..=EYE_C1).contains(&c));
+    let lid = r == R_SELLION && (EYE_C0 + 1..EYE_C1).contains(&c);
+    if eye_ring || lid {
+        return Some("eye");
+    }
+    if (EAR_R0..=EAR_R1).contains(&r) && (EAR_C0..=EAR_C1).contains(&c) {
+        return Some("ear");
+    }
+    // Column 4 on the nose's rows is the wing's crease (`CREASE_X`).
+    let nose = ((R_SUBNAS..=R_TIP).contains(&r) && c <= 4) || ((R_CHEEK..=R_SELLION).contains(&r) && c <= 2) || (r == R_ORBIT && c <= 1);
+    if nose {
+        return Some("nose");
+    }
+    if ((R_SUBLAB..=R_PHIL).contains(&r) && c <= CORNER_C) || ((R_LOWER..=R_UPPER).contains(&r) && c == CORNER_C + 1) {
+        return Some("lips");
+    }
+    if (R_MENTON..R_SUBLAB).contains(&r) && c < CORNER_C {
+        return Some("chin");
+    }
+    if (r == R_SUB && c <= RING_C) || (r == R_MENTON && (CORNER_C..=RING_C).contains(&c)) {
+        return Some("jaw");
+    }
+    if [(R_BROW, 0), (R_BROW, 1), (R_BROW, 5), (R_ORBIT, 5)].contains(&(r, c)) {
+        return Some("pin");
+    }
+    if [(R_BROW, 8), (R_CHEEK, R_CHEEK_C), (R_ZYG, 9)].contains(&(r, c)) {
+        return Some("landmark");
+    }
+    None
+}
+
+/// The cage's fairing (FORM_MEND 3.4, the lead's ruling of 2026-12-17): each vertex of plain skin
+/// moves along its normal this share of the way to the cubic through its four neighbours. On even
+/// spacing that is the filter `(-1, 4, 10, 4, -1) / 16`: it takes out a zigzag from one ring to the
+/// next whole, a quarter of a form four rings wide, a sixteenth of one six rings wide.
+const FAIR_SHARE: f64 = 0.375;
+/// Passes of the fairing, each along the columns and then along the rows (ESTIMATE of ours, by the
+/// cage probe's counts: `tests/cage_probe.rs`).
+pub(super) const FAIR_PASSES: usize = 2;
+/// No vertex moves more than this in all (m at a 230 mm head; ESTIMATE of ours): one that asks
+/// for more is not a zigzag but a step with a cause of its own, and is held where the form put it
+/// and listed ([`cage_fair_steps`](super::cage_fair_steps)).
+const FAIR_BOUND: f64 = 0.0015;
+
+fn cross(a: D3, b: D3) -> D3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// Whether the grid has a vertex at `(r, c)` (none inside the eye's or the ear's ring).
+fn grid_has(r: usize, c: usize) -> bool {
+    if r < NECK_ROWS {
+        return c < NECK_COLS;
+    }
+    let eye = r == R_EYE && c > EYE_C0 && c < EYE_C1;
+    let ear = r > EAR_R0 && r < EAR_R1 && c > EAR_C0 && c < EAR_C1;
+    c < COLS && !eye && !ear
+}
+
+/// Whether the fairing's lines run through `(r, c)`: a grid vertex that is not a feature's own
+/// (the eye's, the nose's, the lips', the chin's, the jaw's border, the ear's ring). A feature's vertices carry form
+/// narrower than six rings that changes from one of the feature's rows to the next (the wing at
+/// column 3 stands 99.4, 103.9, 97.1 and 101.2 mm forward on rows 14 to 17, the crease beside it
+/// 98.6, 97.1, 99.7 and 101.4 mm): a cubic that reaches into them carries that change onto the
+/// skin beside them (with them as neighbours one pass took column 5's curvature on those rows
+/// from 66, -6, -8 /m to 59, -78, 77 /m, a zigzag it did not have). So a line ends at a feature as
+/// at an opening; the pins, the landmarks' vertices and the neck's held rows take part as
+/// neighbours.
+fn on_line(r: usize, c: usize) -> bool {
+    grid_has(r, c) && !matches!(cage_zone(r, c), Some("eye" | "nose" | "lips" | "chin" | "jaw" | "ear"))
+}
+
+/// The point of a head column on a neck row, given the grid as it stands, the row and the column.
+type NeckLine<'a> = &'a dyn Fn(&[Vec<D3>], usize, usize) -> D3;
+
+/// The grid's lines for the fairing: the neck's columns under the head's ([`REDUCE`]) and the
+/// places a head column's line passes on the neck's rows where it has no vertex there.
+struct FairLines<'a> {
+    head_of_neck: [usize; NECK_COLS],
+    /// The point of the head's column `c` on the neck's row `r` (the grid as it stands).
+    neck_line: NeckLine<'a>,
+}
+
+impl FairLines<'_> {
+    /// The point `k` steps from `(r, c)` along its column (`vertical`) or along its row; `None`
+    /// where the line ends (past the crown ring or the collar, into the eye's or the ear's
+    /// opening, or at a feature's own vertex: [`on_line`]). Across a midline a row's points are the mirror's; a head column's line runs on
+    /// down the neck's rows through the neck's own vertex where the column ends in one and
+    /// otherwise through the point of the neck's ring at its share of the reduction
+    /// (`neck_line`); a neck column's line runs on up the head's column it ends in.
+    fn at(&self, g: &[Vec<D3>], r: usize, c: usize, k: isize, vertical: bool) -> Option<D3> {
+        if vertical {
+            let rr = r as isize + k;
+            if rr < 0 || rr >= ROWS as isize {
+                return None;
+            }
+            let rr = rr as usize;
+            return match (r < NECK_ROWS, rr < NECK_ROWS) {
+                (true, true) => Some(g[rr][c]),
+                (true, false) => {
+                    let h = self.head_of_neck[c];
+                    on_line(rr, h).then(|| g[rr][h])
+                }
+                (false, true) => Some((self.neck_line)(g, rr, c)),
+                (false, false) => on_line(rr, c).then(|| g[rr][c]),
+            };
+        }
+        let n = if r < NECK_ROWS { NECK_COLS } else { COLS } as isize;
+        let cc = c as isize + k;
+        let (cc, mirror) = if cc < 0 {
+            (-cc, true)
+        } else if cc >= n {
+            (2 * (n - 1) - cc, true)
+        } else {
+            (cc, false)
+        };
+        let cc = cc as usize;
+        if !on_line(r, cc) {
+            return None;
+        }
+        let p = g[r][cc];
+        Some(if mirror { [-p[0], p[1], p[2]] } else { p })
+    }
+
+    /// The surface's unit normal at `(r, c)` from its neighbours along its column and its row (one
+    /// side where the line ends); `None` where either line has no neighbour.
+    fn normal(&self, g: &[Vec<D3>], r: usize, c: usize) -> Option<D3> {
+        let p = g[r][c];
+        let tangent = |vertical: bool| -> Option<D3> {
+            match (self.at(g, r, c, -1, vertical), self.at(g, r, c, 1, vertical)) {
+                (Some(a), Some(b)) => Some(sub(b, a)),
+                (None, Some(b)) => Some(sub(b, p)),
+                (Some(a), None) => Some(sub(p, a)),
+                (None, None) => None,
+            }
+        };
+        let n = cross(tangent(true)?, tangent(false)?);
+        let l = norm(n);
+        (l > 1e-12).then(|| scale(n, 1.0 / l))
+    }
+}
+
+/// The cubic through four points (two before the vertex, two after) at their arc lengths `ts`
+/// from it (negative before), at the vertex: Lagrange's form.
+fn cubic_at_zero(pts: [D3; 4], ts: [f64; 4]) -> D3 {
+    let mut q = [0.0; 3];
+    for (i, (ti, pi)) in ts.iter().zip(pts.iter()).enumerate() {
+        let mut w = 1.0;
+        for (j, tj) in ts.iter().enumerate() {
+            if j != i {
+                w *= -tj / (ti - tj);
+            }
+        }
+        q = add(q, scale(*pi, w));
+    }
+    q
+}
+
+/// The cage's fairing (FORM_MEND 3.4, the lead's ruling of 2026-12-17: "plain skin carries no form
+/// narrower than six rings"), the last step of laying the grid. In each of `passes`, every vertex of
+/// plain skin ([`cage_zone`]) moves along its normal [`FAIR_SHARE`] of the way to the cubic through
+/// its four neighbours by arc length, first along its column and then along its row; every move
+/// of a sweep is computed from the places before it, and a held vertex takes part as a neighbour
+/// and does not move, except a feature's own vertex ([`on_line`]). A vertex whose line has no
+/// second neighbour on a side (by the crown ring, the collar, the eye's and the ear's openings, a
+/// feature) takes no move along that line. The half is faired
+/// with its mirror as the neighbours across each midline, so the whole head is faired mirrored. A
+/// vertex that would move more than `bound` in all is put back where the form put it and held, the
+/// fairing is done again, and the vertex is returned with its row, its column and the move it asked
+/// for (m), in the order found.
+fn fair_grid(gpos: &mut [Vec<D3>], passes: usize, bound: f64, lines: &FairLines) -> Vec<(usize, usize, f64)> {
+    let orig: Vec<Vec<D3>> = gpos.to_vec();
+    let mut steps: Vec<(usize, usize, f64)> = Vec::new();
+    loop {
+        let mut g = orig.clone();
+        let free = |r: usize, c: usize| grid_has(r, c) && cage_zone(r, c).is_none() && !steps.iter().any(|s| (s.0, s.1) == (r, c));
+        for _ in 0..passes {
+            for vertical in [true, false] {
+                let old = g.clone();
+                for (r, row) in g.iter_mut().enumerate() {
+                    for (c, slot) in row.iter_mut().enumerate() {
+                        if !free(r, c) {
+                            continue;
+                        }
+                        let at = |k: isize| lines.at(&old, r, c, k, vertical);
+                        let (Some(a2), Some(a1), Some(b1), Some(b2)) = (at(-2), at(-1), at(1), at(2)) else {
+                            continue;
+                        };
+                        let Some(n) = lines.normal(&old, r, c) else {
+                            continue;
+                        };
+                        let p = old[r][c];
+                        let ta1 = -norm(sub(p, a1));
+                        let tb1 = norm(sub(b1, p));
+                        let ts = [ta1 - norm(sub(a1, a2)), ta1, tb1, tb1 + norm(sub(b2, b1))];
+                        let q = cubic_at_zero([a2, a1, b1, b2], ts);
+                        let mut np = add(p, scale(n, FAIR_SHARE * dot(sub(q, p), n)));
+                        if c == 0 || c + 1 == old[r].len() {
+                            np[0] = 0.0;
+                        }
+                        *slot = np;
+                    }
+                }
+            }
+        }
+        let mut found: Vec<(usize, usize, f64)> = Vec::new();
+        for (r, row) in g.iter().enumerate() {
+            for (c, p) in row.iter().enumerate() {
+                let moved = norm(sub(*p, orig[r][c]));
+                if free(r, c) && moved > bound {
+                    found.push((r, c, moved));
+                }
+            }
+        }
+        if !found.is_empty() {
+            steps.extend(found);
+        } else {
+            for (dst, src) in gpos.iter_mut().zip(g) {
+                *dst = src;
+            }
+            return steps;
+        }
+    }
+}
+
+// =================================================================================================
+// Small numeric helpers
+
+#[inline]
+fn pw(v: f64, p: f64) -> f64 {
+    if v <= 1e-12 { 0.0 } else { dmath::exp_f64(dmath::ln_f64(v) * p) }
+}
+
+#[inline]
+fn smooth(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn gauss(t: f64) -> f64 {
+    dmath::exp_f64(-t * t)
+}
+
+#[inline]
+fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+/// The parameter `u` in `0..1` at which the path `at(u)` has gone the share `t` of its length,
+/// measured over `steps` chords.
+fn arc_share(at: &impl Fn(f64) -> D3, t: f64, steps: usize) -> f64 {
+    let mut lens = Vec::with_capacity(steps + 1);
+    lens.push(0.0);
+    let mut prev = at(0.0);
+    for i in 1..=steps {
+        let p = at(i as f64 / steps as f64);
+        lens.push(lens[i - 1] + norm(sub(p, prev)));
+        prev = p;
+    }
+    let goal = t.clamp(0.0, 1.0) * lens[steps];
+    for i in 1..=steps {
+        if lens[i] >= goal {
+            let span = (lens[i] - lens[i - 1]).max(1e-12);
+            return ((i - 1) as f64 + ((goal - lens[i - 1]) / span).clamp(0.0, 1.0)) / steps as f64;
+        }
+    }
+    1.0
+}
+
+/// A soft maximum of `a` and `b`, rounded over a width `k` (`max` when they are far apart).
+#[inline]
+fn smax(a: f64, b: f64, k: f64) -> f64 {
+    0.5 * (a + b + ((a - b) * (a - b) + k * k).sqrt())
+}
+
+/// A monotone piecewise-cubic curve through knots (Fritsch-Carlson tangents: no overshoot
+/// between knots), held level outside them. A curve made by [`Curve::level`] also arrives at its
+/// end knots level, so that it runs on past them with no corner: a section's curve that met its
+/// last knot sloping and was held level above it drew a level crease round the whole head there.
+struct Curve {
+    k: Vec<(f64, f64)>,
+    level_ends: bool,
+}
+
+impl Curve {
+    /// A curve whose ends are level (zero slope at its first and last knots).
+    fn level(k: Vec<(f64, f64)>) -> Curve {
+        let mut c = Curve::new(k);
+        c.level_ends = true;
+        c
+    }
+
+    fn new(mut k: Vec<(f64, f64)>) -> Curve {
+        k.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut out: Vec<(f64, f64)> = Vec::with_capacity(k.len());
+        for p in k {
+            match out.last() {
+                Some(l) if p.0 - l.0 < 1e-6 => {}
+                _ => out.push(p),
+            }
+        }
+        Curve { k: out, level_ends: false }
+    }
+
+    fn at(&self, x: f64) -> f64 {
+        let k = &self.k;
+        let n = k.len();
+        if n == 1 || x <= k[0].0 {
+            return k[0].1;
+        }
+        if x >= k[n - 1].0 {
+            return k[n - 1].1;
+        }
+        let d = |i: usize| (k[i + 1].1 - k[i].1) / (k[i + 1].0 - k[i].0);
+        let level = self.level_ends;
+        let m = |i: usize| -> f64 {
+            if level && (i == 0 || i == n - 1) {
+                0.0
+            } else if i == 0 {
+                d(0)
+            } else if i == n - 1 {
+                d(n - 2)
+            } else {
+                let (a, b) = (d(i - 1), d(i));
+                if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) }
+            }
+        };
+        let mut i = 0;
+        while i + 2 < n && x > k[i + 1].0 {
+            i += 1;
+        }
+        let h = k[i + 1].0 - k[i].0;
+        let t = (x - k[i].0) / h;
+        let (t2, t3) = (t * t, t * t * t);
+        (2.0 * t3 - 3.0 * t2 + 1.0) * k[i].1 + (t3 - 2.0 * t2 + t) * h * m(i) + (-2.0 * t3 + 3.0 * t2) * k[i + 1].1 + (t3 - t2) * h * m(i + 1)
+    }
+}
+
+/// One height's section: the widest half-breadth `w` at depth `zs`, the front at `zf`, the back
+/// at `zb`. The front quarter is the face's planes: a front plane across `a` of the half-breadth
+/// that falls back by `c` of the depth at its edge, then a turn to the side of squareness `pf`;
+/// the back quarter is a superellipse of squareness `pb`.
+#[derive(Clone, Copy)]
+struct Section {
+    w: f64,
+    zs: f64,
+    zf: f64,
+    zb: f64,
+    a: f64,
+    c: f64,
+    pf: f64,
+    pb: f64,
+}
+
+impl Section {
+    /// The front quarter's depth at half-breadth `x`: `zs + (zf - zs) g(x / w)` with
+    /// `g(u) = (1 - c u^2) (1 - v^pf)^(1 / pf)`, `v = max(0, (u - a) / (1 - a))`; smooth across the
+    /// plane's edge (`v = 0`) and upright at the side (`u = 1`), where the back quarter meets it.
+    /// Where `pf` is under 2 the turn's curvature grows as `v^(pf - 2)` at the plane's edge, so the
+    /// whole turn falls on one column: the dome rounds it off above the glabella
+    /// ([`Form::section`], [`DOME_AT`]).
+    fn front_z(&self, x: f64) -> f64 {
+        let u = (x / self.w.max(1e-4)).clamp(0.0, 1.0);
+        let v = ((u - self.a) / (1.0 - self.a)).max(0.0);
+        let g = (1.0 - self.c * u * u) * pw(1.0 - pw(v, self.pf), 1.0 / self.pf);
+        self.zs + (self.zf - self.zs) * g
+    }
+}
+
+/// A named point within this of the midplane (m) is taken to lie on it: the fit gives it no
+/// mirror image (a point and its image a hair apart would make the fit's matrix singular).
+/// The points off the midline lie 17 mm or more from it.
+const MIDLINE_EPS: f64 = 1e-4;
+
+/// The fit: a compactly supported radial field (Wendland's C2 function) through the residuals
+/// between the form and the named points, exact at each point and nothing past `radius`.
+#[derive(Clone)]
+pub(super) struct Fit {
+    centres: Vec<D3>,
+    coef: Vec<D3>,
+    radius: f64,
+}
+
+impl Fit {
+    fn kernel(r: f64) -> f64 {
+        if r >= 1.0 {
+            0.0
+        } else {
+            let a = 1.0 - r;
+            a * a * a * a * (4.0 * r + 1.0)
+        }
+    }
+
+    fn solve(centres: Vec<D3>, residuals: &[D3], radius: f64) -> Fit {
+        let n = centres.len();
+        let mut a = vec![vec![0.0f64; n + 3]; n];
+        for i in 0..n {
+            for j in 0..n {
+                a[i][j] = Fit::kernel(norm(sub(centres[i], centres[j])) / radius);
+            }
+            for k in 0..3 {
+                a[i][n + k] = residuals[i][k];
+            }
+        }
+        // Gauss-Jordan elimination with partial pivoting (the matrix is positive definite).
+        for col in 0..n {
+            let mut piv = col;
+            for r in col + 1..n {
+                if a[r][col].abs() > a[piv][col].abs() {
+                    piv = r;
+                }
+            }
+            a.swap(col, piv);
+            let d = a[col][col];
+            if d.abs() < 1e-12 {
+                continue;
+            }
+            for v in a[col].iter_mut() {
+                *v /= d;
+            }
+            let row = a[col].clone();
+            for (r, line) in a.iter_mut().enumerate() {
+                if r != col {
+                    let f = line[col];
+                    if f != 0.0 {
+                        for (v, &rv) in line.iter_mut().zip(&row) {
+                            *v -= f * rv;
+                        }
+                    }
+                }
+            }
+        }
+        let coef = a.iter().map(|line| [line[n], line[n + 1], line[n + 2]]).collect();
+        Fit { centres, coef, radius }
+    }
+
+    fn at(&self, p: D3) -> D3 {
+        let mut out = [0.0; 3];
+        for (c, k) in self.centres.iter().zip(&self.coef) {
+            let w = Fit::kernel(norm(sub(p, *c)) / self.radius);
+            if w > 0.0 {
+                for i in 0..3 {
+                    out[i] += w * k[i];
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The side of the face's own surface (FORM_MEND 3.4), on which the side's columns lie: the
+/// half-breadth `x` as one polynomial of height and depth, cubic in height and quadratic in depth
+/// (twelve numbers), fitted by weighted least squares through the zygion, the gonion and the ear's
+/// front edge (the tragion), each held at [`SIDE_PIN_W`] times a grid vertex's weight, and through
+/// the face's last column and the ring column of every row from the jaw's angle up past the temple
+/// (the temple has no named point: its rows lay it). A polynomial this low cannot carry one row's
+/// depth (a socket's, a cheekbone's, a brow's, a mouth's): what the fit takes of a row's feature it
+/// spreads over the whole side, and no row's own section curve enters it.
+struct SideSurface {
+    c: [f64; 12],
+    y0: f64,
+    ys: f64,
+    z0: f64,
+    zs: f64,
+}
+
+/// A named point's weight in the side's fit, against a grid vertex's 1 (ESTIMATE of ours).
+const SIDE_PIN_W: f64 = 8.0;
+/// Above the temple's recess (the brow's outer end's height and [`TEMPLE_FADE`]) the side's columns
+/// hand over to the form, placed by arc between their neighbours on the dome, which carries no
+/// feature there, over this height (m at a 230 mm head; ESTIMATE of ours): the dome narrows to the
+/// crown faster than a cubic in height follows.
+const SIDE_TOP_FADE: f64 = 0.015;
+
+impl SideSurface {
+    fn basis(&self, y: f64, z: f64) -> [f64; 12] {
+        let (u, v) = ((y - self.y0) / self.ys, (z - self.z0) / self.zs);
+        let us = [1.0, u, u * u, u * u * u];
+        let vs = [1.0, v, v * v];
+        let mut b = [0.0; 12];
+        for (i, &ui) in us.iter().enumerate() {
+            for (j, &vj) in vs.iter().enumerate() {
+                b[3 * i + j] = ui * vj;
+            }
+        }
+        b
+    }
+
+    fn x(&self, y: f64, z: f64) -> f64 {
+        self.basis(y, z).iter().zip(&self.c).map(|(b, c)| b * c).sum()
+    }
+
+    /// Fits the surface to `(y, z, x, weight)` samples over heights `y0 +- ys`, depths from `z0` in
+    /// units of `zs`.
+    fn fit(samples: &[(f64, f64, f64, f64)], y0: f64, ys: f64, z0: f64, zs: f64) -> SideSurface {
+        let mut s = SideSurface { c: [0.0; 12], y0, ys: ys.max(1e-3), z0, zs: zs.max(1e-3) };
+        // The normal equations, solved by Gauss-Jordan elimination with partial pivoting.
+        let mut a = [[0.0f64; 13]; 12];
+        for &(y, z, x, w) in samples {
+            let b = s.basis(y, z);
+            for i in 0..12 {
+                for j in 0..12 {
+                    a[i][j] += w * b[i] * b[j];
+                }
+                a[i][12] += w * b[i] * x;
+            }
+        }
+        for col in 0..12 {
+            let mut piv = col;
+            for r in col + 1..12 {
+                if a[r][col].abs() > a[piv][col].abs() {
+                    piv = r;
+                }
+            }
+            a.swap(col, piv);
+            let d = a[col][col];
+            if d.abs() < 1e-15 {
+                continue;
+            }
+            for v in a[col].iter_mut() {
+                *v /= d;
+            }
+            let row = a[col];
+            for (r, line) in a.iter_mut().enumerate() {
+                if r != col {
+                    let f = line[col];
+                    if f != 0.0 {
+                        for (v, &rv) in line.iter_mut().zip(&row) {
+                            *v -= f * rv;
+                        }
+                    }
+                }
+            }
+        }
+        for (k, line) in a.iter().enumerate() {
+            s.c[k] = line[12];
+        }
+        s
+    }
+}
+
+/// The head's form: the named points it is placed by and the curves of its sections.
+struct Form {
+    /// Head height scale (1.0 at a 230 mm head).
+    s: f64,
+    head_rx: f64,
+    vert_y: f64,
+    glab: D3,
+    sellion: D3,
+    tip: D3,
+    subnas: D3,
+    m_up: D3,
+    stom: D3,
+    m_lo: D3,
+    sublab: D3,
+    pog: D3,
+    menton: D3,
+    corner: D3,
+    chin_side: D3,
+    ala: D3,
+    gonion: D3,
+    zygion: D3,
+    tragion: D3,
+    cheek: D3,
+    brow_in: D3,
+    brow_pk: D3,
+    brow_out: D3,
+    brow_orb: D3,
+    eye_in: D3,
+    eye_out: D3,
+    eye_up: D3,
+    eye_lo: D3,
+    pupil: D3,
+    eyec: D3,
+    ear_top: D3,
+    ear_bot_y: f64,
+    // Sections below the brow (above it the dome scales the brow's section).
+    w: Curve,
+    zs: Curve,
+    zf: Curve,
+    /// The midline's own profile (lips, the fold under them); `zf` is the face's smooth plane.
+    zf_mid: Curve,
+    zb: Curve,
+    a: Curve,
+    c: Curve,
+    pf: Curve,
+    // The nose's profile on the midline and its half-width.
+    dorsum: Curve,
+    dorsum_w: Curve,
+    pb: f64,
+    z_crown: f64,
+    // Feature amounts, derived from the base at the named points (see `Form::new`).
+    brow_h: f64,
+    brow_k_in: f64,
+    cheek_h: f64,
+    socket_d: f64,
+    barrel_k: f64,
+    temple_d: f64,
+    fit: Option<Fit>,
+}
+
+impl Form {
+    fn new(lm: &HeadLandmarks, nape: (f64, f64)) -> Form {
+        let pt = |n: &str| lm.req_pt(n);
+        let glab = pt("head.face.glabella");
+        let menton = pt("head.face.menton");
+        let head_h = (lm.vertex[1] - menton[1]).max(0.14 * lm.face_scale);
+        let s = head_h / 0.230;
+        let head_rx = lm.head_half[0];
+        let head_rz = lm.head_half[1];
+        let z_occ = glab[2] - 2.0 * head_rz;
+        let zc = 0.5 * (glab[2] + z_occ);
+        let gonion = pt("head.jaw.gonion_l");
+        let tragion = pt("head.face.tragion_l");
+        let zygion = pt("head.face.zygion_l");
+        let ear_bot = pt("head.ear_l.bottom");
+        let cheek = pt("head.cheek_l.apex");
+        let sellion = pt("head.face.sellion");
+        let subnas = pt("head.face.subnasale");
+        let pupil = pt("head.eye_l.pupil");
+        let seat_back = eye_seat_back(lm.face_scale);
+        let eyec = [pupil[0], pupil[1], pupil[2] - lm.eye_radius - seat_back];
+        let tip = pt("head.nose.tip");
+        let ala = pt("head.nose.ala_l");
+        let eye_in = pt("head.eye_l.inner");
+        // ESTIMATE: the widest point of the cranium lies a tenth of its half-length behind its
+        // middle (the parietal); the cheekbones' and the jaw's widest at their own points.
+        let zs_cran = zc - 0.10 * head_rz;
+        let w_cheek = tragion[0].max(zygion[0]);
+        // The side runs from the jaw's angle (its widest at that height: the gonion lies on the
+        // section's side) up the cheekbone and the temple, nearly flat (FORM_MEND 3.2).
+        // ESTIMATE: the ramus rises nearly upright from the angle (6 mm wider at the lobe), so that
+        // from the front the jaw's angle is a corner under the ear and the cheekbone's arch stands
+        // out over the hollow below it.
+        let w = Curve::level(vec![
+            (menton[1] - 0.010 * s, gonion[0] * 0.92),
+            (gonion[1], gonion[0]),
+            (ear_bot[1], gonion[0] + 0.006 * s),
+            (tragion[1], w_cheek + 0.0012 * s),
+            (glab[1], lerp(w_cheek, head_rx, 0.85)),
+        ]);
+        let zs = Curve::level(vec![
+            (menton[1], gonion[2] - 0.004 * s),
+            (gonion[1], gonion[2]),
+            (ear_bot[1], lerp(gonion[2], tragion[2], 0.7) - 0.004 * s),
+            (tragion[1], tragion[2] - 0.008 * s),
+            (glab[1], zs_cran),
+        ]);
+        // The face's smooth plane on the midline, through few points far apart so that it bends
+        // only slowly (ESTIMATE: at the eyes 45 % of the way from the cheek's apex to the sellion;
+        // at the sellion the brow's plane, 0.8 mm behind it, so the root of the nose is a shallow
+        // saddle; the nose is a feature on it). The lips and the fold under them are the midline's own
+        // profile (`zf_mid`), a feature that fades out toward the mouth's corners.
+        let z_eye_base = cheek[2] + 0.45 * (sellion[2] - cheek[2]);
+        let pog = pt("head.chin.pogonion");
+        let stom = pt("head.mouth.stomion");
+        let zf = Curve::level(vec![(menton[1], menton[2]), (pog[1], pog[2]), (stom[1], stom[2]), (subnas[1], subnas[2]), (pupil[1], z_eye_base), (sellion[1], sellion[2] - 0.0008 * s), (glab[1], glab[2])]);
+        let zf_mid = Curve::new(vec![
+            (menton[1], menton[2]),
+            (pog[1], pog[2]),
+            (pt("head.mouth.sublabiale")[1], pt("head.mouth.sublabiale")[2]),
+            (pt("head.mouth.lower_mid")[1], pt("head.mouth.lower_mid")[2]),
+            (stom[1], stom[2]),
+            (pt("head.mouth.upper_mid")[1], pt("head.mouth.upper_mid")[2]),
+            (subnas[1], subnas[2]),
+        ]);
+        // ESTIMATE: the skull's rearmost point is level with the brow and the top of the ear; below
+        // the ear's lobe the occiput turns under in one curve to the nape, which lies well forward
+        // of it (the skull overhangs the neck).
+        let (nape_y, neck_back_z) = nape;
+        let zb = Curve::level(vec![
+            (nape_y, neck_back_z),
+            (lerp(nape_y, ear_bot[1], 0.5), lerp(neck_back_z, z_occ, 0.45)),
+            (ear_bot[1], lerp(neck_back_z, z_occ, 0.78)),
+            (tragion[1], lerp(neck_back_z, z_occ, 0.96)),
+            (lerp(tragion[1], glab[1], 0.6), z_occ),
+        ]);
+        // ESTIMATE: the face's planes. The front plane is narrow at the chin, wide at the eyes
+        // and the brow; it turns to the side sharply at the cheekbones (squareness 2.2) and
+        // roundly at the forehead and the chin (1.6). Each set so that the side points (the
+        // brow's outer end, the zygion, the cheek, the chin's side) lie within a few mm of it.
+        // At the chin and the menton the section is a U (the mandible's arch seen from below): no
+        // flat front plane, falling back as the square of the way out (`CHIN_C`) and turning to the
+        // jaw's angle squarely (`CHIN_PF`), so that the chin is one broad mound through the chin's
+        // sides and the pogonion with no ridge down its middle.
+        let a = Curve::level(vec![(menton[1], CHIN_A), (pog[1], CHIN_A), (stom[1], 0.26), (subnas[1], 0.25), (pupil[1], 0.30), (glab[1], GLAB_A)]);
+        let c = Curve::level(vec![(menton[1], CHIN_C), (pog[1], CHIN_C), (stom[1], 0.08), (subnas[1], 0.10), (pupil[1], 0.08), (glab[1], 0.05)]);
+        let pf = Curve::level(vec![(menton[1], CHIN_PF), (pog[1], CHIN_PF), (stom[1], 2.00), (subnas[1], 2.50), (pupil[1], 2.20), (glab[1], GLAB_PF)]);
+        // The bridge's midline profile from the tip to the glabella (ESTIMATE: it leaves the tip's
+        // dome 6 % of the protrusion behind its front, with a supratip break 4 % of it under the
+        // straight line three tenths of the way up to the sellion) and its half-width (ESTIMATE:
+        // 0.85 of the wing's half-breadth at the tip, the nose's side walls sloping to the face, then
+        // the root's half-width at the sellion).
+        let pp = (tip[2] - subnas[2]).max(0.004);
+        let dorsum = Curve::new(vec![
+            (tip[1], tip[2] - 0.06 * pp),
+            (lerp(tip[1], sellion[1], 0.30), lerp(tip[2], sellion[2], 0.30) - 0.04 * pp),
+            (sellion[1], sellion[2]),
+            (glab[1], glab[2]),
+        ]);
+        let dorsum_w = Curve::new(vec![
+            (tip[1], ala[0] * 0.85),
+            (sellion[1], (lm.nose_root * 0.50).min(eye_in[0] * 0.50)),
+            (glab[1], eye_in[0] * 0.75),
+        ]);
+        let mut f = Form {
+            s,
+            head_rx,
+            vert_y: lm.vertex[1],
+            glab,
+            sellion,
+            tip,
+            subnas,
+            m_up: pt("head.mouth.upper_mid"),
+            stom: pt("head.mouth.stomion"),
+            m_lo: pt("head.mouth.lower_mid"),
+            sublab: pt("head.mouth.sublabiale"),
+            pog: pt("head.chin.pogonion"),
+            menton,
+            corner: pt("head.mouth.corner_l"),
+            chin_side: pt("head.chin.side_l"),
+            ala,
+            gonion,
+            zygion,
+            tragion,
+            cheek,
+            brow_in: pt("head.brow_l.inner"),
+            brow_pk: pt("head.brow_l.peak"),
+            brow_out: pt("head.brow_l.outer"),
+            brow_orb: pt("head.brow_l.orbit"),
+            eye_in,
+            eye_out: pt("head.eye_l.outer"),
+            eye_up: pt("head.eye_l.upper"),
+            eye_lo: pt("head.eye_l.lower"),
+            pupil,
+            eyec,
+            ear_top: pt("head.ear_l.top"),
+            ear_bot_y: ear_bot[1],
+            w,
+            zs,
+            zf,
+            zf_mid,
+            zb,
+            a,
+            c,
+            pf,
+            dorsum,
+            dorsum_w,
+            pb: lm.head_square.clamp(2.0, 2.4),
+            z_crown: zs_cran,
+            brow_h: 0.0,
+            brow_k_in: 0.0,
+            cheek_h: 0.0,
+            socket_d: 0.0,
+            barrel_k: 0.0,
+            temple_d: 0.0,
+            fit: None,
+        };
+        // Feature amounts from the base at the named points (each a share of what the base
+        // misses there; the fit takes the rest).
+        let base_z = |f: &Form, p: D3| f.base_x(p[0], p[1])[2];
+        // ESTIMATE: the brow's bar takes half of what the base misses over the pupil, the cheek
+        // all of it at its apex (a broad swell the grid can carry); the fit carries the rest.
+        f.brow_h = 0.50 * (f.brow_pk[2] - base_z(&f, f.brow_pk)).max(0.0);
+        // The share of the bar the brow's inner end needs to stand at its point: the bar rose from
+        // the midline to two thirds of its height there whatever the point asked, the fit pulled
+        // the inner end back 2 mm within 9 mm of the glabella, and the midline stood up as a ridge
+        // between two grooves fanning up the forehead.
+        let bar_in = f.brow_h * gauss((f.brow_in[1] - f.brow_bar_y()) / (BROW_BAR_W * f.s));
+        f.brow_k_in = if bar_in > 1e-6 { ((f.brow_in[2] - base_z(&f, f.brow_in)) / bar_in).clamp(0.0, 1.0) } else { 0.0 };
+        f.cheek_h = 1.0 * (f.cheek[2] - base_z(&f, f.cheek)).max(0.0);
+        f.barrel_k = (base_z(&f, f.corner) - f.corner[2]).max(0.0);
+        // The socket: the face over the eye's middle comes back to the lid's front (the pupil's
+        // landmark plus ESTIMATE 3 mm).
+        f.socket_d = 0.70 * (base_z(&f, f.pupil) - (f.pupil[2] + 0.003 * f.s)).max(0.0);
+        // The temple: what the form with its other features stands in front of the brow's outer
+        // end and the zygion, on the mean of the two (the fit carried each alone as a dent 40 mm
+        // across, and the face between them stood out as a ledge at the eyes' height).
+        let form_z = |f: &Form, p: D3| {
+            let b = f.base_x(p[0], p[1]);
+            b[2] + f.features(b)[2]
+        };
+        f.temple_d = (0.5 * (form_z(&f, f.brow_out) - f.brow_out[2] + form_z(&f, f.zygion) - f.zygion[2])).max(0.0);
+        f
+    }
+
+    /// The section at height `y`. Above the brow the cranium is an egg (FORM_MEND 3.2): its
+    /// breadth grows to the head's measured half-breadth a tenth of the way to the vertex (a
+    /// little above the ears), then rounds in to the crown with no corner (ESTIMATE:
+    /// `(1 - t^2.2)^(1/2.2)` over the rest); the forehead rises and leans back,
+    /// `(1 - u^2.6)^(1/2.6)`, and the back rounds, `(1 - u^2)^(1/2)`.
+    fn section(&self, y: f64) -> Section {
+        let y0 = self.glab[1];
+        if y <= y0 {
+            return Section {
+                w: self.w.at(y),
+                zs: self.zs.at(y),
+                zf: self.zf.at(y),
+                zb: self.zb.at(y),
+                a: self.a.at(y),
+                c: self.c.at(y),
+                pf: self.pf.at(y),
+                pb: self.pb,
+            };
+        }
+        let span = (self.vert_y - y0).max(1e-3);
+        let u = ((y - y0) / span).clamp(0.0, 0.999);
+        let b = self.section(y0);
+        let zs = lerp(b.zs, self.z_crown, u);
+        let w_full = self.head_rx.max(b.w);
+        const U_WIDE: f64 = 0.10;
+        let w = if u <= U_WIDE {
+            lerp(b.w, w_full, smooth(0.0, U_WIDE, u))
+        } else {
+            let t = (u - U_WIDE) / (1.0 - U_WIDE);
+            w_full * pw(1.0 - pw(t, 2.2), 1.0 / 2.2)
+        };
+        Section {
+            w,
+            zs,
+            zf: zs + (b.zf - zs) * pw(1.0 - pw(u, 2.6), 1.0 / 2.6),
+            zb: zs - (zs - b.zb) * pw(1.0 - pw(u, 2.0), 0.5),
+            a: lerp(b.a, DOME_A, smooth(0.0, DOME_AT, u)),
+            c: b.c,
+            pf: lerp(b.pf, 2.0, smooth(0.0, DOME_AT, u)),
+            pb: b.pb,
+        }
+    }
+
+    /// The base surface on the back quarter at azimuth `theta` (degrees from the front, 90 at the
+    /// section's widest point, 180 at the back) and height `y`.
+    fn base(&self, theta: f64, y: f64) -> D3 {
+        let s = self.section(y);
+        let (sn, cs) = dmath::sin_cos_deg(theta.clamp(90.0, 180.0));
+        let d = (s.zs - s.zb).max(1e-4);
+        let w = s.w.max(1e-4);
+        let p = s.pb;
+        let rho = 1.0 / pw(pw(sn.abs() / w, p) + pw(cs.abs() / d, p), 1.0 / p).max(1e-9);
+        [rho * sn, y, s.zs + rho * cs]
+    }
+
+    /// The half-breadth of the base surface at height `y` and depth `z` on the head's side (the
+    /// section's widest point and the back quarter behind it), where the ear is seated.
+    fn side_x(&self, y: f64, z: f64) -> f64 {
+        let s = self.section(y);
+        let d = (s.zs - s.zb).max(1e-4);
+        let q = ((s.zs - z) / d).clamp(0.0, 1.0);
+        s.w * pw(1.0 - pw(q, s.pb), 1.0 / s.pb)
+    }
+
+    /// The base surface on the front quarter at half-breadth `x` and height `y`.
+    fn base_x(&self, x: f64, y: f64) -> D3 {
+        [x, y, self.section(y).front_z(x)]
+    }
+
+    /// The features at base point `p` (a displacement).
+    fn features(&self, p: D3) -> D3 {
+        let s = self.s;
+        let (x, y) = (p[0], p[1]);
+        let front = smooth(0.0, 0.25 * self.head_rx, p[2] - self.zs.at(y.min(self.glab[1])));
+        let mut d = [0.0; 3];
+        // Beside the nose, from its base up to its tip, the face falls back round the upper jaw so
+        // that the wing stands out of the cheek with a groove behind it (the barrel below carries
+        // it under the nose's base). ESTIMATE of ours, by looking (the library has no depth
+        // for the alar crease): a third of the tip's protrusion, 7 mm on the typical man, from a third of the wing's half-breadth out to 1.15 of
+        // it, easing back by 2.8 of it so that the cheekbone's swell keeps its own place.
+        {
+            let a = self.ala[0].max(0.008 * s);
+            let h = (self.tip[1] - self.subnas[1]).max(0.004 * s);
+            let across = smooth(0.30 * a, 1.10 * a, x) * (1.0 - smooth(1.30 * a, 2.50 * a, x));
+            // Fading up from a third of the tip's rise to the cheek's apex, so that the cheek above
+            // the wing comes forward over a long slope and draws no ledge.
+            let up = smooth(self.m_up[1], self.subnas[1] + 0.003 * s, y) * (1.0 - smooth(self.subnas[1] + 0.3 * h, self.cheek[1], y));
+            d[2] -= RECESS * self.nose_p() * across * up * front;
+            // The groove round the wing (the alar crease): a ring just outside the wing's outline
+            // (`Form::wing_ring`, 1 on the outline), behind it and over its top, never across the
+            // nose's front nor under the sill, where the wing's base runs into the lip.
+            let ring = self.wing_ring(x, y);
+            let keep = smooth(0.45 * a, 0.75 * a, x) * smooth(self.subnas[1] - 0.4 * h, self.subnas[1] - 0.1 * h, y);
+            d[2] -= CREASE_D * self.nose_p() * gauss((ring - CREASE_AT) / CREASE_W) * keep * front;
+        }
+        // Brow ridge: a soft, level bar over each eye, from beside the root of the nose (which
+        // stays a shallow saddle) to past the pupil, fading toward the brow's outer end
+        // (ESTIMATE widths). From the midline it rises to the share its inner end needs
+        // (`brow_k_in`) at the inner end, and on to its full height three quarters of the way to
+        // the peak.
+        {
+            let (xi, xf) = (self.brow_in[0].max(0.002 * s), (0.75 * self.brow_pk[0]).max(1.5 * self.brow_in[0]));
+            let rise = if x <= xi { self.brow_k_in * smooth(0.0, xi, x) } else { lerp(self.brow_k_in, 1.0, smooth(xi, xf, x)) };
+            let across = rise * (1.0 - smooth(self.brow_pk[0], self.brow_out[0] + 0.010 * s, x));
+            let up = gauss((y - self.brow_bar_y()) / (BROW_BAR_W * s));
+            d[2] += self.brow_h * across * up * front;
+        }
+        // The midline's own profile (the lips, the fold under them) over the face's smooth plane,
+        // keeping its volume across half the mouth and tucking into the corners.
+        if y < self.subnas[1] {
+            let mc = self.corner[0].max(0.008 * s);
+            let fade = 1.0 - smooth(0.50 * mc, 1.10 * mc, x);
+            d[2] += (self.zf_mid.at(y) - self.zf.at(y)) * fade * front;
+            // Each lip a roll in front of the profile along the middle of its red, full across the
+            // middle of the mouth and thinning into the corner (the upper lip's skin runs straight
+            // down from the nose's base to its border: no groove there, which drew a shelf).
+            let lens = 1.0 - smooth(0.35 * mc, 1.05 * mc, x);
+            let (h_up, h_lo) = ((self.m_up[1] - self.stom[1]).max(0.003 * s), (self.stom[1] - self.m_lo[1]).max(0.003 * s));
+            let (y_up, y_lo) = (lerp(self.stom[1], self.m_up[1], LIP_V_AT), lerp(self.stom[1], self.m_lo[1], LIP_V_AT));
+            d[2] += LIP_UP_ROLL * s * gauss((y - y_up) / (LIP_ROLL_W * h_up)) * lens * front;
+            d[2] += LIP_LO_ROLL * s * gauss((y - y_lo) / (LIP_ROLL_W * h_lo)) * lens * front;
+        }
+        // The masseter: a swell outward on the side of the face over the jaw's branch, fullest
+        // between the mouth's and the ear's lobe's heights and a third of the way from the jaw's
+        // angle forward to the zygion, so that the section there is widest in front of the angle
+        // (as the reference heads' are) and the face does not fall back from the mouth like a
+        // wedge (ESTIMATE of ours, by looking and by the head envelope's `widest_at`).
+        {
+            let ym = lerp(self.stom[1], self.ear_bot_y, MASS_Y);
+            let zm = lerp(self.gonion[2], self.zygion[2], MASS_Z);
+            let w = self.w.at(y);
+            let side = smooth(0.70 * w, 0.90 * w, x);
+            d[0] += MASS_X * s * side * gauss((p[2] - zm) / (MASS_RZ * s)) * gauss((y - ym) / (MASS_RY * s));
+        }
+        // The temple (the temporal fossa over the zygomatic arch): the face beside the orbit comes
+        // back evenly from the zygion's height to the brow's outer end, from the eye's outer
+        // corner outward, fading over TEMPLE_FADE (of the head) above and below; to the side the
+        // features' own fade (`front`) ends it.
+        if self.temple_d > 0.0 {
+            let across = smooth(self.eye_out[0] - 0.006 * s, self.brow_out[0], x);
+            let (lo, hi) = (self.zygion[1].min(self.brow_out[1]), self.zygion[1].max(self.brow_out[1]));
+            let band = smooth(lo - TEMPLE_FADE * s, lo, y) * (1.0 - smooth(hi, hi + TEMPLE_FADE * s, y));
+            d[2] -= self.temple_d * across * band * front;
+        }
+        // Cheekbone: a broad swell at the cheek's apex, drawn out toward the zygion.
+        {
+            let t = ((x - self.cheek[0]) / (self.zygion[0] - self.cheek[0]).max(0.01 * s)).clamp(-1.5, 1.2);
+            let cy = lerp(self.cheek[1], self.zygion[1], t.max(0.0));
+            let across = gauss(t / 0.9);
+            let up = gauss((y - cy) / (0.016 * s));
+            d[2] += self.cheek_h * across * up * front;
+        }
+        // Socket: a hollow round the eye, to the lid's front at the eye's middle.
+        {
+            let half_w = 0.5 * (self.eye_out[0] - self.eye_in[0]).max(0.01 * s);
+            let ex = 0.5 * (self.eye_in[0] + self.eye_out[0]);
+            let (ax, ay) = ((x - ex) / (1.0 * half_w), (y - self.pupil[1]) / (0.0125 * s));
+            let t2 = ax * ax + ay * ay;
+            d[2] -= self.socket_d * dmath::exp_f64(-t2) * front;
+        }
+        // Lips' barrel: from above the mouth curves back from the midline to the corners (the
+        // teeth behind it), from the chin up to the upper lip, handing over to the recess beside the
+        // nose across the upper lip (a sharp hand-over at the nose's base drew a ledge across the
+        // cheek); past the corners it eases out within half the mouth's half-breadth (ESTIMATE),
+        // where the face's own planes turn back.
+        {
+            let q = x / self.corner[0].max(0.008 * s);
+            let v = smooth(self.pog[1], self.sublab[1], y) * (1.0 - smooth(self.m_up[1], self.subnas[1] + 0.003 * s, y));
+            let fall = gauss((q - 1.0).max(0.0) / 0.45);
+            d[2] -= self.barrel_k * q * q * fall * v * front;
+        }
+        // The nose (FORM_MEND 3.2), last, over the face as it stands: the bridge's ridge, the tip's
+        // lobule, the columella and two wings, each a smooth top joined to the face and to each
+        // other by a soft maximum (so the wing meets the cheek in a groove, not a fold).
+        if y > self.subnas[1] - 0.004 * s && y < self.glab[1] && x < 1.6 * self.ala[0] {
+            let face_z = p[2] + d[2];
+            let top = self.nose_top(x, y, face_z);
+            if top.is_finite() {
+                d[2] += (smax(face_z, top, NOSE_SOFT * s) - face_z) * front;
+            }
+        }
+        d
+    }
+
+    /// The height of the brow's bar (ESTIMATE: 55 % of the way from the orbit's rim up to the
+    /// brow's peak).
+    fn brow_bar_y(&self) -> f64 {
+        lerp(self.brow_orb[1], self.brow_pk[1], 0.55)
+    }
+
+    /// Where `(x, y)` lies against the wing's outline seen from the front: 1 on it, less inside,
+    /// more outside (the outline's ellipse in its own radii, of power 2 in height).
+    fn wing_ring(&self, x: f64, y: f64) -> f64 {
+        let s = self.s;
+        let (a, h) = (self.ala[0].max(0.006 * s), (self.tip[1] - self.subnas[1]).max(0.004 * s));
+        let yw = self.subnas[1] + WING_Y * h;
+        let qy = (y - yw) / (if y < yw { WING_RY_DOWN } else { WING_RY_UP } * h);
+        let qx = ((x - WING_XC * a) / (WING_RX * a)).max(0.0);
+        (qx * qx + qy * qy).sqrt()
+    }
+
+    /// The tip's protrusion in front of the subnasale (`nose.tip` less `face.subnasale` in depth).
+    fn nose_p(&self) -> f64 {
+        (self.tip[2] - self.subnas[2]).max(0.004 * self.s)
+    }
+
+    /// The nose's top surface's depth at `(x, y)`, the face there being at `face_z`: the highest of
+    /// the bridge (a ridge on the face), the lobule round the tip, the columella under it and the
+    /// wing (each `-inf` off its own outline). Sizes from the named points: the protrusion `P`, the
+    /// wing's half-breadth `A` (`nose.ala`), the tip's rise `H` above the subnasale; every share is
+    /// an ESTIMATE of ours set by looking at the clay pictures beside the reference heads.
+    fn nose_top(&self, x: f64, y: f64, face_z: f64) -> f64 {
+        let s = self.s;
+        let (pp, a, h) = (self.nose_p(), self.ala[0].max(0.006 * s), (self.tip[1] - self.subnas[1]).max(0.004 * s));
+        let mut top = f64::NEG_INFINITY;
+        // The bridge: the midline's profile over the face, a rounded ridge `(1 - u^2)^1.2` across
+        // its half-width, from the glabella down to the tip, where it is the nose's side walls, and
+        // fading out under the tip over 45 % of its rise (ESTIMATE) into the nose's underside.
+        if y > self.tip[1] - 0.45 * h {
+            let under = smooth(self.tip[1] - 0.45 * h, self.tip[1], y);
+            let rise = (self.dorsum.at(y) - self.zf.at(y)) * under;
+            let u = x / self.dorsum_w.at(y).max(0.003 * s);
+            if rise > 0.0 && u < 1.0 {
+                top = top.max(face_z + rise * pw(1.0 - u * u, 1.2));
+            }
+        }
+        // The lobule: a rounded dome whose front is the tip, `LOB_RX` of the wing's half-breadth
+        // across, reaching `LOB_RY_DOWN` of the tip's rise below it and `LOB_RY_UP` above it.
+        {
+            let rz = LOB_RZ * pp;
+            let qx = x / (LOB_RX * a);
+            let qy = (y - self.tip[1]) / (if y < self.tip[1] { LOB_RY_DOWN } else { LOB_RY_UP } * h);
+            let q = 1.0 - qx * qx - qy * qy;
+            if q > 0.0 {
+                top = top.max(self.tip[2] - rz + rz * q.sqrt());
+            }
+        }
+        // The columella: a narrow ridge from the subnasale forward and up under the lobule, nearly
+        // level where it leaves the lip.
+        {
+            let t = (y - self.subnas[1]) / (COL_LEN * h);
+            let u = x / (COL_W * a);
+            if (0.0..=1.0).contains(&t) && u < 1.0 {
+                let mid = self.subnas[2] + COL_REACH * pp * (1.0 - pw(1.0 - t, 2.5));
+                top = top.max(mid - 0.10 * pp * u * u);
+            }
+        }
+        // The wing: at each height, seen from above, half an ellipse whose outer end is the wing's
+        // widest point (the landmark `nose.ala` at the subnasale's height), round in front where it
+        // runs into the lobule; it is fullest just above the subnasale and narrows to nothing below
+        // the nostril's sill and at the groove over its top (a superellipse of power 3 in height),
+        // and its front leans forward as it rises.
+        {
+            let yw = self.subnas[1] + WING_Y * h;
+            let qy = ((y - yw) / (if y < yw { WING_RY_DOWN } else { WING_RY_UP } * h)).abs();
+            if qy < 1.0 {
+                let g = pw(1.0 - qy * qy * qy, 1.0 / 3.0);
+                let t = ((y - self.subnas[1]) / h).clamp(0.0, 1.0);
+                let (xc, rx) = (WING_XC * a, WING_RX * a * g);
+                let zc = self.ala[2] - (WING_ZC - WING_ZC_RISE * t) * pp;
+                let rz = (WING_RZ + WING_RZ_RISE * t) * pp * g;
+                let u = ((x - xc) / rx).max(0.0);
+                if u < 1.0 {
+                    top = top.max(zc + rz * (1.0 - u * u).sqrt());
+                }
+            }
+        }
+        top
+    }
+
+    /// The head's surface (base, features and fit) at azimuth `theta` and height `y`.
+    fn at(&self, theta: f64, y: f64) -> D3 {
+        let b = self.base(theta, y);
+        let p = add(b, self.features(b));
+        match &self.fit {
+            Some(f) => add(p, f.at(b)),
+            None => p,
+        }
+    }
+
+    /// The surface at half-breadth `x` on the face and height `y`.
+    fn at_x(&self, x: f64, y: f64) -> D3 {
+        let b = self.base_x(x, y);
+        let p = add(b, self.features(b));
+        match &self.fit {
+            Some(f) => add(p, f.at(b)),
+            None => p,
+        }
+    }
+
+    /// Fits the form through the named points of the face: each point's residual from the form
+    /// at its own `(x, y)` is carried by [`Fit`].
+    ///
+    /// The fit is even across the midline (FORM_MEND 3.4, "the seam down the chin"): a point off
+    /// the midline acts with its mirror image, so that what the fit adds to height and depth is
+    /// even in `x` and what it adds to `x` is odd, nothing on the midplane. A point given on one
+    /// side only left a field whose slope across `x = 0` was not zero, and the half mirrored met
+    /// its image there at a roof (17.9 mm from the chin's side point, 25.4 mm from the mouth's
+    /// corner). The points on the midline act once, as before.
+    fn fit_to(&mut self, points: &[D3]) {
+        let mut centres = Vec::with_capacity(points.len() * 2);
+        let mut res = Vec::with_capacity(points.len() * 2);
+        for &l in points {
+            let b = self.base_x(l[0], l[1]);
+            let p = add(b, self.features(b));
+            let r = [0.0, 0.0, l[2] - p[2]];
+            if b[0].abs() <= MIDLINE_EPS {
+                centres.push([0.0, b[1], b[2]]);
+                res.push(r);
+            } else {
+                centres.push(b);
+                res.push(r);
+                centres.push([-b[0], b[1], b[2]]);
+                res.push([-r[0], r[1], r[2]]);
+            }
+        }
+        // ESTIMATE: 40 mm of reach (scaled), wide enough that what it carries is a broad swell and
+        // never a ripple between rows.
+        self.fit = Some(Fit::solve(centres, &res, 0.040 * self.s));
+    }
+
+    /// Rows 14 and 15 divide the cheek between the nose's tip and the lower lid evenly (a third
+    /// and two thirds of the way: rows spaced unevenly ripple under subdivision); the cheek's
+    /// apex and the zygion lie between rows, on the form's fitted surface.
+    fn row_cheek_y(&self) -> f64 {
+        lerp(self.tip[1], self.eye_lo[1], 0.34)
+    }
+
+    fn row_zygion_y(&self) -> f64 {
+        lerp(self.tip[1], self.eye_lo[1], 0.67)
+    }
+
+    /// Each face column's half-breadth as one smooth function of height, through the anchored
+    /// rows (the chin, the mouth, the nose's base and tip, the cheek, the eye and the brow), so
+    /// that a column runs smoothly up the face and never zigzags from row to row.
+    fn column_curves(&self, yf: &[f64; ROWS]) -> Vec<Curve> {
+        let keys = [R_POG, R_STOM, R_SUBNAS, R_NOS_LO, R_NOS_HI, R_TIP, R_CHEEK, R_EYE, R_BROW];
+        (0..FRONT_COLS).map(|c| Curve::new(keys.iter().map(|&r| (yf[r], self.front_xs(r, yf[r])[c])).collect())).collect()
+    }
+
+    /// The front (face) height of each row.
+    fn row_front_y(&self, neck_bot_y: f64, neck_mid_y: f64, throat_y: f64) -> [f64; ROWS] {
+        let g = self.glab[1];
+        let v = self.vert_y;
+        [
+            neck_bot_y,
+            neck_mid_y,
+            throat_y,
+            lerp(self.menton[1], throat_y, 0.40),
+            self.menton[1],
+            self.pog[1],
+            lerp(self.pog[1], self.sublab[1], 0.5),
+            self.sublab[1],
+            self.m_lo[1],
+            lerp(self.m_lo[1], self.stom[1], LIP_V_AT),
+            self.stom[1],
+            lerp(self.stom[1], self.m_up[1], LIP_V_AT),
+            self.m_up[1],
+            lerp(self.m_up[1], self.subnas[1], 0.5),
+            self.subnas[1],
+            lerp(self.subnas[1], self.tip[1], NOS_LO_AT),
+            lerp(self.subnas[1], self.tip[1], NOS_HI_AT),
+            self.tip[1],
+            self.row_cheek_y(),
+            self.row_zygion_y(),
+            self.eye_lo[1],
+            self.pupil[1],
+            self.eye_up[1],
+            self.sellion[1].max(lerp(self.eye_up[1], self.brow_orb[1], 0.35)),
+            self.brow_orb[1],
+            g,
+            lerp(g, v, FORE_ROWS[0]),
+            lerp(g, v, FORE_ROWS[1]),
+            lerp(g, v, FORE_ROWS[2]),
+            lerp(g, v, FORE_ROWS[3]),
+            lerp(g, v, FORE_ROWS[4]),
+        ]
+    }
+
+    /// The half-breadths of the face's columns on row `r` (anchored on the named points and
+    /// carried smoothly from row to row).
+    fn front_xs(&self, r: usize, y: f64) -> [f64; FRONT_COLS] {
+        // The eye's columns are the face's own; the other rows keep them wherever they can, and
+        // move only the columns their named points need (so that a column runs straight up the
+        // face). Columns 8 to 10 are placed by the side (see `build_half_cage`).
+        let (ei, px, eo, zy) = (self.eye_in[0], self.pupil[0], self.eye_out[0], self.zygion[0]);
+        let eye = [0.0, 0.42 * ei, 0.72 * ei, ei, 0.5 * (ei + px), px, 0.5 * (px + eo), eo, lerp(eo, zy, 0.45), lerp(eo, zy, 0.82), zy];
+        // Keeps the columns from `from` on at least `gap` apart and no nearer the midline than the
+        // eye's.
+        let settle = |xs: &mut [f64; FRONT_COLS], from: usize, gap: f64| {
+            for k in from..FRONT_COLS {
+                xs[k] = eye[k].max(xs[k - 1] + gap);
+            }
+        };
+        let gap = 0.004 * self.s;
+        let cs = self.chin_side[0];
+        let chin = {
+            let mut xs = [0.0, cs / 3.0, 2.0 * cs / 3.0, cs, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            settle(&mut xs, 4, gap);
+            xs
+        };
+        let mc = self.corner[0];
+        let mouth = {
+            let mut xs = [0.0, 0.25 * mc, 0.5 * mc, 0.75 * mc, mc, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            settle(&mut xs, 5, gap);
+            xs
+        };
+        let a = self.ala[0];
+        // Under the nose and up to its tip: the columella's edge (column 1), the nostril's outer
+        // edge and the wing's middle (2), the wing's widest point (3, `nose.ala`), the cheek beside
+        // the wing (4, the eye's column): so each column runs nearly straight from the chin up past
+        // the eye (a column that bulged out at the nose's rows drew a band across the cheek).
+        let nose = {
+            let mut xs = [0.0, NOSE_COL1 * a, NOSE_COL2 * a, a, CREASE_X * a, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            settle(&mut xs, 5, gap);
+            xs
+        };
+        let brow = [0.0, self.brow_in[0], 0.5 * (self.brow_in[0] + ei), ei, 0.5 * (ei + px), self.brow_pk[0], 0.5 * (px + eo), eo, self.brow_out[0], lerp(self.brow_out[0], self.head_rx, 0.62), self.head_rx];
+        let fore = {
+            let w = self.section(y).w;
+            let mut xs = [0.0; FRONT_COLS];
+            for (k, slot) in xs.iter_mut().enumerate() {
+                *slot = w * 0.93 * (k as f64 / (FRONT_COLS - 1) as f64);
+            }
+            xs
+        };
+        let mix = |p: &[f64; FRONT_COLS], q: &[f64; FRONT_COLS], t: f64| {
+            let mut o = [0.0; FRONT_COLS];
+            for k in 0..FRONT_COLS {
+                o[k] = lerp(p[k], q[k], t);
+            }
+            o
+        };
+        match r {
+            0..=R_SUBLAB => chin,
+            R_LOWER..=R_UPPER => mouth,
+            R_PHIL => mix(&mouth, &nose, 0.5),
+            R_SUBNAS..=R_TIP => nose,
+            R_CHEEK => {
+                let mut xs = eye;
+                xs[R_CHEEK_C] = self.cheek[0];
+                xs
+            }
+            R_ZYG..=R_SELLION => eye,
+            R_ORBIT => mix(&eye, &brow, 0.6),
+            R_BROW => brow,
+            R_FORE => mix(&brow, &fore, 0.55),
+            _ => fore,
+        }
+    }
+}
+
+// =================================================================================================
+// The cage
+
+/// Builds the `+X` half-head pure-quad control cage: the grid of FORM_MEND 3.1 with its large
+/// forms (3.2), the eye's socket rings, the openable lips and closed oral pocket, the nostril,
+/// the ear lying back along the head, the crown cap and (when asked) the neck's bottom cap.
+pub(super) fn build_half_cage(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_bottom: bool, cc_neck: bool) -> HalfHeadCage {
+    build_half_cage_with(lm, skin_c, lip_c, cap_neck_bottom, cc_neck, FAIR_PASSES)
+}
+
+/// [`build_half_cage`] with `fair_passes` passes of the fairing ([`fair_grid`]; `0`: none).
+fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_bottom: bool, cc_neck: bool, fair_passes: usize) -> HalfHeadCage {
+    let pt = |n: &str| lm.req_pt(n);
+    let menton = pt("head.face.menton");
+    let head_h = (lm.vertex[1] - menton[1]).max(0.14 * lm.face_scale);
+    let s = head_h / 0.230;
+    let fs = lm.face_scale;
+    let neck_z = lm.neck_head[2];
+    let [nb_rx, nb_rz] = lm.neck_base_half;
+    let nr = lm.neck_mid_radius;
+    let neck_bot_y = lm.neck_bottom_y;
+    let neck_mid_y = lm.neck_mid_y();
+
+    // --- The neck: collar (MEASURED `neck_circumference_base`, welded to the torso), middle
+    // (MEASURED `neck_circumference`) and the throat's ring under the jaw. The spine (the neck's
+    // bone) runs up at `neck_z`; ESTIMATE: the neck's section sits a little forward of it and more
+    // so as it rises (3 % of its radius at the middle, 6 % at the throat), so its back leans
+    // forward and the back of the skull overhangs its nape. Its middle keeps the measured girth
+    // on an ellipse a little deeper than wide (94 % across, 106 % deep: the girth of a circle to
+    // within 0.2 %), so the jaw's angles stand out beside it; the throat's ring under the jaw is
+    // narrower still (80 % across) and shallower in front (84 %) than behind (98 %), where the
+    // nape runs up into the occiput.
+    let z1 = neck_z + 0.03 * nr;
+    let z2 = neck_z + 0.06 * nr;
+    let r2_x = nr * 0.80;
+    let r2_zf = nr * 0.84;
+    let r2_zb = nr * 0.98;
+    let r2_z = 0.5 * (r2_zf + r2_zb);
+    let target_r1x = nr * 0.94;
+    let target_r1z = nr * 1.06;
+    let (r1_x, r1_z) = if cc_neck {
+        // Under Catmull-Clark a 20-gon shrinks radially by 1/1.0135 and the middle row averages
+        // (1/8) row 0 + (6/8) row 1 + (1/8) row 2: solve row 1 so the smooth neck keeps its girth.
+        const CC_20GON: f64 = 1.0135;
+        (
+            ((target_r1x * CC_20GON - 0.125 * nb_rx - 0.125 * r2_x) / 0.75).clamp(0.84 * nr, 1.22 * nr),
+            ((target_r1z * CC_20GON - 0.125 * nb_rz - 0.125 * r2_z) / 0.75).clamp(0.82 * nr, 1.20 * nr),
+        )
+    } else {
+        (target_r1x, target_r1z)
+    };
+    let ear_bot = pt("head.ear_l.bottom");
+    let gonion = pt("head.jaw.gonion_l");
+    // ESTIMATE: the throat's point (where the underside of the jaw meets the neck's front) is
+    // 6 % of the head's height below the menton; on the nape the ring rises to just under the
+    // jaw's angle, where the occiput turns under.
+    let throat_y = menton[1] - 0.060 * head_h;
+    let nape_y = gonion[1] - 0.006 * s;
+    let throat_pt = |az: f64| -> D3 {
+        let (x, z) = superellipse_pt(r2_x, 1.0, 2.0, az);
+        let z = z * if z >= 0.0 { r2_zf } else { r2_zb };
+        let y = lerp(throat_y, nape_y, smooth(40.0, 150.0, az));
+        [if az <= 0.0 || az >= 180.0 { 0.0 } else { x }, y, z2 + z]
+    };
+    let neck_back_z = z2 - r2_zb;
+
+    let mut form = Form::new(lm, (nape_y + 0.004 * s, neck_back_z - 0.004 * s));
+    // The fit runs through every named point of the face the grid's surface carries.
+    let fit_pts: Vec<D3> = [
+        "head.face.glabella",
+        "head.face.sellion",
+        "head.brow_l.inner",
+        "head.brow_l.peak",
+        "head.brow_l.orbit",
+        "head.brow_l.outer",
+        "head.cheek_l.apex",
+        "head.face.zygion_l",
+        "head.nose.ala_l",
+        "head.mouth.corner_l",
+        "head.chin.side_l",
+        "head.chin.pogonion",
+        "head.face.menton",
+        "head.mouth.sublabiale",
+        "head.jaw.gonion_l",
+        "head.nose.tip",
+        "head.face.subnasale",
+        "head.mouth.upper_mid",
+        "head.mouth.stomion",
+        "head.mouth.lower_mid",
+    ]
+    .iter()
+    .map(|n| pt(n))
+    .collect();
+    form.fit_to(&fit_pts);
+
+    let yf = form.row_front_y(neck_bot_y, neck_mid_y, throat_y);
+    let ear_top = form.ear_top;
+
+    // Row heights by column: level across the face, fanned up to the jaw's angle below the
+    // mouth, along the ear at its columns, evenly up the back of the head.
+    // On the side (from the jaw's angle through the ear's lobe and top) and up the back (from the
+    // nape) the rows run through their named heights and the forehead's rows from its second on by
+    // one smooth curve of the row's number, so that their spacing changes a little from row to
+    // row: rows 4 mm apart under the ear's lobe and over its top beside its own rows 8 mm apart,
+    // and under rows 15 mm apart on the forehead, drew level bands round the head at the ear's
+    // lobe and top.
+    let upper = |knots: &[(usize, f64)]| Curve::new(knots.iter().map(|&(r, y)| (r as f64, y)).chain((R_FORE + 1..ROWS).map(|r| (r as f64, yf[r]))).collect());
+    let back_rows = upper(&[(R_SUB, nape_y + 0.010 * s)]);
+    let side_rows = upper(&[(R_MENTON, gonion[1] - 0.004 * s), (EAR_R0, ear_bot[1]), (EAR_R1, ear_top[1])]);
+    let y_back = |r: usize| -> f64 { if r > R_FORE { yf[r] } else { back_rows.at(r as f64) } };
+    let y_side = |r: usize| -> f64 { if r > R_FORE { yf[r] } else { side_rows.at(r as f64) } };
+    let row_y_face = |r: usize, c: usize| -> f64 {
+        if c <= CORNER_C && (R_LOWER..=R_UPPER).contains(&r) && r != R_STOM {
+            // The lips' rows close in on the corner (the red is tallest in the middle and ends at
+            // the corner), the upper border rising to the bow's peaks over the philtrum's ridges:
+            // each a share of the row's height above or below the seam (ESTIMATE of ours, by
+            // looking; the heights in the middle are the landmarks').
+            let t = c as f64 / CORNER_C as f64;
+            let y_seam = lerp(form.stom[1], form.corner[1], t * t);
+            let k = match r {
+                R_UPPER => LIP_UP_TAPER[c],
+                R_UPPER_V => LIP_UPV_TAPER[c],
+                _ => LIP_LO_TAPER[c],
+            };
+            return y_seam + (yf[r] - form.stom[1]) * k;
+        }
+        if c < EAR_C0 {
+            if (R_MENTON..EAR_R0).contains(&r) {
+                // Rows below the nose fan up toward the jaw's angle (the gonion on the jaw's row).
+                let y_jaw = lerp(gonion[1], ear_bot[1] - 0.004 * s, (r - R_MENTON) as f64 / (EAR_R0 - R_MENTON) as f64);
+                // The chin's breadth (columns 0 to 3) stays level: its lower border is flat.
+                return lerp(yf[r], y_jaw.max(yf[r]), smooth(3.0, 10.0, c as f64));
+            }
+            if r == R_EYE {
+                let e_in = form.eye_in[1];
+                let e_out = form.eye_out[1];
+                return match c {
+                    0..EYE_C0 => lerp(yf[r], e_in, c as f64 / EYE_C0 as f64),
+                    EYE_C0..=EYE_C1 => lerp(e_in, e_out, (c - EYE_C0) as f64 / (EYE_C1 - EYE_C0) as f64),
+                    // Columns 8 and 9 a third and two thirds of the way from the eye's outer corner
+                    // to the ring column's place on the face (the side's columns take the side's
+                    // rows below).
+                    _ => lerp(e_out, yf[r], ((c - EYE_C1) as f64 / (FRONT_COLS - 1 - EYE_C1) as f64).min(1.0)),
+                };
+            }
+            if r == R_SELLION && c > 0 {
+                return lerp(form.eye_up[1], form.brow_orb[1], 0.35);
+            }
+            return yf[r];
+        }
+        let side = y_side(r);
+        if c <= EAR_C1 {
+            side
+        } else {
+            lerp(side, y_back(r), smooth(EAR_C1 as f64, (EAR_C1 + 3) as f64, c as f64))
+        }
+    };
+    // A face row keeps its height (set by the features) near the midline and eases to the side's
+    // evenly spaced rows across columns 6 to 10: rows spaced unevenly over a curved surface ripple
+    // under subdivision, so only the face's middle has them.
+    let row_y = |r: usize, c: usize| -> f64 {
+        let face = row_y_face(r, c);
+        if c >= EAR_C0 || r < R_MENTON {
+            return face;
+        }
+        lerp(face, y_side(r), smooth(6.0, 10.0, c as f64))
+    };
+
+    // --- Grid positions.
+    let col_x = form.column_curves(&yf);
+    let ncols = |r: usize| if r < NECK_ROWS { NECK_COLS } else { COLS };
+    let mut gpos: Vec<Vec<D3>> = (0..ROWS).map(|r| vec![[0.0; 3]; ncols(r)]).collect();
+    let mut gcol: Vec<Vec<Rgba>> = (0..ROWS).map(|r| vec![skin_c; ncols(r)]).collect();
+    let mut gwgt: Vec<Vec<[f64; 3]>> = (0..ROWS).map(|r| vec![[0.0, 1.0, 0.0]; ncols(r)]).collect();
+
+    for r in R_MENTON..ROWS {
+        for c in 0..COLS {
+            if (SIDE_C0..RING_C).contains(&c) {
+                // The side's columns, placed below once the ear's ring is seated.
+                continue;
+            }
+            let y = row_y(r, c);
+            let mut p = if c <= RING_C {
+                // The turn from the face to the side is shared by three columns placed by the
+                // section's half-breadth `w` at their own height: the ring column at its side
+                // (99.5 %), column 9 at 94 % (through the zygion on the cheekbone's side), column 8
+                // halfway from column 7. No column reaches past the side.
+                let fc = if c == RING_C { FRONT_COLS - 1 } else { c };
+                let w = form.section(y).w;
+                let x_at = |k: usize| if r <= R_BROW { col_x[k].at(yf[r]) } else { form.front_xs(r, y)[k] };
+                let x = match fc {
+                    10 => 0.995 * w,
+                    9 => 0.94 * w,
+                    8 => 0.5 * (x_at(7) + 0.94 * w),
+                    _ => x_at(fc),
+                };
+                let cap = w * (0.995 - 0.025 * (FRONT_COLS - 1 - fc) as f64);
+                form.at_x(x.min(cap), y)
+            } else {
+                form.at(BACK_AZ[c - RING_C - 1], y)
+            };
+            if c == 0 || c == COLS - 1 {
+                p[0] = 0.0;
+            }
+            // The upper lid between its margin and the fold under the brow lies on the ball at its
+            // radius plus the lid's thickness (ESTIMATE 6 mm, so the skin rises forward to the brow and does not tuck under it), so the lid reads as a shell over
+            // the ball, never behind the form there (the canthi's columns lie beside the ball and keep the form).
+            if r == R_SELLION && (EYE_C0 + 1..EYE_C1).contains(&c) {
+                let rl = lm.eye_radius + 0.0060 * fs;
+                let (dx, dy) = (p[0] - form.eyec[0], p[1] - form.eyec[1]);
+                let under = rl * rl - dx * dx - dy * dy;
+                if under > 0.0 {
+                    let z_lid = form.eyec[2] + under.sqrt();
+                    p[2] = p[2].max(z_lid);
+                }
+            }
+            gpos[r][c] = p;
+        }
+    }
+    // --- The ear's attachment (ring 0): the tilted oval through the ear's four named points on
+    // the skull's plane at the tragion, round the patch's boundary.
+    let tragion = form.tragion;
+    let ear_front = pt("head.ear_l.front");
+    let ear_back = pt("head.ear_l.back");
+    let ear_c = [tragion[0], ear_front[1], 0.5 * (ear_front[2] + ear_back[2])];
+    let ear_up_v = sub(ear_top, ear_c);
+    let ear_fwd_v = sub(ear_front, ear_c);
+    let ear_seat = tragion[0] - form.side_x(tragion[1], tragion[2]);
+    let ear_oval = |ang_deg: f64| -> D3 {
+        let (sn, cs) = dmath::sin_cos_deg(ang_deg);
+        let p = add(ear_c, add(scale(ear_fwd_v, cs), scale(ear_up_v, sn)));
+        // Seated on the skull's side (offset so that the tragion is on it).
+        [form.side_x(p[1], p[2]) + ear_seat, p[1], p[2]]
+    };
+    let mut ear_ring0: Vec<(usize, usize)> = Vec::new();
+    for c in EAR_C0..=EAR_C1 {
+        ear_ring0.push((EAR_R0, c));
+    }
+    for r in EAR_R0 + 1..EAR_R1 {
+        ear_ring0.push((r, EAR_C1));
+    }
+    for c in (EAR_C0..=EAR_C1).rev() {
+        ear_ring0.push((EAR_R1, c));
+    }
+    for r in (EAR_R0 + 1..EAR_R1).rev() {
+        ear_ring0.push((r, EAR_C0));
+    }
+    let n_ear = ear_ring0.len();
+    let ear_step = 360.0 / n_ear as f64;
+    let ear_bottom_at = (EAR_C1 - EAR_C0) / 2;
+    for (k, &(r, c)) in ear_ring0.iter().enumerate() {
+        // Angles run from the bottom (270) backward round the ear: back 180, top 90, front 0.
+        let ang = 270.0 - (k as f64 - ear_bottom_at as f64) * ear_step;
+        gpos[r][c] = ear_oval(ang);
+    }
+    let ear_mid_r = (EAR_R0 + EAR_R1) / 2;
+    gpos[ear_mid_r + 1][EAR_C0] = tragion;
+
+    // --- The side's columns (FORM_MEND 3.4): on every row from the jaw's angle up, between the
+    // face's last column and the ring column, at equal shares of the arc between them, on the
+    // side's own surface ([`SideSurface`]); above the temple they hand over to the form, placed by
+    // arc on the dome.
+    {
+        let y_top = form.brow_out[1] + TEMPLE_FADE * s;
+        let y_end = y_top + SIDE_TOP_FADE * s;
+        let mut samples: Vec<(f64, f64, f64, f64)> = Vec::new();
+        for row in gpos.iter().take(ROWS).skip(R_MENTON) {
+            for p in [row[SIDE_C0 - 1], row[RING_C]] {
+                if p[1] <= y_end {
+                    samples.push((p[1], p[2], p[0], 1.0));
+                }
+            }
+        }
+        for p in [form.zygion, form.gonion, tragion, pt("head.ear_l.front")] {
+            samples.push((p[1], p[2], p[0], SIDE_PIN_W));
+        }
+        let y_lo = gpos[R_MENTON][SIDE_C0 - 1][1].min(form.gonion[1]);
+        let side = SideSurface::fit(&samples, 0.5 * (y_lo + y_end), 0.5 * (y_end - y_lo), tragion[2], 0.05 * s);
+        // The arc from `a` to `b`: on the side's surface (its ends eased onto `a` and `b` for the
+        // measuring only), or on the form between their half-breadths.
+        const STEPS: usize = 48;
+        let on_side = |a: D3, b: D3, t: f64| -> D3 {
+            let (ea, eb) = (a[0] - side.x(a[1], a[2]), b[0] - side.x(b[1], b[2]));
+            let at = |u: f64| -> D3 {
+                let (y, z) = (lerp(a[1], b[1], u), lerp(a[2], b[2], u));
+                [side.x(y, z) + lerp(ea, eb, u), y, z]
+            };
+            let u = arc_share(&at, t, STEPS);
+            let (y, z) = (lerp(a[1], b[1], u), lerp(a[2], b[2], u));
+            [side.x(y, z), y, z]
+        };
+        let on_form = |a: D3, b: D3, t: f64| -> D3 {
+            let at = |u: f64| form.at_x(lerp(a[0], b[0], u), lerp(a[1], b[1], u));
+            at(arc_share(&at, t, STEPS))
+        };
+        for row in gpos.iter_mut().take(ROWS).skip(R_MENTON) {
+            let (a, b) = (row[SIDE_C0 - 1], row[RING_C]);
+            let top = smooth(y_top, y_end, a[1]);
+            for k in 0..SIDE_N {
+                let t = (k + 1) as f64 / (SIDE_N + 1) as f64;
+                let p = if top <= 0.0 {
+                    on_side(a, b, t)
+                } else if top >= 1.0 {
+                    on_form(a, b, t)
+                } else {
+                    lerp3(on_side(a, b, t), on_form(a, b, t), top)
+                };
+                row[SIDE_C0 + k] = p;
+            }
+        }
+    }
+
+    // The submental row: under the jaw's border, tucked back toward the throat so that the jaw
+    // overhangs the neck (ESTIMATE: 42 % of the way to the throat's ring, nearly level).
+    let az_about_neck = |p: D3| dmath::atan2_f64(p[0], p[2] - z2).to_degrees().clamp(0.0, 180.0);
+    for c in 0..COLS {
+        let j = gpos[R_MENTON][c];
+        let t = throat_pt(az_about_neck(j));
+        let mut p = if c <= RING_C {
+            // ESTIMATE: 55 % of the way in and nearly level, so the jaw's lower border is a clear
+            // turn from its side to its underside.
+            let mut q = lerp3(j, t, 0.55);
+            q[1] = j[1] - 0.15 * (j[1] - t[1]).max(0.0) - 0.002 * s;
+            q
+        } else {
+            lerp3(j, t, 0.5)
+        };
+        if c == 0 || c == COLS - 1 {
+            p[0] = 0.0;
+        }
+        gpos[R_SUB][c] = p;
+    }
+    // The neck's rows: the collar and the middle on the torso's azimuths, the throat's ring
+    // halfway between those and the head's columns above it.
+    let mut head_of_neck = [0usize; NECK_COLS];
+    {
+        let mut h = 0;
+        for (j, &n) in REDUCE.iter().enumerate() {
+            head_of_neck[j] = h;
+            h += n;
+        }
+        head_of_neck[NECK_COLS - 1] = h;
+    }
+    for j in 0..NECK_COLS {
+        let az = NECK_AZ[j];
+        let (bx, bz) = superellipse_pt(nb_rx, nb_rz, 2.0, az);
+        let (mx, mz) = superellipse_pt(r1_x, r1_z, 2.0, az);
+        let edge = j == 0 || j == NECK_COLS - 1;
+        gpos[0][j] = [if edge { 0.0 } else { bx }, neck_bot_y, neck_z + bz];
+        gpos[1][j] = [if edge { 0.0 } else { mx }, neck_mid_y, z1 + mz];
+        let az2 = 0.5 * (az + az_about_neck(gpos[R_SUB][head_of_neck[j]]));
+        gpos[R_THROAT][j] = throat_pt(if edge { az } else { az2 });
+        gwgt[0][j] = [1.0, 0.0, 0.0];
+        gwgt[1][j] = [0.80, 0.20, 0.0];
+        let jw = 0.42 * (1.0 - smooth(40.0, 95.0, az));
+        gwgt[R_THROAT][j] = [0.38, 1.0 - 0.38 - jw, jw];
+    }
+
+    // --- Weights [neck, head, jaw]: the jaw carries the face below the mouth to its angle (the
+    // side's two columns at their shares of the step from column 9 to the ring).
+    const JAW_ACROSS: [f64; COLS] = [1.0, 1.0, 1.0, 0.97, 0.94, 0.90, 0.84, 0.76, 0.66, 0.56, 0.43, 0.31, 0.18, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_STOM: [f64; COLS] = [0.5, 0.5, 0.5, 0.5, 0.38, 0.22, 0.10, 0.04, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_UPPER: [f64; COLS] = [0.0, 0.0, 0.0, 0.06, 0.14, 0.07, 0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    for (r, row) in gwgt.iter_mut().enumerate().skip(R_SUB) {
+        for (c, w) in row.iter_mut().enumerate().take(COLS) {
+            let jw = match r {
+                R_SUB..=R_LOWER_V => JAW_ACROSS[c],
+                R_STOM => JAW_STOM[c],
+                R_UPPER_V => JAW_UPPER[c],
+                R_UPPER => 0.4 * JAW_UPPER[c],
+                _ => 0.0,
+            };
+            // On the side (from column 9 to the ring) the jaw's share fades up over the mouth's
+            // rows, as the ramus' cover runs up toward the ear, instead of stopping at the stomion's
+            // row: a stop there folded the side's columns when the jaw opened (ESTIMATE of ours, by
+            // looking at the jaw-open clay).
+            let side_fade = match r {
+                R_STOM => 0.55,
+                R_UPPER_V => 0.30,
+                R_UPPER => 0.12,
+                _ => 0.0,
+            };
+            let jw = jw.max(JAW_ACROSS[c] * side_fade * smooth((SIDE_C0 - 2) as f64, (SIDE_C0 + 1) as f64, c as f64));
+            let nw = if r <= R_POG && c > EAR_C0 { 0.12 } else { 0.0 };
+            *w = [nw, 1.0 - nw - jw, jw];
+        }
+    }
+
+    // --- Colours: the lips' red fades to the corner (the paint lane re-seats the rest).
+    for c in 0..=CORNER_C {
+        let t = c as f64 / CORNER_C as f64;
+        gcol[R_LOWER][c] = lerp_c(skin_c, lip_c, (0.62 * (1.0 - 0.7 * t)) as f32);
+        gcol[R_LOWER_V][c] = lerp_c(skin_c, lip_c, (0.95 * (1.0 - 0.5 * t)) as f32);
+        gcol[R_STOM][c] = lerp_c(skin_c, lip_c, (1.0 - 0.8 * t * t) as f32);
+        gcol[R_UPPER_V][c] = lerp_c(skin_c, lip_c, (0.90 * (1.0 - 0.5 * t)) as f32);
+        gcol[R_UPPER][c] = lerp_c(skin_c, lip_c, (0.46 * (1.0 - 0.6 * t)) as f32);
+    }
+    gcol[R_SUBNAS][0] = lerp_c(skin_c, DEFAULT_SOCKET, 0.10);
+    gcol[R_SUBNAS][1] = lerp_c(skin_c, DEFAULT_SOCKET, 0.09);
+
+    // --- The eye's opening (ring 0 of the socket): the lids' outline through the canthi and the
+    // lids' middles, on the ball's sphere at the lids' radius (the lids' own shapes are the next
+    // item of the lane; this seats today's rings on the new grid).
+    let eye_in = form.eye_in;
+    let eye_out = form.eye_out;
+    let eye_up = form.eye_up;
+    let eye_lo = form.eye_lo;
+    let pupil = form.pupil;
+    let eyec = form.eyec;
+    let f_p = ((pupil[0] - eye_in[0]) / (eye_out[0] - eye_in[0]).max(1e-4)).clamp(0.2, 0.8);
+    let lid_fs = [0.14, 0.32, f_p, 0.68, 0.86];
+    let r_up = norm(sub(eye_up, eyec));
+    let r_lo = norm(sub(eye_lo, eyec));
+    let lid_pt = |f: f64, upper: bool| -> D3 {
+        let x = lerp(eye_in[0], eye_out[0], f);
+        let yc = lerp(eye_in[1], eye_out[1], f);
+        let yc_p = lerp(eye_in[1], eye_out[1], f_p);
+        let span = if f < f_p { f_p } else { 1.0 - f_p };
+        let q = (f - f_p) / span;
+        let shape = pw((1.0 - q * q).max(0.0), 0.7);
+        let (mid, rad) = if upper { (eye_up[1], r_up) } else { (eye_lo[1], r_lo) };
+        let y = yc + (mid - yc_p) * shape;
+        let (dx, dy) = (x - eyec[0], y - eyec[1]);
+        let z_corner = lerp(eye_in[2], eye_out[2], f);
+        let z = (eyec[2] + (rad * rad - dx * dx - dy * dy).max(0.0).sqrt()).max(z_corner);
+        [x, y, z]
+    };
+    for (i, c) in (EYE_C0..=EYE_C1).enumerate() {
+        gpos[R_EYE_LO][c] = lid_pt(lid_fs[i], false);
+        gpos[R_EYE_UP][c] = lid_pt(lid_fs[i], true);
+    }
+    gpos[R_EYE][EYE_C0] = eye_in;
+    gpos[R_EYE][EYE_C1] = eye_out;
+
+    // --- The fairing (FORM_MEND 3.4): plain skin carries no form narrower than six rings. The
+    // last step of laying the grid: the weights above do not read the places, and everything
+    // below (the reductions' new vertices, the seam, the rings, the caps) is made from them.
+    // Where a head column has no vertex on a neck row (inside a reduction) its line passes the
+    // neck's ring at the column's share of the reduction, by azimuth, on the ring's own curve.
+    let neck_line = |g: &[Vec<D3>], r: usize, c: usize| -> D3 {
+        if let Some(j) = head_of_neck.iter().position(|&h| h == c) {
+            return g[r][j];
+        }
+        let j = head_of_neck.iter().rposition(|&h| h < c).unwrap_or(0);
+        let az = lerp(NECK_AZ[j], NECK_AZ[j + 1], (c - head_of_neck[j]) as f64 / REDUCE[j] as f64);
+        match r {
+            0 => {
+                let (bx, bz) = superellipse_pt(nb_rx, nb_rz, 2.0, az);
+                [bx, neck_bot_y, neck_z + bz]
+            }
+            1 => {
+                let (mx, mz) = superellipse_pt(r1_x, r1_z, 2.0, az);
+                [mx, neck_mid_y, z1 + mz]
+            }
+            _ => throat_pt(0.5 * (az + az_about_neck(g[R_SUB][c]))),
+        }
+    };
+    let fair_steps = fair_grid(&mut gpos, fair_passes, FAIR_BOUND * s, &FairLines { head_of_neck, neck_line: &neck_line });
+
+    // --- Emit the grid's vertices with seam-clean UVs (u = 0.5 front midline .. 1.0 back). The
+    // texture keeps the places the face's, the ring's and the cranium's columns had before the
+    // side's columns came (sixteen equal steps); the side's columns divide the step from column 9
+    // to the ring evenly.
+    let row_v = |r: usize| 0.96 - 0.88 * (r as f64 / (ROWS - 1) as f64);
+    let head_u = |c: usize| {
+        let k = if c < SIDE_C0 {
+            c as f64
+        } else if c < RING_C {
+            (SIDE_C0 - 1) as f64 + (c + 1 - SIDE_C0) as f64 / (SIDE_N + 1) as f64
+        } else {
+            (c - SIDE_N) as f64
+        };
+        0.50 + 0.50 * k / (COLS - 1 - SIDE_N) as f64
+    };
+    let grid_uv = |r: usize, c: usize| -> [f64; 2] {
+        let hc = if r < NECK_ROWS { head_of_neck[c] } else { c };
+        [head_u(hc), row_v(r)]
+    };
+    let lerp2 = |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let in_eye_patch = |r: usize, c: usize| r == R_EYE && c > EYE_C0 && c < EYE_C1;
+    let in_ear_patch = |r: usize, c: usize| r > EAR_R0 && r < EAR_R1 && c > EAR_C0 && c < EAR_C1;
+    let mut mesh = QuadMesh::default();
+    let mut gid: Vec<Vec<usize>> = (0..ROWS).map(|r| vec![usize::MAX; ncols(r)]).collect();
+    for r in 0..ROWS {
+        for c in 0..ncols(r) {
+            if in_eye_patch(r, c) || in_ear_patch(r, c) {
+                continue;
+            }
+            gid[r][c] = mesh.push_vert(QVert::with_uv(gpos[r][c], gcol[r][c], gwgt[r][c], grid_uv(r, c)));
+        }
+    }
+
+    // --- The mouth's seam: the stomion row's columns `0..CORNER_C` become the lower lip's inner
+    // edge and a second row of vertices the upper lip's; every lower vertex stays below the seam
+    // and every upper above it (no rest-pose self-intersection under Catmull-Clark's hull).
+    let stom = form.stom;
+    let corner = form.corner;
+    let gap = 0.0006 * fs;
+    let seam_pad = 0.0004 * fs;
+    let mut upper_seam = [0usize; CORNER_C + 1];
+    upper_seam[CORNER_C] = gid[R_STOM][CORNER_C];
+    for c in 0..CORNER_C {
+        let t = c as f64 / CORNER_C as f64;
+        let y_seam = lerp(stom[1], corner[1], t * t);
+        let lo = gid[R_STOM][c];
+        let p = mesh.verts[lo].pos;
+        mesh.verts[lo].pos[1] = y_seam - gap * (1.0 - 0.15 * t);
+        let jw_lo = 1.0 - 0.62 * pw(t, 2.2);
+        mesh.verts[lo].weights = [0.0, 1.0 - jw_lo, jw_lo];
+        let jw_up = 0.38 * pw(t, 2.6);
+        let uv = grid_uv(R_STOM, c);
+        upper_seam[c] = mesh.push_vert(QVert::with_uv([p[0], y_seam + gap * (1.0 - 0.15 * t), p[2]], lip_c, [0.0, 1.0 - jw_up, jw_up], [uv[0], uv[1] - 0.004]));
+    }
+
+    // --- Grid quads: the neck's bands, the reductions, the head's bands (less the patches).
+    for r in 0..R_THROAT {
+        for c in 0..NECK_COLS - 1 {
+            mesh.push_quad([gid[r][c], gid[r][c + 1], gid[r + 1][c + 1], gid[r + 1][c]]);
+        }
+    }
+    {
+        let lo = gid[R_THROAT].clone();
+        let up = gid[R_SUB].clone();
+        let mut h = 0;
+        for (j, &n) in REDUCE.iter().enumerate() {
+            if n == 1 {
+                mesh.push_quad([lo[j], lo[j + 1], up[h + 1], up[h]]);
+            } else {
+                let (b0, b1) = (lo[j], lo[j + 1]);
+                let t = [up[h], up[h + 1], up[h + 2], up[h + 3]];
+                let mut mk = |tv: usize, bt: f64| -> usize {
+                    let vb0 = mesh.verts[b0].clone();
+                    let vb1 = mesh.verts[b1].clone();
+                    let vt = mesh.verts[tv].clone();
+                    let mut v = QVert::avg(&[&vt, &vb0, &vb1]);
+                    v.pos = lerp3(vt.pos, lerp3(vb0.pos, vb1.pos, bt), 0.5);
+                    v.uv = lerp2(vt.uv, lerp2(vb0.uv, vb1.uv, bt), 0.5);
+                    v.on_midline = false;
+                    mesh.push_vert(v)
+                };
+                let n1 = mk(t[1], 0.30);
+                let n2 = mk(t[2], 0.70);
+                mesh.push_quad([b0, n1, t[1], t[0]]);
+                mesh.push_quad([n1, n2, t[2], t[1]]);
+                mesh.push_quad([n2, b1, t[3], t[2]]);
+                mesh.push_quad([b0, b1, n2, n1]);
+            }
+            h += n;
+        }
+    }
+    let in_eye = |c: usize, r: usize| (EYE_C0..EYE_C1).contains(&c) && (R_EYE_LO..R_EYE_UP).contains(&r);
+    let in_ear = |c: usize, r: usize| (EAR_C0..EAR_C1).contains(&c) && (EAR_R0..EAR_R1).contains(&r);
+    let in_nostril = |c: usize, r: usize| c == 1 && r == R_SUBNAS;
+    for r in R_SUB..ROWS - 1 {
+        for c in 0..COLS - 1 {
+            if in_eye(c, r) || in_ear(c, r) || in_nostril(c, r) {
+                continue;
+            }
+            let (v00, v10) = if r == R_STOM && c < CORNER_C { (upper_seam[c], upper_seam[c + 1]) } else { (gid[r][c], gid[r][c + 1]) };
+            mesh.push_quad([v00, v10, gid[r + 1][c + 1], gid[r + 1][c]]);
+        }
+    }
+
+    // --- Feature 0: the nostril, an opening in the nose's underside between the columella
+    // (column 1) and the wing's rim (column 2), from the sill (the subnasale's row) forward to the
+    // lobule (the row above): a rim a little inside its edge and a floor that goes up into the nose
+    // (ESTIMATE: 30 % of the tip's rise, 3.8 mm on the typical man), so that from below it shades as
+    // a nostril and from the front it is hidden under the lobule.
+    {
+        let outer = [gid[R_SUBNAS][1], gid[R_SUBNAS][2], gid[R_NOS_LO][2], gid[R_NOS_LO][1]];
+        let op = outer.map(|id| mesh.verts[id].pos);
+        let ouv = outer.map(|id| mesh.verts[id].uv);
+        let bilerp_p = |u: f64, v: f64| lerp3(lerp3(op[0], op[1], u), lerp3(op[3], op[2], u), v);
+        let bilerp_uv = |u: f64, v: f64| lerp2(lerp2(ouv[0], ouv[1], u), lerp2(ouv[3], ouv[2], u), v);
+        let rise = (form.tip[1] - form.subnas[1]).abs().max(0.005 * s);
+        let rim_uv_params: [(f64, f64); 4] = [(0.12, 0.16), (0.86, 0.16), (0.84, 0.82), (0.14, 0.82)];
+        let mut n_rim = [0usize; 4];
+        let mut n_deep = [0usize; 4];
+        let rim_col = lerp_c(skin_c, DEFAULT_SOCKET, 0.28);
+        let deep_col = lerp_c(skin_c, DEFAULT_SOCKET, 0.74);
+        for k in 0..4 {
+            let (u, v) = rim_uv_params[k];
+            let mut pr = bilerp_p(u, v);
+            pr[1] += 0.04 * rise;
+            n_rim[k] = mesh.push_vert(QVert::with_uv(pr, rim_col, [0.0, 1.0, 0.0], bilerp_uv(u, v)));
+            let ud = 0.50 + (u - 0.50) * 0.75;
+            let vd = 0.48 + (v - 0.48) * 0.75;
+            let mut pd = bilerp_p(ud, vd);
+            pd[1] += 0.45 * rise;
+            n_deep[k] = mesh.push_vert(QVert::with_uv(pd, deep_col, [0.0, 1.0, 0.0], bilerp_uv(ud, vd)));
+        }
+        for k in 0..4 {
+            let kn = (k + 1) % 4;
+            mesh.push_quad([outer[k], outer[kn], n_rim[kn], n_rim[k]]);
+            mesh.push_quad([n_rim[k], n_rim[kn], n_deep[kn], n_deep[k]]);
+        }
+        mesh.push_quad(n_deep);
+    }
+
+    // --- Crown cap (a strip of midline vertices over the crown ring) and the neck's bottom cap.
+    let top = ROWS - 1;
+    let vert_y = lm.vertex[1];
+    let y_ring = gpos[top][0][1];
+    let mut crown_mid = [0usize; COLS];
+    for (i, slot) in crown_mid.iter_mut().enumerate().take(COLS - 2).skip(2) {
+        let t = (i - 1) as f64 / (COLS - 3) as f64;
+        let z = gpos[top][0][2] * (1.0 - t) + gpos[top][COLS - 1][2] * t;
+        let arch = dmath::sin_cos_deg(t * 180.0).0;
+        let y = y_ring + (vert_y - y_ring) * (0.35 + 0.65 * arch);
+        *slot = mesh.push_vert(QVert::with_uv([0.0, y, z], skin_c, [0.0, 1.0, 0.0], [0.50 + 0.50 * t, 0.02]));
+    }
+    mesh.push_quad([gid[top][0], gid[top][1], gid[top][2], crown_mid[2]]);
+    for i in 2..(COLS - 3) {
+        mesh.push_quad([gid[top][i], gid[top][i + 1], crown_mid[i + 1], crown_mid[i]]);
+    }
+    mesh.push_quad([gid[top][COLS - 3], gid[top][COLS - 2], gid[top][COLS - 1], crown_mid[COLS - 3]]);
+    if cap_neck_bottom {
+        let mut neck_mid = [0usize; NECK_COLS];
+        for (i, slot) in neck_mid.iter_mut().enumerate().take(NECK_COLS - 2).skip(2) {
+            let t = (i - 1) as f64 / (NECK_COLS - 3) as f64;
+            let z = gpos[0][0][2] * (1.0 - t) + gpos[0][NECK_COLS - 1][2] * t;
+            *slot = mesh.push_vert(QVert::with_uv([0.0, neck_bot_y, z], skin_c, [1.0, 0.0, 0.0], [0.50 + 0.50 * t, 0.99]));
+        }
+        mesh.push_quad([gid[0][2], gid[0][1], gid[0][0], neck_mid[2]]);
+        for i in 2..(NECK_COLS - 3) {
+            mesh.push_quad([gid[0][i + 1], gid[0][i], neck_mid[i], neck_mid[i + 1]]);
+        }
+        mesh.push_quad([gid[0][NECK_COLS - 1], gid[0][NECK_COLS - 2], gid[0][NECK_COLS - 3], neck_mid[NECK_COLS - 3]]);
+    }
+
+    // --- Feature 1: the recessed socket with its rolled lid margin, on the 12-vertex ring.
+    let mut eye_ring0: Vec<usize> = gid[R_EYE_LO][EYE_C0..=EYE_C1].to_vec();
+    eye_ring0.push(gid[R_EYE][EYE_C1]);
+    for c in (EYE_C0..=EYE_C1).rev() {
+        eye_ring0.push(gid[R_EYE_UP][c]);
+    }
+    eye_ring0.push(gid[R_EYE][EYE_C0]);
+    let n_eye = eye_ring0.len();
+    let canthus_in = n_eye - 1;
+    let eye_uv_c = lerp2(grid_uv(R_EYE, EYE_C0), grid_uv(R_EYE, EYE_C1), 0.5);
+    let mut eye_ring_lid = vec![0usize; n_eye];
+    let mut eye_ring_inner = vec![0usize; n_eye];
+    let mut eye_ring2 = vec![0usize; n_eye];
+    let mut eye_ring3 = vec![0usize; n_eye];
+    // The lids hug the ball (FORM_MEND 3.2): the margin is a strip from the lid's skin (ring 0)
+    // straight in toward the ball's centre to the lid's inner edge. The strip is shallow (ESTIMATE
+    // 0.5 mm, and the edge at least 2.0 mm off the ball): subdivision draws the edge in toward the
+    // ball, a blink turns the lid on blended weights (a chord, about 0.9 mm further in), and the
+    // clearance read on the smooth skin must stay at least 0.8 mm through both (at 1.6 mm off the
+    // ball the edge read -0.2 mm at rest and -1.1 mm in a blink). Behind the lids the sac goes round
+    // the ball, hidden by it. So the opening you see is the lids' own outline, and the iris does not
+    // stare out of a hole.
+    let r_lid_min = lm.eye_radius + 0.0020 * fs;
+    // ESTIMATE: the hidden rings 6.5 mm off the ball (the ring under the lid 2.5 mm outside its edge, so that a blink's chord stays clear) (a cage ring at 45-degree steps lies about a
+    // tenth of its radius outside its smooth surface).
+    let r_back = lm.eye_radius + 0.0065 * fs;
+    let on_ball = |r: f64, theta: f64, cs: f64, sn: f64| -> D3 {
+        let (st, ct) = dmath::sin_cos_f64(theta);
+        [eyec[0] + r * st * cs, eyec[1] + r * st * sn, eyec[2] + r * ct]
+    };
+    for k in 0..n_eye {
+        let p0 = mesh.verts[eye_ring0[k]].pos;
+        let uv0 = mesh.verts[eye_ring0[k]].uv;
+        let v0 = sub(p0, eyec);
+        let xy0 = (v0[0] * v0[0] + v0[1] * v0[1]).sqrt().max(1e-6);
+        let (cs, sn) = (v0[0] / xy0, v0[1] / xy0);
+        // The angle of the ring's own direction from the ball's axis.
+        let theta0 = dmath::atan2_f64(xy0, v0[2]);
+        let r_lid = (norm(v0) - 0.0005 * fs).max(r_lid_min);
+        let r_sac = (r_lid + 0.0025 * fs).min(r_back);
+        let p_lid = on_ball(r_lid, theta0, cs, sn);
+        let c_lid = if k == canthus_in { lerp_c(skin_c, lip_c, 0.22) } else { lerp_c(skin_c, DEFAULT_SOCKET, 0.18) };
+        eye_ring_lid[k] = mesh.push_vert(QVert::with_uv(p_lid, c_lid, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.25)));
+        let theta_in = (theta0 + 0.45).min(1.95);
+        let p_in = on_ball(r_sac, theta_in, cs, sn);
+        eye_ring_inner[k] = mesh.push_vert(QVert::with_uv(p_in, lerp_c(skin_c, DEFAULT_SOCKET, 0.52), [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.50)));
+        // The hidden sac's two rings divide the arc from the inner ring to the back pole evenly
+        // (fixed angles left a quad of up to 84 degrees over the lids, whose smooth surface cut
+        // 3 mm into the ball), on a larger sphere (`r_back`) so that the smooth surface, which
+        // lies inside its cage, stays clear of the ball.
+        let p2 = on_ball(r_back, theta_in + (std::f64::consts::PI - theta_in) / 3.0, cs, sn);
+        eye_ring2[k] = mesh.push_vert(QVert::with_uv(p2, DEFAULT_SOCKET, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.68)));
+        let p3 = on_ball(r_back, theta_in + 2.0 * (std::f64::consts::PI - theta_in) / 3.0, cs, sn);
+        eye_ring3[k] = mesh.push_vert(QVert::with_uv(p3, DEFAULT_SOCKET, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.84)));
+    }
+    let eye_back = mesh.push_vert(QVert::with_uv([eyec[0], eyec[1], eyec[2] - r_back], DEFAULT_SOCKET, [0.0, 1.0, 0.0], eye_uv_c));
+    for k in 0..n_eye {
+        let kn = (k + 1) % n_eye;
+        mesh.push_quad([eye_ring0[k], eye_ring0[kn], eye_ring_lid[kn], eye_ring_lid[k]]);
+        mesh.push_quad([eye_ring_lid[k], eye_ring_lid[kn], eye_ring_inner[kn], eye_ring_inner[k]]);
+        mesh.push_quad([eye_ring_inner[k], eye_ring_inner[kn], eye_ring2[kn], eye_ring2[k]]);
+        mesh.push_quad([eye_ring2[k], eye_ring2[kn], eye_ring3[kn], eye_ring3[k]]);
+    }
+    for i in 0..n_eye / 2 {
+        mesh.push_quad([eye_ring3[2 * i], eye_ring3[2 * i + 1], eye_ring3[(2 * i + 2) % n_eye], eye_back]);
+    }
+
+    // --- Feature 2: openable rolled lips and the closed oral pocket, round the open seam
+    // (lower midline .. corner .. upper midline).
+    let mut m_open: Vec<usize> = (0..CORNER_C).map(|c| gid[R_STOM][c]).collect();
+    m_open.push(gid[R_STOM][CORNER_C]);
+    for c in (0..CORNER_C).rev() {
+        m_open.push(upper_seam[c]);
+    }
+    let n_m = m_open.len();
+    let mouth_uv_c = grid_uv(R_STOM, 0);
+    let mut m_roll = vec![0usize; n_m];
+    let mut m_r1 = vec![0usize; n_m];
+    let mut m_r2 = vec![0usize; n_m];
+    let mut min_p2_z = f64::INFINITY;
+    for k in 0..n_m {
+        let p = mesh.verts[m_open[k]].pos;
+        let uvo = mesh.verts[m_open[k]].uv;
+        let lower = k < CORNER_C;
+        let at_corner = k == CORNER_C;
+        let mid = k == 0 || k == n_m - 1;
+        let col = if lower { k } else { n_m - 1 - k };
+        let t = col as f64 / CORNER_C as f64;
+        let sign = if at_corner { 0.0 } else if lower { -1.0 } else { 1.0 };
+        let fall = (1.0 - t * t).max(0.0).sqrt();
+        let (x0, x1, x2) = if mid { (0.0, 0.0, 0.0) } else if at_corner { (p[0] * 0.96, p[0] * 0.90, p[0] * 0.78) } else { (p[0] * 0.98, p[0] * 0.94, p[0] * 0.84) };
+        let y_base = lerp(stom[1], corner[1], t * t);
+        // The lower lip turns back level under the upper lip's edge (its roll 0.3 mm above its edge,
+        // still below the upper lip's), so the closed mouth reads as one line and not a lit slit;
+        // the upper lip rolls up and back as before.
+        let (k_roll, k1) = if lower { (-0.0003, 0.0015) } else { (0.0022, 0.0044) };
+        let p_roll = [x0, y_base + sign * k_roll * fall * fs, p[2] - 0.0032 * fs];
+        let p1 = [x1, y_base + sign * k1 * fall * fs, p_roll[2] - 0.0054 * fs];
+        let p2_z = (stom[2] - 0.024 * fs).min(p1[2] - 0.006 * fs);
+        min_p2_z = min_p2_z.min(p2_z);
+        let p2 = [x2, y_base + sign * 0.0076 * fall * fs, p2_z];
+        let jw = if at_corner { 0.38 } else if lower { 1.0 - 0.62 * pw(t, 2.2) } else { 0.38 * pw(t, 2.6) };
+        let w_roll = [0.0, 1.0 - jw, jw];
+        let jw2 = if lower { (jw - 0.10 * (1.0 - t)).max(0.38) } else { (jw + 0.05 * (1.0 - t)).min(0.38) };
+        m_roll[k] = mesh.push_vert(QVert::with_uv(p_roll, lerp_c(lip_c, DEFAULT_ORAL, 0.22), w_roll, lerp2(uvo, mouth_uv_c, 0.15)));
+        m_r1[k] = mesh.push_vert(QVert::with_uv(p1, lerp_c(lip_c, DEFAULT_ORAL, 0.62), w_roll, lerp2(uvo, mouth_uv_c, 0.45)));
+        m_r2[k] = mesh.push_vert(QVert::with_uv(p2, DEFAULT_ORAL, [0.0, 1.0 - jw2, jw2], lerp2(uvo, mouth_uv_c, 0.75)));
+    }
+    let throat_z = (stom[2] - 0.030 * fs).min(min_p2_z - 0.005 * fs);
+    let throat_back = mesh.push_vert(QVert::with_uv([0.0, stom[1], throat_z], DEFAULT_ORAL, [0.0, 0.55, 0.45], mouth_uv_c));
+    for k in 0..n_m - 1 {
+        mesh.push_quad([m_open[k], m_open[k + 1], m_roll[k + 1], m_roll[k]]);
+        mesh.push_quad_tag([m_roll[k], m_roll[k + 1], m_r1[k + 1], m_r1[k]], TAG_ORAL);
+        mesh.push_quad_tag([m_r1[k], m_r1[k + 1], m_r2[k + 1], m_r2[k]], TAG_ORAL);
+    }
+    for i in 0..CORNER_C {
+        mesh.push_quad_tag([m_r2[2 * i], m_r2[2 * i + 1], m_r2[2 * i + 2], throat_back], TAG_ORAL);
+    }
+
+    // --- Feature 3: the ear, its plane lying back along the head. Its front edge stays on the
+    // skull at the tragion; the plane turns out about the ear's long axis so that the crest of its back rim stands the
+    // measured protrusion out from the skull behind it (`facies::ear_lie`: about 35 degrees on the
+    // typical man; FORM_MEND 3.2 asks 25 to 30, and the measured size holds, FORM_MEND 6). Its folds keep today's rings: the wall
+    // behind, the helix's crest, the scapha, the antihelix and the concha's floor.
+    let e_up = {
+        let v = [0.0, ear_up_v[1], ear_up_v[2]];
+        scale(v, 1.0 / norm(v).max(1e-9))
+    };
+    let e_back0 = [0.0, e_up[2], -e_up[1]];
+    let hinge = [tragion[0], ear_c[1], ear_front[2]];
+    let thk = lm.ear_thickness.max(0.002 * fs);
+    // The lead's ruling (2026-12-17): the crest of the back rim stands the measured protrusion out
+    // from the skull, the angle shared with `facies` (where the rim's landmark is placed).
+    let lie = facies::ear_lie(dot(sub(ear_back, hinge), e_back0), facies::EAR_CREST * thk, lm.ear_protrusion);
+    let (sa, ca) = dmath::sin_cos_f64(lie);
+    let e_b = add(scale(e_back0, ca), [sa, 0.0, 0.0]);
+    let e_n = add(scale(e_back0, -sa), [ca, 0.0, 0.0]);
+    let b_mid = dot(sub(ear_c, hinge), e_back0);
+    let ear_q = |b: f64, u: f64, h: f64| add(hinge, add(add(scale(e_b, b), scale(e_up, u)), scale(e_n, h)));
+    let ear_uv_c = lerp2(grid_uv(EAR_R0, EAR_C0), grid_uv(EAR_R1, EAR_C1), 0.5);
+    let ear_r0: Vec<usize> = ear_ring0.iter().map(|&(r, c)| gid[r][c]).collect();
+    let mut ear_r1 = vec![0usize; n_ear];
+    let mut ear_r2 = vec![0usize; n_ear];
+    let mut ear_r3 = vec![0usize; n_ear];
+    let mut ear_r4 = vec![0usize; n_ear];
+    for k in 0..n_ear {
+        let p0 = mesh.verts[ear_r0[k]].pos;
+        let uv0 = mesh.verts[ear_r0[k]].uv;
+        let d0 = sub(p0, hinge);
+        let b0 = dot(d0, e_back0).max(0.0);
+        let u0 = dot(d0, e_up);
+        let behind = smooth(b_mid * 0.6, b_mid * 1.4, b0);
+        // The crest stands a little off the plane; at the front edge it is the tragus' lip.
+        let p2 = ear_q(b0, u0, (facies::EAR_CREST + 0.35 * (1.0 - behind)) * thk);
+        let mut p1 = lerp3(p0, p2, 0.5);
+        p1[0] = p0[0] + 0.40 * (p2[0] - p0[0]);
+        let p3 = ear_q(b_mid + 0.80 * (b0 - b_mid), 0.80 * u0, -0.10 * thk);
+        let p4 = ear_q(b_mid + 0.56 * (b0 - b_mid), 0.56 * u0, lerp(-0.30, 0.40, behind) * thk);
+        ear_r1[k] = mesh.push_vert(QVert::with_uv(p1, skin_c, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.14)));
+        ear_r2[k] = mesh.push_vert(QVert::with_uv(p2, skin_c, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.30)));
+        ear_r3[k] = mesh.push_vert(QVert::with_uv(p3, lerp_c(skin_c, DEFAULT_SOCKET, 0.24), [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.52)));
+        ear_r4[k] = mesh.push_vert(QVert::with_uv(p4, lerp_c(skin_c, DEFAULT_SOCKET, lerp(0.40, 0.06, behind) as f32), [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.74)));
+    }
+    for k in 0..n_ear {
+        let kn = (k + 1) % n_ear;
+        mesh.push_quad([ear_r0[k], ear_r0[kn], ear_r1[kn], ear_r1[k]]);
+        mesh.push_quad([ear_r1[k], ear_r1[kn], ear_r2[kn], ear_r2[k]]);
+        mesh.push_quad([ear_r2[k], ear_r2[kn], ear_r3[kn], ear_r3[k]]);
+        mesh.push_quad([ear_r3[k], ear_r3[kn], ear_r4[kn], ear_r4[k]]);
+    }
+    // The concha's floor: the patch's own grid inside ring 4, its middle sunk toward the skull.
+    {
+        let (nc, nr) = (EAR_C1 - EAR_C0, EAR_R1 - EAR_R0);
+        let mut eg = vec![vec![usize::MAX; nc + 1]; nr + 1];
+        for (k, &(r, c)) in ear_ring0.iter().enumerate() {
+            eg[r - EAR_R0][c - EAR_C0] = ear_r4[k];
+        }
+        for j in 1..nr {
+            for i in 1..nc {
+                let a = mesh.verts[eg[j][0]].clone();
+                let b = mesh.verts[eg[j][nc]].clone();
+                let t = i as f64 / nc as f64;
+                let mut p = lerp3(a.pos, b.pos, t);
+                p = add(p, scale(e_n, -0.9 * thk * dmath::sin_cos_deg(180.0 * t).0));
+                let col = lerp_c(skin_c, DEFAULT_SOCKET, 0.36);
+                eg[j][i] = mesh.push_vert(QVert::with_uv(p, col, [0.0, 1.0, 0.0], lerp2(a.uv, b.uv, t)));
+            }
+        }
+        for j in 0..nr {
+            for i in 0..nc {
+                mesh.push_quad([eg[j][i], eg[j][i + 1], eg[j + 1][i + 1], eg[j + 1][i]]);
+            }
+        }
+    }
+
+    // --- Pins on the `+X` half (each a vertex the grid set at its named point).
+    let pins = vec![
+        (gid[R_BROW][0], form.glab),
+        (gid[R_SELLION][0], form.sellion),
+        (gid[R_TIP][0], form.tip),
+        (gid[R_SUBNAS][0], form.subnas),
+        (gid[R_UPPER][0], form.m_up),
+        (gid[R_LOWER][0], form.m_lo),
+        (gid[R_SUBLAB][0], form.sublab),
+        (gid[R_POG][0], form.pog),
+        (gid[R_MENTON][0], form.menton),
+        (gid[R_BROW][1], form.brow_in),
+        (gid[R_BROW][5], form.brow_pk),
+        (gid[R_ORBIT][5], form.brow_orb),
+        (gid[R_EYE][EYE_C0], eye_in),
+        (gid[R_EYE_UP][5], eye_up),
+        (gid[R_EYE][EYE_C1], eye_out),
+        (gid[R_EYE_LO][5], eye_lo),
+        (gid[R_SUBNAS][3], form.ala),
+        (gid[R_STOM][CORNER_C], corner),
+        (gid[R_POG][3], form.chin_side),
+        (gid[R_MENTON][RING_C], form.gonion),
+        (gid[ear_mid_r + 1][EAR_C0], tragion),
+        (gid[ear_mid_r][EAR_C0], ear_front),
+        (gid[EAR_R1][(EAR_C0 + EAR_C1) / 2], ear_top),
+        (gid[ear_mid_r][EAR_C1], ear_back),
+        // The crest of the back rim at the rim's landmark (subdivision rounds a thin crest in).
+        (ear_r2[ear_ring0.iter().position(|&rc| rc == (ear_mid_r, EAR_C1)).unwrap_or(0)], pt("head.ear_l.rim")),
+        (gid[EAR_R0][(EAR_C0 + EAR_C1) / 2], ear_bot),
+        (gid[R_STOM][0], [stom[0], stom[1] - gap, stom[2]]),
+        (upper_seam[0], [stom[0], stom[1] + gap, stom[2]]),
+    ];
+    let seam_y_bounds = vec![(gid[R_STOM][0], f64::NEG_INFINITY, stom[1] - seam_pad), (upper_seam[0], stom[1] + seam_pad, f64::INFINITY)];
+    let mut collar = [0usize; HEAD_COLLAR_COLS];
+    collar.copy_from_slice(&gid[0]);
+    debug_assert_eq!(mesh.quads.len(), open_half_quads() + if cap_neck_bottom { NECK_CAP_QUADS } else { 0 });
+    // Each cage vertex's zone (`cage_zone` for the grid's; the upper lip's seam is the lips';
+    // every other vertex off the grid, the openings' rings, the pocket, the caps, is "off-grid").
+    let mut zones: Vec<Option<&'static str>> = vec![Some("off-grid"); mesh.verts.len()];
+    for (r, row) in gid.iter().enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            if v != usize::MAX {
+                zones[v] = cage_zone(r, c);
+            }
+        }
+    }
+    for &v in &upper_seam[..CORNER_C] {
+        zones[v] = Some("lips");
+    }
+    HalfHeadCage {
+        mesh,
+        zones,
+        pins,
+        collar,
+        seam_y_bounds,
+        fair_steps,
+        #[cfg(test)]
+        grid: gpos,
+        #[cfg(test)]
+        fit: form.fit.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use specula_corpus::{Body, Sex};
+
+    /// The features' own grid vertices, written out here by rows and columns and not read from
+    /// [`cage_zone`]: the eye's opening's ring, the nose (its base, wings, crease, bridge, sides and
+    /// root), the lips with the corner's fan and the philtrum, the chin, the ear's ring.
+    fn features() -> Vec<(usize, usize)> {
+        let mut v = Vec::new();
+        for c in 3..=7 {
+            v.extend([(20, c), (22, c)]);
+        }
+        v.extend([(21, 3), (21, 7), (23, 4), (23, 5), (23, 6)]);
+        for r in 14..=17 {
+            v.extend((0..=4).map(|c| (r, c)));
+        }
+        for r in 18..=23 {
+            v.extend((0..=2).map(|c| (r, c)));
+        }
+        v.extend([(24, 0), (24, 1)]);
+        for r in 7..=13 {
+            v.extend((0..=4).map(|c| (r, c)));
+        }
+        v.extend((8..=12).map(|r| (r, 5)));
+        for r in 4..=6 {
+            v.extend((0..=3).map(|c| (r, c)));
+        }
+        for r in 13..=21 {
+            for c in 12..=14 {
+                if r == 13 || r == 21 || c != 13 {
+                    v.push((r, c));
+                }
+            }
+        }
+        v
+    }
+
+    /// FORM_MEND 3.4: the fairing moves plain skin only. Every feature's own grid vertex is bit for
+    /// bit where the form put it, on the man and the woman, and the fairing moved something.
+    #[test]
+    fn the_fairing_leaves_every_feature_where_the_form_put_it() {
+        for sex in [Sex::Male, Sex::Female] {
+            let homo = Homo::new(&Body::typical(sex), &crate::homo::SHAPING);
+            let lm = HeadLandmarks::of_default(&homo).expect("landmarks");
+            let raw = build_half_cage_with(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true, 0).grid;
+            let faired = build_half_cage_with(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true, FAIR_PASSES).grid;
+            for (r, c) in features() {
+                assert_eq!(raw[r][c].map(f64::to_bits), faired[r][c].map(f64::to_bits), "{sex:?}: the fairing moved the feature's vertex at row {r}, column {c}");
+            }
+            let moved = (0..ROWS).flat_map(|r| (0..raw[r].len()).map(move |c| (r, c))).filter(|&(r, c)| raw[r][c] != faired[r][c]).count();
+            assert!(moved > 100, "{sex:?}: the fairing moved only {moved} grid vertices");
+        }
+    }
+
+    /// FORM_MEND 3.4, the seam down the chin: the landmark fit is even across the midline. At
+    /// twenty places along the midline (the cage's column 0 from the menton up), what the fit adds
+    /// to height and depth has no slope across `x = 0`: its values at `+e` and `-e` agree, and
+    /// their difference from the value at 0 is of second order (at half the step no more than
+    /// three tenths of it, where a slope would give a half); what it adds to `x` is 0 there. Man,
+    /// woman and the anime head.
+    #[test]
+    fn the_landmark_fit_is_even_across_the_midline() {
+        let homo_m = Homo::new(&Body::typical(Sex::Male), &crate::homo::SHAPING);
+        let homo_f = Homo::new(&Body::typical(Sex::Female), &crate::homo::SHAPING);
+        let heads = [
+            ("male", HeadLandmarks::of_default(&homo_m).expect("landmarks")),
+            ("female", HeadLandmarks::of_default(&homo_f).expect("landmarks")),
+            ("anime", HeadLandmarks::of_overrides(&homo_f, &crate::homo::caput::FaceOverrides::anime()).expect("landmarks")),
+        ];
+        for (name, lm) in heads {
+            let built = build_half_cage(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true);
+            let fit = built.fit.expect("the form is fitted");
+            let e = 0.002 * lm.face_scale;
+            let mut checked = 0;
+            for (r, row) in built.grid.iter().enumerate().skip(R_MENTON).take(20) {
+                let p = row[0];
+                let at = |dx: f64| fit.at([p[0] + dx, p[1], p[2]]);
+                let (f0, fp, fm, fh) = (at(0.0), at(e), at(-e), at(0.5 * e));
+                assert!(f0[0].abs() < 1e-12, "{name}: row {r}: the fit adds {:.3e} m to x on the midline", f0[0]);
+                for k in 1..3 {
+                    assert!((fp[k] - fm[k]).abs() < 1e-12, "{name}: row {r}, axis {k}: the fit adds {:.6} mm at +e and {:.6} mm at -e", fp[k] * 1e3, fm[k] * 1e3);
+                    let (d, dh) = (fp[k] - f0[k], fh[k] - f0[k]);
+                    // Even, so of second order or higher: at half the step a quarter of the change
+                    // (less where the fourth order counts), where a slope would give a half.
+                    assert!(dh.abs() <= 0.3 * d.abs() + 1e-12, "{name}: row {r}, axis {k}: the fit's change at half the step is {:.3} of its change at the step (a slope gives 0.5, second order 0.25)", dh / d);
+                }
+                assert!((fp[0] + fm[0]).abs() < 1e-12, "{name}: row {r}: what the fit adds to x is not odd");
+                checked += 1;
+            }
+            assert_eq!(checked, 20);
+        }
+    }
+}

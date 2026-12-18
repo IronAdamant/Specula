@@ -30,6 +30,10 @@ tabula: the looking board of the form mend
       The ball (FORM_MEND_JOINTS J.2): the shoulder's and the hip's surface as a distance from a
       centre common to all bodies of a sex, along every direction of a 2.5 degree grid, for the
       posed reference bodies (arms 35 degrees out) and for our mean bodies; tables and a page.
+
+  tabula caput --ref FILE.glb --landmarks FILE.csv --skin-below N --face-below N --out DIR --emit DIR [--inspect FILE]
+      The reference face prepared for tracing (FORM_MEND_CAPUT C.2): aids, anatomical points,
+      pose, measures and emitted tables.
 ";
 
 fn main() {
@@ -39,6 +43,7 @@ fn main() {
     let code = match command.as_str() {
         "form-board" => forma_board::main(args),
         "articulus" => forma_board::articulus::main(args),
+        "caput" => forma_board::caput::main(args),
         "" | "help" | "--help" | "-h" => {
             print!("{HELP}");
             0

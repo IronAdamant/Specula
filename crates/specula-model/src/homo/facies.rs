@@ -138,6 +138,12 @@ const GONION_RISE: f64 = 0.5;
 const TIP_RISE_BEFORE: f64 = 0.15;
 /// The mouth's corners behind the stomion's depth (the engine's own).
 const CORNER_BACK: f64 = 0.010;
+/// The nose's wing at its widest point (`nose.ala`) behind the subnasale's depth, a share of the
+/// nose's projection (the form mend, FORM_MEND 3.2; ESTIMATE of ours, 7 mm on the typical man). The
+/// library gives the nose's breadth and protrusion and the 3D Facial Norms' nasal ala length
+/// (35.15 mm on men, B1 Table 3) but not that length's landmarks, so no depth for the wing; at the
+/// subnasale's own depth the wing's widest point forced its base forward of the cheek.
+const ALA_BACK: f64 = 0.33;
 /// M3 (FABRICA section 11, "The lips in depth"): the mouth's `cleft_depth` by default, the stomion
 /// behind the rearmost of the two lips' middles, metres (the engine's own figure: Celebi's means
 /// rounded leave 1.29; 1.09 mm). The stomion stands exactly `cleft_depth` behind the rearmost lip,
@@ -150,6 +156,31 @@ const CHEEK_BACK: f64 = 0.020;
 const CHEEK_OUT: f64 = 0.5;
 /// The fissure's corners behind the pupil, in eyeball radii (at the ball's centre depth).
 const EYE_CORNER_BACK: f64 = 1.0;
+/// The inner corner in front of the outer, in eyeball radii (the form mend, FORM_MEND 3.2; the
+/// engine's own estimate): B11 puts the sellion 12.87 mm in front of a line just medial of the
+/// inner corners (Young 1993, Table 22, men) and 21.9 to 23.8 mm in front of the outer corner
+/// (Kennedy 1986), so the skin beside the inner corner stands about 10 mm in front of the outer;
+/// the corner itself lies in the recess behind that skin, ESTIMATE 0.4 radii (4.8 mm on a man).
+const EYE_INNER_FORWARD: f64 = 0.4;
+/// The ear's crest stands off its plane by this share of its thickness at the back (the grid's
+/// fold, `caput::rete`).
+pub(crate) const EAR_CREST: f64 = 0.45;
+
+/// How far the ear lies back from the skull (radians), turning out about its front edge: so far
+/// that the crest of its back rim stands the measured protrusion out from the skull behind it
+/// (the lead's ruling of 2026-12-17, FORM_MEND 3.2): `back` is the rim's reach behind the front
+/// edge in the ear's plane, `crest` the crest's height off the plane;
+/// `back sin t + crest cos t = protrusion`. Held between 15 and 60 degrees.
+pub(crate) fn ear_lie(back: f64, crest: f64, protrusion: f64) -> f64 {
+    let r = (back * back + crest * crest).sqrt().max(1e-9);
+    let t = dmath::asin_f64((protrusion / r).clamp(-1.0, 0.95)) - dmath::atan2_f64(crest, back);
+    t.clamp(15f64.to_radians(), 60f64.to_radians())
+}
+
+/// The fissure's middle below the pupil, a share of the fissure's height (the form mend; the
+/// engine's own estimate): the upper lid covers the top of the iris and the lower touches its
+/// bottom, so the pupil sits above the fissure's middle.
+const FISSURE_DROP: f64 = 0.10;
 /// The ear's centre behind the tragion, a share of the ear's breadth (the engine's own).
 const EAR_CENTRE_BACK: f64 = 0.5;
 /// The ear's centre's rise above the tragion before build item (c) of FABRICA section 11 (the
@@ -1134,6 +1165,15 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     let ear_rise = if before { EAR_RISE_BEFORE } else { ear_centre_rise() };
     let ear_c = [w_t, ear_rise * face.ear_length, -EAR_CENTRE_BACK * face.ear_breadth];
     let ear_up = [0.0, face.ear_length / 2.0 * cos_a, -face.ear_length / 2.0 * sin_a];
+    // The rim's outermost point: the crest of the back rim, on the ear as it lies back about its
+    // front edge, the measured protrusion out from the skull (the lead's ruling of 2026-12-17).
+    let ear_rim = {
+        let (back, crest) = (face.ear_breadth * cos_a, EAR_CREST * face.ear_thickness);
+        let (st, ct) = dmath::sin_cos_f64(ear_lie(back, crest, face.ear_protrusion));
+        // The back rim lies level with the ear's centre, so up the ear's tilted axis by `up`.
+        let (along, up) = (back * ct - crest * st, face.ear_breadth * sin_a);
+        [w_t + back * st + crest * ct, ear_c[1] - along * sin_a + up * cos_a, -along * cos_a - up * sin_a]
+    };
 
     // A point (x, y, f) above T in the body's frame, the head's scale about T.
     let at = |p: [f64; 3]| [0, 1, 2].map(|k| o[k] + face.scale * p[k]);
@@ -1230,7 +1270,7 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
     // A number made from the man's rows and given to the woman says so (section 11, "Women").
     let hers = |n: Number| Number { extension: mans_rows(sex, MANS_RATIO), ..n };
     let eye_corner_own = || vec![hers(own("back", EYE_CORNER_BACK, r).with_range(p5.clone()))];
-    let ala_own = || vec![own("rise", 0.0, m), own("back", 0.0, m)];
+    let ala_own = || vec![own("rise", 0.0, m), own("back", ALA_BACK, r)];
     let corner_own = || vec![own("back", CORNER_BACK, m), own("rise", 0.0, m)];
     // P12's default (the person's own sex's specification: no extension) and P13's estimate.
     let table_a = |name: &str, value: f64, unit: Unit| Number::new(name, value, unit, Source::Filed(B10_TABLE_A.to_owned())).with_sample(robbins_table_a_sample());
@@ -1393,17 +1433,17 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
         ], face_numbers, false),
         feature("eye_l", "head.face.sellion", vec![
             point("pupil", ex, pupil, sellion, fwd),
-            with(point("inner", ex, [x_p - half_open * cos_e, y_p - half_open * sin_e, f_p - EYE_CORNER_BACK * face.eye_radius], sellion, left), eye_corner_own()),
+            with(point("inner", ex, [x_p - half_open * cos_e, y_p - half_open * sin_e, f_p - (EYE_CORNER_BACK - EYE_INNER_FORWARD) * face.eye_radius], sellion, left), eye_corner_own()),
             with(point("outer", ex, [x_p + half_open * cos_e, y_p + half_open * sin_e, f_p - EYE_CORNER_BACK * face.eye_radius], sellion, side), eye_corner_own()),
-            point("upper", pl, [x_p, y_p + face.eye_height / 2.0, f_p], sellion, fwd),
-            point("lower", pl, [x_p, y_p - face.eye_height / 2.0, f_p], sellion, fwd),
+            point("upper", pl, [x_p, y_p + (0.5 - FISSURE_DROP) * face.eye_height, f_p], sellion, fwd),
+            point("lower", pl, [x_p, y_p - (0.5 + FISSURE_DROP) * face.eye_height, f_p], sellion, fwd),
         ], eye_numbers, true),
         feature("nose", "head.face.sellion", vec![
             point("root", pl, sellion, sellion, fwd),
             with(point("tip", pl, [0.0, y_sn + tip * face.nose_length, f_sn + face.nose_projection], sellion, fwd), tip_own()),
             point("base", pl, subnasale, sellion, fwd),
-            with(point("ala_l", ex, [face.nose_breadth / 2.0, y_sn, f_sn], sellion, side), ala_own()),
-            with(point("ala_r", ex, [ala_x, y_sn, f_sn], sellion, left), ala_own()),
+            with(point("ala_l", ex, [face.nose_breadth / 2.0, y_sn, f_sn - ALA_BACK * face.nose_projection], sellion, side), ala_own()),
+            with(point("ala_r", ex, [ala_x, y_sn, f_sn - ALA_BACK * face.nose_projection], sellion, left), ala_own()),
         ], nose_numbers, false),
         feature("mouth", "head.face.subnasale", vec![
             point("stomion", pl, stomion, subnasale, fwd),
@@ -1418,7 +1458,7 @@ pub fn plan_with(man: &Homo, face: &Face) -> Result<Plan, Refused> {
             with(point("bottom", ex, [ear_c[0], ear_c[1] - ear_up[1], ear_c[2] - ear_up[2]], tragion, down), ear_own()),
             with(point("front", ex, [ear_c[0], ear_c[1], 0.0], tragion, fwd), vec![ear_rise_own()]),
             with(point("back", ex, [ear_c[0], ear_c[1], -face.ear_breadth], tragion, back), ear_own()),
-            with(point("rim", ex, [w_t + face.ear_protrusion, ear_c[1], ear_c[2]], tragion, side), ear_own()),
+            with(point("rim", ex, ear_rim, tragion, side), ear_own()),
         ], ear_numbers, true),
         feature("jaw", "head.face.menton", vec![
             with(point("gonion_l", ex, gonion, menton, [1.0, -1.0, 0.0]), gonion_own()),

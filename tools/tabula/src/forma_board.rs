@@ -29,6 +29,7 @@ mod littera;
 mod pictura;
 mod profilum;
 mod sectio;
+pub mod caput;
 mod vestigium;
 
 use std::path::{Path, PathBuf};
