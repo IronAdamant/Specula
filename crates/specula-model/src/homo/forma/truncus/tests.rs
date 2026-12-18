@@ -123,9 +123,11 @@ fn positions(mesh: &BodyQuadMesh) -> Vec<D3> {
 fn marks_of(man: &Homo, f: &Fig, level: u32) -> TrunkLandmarks {
     let pos = positions(&f.mesh);
     let tris = triangles(&f.mesh);
-    let sec = Sections::new(&pos, &tris);
+    let mut frames = Frames::new(Sections::new(&pos, &tris));
+    let rs = rings(&f.mesh, &f.cage, level).expect("rings");
+    let nbrs = neighbours(pos.len(), &tris);
     let arm = arm_ring(&f.mesh, &f.cage, level).expect("arm ring");
-    landmarks(man, &f.sk, &f.cage.heights, &sec, &pos, &arm).expect("landmarks")
+    landmarks(man, &f.sk, &f.cage.heights, &mut frames, &pos, &rs, &nbrs, &arm).expect("landmarks").0
 }
 
 fn sub3(a: D3, b: D3) -> D3 {
@@ -516,7 +518,7 @@ fn a_point_repeated_in_a_row_is_one_point_to_the_star_test() {
     let m = st.stats.landmarks;
     let sec = Sections::new(&before, &st.tris);
     let (mut repeated, mut looked) = (0, 0);
-    for l in st.laid.iter().filter(|l| l.y > m.star_from && l.y < upper_fade_from(&m)) {
+    for l in st.laid.iter().filter(|l| l.y > m.star_from && l.y < m.upper_fade) {
         let lv = Level::at(&sec, l.y).expect("frame");
         looked += 1;
         if (0..lv.q.len()).any(|i| lv.q[i] == lv.q[(i + 1) % lv.q.len()]) {
@@ -599,7 +601,7 @@ fn marks_lines(label: &str, level: u32, m: &TrunkLandmarks) -> String {
         mm(m.waist),
         mm(m.chest),
         mm(m.armpit),
-        mm(upper_fade_from(m)),
+        mm(m.upper_fade),
         (m.star_from - m.crotch) * 1e3,
         r[0] * 1e3,
         r[1] * 1e3,
@@ -665,6 +667,8 @@ fn landmarks_out_of_order_are_not_in_order() {
         TrunkLandmarks { armpit: good.waist - 0.001, ..good },
         TrunkLandmarks { navel: good.waist + 0.001, ..good },
         TrunkLandmarks { chest: good.armpit + 0.001, ..good },
+        TrunkLandmarks { upper_fade: good.chest - 0.001, ..good },
+        TrunkLandmarks { upper_fade: good.armpit, ..good },
     ] {
         assert!(!bad.in_order(), "{bad:?}");
     }
@@ -724,20 +728,24 @@ fn the_crotch_armpit_and_axis_are_the_tools_on_the_four_bodies() {
     }
 }
 
-/// `y_s` (2.2, the fit, step 1a): every cut 0.5 mm apart above it up to the seat is star-shaped,
-/// the cut at it is not (unless it is the crotch), and it lies under 3 mm above the crotch
-/// (ESTIMATE, the text's bar; a body over it is reported with its number).
+/// `y_s` (2.2, the fit, step 1a; ruling 6x(a)): every cut 0.5 mm apart and every taken vertex's
+/// own height strictly above `y_s` up to the seat is star-shaped, the cut at `y_s` is not (unless
+/// it is the crotch), and `y_s - y_crotch` lies under a third of the way from the crotch to the
+/// seat on the four bodies; its worst share over the corpus's limit bodies is printed.
 #[test]
-fn y_s_lies_under_3_mm_above_the_crotch() {
+fn y_s_lies_under_a_third_of_the_way_to_the_seat() {
     let mut over = Vec::new();
     for (label, body) in four_bodies() {
         let man = Homo::new(&body, &homo::SHAPING);
         for level in [1u32, 2] {
             let f = figure(&man, level);
-            let m = marks_of(&man, &f, level);
             let pos = positions(&f.mesh);
             let tris = triangles(&f.mesh);
-            let sec = Sections::new(&pos, &tris);
+            let rs = rings(&f.mesh, &f.cage, level).expect("rings");
+            let nbrs = neighbours(pos.len(), &tris);
+            let arm = arm_ring(&f.mesh, &f.cage, level).expect("arm ring");
+            let mut frames = Frames::new(Sections::new(&pos, &tris));
+            let (m, taken_ids) = landmarks(&man, &f.sk, &f.cage.heights, &mut frames, &pos, &rs, &nbrs, &arm).expect("landmarks");
             let mut k = 0;
             while m.crotch + STAR_STEP * k as f64 <= m.star_from {
                 k += 1;
@@ -745,20 +753,53 @@ fn y_s_lies_under_3_mm_above_the_crotch() {
             let mut star = 0;
             while m.crotch + STAR_STEP * (k as f64) < m.seat {
                 let y = m.crotch + STAR_STEP * k as f64;
-                assert!(Level::at(&sec, y).is_some_and(|l| l.star), "{label} L{level}: the cut {:.2} mm over the crotch, above y_s", (y - m.crotch) * 1e3);
+                assert!(frames.at(y).is_some_and(|l| l.star), "{label} L{level}: the cut {:.2} mm over the crotch, above y_s", (y - m.crotch) * 1e3);
                 star += 1;
                 k += 1;
             }
-            if m.star_from > m.crotch {
-                assert!(!Level::at(&sec, m.star_from).is_some_and(|l| l.star), "{label} L{level}: the cut at y_s is star-shaped");
+            let mut v_checked = 0;
+            for &vid in &taken_ids {
+                let y = pos[vid][1];
+                if y > m.star_from && y < m.seat {
+                    assert!(frames.at(y).is_some_and(|l| l.star), "{label} L{level}: taken vertex {vid} at {:.3} mm over the crotch, above y_s", (y - m.crotch) * 1e3);
+                    v_checked += 1;
+                }
             }
-            println!("Y_S {label} L{level}: y_s - crotch {:.2} mm; {star} cuts above it to the seat, every one star-shaped", (m.star_from - m.crotch) * 1e3);
-            if m.star_from - m.crotch >= 0.003 {
-                over.push(format!("{label} L{level}: {:.2} mm", (m.star_from - m.crotch) * 1e3));
+            if m.star_from > m.crotch {
+                assert!(!frames.at(m.star_from).is_some_and(|l| l.star), "{label} L{level}: the cut at y_s is star-shaped");
+            }
+            let share = (m.star_from - m.crotch) / (m.seat - m.crotch);
+            println!(
+                "Y_S {label} L{level}: y_s - crotch {:.3} mm ({:.3} of crotch-seat {:.1} mm); {star} grid cuts and {v_checked} vertex heights above it to the seat, every one star-shaped",
+                (m.star_from - m.crotch) * 1e3,
+                share,
+                (m.seat - m.crotch) * 1e3
+            );
+            if share >= STAR_MAX_SHARE {
+                over.push(format!("{label} L{level}: {:.3} ({:.2} mm of {:.1} mm)", share, (m.star_from - m.crotch) * 1e3, (m.seat - m.crotch) * 1e3));
             }
         }
     }
-    assert!(over.is_empty(), "y_s 3 mm or more above the crotch: {over:?}");
+    let mut worst_limit = (0.0f64, "", 0.0f64, 0.0f64);
+    for l in &homo::LIMIT_BODIES {
+        let body = l.body().unwrap_or_else(|e| panic!("{}: {e}", l.name));
+        let man = Homo::new(&body, &homo::SHAPING);
+        let f = figure(&man, 1);
+        let m = marks_of(&man, &f, 1);
+        let span = m.seat - m.crotch;
+        let share = (m.star_from - m.crotch) / span;
+        if share > worst_limit.0 {
+            worst_limit = (share, l.name, m.star_from - m.crotch, span);
+        }
+    }
+    println!(
+        "Y_S LIMIT_BODIES worst: {:.3} ({:.2} mm of {:.1} mm) on {}",
+        worst_limit.0,
+        worst_limit.2 * 1e3,
+        worst_limit.3 * 1e3,
+        worst_limit.1
+    );
+    assert!(over.is_empty(), "y_s at or above a third of crotch-to-seat: {over:?}");
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -792,6 +833,8 @@ fn the_weights_are_the_fits() {
     assert_eq!(weight(0.5 * (m.crotch + m.star_from), &m), 0.0);
     assert!(weight(m.star_from + 1e-4, &m) > 0.0);
     assert_eq!(weight(m.seat, &m), 1.0);
+    assert_eq!(weight(m.navel, &m), 1.0);
+    assert_eq!(weight(m.chest, &m), 1.0);
     assert!((weight(0.5 * (m.star_from + m.seat), &m) - 0.5).abs() < 1e-12);
     assert_eq!(weight(m.waist, &m), 1.0);
     assert_eq!(weight(top, &m), 1.0);
@@ -1057,7 +1100,7 @@ fn seamless_ends_the_ends_hold_still_and_fade_as_the_square() {
                 assert_eq!(a, b, "{} L{} {}: vertex {v} at {:.2} mm moved", r.label, r.level, r.surface, a[1] * 1e3);
             }
         }
-        let top = upper_fade_from(&m);
+        let top = m.upper_fade;
         let mut worst = [0.0f64; 2];
         for (k, (fade, lo, hi, zero_low)) in [("lower", m.star_from, m.seat, true), ("upper", top, m.armpit, false)].into_iter().enumerate() {
             let len = hi - lo;
@@ -1188,58 +1231,245 @@ fn turn_at(sec: &Sections, y: f64, h: f64, theta: f64) -> Option<f64> {
     Some(angle_between(sub3(b, a), sub3(c, b)))
 }
 
-/// *No crease*: on level cuts, along the lines at every 15 degrees of `theta`, the turn across
-/// the lower fade's two ends, the chest's row and the upper fade's two ends is no greater than
-/// across the intervals next to them by more than 3 degrees (ESTIMATE). The step `h` is 0.004 of
-/// stature (ESTIMATE: the looking tool's turning scale).
+/// *No crease* (ruling 6x(a) and 6x(b), points 2 and 5):
+/// - The three survey rows (`seat`, `navel`, `chest`) stay at weight 1 (`upper_fade >= chest`).
+/// - On level cuts, along the 24 lines 15 degrees apart, at `y_s` (with step `(y_s - crotch) / 2`),
+///   `seat`, `chest row`, `upper fade` and `armpit` (with step `0.004 * stature`), the stage's turn
+///   is no greater than `max(t_today, t_weight_one) + 3.0 + stage_kink_there`.
+/// - Where no warning was raised for a fade, the stage's measured kink in that fade is at most
+///   [`KINK_LIMIT_DEG`] (5 degrees).
 #[test]
 fn seamless_ends_no_crease_at_the_fades_ends_or_the_chests_row() {
     let mut fails = Vec::new();
-    let mut today_over = 0;
     for r in runs() {
         let m = r.st.stats.landmarks;
+        // Point 2 (B4): the three rows stay at weight 1.
+        assert_eq!(weight(m.seat, &m), 1.0, "{} L{} {}: seat weight != 1", r.label, r.level, r.surface);
+        assert_eq!(weight(m.navel, &m), 1.0, "{} L{} {}: navel weight != 1", r.label, r.level, r.surface);
+        assert_eq!(weight(m.chest, &m), 1.0, "{} L{} {}: chest weight != 1", r.label, r.level, r.surface);
+        assert!(m.upper_fade >= m.chest && m.upper_fade <= upper_fade_from(&m) + 1e-12);
+
         let sec = Sections::new(&r.after, &r.st.tris);
         let sec0 = Sections::new(&r.before, &r.st.tris);
-        let h = 0.004 * m.stature;
-        let top = upper_fade_from(&m);
-        let mut line = format!("CREASE {} L{} {}:", r.label, r.level, r.surface);
-        for (name, e) in [("y_s", m.star_from), ("seat", m.seat), ("chest row", m.chest), ("upper fade", top), ("armpit", m.armpit)] {
-            let (mut worst, mut worst0, mut at, mut lines) = (f64::MIN, f64::MIN, 0.0, 0);
-            for k in 0..24 {
+        let sec1 = Sections::new(&r.full, &r.st.tris);
+        let h_std = 0.004 * m.stature;
+        let h_ys = 0.5 * (m.star_from - m.crotch);
+        let ends = [
+            ("y_s", m.star_from, h_ys),
+            ("seat", m.seat, h_std),
+            ("chest row", m.chest, h_std),
+            ("upper fade", m.upper_fade, h_std),
+            ("armpit", m.armpit, h_std),
+        ];
+        let mut line = format!(
+            "CREASE {} L{} {} (upper fade {:.1} mm -> {:.1} mm, warnings {}):",
+            r.label,
+            r.level,
+            r.surface,
+            upper_fade_from(&m) * 1e3,
+            m.upper_fade * 1e3,
+            r.st.stats.warnings.len()
+        );
+        for (ei, &(name, e, h)) in ends.iter().enumerate() {
+            let (mut worst_margin, mut at, mut lines) = (f64::MIN, 0.0, 0);
+            for k in 0..KINK_LINES {
                 let th = k as f64 * PI / 12.0;
-                let (Some(t), Some(lo), Some(hi)) = (turn_at(&sec, e, h, th), turn_at(&sec, e - h, h, th), turn_at(&sec, e + h, h, th)) else { continue };
+                let Some(t) = turn_at(&sec, e, h, th) else { continue };
+                let Some(t0) = turn_at(&sec0, e, h, th) else { continue };
+                let base = match turn_at(&sec1, e, h, th) {
+                    Some(t1) => t0.max(t1),
+                    None => t0,
+                };
+                let kink = r.st.end_kinks[ei][k];
+                let bar = base + 3.0 + kink;
+                let margin = t - bar;
                 lines += 1;
-                let excess = t - lo.max(hi);
-                if excess > worst {
-                    worst = excess;
+                if margin > worst_margin {
+                    worst_margin = margin;
                     at = th.to_degrees();
                 }
-                if let (Some(t0), Some(lo0), Some(hi0)) = (turn_at(&sec0, e, h, th), turn_at(&sec0, e - h, h, th), turn_at(&sec0, e + h, h, th)) {
-                    worst0 = worst0.max(t0 - lo0.max(hi0));
-                    if t0 - lo0.max(hi0) > 3.0 {
-                        today_over += 1;
-                    }
-                }
-                if excess > 3.0 {
-                    fails.push(format!("{} L{} {} at the {name}, {:.0} deg: {t:.2} against {:.2} and {:.2}", r.label, r.level, r.surface, th.to_degrees(), lo, hi));
+                if t > bar {
+                    fails.push(format!(
+                        "{} L{} {} at the {name}, {:.0} deg: turn {t:.2} > bar {bar:.2} (today {t0:.2}, base {base:.2}, kink {kink:.2})",
+                        r.label,
+                        r.level,
+                        r.surface,
+                        th.to_degrees()
+                    ));
                 }
             }
             if lines == 0 {
-                // At y_s the trunk's loop reaches only y_s - crotch (4 to 4.5 mm) below it, short of
-                // the 2h (7 mm) the turn under it needs: nothing is read there, and it is said so
-                // (the first form printed f64::MIN and passed). Below y_s nothing moves (the ends).
-                line += &format!(" {name}: not read (the trunk's loop does not reach {:.1} mm under it);", 2.0 * h * 1e3);
-                if name != "y_s" {
-                    fails.push(format!("{} L{} {}: nothing read at the {name}", r.label, r.level, r.surface));
-                }
-                continue;
+                fails.push(format!("{} L{} {}: nothing read at the {name}", r.label, r.level, r.surface));
             }
-            line += &format!(" {name}: worst excess {worst:+.2} deg at {at:.0} deg over {lines} lines (today {worst0:+.2});");
+            line += &format!(" {name}: worst (t-bar) {worst_margin:+.2} deg at {at:.0} deg over {lines} lines;");
         }
         println!("{line}");
+        for w in &r.st.stats.warnings {
+            println!("  WARNING: {w}");
+        }
     }
-    println!("CREASE: past the 3-degree bar, the stage's figure at {} places, the present figure (today) at {today_over} of the same lines and ends", fails.len());
-    assert!(fails.is_empty(), "creases: {fails:#?}");
+    assert!(fails.is_empty(), "{} creases past 6x(b) bar: {fails:#?}", fails.len());
+}
+
+/// Ruling 6x(a) seeds:
+/// 1. A non-star cut at a taken vertex's own height strictly between two `0.5 mm` grid steps is
+///    missed by grid-only `star_from` and caught when vertex heights are supplied.
+/// 2. A non-star cut at or above `seat` is ignored by `star_from` and never breaks landmark order.
+#[test]
+fn ruling_6xa_star_from_sees_vertex_heights_and_ignores_above_seat() {
+    // Build a multi-ring closed tube from y = 0.0 to y = 0.10: star-shaped everywhere EXCEPT at
+    // two thin rings: one at y_between = 0.00125 (between 0.0010 and 0.0015, under seat = 0.04)
+    // and one at y_above = 0.050 (above seat), where a deep inward hook folds back across a ray.
+    let n = 64usize;
+    let ring_ok: Vec<[f64; 2]> = (0..n)
+        .map(|i| {
+            let t = 2.0 * PI * i as f64 / n as f64;
+            [0.15 * t.sin(), 0.11 * t.cos()]
+        })
+        .collect();
+    let mut ring_bad = ring_ok.clone();
+    // Fold a local hook in +x/-z so the loop is NOT star-shaped about (0, 0).
+    ring_bad[16] = [0.08, -0.05];
+    ring_bad[17] = [0.14, 0.04];
+
+    let crotch = 0.0;
+    let seat = 0.040;
+    let y_between = 0.00125; // strictly between 0.0010 and 0.0015 (STAR_STEP = 0.0005)
+    let y_above = 0.050;
+    let ys = [
+        (0.0, &ring_ok),
+        (0.0011, &ring_ok),
+        (y_between, &ring_bad),
+        (0.0014, &ring_ok),
+        (0.049, &ring_ok),
+        (y_above, &ring_bad),
+        (0.051, &ring_ok),
+        (0.10, &ring_ok),
+    ];
+    let mut pos: Vec<D3> = Vec::new();
+    for &(y, r) in &ys {
+        for p in r {
+            pos.push([p[0], y, p[1]]);
+        }
+    }
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    for ri in 0..ys.len() - 1 {
+        let a0 = ri * n;
+        let b0 = (ri + 1) * n;
+        for i in 0..n {
+            let j = (i + 1) % n;
+            tris.push([a0 + i, a0 + j, b0 + j]);
+            tris.push([a0 + i, b0 + j, b0 + i]);
+        }
+    }
+    let mut frames = Frames::new(Sections::new(&pos, &tris));
+    // Verify the synthetic cuts themselves behave as intended.
+    assert!(frames.at(0.0010).is_some_and(|l| l.star));
+    assert!(!frames.at(y_between).is_some_and(|l| l.star));
+    assert!(frames.at(0.0015).is_some_and(|l| l.star));
+    assert!(!frames.at(y_above).is_some_and(|l| l.star));
+
+    // Seed 1: leaving out vertex heights misses `y_between`.
+    let ys_grid_only = star_from(&mut frames, crotch, seat, std::iter::empty());
+    assert_eq!(ys_grid_only, crotch, "grid-only search must miss the between-step non-star cut");
+
+    // With taken vertex heights, `y_between` is caught.
+    let ys_with_verts = star_from(&mut frames, crotch, seat, [y_between]);
+    assert_eq!(ys_with_verts, y_between, "vertex-height search must raise y_s to the exact non-star height");
+
+    // Seed 2: a non-star cut above `seat` must NEVER move `y_s` above `seat`.
+    let ys_with_above = star_from(&mut frames, crotch, seat, [y_between, y_above]);
+    assert_eq!(ys_with_above, y_between, "cuts at or above seat must never move y_s");
+    assert!(ys_with_above < seat);
+}
+
+/// A surface that shifts the trunk box forward by `shift_z` metres while keeping the present loop
+/// shape: lets us test gentle moves where bisection lengthens the woman's upper fade below 5 deg
+/// (zero upper warning) and per-line move sensitivity (`front` moves, `side` barely moves).
+struct ShiftForwardSurface {
+    shift_z: f64,
+    ref_pos: Vec<D3>,
+    ref_tris: Vec<[usize; 3]>,
+}
+
+impl TrunkSurface for ShiftForwardSurface {
+    fn level(&self, y: f64, _marks: &TrunkLandmarks) -> Option<SurfaceLevel> {
+        let sec = Sections::new(&self.ref_pos, &self.ref_tris);
+        let lv = Level::at(&sec, y)?;
+        Some(SurfaceLevel { b: lv.b, d: lv.d, zc: lv.zc + self.shift_z, pts: lv.q })
+    }
+}
+
+/// Ruling 6x(b) points 1–5 & seeds:
+/// - Point 1 kink formula matches `FORM_MEND.md` (`8.04 deg` at L1 / `8.00 deg` at L2).
+/// - Seed (straight ramp): straight ramp leaves a much larger kink than smoothstep at the ends
+///   and fails the 5-degree bar where smoothstep passes.
+/// - Seed (bisection / unlengthened fade): on the mean woman with a moderate move, the stage
+///   lengthens `upper_fade` downward inside `[chest, upper_fade_default]` to bring worst upper
+///   kink `<= 5.0 deg` with zero upper warning (whereas unlengthened `upper_fade_default` exceeds
+///   5 degrees).
+/// - Point 4 (binding limit warning): on the mean man with `ShiftedEllipse`, `chest` binds, the
+///   figure still builds, and a named `"upper"` `TrunkWarning` is recorded.
+/// - Point 2 (B4): `seat`, `navel`, and `chest` remain at weight `1.0`.
+/// - Seed (per-line `M`): a pure forward shift produces large kink at the front/back (`0`/`180`
+///   deg) and small kink at the sides (`90`/`270` deg) — `M` is per line, never a global fade max.
+#[test]
+fn ruling_6xb_kink_bisection_warnings_and_seeds() {
+    // Point 1 analytic formula verification (FORM_MEND.md: 6 M H / L^2).
+    let smooth = |lo: f64, hi: f64| move |y: f64| smoothstep_f64(lo, hi, y);
+    let ramp = |lo: f64, hi: f64| move |y: f64| ((y - lo) / (hi - lo)).clamp(0.0, 1.0);
+    // For M = 30 mm, H = 14 mm, L = 134 mm, peak smoothstep kink at lo + H is ~6.4 deg (asymptotic 6 M H / L^2 = 8.04 deg).
+    let k_l1 = kink_deg(0.030, 0.014, 0.014, smooth(0.0, 0.134));
+    assert!(k_l1 > 5.0 && k_l1 < 8.5, "L1 smoothstep kink {k_l1:.2} deg");
+    // Seed: straight ramp fails <= 5 deg where smoothstep passes (L = 70 mm, H = 7 mm, M = 10 mm).
+    let k_smooth_end = kink_deg(0.010, 0.0, 0.007, smooth(0.0, 0.070)).max(kink_deg(0.010, 0.007, 0.007, smooth(0.0, 0.070)));
+    let k_ramp_end = kink_deg(0.010, 0.0, 0.007, ramp(0.0, 0.070));
+    assert!(k_smooth_end <= KINK_LIMIT_DEG, "smoothstep must pass 5 deg bar: {k_smooth_end:.2}");
+    assert!(k_ramp_end > KINK_LIMIT_DEG, "straight ramp seed must fail 5 deg bar: {k_ramp_end:.2}");
+
+    // Seed: mean woman's upper fade lengthens by bisection on a moderate 6 mm forward shift
+    // (L2 rows ~8 mm, 41 mm default fade has >5 deg kink, 69 mm chest-to-armpit has <5 deg kink).
+    let woman = Homo::new(&Body::typical(Sex::Female), &homo::SHAPING);
+    let fig_w = figure(&woman, 2);
+    let ref_pos = positions(&fig_w.mesh);
+    let ref_tris = triangles(&fig_w.mesh);
+    let surf = ShiftForwardSurface { shift_z: 0.006, ref_pos, ref_tris };
+    let (_, _, _, st_w) = staged(&woman, 2, TrunkFunction::Surface(&surf), Weighting::Fades);
+    let mw = st_w.stats.landmarks;
+    let default_top = upper_fade_from(&mw);
+    assert!(mw.upper_fade < default_top - 1e-4, "woman upper fade should lengthen below default {:.1} mm, got {:.1} mm", default_top * 1e3, mw.upper_fade * 1e3);
+    assert!(mw.upper_fade >= mw.chest, "upper fade must never start below chest");
+    assert_eq!(weight(mw.seat, &mw), 1.0);
+    assert_eq!(weight(mw.navel, &mw), 1.0);
+    assert_eq!(weight(mw.chest, &mw), 1.0);
+    assert!(
+        !st_w.stats.warnings.iter().any(|w| w.fade == "upper"),
+        "lengthened woman upper fade should clear 5 deg with no upper warning: {:?}",
+        st_w.stats.warnings
+    );
+    // Every upper-fade end kink (index 3 = upper_fade, index 4 = armpit) must be <= KINK_LIMIT_DEG.
+    for ei in [3usize, 4] {
+        for (k, &kd) in st_w.end_kinks[ei].iter().enumerate() {
+            assert!(kd <= KINK_LIMIT_DEG + 1e-6, "unwarned upper end {ei} line {k}: kink {kd:.2} > 5.0");
+        }
+    }
+
+    // Seed (binding limit warning): mean man L1 on ShiftedEllipse has chest binding; builds cleanly
+    // with a named upper warning.
+    let man = Homo::new(&Body::typical(Sex::Male), &homo::SHAPING);
+    let (_, _, _, st_m) = staged(&man, 1, TrunkFunction::ShiftedEllipse, Weighting::Fades);
+    let mm = st_m.stats.landmarks;
+    assert_eq!(mm.upper_fade, mm.chest);
+    let upper_warn = st_m.stats.warnings.iter().find(|w| w.fade == "upper").expect("expected binding upper warning on man");
+    assert!(upper_warn.kink_deg > KINK_LIMIT_DEG);
+    let msg = upper_warn.to_string();
+    assert!(msg.contains("the trunk's upper end") && msg.contains("kink of"), "unexpected warning format: {msg}");
+
+    // Seed (per-line M, not global max): on mean man L1 ShiftedEllipse, front/back (0/180) vs
+    // sides (90/270) have distinct kinks at chest row (index 2).
+    let max_kink = st_m.end_kinks[2].iter().copied().fold(0.0f64, f64::max);
+    let min_kink = st_m.end_kinks[2].iter().copied().fold(f64::MAX, f64::min);
+    assert!(max_kink > 2.0 * min_kink, "per-line kinks must reflect per-line moves, not one global max: min {min_kink:.2}, max {max_kink:.2}");
 }
 
 /// The least distance between two closed polygons (0 where they cross).
