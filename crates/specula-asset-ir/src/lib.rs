@@ -13,6 +13,7 @@ pub mod bridge;
 pub mod codec;
 pub mod ir;
 pub mod manifest;
+pub mod provenance;
 pub mod roundtrip;
 
 pub use audit::{
@@ -27,11 +28,12 @@ pub use codec::{
     ImportOutcome,
 };
 pub use ir::{
-    canon_f32, canon_f64, AlphaModeIR, AssetIR, ColliderIR, GeometryIR, JointIR, MaterialSlotIR,
-    MaterialSwapRef, MetaValue, SkeletonIR, SkinWeightsIR, SocketIR, SubmeshIR, TextureColorSpace,
-    TextureIR, TextureSemantic, ASSET_IR_VERSION,
+    canon_f32, canon_f64, AlphaModeIR, AssetIR, ColliderIR, CoordinateSystem, GeometryIR, JointIR,
+    MaterialSlotIR, MaterialSwapRef, MetaValue, SkeletonIR, SkinWeightsIR, SocketIR, SubmeshIR,
+    SweepEnvelope, TextureColorSpace, TextureIR, TextureSemantic, ASSET_IR_VERSION,
 };
 pub use manifest::{
     AssetManifest, ManifestAuditSummary, ManifestMetrics, ManifestSocket, MANIFEST_SCHEMA,
 };
+pub use provenance::{HandleKind, ProvenanceEntry, ProvenanceTableIR};
 pub use roundtrip::{FormatTolerance, RoundTripDiff};

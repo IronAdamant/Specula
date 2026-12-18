@@ -154,6 +154,12 @@ fn ir_canonicalization_and_stable_fingerprint() {
             rotation: [-0.0, -0.0, -0.0, -1.0],
             scale: [1.0, 1.0, 1.0],
             radius_m: -0.0,
+            sweep_envelope: Some(SweepEnvelope {
+                pitch_deg: [-15.0, 45.0],
+                yaw_deg: [-30.0, 30.0],
+                fold_deg: [-0.0, 90.0],
+                swept_radius_m: 0.25,
+            }),
             tags: BTreeMap::new(),
         },
         SocketIR {
@@ -163,6 +169,7 @@ fn ir_canonicalization_and_stable_fingerprint() {
             rotation: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0, 1.0, 1.0],
             radius_m: 0.0,
+            sweep_envelope: None,
             tags: BTreeMap::new(),
         },
     ];
@@ -194,6 +201,31 @@ fn ir_canonicalization_and_stable_fingerprint() {
     ]));
     let parsed = MetaValue::from_json(&mv.to_json());
     assert_eq!(mv, parsed);
+    assert_eq!(a.coordinate_system, CoordinateSystem::RightHandedYUpMeters);
+    assert_eq!(
+        CoordinateSystem::from_str_tag(CoordinateSystem::RightHandedZUpMeters.as_str()),
+        Some(CoordinateSystem::RightHandedZUpMeters)
+    );
+    assert_eq!(
+        a.sockets[1].sweep_envelope.unwrap().fold_deg[0].to_bits(),
+        0.0f32.to_bits()
+    );
+
+    // Native DrivenBy provenance entry + JSON emission.
+    let native_prov = ProvenanceTableIR {
+        entries: vec![ProvenanceEntry {
+            handle: HandleKind::DrivenBy("recipe::parts[0].body".to_owned()),
+            triangle_ranges: vec![(0, 12)],
+            vertex_ranges: vec![(0, 24)],
+            triangle_count: 12,
+            vertex_count: 24,
+        }],
+    };
+    assert_eq!(native_prov.handle_names(), vec!["recipe::parts[0].body"]);
+    assert_eq!(
+        native_prov.to_json().get("entry_count").and_then(Json::as_u64),
+        Some(1)
+    );
 }
 
 #[test]

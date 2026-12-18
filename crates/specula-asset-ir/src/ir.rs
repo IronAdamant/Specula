@@ -534,6 +534,61 @@ impl SkeletonIR {
     }
 }
 
+/// Coordinate system convention tag carried by [`AssetIR`] for boundary conversion tracking.
+/// Specula's canonical space is [`CoordinateSystem::RightHandedYUpMeters`] (+Y up, +Z forward, metres).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CoordinateSystem {
+    #[default]
+    RightHandedYUpMeters,
+    RightHandedZUpMeters,
+}
+
+impl CoordinateSystem {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CoordinateSystem::RightHandedYUpMeters => "right_handed_y_up_meters",
+            CoordinateSystem::RightHandedZUpMeters => "right_handed_z_up_meters",
+        }
+    }
+
+    pub fn from_str_tag(s: &str) -> Option<Self> {
+        match s {
+            "right_handed_y_up_meters" => Some(CoordinateSystem::RightHandedYUpMeters),
+            "right_handed_z_up_meters" => Some(CoordinateSystem::RightHandedZUpMeters),
+            _ => None,
+        }
+    }
+}
+
+/// Optional kinematic articulation / sweep envelope on a [`SocketIR`] for clearance checks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepEnvelope {
+    /// Pitch angular bounds `[min_deg, max_deg]`.
+    pub pitch_deg: [f32; 2],
+    /// Yaw angular bounds `[min_deg, max_deg]`.
+    pub yaw_deg: [f32; 2],
+    /// Fold/stow angular bounds `[min_deg, max_deg]`.
+    pub fold_deg: [f32; 2],
+    /// Swept clearance radius in metres across the articulation range.
+    pub swept_radius_m: f32,
+}
+
+impl SweepEnvelope {
+    pub fn canonicalize(&mut self) {
+        self.pitch_deg = canon_v2(self.pitch_deg);
+        self.yaw_deg = canon_v2(self.yaw_deg);
+        self.fold_deg = canon_v2(self.fold_deg);
+        self.swept_radius_m = canon_f32(self.swept_radius_m);
+    }
+
+    fn hash_into(&self, h: &mut StableHasher) {
+        for &x in self.pitch_deg.iter().chain(&self.yaw_deg).chain(&self.fold_deg) {
+            h.write_f32(canon_f32(x));
+        }
+        h.write_f32(canon_f32(self.swept_radius_m));
+    }
+}
+
 /// Named attachment point, landmark, or transform node (e.g. `AP_*`, `Bone_*`, `hand.grip_l`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SocketIR {
@@ -548,6 +603,8 @@ pub struct SocketIR {
     pub scale: [f32; 3],
     /// Contact/clearance radius in metres (`0.0` for point-only sockets).
     pub radius_m: f32,
+    /// Optional kinematic sweep envelope for articulated mounts.
+    pub sweep_envelope: Option<SweepEnvelope>,
     pub tags: BTreeMap<String, String>,
 }
 
@@ -561,6 +618,9 @@ impl SocketIR {
         self.rotation = canon_quat(self.rotation);
         self.scale = canon_v3(self.scale);
         self.radius_m = canon_f32(self.radius_m);
+        if let Some(env) = &mut self.sweep_envelope {
+            env.canonicalize();
+        }
     }
 
     fn hash_into(&self, h: &mut StableHasher) {
@@ -582,6 +642,13 @@ impl SocketIR {
             h.write_f32(canon_f32(x));
         }
         h.write_f32(canon_f32(self.radius_m));
+        match &self.sweep_envelope {
+            None => h.write_u8(0),
+            Some(env) => {
+                h.write_u8(1);
+                env.hash_into(h);
+            }
+        }
         h.write_u64(self.tags.len() as u64);
         for (k, v) in &self.tags {
             h.write_str(k);
@@ -870,6 +937,7 @@ impl ColliderIR {
 pub struct AssetIR {
     pub version: u32,
     pub id: String,
+    pub coordinate_system: CoordinateSystem,
     /// Primary (LOD 0) geometry.
     pub geometry: GeometryIR,
     /// Optional coarser LOD meshes (LOD 1..N).
@@ -881,6 +949,7 @@ pub struct AssetIR {
     pub materials: Vec<MaterialSlotIR>,
     pub textures: Vec<TextureIR>,
     pub colliders: Vec<ColliderIR>,
+    pub provenance: Option<crate::provenance::ProvenanceTableIR>,
     pub metadata: BTreeMap<String, MetaValue>,
 }
 
@@ -889,6 +958,7 @@ impl AssetIR {
         AssetIR {
             version: ASSET_IR_VERSION,
             id: id.into(),
+            coordinate_system: CoordinateSystem::RightHandedYUpMeters,
             geometry: GeometryIR::default(),
             lods: Vec::new(),
             lod_ratios: Vec::new(),
@@ -897,6 +967,7 @@ impl AssetIR {
             materials: Vec::new(),
             textures: Vec::new(),
             colliders: Vec::new(),
+            provenance: None,
             metadata: BTreeMap::new(),
         }
     }
@@ -934,6 +1005,7 @@ impl AssetIR {
         let mut h = StableHasher::with_seed(HASH_SEED);
         h.write_u32(self.version);
         h.write_str(&self.id);
+        h.write_str(self.coordinate_system.as_str());
         self.geometry.hash_into(&mut h);
         h.write_u64(self.lods.len() as u64);
         for lod in &self.lods {
@@ -967,6 +1039,13 @@ impl AssetIR {
         h.write_u64(self.colliders.len() as u64);
         for c in &self.colliders {
             c.hash_into(&mut h);
+        }
+        match &self.provenance {
+            None => h.write_u8(0),
+            Some(p) => {
+                h.write_u8(1);
+                p.hash_into(&mut h);
+            }
         }
         h.write_u64(self.metadata.len() as u64);
         for (k, v) in &self.metadata {

@@ -11,6 +11,7 @@ rust-version.workspace = true
 specula-core = { workspace = true }
 specula-model = { workspace = true }
 specula-anim = { workspace = true }
+specula-asset-ir = { workspace = true }
 
 [lints]
 workspace = true

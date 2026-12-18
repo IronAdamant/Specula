@@ -282,6 +282,7 @@ name = "specula-gltf"
 version = "0.3.0"
 dependencies = [
  "specula-anim",
+ "specula-asset-ir",
  "specula-core",
  "specula-model",
 ]
@@ -310,6 +311,17 @@ version = "0.3.0"
 dependencies = [
  "specula-core",
  "specula-platform",
+]
+
+[[package]]
+name = "specula-interchange"
+version = "0.3.0"
+dependencies = [
+ "specula-anim",
+ "specula-asset-ir",
+ "specula-core",
+ "specula-gltf",
+ "specula-model",
 ]
 
 [[package]]

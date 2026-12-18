@@ -232,6 +232,7 @@ fn fault_asymmetric_and_clipping_sockets_detected() {
             rotation: q_l,
             scale: [1.0, 1.0, 1.0],
             radius_m: 0.02,
+            sweep_envelope: None,
             tags: BTreeMap::new(),
         },
         SocketIR {
@@ -241,6 +242,7 @@ fn fault_asymmetric_and_clipping_sockets_detected() {
             rotation: q_r_mirror,
             scale: [1.0, 1.0, 1.0],
             radius_m: 0.02,
+            sweep_envelope: None,
             tags: BTreeMap::new(),
         },
     ];
@@ -270,6 +272,7 @@ fn fault_asymmetric_and_clipping_sockets_detected() {
         rotation: [0.0, 0.0, 0.0, 1.0],
         scale: [1.0, 1.0, 1.0],
         radius_m: 0.0,
+        sweep_envelope: None,
         tags: BTreeMap::new(),
     });
     let r_clip = AuditEngine::audit(&clip, &AuditProfile::universal());

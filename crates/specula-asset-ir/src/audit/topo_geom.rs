@@ -203,10 +203,15 @@ pub(crate) fn check_geometry(
         };
     }
     for s in &asset.sockets {
+        let bad_env = s.sweep_envelope.is_some_and(|e| {
+            !e.pitch_deg.iter().chain(&e.yaw_deg).chain(&e.fold_deg).all(|v| v.is_finite())
+                || !e.swept_radius_m.is_finite()
+        });
         if s.position.iter().any(|v| !v.is_finite())
             || s.rotation.iter().any(|v| !v.is_finite())
             || s.scale.iter().any(|v| !v.is_finite())
             || !s.radius_m.is_finite()
+            || bad_env
         {
             non_finite_attributes += 1;
         }

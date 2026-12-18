@@ -1,0 +1,349 @@
+//! Geometry provenance table (`ProvenanceTableIR`) mapping triangle and vertex index ranges
+//! to either native parametric driver handles (`DrivenBy`) or deterministically synthesized
+//! import region handles (`import::submesh_*`, `import::mat_*`, `import::component_*`,
+//! `import::bone_cluster_*`).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use specula_core::dmath;
+use specula_core::hash::StableHasher;
+use specula_core::Json;
+
+use crate::ir::{AssetIR, SkinWeightsIR};
+
+/// Provenance handle identifying what drives or groups a geometry region.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HandleKind {
+    /// Native procedural/parametric driver handle (e.g. `"recipe::parts[0].hull"`).
+    DrivenBy(String),
+    /// Auto-generated deterministic region handle for imported/external geometry.
+    SyntheticRegion(String),
+}
+
+impl HandleKind {
+    pub fn as_str(&self) -> &str {
+        match self {
+            HandleKind::DrivenBy(s) | HandleKind::SyntheticRegion(s) => s.as_str(),
+        }
+    }
+
+    pub fn kind_tag(&self) -> &'static str {
+        match self {
+            HandleKind::DrivenBy(_) => "driven_by",
+            HandleKind::SyntheticRegion(_) => "synthetic_region",
+        }
+    }
+
+    fn hash_into(&self, h: &mut StableHasher) {
+        match self {
+            HandleKind::DrivenBy(s) => {
+                h.write_u8(0);
+                h.write_str(s);
+            }
+            HandleKind::SyntheticRegion(s) => {
+                h.write_u8(1);
+                h.write_str(s);
+            }
+        }
+    }
+}
+
+/// One provenance region mapping a [`HandleKind`] to sorted half-open triangle and vertex ranges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProvenanceEntry {
+    pub handle: HandleKind,
+    /// Sorted, merged half-open triangle index ranges `[start_tri, end_tri)`.
+    pub triangle_ranges: Vec<(u32, u32)>,
+    /// Sorted, merged half-open vertex index ranges `[start_vtx, end_vtx)`.
+    pub vertex_ranges: Vec<(u32, u32)>,
+    pub triangle_count: usize,
+    pub vertex_count: usize,
+}
+
+impl ProvenanceEntry {
+    fn from_sets(handle: HandleKind, tris: &BTreeSet<u32>, verts: &BTreeSet<u32>) -> Self {
+        let triangle_ranges = compress_ranges(tris);
+        let vertex_ranges = compress_ranges(verts);
+        ProvenanceEntry {
+            handle,
+            triangle_ranges,
+            vertex_ranges,
+            triangle_count: tris.len(),
+            vertex_count: verts.len(),
+        }
+    }
+
+    fn hash_into(&self, h: &mut StableHasher) {
+        self.handle.hash_into(h);
+        h.write_u64(self.triangle_ranges.len() as u64);
+        for &(a, b) in &self.triangle_ranges {
+            h.write_u32(a);
+            h.write_u32(b);
+        }
+        h.write_u64(self.vertex_ranges.len() as u64);
+        for &(a, b) in &self.vertex_ranges {
+            h.write_u32(a);
+            h.write_u32(b);
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        let ranges = |rs: &[(u32, u32)]| {
+            Json::arr(rs.iter().map(|&(a, b)| Json::arr([Json::from(a), Json::from(b)])))
+        };
+        Json::obj([
+            ("kind", Json::from(self.handle.kind_tag())),
+            ("handle", Json::from(self.handle.as_str())),
+            ("triangle_count", Json::from(self.triangle_count)),
+            ("vertex_count", Json::from(self.vertex_count)),
+            ("triangle_ranges", ranges(&self.triangle_ranges)),
+            ("vertex_ranges", ranges(&self.vertex_ranges)),
+        ])
+    }
+}
+
+/// Deterministic table of provenance regions attached to an [`AssetIR`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProvenanceTableIR {
+    pub entries: Vec<ProvenanceEntry>,
+}
+
+impl ProvenanceTableIR {
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn find_handle(&self, name: &str) -> Option<&ProvenanceEntry> {
+        self.entries.iter().find(|e| e.handle.as_str() == name)
+    }
+
+    pub fn handle_names(&self) -> Vec<&str> {
+        self.entries.iter().map(|e| e.handle.as_str()).collect()
+    }
+
+    pub fn hash_into(&self, h: &mut StableHasher) {
+        h.write_u64(self.entries.len() as u64);
+        for e in &self.entries {
+            e.hash_into(h);
+        }
+    }
+
+    pub fn content_hash(&self) -> u64 {
+        let mut h = StableHasher::with_seed(0x5052_4F56_454E_414E);
+        self.hash_into(&mut h);
+        h.finish()
+    }
+
+    pub fn to_json(&self) -> Json {
+        Json::obj([
+            ("entry_count", Json::from(self.entries.len())),
+            ("entries", Json::arr(self.entries.iter().map(ProvenanceEntry::to_json))),
+        ])
+    }
+
+    /// Deterministically synthesizes region handles for any imported or external mesh:
+    /// - `import::submesh_<idx>` for each submesh
+    /// - `import::mat_<name>` for each referenced material slot
+    /// - `import::component_<k>` for each welded connected triangle component
+    /// - `import::bone_cluster_<bone>` for each dominant skinning bone cluster (when skinned)
+    pub fn generate_synthetic(asset: &AssetIR) -> ProvenanceTableIR {
+        let geom = &asset.geometry;
+        let tris = geom.indices.as_chunks::<3>().0;
+        let tri_count = tris.len();
+        let vcount = geom.positions.len();
+        if tri_count == 0 || vcount == 0 {
+            return ProvenanceTableIR::default();
+        }
+
+        let mut regions: BTreeMap<HandleKind, (BTreeSet<u32>, BTreeSet<u32>)> = BTreeMap::new();
+        let mut add_tri = |handle: HandleKind, ti: usize, tri: [u32; 3]| {
+            let entry = regions.entry(handle).or_default();
+            entry.0.insert(ti as u32);
+            for v in tri {
+                if (v as usize) < vcount {
+                    entry.1.insert(v);
+                }
+            }
+        };
+
+        // 1. Submesh handles (`import::submesh_<idx>`) & Material handles (`import::mat_<name>`).
+        if geom.submeshes.is_empty() {
+            let mat_name = asset
+                .materials
+                .first()
+                .map(|m| sanitize_id(&m.name))
+                .unwrap_or_else(|| "default".to_owned());
+            for (ti, &tri) in tris.iter().enumerate() {
+                add_tri(HandleKind::SyntheticRegion("import::submesh_0".to_owned()), ti, tri);
+                add_tri(HandleKind::SyntheticRegion(format!("import::mat_{mat_name}")), ti, tri);
+            }
+        } else {
+            for (si, sub) in geom.submeshes.iter().enumerate() {
+                let first_tri = (sub.first_index as usize) / 3;
+                let end_tri = ((sub.first_index as usize).saturating_add(sub.index_count as usize) / 3)
+                    .min(tri_count);
+                let sub_handle = HandleKind::SyntheticRegion(format!("import::submesh_{si}"));
+                let mat_name = asset
+                    .materials
+                    .get(sub.material_index)
+                    .map(|m| sanitize_id(&m.name))
+                    .unwrap_or_else(|| format!("slot_{}", sub.material_index));
+                let mat_handle = HandleKind::SyntheticRegion(format!("import::mat_{mat_name}"));
+                for (ti, &tri) in tris.iter().enumerate().take(end_tri).skip(first_tri) {
+                    add_tri(sub_handle.clone(), ti, tri);
+                    add_tri(mat_handle.clone(), ti, tri);
+                }
+            }
+        }
+
+        // 2. Connected components via quantized position welding + O(T) chain adjacency BFS.
+        let mut pos_map: BTreeMap<[i64; 3], u32> = BTreeMap::new();
+        let mut welded: Vec<u32> = Vec::with_capacity(vcount);
+        for &p in &geom.positions {
+            let key = if p.iter().all(|v| v.is_finite()) {
+                [
+                    dmath::round_f64(f64::from(p[0]) * 1e5) as i64,
+                    dmath::round_f64(f64::from(p[1]) * 1e5) as i64,
+                    dmath::round_f64(f64::from(p[2]) * 1e5) as i64,
+                ]
+            } else {
+                [i64::MAX, i64::MAX, welded.len() as i64]
+            };
+            let next_id = pos_map.len() as u32;
+            let id = *pos_map.entry(key).or_insert(next_id);
+            welded.push(id);
+        }
+
+        let mut edge_tris: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+        for (ti, &[a, b, c]) in tris.iter().enumerate() {
+            let (a, b, c) = (a as usize, b as usize, c as usize);
+            if a >= vcount || b >= vcount || c >= vcount {
+                continue;
+            }
+            let (wa, wb, wc) = (welded[a], welded[b], welded[c]);
+            for (u, v) in [(wa, wb), (wb, wc), (wc, wa)] {
+                let key = if u <= v { (u, v) } else { (v, u) };
+                edge_tris.entry(key).or_default().push(ti);
+            }
+        }
+
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); tri_count];
+        for list in edge_tris.values() {
+            for pair in list.windows(2) {
+                if pair[0] != pair[1] {
+                    adj[pair[0]].push(pair[1]);
+                    adj[pair[1]].push(pair[0]);
+                }
+            }
+        }
+
+        let mut visited = vec![false; tri_count];
+        let mut comp_id = 0usize;
+        let mut queue = VecDeque::new();
+        for start in 0..tri_count {
+            if visited[start] {
+                continue;
+            }
+            let handle = HandleKind::SyntheticRegion(format!("import::component_{comp_id}"));
+            comp_id += 1;
+            visited[start] = true;
+            queue.push_back(start);
+            while let Some(cur) = queue.pop_front() {
+                add_tri(handle.clone(), cur, tris[cur]);
+                for &nxt in &adj[cur] {
+                    if !visited[nxt] {
+                        visited[nxt] = true;
+                        queue.push_back(nxt);
+                    }
+                }
+            }
+        }
+
+        // 3. Bone-cluster handles (`import::bone_cluster_<bone>`) when skinned.
+        if let Some(skin) = &geom.skin {
+            for (ti, &tri) in tris.iter().enumerate() {
+                if let Some(joint_idx) = dominant_triangle_joint(skin, tri) {
+                    let bone_name = asset
+                        .skeleton
+                        .as_ref()
+                        .and_then(|s| s.joints.get(joint_idx as usize))
+                        .map(|j| sanitize_id(&j.name))
+                        .unwrap_or_else(|| format!("joint_{joint_idx}"));
+                    add_tri(
+                        HandleKind::SyntheticRegion(format!("import::bone_cluster_{bone_name}")),
+                        ti,
+                        tri,
+                    );
+                }
+            }
+        }
+
+        let entries = regions
+            .into_iter()
+            .map(|(handle, (tset, vset))| ProvenanceEntry::from_sets(handle, &tset, &vset))
+            .collect();
+        ProvenanceTableIR { entries }
+    }
+}
+
+fn dominant_triangle_joint(skin: &SkinWeightsIR, tri: [u32; 3]) -> Option<u16> {
+    let mut totals: BTreeMap<u16, f64> = BTreeMap::new();
+    for v in tri {
+        let vi = v as usize;
+        match skin {
+            SkinWeightsIR::Four { joints, weights } => {
+                if let (Some(j), Some(w)) = (joints.get(vi), weights.get(vi)) {
+                    for k in 0..4 {
+                        if w[k].is_finite() && w[k] > 0.0 {
+                            *totals.entry(j[k]).or_insert(0.0) += f64::from(w[k]);
+                        }
+                    }
+                }
+            }
+            SkinWeightsIR::Eight { joints, weights } => {
+                if let (Some(j), Some(w)) = (joints.get(vi), weights.get(vi)) {
+                    for k in 0..8 {
+                        if w[k].is_finite() && w[k] > 0.0 {
+                            *totals.entry(j[k]).or_insert(0.0) += f64::from(w[k]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    totals
+        .into_iter()
+        .max_by(|(ja, wa), (jb, wb)| wa.total_cmp(wb).then_with(|| jb.cmp(ja)))
+        .map(|(j, _)| j)
+}
+
+fn compress_ranges(items: &BTreeSet<u32>) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut cur: Option<(u32, u32)> = None;
+    for &x in items {
+        match cur {
+            Some((s, e)) if x == e => cur = Some((s, e + 1)),
+            Some(pair) => {
+                out.push(pair);
+                cur = Some((x, x + 1));
+            }
+            None => cur = Some((x, x + 1)),
+        }
+    }
+    if let Some(pair) = cur {
+        out.push(pair);
+    }
+    out
+}
+
+fn sanitize_id(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    if clean.is_empty() { "unnamed".to_owned() } else { clean }
+}

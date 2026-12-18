@@ -76,6 +76,7 @@ pub mod doc;
 pub mod error;
 mod export;
 mod import;
+pub mod ir_codec;
 
 use std::path::Path;
 
@@ -86,6 +87,7 @@ use specula_model::{ColliderKind, MaterialPreset, Model};
 pub use doc::{AlphaMode, Document, Sampler};
 pub use error::{GltfError, GltfErrorCode, Warning};
 pub use export::{export_glb, export_gltf, ExportInput};
+pub use ir_codec::{GlbCodec, GltfCodec};
 
 /// Hard caps checked before allocating (foundation F3: hostile files can't exhaust memory).
 #[derive(Clone, Copy, Debug, PartialEq)]

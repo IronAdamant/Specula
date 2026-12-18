@@ -21,9 +21,9 @@ use specula_model::{
 };
 
 use crate::ir::{
-    canon_f32, canon_quat, AlphaModeIR, AssetIR, ColliderIR, GeometryIR, JointIR, MaterialSlotIR,
-    MetaValue, SkeletonIR, SkinWeightsIR, SocketIR, SubmeshIR, TextureColorSpace, TextureIR,
-    TextureSemantic, ASSET_IR_VERSION,
+    canon_f32, canon_quat, AlphaModeIR, AssetIR, ColliderIR, CoordinateSystem, GeometryIR, JointIR,
+    MaterialSlotIR, MetaValue, SkeletonIR, SkinWeightsIR, SocketIR, SubmeshIR, TextureColorSpace,
+    TextureIR, TextureSemantic, ASSET_IR_VERSION,
 };
 
 /// Error returned when converting between `specula_model` / `specula_anim` types and [`AssetIR`].
@@ -388,6 +388,7 @@ fn landmark_to_socket(
                     rotation: local_rot,
                     scale: [1.0, 1.0, 1.0],
                     radius_m: lm.radius_m,
+                    sweep_envelope: None,
                     tags: BTreeMap::new(),
                 };
             }
@@ -400,6 +401,7 @@ fn landmark_to_socket(
         rotation: lm_rot,
         scale: [1.0, 1.0, 1.0],
         radius_m: lm.radius_m,
+        sweep_envelope: None,
         tags: BTreeMap::new(),
     }
 }
@@ -661,6 +663,7 @@ impl AssetIR {
         let mut ir = AssetIR {
             version: ASSET_IR_VERSION,
             id: model.name.clone(),
+            coordinate_system: CoordinateSystem::RightHandedYUpMeters,
             geometry,
             lods,
             lod_ratios: model.lod_ratios.clone(),
@@ -669,6 +672,7 @@ impl AssetIR {
             materials,
             textures,
             colliders,
+            provenance: None,
             metadata,
         };
         ir.canonicalize();

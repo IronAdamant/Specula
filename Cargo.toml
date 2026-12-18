@@ -54,6 +54,7 @@ members = [
     "crates/specula-wasm",
     "crates/specula-shader",
     "crates/specula-asset-ir",
+    "crates/specula-interchange",
 ]
 
 # Lints every member inherits (`[lints] workspace = true` in its Cargo.toml; crates/specula/tests/
@@ -117,6 +118,7 @@ specula-steam = { path = "crates/specula-steam" }
 specula-wasm = { path = "crates/specula-wasm" }
 specula-shader = { path = "crates/specula-shader" }
 specula-asset-ir = { path = "crates/specula-asset-ir" }
+specula-interchange = { path = "crates/specula-interchange" }
 
 [profile.dev]
 opt-level = 1
@@ -209,6 +211,8 @@ opt-level = 2
 [profile.dev.package.specula-shader]
 opt-level = 2
 [profile.dev.package.specula-asset-ir]
+opt-level = 2
+[profile.dev.package.specula-interchange]
 opt-level = 2
 
 # Game modules (hot-reloaded cdylibs, docs/design/MODULES.md): no debug info, so an edit links
