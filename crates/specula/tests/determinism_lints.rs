@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 /// Crates whose code runs in (or decides) the simulation: they carry the determinism clippy.toml.
-const SIMULATION: [&str; 33] = [
+const SIMULATION: [&str; 34] = [
     "crates/specula-physics",
     // Cosmetic, but reproducible: captures repeat bit for bit on every platform (docs/design/VFX.md).
     "crates/specula-scintilla",
@@ -75,6 +75,9 @@ const SIMULATION: [&str; 33] = [
     // Zero-dep Specula Shader Language (.spesh) compiler: deterministic SPIR-V 1.6 and MSL 3.x
     // output across every platform (docs/design/SHADER_LANGUAGE.md).
     "crates/specula-shader",
+    // Canonical Asset IR, codec traits, geometry/socket auditor, manifest emitter, and round-trip
+    // diffing: bit-identical canonical hashes, audit reports, and conversions on every platform.
+    "crates/specula-asset-ir",
 ];
 
 /// Crates outside the simulation (rendering, platform, tools, presentation; or the engine, whose
