@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "specula-ce2"
+version = "0.3.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/IronAdamant/Specula"
+authors = ["Specula contributors"]
+rust-version = "1.100.0"
+description = "Isolated, zero-dependency Starfield (Creation Engine 2) asset exporter with modular Bethesda NIF extensibility"
+
+[dependencies]
+specula-asset-ir = { path = "../../crates/specula-asset-ir" }
+specula-core = { path = "../../crates/specula-core" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+
+[profile.dev]
+opt-level = 1
+debug = 0
