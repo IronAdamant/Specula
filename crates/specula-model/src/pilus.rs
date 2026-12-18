@@ -1420,9 +1420,9 @@ const fn lock_tris(n_seg: usize) -> usize {
 }
 
 /// Triangle count emitted by [`HairBuilder::push_strand_card`] for `n_seg` length segments
-/// (watertight thin curved ribbon slab: 2 root cap + `8 * n_seg` front/back/side walls + 2 tip cap).
+/// (watertight 60°-beveled thin curved ribbon: 6 root cap + `12 * n_seg` walls + 6 tip cap).
 const fn card_tris(n_seg: usize) -> usize {
-    8 * n_seg + 4
+    12 * n_seg + 12
 }
 
 impl HairBuilder {
@@ -1516,7 +1516,9 @@ impl HairBuilder {
             if norm(n0) > 1e-6 { unit(n0) } else { perp(tangs[0]) }
         };
         let mut prev_t = tangs[0];
-        let mut rings: Vec<[u32; 4]> = Vec::with_capacity(n);
+        // 6-vertex 60°-beveled ribbon cross-section `[fl, fr, rm, br, bl, lm]` so every side rim
+        // turns 60° (<= FORM.md's 75° razor threshold) instead of a 90° rectangular box edge.
+        let mut rings: Vec<[u32; 6]> = Vec::with_capacity(n);
 
         for k in 0..n {
             let frac = k as f64 / n_seg as f64;
@@ -1538,6 +1540,9 @@ impl HairBuilder {
             };
             let w_k = (base_width * taper).max(0.0012);
             let h_k = (thickness * 0.5).max(0.00025);
+            // Bevel inset `h_k / tan(60°)` makes all six longitudinal dihedral angles 60°.
+            let bevel = (h_k * 0.577_350_269_189_625_7).min(w_k * 0.35);
+            let w_in = w_k - bevel;
             let v_uv = frac as f32;
             let c = [
                 (base_col[0] * (1.0 - v_uv) + tip_col[0] * v_uv).clamp(0.0, 1.0),
@@ -1548,33 +1553,51 @@ impl HairBuilder {
             let sk = skin[k.min(skin.len() - 1)];
             let p = pts[k];
 
-            let fl = self.push_vert_w(add(sub(p, scale(b_dir, w_k)), scale(n_dir, h_k)), c, [0.0, v_uv], b_dir, 1.0, sk);
-            let fr = self.push_vert_w(add(add(p, scale(b_dir, w_k)), scale(n_dir, h_k)), c, [1.0, v_uv], b_dir, 1.0, sk);
-            let br = self.push_vert_w(sub(add(p, scale(b_dir, w_k)), scale(n_dir, h_k)), c, [1.0, v_uv], b_dir, -1.0, sk);
-            let bl = self.push_vert_w(sub(sub(p, scale(b_dir, w_k)), scale(n_dir, h_k)), c, [0.0, v_uv], b_dir, -1.0, sk);
-            rings.push([fl, fr, br, bl]);
+            let fl = self.push_vert_w(add(sub(p, scale(b_dir, w_in)), scale(n_dir, h_k)), c, [0.0, v_uv], b_dir, 1.0, sk);
+            let fr = self.push_vert_w(add(add(p, scale(b_dir, w_in)), scale(n_dir, h_k)), c, [1.0, v_uv], b_dir, 1.0, sk);
+            let rm = self.push_vert_w(add(p, scale(b_dir, w_k)), c, [1.0, v_uv], b_dir, 1.0, sk);
+            let br = self.push_vert_w(sub(add(p, scale(b_dir, w_in)), scale(n_dir, h_k)), c, [1.0, v_uv], b_dir, -1.0, sk);
+            let bl = self.push_vert_w(sub(sub(p, scale(b_dir, w_in)), scale(n_dir, h_k)), c, [0.0, v_uv], b_dir, -1.0, sk);
+            let lm = self.push_vert_w(sub(p, scale(b_dir, w_k)), c, [0.0, v_uv], b_dir, -1.0, sk);
+            rings.push([fl, fr, rm, br, bl, lm]);
         }
 
-        // Root cap (-t_dir outward).
+        // Pitched root cap (-t_dir outward, ~42° bevel from front/back faces).
+        let h_cap = (thickness * 0.5).max(0.00025);
+        let apex_len = (h_cap * 1.1).max(0.0003);
+        let b0 = {
+            let n0 = sub(normals[0], scale(tangs[0], dot(normals[0], tangs[0])));
+            let n0 = if norm(n0) > 1e-6 { unit(n0) } else { perp(tangs[0]) };
+            unit(cross(n0, tangs[0]))
+        };
+        let c_root = [base_col[0].clamp(0.0, 1.0), base_col[1].clamp(0.0, 1.0), base_col[2].clamp(0.0, 1.0), 1.0];
+        let root_apex = self.push_vert_w(sub(pts[0], scale(tangs[0], apex_len)), c_root, [0.5, 0.0], b0, 1.0, skin[0]);
         let r0 = rings[0];
-        self.push_card_tri(r0[0], r0[1], r0[2]);
-        self.push_card_tri(r0[0], r0[2], r0[3]);
+        for s in 0..6 {
+            let sn = (s + 1) % 6;
+            self.push_card_tri(root_apex, r0[s], r0[sn]);
+        }
 
-        // Front (+n_dir), right (+b_dir), back (-n_dir), left (-b_dir) quads.
+        // 6-sided beveled ribbon quads (front, upper-right, lower-right, back, lower-left, upper-left).
         for k in 0..n_seg {
             let cur = rings[k];
             let nxt = rings[k + 1];
-            for s in 0..4 {
-                let sn = (s + 1) % 4;
+            for s in 0..6 {
+                let sn = (s + 1) % 6;
                 self.push_card_tri(cur[s], nxt[s], nxt[sn]);
                 self.push_card_tri(cur[s], nxt[sn], cur[sn]);
             }
         }
 
-        // Tip cap (+t_dir outward).
+        // Pitched tip cap (+t_dir outward, ~42° bevel from front/back faces).
+        let bn = unit(cross(prev_n, tangs[n_seg]));
+        let c_tip = [tip_col[0].clamp(0.0, 1.0), tip_col[1].clamp(0.0, 1.0), tip_col[2].clamp(0.0, 1.0), 1.0];
+        let tip_apex = self.push_vert_w(add(pts[n_seg], scale(tangs[n_seg], apex_len)), c_tip, [0.5, 1.0], bn, 1.0, skin[n_seg.min(skin.len() - 1)]);
         let rn = rings[n_seg];
-        self.push_card_tri(rn[0], rn[3], rn[2]);
-        self.push_card_tri(rn[0], rn[2], rn[1]);
+        for s in 0..6 {
+            let sn = (s + 1) % 6;
+            self.push_card_tri(tip_apex, rn[sn], rn[s]);
+        }
     }
 
     fn transport_normal(old_t: D3, old_n: D3, new_t: D3) -> D3 {

@@ -214,8 +214,8 @@ fn a_recipes_format_is_one_short_answer_and_pointed_at() {
     let text = whole.to_string();
     assert!(text.len() <= specula_model::SCHEMA_FIRST_BYTES, "{} bytes", text.len());
     // What a cold agent has to guess without it: a part's name, where a shape goes, how a part
-    // is turned, and that a build says whether a model is closed.
-    for needs in ["the part's name (required)", "\"shape\"", "rotate: deg", "whether it is closed", "\"example\"", "formae_list"] {
+    // is turned, and that a build reports whether a model is closed.
+    for needs in ["the part's name (required)", "\"shape\"", "rotate: deg", "closure", "\"example\"", "formae_list"] {
         assert!(text.contains(needs), "the first answer does not say {needs:?}: {text}");
     }
     // One thing, field by field; and a wrong name answers with the right ones.

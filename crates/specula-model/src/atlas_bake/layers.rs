@@ -231,11 +231,13 @@ impl Skin {
         a = [a[0] * dark, a[1] * dark, a[2] * dark, 1.0];
         let nlo = fbm3(self.seed ^ 0x51, math3::scale(t.p, 1.0 / 0.012), 2);
         let tz = Self::zone(&self.tzone, q);
-        // Melanin-rich skin keeps slightly higher diffuse roughness so dielectric Fresnel highlights
-        // look softly satin rather than oily/plastic on dark complexions.
-        let mut rough = 0.55 + 0.14 * self.melanin + 0.045 * nlo;
-        rough += (0.45 + 0.12 * self.melanin + 0.035 * nlo - rough) * tz * (1.0 - lip);
-        rough += (0.28 + 0.02 * nlo - rough) * lip;
+        // Melanin-rich skin (Fitzpatrick IV–VI, melanin > 0.45) ramps softly higher in roughness so
+        // dielectric Fresnel highlights read satin rather than oily on dark complexions, while
+        // fair/medium skin stays in the calibrated 0.48..0.58 cheek / 0.34..0.42 T-zone bands.
+        let dark_skin = ss(0.45, 0.85, self.melanin);
+        let mut rough = 0.53 + 0.12 * dark_skin + 0.045 * nlo;
+        rough += (0.38 + 0.12 * dark_skin + 0.035 * nlo - rough) * tz * (1.0 - lip);
+        rough += (0.30 + 0.02 * nlo - rough) * lip;
         let mut height = 0.0;
         if !self.anime {
             let face = Self::zone(&self.face, q);

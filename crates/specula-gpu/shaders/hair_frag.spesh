@@ -245,15 +245,17 @@ fn hair_light(
     let medulla_term: vec3 = medulla_col * (medulla * (0.35 + 0.65 * sin_tl) * (0.35 + 0.65 * n_wrap) * 0.45);
 
     // Primary R highlight (shifted toward root, attenuated on rough/coarse coils so black afro hair
-    // stays rich jet-black instead of turning dusty grey) & secondary melanin-tinted TRT (toward tip).
+    // stays rich jet-black instead of turning dusty grey, while smooth hair keeps Marschner's
+    // primary R lobe dominant over secondary TRT) & secondary melanin-tinted TRT (toward tip).
     let front_gate: f32 = 0.2 + 0.8 * n_wrap;
     let rough_k: f32 = clamp((beta_r - 0.087266) / (0.261799 - 0.087266), 0.0, 1.0);
-    let r_rough_damp: f32 = max(1.0 - 0.78 * rough_k, 0.14);
+    let smooth_k: f32 = 1.0 - smoothstep(0.18, 0.78, rough_k);
+    let r_gain: f32 = mix(0.16, 2.4, smooth_k);
     let r_tint: vec3 = mix(vec3(1.0), clamp(albedo * 2.5 + vec3(0.24), vec3(0.0), vec3(1.0)), 0.48);
-    let r_phys: vec3 = r_tint * (fresnel * (0.35 + 0.65 * cos_h_phi) * m_r * inv_w * 0.76 * r_rough_damp * spec_scale * front_gate);
+    let r_phys: vec3 = r_tint * (fresnel * (0.35 + 0.65 * cos_h_phi) * m_r * inv_w * r_gain * spec_scale * front_gate);
     let cp: f32 = max(cos_phi, 0.0);
     let az_trt: f32 = 0.45 + 0.55 * (cp * cp * cp);
-    let trt_phys: vec3 = att_trt * (trans * trans * az_trt * m_trt * inv_w * 0.68 * spec_scale * front_gate);
+    let trt_phys: vec3 = att_trt * (trans * trans * az_trt * m_trt * inv_w * 0.50 * spec_scale * front_gate);
     let cn: f32 = max(-cos_phi, 0.0);
     let cn2: f32 = cn * cn;
     let az_tt: f32 = cn2 * cn2;
@@ -390,7 +392,8 @@ fn shade_hair() -> vec4 {
     let amb_om2: f32 = amb_om * amb_om;
     let amb_f: f32 = HAIR_F0 + (1.0 - HAIR_F0) * (amb_om2 * amb_om2 * amb_om);
     let env_tint: vec3 = mix(vec3(1.0), clamp(albedo * 2.8 + vec3(0.18), vec3(0.0), vec3(1.0)), 0.58);
-    let env_scale: f32 = amb_f * spec_scale * max(1.0 - 0.88 * rough, 0.05) * (1.0 - 0.85 * stylised) * 0.20 * card_ao;
+    let env_smooth: f32 = 1.0 - smoothstep(0.18, 0.78, rough);
+    let env_scale: f32 = amb_f * spec_scale * mix(0.05, 0.85, env_smooth) * (1.0 - 0.85 * stylised) * card_ao;
     let ambient_term: vec3 = albedo * amb * (1.0 + 0.35 * medulla) * card_ao + env_col * env_tint * env_scale;
 
     let mut c: vec3 = ambient_term;

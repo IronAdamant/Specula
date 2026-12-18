@@ -379,7 +379,7 @@ pub fn bake_human_skin_atlas(mesh: &AtlasMesh, look: &SkinLook, cfg: &AtlasConfi
         return Err(AtlasError::Limit { field: "landmarks", limit: MAX_ATLAS_LANDMARKS, got: look.landmarks.len() });
     }
     let skin = layers::Skin::new(look, cfg);
-    bake_mesh("atlas_skin", mesh, cfg, look.skin_base, 0.85, &|t| skin.shade(t))
+    bake_mesh("atlas_skin", mesh, cfg, look.skin_base, 1.15, &|t| skin.shade(t))
 }
 
 /// Creature coat atlas over `mesh` (`body_plan`), coat from `cfg.coat_kind`.
