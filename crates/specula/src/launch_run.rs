@@ -322,6 +322,9 @@ pub fn run(cli: Cli, ctx: &Ctx) -> (i32, Json) {
                 crate::mods::cli_mod_list(&root, &policy, no_mods)
             }
         },
+        Cli::Audit(args) => crate::asset_cli::run_audit(&args),
+        Cli::Sight(args) => crate::asset_cli::run_sight(&args),
+        Cli::ExportIr(args) => crate::asset_cli::run_export_ir(&args),
         Cli::Open { which, front, engine_args } => {
             let (code, j) = open(ctx, &which, front, &engine_args);
             if code != 0 {
@@ -1479,9 +1482,14 @@ pub fn respawn(argv: &[String], folder: &Path, quiet: bool) -> Result<(), String
 /// an engine) and returns the exit code. The one place the commands print.
 pub fn answer(cli: Cli, settings: Option<PathBuf>) -> i32 {
     let a_run = matches!(cli, Cli::Run(_) | Cli::Check(_) | Cli::Tune(_) | Cli::Find(_));
-    let (code, json) = match Ctx::from_env(settings) {
-        Ok(ctx) => run(cli, &ctx),
-        Err(why) => refusal("no_per_user_folder", why),
+    let (code, json) = match cli {
+        Cli::Audit(args) => crate::asset_cli::run_audit(&args),
+        Cli::Sight(args) => crate::asset_cli::run_sight(&args),
+        Cli::ExportIr(args) => crate::asset_cli::run_export_ir(&args),
+        other => match Ctx::from_env(settings) {
+            Ok(ctx) => run(other, &ctx),
+            Err(why) => refusal("no_per_user_folder", why),
+        },
     };
     // A project's checks: a line a check, and the line that counts them.
     if let Some(lines) = json.get(CHECK_LINES).and_then(Json::as_array) {
@@ -1525,7 +1533,11 @@ pub fn answer(cli: Cli, settings: Option<PathBuf>) -> i32 {
     // a pipe: an agent pays for every space, and a measured comparison's builders stripped them
     // by hand and read refusals as "isnotafieldof" (2026-11-21). The JSON is the same.
     let for_a_person = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    let text = json.get("help").and_then(Json::as_str).map_or_else(|| answer_text(&json, for_a_person), str::to_owned);
+    let text = json
+        .get("help")
+        .or_else(|| json.get("markdown"))
+        .and_then(Json::as_str)
+        .map_or_else(|| answer_text(&json, for_a_person), str::to_owned);
     if code == 2 {
         eprintln!("{text}");
     } else {

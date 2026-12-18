@@ -145,6 +145,8 @@ pub mod orient;
 #[cfg(feature = "agent")]
 mod catalog;
 #[cfg(feature = "agent")]
+pub mod asset_cli;
+#[cfg(feature = "agent")]
 mod asset_scan;
 #[cfg(feature = "agent")]
 mod project_kinds;
@@ -522,7 +524,7 @@ const USAGE: &str = "usage: specula [--bind ADDR] [--port N] [--headless] [--ada
 [--paused] [--max-fps N] [--audio device|null|off] [--response-format concise|detailed] [--tools-default core|all] [--physics-threads N] [--vfx on|off] [--terrain on|off] \n[--trace DIR] [--trace-file on|off] [--crash-dir DIR] [--strict-budget] \
 [--owner NAME] [--lead NAME] [--reviewer NAME] [--tokens FILE] [--require-tokens] [--allow-remote-owner] [--tls-cert-thumbprint HEX] [--tls-store user|machine] [--allowed-host HOST] [--remote-pause-threshold N] \
 [--settings DIR|off] [--no-activate] [--project DIR] [--run | --run-as-is] [--script FILE] [--launcher] [-- GAME ARGS...]\n\
-commands (specula help): projects | open --last|NAME|FOLDER | new NAME | forget NAME | list | tools [FILTER] | call TOOL ['{json}'] | export [PROJECT] --out DIR | token new|list|revoke | mod pack|check|list";
+commands (specula help): projects | open --last|NAME|FOLDER | new NAME | forget NAME | list | tools [FILTER] | call TOOL ['{json}'] | export [PROJECT] --out DIR | token new|list|revoke | mod pack|check|list | audit ASSET | sight ASSET --pass NAME --out DIR | export-ir ASSET --format FMT --out PATH";
 
 /// How long a capture waits (parked, the engine serving others) for models still building.
 #[cfg(feature = "agent")]

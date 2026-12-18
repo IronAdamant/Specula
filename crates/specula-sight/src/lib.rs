@@ -1,0 +1,143 @@
+//! Specula Superhuman Sight (`specula-sight`): zero-dependency, `#![forbid(unsafe_code)]`,
+//! simulation-deterministic CPU software rasterizer, 8 diagnostic sight passes, and 2×2 headless
+//! turnaround snapshotter operating directly on [`specula_asset_ir::AssetIR`].
+//!
+//! Every pass produces both a bit-identical RGBA8/PNG image and structured `specula_core::Json`
+//! metrics with zero GPU required.
+
+#![forbid(unsafe_code)]
+
+mod font5x7;
+pub mod geom;
+pub mod passes;
+pub mod raster;
+pub mod turnaround;
+
+use specula_asset_ir::{AssetIR, CodecError, CodecRegistry};
+use specula_core::Json;
+use specula_gltf::{GlbCodec, GltfCodec};
+use specula_interchange::register_interchange_codecs;
+
+pub use geom::{JointOverride, PoseSpec};
+pub use raster::{Camera, Canvas, Projection, Rgba8, TURNAROUND_VIEWS};
+pub use turnaround::{
+    render_turnaround_bundle, render_turnaround_bundle_with, TurnaroundBundle, TurnaroundOptions,
+};
+
+/// Result of running one diagnostic sight pass: deterministic RGBA8 pixels, PNG bytes, and JSON metrics.
+#[derive(Clone, Debug)]
+pub struct SightPassOutput {
+    pub pass: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub png_bytes: Vec<u8>,
+    pub metrics: Json,
+}
+
+impl SightPassOutput {
+    /// Packages a rendered [`Canvas`] and its structured metrics into a [`SightPassOutput`].
+    pub fn from_canvas(pass: &str, canvas: &Canvas, metrics: Json) -> Self {
+        let png_bytes = canvas.to_png();
+        SightPassOutput {
+            pass: pass.to_owned(),
+            width: canvas.width,
+            height: canvas.height,
+            rgba: canvas.rgba.clone(),
+            png_bytes,
+            metrics,
+        }
+    }
+}
+
+/// All named passes supported by `specula sight --pass <name>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassKind {
+    Turnaround,
+    RegionId,
+    PoseStrain,
+    SilhouetteDiff,
+    XrayClearance,
+    SymmetryDiff,
+    TopoTexel,
+    SocketSweep,
+    DistanceStrip,
+}
+
+impl PassKind {
+    pub const ALL: [PassKind; 9] = [
+        PassKind::Turnaround,
+        PassKind::RegionId,
+        PassKind::PoseStrain,
+        PassKind::SilhouetteDiff,
+        PassKind::XrayClearance,
+        PassKind::SymmetryDiff,
+        PassKind::TopoTexel,
+        PassKind::SocketSweep,
+        PassKind::DistanceStrip,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PassKind::Turnaround => "turnaround",
+            PassKind::RegionId => "region_id",
+            PassKind::PoseStrain => "pose_strain",
+            PassKind::SilhouetteDiff => "silhouette_diff",
+            PassKind::XrayClearance => "xray_clearance",
+            PassKind::SymmetryDiff => "symmetry_diff",
+            PassKind::TopoTexel => "topo_texel",
+            PassKind::SocketSweep => "socket_sweep",
+            PassKind::DistanceStrip => "distance_strip",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "turnaround" => Some(PassKind::Turnaround),
+            "region_id" => Some(PassKind::RegionId),
+            "pose_strain" => Some(PassKind::PoseStrain),
+            "silhouette_diff" => Some(PassKind::SilhouetteDiff),
+            "xray_clearance" => Some(PassKind::XrayClearance),
+            "symmetry_diff" => Some(PassKind::SymmetryDiff),
+            "topo_texel" => Some(PassKind::TopoTexel),
+            "socket_sweep" => Some(PassKind::SocketSweep),
+            "distance_strip" => Some(PassKind::DistanceStrip),
+            _ => None,
+        }
+    }
+}
+
+/// Runs any [`PassKind`] on `asset` at `size` (optional comparison `target` for `SilhouetteDiff`
+/// and optional `pose` for `PoseStrain`).
+pub fn run_pass(
+    kind: PassKind,
+    asset: &AssetIR,
+    size: u32,
+    target: Option<&AssetIR>,
+    pose: Option<&PoseSpec>,
+) -> SightPassOutput {
+    match kind {
+        PassKind::Turnaround => turnaround::run_as_pass(asset, size, true),
+        PassKind::RegionId => passes::region_id::run(asset, size),
+        PassKind::PoseStrain => passes::pose_strain::run(asset, pose, size),
+        PassKind::SilhouetteDiff => {
+            passes::silhouette_diff::run(target.unwrap_or(asset), asset, size)
+        }
+        PassKind::XrayClearance => passes::xray_clearance::run(asset, size),
+        PassKind::SymmetryDiff => passes::symmetry_diff::run(asset, size),
+        PassKind::TopoTexel => passes::topo_texel::run(asset, size),
+        PassKind::SocketSweep => passes::socket_sweep::run(asset, size),
+        PassKind::DistanceStrip => passes::distance_strip::run(asset, size),
+    }
+}
+
+/// Builds a unified [`CodecRegistry`] pre-registered with `glb`, `gltf`, `obj`, `stl`, and `stl_ascii`.
+pub fn build_default_codec_registry() -> Result<CodecRegistry, CodecError> {
+    let mut reg = CodecRegistry::new();
+    reg.register_exporter(Box::new(GlbCodec))?;
+    reg.register_importer(Box::new(GlbCodec))?;
+    reg.register_exporter(Box::new(GltfCodec))?;
+    reg.register_importer(Box::new(GltfCodec))?;
+    register_interchange_codecs(&mut reg)?;
+    Ok(reg)
+}

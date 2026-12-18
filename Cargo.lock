@@ -143,6 +143,7 @@ name = "specula"
 version = "0.3.0"
 dependencies = [
  "specula-anim",
+ "specula-asset-ir",
  "specula-audio",
  "specula-balance",
  "specula-core",
@@ -156,6 +157,7 @@ dependencies = [
  "specula-gpu",
  "specula-gustus",
  "specula-input",
+ "specula-interchange",
  "specula-lex",
  "specula-lingua",
  "specula-locus",
@@ -172,6 +174,7 @@ dependencies = [
  "specula-scintilla",
  "specula-sdk",
  "specula-shader",
+ "specula-sight",
  "specula-steam",
  "specula-studio",
  "specula-sys",
@@ -451,6 +454,18 @@ name = "specula-shader"
 version = "0.3.0"
 dependencies = [
  "specula-core",
+]
+
+[[package]]
+name = "specula-sight"
+version = "0.3.0"
+dependencies = [
+ "specula-anim",
+ "specula-asset-ir",
+ "specula-core",
+ "specula-gltf",
+ "specula-interchange",
+ "specula-model",
 ]
 
 [[package]]

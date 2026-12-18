@@ -90,6 +90,7 @@ struct Allowed {
 /// Every file with blocking calls, and why they don't stall the engine thread. Sorted by file.
 const ALLOWED: &[Allowed] = &[
     Allowed { file: "approved.rs", counts: &[(".is_dir()", 1), (".is_file()", 1), ("fs::", 2)], why: "which module sources an owner or lead last built: one small file a project (at most 64 KiB), read by the start-up build's own thread (run_modules) and written by logic_build on its caller's connection thread after a load, and by the command line's own process (specula new): never on the engine thread" },
+    Allowed { file: "asset_cli.rs", counts: &[(".is_file()", 1), ("book().make_dir", 3), ("book().write", 5), ("fs::", 1)], why: "headless progressive-disclosure CLI verbs (specula audit, specula sight, specula export-ir): run strictly in the short command-line process before engine startup, never on the engine thread" },
     Allowed { file: "anim_tools.rs", counts: &[("fs::", 1), ("read_rgba8", 1)], why: "a style.toml read (a few KiB, once per anim call); one filmstrip tile readback per step job slice" },
     Allowed { file: "anim_tools/anim_steps.rs", counts: &[("book().write", 1)], why: "the filmstrip packet, written inside offload_capture's worker job" },
     Allowed { file: "audio_tools.rs", counts: &[("book().write", 1)], why: "caller-thread tool (CallerThread::Audio): audio_preview writes its WAV and picture on the agent's connection" },

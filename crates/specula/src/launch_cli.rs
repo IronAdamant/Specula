@@ -153,6 +153,12 @@ pub enum Cli {
     Token(TokenCmd),
     /// Opt-in mod packaging and diagnostics (`specula mod pack | check | list`).
     Mod(ModCmd),
+    /// Headless multi-category AssetIR audit (`specula audit <asset> [--profile ...] [--md]`).
+    Audit(crate::asset_cli::AuditCliArgs),
+    /// Headless CPU diagnostic sight pass (`specula sight <asset> --pass <name> --out <dir>`).
+    Sight(crate::asset_cli::SightCliArgs),
+    /// Headless AssetIR format converter with round-trip gate (`specula export-ir ...`).
+    ExportIr(crate::asset_cli::ExportIrCliArgs),
     /// Plays a project's game with no window, by a script of inputs, and prints how it stands
     /// (docs/design/FIRST_HOUR.md, "A headless run").
     Run(RunArgs),
@@ -309,9 +315,16 @@ specula mod check FILE.spak
                                  validate a mod archive's manifest, data assets and WASM sandbox ABI
 specula mod list [DIR] [--no-mods]
                                  list active, quarantined and conflicting opt-in mods under DIR/mods/
+specula audit ASSET [--profile universal|printable|starfield_ce2] [--md]
+                                 headless AssetIR audit returning compact JSON or Markdown
+specula sight ASSET --pass turnaround|region_id|pose_strain|silhouette_diff|xray_clearance|symmetry_diff|topo_texel|socket_sweep|distance_strip
+              --out DIR [--size 512] [--target ASSET]
+                                 headless CPU diagnostic render writing deterministic PNG + metrics JSON
+specula export-ir ASSET --format glb|gltf|obj|stl_bin|stl_ascii --out PATH [--emit-manifest]
+                                 convert via AssetIR, run round-trip audit gate, write output + optional manifest
 specula --help                   the engine's own flags";
 
-const WORDS: [&str; 16] = ["projects", "open", "play", "run", "check", "new", "forget", "sdk", "export", "token", "mod", "list", "stop", "tools", "call", "help"];
+const WORDS: [&str; 19] = ["projects", "open", "play", "run", "check", "new", "forget", "sdk", "export", "token", "mod", "audit", "sight", "export-ir", "list", "stop", "tools", "call", "help"];
 
 /// The flags a command takes after its own words: `--port N`, `--project NAME`, `--as NAME`,
 /// `--in FOLDER`, `--last`. Returns what is left (the command's own words, in order).
@@ -696,6 +709,9 @@ pub fn parse(args: &[String]) -> Result<Option<Cli>, String> {
         }
         "token" => Cli::Token(parse_token_cmd(rest)?),
         "mod" => Cli::Mod(parse_mod_cmd(rest)?),
+        "audit" => Cli::Audit(crate::asset_cli::parse_audit_args(rest)?),
+        "sight" => Cli::Sight(crate::asset_cli::parse_sight_args(rest)?),
+        "export-ir" => Cli::ExportIr(crate::asset_cli::parse_export_ir_args(rest)?),
         "open" => {
             // Everything after `--` is the engine's (`specula open crypt -- --headless`).
             let split = rest.iter().position(|w| w == "--").unwrap_or(rest.len());

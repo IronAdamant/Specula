@@ -16,6 +16,9 @@ agent = [
     "dep:specula-memoria",
     "dep:specula-balance",
     "dep:specula-locus",
+    "dep:specula-asset-ir",
+    "dep:specula-interchange",
+    "dep:specula-sight",
     "specula-logic/build",
 ]
 # In-window human/agent editor, asset studio, taste direction, and review screens.
@@ -69,6 +72,9 @@ specula-memoria = { workspace = true, optional = true }
 specula-elementa = { workspace = true }
 specula-fabula = { workspace = true }
 specula-shader = { workspace = true }
+specula-asset-ir = { workspace = true, optional = true }
+specula-interchange = { workspace = true, optional = true }
+specula-sight = { workspace = true, optional = true }
 
 [lints]
 workspace = true

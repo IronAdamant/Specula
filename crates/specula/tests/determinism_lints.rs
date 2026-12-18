@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 /// Crates whose code runs in (or decides) the simulation: they carry the determinism clippy.toml.
-const SIMULATION: [&str; 35] = [
+const SIMULATION: [&str; 36] = [
     "crates/specula-physics",
     // Cosmetic, but reproducible: captures repeat bit for bit on every platform (docs/design/VFX.md).
     "crates/specula-scintilla",
@@ -81,6 +81,9 @@ const SIMULATION: [&str; 35] = [
     // Zero-dep universal interchange codecs (OBJ/MTL, Binary/ASCII STL) operating on AssetIR:
     // bit-identical export and quantized import on every platform.
     "crates/specula-interchange",
+    // Superhuman diagnostic sight passes, pure-CPU deterministic software rasterizer, and 2x2
+    // headless turnaround snapshotter: bit-identical PNG renders and JSON metrics everywhere.
+    "crates/specula-sight",
 ];
 
 /// Crates outside the simulation (rendering, platform, tools, presentation; or the engine, whose

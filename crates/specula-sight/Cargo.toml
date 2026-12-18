@@ -1,0 +1,20 @@
+[package]
+name = "specula-sight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Zero-dependency deterministic CPU software rasterizer, 8 superhuman diagnostic sight passes, and 2x2 headless turnaround snapshotter for Specula AssetIR"
+
+[dependencies]
+specula-core = { workspace = true }
+specula-asset-ir = { workspace = true }
+specula-model = { workspace = true }
+specula-anim = { workspace = true }
+specula-gltf = { workspace = true }
+specula-interchange = { workspace = true }
+
+[lints]
+workspace = true
