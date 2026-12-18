@@ -24,7 +24,6 @@ const MB: usize = 14;
 /// Where the miss's and the spread's colours are full, a share of stature.
 const FULL: f64 = 0.01;
 
-const WHITE: [u8; 3] = [255, 255, 255];
 const GUIDE: [u8; 3] = [210, 210, 210];
 const LABEL: [u8; 3] = [90, 90, 90];
 const REF_GREY: [u8; 3] = [165, 165, 165];
@@ -101,8 +100,11 @@ fn pieces(view: View, r: &dyn Fn(usize) -> Option<f64>) -> Vec<Vec<[f64; 2]>> {
     out
 }
 
+type Polyline = Vec<[f64; 2]>;
+type StyledLines = (Vec<Polyline>, [u8; 3], f64);
+
 /// One outline tile: the lines (pieces, colour, width in pixels) about the centre.
-fn outline_tile(view: View, lines: &[(Vec<Vec<[f64; 2]>>, [u8; 3], f64)], limit: f64, caption: String) -> Tile {
+fn outline_tile(view: View, lines: &[StyledLines], limit: f64, caption: String) -> Tile {
     let s = SS as f64;
     let mut cv = Canvas::new(OT * SS, OT * SS);
     let mid = OT as f64 * 0.5;
@@ -246,7 +248,7 @@ pub fn page(sex: Sex, ours: &Traced, refs: &[&Traced], means: &[Mean], rules: &[
         for view in [View::Front, View::Side, View::Level] {
             let ours_p = pieces(view, &|s| ours.read(j).both[s].r);
             let mut tiles = Vec::new();
-            let mut all: Vec<(Vec<Vec<[f64; 2]>>, [u8; 3], f64)> = refs.iter().map(|r| (pieces(view, &|s| r.read(j).both[s].r), REF_GREY, 1.0)).collect();
+            let mut all: Vec<StyledLines> = refs.iter().map(|r| (pieces(view, &|s| r.read(j).both[s].r), REF_GREY, 1.0)).collect();
             all.push((pieces(view, &|s| m.r[s]), MEAN_INK, 1.8));
             all.push((ours_p.clone(), OURS_INK, 1.8));
             tiles.push(outline_tile(view, &all, limit, format!("OURS (RED) AND THE MEAN (BLACK) OF {} (GREY)", names.join(", "))));
@@ -301,6 +303,6 @@ mod tests {
         assert_eq!(miss_colour(0.0), [255, 255, 255]);
         assert_eq!(miss_colour(FULL), [255, 0, 0]);
         assert_eq!(miss_colour(-2.0 * FULL), [0, 0, 255]);
-        assert_eq!(spread_colour(0.0), WHITE);
+        assert_eq!(spread_colour(0.0), [255, 255, 255]);
     }
 }
