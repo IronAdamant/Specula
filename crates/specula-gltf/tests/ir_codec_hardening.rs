@@ -1,0 +1,195 @@
+use std::collections::BTreeMap;
+
+use specula_asset_ir::codec::{CodecErrorCode, CodecRegistry, ImportOptions};
+use specula_asset_ir::ir::SkinWeightsIR;
+use specula_gltf::GlbCodec;
+
+fn build_raw_glb(json_str: &str, bin: &[u8]) -> Vec<u8> {
+    let mut jb = json_str.as_bytes().to_vec();
+    while !jb.len().is_multiple_of(4) {
+        jb.push(b' ');
+    }
+    let mut bb = bin.to_vec();
+    while !bb.len().is_multiple_of(4) {
+        bb.push(0);
+    }
+    let total = 12 + 8 + jb.len() + 8 + bb.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&0x4654_6C67u32.to_le_bytes()); // "glTF"
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes()); // "JSON"
+    out.extend_from_slice(&jb);
+    out.extend_from_slice(&(bb.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E_4942u32.to_le_bytes()); // "BIN\0"
+    out.extend_from_slice(&bb);
+    out
+}
+
+fn registry() -> CodecRegistry {
+    let mut reg = CodecRegistry::new();
+    reg.register_importer(Box::new(GlbCodec)).unwrap();
+    reg
+}
+
+#[test]
+fn malformed_glb_huge_count_and_zero_stride_rejected_without_oom() {
+    let reg = registry();
+    // 1. Huge accessor count (1 billion) on a 12-byte buffer must fail fast without allocating.
+    let huge_json = r#"{
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": 12}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 12}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 1000000000, "type": "VEC3"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}]
+    }"#;
+    let glb = build_raw_glb(huge_json, &[0u8; 12]);
+    let err = reg
+        .import_checked("glb", &glb, &BTreeMap::new(), &ImportOptions::default())
+        .unwrap_err();
+    assert!(matches!(err.code, CodecErrorCode::LimitExceeded | CodecErrorCode::InvalidData));
+
+    // 2. byteStride = 0 smaller than element size (12 bytes) with count = 1000 on 12-byte buffer.
+    let stride_json = r#"{
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": 12}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 12, "byteStride": 0}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 1000, "type": "VEC3"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}]
+    }"#;
+    let glb_stride = build_raw_glb(stride_json, &[0u8; 12]);
+    let err = reg
+        .import_checked("glb", &glb_stride, &BTreeMap::new(), &ImportOptions::default())
+        .unwrap_err();
+    assert_eq!(err.code, CodecErrorCode::InvalidData);
+}
+
+#[test]
+fn malformed_glb_truncated_chunk_and_oob_buffer_view_rejected() {
+    let reg = registry();
+    // 1. Truncated GLB chunk header declaring 99999 bytes on a tiny payload.
+    let mut trunc = Vec::new();
+    trunc.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
+    trunc.extend_from_slice(&2u32.to_le_bytes());
+    trunc.extend_from_slice(&100u32.to_le_bytes());
+    trunc.extend_from_slice(&99_999u32.to_le_bytes());
+    trunc.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    trunc.extend_from_slice(b"{}  ");
+    let err = reg
+        .import_checked("glb", &trunc, &BTreeMap::new(), &ImportOptions::default())
+        .unwrap_err();
+    assert_eq!(err.code, CodecErrorCode::InvalidData);
+
+    // 2. Overflowing bufferView byteOffset + byteLength.
+    let oob_json = r#"{
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": 16}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 9007199254740990, "byteLength": 16}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 1, "type": "VEC3"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}]
+    }"#;
+    let glb_oob = build_raw_glb(oob_json, &[0u8; 16]);
+    let err = reg
+        .import_checked("glb", &glb_oob, &BTreeMap::new(), &ImportOptions::default())
+        .unwrap_err();
+    assert_eq!(err.code, CodecErrorCode::InvalidData);
+}
+
+#[test]
+fn malformed_glb_mismatched_joints_length_and_multi_prim_skinning() {
+    let reg = registry();
+    // 1. POSITION has 3 vertices (36 bytes), JOINTS_0 has only 1 entry (8 bytes) -> must return Err, not panic.
+    let mut bin = Vec::new();
+    for v in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for c in v { bin.extend_from_slice(&c.to_le_bytes()); }
+    }
+    let j_off = bin.len();
+    for u in [0u16, 0, 0, 0] { bin.extend_from_slice(&u.to_le_bytes()); }
+    let w_off = bin.len();
+    for f in [1.0f32, 0.0, 0.0, 0.0] { bin.extend_from_slice(&f.to_le_bytes()); }
+
+    let mismatch_json = format!(
+        r#"{{
+            "asset": {{"version": "2.0"}},
+            "buffers": [{{"byteLength": {}}}],
+            "bufferViews": [
+                {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+                {{"buffer": 0, "byteOffset": {j_off}, "byteLength": 8}},
+                {{"buffer": 0, "byteOffset": {w_off}, "byteLength": 16}}
+            ],
+            "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                {{"bufferView": 1, "componentType": 5123, "count": 1, "type": "VEC4"}},
+                {{"bufferView": 2, "componentType": 5126, "count": 1, "type": "VEC4"}}
+            ],
+            "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}}}}]}}]
+        }}"#,
+        bin.len()
+    );
+    let glb_bad = build_raw_glb(&mismatch_json, &bin);
+    let err = reg
+        .import_checked("glb", &glb_bad, &BTreeMap::new(), &ImportOptions::default())
+        .unwrap_err();
+    assert_eq!(err.code, CodecErrorCode::InvalidData);
+
+    // 2. Two primitives with distinct POSITION + JOINTS_0/WEIGHTS_0 accessors must concatenate, not overwrite.
+    let mut mbin = Vec::new();
+    // Prim 0: 3 positions (36B), 3 joints (24B), 3 weights (48B)
+    for v in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for c in v { mbin.extend_from_slice(&c.to_le_bytes()); }
+    }
+    let p0_j = mbin.len();
+    for _ in 0..3 { for u in [0u16, 0, 0, 0] { mbin.extend_from_slice(&u.to_le_bytes()); } }
+    let p0_w = mbin.len();
+    for _ in 0..3 { for f in [1.0f32, 0.0, 0.0, 0.0] { mbin.extend_from_slice(&f.to_le_bytes()); } }
+    // Prim 1: 3 positions (36B), 3 joints (24B), 3 weights (48B)
+    let p1_p = mbin.len();
+    for v in [[0.0f32, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]] {
+        for c in v { mbin.extend_from_slice(&c.to_le_bytes()); }
+    }
+    let p1_j = mbin.len();
+    for _ in 0..3 { for u in [1u16, 0, 0, 0] { mbin.extend_from_slice(&u.to_le_bytes()); } }
+    let p1_w = mbin.len();
+    for _ in 0..3 { for f in [1.0f32, 0.0, 0.0, 0.0] { mbin.extend_from_slice(&f.to_le_bytes()); } }
+
+    let multi_json = format!(
+        r#"{{
+            "asset": {{"version": "2.0"}},
+            "buffers": [{{"byteLength": {}}}],
+            "bufferViews": [
+                {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+                {{"buffer": 0, "byteOffset": {p0_j}, "byteLength": 24}},
+                {{"buffer": 0, "byteOffset": {p0_w}, "byteLength": 48}},
+                {{"buffer": 0, "byteOffset": {p1_p}, "byteLength": 36}},
+                {{"buffer": 0, "byteOffset": {p1_j}, "byteLength": 24}},
+                {{"buffer": 0, "byteOffset": {p1_w}, "byteLength": 48}}
+            ],
+            "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                {{"bufferView": 1, "componentType": 5123, "count": 3, "type": "VEC4"}},
+                {{"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4"}},
+                {{"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                {{"bufferView": 4, "componentType": 5123, "count": 3, "type": "VEC4"}},
+                {{"bufferView": 5, "componentType": 5126, "count": 3, "type": "VEC4"}}
+            ],
+            "meshes": [{{"primitives": [
+                {{"attributes": {{"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}}}},
+                {{"attributes": {{"POSITION": 3, "JOINTS_0": 4, "WEIGHTS_0": 5}}}}
+            ]}}]
+        }}"#,
+        mbin.len()
+    );
+    let glb_multi = build_raw_glb(&multi_json, &mbin);
+    let outcome = reg
+        .import_checked("glb", &glb_multi, &BTreeMap::new(), &ImportOptions::default())
+        .expect("multi-prim skinned GLB must import cleanly");
+    assert_eq!(outcome.asset.geometry.positions.len(), 6);
+    let Some(SkinWeightsIR::Four { joints, weights }) = outcome.asset.geometry.skin else {
+        panic!("expected 4-influence skin");
+    };
+    assert_eq!(joints.len(), 6);
+    assert_eq!(weights.len(), 6);
+    assert_eq!(joints[0][0], 0);
+    assert_eq!(joints[3][0], 1);
+}

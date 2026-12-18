@@ -41,15 +41,18 @@ fn parse_container(
                 primary_bytes[off + 7],
             ]);
             off += 8;
-            if off + clen > primary_bytes.len() {
+            let end = off
+                .checked_add(clen)
+                .ok_or_else(|| CodecError::invalid_data("glb", "GLB chunk length overflow"))?;
+            if end > primary_bytes.len() {
                 return Err(CodecError::invalid_data("glb", "truncated GLB chunk"));
             }
             if ctype == CHUNK_JSON && json_bytes.is_none() {
-                json_bytes = Some(&primary_bytes[off..off + clen]);
+                json_bytes = Some(&primary_bytes[off..end]);
             } else if ctype == CHUNK_BIN && bin_bytes.is_empty() {
-                bin_bytes = primary_bytes[off..off + clen].to_vec();
+                bin_bytes = primary_bytes[off..end].to_vec();
             }
-            off += clen;
+            off = end;
         }
         let jb = json_bytes.ok_or_else(|| CodecError::invalid_data("glb", "missing JSON chunk"))?;
         let text = std::str::from_utf8(jb)
@@ -100,11 +103,63 @@ fn view_slice<'a>(root: &Json, buffers: &'a [Vec<u8>], view_idx: usize) -> Resul
     let data = buffers
         .get(buf)
         .ok_or_else(|| CodecError::invalid_data("buffers", format!("missing buffer {buf}")))?;
-    data.get(off..off + len)
+    let end = off
+        .checked_add(len)
+        .ok_or_else(|| CodecError::invalid_data("bufferViews", format!("bufferView {view_idx} offset overflow")))?;
+    data.get(off..end)
         .ok_or_else(|| CodecError::invalid_data("bufferViews", format!("bufferView {view_idx} out of bounds")))
 }
 
-fn read_accessor_f32(root: &Json, buffers: &[Vec<u8>], acc_idx: usize, dims: usize) -> Result<Vec<f32>, CodecError> {
+fn validate_accessor_span(
+    count: usize,
+    off: usize,
+    dims: usize,
+    csize: usize,
+    stride: usize,
+    raw_len: usize,
+    max_count: usize,
+) -> Result<usize, CodecError> {
+    if count > max_count {
+        return Err(CodecError::limit_exceeded(
+            "accessors",
+            format!("accessor count {count} exceeds limit {max_count}"),
+        ));
+    }
+    let elem_bytes = dims
+        .checked_mul(csize)
+        .ok_or_else(|| CodecError::invalid_data("accessors", "element size overflow"))?;
+    if stride < elem_bytes {
+        return Err(CodecError::invalid_data(
+            "accessors",
+            format!("byteStride {stride} is smaller than element size {elem_bytes}"),
+        ));
+    }
+    let total_elems = count
+        .checked_mul(dims)
+        .ok_or_else(|| CodecError::invalid_data("accessors", "element count overflow"))?;
+    if count > 0 {
+        let last_off = (count - 1)
+            .checked_mul(stride)
+            .and_then(|s| s.checked_add(elem_bytes))
+            .and_then(|s| off.checked_add(s))
+            .ok_or_else(|| CodecError::invalid_data("accessors", "accessor byte span overflow"))?;
+        if last_off > raw_len {
+            return Err(CodecError::invalid_data(
+                "accessors",
+                format!("accessor span ({last_off} bytes) exceeds bufferView length ({raw_len} bytes)"),
+            ));
+        }
+    }
+    Ok(total_elems)
+}
+
+fn read_accessor_f32(
+    root: &Json,
+    buffers: &[Vec<u8>],
+    acc_idx: usize,
+    dims: usize,
+    max_count: usize,
+) -> Result<Vec<f32>, CodecError> {
     let a = root
         .get("accessors")
         .and_then(Json::as_array)
@@ -127,7 +182,8 @@ fn read_accessor_f32(root: &Json, buffers: &[Vec<u8>], acc_idx: usize, dims: usi
         _ => return Err(CodecError::invalid_data("accessors", format!("unsupported float componentType {ctype}"))),
     };
     let stride = v.get("byteStride").and_then(Json::as_u64).map_or(dims * csize, |s| s as usize);
-    let mut out = Vec::with_capacity(count * dims);
+    let total_elems = validate_accessor_span(count, off, dims, csize, stride, raw.len(), max_count)?;
+    let mut out = Vec::with_capacity(total_elems);
     for i in 0..count {
         let base = off + i * stride;
         for k in 0..dims {
@@ -154,7 +210,13 @@ fn read_accessor_f32(root: &Json, buffers: &[Vec<u8>], acc_idx: usize, dims: usi
     Ok(out)
 }
 
-fn read_accessor_u32(root: &Json, buffers: &[Vec<u8>], acc_idx: usize, dims: usize) -> Result<Vec<u32>, CodecError> {
+fn read_accessor_u32(
+    root: &Json,
+    buffers: &[Vec<u8>],
+    acc_idx: usize,
+    dims: usize,
+    max_count: usize,
+) -> Result<Vec<u32>, CodecError> {
     let a = root
         .get("accessors")
         .and_then(Json::as_array)
@@ -176,7 +238,8 @@ fn read_accessor_u32(root: &Json, buffers: &[Vec<u8>], acc_idx: usize, dims: usi
         _ => return Err(CodecError::invalid_data("accessors", format!("unsupported uint componentType {ctype}"))),
     };
     let stride = v.get("byteStride").and_then(Json::as_u64).map_or(dims * csize, |s| s as usize);
-    let mut out = Vec::with_capacity(count * dims);
+    let total_elems = validate_accessor_span(count, off, dims, csize, stride, raw.len(), max_count)?;
+    let mut out = Vec::with_capacity(total_elems);
     for i in 0..count {
         let base = off + i * stride;
         for k in 0..dims {
@@ -448,30 +511,40 @@ pub(crate) fn import_asset(
                 let base_v = if let Some(&existing) = pos_acc_base.get(&pos_acc) {
                     existing
                 } else {
-                    let base = geom.positions.len() as u32;
-                    let p_f = read_accessor_f32(&root, &buffers, pos_acc, 3)?;
+                    let base = geom.positions.len();
+                    let rem_verts = options.limits.max_vertices.saturating_sub(base);
+                    let p_f = read_accessor_f32(&root, &buffers, pos_acc, 3, rem_verts)?;
                     let vc = p_f.len() / 3;
-                    if geom.positions.len() + vc > options.limits.max_vertices {
-                        return Err(CodecError::limit_exceeded("geometry.positions", "vertex limit exceeded"));
-                    }
                     for c in p_f.as_chunks::<3>().0 {
                         geom.positions.push(*c);
                     }
                     if let Some(na) = get_attr("NORMAL") {
-                        let nf = read_accessor_f32(&root, &buffers, na, 3)?;
+                        let nf = read_accessor_f32(&root, &buffers, na, 3, vc)?;
+                        if nf.len() != vc * 3 {
+                            return Err(CodecError::invalid_data("primitives.NORMAL", "NORMAL count mismatch"));
+                        }
                         for c in nf.as_chunks::<3>().0 {
                             geom.normals.push(*c);
                         }
                     }
                     if let Some(ta) = get_attr("TANGENT") {
-                        let tf = read_accessor_f32(&root, &buffers, ta, 4)?;
+                        let tf = read_accessor_f32(&root, &buffers, ta, 4, vc)?;
+                        if tf.len() != vc * 4 {
+                            return Err(CodecError::invalid_data("primitives.TANGENT", "TANGENT count mismatch"));
+                        }
                         for c in tf.as_chunks::<4>().0 {
                             geom.tangents.push(*c);
                         }
                     }
                     for ci in 0..4usize {
                         if let Some(ua) = get_attr(&format!("TEXCOORD_{ci}")) {
-                            let uf = read_accessor_f32(&root, &buffers, ua, 2)?;
+                            let uf = read_accessor_f32(&root, &buffers, ua, 2, vc)?;
+                            if uf.len() != vc * 2 {
+                                return Err(CodecError::invalid_data(
+                                    format!("primitives.TEXCOORD_{ci}"),
+                                    "TEXCOORD count mismatch",
+                                ));
+                            }
                             while geom.uv_channels.len() <= ci {
                                 geom.uv_channels.push(Vec::new());
                             }
@@ -481,51 +554,83 @@ pub(crate) fn import_asset(
                         }
                     }
                     if let Some(ca) = get_attr("COLOR_0") {
-                        let cf = read_accessor_f32(&root, &buffers, ca, 4)?;
+                        let cf = read_accessor_f32(&root, &buffers, ca, 4, vc)?;
+                        if cf.len() != vc * 4 {
+                            return Err(CodecError::invalid_data("primitives.COLOR_0", "COLOR_0 count mismatch"));
+                        }
                         for c in cf.as_chunks::<4>().0 {
                             geom.colors.push(*c);
                         }
                     }
                     if let (Some(j0a), Some(w0a)) = (get_attr("JOINTS_0"), get_attr("WEIGHTS_0")) {
-                        let j0 = read_accessor_u32(&root, &buffers, j0a, 4)?;
-                        let w0 = read_accessor_f32(&root, &buffers, w0a, 4)?;
+                        let j0 = read_accessor_u32(&root, &buffers, j0a, 4, vc)?;
+                        let w0 = read_accessor_f32(&root, &buffers, w0a, 4, vc)?;
+                        if j0.len() != vc * 4 || w0.len() != vc * 4 {
+                            return Err(CodecError::invalid_data(
+                                "primitives.skin",
+                                "JOINTS_0/WEIGHTS_0 count does not match POSITION count",
+                            ));
+                        }
                         if let (Some(j1a), Some(w1a)) = (get_attr("JOINTS_1"), get_attr("WEIGHTS_1")) {
-                            let j1 = read_accessor_u32(&root, &buffers, j1a, 4)?;
-                            let w1 = read_accessor_f32(&root, &buffers, w1a, 4)?;
-                            let mut joints = Vec::with_capacity(vc);
-                            let mut weights = Vec::with_capacity(vc);
+                            let j1 = read_accessor_u32(&root, &buffers, j1a, 4, vc)?;
+                            let w1 = read_accessor_f32(&root, &buffers, w1a, 4, vc)?;
+                            if j1.len() != vc * 4 || w1.len() != vc * 4 {
+                                return Err(CodecError::invalid_data(
+                                    "primitives.skin",
+                                    "JOINTS_1/WEIGHTS_1 count does not match POSITION count",
+                                ));
+                            }
+                            let mut j8 = Vec::with_capacity(vc);
+                            let mut w8 = Vec::with_capacity(vc);
                             for v in 0..vc {
-                                joints.push([
+                                j8.push([
                                     j0[v * 4] as u16, j0[v * 4 + 1] as u16, j0[v * 4 + 2] as u16, j0[v * 4 + 3] as u16,
                                     j1[v * 4] as u16, j1[v * 4 + 1] as u16, j1[v * 4 + 2] as u16, j1[v * 4 + 3] as u16,
                                 ]);
-                                weights.push([
+                                w8.push([
                                     w0[v * 4], w0[v * 4 + 1], w0[v * 4 + 2], w0[v * 4 + 3],
                                     w1[v * 4], w1[v * 4 + 1], w1[v * 4 + 2], w1[v * 4 + 3],
                                 ]);
                             }
-                            geom.skin = Some(SkinWeightsIR::Eight { joints, weights });
+                            extend_skin_eight(&mut geom.skin, base, j8, w8);
                         } else {
-                            let mut joints = Vec::with_capacity(vc);
-                            let mut weights = Vec::with_capacity(vc);
+                            let mut j4 = Vec::with_capacity(vc);
+                            let mut w4 = Vec::with_capacity(vc);
                             for v in 0..vc {
-                                joints.push([
+                                j4.push([
                                     j0[v * 4] as u16, j0[v * 4 + 1] as u16, j0[v * 4 + 2] as u16, j0[v * 4 + 3] as u16,
                                 ]);
-                                weights.push([w0[v * 4], w0[v * 4 + 1], w0[v * 4 + 2], w0[v * 4 + 3]]);
+                                w4.push([w0[v * 4], w0[v * 4 + 1], w0[v * 4 + 2], w0[v * 4 + 3]]);
                             }
-                            geom.skin = Some(SkinWeightsIR::Four { joints, weights });
+                            extend_skin_four(&mut geom.skin, base, j4, w4);
+                        }
+                    } else if let Some(skin) = &mut geom.skin {
+                        match skin {
+                            SkinWeightsIR::Four { joints, weights } => {
+                                joints.resize(base + vc, [0; 4]);
+                                weights.resize(base + vc, [1.0, 0.0, 0.0, 0.0]);
+                            }
+                            SkinWeightsIR::Eight { joints, weights } => {
+                                joints.resize(base + vc, [0; 8]);
+                                weights.resize(base + vc, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+                            }
                         }
                     }
-                    pos_acc_base.insert(pos_acc, base);
-                    base
+                    let base_u32 = base as u32;
+                    pos_acc_base.insert(pos_acc, base_u32);
+                    base_u32
                 };
 
                 let first_index = geom.indices.len() as u32;
+                let max_indices = options.limits.max_triangles.saturating_mul(3).saturating_sub(geom.indices.len());
                 let prim_indices = if let Some(ia) = prim.get("indices").and_then(Json::as_u64) {
-                    read_accessor_u32(&root, &buffers, ia as usize, 1)?
+                    read_accessor_u32(&root, &buffers, ia as usize, 1, max_indices)?
                 } else {
-                    (0..(geom.positions.len() as u32 - base_v)).collect()
+                    let count = geom.positions.len() - base_v as usize;
+                    if count > max_indices {
+                        return Err(CodecError::limit_exceeded("geometry.indices", "triangle limit exceeded"));
+                    }
+                    (0..count as u32).collect()
                 };
                 for idx in prim_indices {
                     geom.indices.push(base_v + idx);
@@ -574,8 +679,11 @@ pub(crate) fn import_asset(
     let mut skeleton = None;
     if let Some(skin0) = root.get("skins").and_then(Json::as_array).and_then(|s| s.first()) {
         if let Some(jnodes) = skin0.get("joints").and_then(Json::as_array) {
+            if jnodes.len() > options.limits.max_joints {
+                return Err(CodecError::limit_exceeded("skeleton.joints", "joint limit exceeded"));
+            }
             let ibm = if let Some(ia) = skin0.get("inverseBindMatrices").and_then(Json::as_u64) {
-                read_accessor_f32(&root, &buffers, ia as usize, 16)?
+                read_accessor_f32(&root, &buffers, ia as usize, 16, options.limits.max_joints)?
             } else {
                 Vec::new()
             };
@@ -713,4 +821,64 @@ pub(crate) fn import_asset(
     }
     asset.provenance = Some(ProvenanceTableIR::generate_synthetic(&asset));
     Ok(ImportOutcome { asset, warnings })
+}
+
+fn extend_skin_four(
+    slot: &mut Option<SkinWeightsIR>,
+    prior_verts: usize,
+    j4: Vec<[u16; 4]>,
+    w4: Vec<[f32; 4]>,
+) {
+    match slot {
+        None => {
+            let mut joints = vec![[0u16; 4]; prior_verts];
+            let mut weights = vec![[1.0f32, 0.0, 0.0, 0.0]; prior_verts];
+            joints.extend(j4);
+            weights.extend(w4);
+            *slot = Some(SkinWeightsIR::Four { joints, weights });
+        }
+        Some(SkinWeightsIR::Four { joints, weights }) => {
+            joints.extend(j4);
+            weights.extend(w4);
+        }
+        Some(SkinWeightsIR::Eight { joints, weights }) => {
+            for j in j4 {
+                joints.push([j[0], j[1], j[2], j[3], 0, 0, 0, 0]);
+            }
+            for w in w4 {
+                weights.push([w[0], w[1], w[2], w[3], 0.0, 0.0, 0.0, 0.0]);
+            }
+        }
+    }
+}
+
+fn extend_skin_eight(
+    slot: &mut Option<SkinWeightsIR>,
+    prior_verts: usize,
+    j8: Vec<[u16; 8]>,
+    w8: Vec<[f32; 8]>,
+) {
+    match slot.take() {
+        None => {
+            let mut joints = vec![[0u16; 8]; prior_verts];
+            let mut weights = vec![[1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]; prior_verts];
+            joints.extend(j8);
+            weights.extend(w8);
+            *slot = Some(SkinWeightsIR::Eight { joints, weights });
+        }
+        Some(SkinWeightsIR::Four { joints: old_j, weights: old_w }) => {
+            let mut joints: Vec<[u16; 8]> =
+                old_j.into_iter().map(|j| [j[0], j[1], j[2], j[3], 0, 0, 0, 0]).collect();
+            let mut weights: Vec<[f32; 8]> =
+                old_w.into_iter().map(|w| [w[0], w[1], w[2], w[3], 0.0, 0.0, 0.0, 0.0]).collect();
+            joints.extend(j8);
+            weights.extend(w8);
+            *slot = Some(SkinWeightsIR::Eight { joints, weights });
+        }
+        Some(SkinWeightsIR::Eight { mut joints, mut weights }) => {
+            joints.extend(j8);
+            weights.extend(w8);
+            *slot = Some(SkinWeightsIR::Eight { joints, weights });
+        }
+    }
 }
