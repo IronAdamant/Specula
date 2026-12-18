@@ -21,16 +21,20 @@ use specula_core::Json;
 
 use crate::run::{said, stop_tree};
 
+mod determinism;
 mod disk;
+mod entity_refs;
 mod export;
 mod form;
 mod launch;
 mod light;
 mod mcp;
 mod roundtrip;
+mod save;
 mod search;
 mod sprite;
 mod toolscope;
+mod trace;
 
 /// One native check.
 pub struct Check {
@@ -92,6 +96,26 @@ pub const CHECKS: &[Check] = &[
         name: "disk_budget_check",
         about: "disk footprint budget and binary assets over MCP: warnings, oldest-first pruning, junction/review protection, free-space floor refusals, resumable chunked uploads, undo/repair, restart protection, review evidence and refusal cleanup (docs/design/DISK.md)",
         run: disk::disk_check,
+    },
+    Check {
+        name: "tracing_check",
+        about: "built-in tracing and debugger loop in Sepulcra: trace_call correlation, stall/refusal incidents, secret scrubbing, 16-agent journal concurrency, idle replay steps, module panic crash report and determinism (docs/design/TRACE.md)",
+        run: trace::trace_check,
+    },
+    Check {
+        name: "save_roundtrip_check",
+        about: "save games end to end: crates/chain/ragdoll/nav/ambulo/lex_live parity across 900 ticks via desync_compare, Save/Load UI, wave autosave, decompression and game-section bombs, 8 concurrent inspections and playtest refusal (docs/design/SAVES.md)",
+        run: save::save_check,
+    },
+    Check {
+        name: "determinism_guard_check",
+        about: "determinism guards live: FP env guard, journaled module build hashes, cross-engine replay verification, platform_math warning, module_build_mismatch refusal, desync module history and hash restore (docs/design/DETERMINISM.md)",
+        run: determinism::determinism_check,
+    },
+    Check {
+        name: "entity_identity_check",
+        about: "stable entity identity end to end: rename/undo/reparent/batch/delete follow, probe 8 across save_read, 8192-entry throughput and allocation parity, 30 concurrent rename races, and zero-stall windowed batches (docs/design/EDITOR.md)",
+        run: entity_refs::entity_refs_check,
     },
 ];
 

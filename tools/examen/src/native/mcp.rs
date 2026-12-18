@@ -777,6 +777,33 @@ fn remove_link(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("remove link {}: {e}", path.display()))
 }
 
+/// Restores a repository file byte-for-byte when dropped (even on early return or panic).
+pub struct RestoreFile {
+    path: PathBuf,
+    original: Vec<u8>,
+}
+
+impl RestoreFile {
+    pub fn snapshot(path: PathBuf) -> Result<RestoreFile, String> {
+        let original = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(RestoreFile { path, original })
+    }
+
+    pub fn original(&self) -> &[u8] {
+        &self.original
+    }
+
+    pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        std::fs::write(&self.path, bytes).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+}
+
+impl Drop for RestoreFile {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.path, &self.original);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

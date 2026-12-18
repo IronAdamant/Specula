@@ -71,6 +71,12 @@ const NOT_CHECKS: &[&str] = &[
     "world_roundtrip.py",
     "toolscope_check.py",
     "disk_check.py",
+    // Ported (M6 part 12 batch 2, 2026-12-19): native Rust checks run in `tools/examen/src/native/`.
+    // These files stay because docs/, gallery entries, authority_drill.py, or world_load_check.py cite/import them.
+    "trace_check.py",
+    "save_check.py",
+    "determinism_check.py",
+    "entity_refs_check.py",
 ];
 
 /// What a check needs beyond its defaults (each list is one run of the script). `{port}` is the
@@ -83,7 +89,6 @@ const RUNS: &[(&str, &[&[&str]])] = &[
     // each within its listed peak, are named and do not fail the audit.)
     ("budget_check.py", &[&["--known-ok"]]),
     ("desync_check.py", &[&["--ports", "{port}", "{port1}"]]),
-    ("save_check.py", &[&["--ports", "{port}", "{port1}"]]),
     // (Three workers, not its eight: each leases two ports, one to record and one to verify,
     // and the check's own eight are its lead's and seven for the pool. Its dated results go to
     // the audit's folder, not into perf/playtests.)
@@ -93,7 +98,7 @@ const RUNS: &[(&str, &[&[&str]])] = &[
     ("fidelity_t3.py", &[&["--sheet", "{out}"]]),
 ];
 /// Checks whose `--out` is one JSON file, not a folder.
-const OUT_IS_A_FILE: &[&str] = &["balance_check.py", "desync_check.py", "save_check.py"];
+const OUT_IS_A_FILE: &[&str] = &["balance_check.py", "desync_check.py"];
 /// The flags a check names its ports with.
 const PORT_FLAGS: &[&str] = &["--port", "--ports", "--lead-port"];
 /// Unit tests of the scripts themselves, run first.
@@ -463,9 +468,9 @@ mod tests {
         let none = runs_of("b_check.py", "", 7728, out);
         assert!(none[0].needs_ports && none[0].args.is_empty());
         // A check whose --out is one file.
-        let file = runs_of("save_check.py", "\"--ports\" \"--out\"", 7736, Path::new("/audit/save_check"));
+        let file = runs_of("desync_check.py", "\"--ports\" \"--out\"", 7736, Path::new("/audit/desync_check"));
         assert_eq!(file[0].args[..3], ["--ports", "7736", "7737"]);
-        assert!(file[0].args[4].ends_with("save_check.json"), "{:?}", file[0].args);
+        assert!(file[0].args[4].ends_with("desync_check.json"), "{:?}", file[0].args);
         // Two runs: the first is offline and is told nothing; the second names its own ports.
         let evals = runs_of("evals.py", "\"--port\" \"--out\"", 7744, Path::new("/audit/evals"));
         assert_eq!(evals[0].args, ["--check"]);
@@ -489,7 +494,8 @@ mod tests {
         // script keeps the ports it had before any check was ported.
         let native = crate::native::CHECKS.len();
         let scripted = &all[..all.len() - native];
-        assert!(scripted.len() >= 60 && scripted.windows(2).skip(1).all(|w| w[0] < w[1]), "{} scripts, sorted", scripted.len());
+        // Floor lowered as scripts are ported to native Rust checks in `tools/examen/src/native/`.
+        assert!(scripted.len() >= 55 && scripted.windows(2).skip(1).all(|w| w[0] < w[1]), "{} scripts, sorted", scripted.len());
         assert_eq!(all[all.len() - native..], crate::native::CHECKS.iter().map(|c| c.name.to_owned()).collect::<Vec<_>>());
         let own = super::plan(&scripts, &all, &all[all.len() - native..], 7720, Path::new("/a")).unwrap();
         assert!(own.len() == native && own.iter().all(|p| p.args.is_empty() && !p.needs_ports && p.port >= 7720 + SPAN * scripted.len() as u64), "{own:?}");
