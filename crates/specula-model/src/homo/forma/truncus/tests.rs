@@ -1925,6 +1925,7 @@ fn the_traced_map_sends_our_four_landmarks_to_the_tables_four() {
 ///   1.02396: 167.130 by 121.735 (`k_b` 1.23595, `k_d` 1.31357);
 /// - chest: the survey's half-depth 126.924; the half-breadth whose hull is the girth (1,058.70)
 ///   round: 187.691 (the caliper's 144.721; `k_b` 1.10220, `k_d` 1.10826).
+///
 /// Seeds: `let q = depth / breadth` -> `breadth / depth` in `fit` (seat/navel proportion);
 /// `let b = girth / (f_tab * e)` -> `girth / e` (no fullness); `let d = 0.5 * depth` (chest) ->
 /// `let d = 0.5 * depth * 1.01`.

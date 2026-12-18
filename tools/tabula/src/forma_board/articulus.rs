@@ -1189,15 +1189,13 @@ mod tests {
         }
     }
 
-    /// Documents and proves the upstream `specula-model` (`homo::forma`) shoulder defect:
-    /// our mean man's mesh is closed and outward-wound at his own shoulder joint, but under the
-    /// J.2 male common-centre rule (`cz = -0.0174` behind the body axis, from `mpfb-m01-average`)
-    /// the centre lands ~3 mm behind his elliptical upper-back skin (`forma.rs` rows 9-10), so
-    /// `radii::ball` legitimately refuses both shoulders with `centre_outside_the_solid`
-    /// (winding 0 on all rays). His hip and the mean woman's shoulder and hip stay inside, and
-    /// left and right agree to sub-micrometre precision on our symmetric triangulation.
+    /// Verifies that after the girdle/arm mend (FORM_MEND 2.6, present in `m6-mend-relief` /
+    /// `m6-mend-truncus`), our mean man's AND mean woman's shoulders and hips all keep their J.2
+    /// common centres strictly inside the closed solid (`winding == [1, 1]`, zero refusals), with
+    /// sub-micrometre left/right agreement on our symmetric triangulation. (Prior to the girdle
+    /// mend on `m6-mend-joints`, the mean man's shoulder centre fell ~3 mm outside his back skin.)
     #[test]
-    fn our_mean_mans_shoulder_common_centre_lies_behind_his_back_skin() {
+    fn our_mean_bodies_shoulders_and_hips_stay_inside_under_j2_common_centre() {
         let male_rules = [
             Rule { cx: 0.107229, cy: 0.800089, cz: -0.017428 },
             Rule { cx: 0.063349, cy: 0.049374, cz: -0.021978 },
@@ -1207,38 +1205,20 @@ mod tests {
             Rule { cx: 0.059670, cy: 0.049677, cz: -0.013091 },
         ];
 
-        let ours_m = load_ours(Sex::Male, 2).unwrap();
-        let soup_m = Soup::new(&[&ours_m.fig]);
-        // At our mean man's own shoulder joint, the mesh is closed and outward-wound (winding 1).
-        let own_ball = radii::ball(&soup_m, ours_m.own[0][0], Side::Left, Joint::Shoulder.limit() * ours_m.stature).unwrap();
-        assert_eq!((own_ball.winding, own_ball.agreeing, own_ball.open()), (1, LATS * LONS, 0));
+        for (sex, rules) in [(Sex::Male, &male_rules), (Sex::Female, &female_rules)] {
+            let ours = load_ours(sex, 2).unwrap();
+            let soup = Soup::new(&[&ours.fig]);
+            let own_ball = radii::ball(&soup, ours.own[0][0], Side::Left, Joint::Shoulder.limit() * ours.stature).unwrap();
+            assert_eq!((own_ball.winding, own_ball.agreeing, own_ball.open()), (1, LATS * LONS, 0));
 
-        // Under the J.2 common-centre rule, the shoulder centre lies behind the back skin (~3 mm
-        // outside in -z): +z ray enters the skin first (+1) then exits the front (-1), winding 0.
-        let c_sh = ours_m.centre(Joint::Shoulder, &male_rules[0], Side::Left);
-        let fwd_hits = soup_m.crossings(c_sh, [0.0, 0.0, 1.0]);
-        assert_eq!(fwd_hits.len(), 2, "expected entry + exit along +z from outside back skin: {fwd_hits:?}");
-        assert_eq!((fwd_hits[0].sign, fwd_hits[1].sign), (1, -1));
-        assert!(fwd_hits[0].t > 0.001 && fwd_hits[0].t < 0.010, "back skin clearance: {:.4} m", fwd_hits[0].t);
-        assert!(soup_m.crossings(c_sh, [0.0, 0.0, -1.0]).is_empty(), "nothing behind back skin along -z");
-
-        let tm = trace(&ours_m, &male_rules).unwrap();
-        assert_eq!(tm.read(Joint::Shoulder).winding, [0, 0]);
-        assert_eq!(tm.read(Joint::Shoulder).refused.len(), 2);
-        assert!(tm.read(Joint::Shoulder).refused.iter().all(|s| s.contains("centre_outside_the_solid")));
-        assert_eq!(tm.read(Joint::Hip).winding, [1, 1]);
-        let (hip_m_lr, hip_m_one) = agreement(&tm.read(Joint::Hip).sides[0], &tm.read(Joint::Hip).sides[1]);
-        assert!(hip_m_lr < 1e-6 && hip_m_one == 0, "ours male hip L/R diff {hip_m_lr}, one-sided {hip_m_one}");
-
-        // Our mean woman's shoulder and hip both stay inside under the female J.2 rule.
-        let ours_f = load_ours(Sex::Female, 2).unwrap();
-        let tf = trace(&ours_f, &female_rules).unwrap();
-        for j in JOINTS {
-            let jr = tf.read(j);
-            assert_eq!(jr.winding, [1, 1], "ours female {j:?}");
-            assert!(jr.refused.is_empty(), "ours female {j:?}: {:?}", jr.refused);
-            let (lr, one) = agreement(&jr.sides[0], &jr.sides[1]);
-            assert!(lr < 1e-6 && one == 0, "ours female {j:?} L/R diff {lr}, one-sided {one}");
+            let tr = trace(&ours, rules).unwrap();
+            for j in JOINTS {
+                let jr = tr.read(j);
+                assert_eq!(jr.winding, [1, 1], "ours {sex:?} {j:?}");
+                assert!(jr.refused.is_empty(), "ours {sex:?} {j:?}: {:?}", jr.refused);
+                let (lr, one) = agreement(&jr.sides[0], &jr.sides[1]);
+                assert!(lr < 1e-6 && one == 0, "ours {sex:?} {j:?} L/R diff {lr}, one-sided {one}");
+            }
         }
     }
 }

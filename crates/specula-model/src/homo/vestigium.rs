@@ -485,27 +485,84 @@ mod tests {
         }
     }
 
+    /// Ruling 6w (W3): checks table bounds and orientation.
+    /// - No floor on `rho` within 20 degrees of front (`0`) or back (`180`) midlines (cleft stays;
+    ///   only `rho > 0.0` and `<= 1.6`).
+    /// - Everywhere further than 20 degrees from both midlines: `0.3 <= rho <= 1.6`.
+    /// - Orientation on `"men"` stations `1..=20`: the least `rho` lies within 5 degrees of `180`
+    ///   (the back midline cleft), so a table reversed front-to-back fails.
+    fn check_table_6w(sex: &str, t: &Table) -> Result<(), String> {
+        if !(0.0 < t.seat_f && t.seat_f < t.waist_f && t.waist_f < 1.0) {
+            return Err(format!("{sex}: landmarks out of order ({}, {})", t.seat_f, t.waist_f));
+        }
+        for (i, s) in t.stations.iter().enumerate() {
+            let mean = s.rho.iter().sum::<f64>() / ANGLES as f64;
+            if (mean - 1.0).abs() >= 0.1 {
+                return Err(format!("{sex} {i}: mean rho {mean}"));
+            }
+            for (j, &r) in s.rho.iter().enumerate() {
+                let deg = j as f64 * 360.0 / ANGLES as f64;
+                let near_midline = deg <= 20.0 || deg >= 340.0 || (deg - 180.0).abs() <= 20.0;
+                let floor = if near_midline { f64::MIN_POSITIVE } else { 0.3 };
+                if !(floor..=1.6).contains(&r) {
+                    return Err(format!("{sex} station {i} at {deg:.1} deg: rho {r} outside {floor}..=1.6"));
+                }
+            }
+            for j in 1..ANGLES {
+                if s.rho[j] != s.rho[ANGLES - j] {
+                    return Err(format!("{sex} {i} {j}: halves not mirrored"));
+                }
+            }
+            if !(s.b > 0.0 && s.d > 0.0 && (0.0..=1.0).contains(&s.beta)) {
+                return Err(format!("{sex} {i}: invalid box ({}, {}, {})", s.b, s.d, s.beta));
+            }
+            if sex == "men" && (1..=20).contains(&i) {
+                let (min_j, min_r) = s
+                    .rho
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| a.1.total_cmp(b.1))
+                    .expect("non-empty rho");
+                let deg = min_j as f64 * 360.0 / ANGLES as f64;
+                if (deg - 180.0).abs() > 5.0 {
+                    return Err(format!("{sex} station {i}: least rho {min_r:.4} at {deg:.1} deg (must be within 5 deg of 180)"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn the_traced_tables_are_whole_their_rho_near_one_on_average_and_within_bounds() {
         for (sex, t) in [("men", &truncus_data::MEN), ("women", &truncus_data::WOMEN)] {
-            assert!(0.0 < t.seat_f && t.seat_f < t.waist_f && t.waist_f < 1.0, "{sex}: landmarks in order");
-            for (i, s) in t.stations.iter().enumerate() {
-                let mean = s.rho.iter().sum::<f64>() / ANGLES as f64;
-                assert!((mean - 1.0).abs() < 0.1, "{sex} {i}: mean rho {mean}");
-                // From the fourth station up every rho is within 0.3 to 1.6. The first three
-                // (within about 10 mm of the crotch) are held only above 0: the cleft between the
-                // buttocks reaches nearly to the box's middle there (the men's 0.003, 0.21 and
-                // 0.29 at 172.5 to 180 degrees on stations 0 to 2; the women's 0.28 at 12.5
-                // degrees on stations 0 and 1), and the men's crotch station is a mean of loops
-                // whose rays cross them many times. An open finding of the tracing lane (builder
-                // 12b's report), not a bound of the design.
-                let floor = if i < 3 { f64::MIN_POSITIVE } else { 0.3 };
-                assert!(s.rho.iter().all(|r| (floor..=1.6).contains(r)), "{sex} {i}: {:?}", s.rho);
-                for j in 1..ANGLES {
-                    assert_eq!(s.rho[j], s.rho[ANGLES - j], "{sex} {i} {j}: the halves averaged");
-                }
-                assert!(s.b > 0.0 && s.d > 0.0 && (0.0..=1.0).contains(&s.beta), "{sex} {i}");
+            check_table_6w(sex, t).unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
+    /// Ruling 6w (W3) seeds:
+    /// - Reversing the men's table front-to-back fails the orientation check (least `rho` moves
+    ///   from 180 deg to 0 deg).
+    /// - A sample `< 0.3` more than 20 deg off the midlines fails.
+    /// - A deep cleft (`0.10`) at the back midline (`180 deg`) passes (no midline floor).
+    #[test]
+    fn ruling_6w_table_bounds_and_orientation_catch_reversed_table() {
+        let mut reversed = Box::new(truncus_data::MEN.clone());
+        for s in &mut reversed.stations {
+            let orig = s.rho;
+            for j in 0..ANGLES {
+                s.rho[j] = orig[(j + ANGLES / 2) % ANGLES];
             }
         }
+        assert!(check_table_6w("men", &reversed).is_err(), "front-to-back reversed table must fail orientation check");
+
+        let mut side_pinch = Box::new(truncus_data::MEN.clone());
+        let j90 = ANGLES / 4; // 90 deg
+        side_pinch.stations[10].rho[j90] = 0.25;
+        side_pinch.stations[10].rho[ANGLES - j90] = 0.25;
+        assert!(check_table_6w("men", &side_pinch).is_err(), "rho < 0.3 further than 20 deg from midlines must fail");
+
+        let mut deep_cleft = Box::new(truncus_data::MEN.clone());
+        deep_cleft.stations[10].rho[ANGLES / 2] = 0.10; // 180 deg back midline
+        assert!(check_table_6w("men", &deep_cleft).is_ok(), "deep midline cleft (0.10) must be allowed by W3");
     }
 }

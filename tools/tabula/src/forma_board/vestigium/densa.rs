@@ -43,12 +43,15 @@ pub fn angle(j: usize) -> f64 {
 const INWARD_STEP: f64 = 1e-5;
 const INWARD_CAP: f64 = 0.5;
 
-/// What an end station's loop must be to be clean (ESTIMATES, the builder's): at least this share of
-/// the half-breadth of the trunk's loop `END_PROBE` of stature further inward, so that a sliver where
-/// the legs first meet, or the pinch where the arm parts, is not taken for the trunk. (Asking it to be
-/// star-shaped too stepped a woman's crotch station 10 mm up, past the next two stations.)
+/// What an end station's loop must be to be clean (ESTIMATES, the builder's; ruling 6w):
+/// - at an end, at least [`END_SHARE`] of the half-breadth [`END_PROBE`] of stature further inward,
+///   so that a sliver where the legs first meet, or the pinch where the arm parts, is not taken for
+///   the trunk;
+/// - at EVERY station (ruling 6w, W1), at most [`MAX_MANY`] of the 144 rays cross the loop more
+///   than once (single-valued; the bar of 2 sits on observed mirror-symmetric values).
 const END_SHARE: f64 = 0.8;
 const END_PROBE: f64 = 0.005;
+pub const MAX_MANY: usize = 2;
 
 /// The slope at knot `i` of the monotone cubic through `(x, y)` (the module's doc): Fritsch and
 /// Butland's at an inner knot, the three-point rule at an end (0 where its sign is not the
@@ -262,14 +265,19 @@ fn cut_at(fig: &Figure, y: f64, s: f64, axis_z: f64) -> Option<Cut> {
 }
 
 /// A body (stature `s`, axis, anchors) cut at the 96 stations, station `i` at the fraction
-/// `at(f_i)` of its own way from crotch to armpit. An end station whose loop is not clean is
-/// stepped inward by the least multiple of `1e-5` of stature that gives one, by at most half a
-/// station's spacing on this body (said in `inward`; clean: [`END_SHARE`]); one still not clean
-/// takes the numbers of the nearest clean station (the next one inward) and is flagged.
+/// `at(f_i)` of its own way from crotch to armpit (ruling 6w, W1):
+/// - Every station is tested for single-valuedness (`cut.many <= MAX_MANY`); end stations also
+///   require `cut.b >= END_SHARE * b_in` and may step inward by at most [`INWARD_CAP`] of a
+///   station's spacing.
+/// - A run of unclean stations touching an end (`0..first_clean` or `(last_clean+1)..STATIONS`)
+///   takes the numbers of the first clean station inward from that end, each flagged.
+/// - Any unclean station that touches neither end (strictly between `first_clean` and `last_clean`)
+///   is an error naming that station.
 pub fn dense(fig: &Figure, s: f64, axis: &sectio::BodyAxis, anchors: Anchors, at: &dyn Fn(f64) -> f64) -> Result<Dense, String> {
     let (c, a) = (anchors.crotch, anchors.armpit);
     let cap = INWARD_CAP * (a - c) / (STATIONS - 1) as f64;
     let mut cuts: Vec<Option<Cut>> = Vec::with_capacity(STATIONS);
+    let mut raw_many: Vec<Option<usize>> = Vec::with_capacity(STATIONS);
     for i in 0..STATIONS {
         let f = station_f(i);
         let g = at(f);
@@ -277,10 +285,17 @@ pub fn dense(fig: &Figure, s: f64, axis: &sectio::BodyAxis, anchors: Anchors, at
         let toward = if i == 0 { 1.0 } else if i == STATIONS - 1 { -1.0 } else { 0.0 };
         let most = if toward == 0.0 { 0 } else { (cap / (INWARD_STEP * s)).floor() as usize };
         let b_in = if toward == 0.0 { 0.0 } else { let y = y0 + toward * END_PROBE * s; cut_at(fig, y, s, axis.z_at(y)).map_or(0.0, |c| c.b) };
+        let mut seen_many = None;
         let found = (0..=most).find_map(|k| {
             let y = y0 + toward * INWARD_STEP * s * k as f64;
-            cut_at(fig, y, s, axis.z_at(y)).filter(|cut| toward == 0.0 || cut.b >= END_SHARE * b_in).map(|cut| (cut, (y - y0).abs()))
+            let cut = cut_at(fig, y, s, axis.z_at(y))?;
+            if k == 0 {
+                seen_many = Some(cut.many);
+            }
+            let wide_enough = toward == 0.0 || cut.b >= END_SHARE * b_in;
+            (wide_enough && cut.many <= MAX_MANY).then(|| (cut, (y - y0).abs()))
         });
+        raw_many.push(seen_many);
         match found {
             Some((mut cut, inward)) => {
                 cut.f = f;
@@ -288,22 +303,38 @@ pub fn dense(fig: &Figure, s: f64, axis: &sectio::BodyAxis, anchors: Anchors, at
                 cut.inward = inward;
                 cuts.push(Some(cut));
             }
-            None if toward != 0.0 => cuts.push(None),
-            None => return Err(format!("station {i} (f {f:.4}, height {:.4} of stature): no clean loop of the trunk", y0 / s)),
+            None => cuts.push(None),
         }
     }
-    // An end with no clean loop within the cap: the next station's numbers, flagged.
-    for (i, next) in [(0, 1), (STATIONS - 1, STATIONS - 2)] {
+    let first_clean = (0..STATIONS).find(|&i| cuts[i].is_some()).ok_or_else(|| "no clean station found between crotch and armpit".to_owned())?;
+    let last_clean = (0..STATIONS).rfind(|&i| cuts[i].is_some()).ok_or_else(|| "no clean station found between crotch and armpit".to_owned())?;
+    for i in (first_clean + 1)..last_clean {
         if cuts[i].is_none() {
-            let (f, g) = (station_f(i), at(station_f(i)));
-            let y0 = c + g * (a - c);
-            let mut cut = cuts[next].clone().ok_or("the station next to an end has no loop")?;
-            cut.inward = (cut.y - y0).abs();
-            cut.f = f;
-            cut.g = g;
-            cut.flagged = true;
-            cuts[i] = Some(cut);
+            let f = station_f(i);
+            let y0 = c + at(f) * (a - c);
+            return Err(match raw_many[i] {
+                Some(m) => format!("station {i} (f {f:.4}, height {:.4} of stature): not single-valued ({m} many-valued rays, limit {MAX_MANY})", y0 / s),
+                None => format!("station {i} (f {f:.4}, height {:.4} of stature): no clean loop of the trunk", y0 / s),
+            });
         }
+    }
+    // Any run of unclean stations touching an end takes the first clean station inward, flagged.
+    let fill = |cuts: &mut [Option<Cut>], i: usize, clean_idx: usize| {
+        let f = station_f(i);
+        let g = at(f);
+        let y0 = c + g * (a - c);
+        let mut cut = cuts[clean_idx].clone().expect("clean station");
+        cut.inward = (cut.y - y0).abs();
+        cut.f = f;
+        cut.g = g;
+        cut.flagged = true;
+        cuts[i] = Some(cut);
+    };
+    for i in 0..first_clean {
+        fill(&mut cuts, i, first_clean);
+    }
+    for i in (last_clean + 1)..STATIONS {
+        fill(&mut cuts, i, last_clean);
     }
     Ok(Dense { stature: s, anchors, cuts: cuts.into_iter().map(|c| c.expect("every station cut or taken")).collect() })
 }
@@ -935,6 +966,50 @@ mod tests {
         let sq = vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
         let (r, _, _) = rays_of(&sq, ANGLES);
         assert!((r[18] - std::f64::consts::SQRT_2).abs() < 1e-9 && (r[17] - std::f64::consts::SQRT_2).abs() > 1e-3);
+    }
+
+    /// Ruling 6w seeds (W1):
+    /// 1. A run of unclean (many-valued) stations touching an end (`0..=2`) copies the first clean
+    ///    station inward (`3`) into all of them, each flagged.
+    /// 2. An inner many-valued station (clean on both sides) is refused with an error naming it.
+    #[test]
+    fn ruling_6w_end_run_copies_first_clean_and_inner_unclean_is_refused() {
+        assert_eq!(MAX_MANY, 2);
+        // Helper: loop with a symmetric back fold that makes > 2 rays cross it more than once.
+        let folded = |y: f64, t: f64, fold: bool| -> [f64; 2] {
+            let mut x = breadth(y) * t.sin();
+            let mut z = 0.10 * t.cos();
+            if fold {
+                // Fold a wide hook in the back half so >= 10 rays cross the loop 3 times.
+                let a = (t - std::f64::consts::PI).abs();
+                if a < 0.55 {
+                    let s = (1.0 - a / 0.55).clamp(0.0, 1.0);
+                    x += if t < std::f64::consts::PI { 0.08 * s } else { -0.08 * s };
+                    z += 0.06 * s;
+                }
+            }
+            [x, z]
+        };
+        // Case 1: stations 0..=2 (crotch = 0.46, armpit = 0.75, step ~ 0.00305) are many-valued;
+        // clean from y >= 0.468 (~station 3) upward.
+        let end_run = body(&|y, t| folded(y, t, y < 0.468));
+        let a = anchors(&end_run, 1.0, &axis()).unwrap();
+        let d = dense(&end_run, 1.0, &axis(), a, &|f| f).unwrap();
+        let flagged = d.flagged();
+        assert!(flagged.len() >= 2 && flagged[0] == 0, "expected a multi-station flagged run from station 0, got {flagged:?}");
+        let first_clean = flagged.len();
+        assert!(!d.cuts[first_clean].flagged && d.cuts[first_clean].many <= MAX_MANY);
+        for &i in &flagged {
+            assert_eq!(d.cuts[i].rho, d.cuts[first_clean].rho, "station {i} must copy first clean station {first_clean}");
+            assert_eq!(d.cuts[i].b, d.cuts[first_clean].b);
+            assert!(d.cuts[i].flagged);
+        }
+
+        // Case 2: inner band around y = 0.58 (~station 40) is many-valued while ends are clean.
+        let inner_bad = body(&|y, t| folded(y, t, (y - 0.58).abs() < 0.005));
+        let a2 = anchors(&inner_bad, 1.0, &axis()).unwrap();
+        let err = dense(&inner_bad, 1.0, &axis(), a2, &|f| f).unwrap_err();
+        assert!(err.contains("not single-valued") && err.contains("station "), "expected inner unclean station refusal, got: {err}");
     }
 
     /// The checked values of the landmark map, the same table in the model's reader's tests:

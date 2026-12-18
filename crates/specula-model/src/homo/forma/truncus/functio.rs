@@ -294,7 +294,7 @@ impl TracedTrunk {
             let (f, table_b, table_d, pts) = row(marks.chest);
             let d = 0.5 * depth;
             let least = tape(&pts, 0.0, d);
-            if !(girth > least) {
+            if girth.partial_cmp(&least) != Some(std::cmp::Ordering::Greater) {
                 return Err(TruncusError::ChestTape { girth_m: girth, least_m: least });
             }
             // The loop reaches at least half its box's breadth (it is normalised by that box), so a
