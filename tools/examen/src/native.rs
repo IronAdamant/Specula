@@ -21,11 +21,16 @@ use specula_core::Json;
 
 use crate::run::{said, stop_tree};
 
+mod disk;
+mod export;
 mod form;
 mod launch;
 mod light;
+mod mcp;
+mod roundtrip;
 mod search;
 mod sprite;
+mod toolscope;
 
 /// One native check.
 pub struct Check {
@@ -67,6 +72,26 @@ pub const CHECKS: &[Check] = &[
         name: "sprite_check",
         about: "sprite_bake end to end: two files in one journal entry and one undo, the project's light, a held bake cancelled by its owner only and by a lead's force, none kept for a caller with no name, a cancel honoured once encoded and refused too_late once writing, a claim taken while a bake runs refusing its commit, 512 cells answered as a job, and a windowed bake from a shell uploading its model once (docs/design/SPRITE_BAKE.md)",
         run: sprite::sprite,
+    },
+    Check {
+        name: "model_export_check",
+        about: "model_export end to end: GLB validity by an independent reader, re-import parity, side-by-side visual colour/size match, write policy (journal, dry_run, unchanged, claims, undo), and solid MASK planes on available adapters (docs/design/EXPORT.md)",
+        run: export::export_check,
+    },
+    Check {
+        name: "world_roundtrip_check",
+        about: "world files end to end: nested batch build, atomic rollback, versions, periodic and shutdown autosave, restart lock refusal, world_load conflict guards, and byte-exact state/subject/PNG parity",
+        run: roundtrip::roundtrip_check,
+    },
+    Check {
+        name: "tool_scope_check",
+        about: "scoped tool lists live: connect-time scopes, role templates, kits by job, shared world_spawn/world_set listings, SSE list_changed, lead caps, tools_request dedup, and size/timing report (docs/design/TOOLS.md)",
+        run: toolscope::tool_scope_check,
+    },
+    Check {
+        name: "disk_budget_check",
+        about: "disk footprint budget and binary assets over MCP: warnings, oldest-first pruning, junction/review protection, free-space floor refusals, resumable chunked uploads, undo/repair, restart protection, review evidence and refusal cleanup (docs/design/DISK.md)",
+        run: disk::disk_check,
     },
 ];
 

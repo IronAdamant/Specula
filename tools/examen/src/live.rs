@@ -65,6 +65,12 @@ const NOT_CHECKS: &[&str] = &[
     // Ported: the launcher's check is `launcher_check` in native.rs since 2026-11-17. The file
     // stays, unchanged, only because m5_exit.py takes its `Cli` class from it, and goes with it.
     "launch_check.py",
+    // Ported (M6 part 12, 2026-12-19): native Rust checks run in `tools/examen/src/native/`.
+    // These files stay only because docs/, gallery entries, or scripts/authority_drill.py cite them.
+    "export_check.py",
+    "world_roundtrip.py",
+    "toolscope_check.py",
+    "disk_check.py",
 ];
 
 /// What a check needs beyond its defaults (each list is one run of the script). `{port}` is the
@@ -82,7 +88,6 @@ const RUNS: &[(&str, &[&[&str]])] = &[
     // and the check's own eight are its lead's and seven for the pool. Its dated results go to
     // the audit's folder, not into perf/playtests.)
     ("playtest_suite.py", &[&["--lead-port", "{port}", "--workers", "3", "--perf", "{perf}", "--results", "{out}"]]),
-    ("toolscope_check.py", &[&["--results", "{out}"]]),
     ("balance_playtests.py", &[&["--lead-port", "{port}", "--pool", "{port1}-{port3}"]]),
     // (Its sheet is a tracked picture in docs/fidelity: the audit's goes to the audit's folder.)
     ("fidelity_t3.py", &[&["--sheet", "{out}"]]),
