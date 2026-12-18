@@ -451,6 +451,7 @@ const SLEEPS_NOT_SYNC: &[(&str, &str, usize, &str)] = &[
     ("crates/specula-core/src/profile.rs", "from_millis(2)", 1, "a zone's cost: a lower bound"),
     ("crates/specula-gpu/src/backend/vulkan/heap.rs", "from_millis(400)", 1, "a driver's slow allocation simulated, inside the code under test"),
     ("crates/specula-sys/src/lib.rs", "from_millis(40)", 1, "the subject: time asleep must not read as a thread's running time"),
+    ("tools/examen/src/run.rs", "from_secs(60)", 1, "the minute-long waiter subprocess started by `a_run_past_its_limit_is_stopped`: a lower bound that replaces `ping -n 60 127.0.0.1`"),
     // File times: two writes kept apart so the second has a later time (the other way round:
     // a file system that keeps times by the second needs more; this guard's header).
     ("crates/specula/src/disk.rs", "from_millis(30)", 2, "file times apart (not synchronisation; see the header on file times)"),
