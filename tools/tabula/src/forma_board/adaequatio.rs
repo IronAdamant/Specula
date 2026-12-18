@@ -885,15 +885,22 @@ mod tests {
     #[test]
     fn the_fit_s_armpit_and_crotch_are_the_trace_s_on_one_body() {
         // The fit refuses by the crotch and armpit it reads; the trace's anchors on the same body
-        // give the same two numbers, to the bit (one rule: vestigium::crotch_and_armpit).
-        let low = standing_arms(144, 0.75, &super_trunk);
+        // give the same two numbers, to the bit (one rule: vestigium::crotch_and_armpit). The body
+        // is the one where the anchor (by spans of x, under 0.73) and the second armpit (by the
+        // loops, at 0.75) differ, so a fit that took the other rule would be seen.
+        use super::super::vestigium::tests::{body_arms, breadth};
+        let mut low = body_arms(&[], &|y, t| [breadth(y) * t.sin(), 0.10 * t.cos()]);
+        for side in [-1.0, 1.0] {
+            tube(&mut low, 0.40, 0.75, 36, 24, &|y, t| [side * (0.17 + 0.5 * (0.75 - y)) + 0.04 * t.sin(), 0.15 + 0.04 * t.cos()]);
+        }
         let axis = super::super::sectio::BodyAxis { ankles: [0.08, 0.0], head: [0.93, 0.0], lean_deg: 0.0 };
         let a = vestigium::anchors(&low, 1.0, &axis).unwrap();
+        assert!(a.armpit_loops.is_some_and(|l| l - a.armpit > 0.02), "the two rules must differ on this body: {a:?}");
         match read(&low, 1.0, &HEIGHTS3) {
             Err(Unread::Outside { crotch, armpit, .. }) => {
                 assert!(crotch == a.crotch && armpit == a.armpit, "the fit: crotch {crotch}, armpit {armpit}; the trace: {a:?}");
             }
-            other => panic!("the chest at 0.80 over an armpit at 0.75 was not refused: {other:?}"),
+            other => panic!("the chest at 0.80 over an armpit under 0.73 was not refused: {other:?}"),
         }
     }
 

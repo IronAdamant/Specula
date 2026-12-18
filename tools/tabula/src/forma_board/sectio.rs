@@ -153,26 +153,80 @@ impl Loop {
 /// first, is taken.
 pub fn loops(segs: &[Segment]) -> Vec<Loop> {
     use std::collections::BTreeMap;
-    let key = |p: [f64; 2]| ((p[0] / LINK).floor() as i64, (p[1] / LINK).floor() as i64);
-    let mut at: BTreeMap<(i64, i64), Vec<(usize, usize)>> = BTreeMap::new();
+    struct PointGroup {
+        pos: [f64; 2],
+        entries: Vec<(usize, usize)>,
+        head: usize,
+    }
+    impl PointGroup {
+        fn first_unused(&mut self, used: &[bool]) -> Option<(usize, usize)> {
+            while self.head < self.entries.len() && used[self.entries[self.head].0] {
+                self.head += 1;
+            }
+            self.entries.get(self.head).copied()
+        }
+    }
+    let cell_key = |p: [f64; 2]| ((p[0] / LINK).floor() as i64, (p[1] / LINK).floor() as i64);
+    let exact_key = |p: [f64; 2]| {
+        let bits = |v: f64| if v == 0.0 { 0.0f64.to_bits() } else { v.to_bits() };
+        (bits(p[0]), bits(p[1]))
+    };
+    let mut exact: BTreeMap<(u64, u64), usize> = BTreeMap::new();
+    let mut groups: Vec<PointGroup> = Vec::new();
+    let mut grid: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+    let mut seg_group: Vec<[usize; 2]> = vec![[usize::MAX; 2]; segs.len()];
     for (i, s) in segs.iter().enumerate() {
         for (e, &p) in s.iter().enumerate() {
-            at.entry(key(p)).or_default().push((i, e));
+            if !p[0].is_finite() || !p[1].is_finite() {
+                continue;
+            }
+            let g = *exact.entry(exact_key(p)).or_insert_with(|| {
+                let id = groups.len();
+                groups.push(PointGroup { pos: p, entries: Vec::new(), head: 0 });
+                grid.entry(cell_key(p)).or_default().push(id);
+                id
+            });
+            groups[g].entries.push((i, e));
+            seg_group[i][e] = g;
         }
     }
     let mut used = vec![false; segs.len()];
     // An unused segment with an end at `p`, and that end.
-    let next = |p: [f64; 2], used: &[bool]| -> Option<(usize, usize)> {
-        let (kx, kz) = key(p);
+    let mut next = |cur_g: usize, p: [f64; 2], used: &[bool]| -> Option<(usize, usize)> {
+        if cur_g == usize::MAX {
+            return None;
+        }
+        // Exact coordinate match (distance 0): strictly nearest, and `entries` is already in
+        // ascending `(i, e)` order.
+        if let Some(hit) = groups[cur_g].first_unused(used) {
+            return Some(hit);
+        }
+        let (kx, kz) = cell_key(p);
         let mut best: Option<(f64, usize, usize)> = None;
         for dx in -1..=1 {
+            let Some(nx) = kx.checked_add(dx) else {
+                continue;
+            };
             for dz in -1..=1 {
-                for &(i, e) in at.get(&(kx + dx, kz + dz)).into_iter().flatten() {
-                    let q = segs[i][e];
+                let Some(nz) = kz.checked_add(dz) else {
+                    continue;
+                };
+                let Some(cell) = grid.get_mut(&(nx, nz)) else {
+                    continue;
+                };
+                let mut idx = 0;
+                while idx < cell.len() {
+                    let g = cell[idx];
+                    let Some((i, e)) = groups[g].first_unused(used) else {
+                        cell.swap_remove(idx);
+                        continue;
+                    };
+                    let q = groups[g].pos;
                     let d = (q[0] - p[0]).hypot(q[1] - p[1]);
-                    if !used[i] && d <= LINK && best.is_none_or(|(bd, bi, be)| (d, i, e) < (bd, bi, be)) {
+                    if d <= LINK && best.is_none_or(|(bd, bi, be)| (d, i, e) < (bd, bi, be)) {
                         best = Some((d, i, e));
                     }
+                    idx += 1;
                 }
             }
         }
@@ -185,18 +239,22 @@ pub fn loops(segs: &[Segment]) -> Vec<Loop> {
         }
         used[start] = true;
         let mut pts = vec![segs[start][0], segs[start][1]];
-        while let Some((i, e)) = next(pts[pts.len() - 1], &used) {
+        let mut tail = seg_group[start][1];
+        while let Some((i, e)) = next(tail, pts[pts.len() - 1], &used) {
             used[i] = true;
             pts.push(segs[i][1 - e]);
+            tail = seg_group[i][1 - e];
         }
         let (a, b) = (pts[0], pts[pts.len() - 1]);
         let mut closed = (a[0] - b[0]).hypot(a[1] - b[1]) <= LINK;
         if !closed {
             // Open: go on from the start the other way, then the chain is one piece.
             let mut back = Vec::new();
-            while let Some((i, e)) = next(*back.last().unwrap_or(&pts[0]), &used) {
+            let mut head = seg_group[start][0];
+            while let Some((i, e)) = next(head, *back.last().unwrap_or(&pts[0]), &used) {
                 used[i] = true;
                 back.push(segs[i][1 - e]);
+                head = seg_group[i][1 - e];
             }
             back.reverse();
             back.extend(pts);
@@ -866,5 +924,123 @@ pub(crate) mod tests {
         let text = tsv(&d, &["test".to_owned()], Span::WHOLE);
         assert!(text.starts_with("# test\n"));
         assert!(text.contains("\n0.500\t0.0500\t-\t-"));
+    }
+
+    fn loops_naive(segs: &[Segment]) -> Vec<Loop> {
+        let mut used = vec![false; segs.len()];
+        let next = |p: [f64; 2], used: &[bool]| -> Option<(usize, usize)> {
+            let mut best: Option<(f64, usize, usize)> = None;
+            for (i, s) in segs.iter().enumerate() {
+                if used[i] {
+                    continue;
+                }
+                for (e, &q) in s.iter().enumerate() {
+                    let d = (q[0] - p[0]).hypot(q[1] - p[1]);
+                    if d <= LINK && best.is_none_or(|(bd, bi, be)| (d, i, e) < (bd, bi, be)) {
+                        best = Some((d, i, e));
+                    }
+                }
+            }
+            best.map(|(_, i, e)| (i, e))
+        };
+        let mut out = Vec::new();
+        for start in 0..segs.len() {
+            if used[start] {
+                continue;
+            }
+            used[start] = true;
+            let mut pts = vec![segs[start][0], segs[start][1]];
+            while let Some((i, e)) = next(pts[pts.len() - 1], &used) {
+                used[i] = true;
+                pts.push(segs[i][1 - e]);
+            }
+            let (a, b) = (pts[0], pts[pts.len() - 1]);
+            let mut closed = (a[0] - b[0]).hypot(a[1] - b[1]) <= LINK;
+            if !closed {
+                let mut back = Vec::new();
+                while let Some((i, e)) = next(*back.last().unwrap_or(&pts[0]), &used) {
+                    used[i] = true;
+                    back.push(segs[i][1 - e]);
+                }
+                back.reverse();
+                back.extend(pts);
+                pts = back;
+                let (a, b) = (pts[0], pts[pts.len() - 1]);
+                closed = (a[0] - b[0]).hypot(a[1] - b[1]) <= LINK;
+            }
+            out.push(Loop { pts, closed });
+        }
+        out
+    }
+
+    #[test]
+    fn loops_matches_naive_on_repeated_near_and_touching_segments() {
+        let eps = LINK * 0.4;
+        let segs: Vec<Segment> = vec![
+            // Repeated triangle edges, including -0.0 vs +0.0.
+            [[-0.0, 0.0], [1.0, 0.0]],
+            [[1.0, 0.0], [0.5, 1.0]],
+            [[0.5, 1.0], [0.0, -0.0]],
+            [[0.0, 0.0], [1.0, 0.0]],
+            [[1.0, 0.0], [0.5, 1.0]],
+            [[0.5, 1.0], [0.0, 0.0]],
+            // Near-miss chain with equal-distance tie-breaking and a degenerate zero-length segment.
+            [[2.0, 0.0], [3.0, 0.0]],
+            [[3.0 + eps, 0.0], [4.0, 0.5]],
+            [[3.0 - eps, 0.0], [4.0, -0.5]],
+            [[3.0 + eps * 0.5, 0.0], [3.0 + eps * 0.5, 0.0]],
+            // Open chain that must extend backwards from its starting segment.
+            [[10.0, 0.0], [11.0, 0.0]],
+            [[9.0, 0.0], [10.0 + eps * 0.25, 0.0]],
+            [[8.0, 0.0], [9.0, 0.0]],
+            // Outside LINK: must not join.
+            [[11.0 + LINK * 1.5, 0.0], [12.0, 0.0]],
+        ];
+        let got = loops(&segs);
+        let want = loops_naive(&segs);
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert_eq!(g.closed, w.closed);
+            assert_eq!(g.pts.len(), w.pts.len());
+            for (gp, wp) in g.pts.iter().zip(&w.pts) {
+                assert_eq!((gp[0].to_bits(), gp[1].to_bits()), (wp[0].to_bits(), wp[1].to_bits()));
+            }
+        }
+    }
+
+    #[test]
+    fn loops_on_twenty_thousand_repeated_triangles_meets_speed_budget() {
+        // 20,000 repeated triangles crossing y = 0.5 (2,500 coincident boxes, 8 cut triangles each).
+        let mut fig = Figure::default();
+        for _ in 0..2_500 {
+            boxed(&mut fig, [-0.2, 0.0, -0.1], [0.3, 1.0, 0.15]);
+        }
+        let segs = cut(&fig, 0.5);
+        assert_eq!(segs.len(), 20_000);
+        let t0 = std::time::Instant::now();
+        let ls = loops(&segs);
+        let took_repeated = t0.elapsed();
+        assert!(!ls.is_empty());
+        assert!(ls.iter().all(|l| l.closed));
+        assert_eq!(ls.iter().map(|l| l.pts.len() - 1).sum::<usize>(), segs.len());
+        assert!(
+            took_repeated < specula_core::speed_budget(std::time::Duration::from_secs(1)),
+            "loops on 20,000 repeated cut triangles took {took_repeated:?}"
+        );
+
+        // Also 20,000 distinct cut segments around a 10,000-sided prism.
+        let mut fine = Figure::default();
+        prism(&mut fine, 10_000, 0.2, 0.0, 0.0, 0.0, 1.0);
+        let fine_segs = cut(&fine, 0.5);
+        assert_eq!(fine_segs.len(), 20_000);
+        let t1 = std::time::Instant::now();
+        let fine_ls = loops(&fine_segs);
+        let took_distinct = t1.elapsed();
+        assert_eq!(fine_ls.len(), 1);
+        assert!(fine_ls[0].closed);
+        assert!(
+            took_distinct < specula_core::speed_budget(std::time::Duration::from_secs(1)),
+            "loops on 20,000 distinct cut segments took {took_distinct:?}"
+        );
     }
 }
