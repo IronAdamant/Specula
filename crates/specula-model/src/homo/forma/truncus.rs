@@ -67,6 +67,16 @@ pub(super) const BISECT: f64 = 1e-6;
 /// The cuts that find `y_s`, the level from which every cut up to the seat is star-shaped, stand
 /// this far apart from the crotch up (metres; 2.2, the fit, step 1a).
 pub(super) const STAR_STEP: f64 = 0.0005;
+/// The share of the crotch-to-seat span `y_s - y_crotch` must stay under on the four bodies
+/// (ruling 6x(a)).
+pub(super) const STAR_MAX_SHARE: f64 = 1.0 / 3.0;
+/// The kink ceiling in a fade (degrees; ESTIMATE, ruling 6x(b), point 3): if a fade's worst kink
+/// across its rows on the 24 lines exceeds this, the upper fade lengthens downward by bisection
+/// until the worst kink is at most this or the chest's row binds.
+pub(super) const KINK_LIMIT_DEG: f64 = 5.0;
+/// The 24 vertical lines 15 degrees apart (`k * pi / 12`, `k in 0..24`) on which fade kinks and
+/// creases are measured (ruling 6x(b), points 3 and 5).
+pub(super) const KINK_LINES: usize = 24;
 
 /// The two test surfaces' box against the present one (2.2, the fit, step 6, "seamless ends"):
 /// breadth times 1.10, depth times 0.92, the middle 10 mm forward.
@@ -942,10 +952,13 @@ pub(super) fn anchors(sec: &Sections, floor: f64, s: f64) -> Result<(f64, f64), 
     Ok((floor + crotch, floor + armpit))
 }
 
-/// `y_s` (2.2, the fit, step 1a; review 5, D3): of the cuts [`STAR_STEP`] apart from the crotch
-/// up to the seat, the highest whose trunk's loop is not star-shaped about its box's middle (or
-/// has none), so that every cut above it up to the seat is; the crotch when every one is.
-pub(super) fn star_from(sec: &Sections, crotch: f64, seat: f64) -> f64 {
+/// `y_s` (2.2, the fit, step 1a; review 5, D3; ruling 6x(a)): of the cuts [`STAR_STEP`] apart
+/// from the crotch up to the seat and the cuts at every taken vertex's own height strictly under
+/// the seat (through the same `frames` cache the warp reads, so every height is bit-for-bit the
+/// warp's), the highest whose trunk's loop is not star-shaped about its box's middle (or has
+/// none), so that every cut above it up to the seat is; the crotch when every one is. Heights at
+/// or above `seat` are ignored here and never move `y_s`.
+pub(super) fn star_from(frames: &mut Frames, crotch: f64, seat: f64, extra_heights: impl IntoIterator<Item = f64>) -> f64 {
     let mut out = crotch;
     let mut k = 0usize;
     loop {
@@ -953,10 +966,15 @@ pub(super) fn star_from(sec: &Sections, crotch: f64, seat: f64) -> f64 {
         if y >= seat {
             break;
         }
-        if !Level::at(sec, y).is_some_and(|l| l.star) {
-            out = y;
+        if !frames.at(y).is_some_and(|l| l.star) {
+            out = out.max(y);
         }
         k += 1;
+    }
+    for y in extra_heights {
+        if y >= crotch && y < seat && !frames.at(y).is_some_and(|l| l.star) {
+            out = out.max(y);
+        }
     }
     out
 }
@@ -965,9 +983,11 @@ pub(super) fn star_from(sec: &Sections, crotch: f64, seat: f64) -> f64 {
 // The landmarks
 
 /// The trunk's landmarks on our body, heights from the floor in metres (T.1; 2.2, the fit, steps
-/// 1 and 4): the crotch and the armpit found on the figure by the looking tool's rules, the seat
-/// (the cage's row), the waist (read from the survey, between its floors), the navel's and the
-/// chest's rows, and `y_s`, where the lower fade begins.
+/// 1 and 4; ruling 6x(a)-(b)): the crotch and the armpit found on the figure by the looking tool's
+/// rules, the seat (the cage's row), the waist (read from the survey, between its floors), the
+/// navel's and the chest's rows, `y_s` (where the lower fade begins) and `upper_fade` (where the
+/// upper fade begins: at or above `chest`, lengthened downward by bisection when the fade's kink
+/// asks for it).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrunkLandmarks {
     /// By the tool's rule: the lowest level whose largest loop holds the midline.
@@ -983,8 +1003,12 @@ pub struct TrunkLandmarks {
     pub navel: f64,
     /// The cage's `y_chest` (row 7).
     pub chest: f64,
-    /// `y_s`: the lowest level above which every cut up to the seat is star-shaped.
+    /// `y_s`: the lowest level above which every cut (0.5 mm grid and taken vertices' own heights)
+    /// up to the seat is star-shaped.
     pub star_from: f64,
+    /// Where the upper fade starts: defaults to [`upper_fade_from`], and may move downward toward
+    /// `chest` (never below `chest`) when the upper fade's kink exceeds [`KINK_LIMIT_DEG`].
+    pub upper_fade: f64,
     /// The waist before its floors (the rib's and the crest's mean), and which floor holds it, if
     /// one does.
     pub waist_unfloored: f64,
@@ -1004,10 +1028,17 @@ impl TrunkLandmarks {
         [self.crotch, self.seat, self.waist, self.armpit]
     }
     /// Whether the crotch, `y_s`, the seat, the navel, the waist and the armpit rise in that
-    /// order (`y_s` may be the crotch itself), and the chest's row lies between the navel and the
-    /// armpit.
+    /// order (`y_s` may be the crotch itself), the chest's row lies between the navel and the
+    /// armpit, and `upper_fade` lies in `[chest, armpit)`.
     pub fn in_order(&self) -> bool {
-        self.crotch <= self.star_from && self.star_from < self.seat && self.seat < self.navel && self.navel < self.waist && self.waist < self.armpit && self.navel < self.chest && self.chest < self.armpit
+        self.crotch <= self.star_from
+            && self.star_from < self.seat
+            && self.seat < self.navel
+            && self.navel < self.waist
+            && self.waist < self.armpit
+            && self.navel < self.chest
+            && self.chest <= self.upper_fade
+            && self.upper_fade < self.armpit
     }
     /// Each region's length, metres.
     pub fn region_lengths(&self) -> [f64; 3] {
@@ -1016,13 +1047,27 @@ impl TrunkLandmarks {
     }
 }
 
-/// The landmarks of `man`'s figure (`pos`, cut through `sec`): the crotch and the armpit by the
-/// tool's rules, the rows from the cage's heights, the waist from the survey, `y_s` from the cuts;
+/// The landmarks and taken vertices of `man`'s figure (`pos`, cut through `frames`): the crotch
+/// and the armpit by the tool's rules, the taken vertices by connection between those two levels,
+/// `y_s` over the 0.5 mm cuts and every taken vertex's own height under the seat (ruling 6x(a)),
+/// the rows from the cage's heights, the waist from the survey, and the default `upper_fade`;
 /// `arm_ring` (the arm's first ring as subdivided) for comparison only.
-pub(super) fn landmarks(man: &Homo, sk: &MorphedSkeleton, h: &CageHeights, sec: &Sections, pos: &[D3], arm_ring: &[usize]) -> Result<TrunkLandmarks, TruncusError> {
+#[allow(clippy::too_many_arguments, reason = "landmarks needs the body, skeleton, cage, frame cache, mesh topology and arm ring")]
+pub(super) fn landmarks(
+    man: &Homo,
+    sk: &MorphedSkeleton,
+    h: &CageHeights,
+    frames: &mut Frames,
+    pos: &[D3],
+    rings: &[Ring],
+    nbrs: &[Vec<usize>],
+    arm_ring: &[usize],
+) -> Result<(TrunkLandmarks, Vec<usize>), TruncusError> {
     let body = man.body();
     let (floor, s) = floor_and_stature(pos);
-    let (crotch, armpit) = anchors(sec, floor, s)?;
+    let (crotch, armpit) = anchors(&frames.sec, floor, s)?;
+    let start = start_of(pos, rings, crotch, armpit)?;
+    let taken_ids = taken(pos, nbrs, crotch, armpit, start);
     // `posed_y` and `trunk_y` as `build_half_body` takes every row's height.
     let at = |name: &'static str| -> Result<f64, TruncusError> {
         let mm = body.dimension(name).ok_or(TruncusError::Dimension { name })?;
@@ -1037,6 +1082,8 @@ pub(super) fn landmarks(man: &Homo, sk: &MorphedSkeleton, h: &CageHeights, sec: 
     } else {
         (waist_unfloored, None)
     };
+    let stature = body.stature();
+    let y_s = star_from(frames, crotch, h.seat, taken_ids.iter().map(|&v| pos[v][1]));
     let marks = TrunkLandmarks {
         crotch,
         seat: h.seat,
@@ -1044,10 +1091,11 @@ pub(super) fn landmarks(man: &Homo, sk: &MorphedSkeleton, h: &CageHeights, sec: 
         armpit,
         navel: h.navel,
         chest: h.chest,
-        star_from: star_from(sec, crotch, h.seat),
+        star_from: y_s,
+        upper_fade: upper_fade_default(h.chest, armpit, stature),
         waist_unfloored,
         waist_floor,
-        stature: body.stature(),
+        stature,
         crotch_cage: h.crotch,
         armpit_cage: h.armpit,
         arm_ring_low: arm_ring.iter().map(|&i| pos[i][1]).fold(f64::MAX, f64::min),
@@ -1055,7 +1103,7 @@ pub(super) fn landmarks(man: &Homo, sk: &MorphedSkeleton, h: &CageHeights, sec: 
     if !marks.in_order() {
         return Err(TruncusError::Order { ends: [marks.crotch, marks.star_from, marks.seat, marks.navel, marks.waist, marks.armpit], chest: marks.chest });
     }
-    Ok(marks)
+    Ok((marks, taken_ids))
 }
 
 // =================================================================================================
@@ -1114,8 +1162,8 @@ pub(super) fn neighbours(n: usize, tris: &[[usize; 3]]) -> Vec<Vec<usize>> {
 /// The vertices the stage moves, in rising order: from `start` (a vertex of the trunk on the
 /// midline), spread over the triangles' edges whose two ends both lie strictly between the
 /// crotch's level and the armpit's. Not by the cage's member lists and not by skin weights.
-pub(super) fn taken(pos: &[D3], nbrs: &[Vec<usize>], marks: &TrunkLandmarks, start: usize) -> Vec<usize> {
-    let inside = |v: usize| marks.crotch < pos[v][1] && pos[v][1] < marks.armpit;
+pub(super) fn taken(pos: &[D3], nbrs: &[Vec<usize>], crotch: f64, armpit: f64, start: usize) -> Vec<usize> {
+    let inside = |v: usize| crotch < pos[v][1] && pos[v][1] < armpit;
     if !inside(start) {
         return Vec::new();
     }
@@ -1135,14 +1183,14 @@ pub(super) fn taken(pos: &[D3], nbrs: &[Vec<usize>], marks: &TrunkLandmarks, sta
 
 /// The start of [`taken`]: the front's midline vertex of the ring nearest the middle height
 /// between the crotch and the armpit.
-pub(super) fn start_of(pos: &[D3], rings: &[Ring], marks: &TrunkLandmarks) -> Result<usize, TruncusError> {
-    let mid = 0.5 * (marks.crotch + marks.armpit);
+pub(super) fn start_of(pos: &[D3], rings: &[Ring], crotch: f64, armpit: f64) -> Result<usize, TruncusError> {
+    let mid = 0.5 * (crotch + armpit);
     rings
         .iter()
         .map(|r| r.ids[0])
-        .filter(|&v| marks.crotch < pos[v][1] && pos[v][1] < marks.armpit)
+        .filter(|&v| crotch < pos[v][1] && pos[v][1] < armpit)
         .min_by(|&a, &b| (pos[a][1] - mid).abs().total_cmp(&(pos[b][1] - mid).abs()).then(a.cmp(&b)))
-        .ok_or(TruncusError::NoStart { crotch_m: marks.crotch, armpit_m: marks.armpit })
+        .ok_or(TruncusError::NoStart { crotch_m: crotch, armpit_m: armpit })
 }
 
 /// What the taken vertices are, counted for the printout (each in the first kind it is of).
@@ -1236,16 +1284,26 @@ pub enum TrunkFunction<'a> {
     Surface(&'a dyn TrunkSurface),
 }
 
-/// Where the upper fade starts (2.2, the fit, step 4): the higher of the chest's row and
-/// [`UPPER_FADE_UNDER_ARMPIT`] of stature under the armpit, and no higher than
-/// [`UPPER_FADE_LEAST_UNDER_ARMPIT`] under it.
+/// Default start of the upper fade (2.2, the fit, step 4; ruling 6x(b), point 2): the higher of
+/// the chest's row and [`UPPER_FADE_UNDER_ARMPIT`] of stature under the armpit, no higher than
+/// [`UPPER_FADE_LEAST_UNDER_ARMPIT`] under it, and never below `chest` (so the chest's row stays
+/// at weight 1).
+pub(super) fn upper_fade_default(chest: f64, armpit: f64, stature: f64) -> f64 {
+    chest
+        .max(armpit - UPPER_FADE_UNDER_ARMPIT * stature)
+        .min(armpit - UPPER_FADE_LEAST_UNDER_ARMPIT * stature)
+        .max(chest)
+}
+
+/// Where the upper fade starts before any kink-driven lengthening (2.2, the fit, step 4).
 pub(super) fn upper_fade_from(marks: &TrunkLandmarks) -> f64 {
-    marks.chest.max(marks.armpit - UPPER_FADE_UNDER_ARMPIT * marks.stature).min(marks.armpit - UPPER_FADE_LEAST_UNDER_ARMPIT * marks.stature)
+    upper_fade_default(marks.chest, marks.armpit, marks.stature)
 }
 
 /// The weight `w` a vertex at `y` is laid with (2.2, the fit, step 4; one weight for the hull and
-/// the inside, `u = w`): 0 up to `y_s`, a smooth step to 1 at the seat, 1 to the upper fade's
-/// start, a smooth step to 0 at the armpit, 0 above.
+/// the inside, `u = w`; ruling 6x(b), point 2): 0 up to `y_s`, a smooth step to 1 at the seat, 1
+/// through the seat, navel and chest up to `marks.upper_fade`, a smooth step to 0 at the armpit,
+/// 0 above.
 pub(super) fn weight(y: f64, marks: &TrunkLandmarks) -> f64 {
     if y <= marks.star_from || y >= marks.armpit {
         return 0.0;
@@ -1253,12 +1311,428 @@ pub(super) fn weight(y: f64, marks: &TrunkLandmarks) -> f64 {
     if y < marks.seat {
         return smoothstep_f64(marks.star_from, marks.seat, y);
     }
-    let top = upper_fade_from(marks);
+    let top = marks.upper_fade;
     if y <= top {
         1.0
     } else {
         1.0 - smoothstep_f64(top, marks.armpit, y)
     }
+}
+
+/// The kink (degrees) the weight function `w` leaves at height `y` for a full-weight move `m_full`
+/// (metres) on a mesh whose rows are spaced `h` (metres) apart (ruling 6x(b), point 1):
+/// `M |w(y + H) - 2 w(y) + w(y - H)| / H`, converted to degrees.
+pub(super) fn kink_deg(m_full: f64, y: f64, h: f64, w: impl Fn(f64) -> f64) -> f64 {
+    if !(h > 0.0 && m_full > 0.0) {
+        return 0.0;
+    }
+    let d2 = (w(y + h) - 2.0 * w(y) + w(y - h)).abs();
+    (m_full * d2 / h) * (180.0 / dmath::PI)
+}
+
+/// Exact weight-induced kink (degrees) at height `y` with row spacing `h` when the full-weight
+/// move `m(y)` varies along line `k`:
+/// `|(w(y + h) - w(y)) * m(y + h) - (w(y) - w(y - h)) * m(y - h)| / h` (radians to degrees).
+/// Reduces identically to [`kink_deg`] when `m` is constant across `[y - h, y + h]`, and is zero
+/// wherever `w` is constant across `[y - h, y + h]`.
+fn kink_deg_profile(profile: &[(f64, f64)], y: f64, h: f64, w: impl Fn(f64) -> f64) -> f64 {
+    if h <= 0.0 || !h.is_finite() || profile.is_empty() {
+        return 0.0;
+    }
+    let wy = w(y);
+    let dw_hi = w(y + h) - wy;
+    let dw_lo = wy - w(y - h);
+    if dw_hi == 0.0 && dw_lo == 0.0 {
+        return 0.0;
+    }
+    let m_hi = move_at(profile, y + h);
+    let m_lo = move_at(profile, y - h);
+    let d2 = (dw_hi * m_hi - dw_lo * m_lo).abs();
+    (d2 / h) * (180.0 / dmath::PI)
+}
+
+/// A named warning raised by the trunk's stage when a fade limit binds while its worst kink still
+/// exceeds [`KINK_LIMIT_DEG`] (ruling 6x(b), point 4). Not a refusal: the figure builds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrunkWarning {
+    /// Which fade: `"lower"` or `"upper"`.
+    pub fade: &'static str,
+    /// Where the worst kink sits: `"y_s"`, `"the seat's row"`, `"the chest's row"`,
+    /// `"the upper fade's start"`, or `"the armpit"`.
+    pub place: &'static str,
+    /// Which side of the body: `"front"`, `"left side"`, `"back"`, or `"right side"`.
+    pub side: &'static str,
+    /// Height of the worst kink, metres.
+    pub y_m: f64,
+    /// Angle on the 24-line grid (`0, 15, .., 345`), degrees from the front toward the left.
+    pub angle_deg: f64,
+    /// Measured kink at that row and line, degrees.
+    pub kink_deg: f64,
+}
+
+impl fmt::Display for TrunkWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the trunk's {} end: a kink of {:.1} degrees at {}, at the {} (y {:.1} mm, {:.0} deg)",
+            self.fade,
+            self.kink_deg,
+            self.place,
+            self.side,
+            self.y_m * 1e3,
+            self.angle_deg
+        )
+    }
+}
+
+/// Which of the 24 lines (`0..24`, centered at `k * 15 deg`) an angle `theta` in `[0, 2*pi)` falls on.
+fn line_of_angle(theta: f64) -> usize {
+    let step = dmath::PI / 12.0;
+    let k = dmath::floor_f64((theta + 0.5 * step) / step);
+    if k >= 0.0 { (k as usize) % KINK_LINES } else { 0 }
+}
+
+/// Angular distance between `theta` and line `k`'s angle `k * pi / 12`, radians in `[0, pi]`.
+fn angle_dist(theta: f64, k: usize) -> f64 {
+    let th_k = k as f64 * (dmath::PI / 12.0);
+    let d = (theta - th_k).abs();
+    d.min(2.0 * dmath::PI - d)
+}
+
+/// Side name for an angle in degrees from the front (`0`) toward the left (`90`), back (`180`), right (`270`).
+fn side_name(angle_deg: f64) -> &'static str {
+    if angle_deg <= 45.0 || angle_deg >= 315.0 {
+        "front"
+    } else if angle_deg < 135.0 {
+        "left side"
+    } else if angle_deg <= 225.0 {
+        "back"
+    } else {
+        "right side"
+    }
+}
+
+/// Place label for a kink inside a fade.
+fn place_name(fade: &'static str, y: f64, marks: &TrunkLandmarks) -> &'static str {
+    if fade == "lower" {
+        if (y - marks.star_from).abs() <= (marks.seat - y).abs() { "y_s" } else { "the seat's row" }
+    } else if (y - marks.upper_fade).abs() <= (marks.armpit - y).abs() {
+        if (marks.upper_fade - marks.chest).abs() < 1e-4 { "the chest's row" } else { "the upper fade's start" }
+    } else {
+        "the armpit"
+    }
+}
+
+/// Sorted row heights of the trunk mesh, from the legs' seam row through the rings and chest row
+/// up to the cage's armpit row (subdivided `2^level` times above the chest).
+fn row_heights(pos: &[D3], seam: &[usize], rings: &[Ring], chest: &[usize], armpit_cage: f64, level: u32) -> Vec<f64> {
+    let mean_y = |ids: &[usize]| ids.iter().map(|&i| pos[i][1]).sum::<f64>() / ids.len().max(1) as f64;
+    let mut ys = Vec::with_capacity(rings.len() + 2 + (1usize << level));
+    if !seam.is_empty() {
+        ys.push(mean_y(seam));
+    }
+    for r in rings {
+        ys.push(mean_y(&r.ids));
+    }
+    let y_chest = if !chest.is_empty() {
+        let c = mean_y(chest);
+        ys.push(c);
+        c
+    } else {
+        ys.last().copied().unwrap_or(0.0)
+    };
+    let n = 1usize << level;
+    if armpit_cage > y_chest {
+        let step = (armpit_cage - y_chest) / n as f64;
+        for j in 1..=n {
+            ys.push(y_chest + step * j as f64);
+        }
+    }
+    ys.sort_by(f64::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    ys
+}
+
+/// Local vertical row spacing `H` at height `y` from the sorted row heights `row_ys`.
+fn row_spacing(row_ys: &[f64], y: f64) -> f64 {
+    if row_ys.len() < 2 {
+        return 0.01;
+    }
+    let idx = row_ys.partition_point(|&yr| yr < y);
+    if idx == 0 {
+        row_ys[1] - row_ys[0]
+    } else if idx >= row_ys.len() {
+        row_ys[row_ys.len() - 1] - row_ys[row_ys.len() - 2]
+    } else {
+        row_ys[idx] - row_ys[idx - 1]
+    }
+}
+
+/// Per-line `(y, full_move_m)` profiles across the 24 lines, built directly from the full-weight
+/// warp (zero new cuts). Clusters vertices within 1.5 mm in height on the same line (keeping the
+/// vertex closest in angle to `k * 15 deg`).
+fn line_profiles(pos: &[D3], full_laid: &[Laid]) -> [Vec<(f64, f64)>; KINK_LINES] {
+    let mut raw: [Vec<(f64, f64, f64)>; KINK_LINES] = std::array::from_fn(|_| Vec::new());
+    for l in full_laid {
+        if !(l.w > 0.0 && l.theta.is_finite()) {
+            continue;
+        }
+        let k = line_of_angle(l.theta);
+        let p = pos[l.vid];
+        let mv = ((l.to[0] - p[0]) * (l.to[0] - p[0]) + (l.to[2] - p[2]) * (l.to[2] - p[2])).sqrt();
+        raw[k].push((l.y, angle_dist(l.theta, k), mv));
+    }
+    let mut out: [Vec<(f64, f64)>; KINK_LINES] = std::array::from_fn(|_| Vec::new());
+    for k in 0..KINK_LINES {
+        raw[k].sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut i = 0;
+        while i < raw[k].len() {
+            let y0 = raw[k][i].0;
+            let mut best = raw[k][i];
+            let mut j = i + 1;
+            while j < raw[k].len() && raw[k][j].0 - y0 <= 0.0015 {
+                if raw[k][j].1 < best.1 {
+                    best = raw[k][j];
+                }
+                j += 1;
+            }
+            out[k].push((best.0, best.2));
+            i = j;
+        }
+    }
+    out
+}
+
+/// Interpolates the full move `M` at height `y` along one line's sorted `(y, m)` profile.
+fn move_at(profile: &[(f64, f64)], y: f64) -> f64 {
+    if profile.is_empty() {
+        return 0.0;
+    }
+    let idx = profile.partition_point(|&(py, _)| py < y);
+    if idx == 0 {
+        profile[0].1
+    } else if idx >= profile.len() {
+        profile[profile.len() - 1].1
+    } else {
+        let (y0, m0) = profile[idx - 1];
+        let (y1, m1) = profile[idx];
+        let dy = y1 - y0;
+        if dy <= 1e-12 {
+            0.5 * (m0 + m1)
+        } else {
+            let t = (y - y0) / dy;
+            m0 + t * (m1 - m0)
+        }
+    }
+}
+
+/// Local vertical row spacing `H` at height `y` on line `k`: at least the ring-mean spacing
+/// `row_spacing(row_ys, y)`, and at least the vertical span of any trunk triangle crossing `y` on
+/// line `k` (via `sec.spanning(y)`, zero new cuts). This captures stretched groin/hip facets
+/// whose height exceeds the ring mean while remaining equal to the ring spacing on regular rows.
+fn line_row_spacing(
+    sec: &Sections<'_>,
+    taken_mask: &[bool],
+    theta_of: &[f64],
+    row_ys: &[f64],
+    y: f64,
+    k: usize,
+) -> f64 {
+    let mut h = row_spacing(row_ys, y);
+    for ti in sec.spanning(y) {
+        let t = sec.tris[ti];
+        if !(taken_mask[t[0]] || taken_mask[t[1]] || taken_mask[t[2]]) {
+            continue;
+        }
+        let on_line = t.iter().any(|&v| {
+            let th = theta_of[v];
+            th.is_finite() && line_of_angle(th) == k
+        });
+        if on_line {
+            h = h.max(sec.span[ti][1] - sec.span[ti][0]);
+        }
+    }
+    h
+}
+
+/// Worst kink found in a fade: `(kink_deg, y_m, line_k)`.
+#[derive(Clone, Copy, Debug)]
+struct WorstKink {
+    kink_deg: f64,
+    y_m: f64,
+    line: usize,
+}
+
+/// Precomputed row grid, spanning-triangle index, and per-line full-move profiles for fade kink
+/// evaluation (zero new cuts).
+struct FadeContext<'a> {
+    sec: &'a Sections<'a>,
+    row_ys: Vec<f64>,
+    row_h: Vec<[f64; KINK_LINES]>,
+    taken_mask: Vec<bool>,
+    theta_of: Vec<f64>,
+    profiles: [Vec<(f64, f64)>; KINK_LINES],
+}
+
+impl<'a> FadeContext<'a> {
+    fn build(sec: &'a Sections<'a>, pos: &[D3], full_laid: &[Laid], row_ys: Vec<f64>) -> Self {
+        let mut taken_mask = vec![false; pos.len()];
+        let mut theta_of = vec![f64::NAN; pos.len()];
+        for l in full_laid {
+            taken_mask[l.vid] = true;
+            theta_of[l.vid] = l.theta;
+        }
+        let mut row_h = Vec::with_capacity(row_ys.len());
+        for &yr in &row_ys {
+            let mut hs = [0.0f64; KINK_LINES];
+            for (k, slot) in hs.iter_mut().enumerate() {
+                *slot = line_row_spacing(sec, &taken_mask, &theta_of, &row_ys, yr, k);
+            }
+            row_h.push(hs);
+        }
+        let profiles = line_profiles(pos, full_laid);
+        FadeContext { sec, row_ys, row_h, taken_mask, theta_of, profiles }
+    }
+
+    fn spacing_at(&self, y: f64, k: usize) -> f64 {
+        line_row_spacing(self.sec, &self.taken_mask, &self.theta_of, &self.row_ys, y, k)
+    }
+
+    /// Worst kink across all rows in `[lo - H, hi + H]` (plus `lo` and `hi`) on the 24 lines for
+    /// the weight function `w`.
+    fn worst_fade_kink(&self, lo: f64, hi: f64, w: impl Fn(f64) -> f64) -> WorstKink {
+        let mut best = WorstKink { kink_deg: 0.0, y_m: lo, line: 0 };
+        for (k, prof) in self.profiles.iter().enumerate() {
+            for &e in &[lo, hi] {
+                let h = self.spacing_at(e, k);
+                let kd = kink_deg_profile(prof, e, h, &w);
+                if kd > best.kink_deg {
+                    best = WorstKink { kink_deg: kd, y_m: e, line: k };
+                }
+            }
+            for (ri, &yr) in self.row_ys.iter().enumerate() {
+                let h = self.row_h[ri][k];
+                if yr > lo - h && yr < hi + h {
+                    let kd = kink_deg_profile(prof, yr, h, &w);
+                    if kd > best.kink_deg {
+                        best = WorstKink { kink_deg: kd, y_m: yr, line: k };
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// The stage's measured kink at end `e` on line `k`: the greatest of the kink at `e` and at the
+    /// figure rows within one local row spacing `H` of `e`.
+    fn kink_at_end(&self, e: f64, k: usize, marks: &TrunkLandmarks) -> f64 {
+        let w = |y: f64| weight(y, marks);
+        let h_e = self.spacing_at(e, k);
+        let mut best = kink_deg_profile(&self.profiles[k], e, h_e, w);
+        for (ri, &yr) in self.row_ys.iter().enumerate() {
+            let h = self.row_h[ri][k];
+            if (yr - e).abs() <= h.max(h_e) {
+                best = best.max(kink_deg_profile(&self.profiles[k], yr, h, w));
+            }
+        }
+        best
+    }
+}
+
+/// Ruling 6x(b) points 2–4: measures fade kinks from the full-weight moves (no new cuts),
+/// lengthens the upper fade downward by bisection inside `[chest, upper_fade_default]` when its
+/// worst kink exceeds [`KINK_LIMIT_DEG`], records named [`TrunkWarning`]s where a limit binds,
+/// and returns the per-line measured kinks at `[y_s, seat, chest, upper_fade, armpit]`.
+fn fit_fades(
+    sec: &Sections<'_>,
+    pos: &[D3],
+    full_laid: &[Laid],
+    row_ys: Vec<f64>,
+    marks: &mut TrunkLandmarks,
+) -> (Vec<TrunkWarning>, [[f64; KINK_LINES]; 5]) {
+    let ctx = FadeContext::build(sec, pos, full_laid, row_ys);
+    let mut warnings = Vec::new();
+
+    // Lower fade: `[y_s, seat]`. Cannot cross `seat` (point 2) or `y_s` (6x(a)), so no room.
+    let lower_w = |y: f64| {
+        if y <= marks.star_from {
+            0.0
+        } else if y >= marks.seat {
+            1.0
+        } else {
+            smoothstep_f64(marks.star_from, marks.seat, y)
+        }
+    };
+    let lower = ctx.worst_fade_kink(marks.star_from, marks.seat, lower_w);
+    if lower.kink_deg > KINK_LIMIT_DEG {
+        let angle_deg = lower.line as f64 * 15.0;
+        warnings.push(TrunkWarning {
+            fade: "lower",
+            place: place_name("lower", lower.y_m, marks),
+            side: side_name(angle_deg),
+            y_m: lower.y_m,
+            angle_deg,
+            kink_deg: lower.kink_deg,
+        });
+    }
+
+    // Upper fade: `[upper_fade, armpit]`. May lengthen downward toward `chest` (never below it).
+    let upper_for = |top: f64| -> WorstKink {
+        let armpit = marks.armpit;
+        ctx.worst_fade_kink(top, armpit, move |y| {
+            if y <= top {
+                1.0
+            } else if y >= armpit {
+                0.0
+            } else {
+                1.0 - smoothstep_f64(top, armpit, y)
+            }
+        })
+    };
+    let top0 = marks.upper_fade;
+    let mut upper = upper_for(top0);
+    if upper.kink_deg > KINK_LIMIT_DEG {
+        if marks.chest < top0 {
+            let at_chest = upper_for(marks.chest);
+            if at_chest.kink_deg > KINK_LIMIT_DEG {
+                marks.upper_fade = marks.chest;
+                upper = at_chest;
+            } else {
+                let tol = BISECT * marks.stature;
+                let (mut ok, mut over) = (marks.chest, top0);
+                while over - ok > tol {
+                    let mid = 0.5 * (ok + over);
+                    if upper_for(mid).kink_deg <= KINK_LIMIT_DEG {
+                        ok = mid;
+                    } else {
+                        over = mid;
+                    }
+                }
+                marks.upper_fade = ok;
+                upper = upper_for(ok);
+            }
+        }
+        if upper.kink_deg > KINK_LIMIT_DEG {
+            let angle_deg = upper.line as f64 * 15.0;
+            warnings.push(TrunkWarning {
+                fade: "upper",
+                place: place_name("upper", upper.y_m, marks),
+                side: side_name(angle_deg),
+                y_m: upper.y_m,
+                angle_deg,
+                kink_deg: upper.kink_deg,
+            });
+        }
+    }
+
+    let ends = [marks.star_from, marks.seat, marks.chest, marks.upper_fade, marks.armpit];
+    let mut end_kinks = [[0.0f64; KINK_LINES]; 5];
+    for (ei, &e) in ends.iter().enumerate() {
+        for (k, slot) in end_kinks[ei].iter_mut().enumerate() {
+            *slot = ctx.kink_at_end(e, k, marks);
+        }
+    }
+    (warnings, end_kinks)
 }
 
 /// The weights the stage lays with: the fades', or 1 everywhere (the round trip's test).
@@ -1308,6 +1782,20 @@ struct SurfaceFrame {
 /// the move is nothing to the bit. Every target is computed from the positions before any is moved.
 pub(super) fn warp(frames: &mut Frames, pos: &[D3], on_midline: &[bool], taken: &[usize], marks: &TrunkLandmarks, f: TrunkFunction<'_>, weighting: Weighting) -> Vec<Laid> {
     let mut surfaces: BTreeMap<u64, Option<SurfaceFrame>> = BTreeMap::new();
+    warp_cached(frames, &mut surfaces, pos, on_midline, taken, marks, f, weighting)
+}
+
+#[allow(clippy::too_many_arguments, reason = "internal warp helper sharing the surface frame cache across full-move and weighted passes")]
+fn warp_cached(
+    frames: &mut Frames,
+    surfaces: &mut BTreeMap<u64, Option<SurfaceFrame>>,
+    pos: &[D3],
+    on_midline: &[bool],
+    taken: &[usize],
+    marks: &TrunkLandmarks,
+    f: TrunkFunction<'_>,
+    weighting: Weighting,
+) -> Vec<Laid> {
     let mut out = Vec::with_capacity(taken.len());
     for &vid in taken {
         let p = pos[vid];
@@ -1391,7 +1879,7 @@ pub(super) fn warp(frames: &mut Frames, pos: &[D3], on_midline: &[bool], taken: 
 }
 
 /// What the trunk's stage did.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TrunkStats {
     /// The trunk's rings (a check), and how many are not in rising order of `theta` in the level
     /// frames of their vertices' own heights (must be 0).
@@ -1409,6 +1897,8 @@ pub struct TrunkStats {
     pub landmarks: TrunkLandmarks,
     /// The largest move of a vertex, metres.
     pub moved_max_m: f64,
+    /// Named warnings where a fade limit bound with a kink above [`KINK_LIMIT_DEG`] (ruling 6x(b)).
+    pub warnings: Vec<TrunkWarning>,
 }
 
 /// Everything the stage read, for its tests and the probe.
@@ -1417,6 +1907,8 @@ pub(super) struct Staged {
     pub(super) laid: Vec<Laid>,
     pub(super) rings: Vec<Ring>,
     pub(super) tris: Vec<[usize; 3]>,
+    /// Measured per-line kinks (degrees) at `[y_s, seat, chest, upper_fade, armpit]` (ruling 6x(b)).
+    pub(super) end_kinks: [[f64; KINK_LINES]; 5],
 }
 
 /// Whether a ring's vertices rise in `theta`, each in the level frame of its own height.
@@ -1434,8 +1926,8 @@ fn ring_in_order(frames: &mut Frames, pos: &[D3], ring: &Ring) -> bool {
 }
 
 /// The whole stage on a built figure, with the weights given: the cut's index, the rings, the
-/// landmarks, the taken vertices, then [`warp`]. Writes positions only (no skin weight, no
-/// address changes).
+/// landmarks, the taken vertices, fade kink adjustment (when fading), then [`warp`]. Writes
+/// positions only (no skin weight, no address changes).
 pub(super) fn stage_with(mesh: &mut BodyQuadMesh, cage: &TrunkCage, man: &Homo, sk: &MorphedSkeleton, level: u32, f: TrunkFunction<'_>, weighting: Weighting) -> Result<Staged, TruncusError> {
     let pos: Vec<D3> = mesh.verts.iter().map(|v| v.pos).collect();
     let on_midline: Vec<bool> = mesh.verts.iter().map(|v| v.on_midline).collect();
@@ -1445,15 +1937,23 @@ pub(super) fn stage_with(mesh: &mut BodyQuadMesh, cage: &TrunkCage, man: &Homo, 
     let arm_r = arm_ring_r(mesh, cage, level)?;
     let seam = row_loop(mesh, cage, 0, level)?;
     let chest = row_loop(mesh, cage, CAGE_ROWS - 1, level)?;
-    let mut frames = Frames::new(Sections::new(&pos, &tris));
-    let marks = landmarks(man, sk, &cage.heights, &frames.sec, &pos, &arm)?;
-    let start = start_of(&pos, &rings, &marks)?;
     let nbrs = neighbours(pos.len(), &tris);
-    let taken = taken(&pos, &nbrs, &marks, start);
+    let mut frames = Frames::new(Sections::new(&pos, &tris));
+    let (mut marks, taken) = landmarks(man, sk, &cage.heights, &mut frames, &pos, &rings, &nbrs, &arm)?;
     let arms: Vec<usize> = arm.iter().chain(&arm_r).copied().collect();
     let counts = counts(mesh, &taken, &rings, &seam, &chest, &arms);
     let out_of_order = rings.iter().filter(|r| !ring_in_order(&mut frames, &pos, r)).count();
-    let laid = warp(&mut frames, &pos, &on_midline, &taken, &marks, f, weighting);
+    let mut surfaces: BTreeMap<u64, Option<SurfaceFrame>> = BTreeMap::new();
+    let (laid, warnings, end_kinks) = match weighting {
+        Weighting::One => (warp_cached(&mut frames, &mut surfaces, &pos, &on_midline, &taken, &marks, f, Weighting::One), Vec::new(), [[0.0; KINK_LINES]; 5]),
+        Weighting::Fades => {
+            let full_laid = warp_cached(&mut frames, &mut surfaces, &pos, &on_midline, &taken, &marks, f, Weighting::One);
+            let rows = row_heights(&pos, &seam, &rings, &chest, cage.heights.armpit, level);
+            let (warnings, end_kinks) = fit_fades(&frames.sec, &pos, &full_laid, rows, &mut marks);
+            let laid = warp_cached(&mut frames, &mut surfaces, &pos, &on_midline, &taken, &marks, f, Weighting::Fades);
+            (laid, warnings, end_kinks)
+        }
+    };
     let mut moved_max_m: f64 = 0.0;
     let (mut moved, mut not_star, mut unread) = (0, 0, 0);
     for l in &laid {
@@ -1471,8 +1971,8 @@ pub(super) fn stage_with(mesh: &mut BodyQuadMesh, cage: &TrunkCage, man: &Homo, 
         moved_max_m = moved_max_m.max((dx * dx + dz * dz).sqrt());
         *p = l.to;
     }
-    let stats = TrunkStats { rings: rings.len(), out_of_order, counts, moved, not_star, unread, cuts: frames.cuts(), landmarks: marks, moved_max_m };
-    Ok(Staged { stats, laid, rings, tris })
+    let stats = TrunkStats { rings: rings.len(), out_of_order, counts, moved, not_star, unread, cuts: frames.cuts(), landmarks: marks, moved_max_m, warnings };
+    Ok(Staged { stats, laid, rings, tris, end_kinks })
 }
 
 /// The stage with the fades' weights (what [`super::build_with_trunk`] runs).
