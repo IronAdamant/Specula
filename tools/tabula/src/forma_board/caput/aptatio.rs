@@ -106,6 +106,8 @@ pub const POSE_LIMIT_DEG: f64 = 6.0;
 pub struct Pose {
     pub deg: f64,
     pub scale: f64,
+    // Staged for 10a3 sheets/tables.
+    #[allow(dead_code)]
     pub shift: [f64; 2],
     pub rms: f64,
 }

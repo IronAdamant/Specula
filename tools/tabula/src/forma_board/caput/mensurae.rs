@@ -97,12 +97,16 @@ pub fn rim_numbers(nb: &[Vec<u32>], pos: &[V3], skin: u32, n: &[V3], rim: &[u32]
 /// The eyeball's fit (step 8).
 pub struct Ball {
     pub sphere: Sphere,
+    // Staged for 10a3 sheets/tables.
+    #[allow(dead_code)]
     pub pole: V3,
     /// How far the front pole stands before the sphere, metres.
     pub pole_before: f64,
     /// The least distance from the sphere to the lid's margin and to the inner strip, metres
     /// (negative: inside the sphere), and the vertex where each is least.
+    #[allow(dead_code)]
     pub margin_clear: (f64, u32),
+    #[allow(dead_code)]
     pub strip_clear: (f64, u32),
 }
 

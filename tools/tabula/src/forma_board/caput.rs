@@ -213,6 +213,8 @@ impl Marks {
 pub struct Reference {
     /// Every vertex of the file, metres.
     pub pos: Vec<V3>,
+    // Staged for 10a3 sheets/tables.
+    #[allow(dead_code)]
     pub tris: Vec<[u32; 3]>,
     pub skin: u32,
     pub quads: Vec<[u32; 4]>,
@@ -221,9 +223,11 @@ pub struct Reference {
     pub eye_l: Vec<u32>,
     pub eye_r: Vec<u32>,
     pub mouth: Vec<u32>,
+    #[allow(dead_code)]
     pub neck: Vec<u32>,
     /// The eyeballs' vertices, the left one first.
     pub ball_l: Vec<u32>,
+    #[allow(dead_code)]
     pub ball_r: Vec<u32>,
     /// The other closed parts near the left eye, not taken as its eyeball (the lead's ruling:
     /// their fits are printed beside the eyeball's, so a reader can see which is the white).
@@ -269,11 +273,13 @@ fn parts(n: usize, tris: &[[u32; 3]], from: u32) -> Vec<Vec<u32>> {
     groups.into_values().collect()
 }
 
+type EyeballParts = (Vec<u32>, u32, Vec<Vec<u32>>);
+
 /// The eyeball by rule: of the parts outside the skin whose middle lies within 20 mm of the eye's
 /// loop's middle, the closed one (no edge on one triangle) that comes furthest forward (the outer
 /// surface, the white and the cornea: a closed part inside it is not the eyeball's skin); its pupil the
 /// vertex of greatest `z` (the front pole, in the file's own frame).
-fn eyeball(pos: &[V3], tris: &[[u32; 3]], all: &[Vec<u32>], eye: &[u32], log: &mut Log, side: &str) -> Result<(Vec<u32>, u32, Vec<Vec<u32>>), Refused> {
+fn eyeball(pos: &[V3], tris: &[[u32; 3]], all: &[Vec<u32>], eye: &[u32], log: &mut Log, side: &str) -> Result<EyeballParts, Refused> {
     let c = centroid(pos, eye.iter().copied());
     let near: Vec<&Vec<u32>> = all.iter().filter(|p| dist(centroid(pos, p.iter().copied()), c) < 0.020).collect();
     let mut closed = Vec::new();
@@ -440,6 +446,8 @@ pub struct Lines {
     /// consecutive file points.
     pub border_upper: Vec<u32>,
     pub border_lower: Vec<u32>,
+    // Staged for 10a3 sheets/tables.
+    #[allow(dead_code)]
     pub nostril_rim: Vec<u32>,
 }
 
@@ -483,6 +491,7 @@ pub fn corner_chain(pos: &[V3], nb: &[Vec<u32>], arc: &[u32], cheilion: u32) -> 
 }
 
 /// A path through the points `pts` in turn, each stretch the shortest over edges by length.
+#[allow(dead_code)] // Staged for 10a3 sheets/tables.
 pub fn through(pos: &[V3], nb: &[Vec<u32>], pts: &[u32]) -> Option<Vec<u32>> {
     let mut out = vec![*pts.first()?];
     for w in pts.windows(2) {
@@ -703,6 +712,8 @@ pub struct Prepared {
     pub marks: Marks,
     pub lines: Lines,
     pub whole: subdivisio::Dense,
+    // Staged for 10a3 sheets/tables.
+    #[allow(dead_code)]
     pub half: subdivisio::Dense,
 }
 
@@ -733,8 +744,9 @@ fn prepare(glb: &Path, marks_path: &Path, skin: u32, face: u32, log: &mut Log) -
     let (whole, half) = subdivisio::dense_half(r.skin_pos(), &r.quads);
     log.say(format!("dense (twice subdivided, the whole skin): {} vertices, {} quads; the half x >= 0: {} quads", whole.pos.len(), whole.quads.len(), half.quads.len()));
     // How far the old vertices moved, by zone.
+    type ZoneFilter<'a> = (&'static str, Box<dyn Fn(usize) -> bool + 'a>);
     let ln = &lines;
-    let zones: [(&str, Box<dyn Fn(usize) -> bool + '_>); 5] = [
+    let zones: [ZoneFilter<'_>; 5] = [
         ("the face", Box::new(move |v: usize| v < face as usize)),
         ("the head and neck", Box::new(move |v: usize| v >= face as usize)),
         ("the eyes (rings 0 to 8)", Box::new(move |v: usize| ln.eye_rings[v].is_some_and(|k| k <= 8) || ln.eye_rings_r[v].is_some_and(|k| k <= 8))),

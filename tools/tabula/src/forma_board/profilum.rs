@@ -240,6 +240,7 @@ fn outline(h: &Head, y0: f64, y1: f64) -> Option<Outline> {
     // frontmost cell: forward, down the face, under the chin, down the throat to the foot.
     let filled = |r: isize, i: isize| r >= 0 && i >= 0 && (r as usize) < ny && (i as usize) < nz && mask[r as usize * nz + i as usize];
     let r0 = (0..ny).find(|&r| mask[r * nz..(r + 1) * nz].iter().any(|&b| b))?;
+    let r_bot = (0..ny).rev().find(|&r| mask[r * nz..(r + 1) * nz].iter().any(|&b| b))?;
     let i0 = (0..nz).rev().find(|&i| mask[r0 * nz + i])?;
     const D: [(isize, isize); 8] = [(0, -1), (-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1)];
     let start = (r0 as isize, i0 as isize);
@@ -247,7 +248,7 @@ fn outline(h: &Head, y0: f64, y1: f64) -> Option<Outline> {
     let mut back = 2usize;
     let mut cells = vec![p];
     let limit = ny * nz;
-    while (p.0 as usize) < ny - 1 && cells.len() < limit {
+    while (p.0 as usize) < r_bot && cells.len() < limit {
         let Some((q, d)) = (1..=8).map(|k| (back + k) % 8).map(|d| ((p.0 + D[d].0, p.1 + D[d].1), d)).find(|&(q, _)| filled(q.0, q.1)) else {
             break;
         };
@@ -256,6 +257,13 @@ fn outline(h: &Head, y0: f64, y1: f64) -> Option<Outline> {
         p = q;
         cells.push(p);
         if p == start {
+            // The connected component ended above `r_bot` and looped back round the skull: keep
+            // only the front profile down to the component's lowest row.
+            if let Some(rmax) = cells.iter().map(|c| c.0).max() {
+                if let Some(foot) = cells.iter().position(|c| c.0 == rmax) {
+                    cells.truncate(foot + 1);
+                }
+            }
             break;
         }
     }
@@ -283,12 +291,16 @@ const SLIT_LOOK: f64 = 0.010;
 fn close_slits(p: &[P2]) -> (Vec<P2>, Vec<(P2, f64)>) {
     let n = p.len();
     let (min_len, look) = ((SLIT_LEN / STEP).round() as usize, (SLIT_LOOK / STEP).round() as usize);
+    // Never collapse a closed loop spanning nearly the whole outline: at least 30 mm of outline
+    // (the minimum valid profile length in `find`) must remain outside any closed slit.
+    let min_keep = along(30.0);
     let d = |a: P2, b: P2| (a[0] - b[0]).hypot(a[1] - b[1]);
     let mut out = Vec::with_capacity(n);
     let mut closed = Vec::new();
     let mut i = 0;
     while i < n {
-        let Some(j) = (i + min_len..n).rev().find(|&j| d(p[i], p[j]) <= SLIT_GAP) else {
+        let max_j = i.saturating_add(n.saturating_sub(1 + min_keep)).min(n - 1);
+        let Some(j) = (i + min_len..=max_j).rev().find(|&j| d(p[i], p[j]) <= SLIT_GAP) else {
             out.push(p[i]);
             i += 1;
             continue;
@@ -525,6 +537,56 @@ fn greatest_turn(p: &[P2], lo: usize, hi: usize, w: usize) -> Option<(usize, f64
 
 fn mm(v: f64) -> f64 {
     v * 1000.0
+}
+
+/// Lowest height in `[lo, hi]` where all five midline slab sections (`-SLAB..=+SLAB`) close
+/// with a non-empty filled span, or `lo` if none does. Used for open-necked head busts whose
+/// slanted neck rim leaves the bottom rows of `[lo, hi]` unclosed.
+pub(super) fn closed_bottom(fig: &Figure, lo: f64, hi: f64) -> f64 {
+    if hi <= lo {
+        return lo;
+    }
+    let h = head(fig, lo, hi);
+    let slabs: Vec<Vec<Seg>> = (-2..=2)
+        .map(|k| section(&h, [f64::from(k) * SLAB * 0.5, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]))
+        .collect();
+    let is_closed = |y: f64| -> bool {
+        slabs.iter().all(|segs| {
+            let mut row: Vec<(f64, i32)> = Vec::new();
+            for s in segs {
+                let (ya, yb) = (s.a[1], s.b[1]);
+                if ya == yb || (ya > y) == (yb > y) {
+                    continue;
+                }
+                let z = s.a[0] + (y - ya) / (yb - ya) * (s.b[0] - s.a[0]);
+                row.push((z, if s.n[0] > 0.0 { -1 } else { 1 }));
+            }
+            if row.is_empty() {
+                return false;
+            }
+            row.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (mut w, mut filled) = (0i32, false);
+            for &(_, sign) in &row {
+                if w > 0 {
+                    filled = true;
+                }
+                w += sign;
+            }
+            w == 0 && filled
+        })
+    };
+    if is_closed(lo + 0.5 * CELL) {
+        return lo;
+    }
+    let step = 0.001;
+    let steps = ((hi - lo) / step).floor() as usize;
+    for k in 1..steps {
+        let y = lo + k as f64 * step;
+        if is_closed(y) {
+            return y;
+        }
+    }
+    lo
 }
 
 /// The profile's points, found on the outline by [`RULES`].
@@ -1853,5 +1915,65 @@ pub(super) mod tests {
         let lopsided = read_of(&extruded(&face_profile(true), 45.0, 0.5, &|x: f64| if x > 0.0 { round(x) + 0.1 * x } else { round(x) }));
         let a = mm(lopsided.fronts.side[0][0][j].unwrap() - lopsided.fronts.side[0][1][j].unwrap());
         assert!((a + 0.8).abs() < 0.01, "left minus right at 10 mm: {a}");
+    }
+
+    /// A synthetic head with a slanted open neck extending 60 mm lower in front (`y = -60 mm`)
+    /// than in back (`y = 0 mm`), leaving the bottom 60 mm with only a single front crossing.
+    pub(crate) fn slanted_open_neck_head() -> Figure {
+        let mut p = face_profile(true);
+        // Pull the front-throat bottom vertex down to y = -60 mm while the back stays at y = 0.
+        let i_front = p.iter().position(|q| *q == [5.0, 0.0]).unwrap();
+        p[i_front] = [5.0, -60.0];
+        let mut fig = extruded(&p, 45.0, 0.5, &round);
+        // Remove the slanted open-neck strip (triangles whose vertices lie strictly on the open
+        // bottom rim y <= 0 spanning front-to-back) so rows in (-60, 0) mm have only 1 crossing.
+        fig.tris.retain(|t| {
+            let ys = t.map(|v| fig.positions[v as usize][1]);
+            let zs = t.map(|v| fig.positions[v as usize][2]);
+            let touches_front_tip = ys.iter().any(|&y| y < -0.059);
+            let touches_back_rim = zs.iter().any(|&z| z < -0.02);
+            !(touches_front_tip && touches_back_rim)
+        });
+        fig
+    }
+
+    #[test]
+    fn a_slanted_open_neck_head_stops_at_its_filled_foot_and_finds_glabella() {
+        let fig = slanted_open_neck_head();
+        // 1. Even with `lo` at the slanted front tip (-60 mm), `outline()` stops at the lowest
+        // filled row `r_bot` instead of looping around the back of the skull and collapsing in
+        // `close_slits()`.
+        let raw_face = read(&fig, -0.06, 0.24);
+        assert!(raw_face.points.missing.is_empty(), "{:?}", raw_face.points.missing);
+        assert!(raw_face.point(G).is_some(), "glabella must be found");
+        for (k, want) in PUT {
+            let got = raw_face.point(k).unwrap_or_else(|| panic!("{} not found", POINTS[k].1));
+            assert!((mm(got[0]) - want[0]).hypot(mm(got[1]) - want[1]) < 1.0, "{}", POINTS[k].1);
+        }
+        // 2. `closed_bottom` raises `lo` above the slanted open neck rim (around y = 0 mm) so
+        // the profile read has zero neck leaks and finds every point cleanly.
+        let lo_closed = closed_bottom(&fig, -0.06, 0.24);
+        assert!(lo_closed > -0.005 && lo_closed < 0.005, "lo_closed = {:.4} m", lo_closed);
+        let clean = read(&fig, lo_closed, 0.24);
+        assert!(clean.points.missing.is_empty(), "{:?}", clean.points.missing);
+        assert!(clean.notes.is_empty(), "expected no neck leaks or closed slits: {:?}", clean.notes);
+        assert!(clean.point(G).is_some());
+    }
+
+    #[test]
+    fn close_slits_never_collapses_a_closed_loop_back_to_its_start() {
+        // A closed circular outline of circumference ~314 mm (radius 50 mm): its last point sits
+        // within 0.25 mm of its first, just as a wrapped Moore trace did on an open-necked head.
+        let r = 0.050;
+        let m = ((std::f64::consts::TAU * r) / STEP).round() as usize;
+        let loop_pts: Vec<P2> = (0..=m)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / m as f64;
+                [r * a.sin(), r * a.cos()]
+            })
+            .collect();
+        let (out, closed) = close_slits(&loop_pts);
+        assert!(closed.is_empty(), "a closed loop must not be collapsed as a slit: {closed:?}");
+        assert_eq!(out.len(), loop_pts.len());
     }
 }

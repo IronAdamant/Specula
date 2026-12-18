@@ -222,8 +222,8 @@ mod tests {
         assert_eq!((l1.pos.len(), l2.pos.len()), (26, 98));
         // After one step the corner (1, 1, 1) is at 5/9 on each axis (valence 3: (Q + 2R) / 3 with
         // Q = 1/3, R = 2/3).
-        for k in 0..3 {
-            assert!((l1.pos[7][k] - 5.0 / 9.0).abs() < 1e-15);
+        for &v in &l1.pos[7] {
+            assert!((v - 5.0 / 9.0).abs() < 1e-15);
         }
         // The corner's limit (one half on each axis) is the same read at every level, and so is a
         // face point's from the level it is made at.

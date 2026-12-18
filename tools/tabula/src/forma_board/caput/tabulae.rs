@@ -12,6 +12,7 @@ use super::puncta::{Found, Inspected, Ours, Surf};
 use super::{Log, Prepared};
 
 /// The pose with what it was fitted from, for the pose's sheet and its table.
+#[allow(dead_code)] // Staged for 10a3 sheets/tables.
 pub struct Posed<'a> {
     pub ours: &'a Ours,
     /// The points as first read, before the turn.

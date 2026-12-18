@@ -25,6 +25,8 @@ pub struct Inspected {
     /// The rim is an ESTIMATE: its line's comment starts with `ESTIMATE` (no loop met the rule;
     /// its numbers are printed and the run goes on, where otherwise a failed check stops it).
     pub rim_estimate: bool,
+    // Staged for 10a3 sheets/tables.
+    #[allow(dead_code)]
     pub text: String,
 }
 
@@ -173,7 +175,7 @@ impl Surf {
     pub fn address(&self, t: usize, w: [f64; 3]) -> (u32, [f64; 2]) {
         let q = t / 2;
         let uv = self.dense.uv[q];
-        let corners = if t % 2 == 0 { [0, 1, 2] } else { [0, 2, 3] };
+        let corners = if t.is_multiple_of(2) { [0, 1, 2] } else { [0, 2, 3] };
         let mut a = [0.0; 2];
         for (k, &c) in corners.iter().enumerate() {
             a[0] += w[k] * f64::from(uv[c][0]);
@@ -330,10 +332,13 @@ pub fn wing_at(pos: &[V3], tris: &[[u32; 3]], head: &profilum::Head, h: f64) -> 
     None
 }
 
+/// The alare's scan result: `((alare_point, level_y), wing_profile_levels)`.
+pub type AlareScan = ((V3, f64), Vec<(f64, f64)>);
+
 /// The alare's scan (C.2 step 5, r2 change 5): [`wing_at`] on level cuts every 0.5 mm from
 /// `from` up to `to` (subnasale's height to the tip's). Returns the wing's side where it is
 /// greatest and its level, and each level's `(height over from, x)`.
-pub fn alare(pos: &[V3], tris: &[[u32; 3]], head: &profilum::Head, from: f64, to: f64) -> Option<((V3, f64), Vec<(f64, f64)>)> {
+pub fn alare(pos: &[V3], tris: &[[u32; 3]], head: &profilum::Head, from: f64, to: f64) -> Option<AlareScan> {
     let mut wing = Vec::new();
     let mut best: Option<(V3, f64)> = None;
     let mut k = 0;
@@ -394,9 +399,13 @@ pub fn board_points(face: &profilum::Face, near: &Near) -> Result<Vec<Point>, St
 /// What the points' pass found, beside the points.
 pub struct Found {
     pub points: Vec<Point>,
+    // Staged for 10a3 sheets/tables.
+    #[allow(dead_code)]
     pub face: profilum::Face,
     /// The wing's side at each level, `(height over subnasale, x)`, metres.
+    #[allow(dead_code)]
     pub wing: Vec<(f64, f64)>,
+    #[allow(dead_code)]
     pub ear: Vec<u32>,
 }
 
@@ -429,7 +438,11 @@ pub fn find(p: &Prepared, s: &Surf, ins: &Inspected, log: &mut Log) -> Result<Fo
     let skin = p.r.skin as usize;
     let fig = s.figure();
     let (lo, hi) = (0..skin).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(s.dense.pos[v][1]), b.max(s.dense.pos[v][1])));
-    let face = profilum::read(&fig, lo, hi);
+    let lo_closed = profilum::closed_bottom(&fig, lo, hi);
+    if lo_closed > lo {
+        log.say(format!("  profile board foot raised from {:.2} to {:.2} mm (above slanted open neck)", lo * 1e3, lo_closed * 1e3));
+    }
+    let face = profilum::read(&fig, lo_closed, hi);
     for m in &face.points.missing {
         log.say(format!("  the board found no {m}"));
     }
@@ -534,7 +547,10 @@ fn cross_x(pos: &[V3], chain: &[u32], x0: f64) -> Option<V3> {
 /// mouth's corner where they lie on our skin (within 0.5 mm), each `(y, z)` metres.
 pub struct Ours {
     pub pts: BTreeMap<&'static str, [f64; 2]>,
+    // Staged for 10a3 sheets/tables.
+    #[allow(dead_code)]
     pub outline: Vec<[f64; 2]>,
+    #[allow(dead_code)]
     pub about: String,
 }
 
@@ -567,9 +583,12 @@ pub fn ours(log: &mut Log) -> Result<Ours, String> {
     Ok(Ours { pts, outline: face.outline.clone(), about })
 }
 
+/// Paired `(from, to, keys)` points in `(y, z)` for fitting the head's pose.
+pub type PosePairs = (Vec<[f64; 2]>, Vec<[f64; 2]>, Vec<&'static str>);
+
 /// The reference's points paired with ours for the pose: midline points as they are, a pair by
 /// its mean, each `(y, z)`.
-pub fn pairs_for_pose(f: &Found, ours: &Ours) -> Result<(Vec<[f64; 2]>, Vec<[f64; 2]>, Vec<&'static str>), String> {
+pub fn pairs_for_pose(f: &Found, ours: &Ours) -> Result<PosePairs, String> {
     let pairs = [("endocanthion_l", "endocanthion_r"), ("exocanthion_l", "exocanthion_r"), ("cheilion_l", "cheilion_r")];
     let (mut from, mut to, mut used) = (Vec::new(), Vec::new(), Vec::new());
     for (key, o) in &ours.pts {
@@ -866,5 +885,21 @@ mod tests {
         assert!((al[0] - 0.019).abs() < 1e-9, "{al:?}");
         assert!((h - 0.012).abs() < 1e-12, "{h}");
         assert!((al[1] - h).abs() < 1e-12, "the alare lies on its level's cut");
+    }
+
+    #[test]
+    fn board_points_finds_glabella_on_a_slanted_open_neck_head() {
+        let fig = profilum::tests::slanted_open_neck_head();
+        let (lo, hi) = fig.positions.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+        assert!(lo < -0.055, "synthetic head should extend to slanted front neck tip: {lo}");
+        let lo_closed = profilum::closed_bottom(&fig, lo, hi);
+        assert!(lo_closed > lo + 0.05, "closed_bottom should rise above slanted neck: {lo} -> {lo_closed}");
+        let face = profilum::read(&fig, lo_closed, hi);
+        assert!(face.points.missing.is_empty(), "{:?}", face.points.missing);
+        let near = Near::new(&fig.positions, &fig.tris, 0.004);
+        let pts = board_points(&face, &near).expect("board_points must find G and all 10 midline points");
+        assert_eq!(pts.len(), BOARD.len());
+        let gl = pts.iter().find(|p| p.key == "glabella").expect("glabella");
+        assert!((gl.p[1] - 0.160).abs() < 0.001 && (gl.p[2] - 0.052).abs() < 0.001, "glabella at {:?}", gl.p);
     }
 }
