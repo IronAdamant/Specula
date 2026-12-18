@@ -230,7 +230,7 @@ fn name_ok(name: &str) -> bool {
 
 /// Whether every existing step from `root` along `rel` is a plain file or folder (no symlink,
 /// junction or other reparse point).
-fn no_links_below(root: &Path, rel: &Path) -> bool {
+pub(crate) fn no_links_below(root: &Path, rel: &Path) -> bool {
     let mut at = root.to_path_buf();
     for c in rel.components() {
         if let Component::Normal(part) = c {

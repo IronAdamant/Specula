@@ -320,7 +320,7 @@ specula audit ASSET [--profile universal|printable|starfield_ce2] [--md]
 specula sight ASSET --pass turnaround|region_id|pose_strain|silhouette_diff|xray_clearance|symmetry_diff|topo_texel|socket_sweep|distance_strip
               --out DIR [--size 512] [--target ASSET]
                                  headless CPU diagnostic render writing deterministic PNG + metrics JSON
-specula export-ir ASSET --format glb|gltf|obj|stl_bin|stl_ascii --out PATH [--emit-manifest]
+specula export-ir ASSET --format glb|gltf|obj|stl_bin|stl_ascii|usda --out PATH [--emit-manifest]
                                  convert via AssetIR, run round-trip audit gate, write output + optional manifest
 specula --help                   the engine's own flags";
 

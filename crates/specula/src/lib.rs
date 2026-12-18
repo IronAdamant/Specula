@@ -147,6 +147,8 @@ mod catalog;
 #[cfg(feature = "agent")]
 pub mod asset_cli;
 #[cfg(feature = "agent")]
+pub mod asset_tools;
+#[cfg(feature = "agent")]
 mod asset_scan;
 #[cfg(feature = "agent")]
 mod project_kinds;

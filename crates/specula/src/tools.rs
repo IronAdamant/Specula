@@ -480,6 +480,10 @@ impl Tools {
         self
     }
 
+    pub(crate) fn captures_run_dir_or_default(&self) -> Option<std::path::PathBuf> {
+        self.captures_run_dir.clone().or_else(|| self.captures_dir.clone())
+    }
+
     /// Enforces per-token rate limits for chained internal subcalls (e.g. `project_write {build: true}`
     /// chaining into `logic_build`).
     pub(crate) fn acquire_subcall_rate_limit(
@@ -1113,6 +1117,9 @@ pub enum CallerThread {
     Artifact,
     /// `mod_list` and `mod_conflicts`: read-only opt-in mod diagnostics on the caller thread.
     Mods,
+    /// `asset_audit`, `asset_sight`, and `asset_export_ir`: AssetIR audit, CPU diagnostics and
+    /// verified format export on the caller thread.
+    Asset,
 }
 
 impl CallerThread {
@@ -1150,6 +1157,7 @@ impl CallerThread {
             "story_check" | "voice_status" | "music_set_check" | "music_set_play" => CallerThread::Fabula,
             "artifact_read" => CallerThread::Artifact,
             "mod_list" | "mod_conflicts" => CallerThread::Mods,
+            "asset_audit" | "asset_sight" | "asset_export_ir" => CallerThread::Asset,
             n if n.starts_with("exemplar_") => CallerThread::Exemplar,
             _ => return None,
         })
@@ -1185,6 +1193,7 @@ impl CallerThread {
             CallerThread::Fabula => "story_check, voice_status, music_set_check and music_set_play run outside the engine thread: run narrative, voice and music-set checks before or after the playtest",
             CallerThread::Artifact => "artifact_read reads an opaque remote artifact handle on your connection: read artifacts before or after the playtest",
             CallerThread::Mods => "mod_list and mod_conflicts inspect opt-in mod packs on your connection: check mods before or after the playtest",
+            CallerThread::Asset => "asset_* tools audit, render CPU diagnostics and convert assets outside the engine thread: run them before or after the playtest",
         }
     }
 }
@@ -1299,6 +1308,8 @@ impl Tools {
                 Some(CallerThread::Artifact) => return self.artifact_read(session, arguments),
                 // Opt-in mod diagnostics run on the caller thread without blocking the engine loop.
                 Some(CallerThread::Mods) => return self.mods_tool(name, arguments),
+                // AssetIR audit, CPU sight passes and verified export run on the caller thread.
+                Some(CallerThread::Asset) => return crate::asset_tools::call(self, session, name, arguments),
                 // (Answered above.)
                 // tools_* reach here only from a caller that skipped `ToolHandler::call` (tests).
                 Some(CallerThread::LogicBuild | CallerThread::LogicReload | CallerThread::MergeSuggest | CallerThread::Scope) | None => parse(name, arguments),
@@ -3059,6 +3070,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::sprite_bake::definitions())
     .chain(crate::elementa_tools::definitions())
     .chain(crate::shader_tools::definitions())
+    .chain(crate::asset_tools::definitions())
     .chain(std::iter::once(artifact_read_def()))
     .chain(mod_tool_defs())
     .collect()
@@ -3149,6 +3161,7 @@ pub fn check_token_capability(
             | "save_read"
             | "save_delete"
             | "model_export"
+            | "asset_export_ir"
             | "desync_trace"
             | "perf_capture"
             | "lex_export"

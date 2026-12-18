@@ -1,7 +1,7 @@
 //! Progressive-disclosure headless CLI verbs operating directly on [`specula_asset_ir::AssetIR`]:
-//! - `specula audit <asset.(glb|gltf|obj|stl)> [--profile universal|printable|starfield_ce2] [--md]`
+//! - `specula audit <asset.(glb|gltf|obj|stl|usda)> [--profile universal|printable|starfield_ce2] [--md]`
 //! - `specula sight <asset> --pass <turnaround|region_id|pose_strain|silhouette_diff|xray_clearance|symmetry_diff|topo_texel|socket_sweep|distance_strip> --out <dir> [--size 512] [--target <asset>]`
-//! - `specula export-ir <asset> --format <glb|gltf|obj|stl_bin|stl_ascii> --out <path> [--emit-manifest]`
+//! - `specula export-ir <asset> --format <glb|gltf|obj|stl_bin|stl_ascii|usda> --out <path> [--emit-manifest]`
 //!
 //! Runs strictly in the short command-line process before engine startup (zero GPU, zero window,
 //! zero engine thread). All file writes go through `crate::disk::book()` and all console output is
@@ -85,7 +85,7 @@ pub fn parse_audit_args(rest: &[String]) -> Result<AuditCliArgs, String> {
             _ => return Err("'specula audit' takes one asset file path".to_owned()),
         }
     }
-    let asset = asset.ok_or_else(|| "'specula audit' requires an asset path (<asset.(glb|gltf|obj|stl)>)".to_owned())?;
+    let asset = asset.ok_or_else(|| "'specula audit' requires an asset path (<asset.(glb|gltf|obj|stl|usda)>)".to_owned())?;
     Ok(AuditCliArgs { asset, profile, markdown })
 }
 
@@ -160,7 +160,7 @@ pub fn parse_sight_args(rest: &[String]) -> Result<SightCliArgs, String> {
     Ok(SightCliArgs { asset, pass, out, size, target })
 }
 
-/// Parses `specula export-ir <asset> --format <glb|gltf|obj|stl_bin|stl_ascii> --out <path> [--emit-manifest]`.
+/// Parses `specula export-ir <asset> --format <glb|gltf|obj|stl_bin|stl_ascii|usda> --out <path> [--emit-manifest]`.
 pub fn parse_export_ir_args(rest: &[String]) -> Result<ExportIrCliArgs, String> {
     let mut asset: Option<PathBuf> = None;
     let mut format: Option<String> = None;
@@ -178,11 +178,11 @@ pub fn parse_export_ir_args(rest: &[String]) -> Result<ExportIrCliArgs, String> 
                 let val = rest
                     .get(i + 1)
                     .filter(|v| !v.starts_with("--"))
-                    .ok_or("'--format' needs one of: glb, gltf, obj, stl_bin, stl_ascii")?;
+                    .ok_or("'--format' needs one of: glb, gltf, obj, stl_bin, stl_ascii, usda")?;
                 let lower = val.to_ascii_lowercase();
-                if !matches!(lower.as_str(), "glb" | "gltf" | "obj" | "stl" | "stl_bin" | "stl_ascii") {
+                if !matches!(lower.as_str(), "glb" | "gltf" | "obj" | "stl" | "stl_bin" | "stl_ascii" | "usda") {
                     return Err(format!(
-                        "unknown '--format' '{val}' (expected: glb, gltf, obj, stl_bin, stl_ascii)"
+                        "unknown '--format' '{val}' (expected: glb, gltf, obj, stl_bin, stl_ascii, usda)"
                     ));
                 }
                 format = Some(lower);
@@ -198,7 +198,7 @@ pub fn parse_export_ir_args(rest: &[String]) -> Result<ExportIrCliArgs, String> 
             }
             other if other.starts_with("--") => {
                 return Err(format!(
-                    "'{other}' is not a flag of 'specula export-ir' (takes: <asset>, --format glb|gltf|obj|stl_bin|stl_ascii, --out PATH, --emit-manifest)"
+                    "'{other}' is not a flag of 'specula export-ir' (takes: <asset>, --format glb|gltf|obj|stl_bin|stl_ascii|usda, --out PATH, --emit-manifest)"
                 ));
             }
             other if asset.is_none() => {
@@ -209,7 +209,7 @@ pub fn parse_export_ir_args(rest: &[String]) -> Result<ExportIrCliArgs, String> 
         }
     }
     let asset = asset.ok_or_else(|| "'specula export-ir' requires an input asset path".to_owned())?;
-    let format = format.ok_or_else(|| "'specula export-ir' requires --format <glb|gltf|obj|stl_bin|stl_ascii>".to_owned())?;
+    let format = format.ok_or_else(|| "'specula export-ir' requires --format <glb|gltf|obj|stl_bin|stl_ascii|usda>".to_owned())?;
     let out = out.ok_or_else(|| "'specula export-ir' requires --out <path>".to_owned())?;
     Ok(ExportIrCliArgs { asset, format, out, emit_manifest })
 }
@@ -320,6 +320,7 @@ pub fn run_export_ir(args: &ExportIrCliArgs) -> (i32, Json) {
         "obj" => ("obj", "obj"),
         "stl" | "stl_bin" => ("stl", "stl"),
         "stl_ascii" => ("stl_ascii", "stl"),
+        "usda" => ("usda", "usda"),
         other => return refusal("unsupported_format", format!("unsupported export format '{other}'")),
     };
 
@@ -421,7 +422,7 @@ pub fn run_export_ir(args: &ExportIrCliArgs) -> (i32, Json) {
     (0, out_json)
 }
 
-/// Loads any `.glb`, `.gltf`, `.obj`, or `.stl` file into a canonical [`AssetIR`], safely reading
+/// Loads any `.glb`, `.gltf`, `.obj`, `.stl`, or `.usda` file into a canonical [`AssetIR`], safely reading
 /// adjacent `.bin` / `.mtl` sidecars within `CodecLimits::default()`.
 pub fn load_asset_ir(path: &Path) -> Result<(AssetIR, Vec<CodecWarning>), String> {
     let limits = CodecLimits::default();
@@ -429,14 +430,15 @@ pub fn load_asset_ir(path: &Path) -> Result<(AssetIR, Vec<CodecWarning>), String
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
-        .ok_or_else(|| format!("{}: asset path must have an extension (.glb, .gltf, .obj, or .stl)", path.display()))?;
+        .ok_or_else(|| format!("{}: asset path must have an extension (.glb, .gltf, .obj, .stl, or .usda)", path.display()))?;
 
     let format_id = match ext.as_str() {
         "glb" => "glb",
         "gltf" => "gltf",
         "obj" => "obj",
         "stl" => "stl",
-        other => return Err(format!("{}: unsupported asset extension '.{other}' (expected .glb, .gltf, .obj, or .stl)", path.display())),
+        "usda" => "usda",
+        other => return Err(format!("{}: unsupported asset extension '.{other}' (expected .glb, .gltf, .obj, .stl, or .usda)", path.display())),
     };
 
     let primary = read_bounded(path, limits.max_input_bytes)?;
@@ -454,7 +456,7 @@ pub fn load_asset_ir(path: &Path) -> Result<(AssetIR, Vec<CodecWarning>), String
     Ok((asset, outcome.warnings))
 }
 
-fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut buf = Vec::new();
     f.take(max_bytes.saturating_add(1))
@@ -517,7 +519,7 @@ fn collect_sidecars(
     Ok(map)
 }
 
-fn project_ir_for_capabilities(
+pub(crate) fn project_ir_for_capabilities(
     src: &AssetIR,
     caps: &specula_asset_ir::FormatCapabilities,
 ) -> AssetIR {
@@ -535,9 +537,9 @@ fn project_ir_for_capabilities(
     copy
 }
 
-fn tolerance_for_format(codec_id: &str) -> FormatTolerance {
+pub(crate) fn tolerance_for_format(codec_id: &str) -> FormatTolerance {
     match codec_id {
-        "glb" | "gltf" => FormatTolerance::strict(),
+        "glb" | "gltf" | "usda" => FormatTolerance::strict(),
         "obj" => FormatTolerance {
             max_vertex_count_delta: usize::MAX,
             max_triangle_count_delta: 0,

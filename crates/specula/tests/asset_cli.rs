@@ -240,3 +240,74 @@ fn cli_export_ir_converts_runs_roundtrip_gate_and_emits_manifest() {
     let bj = Json::parse(String::from_utf8_lossy(&bad.stdout).trim()).unwrap();
     assert_eq!(bj.get("error").and_then(Json::as_str), Some("usage"));
 }
+
+#[test]
+fn cli_usda_roundtrip_export_audit_and_sight() {
+    let tmp = TempDir::new("usda-roundtrip");
+    let glb = sample_box_glb(tmp.path(), "usd_box");
+    let usda_out = tmp.path().join("converted").join("usd_box.usda");
+    let manifest_out = tmp.path().join("converted").join("usd_box.manifest.json");
+
+    // 1. Export GLB -> USDA with manifest and strict round-trip gate.
+    let exp = Command::new(specula_bin())
+        .arg("export-ir")
+        .arg(&glb)
+        .args(["--format", "usda", "--out"])
+        .arg(&usda_out)
+        .arg("--emit-manifest")
+        .output()
+        .expect("run specula export-ir usda");
+    assert!(
+        exp.status.success(),
+        "export-ir usda failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&exp.stdout),
+        String::from_utf8_lossy(&exp.stderr)
+    );
+    let ej = Json::parse(String::from_utf8_lossy(&exp.stdout).trim()).expect("export json");
+    assert_eq!(ej.get("ok").and_then(Json::as_bool), Some(true));
+    assert_eq!(ej.get("format").and_then(Json::as_str), Some("usda"));
+    assert_eq!(ej.get("roundtrip").and_then(|r| r.get("passed")).and_then(Json::as_bool), Some(true));
+    assert!(usda_out.is_file(), "usda file written");
+    assert!(manifest_out.is_file(), "manifest sidecar written");
+    let usda_text = std::fs::read_to_string(&usda_out).expect("read usda");
+    assert!(usda_text.starts_with("#usda 1.0\n"), "unexpected header");
+
+    // 2. Audit the exported .usda directly.
+    let aud = Command::new(specula_bin())
+        .arg("audit")
+        .arg(&usda_out)
+        .args(["--profile", "printable"])
+        .output()
+        .expect("run specula audit usda");
+    assert!(
+        aud.status.success(),
+        "audit usda failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&aud.stdout),
+        String::from_utf8_lossy(&aud.stderr)
+    );
+    let aj = Json::parse(String::from_utf8_lossy(&aud.stdout).trim()).expect("audit json");
+    assert_eq!(aj.get("passed").and_then(Json::as_bool), Some(true));
+
+    // 3. Sight turnaround render on the exported .usda.
+    let sight_dir = tmp.path().join("renders");
+    let sight = Command::new(specula_bin())
+        .arg("sight")
+        .arg(&usda_out)
+        .args(["--pass", "turnaround", "--out"])
+        .arg(&sight_dir)
+        .args(["--size", "128"])
+        .output()
+        .expect("run specula sight usda");
+    assert!(
+        sight.status.success(),
+        "sight usda failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&sight.stdout),
+        String::from_utf8_lossy(&sight.stderr)
+    );
+    let sj = Json::parse(String::from_utf8_lossy(&sight.stdout).trim()).expect("sight json");
+    assert_eq!(sj.get("ok").and_then(Json::as_bool), Some(true));
+    assert_eq!(sj.get("pass").and_then(Json::as_str), Some("turnaround"));
+    let png_bytes = std::fs::read(sight_dir.join("turnaround.png")).expect("read turnaround.png");
+    let decoded = png::decode(&png_bytes).expect("decode turnaround.png");
+    assert!(decoded.width >= 64 && decoded.height >= 64);
+}

@@ -1026,6 +1026,8 @@ pub fn access(tool: &str) -> Option<Access> {
         "exemplar_take" => World("project"),
         "shader_schema" | "shader_list" | "shader_check" => ReadOnly,
         "shader_reload" => World("project"),
+        "asset_audit" | "asset_sight" => ReadOnly,
+        "asset_export_ir" => World("project"),
         _ => return None,
     })
 }
