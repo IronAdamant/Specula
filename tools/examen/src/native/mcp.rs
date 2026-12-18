@@ -610,6 +610,10 @@ impl ProcEngine {
         })
     }
 
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn mcp(&self, client_name: &str) -> Result<Mcp, String> {
         Mcp::connect(&url_for(self.port), client_name, true, Some("all"))
     }

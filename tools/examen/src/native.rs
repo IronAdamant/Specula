@@ -21,20 +21,24 @@ use specula_core::Json;
 
 use crate::run::{said, stop_tree};
 
+mod authority;
 mod determinism;
 mod disk;
 mod entity_refs;
 mod export;
 mod form;
+mod inputguard;
 mod launch;
 mod light;
 mod mcp;
+mod review;
 mod roundtrip;
 mod save;
 mod search;
 mod sprite;
 mod toolscope;
 mod trace;
+mod world_load;
 
 /// One native check.
 pub struct Check {
@@ -116,6 +120,26 @@ pub const CHECKS: &[Check] = &[
         name: "entity_identity_check",
         about: "stable entity identity end to end: rename/undo/reparent/batch/delete follow, probe 8 across save_read, 8192-entry throughput and allocation parity, 30 concurrent rename races, and zero-stall windowed batches (docs/design/EDITOR.md)",
         run: entity_refs::entity_refs_check,
+    },
+    Check {
+        name: "authority_drill_check",
+        about: "authority drill: roles, reserved/look-alike names, grant binding, input monitor, every owned tool probed cross-agent, mount race, recorded results SHA-256 forgery proof and unnamed engine overwrite rules (docs/design/AUTHORITY.md)",
+        run: authority::authority_drill,
+    },
+    Check {
+        name: "input_guard_check",
+        about: "input-integrity monitor: lead alert/allowance, builder freeze & claim release, swarm pause, toast edge pixels, lead-never-frozen alerts and headless no-grants rules (docs/design/SECURITY.md)",
+        run: inputguard::inputguard_check,
+    },
+    Check {
+        name: "review_queue_check",
+        about: "review queue end to end: task_plan by_role, contact sheets, critiques/rework, review screen focus & F9, batch promote/claim refusal, revert, three-way merges and reload safety (docs/design/REVIEW.md)",
+        run: review::review_check,
+    },
+    Check {
+        name: "world_load_guard_check",
+        about: "world_load and live Lex runs: playtest_running refusal, stopped runs and removed /lex_live entities, restart recovery and lex_live replay checkpoint hashing",
+        run: world_load::world_load_check,
     },
 ];
 

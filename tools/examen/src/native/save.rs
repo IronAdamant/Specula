@@ -179,6 +179,42 @@ fn write_game_bomb(src: &Path, dst: &Path, mib: usize) -> Result<usize, String> 
     Ok(built.len())
 }
 
+pub fn start_live(m: &mut Mcp) -> Result<(), String> {
+    m.json("lex_import", Json::obj([("set", Json::from("save_live")), ("document", live_set())]))?;
+    m.json(
+        "lex_live",
+        Json::obj([
+            ("action", Json::from("start")),
+            ("set", Json::from("save_live")),
+            ("seed", Json::Num(3.0)),
+            ("input", Json::from("controls")),
+            (
+                "present",
+                Json::arr([
+                    Json::obj([
+                        ("tags", Json::arr([Json::from("enemy")])),
+                        ("spawn", Json::obj([("shape", Json::from("sphere")), ("scale", Json::arr([0.4, 0.4, 0.4].into_iter().map(Json::Num)))])),
+                    ]),
+                    Json::obj([
+                        ("tags", Json::arr([Json::from("tower")])),
+                        ("spawn", Json::obj([("shape", Json::from("cube"))])),
+                    ]),
+                ]),
+            ),
+        ]),
+    )?;
+    m.json(
+        "lex_live",
+        Json::obj([
+            ("action", Json::from("command")),
+            ("set", Json::from("save_live")),
+            ("command", Json::from("build")),
+            ("args", Json::obj([("at", Json::from("a"))])),
+        ]),
+    )?;
+    Ok(())
+}
+
 fn live_set() -> Json {
     Json::parse(
         r#"{"lex":1,"name":"save_live","tick_hz":30,"items":{
@@ -481,38 +517,7 @@ pub fn save_check(cx: &mut Cx) -> Result<String, String> {
             ml.json("logic_build", Json::obj([("path", Json::from("games/ambulo"))]))?;
             ml.close();
 
-            a.json("lex_import", Json::obj([("set", Json::from("save_live")), ("document", live_set())]))?;
-            a.json(
-                "lex_live",
-                Json::obj([
-                    ("action", Json::from("start")),
-                    ("set", Json::from("save_live")),
-                    ("seed", Json::Num(3.0)),
-                    ("input", Json::from("controls")),
-                    (
-                        "present",
-                        Json::arr([
-                            Json::obj([
-                                ("tags", Json::arr([Json::from("enemy")])),
-                                ("spawn", Json::obj([("shape", Json::from("sphere")), ("scale", Json::arr([0.4, 0.4, 0.4].into_iter().map(Json::Num)))])),
-                            ]),
-                            Json::obj([
-                                ("tags", Json::arr([Json::from("tower")])),
-                                ("spawn", Json::obj([("shape", Json::from("cube"))])),
-                            ]),
-                        ]),
-                    ),
-                ]),
-            )?;
-            a.json(
-                "lex_live",
-                Json::obj([
-                    ("action", Json::from("command")),
-                    ("set", Json::from("save_live")),
-                    ("command", Json::from("build")),
-                    ("args", Json::obj([("at", Json::from("a"))])),
-                ]),
-            )?;
+            start_live(&mut a)?;
             a.json(
                 "logic_input",
                 Json::obj([

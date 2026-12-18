@@ -77,6 +77,13 @@ const NOT_CHECKS: &[&str] = &[
     "save_check.py",
     "determinism_check.py",
     "entity_refs_check.py",
+    // Ported (M6 part 12 batch 3, 2026-12-19): native Rust checks run in `tools/examen/src/native/`.
+    // These files stay because docs/ and gallery entries cite them (and until specula_platform::probe
+    // exposes mouse-click posting + GetWindowTextW for the synthetic click/title probes).
+    "authority_drill.py",
+    "inputguard_check.py",
+    "review_check.py",
+    "world_load_check.py",
 ];
 
 /// What a check needs beyond its defaults (each list is one run of the script). `{port}` is the
