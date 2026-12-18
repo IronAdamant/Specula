@@ -81,9 +81,12 @@ Read [HANDOFF.md](HANDOFF.md) first.
     engine results.
 16. **Rust only, and one Rust version** (owner, 2026-11-16: "The only programming language used here should be
     Rust").
-    - **No new Python, shell or PowerShell.** A new check or tool is Rust, in `tools/examen`. The scripts in
-      `scripts/` are being ported there and go when their ports are proved (ROADMAP M6, "The repository's own
-      tooling in Rust"). Data (JSON, TOML, CI's workflow files) is not a programming language.
+    - **No new Python, shell or PowerShell.** New repository tools are Rust in `tools/examen` (gate, CI, and
+      live checks) or `tools/tabula` (`specula-tabula`, accepted 2026-12-19 as a second workspace tool crate
+      for offline mesh/reference analysis and table tracing so the gate does not compile model crates). The
+      scripts in `scripts/` are being ported to `tools/examen` and go when their ports are proved (ROADMAP M6,
+      "The repository's own tooling in Rust"). Data (JSON, TOML, CI's workflow files) is not a programming
+      language.
     - **The Rust version is pinned** in `rust-toolchain.toml`. It is the declared minimum (`rust-version`), CI
       installs it by number, and a test holds the three together. rustup reads the file in this checkout, so
       run cargo here with no `RUSTUP_TOOLCHAIN` and no `+toolchain`; **never change a machine's default
