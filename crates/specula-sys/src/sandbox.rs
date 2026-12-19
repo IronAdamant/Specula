@@ -795,15 +795,26 @@ mod windows {
     }
 
     /// Builds a minimal UTF-16 double-NUL-terminated environment block containing only
-    /// `SystemRoot` and `WINDIR` so parent process secrets never leak into sandboxed children.
+    /// standard OS paths (`LOCALAPPDATA`, `SystemRoot`, `TEMP`, `TMP`, `WINDIR`, sorted
+    /// alphabetically per `CreateProcessW` rules) so parent process secrets never leak into
+    /// sandboxed children while Windows `BasepAppContainerEnvironmentExtension` can redirect
+    /// AppContainer profile paths without failing with `ERROR_ENVVAR_NOT_FOUND` (203).
     fn build_minimal_env_block() -> Vec<u16> {
         let sys_root = std::env::var("SystemRoot")
             .ok()
             .filter(|v| !v.is_empty() && !v.contains('\0'))
             .unwrap_or_else(|| "C:\\Windows".to_owned());
+        let neutral_temp = format!("{sys_root}\\Temp");
+        let entries = [
+            ("LOCALAPPDATA", neutral_temp.as_str()),
+            ("SystemRoot", sys_root.as_str()),
+            ("TEMP", neutral_temp.as_str()),
+            ("TMP", neutral_temp.as_str()),
+            ("WINDIR", sys_root.as_str()),
+        ];
         let mut block = Vec::new();
-        for key in ["SystemRoot", "WINDIR"] {
-            block.extend(format!("{key}={sys_root}").encode_utf16());
+        for (key, val) in entries {
+            block.extend(format!("{key}={val}").encode_utf16());
             block.push(0);
         }
         block.push(0);
@@ -1857,5 +1868,43 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn appcontainer_spawns_with_minimal_env_block_and_strips_parent_secrets() {
+        let parent_already_low_il = std::process::Command::new("whoami")
+            .arg("/groups")
+            .output()
+            .ok()
+            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("S-1-16-4096"));
+        if parent_already_low_il {
+            return;
+        }
+        const SECRET_KEY: &str = "SPECULA_AC_SECRET_TEST";
+        const SECRET_VAL: &str = "must_not_enter_ac_7e3b1c";
+        std::env::set_var(SECRET_KEY, SECRET_VAL);
+
+        let mut child = SandboxedChild::spawn(
+            &system_cmd(),
+            &["/C".into(), "echo".into(), format!("ok:%{SECRET_KEY}%")],
+            None,
+            &SandboxConfig {
+                memory_bytes: 64 * 1024 * 1024,
+                max_processes: 1,
+                ui_restrictions: true,
+                require_appcontainer: true,
+                prefer_restricted_token: false,
+                profile_name: "Specula.ModHost.Test".into(),
+            },
+        )
+        .expect("require_appcontainer=true must succeed with minimal env block");
+        assert_eq!(child.isolation(), IsolationLevel::AppContainer);
+        let mut out = String::new();
+        child.take_stdout().unwrap().read_to_string(&mut out).unwrap();
+        let code = child.wait().expect("wait appcontainer child");
+        assert_eq!(code, 0, "stdout={out:?}");
+        assert!(out.contains("ok:"), "stdout={out:?}");
+        assert!(!out.contains(SECRET_VAL), "parent secret leaked into AppContainer: {out:?}");
     }
 }
