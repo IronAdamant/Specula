@@ -1619,8 +1619,10 @@ impl Ctx<'_> {
                 // (Its form was given up, or nearly: no check is answered on half the facts.)
                 return Err(error("timed_out", "the subjects' facts weren't measured in time; call again with fewer subjects"));
             }
-            // A glTF base-colour texture paints what its vertex colours don't say.
-            facts.textured = built.materials.values().any(|m| m.base.is_some());
+            // A glTF base-colour texture paints what its vertex colours don't say; populate
+            // per-material flags too so mixed-material models evaluate `envelope_render_tier`
+            // accurately.
+            apply_material_textures(&mut facts, &built);
             if let Some(l) = &s.label {
                 facts.subject = l.clone();
             }
@@ -3000,6 +3002,15 @@ fn is_texture_graph(path: &Path) -> bool {
     std::fs::read_to_string(path).ok().and_then(|t| Json::parse(&t).ok()).is_some_and(|j| j.get("texgraph").is_some())
 }
 
+/// Populates asset-level and per-material `textured` flags on `facts` from `built`'s decoded
+/// glTF PBR material map so mixed-material assets evaluate `envelope_render_tier` accurately.
+fn apply_material_textures(facts: &mut AssetFacts, built: &models::Built) {
+    facts.textured = built.materials.values().any(|m| m.base.is_some());
+    for m in &mut facts.materials {
+        m.textured = built.materials.get(&m.name).is_some_and(|bm| bm.base.is_some());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3142,5 +3153,66 @@ mod tests {
         assert_eq!(sheet[((9 * 10 + 9) * 4) as usize], 255);
         let m = Mask { w: 2, h: 1, on: vec![true, false] };
         assert_eq!(mask_rgba(&m)[0], 16);
+    }
+
+    #[test]
+    fn mixed_material_textures_populate_per_material_textured_flag_for_render_tier() {
+        let style = specula_model::Style::parse(
+            r##"{
+                "materials": {
+                    "painted": { "color": "#8899aa" },
+                    "raw": { "color": "#554433" }
+                }
+            }"##,
+        )
+        .unwrap();
+        let model = specula_model::build(
+            r#"{
+                "recipe": 1, "name": "mixed",
+                "parts": [
+                    { "name": "a", "material": "painted", "shape": { "op": "box", "size": [0.5, 0.5, 0.5] } },
+                    { "name": "b", "material": "raw", "shape": { "op": "box", "size": [0.5, 0.5, 0.5] }, "ops": [{ "op": "move", "by": [1.0, 0.0, 0.0] }] }
+                ]
+            }"#,
+            &specula_model::BuildParams::new(&style),
+        )
+        .unwrap();
+        let mut materials = BTreeMap::new();
+        materials.insert("painted".to_owned(), models::PartMaterial { base: Some(0), ..Default::default() });
+        materials.insert("raw".to_owned(), models::PartMaterial { base: None, ..Default::default() });
+        let built = models::Built {
+            id: 1,
+            model,
+            content: 1,
+            build_ms: 0.0,
+            style: PathBuf::new(),
+            anims: None,
+            anim_note: None,
+            textures: Vec::new(),
+            materials,
+            warnings: Vec::new(),
+        };
+        let mut facts = AssetFacts::from_model(&built.model, None, Some("mixed"), &[], 0);
+        apply_material_textures(&mut facts, &built);
+        assert!(facts.textured);
+        let painted = facts.materials.iter().find(|m| m.name == "painted").expect("painted");
+        let raw = facts.materials.iter().find(|m| m.name == "raw").expect("raw");
+        assert!(painted.textured, "textured material must be marked textured");
+        assert!(!raw.textured, "untextured material must stay untextured");
+        let rules = specula_studio::rules::StyleRules::parse(
+            r#"
+[envelope]
+render_tier = ["gltf_textured"]
+"#,
+            "test",
+            &|_| None,
+        )
+        .unwrap();
+        let report = specula_studio::check::check(&facts, &rules, &specula_studio::palette::Palette::default());
+        assert!(
+            report.findings.iter().any(|f| f.check == "envelope_render_tier"),
+            "mixed-material model with untextured material must trigger envelope_render_tier: {:?}",
+            report.findings
+        );
     }
 }

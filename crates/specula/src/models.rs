@@ -4312,6 +4312,7 @@ pub const SECONDARY_PREROLL_STEPS: usize = 24;
 pub const SECONDARY_FIXED_DT: f32 = 1.0 / 60.0;
 
 /// Presentation-only per-entity [`specula_anim::secondary::SecondaryChainSolver`] state.
+#[derive(Clone)]
 struct EntitySecondary {
     build: u64,
     solver: specula_anim::secondary::SecondaryChainSolver,
@@ -5631,9 +5632,103 @@ impl GpuModels {
         }
     }
 
+    /// Maximum transitive hops walked by [`GpuModels::ensure_host_skin`] (guards against deep chains).
+    const MAX_SKIN_HOST_DEPTH: usize = 8;
+
+    /// Resolves a garment entity's skin palette from an already-evaluated `host_fs`, validating
+    /// rig prefix compatibility, recording an aliased [`FrameSkin`] for zero-copy garments so
+    /// downstream multi-hop garments (`C -> B -> A`) can chain off it, or simulating appended
+    /// garment secondary chains into a garment-owned palette.
+    fn resolve_garment_skin_from_host(
+        &self,
+        entity_id: u64,
+        build_id: u64,
+        model: &GpuModel,
+        to_world: Affine,
+        host_fs: &FrameSkin,
+    ) -> Option<u32> {
+        let garment_skel = self
+            .set_of(build_id, model)
+            .map(|s| Arc::new(s.skeleton.clone()))
+            .or_else(|| self.anim.borrow().rig_skels.get(&build_id).cloned())?;
+        let is_chain_bone = |bi: usize| {
+            model.secondary_chains.iter().any(|c| c.bones.iter().any(|&cb| usize::from(cb) == bi))
+        };
+        let max_common = garment_skel.len().min(host_fs.skel.len());
+        let mut prefix_len = 0usize;
+        while prefix_len < max_common
+            && !is_chain_bone(prefix_len)
+            && garment_skel.names[prefix_len] == host_fs.skel.names[prefix_len]
+            && garment_skel.parents[prefix_len] == host_fs.skel.parents[prefix_len]
+        {
+            prefix_len += 1;
+        }
+        if model.secondary_chains.is_empty() && prefix_len == garment_skel.len() {
+            // Exact compatible rig without garment chains: safe zero-copy alias of host palette,
+            // recorded in `frame_skins` so multi-hop chains (`C -> B -> A`) can resolve through `B`.
+            let mut pose = garment_skel.rest_pose();
+            for i in 0..prefix_len.min(host_fs.pose.local.len()) {
+                pose.local[i] = host_fs.pose.local[i];
+            }
+            self.anim.borrow_mut().frame_skins.insert(
+                entity_id,
+                FrameSkin { first: host_fs.first, skel: garment_skel, pose },
+            );
+            Some(host_fs.first)
+        } else if !model.secondary_chains.is_empty()
+            && prefix_len > 0
+            && (prefix_len..garment_skel.len()).all(is_chain_bone)
+        {
+            // Garment has appended secondary chain bones: build a garment-owned palette
+            // copying host bones `0..prefix_len` and simulating chains `prefix_len..garment_len`
+            // driven by the host's posed anchor bones.
+            let mut base = garment_skel.rest_pose();
+            for i in 0..prefix_len.min(host_fs.pose.local.len()) {
+                base.local[i] = host_fs.pose.local[i];
+            }
+            let mut a = self.anim.borrow_mut();
+            if !a.apply_secondary_if_present(entity_id, build_id, &garment_skel, &model.secondary_chains, to_world, Some(&base)) {
+                let AnimFrame { model: m_buf, skin: s_buf, last_pose, .. } = &mut *a;
+                last_pose.local.clone_from(&base.local);
+                garment_skel.model_space(&base, m_buf);
+                garment_skel.skin_matrices(m_buf, s_buf);
+            }
+            let host_start = host_fs.first as usize;
+            let host_end = host_start.saturating_add(prefix_len);
+            let first = a.bones.len() as u32;
+            if host_end <= a.bones.len() && a.skin.len() == garment_skel.len() {
+                let host_prefix: Vec<[f32; 16]> = a.bones[host_start..host_end].to_vec();
+                let tail_bones: Vec<[f32; 16]> = a.skin[prefix_len..].iter().map(Affine::to_cols_array).collect();
+                a.bones.extend(host_prefix);
+                a.bones.extend(tail_bones);
+            } else {
+                let all_bones: Vec<[f32; 16]> = a.skin.iter().map(Affine::to_cols_array).collect();
+                a.bones.extend(all_bones);
+            }
+            let committed_pose = if a.last_pose.local.len() == garment_skel.len() {
+                a.last_pose.clone()
+            } else {
+                base
+            };
+            a.frame_skins.insert(entity_id, FrameSkin { first, skel: garment_skel, pose: committed_pose });
+            Some(first)
+        } else {
+            // Incompatible rig or bone-count mismatch: fall back cleanly (never OOB read!).
+            None
+        }
+    }
+
     /// Ensures `host_id` has its posed bone palette written into `frame_skins` before a separate
-    /// garment entity (`skin_host: Some(host_id)`) draws, even when the garment has a lower entity id.
+    /// garment entity (`skin_host: Some(host_id)`) draws, even when the garment has a lower entity
+    /// id or chains through intermediate garments (`C -> B -> A`, bounded to 8 hops).
     pub fn ensure_host_skin(&self, world: &World, host_id: u64) -> Option<u32> {
+        self.ensure_host_skin_depth(world, host_id, 0)
+    }
+
+    fn ensure_host_skin_depth(&self, world: &World, host_id: u64, depth: usize) -> Option<u32> {
+        if depth > Self::MAX_SKIN_HOST_DEPTH {
+            return None;
+        }
         if let Some(first) = self.frame_skin_of(host_id) {
             return Some(first);
         }
@@ -5647,6 +5742,14 @@ impl GpuModels {
             .map(|(w, _)| *w)
             .unwrap_or_else(|| host.model());
         let to_world = affine_of(&world_mat);
+        if let Some(parent_host_id) = host.skin_host {
+            if parent_host_id == host_id {
+                return None;
+            }
+            self.ensure_host_skin_depth(world, parent_host_id, depth + 1)?;
+            let parent_fs = self.anim.borrow().frame_skins.get(&parent_host_id).cloned()?;
+            return self.resolve_garment_skin_from_host(host_id, id, model, to_world, &parent_fs);
+        }
         let solved_pose = self
             .anim
             .borrow()
@@ -5751,6 +5854,8 @@ impl GpuModels {
         let (id, model) = self.model_of(e)?;
         let mut a = self.anim.borrow_mut();
         let saved = a.time;
+        let isolate_secondary = time_s.to_bits() != saved.to_bits();
+        let saved_secondary = isolate_secondary.then(|| a.secondary.get(&e.id).cloned());
         a.time = time_s;
         let to_world = affine_of(&e.model());
         let result = if let Some(set) = self.set_of(id, model) {
@@ -5772,6 +5877,16 @@ impl GpuModels {
             None
         };
         a.time = saved;
+        if let Some(prev) = saved_secondary {
+            match prev {
+                Some(s) => {
+                    a.secondary.insert(e.id, s);
+                }
+                None => {
+                    a.secondary.remove(&e.id);
+                }
+            }
+        }
         result
     }
 
@@ -5782,6 +5897,8 @@ impl GpuModels {
         let (id, model) = self.model_of(e)?;
         let mut a = self.anim.borrow_mut();
         let saved = a.time;
+        let isolate_secondary = time_s.to_bits() != saved.to_bits();
+        let saved_secondary = isolate_secondary.then(|| a.secondary.get(&e.id).cloned());
         a.time = time_s;
         let world = e.model();
         let to_world = affine_of(&world);
@@ -5808,6 +5925,16 @@ impl GpuModels {
             None
         };
         a.time = saved;
+        if let Some(prev) = saved_secondary {
+            match prev {
+                Some(s) => {
+                    a.secondary.insert(e.id, s);
+                }
+                None => {
+                    a.secondary.remove(&e.id);
+                }
+            }
+        }
         out
     }
 
@@ -5999,74 +6126,26 @@ impl GpuModels {
         let mut posed = None;
         let skin = if let Some(first) = skin_override {
             let ok = match entity_skel() {
-                Some(sk) => self.anim.borrow().bones.len() >= (first as usize).saturating_add(sk.len()),
+                Some(sk) => {
+                    let a = self.anim.borrow();
+                    a.frame_skins.values().any(|fs| {
+                        fs.first == first
+                            && sk.len() <= fs.skel.len()
+                            && a.bones.len() >= (first as usize).saturating_add(sk.len())
+                            && (0..sk.len()).all(|i| sk.names[i] == fs.skel.names[i] && sk.parents[i] == fs.skel.parents[i])
+                    })
+                }
                 None => false,
             };
             ok.then_some(first)
         } else if let Some(first) = existing_skin {
             Some(first)
         } else if let Some(host_fs) = host_fs {
-            if let Some(garment_skel) = entity_skel() {
-                let is_chain_bone = |bi: usize| {
-                    model.secondary_chains.iter().any(|c| c.bones.iter().any(|&cb| usize::from(cb) == bi))
-                };
-                let max_common = garment_skel.len().min(host_fs.skel.len());
-                let mut prefix_len = 0usize;
-                while prefix_len < max_common
-                    && !is_chain_bone(prefix_len)
-                    && garment_skel.names[prefix_len] == host_fs.skel.names[prefix_len]
-                    && garment_skel.parents[prefix_len] == host_fs.skel.parents[prefix_len]
-                {
-                    prefix_len += 1;
-                }
-                if model.secondary_chains.is_empty() && prefix_len == garment_skel.len() {
-                    // Exact compatible rig without garment chains: safe zero-copy alias of host palette.
-                    Some(host_fs.first)
-                } else if !model.secondary_chains.is_empty()
-                    && prefix_len > 0
-                    && (prefix_len..garment_skel.len()).all(is_chain_bone)
-                {
-                    // Garment has appended secondary chain bones: build a garment-owned palette
-                    // copying host bones `0..prefix_len` and simulating chains `prefix_len..garment_len`
-                    // driven by the host's posed anchor bones.
-                    let mut base = garment_skel.rest_pose();
-                    for i in 0..prefix_len.min(host_fs.pose.local.len()) {
-                        base.local[i] = host_fs.pose.local[i];
-                    }
-                    let mut a = self.anim.borrow_mut();
-                    if !a.apply_secondary_if_present(m.id, id, &garment_skel, &model.secondary_chains, to_world, Some(&base)) {
-                        let AnimFrame { model: m_buf, skin: s_buf, last_pose, .. } = &mut *a;
-                        last_pose.local.clone_from(&base.local);
-                        garment_skel.model_space(&base, m_buf);
-                        garment_skel.skin_matrices(m_buf, s_buf);
-                    }
-                    let host_start = host_fs.first as usize;
-                    let host_end = host_start.saturating_add(prefix_len);
-                    let first = a.bones.len() as u32;
-                    if host_end <= a.bones.len() && a.skin.len() == garment_skel.len() {
-                        let host_prefix: Vec<[f32; 16]> = a.bones[host_start..host_end].to_vec();
-                        let tail_bones: Vec<[f32; 16]> = a.skin[prefix_len..].iter().map(Affine::to_cols_array).collect();
-                        a.bones.extend(host_prefix);
-                        a.bones.extend(tail_bones);
-                    } else {
-                        let all_bones: Vec<[f32; 16]> = a.skin.iter().map(Affine::to_cols_array).collect();
-                        a.bones.extend(all_bones);
-                    }
-                    let committed_pose = if a.last_pose.local.len() == garment_skel.len() {
-                        a.last_pose.clone()
-                    } else {
-                        base
-                    };
-                    a.frame_skins.insert(m.id, FrameSkin { first, skel: garment_skel, pose: committed_pose });
-                    posed = Some(a);
-                    Some(first)
-                } else {
-                    // Incompatible rig or bone-count mismatch: fall back cleanly (never OOB read!).
-                    None
-                }
-            } else {
-                None
+            let first = self.resolve_garment_skin_from_host(m.id, id, model, to_world, &host_fs);
+            if first.is_some() && !model.secondary_chains.is_empty() {
+                posed = Some(self.anim.borrow_mut());
             }
+            first
         } else if let Some(ipose) = solved_pose {
             let skel = entity_skel();
             if let Some(skel) = skel {
@@ -9563,6 +9642,126 @@ mod tests {
             (cloak_off as usize) + cloak_skel.len(),
             bones.len()
         );
+
+        // Pass 4 #13b: `skin_override` on a mismatched rig must be rejected (never read adjacent bones),
+        // while a compatible rig passes.
+        gm.begin_frame(1.2);
+        gm.draw_model(&d_host, None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut Vec::new());
+        let host_off2 = gm.frame_skin_of(100).expect("host skin committed");
+        let mut wolf_override_draws = Vec::new();
+        gm.draw_model_with_overrides(
+            &ModelDraw { skin_host: None, ..d_wolf_bad },
+            None,
+            0,
+            Some(host_off2),
+            Vec3::new(0.0, 1.0, 3.0),
+            50.0,
+            1080,
+            &mut LodChoice::Fixed(0),
+            &mut LodStats::default(),
+            &mut wolf_override_draws,
+        );
+        assert!(
+            wolf_override_draws.iter().all(|d| d.skin.is_none()),
+            "skin_override must validate rig compatibility and reject mismatched alien rig"
+        );
+        let mut compat_override_draws = Vec::new();
+        gm.draw_model_with_overrides(
+            &ModelDraw { id: 103, handle: Some(0), world: Mat4::IDENTITY, cols: Mat4::IDENTITY.to_cols_array(), stretch: 1.0, scale: 1.0, color: [1.0; 3], hidden_zones: 0, skin_host: None },
+            None,
+            0,
+            Some(host_off2),
+            Vec3::new(0.0, 1.0, 3.0),
+            50.0,
+            1080,
+            &mut LodChoice::Fixed(0),
+            &mut LodStats::default(),
+            &mut compat_override_draws,
+        );
+        assert!(compat_override_draws.iter().all(|d| d.skin == Some(host_off2)));
+
+        // Pass 4 #13a: multi-hop `skin_host` (`C -> B -> A`) resolves transitively via `ensure_host_skin`
+        // and records aliased `FrameSkin` for `B` so `C` draws skinned instead of bind pose!
+        let bare_tunic = build(
+            r#"{
+                "recipe": 1, "name": "tunic_alias",
+                "rig": { "homo": { "sex": "female", "stature": 1.65 } },
+                "parts": [
+                    { "name": "tunic", "material": "cloth", "shape": { "op": "garment", "preset": "tunic", "sex": "female", "stature": 1.65 } }
+                ]
+            }"#,
+            &BuildParams::new(&style),
+        )
+        .unwrap();
+        let tunic_skel = Arc::new(Skeleton::from_rig(bare_tunic.rig.as_ref().unwrap()).unwrap());
+        assert!(bare_tunic.extras.secondary_chains.is_empty());
+        gm.uploaded.insert(23, upload(&mut gpu, &mk_built(23, bare_tunic)).ok().expect("upload tunic"));
+        gm.by_handle.push(Some(23)); // handle 3
+        gm.anim.get_mut().rig_skels.insert(23, Arc::clone(&tunic_skel));
+
+        let mut world = World::default();
+        world.set_model_source(Some(Arc::new(StubHandles(BTreeMap::from([
+            ("recipes/a.json".to_owned(), 0u32),
+            ("recipes/b.json".to_owned(), 3u32),
+            ("recipes/c.json".to_owned(), 3u32),
+        ])))));
+        let mut s_a = crate::world::SpawnSpec::model(crate::world::ModelSpec::new("recipes/a.json"));
+        s_a.name = Some("a_host".into());
+        let id_a = world.spawn(s_a, "t").unwrap().id;
+        let mut s_b = crate::world::SpawnSpec::model(crate::world::ModelSpec::new("recipes/b.json"));
+        s_b.name = Some("b_mid".into());
+        s_b.skin_host = Some(id_a);
+        let id_b = world.spawn(s_b, "t").unwrap().id;
+        let mut s_c = crate::world::SpawnSpec::model(crate::world::ModelSpec::new("recipes/c.json"));
+        s_c.name = Some("c_outer".into());
+        s_c.skin_host = Some(id_b);
+        let id_c = world.spawn(s_c, "t").unwrap().id;
+
+        gm.begin_frame(1.4);
+        let mid_off = gm.ensure_host_skin(&world, id_b).expect("ensure_host_skin must walk B -> A transitively");
+        assert_eq!(gm.frame_skin_of(id_a), Some(mid_off));
+        assert_eq!(gm.frame_skin_of(id_b), Some(mid_off), "aliased B must record FrameSkin for downstream C");
+        let mut c_draws = Vec::new();
+        gm.draw_model(
+            &ModelDraw::of(world.get(id_c).unwrap()),
+            None,
+            Vec3::new(0.0, 1.0, 3.0),
+            50.0,
+            1080,
+            &mut LodChoice::Fixed(0),
+            &mut LodStats::default(),
+            &mut c_draws,
+        );
+        assert!(c_draws.iter().all(|d| d.skin == Some(mid_off)), "C -> B -> A must render skinned with A's palette");
+
+        // Pass 4 #13c: read-only `bone_transforms` and `bone_positions` at a different `time_s` must
+        // NOT corrupt live `EntitySecondary` state (last_time, acc, state_sig, last_rots stay intact).
+        let ent_a = world.get(id_a).unwrap().clone();
+        gm.begin_frame(2.0);
+        gm.draw_model(&ModelDraw::of(&ent_a), None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut Vec::new());
+        gm.begin_frame(2.0 + 1.0 / 60.0);
+        gm.draw_model(&ModelDraw::of(&ent_a), None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut Vec::new());
+        let before_sec = gm.anim.borrow().secondary.get(&id_a).cloned().expect("live secondary state");
+        let _ = gm.bone_transforms(&ent_a, 9.75);
+        let _ = gm.bone_positions(&ent_a, 0.25);
+        let after_sec = gm.anim.borrow().secondary.get(&id_a).cloned().expect("live secondary preserved");
+        assert_eq!(before_sec.last_time.to_bits(), after_sec.last_time.to_bits(), "query must not alter live last_time");
+        assert_eq!(before_sec.acc.to_bits(), after_sec.acc.to_bits(), "query must not alter live acc");
+        assert_eq!(before_sec.state_sig, after_sec.state_sig, "query must not alter live state_sig");
+        assert_eq!(before_sec.last_rots, after_sec.last_rots, "query must not alter live secondary rotations");
+    }
+
+    struct StubHandles(BTreeMap<String, u32>);
+
+    impl crate::world::ModelSource for StubHandles {
+        fn resolve(&self, spec: &crate::world::ModelSpec) -> Result<crate::world::ResolvedModel, crate::world::WorldError> {
+            let h = *self.0.get(&spec.recipe).ok_or_else(|| crate::world::WorldError::new("not_found", "missing stub model"))?;
+            Ok(crate::world::ResolvedModel {
+                handle: h,
+                state: crate::world::ModelState::Ready,
+                bounds: Some((Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 1.7, 0.5))),
+            })
+        }
     }
 
     #[test]

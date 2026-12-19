@@ -5280,7 +5280,7 @@ impl Engine {
             },
             Command::Delete(key, expect) => match self.check_entity_key_scope(world_scopes, &key, "world_delete") {
                 Err(e) => world_error(&e),
-                Ok(()) => match self.world.commit(&mut self.swarm, tick, w, Kind::Delete, crate::write_policy::Rule::World, |wd| wd.delete(&key, expect)) {
+                Ok(()) => match self.world.commit(&mut self.swarm, tick, w, Kind::Delete, crate::write_policy::Rule::World, |wd| wd.delete_by(&key, expect, &by)) {
                     Ok((d, seq)) => ToolOutput::text(
                         Json::obj([
                             ("deleted", Json::from(d.removed.len())),
@@ -5918,6 +5918,49 @@ impl Engine {
         Ok(())
     }
 
+    /// Enforces `world_scopes` on raw numeric cross-entity reference IDs (`skin_host`,
+    /// `parent_socket`, `interactions`) BEFORE `World::check_entity_refs` runs, refusing both
+    /// out-of-scope existing IDs and unknown IDs with the same scope error so scoped tokens
+    /// cannot bind out-of-scope entities or probe arbitrary numeric IDs for existence.
+    #[cfg(feature = "agent")]
+    fn check_entity_ref_ids_scope(
+        &self,
+        scopes: &[String],
+        skin_host: Option<u64>,
+        parent_socket: Option<&world::SocketBind>,
+        interactions: &[world::InteractionContract],
+        batch_in_scope_ids: &std::collections::BTreeSet<u64>,
+        tool: &str,
+    ) -> Result<(), WorldError> {
+        if scopes.is_empty() {
+            return Ok(());
+        }
+        let check_id = |tid: u64| -> Result<(), WorldError> {
+            if batch_in_scope_ids.contains(&tid) {
+                return Ok(());
+            }
+            if self.world.get(tid).is_some() {
+                let tpath = self.world.path_of(tid);
+                if !authority::path_in_world_scopes(scopes, &tpath) {
+                    return authority::require_world_scope(scopes, &format!("#{tid}"), tool);
+                }
+            } else if !authority::path_in_world_scopes(scopes, "/") {
+                return authority::require_world_scope(scopes, &format!("#{tid}"), tool);
+            }
+            Ok(())
+        };
+        if let Some(host_id) = skin_host {
+            check_id(host_id)?;
+        }
+        if let Some(sock) = parent_socket {
+            check_id(sock.target_entity)?;
+        }
+        for c in interactions {
+            check_id(c.target_entity_id())?;
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "agent")]
     fn check_spawn_scope(&self, scopes: &[String], spec: &world::SpawnSpec, tool: &str) -> Result<(), WorldError> {
         if scopes.is_empty() {
@@ -5942,17 +5985,47 @@ impl Engine {
                 }
             }
         };
-        authority::require_world_scope(scopes, &full, tool)
+        authority::require_world_scope(scopes, &full, tool)?;
+        let empty = std::collections::BTreeSet::new();
+        self.check_entity_ref_ids_scope(
+            scopes,
+            spec.skin_host,
+            spec.parent_socket.as_ref(),
+            &spec.interactions,
+            &empty,
+            tool,
+        )
     }
 
     #[cfg(feature = "agent")]
     fn check_set_scope(&self, scopes: &[String], key: &world::EntityKey, change: &world::UpdateSpec, tool: &str) -> Result<(), WorldError> {
+        let empty = std::collections::BTreeSet::new();
+        self.check_set_scope_with_batch(scopes, key, change, &empty, tool)
+    }
+
+    #[cfg(feature = "agent")]
+    fn check_set_scope_with_batch(
+        &self,
+        scopes: &[String],
+        key: &world::EntityKey,
+        change: &world::UpdateSpec,
+        batch_in_scope_ids: &std::collections::BTreeSet<u64>,
+        tool: &str,
+    ) -> Result<(), WorldError> {
         if scopes.is_empty() {
             return Ok(());
         }
         if let world::EntityKey::Path(p) = key {
             authority::require_world_scope(scopes, p, tool)?;
         }
+        self.check_entity_ref_ids_scope(
+            scopes,
+            change.skin_host.flatten(),
+            change.parent_socket.as_ref().and_then(Option::as_ref),
+            change.interactions.as_deref().unwrap_or(&[]),
+            batch_in_scope_ids,
+            tool,
+        )?;
         let Ok(id) = self.world.resolve(key) else {
             return Ok(());
         };
@@ -5989,12 +6062,15 @@ impl Engine {
         if scopes.is_empty() {
             return Ok(());
         }
-        // Track paths spawned earlier in the same batch so chained parent/name ops resolve cleanly.
+        // Track paths and predicted IDs spawned earlier in the same batch so chained parent/name/ref ops resolve cleanly.
         let mut spawned_by_name: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        let mut batch_in_scope_ids: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+        let mut predicted_next_id = self.world.next_id();
         for op in ops {
             match op {
                 world::Op::Spawn(spec) => {
-                    let default_name = format!("{}_{}", spec.shape.name(), self.world.next_id());
+                    let next_id = predicted_next_id.saturating_add(1);
+                    let default_name = format!("{}_{}", spec.shape.name(), predicted_next_id);
                     let name = spec.name.as_deref().unwrap_or(&default_name);
                     let parent_path = match &spec.parent {
                         None => None,
@@ -6012,14 +6088,34 @@ impl Engine {
                         Some(pp) => format!("{}/{name}", pp.trim_end_matches('/')),
                     };
                     authority::require_world_scope(scopes, &full, "world_batch")?;
+                    self.check_entity_ref_ids_scope(
+                        scopes,
+                        spec.skin_host,
+                        spec.parent_socket.as_ref(),
+                        &spec.interactions,
+                        &batch_in_scope_ids,
+                        "world_batch",
+                    )?;
                     spawned_by_name.insert(name.to_owned(), full);
+                    if !spec.transient {
+                        predicted_next_id = next_id;
+                        batch_in_scope_ids.insert(next_id);
+                    }
                 }
                 world::Op::Set(key, change) => {
                     if let world::EntityKey::Path(p) = key {
                         authority::require_world_scope(scopes, p, "world_batch")?;
                     }
+                    self.check_entity_ref_ids_scope(
+                        scopes,
+                        change.skin_host.flatten(),
+                        change.parent_socket.as_ref().and_then(Option::as_ref),
+                        change.interactions.as_deref().unwrap_or(&[]),
+                        &batch_in_scope_ids,
+                        "world_batch",
+                    )?;
                     if self.world.resolve(key).is_ok() {
-                        self.check_set_scope(scopes, key, change, "world_batch")?;
+                        self.check_set_scope_with_batch(scopes, key, change, &batch_in_scope_ids, "world_batch")?;
                     } else if let Some(Some(pk)) = &change.parent {
                         let pp = match pk {
                             world::EntityKey::Path(p) => Some(p.clone()),

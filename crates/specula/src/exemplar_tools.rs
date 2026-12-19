@@ -716,14 +716,14 @@ fn dna_from_exemplar(
     dna_id: &str,
     seed: Option<u64>,
 ) -> Result<(String, specula_studio::dna::CharacterDna, String), String> {
+    if is_windows_reserved_stem(dna_id) {
+        return Err(format!("'create_dna' cannot use reserved Windows device name '{dna_id}'"));
+    }
     if !specula_studio::dna::valid_id(dna_id) {
         return Err(format!(
             "'create_dna' must be 1..={} lowercase ASCII chars starting with a letter (a-z, 0-9, _, -)",
             specula_studio::dna::MAX_ID_LEN
         ));
-    }
-    if is_windows_reserved_stem(dna_id) {
-        return Err(format!("'create_dna' cannot use reserved Windows device name '{dna_id}'"));
     }
     let path = format!("assets/characters/{dna_id}.dna.json");
     crate::project::check_path(&path).map_err(|e| e.message)?;
@@ -739,9 +739,9 @@ fn dna_from_exemplar(
     let build_factor = x.specimen.numbers.iter().find(|v| v.name == "build_factor").map(|v| v.value);
     let mut dna = specula_studio::dna::CharacterDna::from_recipe_json(dna_id, &x.recipe, build_factor)
         .map_err(|e| format!("could not stamp character DNA from '{}': {e}", r.kind.name))?;
-    if let Ok(hash) = crate::project_kinds::dna_identity_hash(&dna) {
-        dna.identity_hash = Some(hash);
-    }
+    let hash = crate::project_kinds::dna_identity_hash(&dna)
+        .map_err(|e| format!("could not compute identity hash for character DNA '{dna_id}': {e}"))?;
+    dna.identity_hash = Some(hash);
     let body = dna.to_json().to_pretty() + "\n";
     Ok((path, dna, body))
 }
@@ -815,6 +815,10 @@ fn take_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOu
                 .unwrap_or(0);
             (ver, hash)
         };
+        let total_bytes = (body.len() as u64).saturating_add(dna_body.len() as u64);
+        if let Err(err_out) = tools.charge_disk_bytes(session, total_bytes) {
+            return Ok(err_out);
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let files = vec![
             (path.clone(), kind_base, (crate::project::FileKind::Recipe, std::sync::Arc::from(body.as_str()))),

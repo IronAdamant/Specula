@@ -866,6 +866,24 @@ pub fn open_pack_stack_verified(paths: &[PathBuf], expected_seals: &[(String, Op
     open_pack_stack_verified_in(None, paths, expected_seals).map(|(stack, _)| stack)
 }
 
+fn check_verified_open(
+    path: &Path,
+    res: Result<(SealStatus, Option<PackReader>), specula_pack::PackError>,
+) -> Result<(String, PackReader), String> {
+    match res {
+        Ok((SealStatus::Verified(seal), Some(reader))) => Ok((seal.sha256_hex, reader)),
+        Ok((SealStatus::Verified(_), None)) => Err(format!("verified pack {} could not be opened", path.display())),
+        Ok((SealStatus::UnsupportedPlatform, _)) => Err(format!(
+            "cannot verify required pack seal for {}: OS SHA-256 verification is unsupported on this platform",
+            path.display()
+        )),
+        Ok((SealStatus::Mismatch { expected, actual }, _)) => {
+            Err(format!("pack seal mismatch for {}: expected {expected}, got {actual}", path.display()))
+        }
+        Err(e) => Err(format!("failed to verify pack seal for {}: {e}", path.display())),
+    }
+}
+
 /// Opens ordered `.spak` files into a [`PackStack`] relative to `base_dir` (for exact relative-path
 /// seal matching), verifies OS SHA-256 seals against `expected_seals`, and returns verified pack
 /// digests for crash reporting (`BuildInfo::pack_digests`).
@@ -896,23 +914,15 @@ pub fn open_pack_stack_verified_in(
             let kn = k.replace('\\', "/");
             rel_key.as_deref() == Some(kn.as_str()) || (base_dir.is_none() && name_key.as_deref() == Some(kn.as_str()))
         });
-        if let Some((_, Some(expected_sha))) = expected {
-            match specula_pack::verify_seal(path, expected_sha) {
-                Ok(SealStatus::Verified(seal)) => {
-                    if let Some(k) = lookup_key {
-                        digests.insert(k.to_owned(), seal.sha256_hex);
-                    }
-                }
-                Ok(SealStatus::UnsupportedPlatform) => {}
-                Ok(SealStatus::Mismatch { expected, actual }) => {
-                    return Err(format!("pack seal mismatch for {}: expected {expected}, got {actual}", path.display()));
-                }
-                Err(e) => {
-                    return Err(format!("failed to verify pack seal for {}: {e}", path.display()));
-                }
+        let reader = if let Some((_, Some(expected_sha))) = expected {
+            let (sha, reader) = check_verified_open(path, specula_pack::verify_and_open(path, expected_sha))?;
+            if let Some(k) = lookup_key {
+                digests.insert(k.to_owned(), sha);
             }
-        }
-        let reader = PackReader::open(path).map_err(|e| format!("cannot open pack {}: {e}", path.display()))?;
+            reader
+        } else {
+            PackReader::open(path).map_err(|e| format!("cannot open pack {}: {e}", path.display()))?
+        };
         let origin = if idx == 0 { PackOrigin::Base } else { PackOrigin::Patch(idx as u32) };
         stack.push(origin, reader);
     }
@@ -1426,8 +1436,10 @@ mod tests {
 
         for &(path, payload) in bad_cases {
             let mut pb = PackBuilder::new();
-            pb.add_bytes("mod.json", m_data.to_json().to_string().into_bytes())
-                .unwrap();
+            if !path.eq_ignore_ascii_case("mod.json") {
+                pb.add_bytes("mod.json", m_data.to_json().to_string().into_bytes())
+                    .unwrap();
+            }
             pb.add_bytes(path, payload.to_vec()).unwrap();
             let reader = PackReader::from_bytes(pb.build_bytes().unwrap().0).unwrap();
             assert!(
@@ -1478,5 +1490,46 @@ mod tests {
         assert_eq!(report.quarantined.len(), 1);
         assert_eq!(report.quarantined[0].id, "huge_wasm");
         assert_eq!(report.quarantined[0].code, "code_entry_too_large");
+    }
+
+    #[test]
+    fn verified_open_uses_single_read_and_fails_closed_on_unsupported_platform() {
+        let tmp = TempDir::new("verify_open");
+        let pack_path = tmp.path().join("base.spak");
+        let mut pb = PackBuilder::new();
+        pb.add_bytes("assets/hello.txt", b"world".to_vec()).unwrap();
+        pb.write_file(&pack_path).unwrap();
+
+        // Fail closed when OS SHA-256 verification is unavailable and a seal was required.
+        let unsupported = check_verified_open(&pack_path, Ok((SealStatus::UnsupportedPlatform, None)));
+        let err = match unsupported {
+            Ok(_) => panic!("UnsupportedPlatform must fail closed when expected_sha is Some"),
+            Err(e) => e,
+        };
+        assert!(err.contains("unsupported"), "expected unsupported error, got: {err}");
+
+        // On platforms with OS SHA-256, open_pack_stack_verified_in verifies and opens in one read,
+        // and rejects any mismatched seal.
+        if let Ok(SealStatus::Verified(seal)) = specula_pack::seal_pack(&pack_path) {
+            let (stack, digests) = open_pack_stack_verified_in(
+                Some(tmp.path()),
+                std::slice::from_ref(&pack_path),
+                &[("base.spak".into(), Some(seal.sha256_hex.clone()))],
+            )
+            .expect("valid sealed pack must open");
+            assert_eq!(digests.get("base.spak"), Some(&seal.sha256_hex));
+            assert_eq!(stack.read_text("assets/hello.txt").unwrap(), "world");
+
+            let bad_sha = "0".repeat(64);
+            assert!(
+                open_pack_stack_verified_in(
+                    Some(tmp.path()),
+                    &[pack_path],
+                    &[("base.spak".into(), Some(bad_sha))],
+                )
+                .is_err(),
+                "mismatched seal must be rejected"
+            );
+        }
     }
 }

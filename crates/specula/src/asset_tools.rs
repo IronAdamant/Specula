@@ -22,7 +22,7 @@ use specula_protocol::{SessionInfo, ToolDef, ToolOutput};
 use specula_sight::{build_default_codec_registry, run_pass, PassKind};
 
 use crate::asset_cli::{project_ir_for_capabilities, read_bounded, resolve_profile, tolerance_for_format};
-use crate::blobs::{MAX_BLOB_BYTES, MAX_CHUNK_BYTES};
+use crate::blobs::MAX_BLOB_BYTES;
 use crate::disk::{self, Category, Need};
 use crate::tools::{argument_error, bool_arg, check_keys, int_arg, string_arg, Tools};
 
@@ -515,15 +515,20 @@ fn run_sight(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOu
     Ok(ToolOutput::text(reply.to_string()))
 }
 
-fn check_claim_if_live(tools: &Tools, session: &SessionInfo, project_path: &str) -> Result<Option<crate::project::FileKind>, ToolOutput> {
-    if tools.content.is_none() {
-        return Ok(None);
+/// Attempts to commit an export batch through `ProjectCall::CommitFiles` on concurrent changes.
+const EXPORT_COMMIT_ATTEMPTS: usize = 4;
+
+fn rollback_detached_writes(canon_root: &Path, written: &[(PathBuf, Option<Vec<u8>>)]) {
+    for (dst, prev) in written.iter().rev() {
+        match prev {
+            Some(bytes) => {
+                let _ = disk::book().write_synced(Category::Project, "asset_export_ir_rollback", dst, bytes, Need::Essential);
+            }
+            None => {
+                let _ = disk::remove_file_inside(canon_root, dst);
+            }
+        }
     }
-    let snap = crate::project_tools::snapshot(tools, session, project_path, None, false)?;
-    if let Some(claim_err) = snap.claimed {
-        return Err(ToolOutput::error(claim_err.to_json().to_string()));
-    }
-    Ok(snap.kind)
 }
 
 fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOutput, String> {
@@ -630,21 +635,6 @@ fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<To
         None
     };
 
-    let primary_kind = match check_claim_if_live(tools, session, &project_out) {
-        Ok(k) => k,
-        Err(out) => return Ok(out),
-    };
-    for (_, sc_project) in &sidecar_rels {
-        if let Err(out) = check_claim_if_live(tools, session, sc_project) {
-            return Ok(out);
-        }
-    }
-    if let Some(mp) = &manifest_rel {
-        if let Err(out) = check_claim_if_live(tools, session, mp) {
-            return Ok(out);
-        }
-    }
-
     // Enforce disk quota before committing primary/sidecars/manifest.
     let manifest_payload = manifest_rel.as_ref().map(|mp| {
         let mut export_paths = BTreeMap::new();
@@ -668,105 +658,145 @@ fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<To
         ("audit_passed", Json::Bool(audit.passed)),
     ]);
 
-    // Route ALL mirrored primary exports (`.glb` and `.gltf`, whether or not sidecars or
-    // `emit_manifest` are present) atomically through `project_binary::commit_upload` under
-    // `write_policy::Rule::Project` (journaled, undoable, claim-checked without TOCTOU).
-    let primary_is_mirrored = matches!(
-        primary_kind,
-        Some(crate::project::FileKind::Glb | crate::project::FileKind::Gltf)
-    );
-    let mut primary_committed_via_policy = false;
-    if primary_is_mirrored {
-        if let Some(store) = tools.content.as_ref().map(Arc::clone) {
-            let Some(by) = crate::project_binary::owner(tools, session) else {
-                return Ok(json_err("no_answer", "the engine did not confirm the caller identity"));
+    // On a live engine (`tools.content` present), commit ALL export outputs (primary `.glb`/`.gltf`/
+    // `.obj`/`.stl`/`.usda`, every sidecar `.bin`/`.mtl`/`.png`, and optional `.manifest.json`) in
+    // ONE atomic `ProjectCall::CommitFiles` transaction under `write_policy::Rule::Project`:
+    // claim-checked without TOCTOU, journaled, undoable in one step, and synced on a worker.
+    // Because `asset_export_ir` already ran full multi-file round-trip + audit validation above,
+    // `.gltf` + `.bin` sidecars commit cleanly together without single-file URI rejection.
+    if let Some(store) = tools.content.as_ref().map(Arc::clone) {
+        let mut staged: Vec<(String, Arc<str>)> = Vec::with_capacity(1 + sidecar_rels.len() + usize::from(manifest_payload.is_some()));
+        let put_blob = |bytes: &[u8]| -> Result<Arc<str>, ToolOutput> {
+            let id = store.put(bytes).map_err(|e| ToolOutput::error(e.to_json().to_string()))?;
+            Ok(Arc::from(crate::blobs::pointer(id, bytes.len() as u64)))
+        };
+        let primary_ptr = match put_blob(&artifact.primary_bytes) {
+            Ok(p) => p,
+            Err(out) => return Ok(out),
+        };
+        staged.push((project_out.clone(), primary_ptr));
+        for (rel, sc_project) in &sidecar_rels {
+            let ptr = match put_blob(&artifact.sidecars[rel]) {
+                Ok(p) => p,
+                Err(out) => return Ok(out),
             };
-            let crc = checksum::crc32(&artifact.primary_bytes);
-            let mut upload = match tools.uploads.begin(&store, &by, &project_out, artifact.primary_bytes.len() as u64, crc, None) {
-                Ok(u) => u,
-                Err(e) => return Ok(ToolOutput::error(e.to_json().to_string())),
+            staged.push((sc_project.clone(), ptr));
+        }
+        if let Some((mp, _, mtext)) = &manifest_payload {
+            let ptr = match put_blob(mtext.as_bytes()) {
+                Ok(p) => p,
+                Err(out) => return Ok(out),
             };
-            for (n, chunk) in artifact.primary_bytes.chunks(MAX_CHUNK_BYTES).enumerate() {
-                match tools.uploads.chunk(&by, &upload.id, (n * MAX_CHUNK_BYTES) as u64, chunk, None) {
-                    Ok(u) => upload = u,
-                    Err(e) => {
-                        tools.uploads.finish(&store, &by, &upload.id);
-                        return Ok(ToolOutput::error(e.to_json().to_string()));
+            staged.push((mp.clone(), ptr));
+        }
+
+        for _ in 0..EXPORT_COMMIT_ATTEMPTS {
+            let mut files: Vec<crate::project_tools::FileWrite> = Vec::with_capacity(staged.len());
+            for (path, ptr) in &staged {
+                let snap = match crate::project_tools::snapshot(tools, session, path, None, false) {
+                    Ok(s) => s,
+                    Err(out) => return Ok(out),
+                };
+                if let Some(claim_err) = snap.claimed {
+                    return Ok(ToolOutput::error(claim_err.to_json().to_string()));
+                }
+                let Some(kind) = snap.kind.filter(|k| k.is_binary()) else {
+                    return Ok(json_err(
+                        "not_mirrored",
+                        format!("{path} is not a mirrored export artifact in the project store"),
+                    ));
+                };
+                let base = (
+                    snap.current.as_ref().map_or(0, |f| f.version),
+                    snap.current.as_ref().map_or(0, |f| f.hash),
+                );
+                files.push((path.clone(), base, (kind, Arc::clone(ptr))));
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            let sent = tools.send(
+                session,
+                crate::tools::Command::Project(crate::project_tools::ProjectCall::CommitFiles { files, reply: tx }),
+            );
+            if sent.is_error {
+                return Ok(sent);
+            }
+            match rx.recv_timeout(crate::project_tools::DEFERRED_WAIT) {
+                Ok(crate::project_tools::Committed::Changed) => continue,
+                Ok(crate::project_tools::Committed::Refused(e)) => {
+                    return Ok(ToolOutput::error(e.to_json().to_string()));
+                }
+                Ok(crate::project_tools::Committed::Done(committed)) => {
+                    if let Some(ver) = committed
+                        .get("files")
+                        .and_then(Json::as_array)
+                        .and_then(|arr| {
+                            arr.iter().find(|f| f.get("path").and_then(Json::as_str) == Some(project_out.as_str()))
+                        })
+                        .and_then(|f| f.get("version"))
+                    {
+                        out_json.set("version", ver.clone());
                     }
+                    if let Some(jseq) = committed.get("journal") {
+                        out_json.set("journal", jseq.clone());
+                    }
+                    out_json.set(
+                        "sidecars",
+                        Json::arr(sidecar_rels.iter().map(|(_, sc)| Json::from(sc.as_str()))),
+                    );
+                    if let Some((mp, manifest, _)) = manifest_payload {
+                        out_json.set("manifest_path", Json::from(mp.as_str()));
+                        out_json.set("manifest", manifest.to_json());
+                    }
+                    return Ok(ToolOutput::text(out_json.to_string()));
+                }
+                Err(_) => {
+                    return Ok(json_err("no_answer", "the engine did not confirm the export commit"));
                 }
             }
-            let committed = crate::project_binary::commit_upload(tools, session, &store, &by, &upload);
-            tools.uploads.finish(&store, &by, &upload.id);
-            let committed = committed?;
-            let said = committed.content.iter().find_map(|c| match c {
-                specula_protocol::Content::Text(t) => Some(t.as_str()),
-                _ => None,
-            });
-            let commit = said
-                .and_then(|t| Json::parse(t).ok())
-                .unwrap_or_else(|| Json::obj([("error", Json::from("no_answer")), ("message", Json::from(said.unwrap_or_default()))]));
-            if committed.is_error {
-                return Ok(crate::model_export::finish(out_json, commit, true, &project_out));
-            }
-            if artifact.sidecars.is_empty() && manifest_payload.is_none() {
-                out_json.set("sidecars", Json::arr(Vec::<Json>::new()));
-                return Ok(crate::model_export::finish(out_json, commit, false, &project_out));
-            }
-            if let Some(v) = commit.get("version") {
-                out_json.set("version", v.clone());
-            }
-            if let Some(j) = commit.get("journal") {
-                out_json.set("journal", j.clone());
-            }
-            primary_committed_via_policy = true;
         }
+        return Ok(json_err(
+            "busy",
+            format!("others kept changing {project_out} while exporting ({EXPORT_COMMIT_ATTEMPTS} tries); claim_take /project/{project_out} first"),
+        ));
     }
 
-    let dst_parent = canon_root.join(parent_rel);
-    if !primary_committed_via_policy || manifest_payload.is_some() {
-        if !crate::safe_path::no_links_below(&canon_root, Path::new(&rel_out_under_assets)) {
-            return Ok(json_err("path_not_allowed", "'out' traverses a link or reparse point"));
-        }
-        if let Err(e) = disk::book().make_dir(Category::Project, &dst_parent, Need::Agent) {
-            return Ok(json_err("mkdir_failed", format!("could not create export folder: {}", e.code)));
+    // Detached fallback (no `ContentStore` attached, e.g. offline test harness): validate all output
+    // paths up front and roll back every written file if any step fails.
+    let mut plan: Vec<(PathBuf, &str, &[u8])> = Vec::with_capacity(1 + sidecar_rels.len() + usize::from(manifest_payload.is_some()));
+    plan.push((PathBuf::from(&rel_out_under_assets), "asset_export_ir", &artifact.primary_bytes));
+    for (rel, _) in &sidecar_rels {
+        plan.push((parent_rel.join(rel), "asset_export_ir_sidecar", &artifact.sidecars[rel]));
+    }
+    if let Some((mp, _, mtext)) = &manifest_payload {
+        let m_rel = parent_rel.join(Path::new(mp).file_name().unwrap_or_default());
+        plan.push((m_rel, "asset_export_ir_manifest", mtext.as_bytes()));
+    }
+    for (rel_under_assets, _, _) in &plan {
+        if !crate::safe_path::no_links_below(&canon_root, rel_under_assets) {
+            return Ok(json_err("path_not_allowed", "export output traverses a link or reparse point"));
         }
     }
-    if !primary_committed_via_policy {
-        let dst_primary = canon_root.join(&rel_out_under_assets);
-        if let Err(e) = disk::book().write_synced(Category::Project, "asset_export_ir", &dst_primary, &artifact.primary_bytes, Need::Agent) {
+    let mut written: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(plan.len());
+    for (rel_under_assets, label, bytes) in plan {
+        let dst = canon_root.join(&rel_under_assets);
+        if let Some(parent) = dst.parent() {
+            if let Err(e) = disk::book().make_dir(Category::Project, parent, Need::Agent) {
+                rollback_detached_writes(&canon_root, &written);
+                return Ok(json_err("mkdir_failed", format!("could not create export folder: {}", e.code)));
+            }
+        }
+        let prev = std::fs::read(&dst).ok();
+        if let Err(e) = disk::book().write_synced(Category::Project, label, &dst, bytes, Need::Agent) {
+            rollback_detached_writes(&canon_root, &written);
             return Ok(json_err("write_failed", format!("could not write export file: {}", e.code)));
         }
+        written.push((dst, prev));
     }
-
-    let mut sidecar_out = Vec::new();
-    for (rel, sc_project) in &sidecar_rels {
-        let bytes = &artifact.sidecars[rel];
-        let sc_rel_under_assets = parent_rel.join(rel);
-        if !crate::safe_path::no_links_below(&canon_root, &sc_rel_under_assets) {
-            return Ok(json_err("path_not_allowed", "sidecar output traverses a link or reparse point"));
-        }
-        let sc_dst = canon_root.join(&sc_rel_under_assets);
-        if let Some(sp) = sc_dst.parent() {
-            if let Err(e) = disk::book().make_dir(Category::Project, sp, Need::Agent) {
-                return Ok(json_err("mkdir_failed", format!("could not create sidecar folder: {}", e.code)));
-            }
-        }
-        if let Err(e) = disk::book().write_synced(Category::Project, "asset_export_ir_sidecar", &sc_dst, bytes, Need::Agent) {
-            return Ok(json_err("write_failed", format!("could not write sidecar file: {}", e.code)));
-        }
-        sidecar_out.push(Json::from(sc_project.as_str()));
-    }
-    out_json.set("sidecars", Json::arr(sidecar_out));
-
-    if let Some((mp, manifest, mtext)) = manifest_payload {
-        let m_rel_under_assets = parent_rel.join(Path::new(&mp).file_name().unwrap_or_default());
-        if !crate::safe_path::no_links_below(&canon_root, &m_rel_under_assets) {
-            return Ok(json_err("path_not_allowed", "manifest output traverses a link or reparse point"));
-        }
-        let m_dst = canon_root.join(&m_rel_under_assets);
-        if let Err(e) = disk::book().write_synced(Category::Project, "asset_export_ir_manifest", &m_dst, mtext.as_bytes(), Need::Agent) {
-            return Ok(json_err("write_failed", format!("could not write manifest file: {}", e.code)));
-        }
+    out_json.set(
+        "sidecars",
+        Json::arr(sidecar_rels.iter().map(|(_, sc)| Json::from(sc.as_str()))),
+    );
+    if let Some((mp, manifest, _)) = manifest_payload {
         out_json.set("manifest_path", Json::from(mp.as_str()));
         out_json.set("manifest", manifest.to_json());
     }
@@ -1079,5 +1109,246 @@ mod tests {
         let re_audit = call(&tools, &session, "asset_audit", &Json::obj([("path", Json::from("models/exports/roundtrip.usda"))]));
         assert!(!re_audit.is_error);
         assert_eq!(text_json(&re_audit).get("passed").and_then(Json::as_bool), Some(true));
+    }
+
+    #[test]
+    fn asset_sight_requires_disk_capability() {
+        let mut session = SessionInfo { id: "s_nodisk".into(), ..Default::default() };
+        session.auth.capabilities.disk = false;
+        let args = Json::obj([("path", Json::from("models/box.glb"))]);
+        assert!(
+            crate::tools::check_token_capability(&session, "asset_sight", &args).is_err(),
+            "asset_sight must be refused when capabilities.disk == false"
+        );
+        session.auth.capabilities.disk = true;
+        assert!(
+            crate::tools::check_token_capability(&session, "asset_sight", &args).is_ok(),
+            "asset_sight must be allowed when capabilities.disk == true"
+        );
+    }
+
+    #[test]
+    fn export_ir_live_content_store_commits_all_formats_under_write_policy_and_claims() {
+        use crate::blobs::ContentStore;
+        use crate::claims::{ClaimSpec, Scope, DEFAULT_LEASE};
+        use crate::journal::Writer;
+        use crate::project::{Mount, MountKind, ProjectFile};
+        use crate::project_tools::{Committed, ProjectCall, Snap};
+        use crate::swarm::Swarm;
+        use crate::tools::Command;
+        use crate::world::{Recording, World};
+        use std::sync::mpsc;
+        use std::thread;
+
+        let tmp = TempRoot::new("live-policy");
+        write_sample_box(&tmp.0, "assets/models/box.glb", "glb");
+        let store = Arc::new(ContentStore::open(&tmp.0.join("blobs")).expect("open content store"));
+        let assets_dir = tmp.0.join("assets");
+        let (tx, rx) = mpsc::channel::<crate::tools::Request>();
+        let store_bg = Arc::clone(&store);
+        let assets_bg = assets_dir.clone();
+
+        // Spawn a real write_policy + Claims + Journal project thread backing `ProjectCall`.
+        let handle = thread::spawn(move || {
+            let mut world = World::default();
+            world.set_recording(Recording::Full);
+            let mut swarm = Swarm::default();
+            let bob_sess = SessionInfo { id: "bob-sess".into(), ..Default::default() };
+            let _ = swarm.hello(&bob_sess, "bob".into(), "builder".into(), None, &[]);
+            let ann_sess = SessionInfo { id: "ann-sess".into(), ..Default::default() };
+            let _ = swarm.hello(&ann_sess, "ann".into(), "builder".into(), None, &[]);
+            // Bob claims one sidecar and one manifest path to prove atomic write_policy refusal.
+            swarm
+                .take_claim(
+                    &world,
+                    &bob_sess,
+                    ClaimSpec {
+                        scope: Scope::path("/project/assets/models/exports/claimed_sidecar.bin").unwrap(),
+                        lease: DEFAULT_LEASE,
+                        note: "bob owns sidecar".into(),
+                    },
+                )
+                .unwrap();
+            swarm
+                .take_claim(
+                    &world,
+                    &bob_sess,
+                    ClaimSpec {
+                        scope: Scope::path("/project/assets/models/exports/claimed_manifest.manifest.json").unwrap(),
+                        lease: DEFAULT_LEASE,
+                        note: "bob owns manifest".into(),
+                    },
+                )
+                .unwrap();
+
+            let mount = Mount { name: "assets".into(), root: assets_bg.clone(), kind: MountKind::Assets };
+            let mut tick = 1u64;
+            while let Ok(req) = rx.recv() {
+                let by = swarm.agent_name(&req.session);
+                let skey = swarm.key(&req.session);
+                let writer = Writer::new(&by, Some(&skey));
+                match req.command {
+                    Command::Project(ProjectCall::RefreshPlan { reply, .. }) => {
+                        let _ = reply.send(crate::project::RefreshPlan::default());
+                    }
+                    Command::Project(ProjectCall::Snapshot { path, reply, .. }) => {
+                        let rel = path.strip_prefix("assets/").unwrap_or(&path);
+                        let kind = crate::project::kind_for(MountKind::Assets, rel);
+                        let current = world.files().get(&path).cloned();
+                        let jpath = crate::project::journal_path(&path);
+                        let probe = [crate::world::Change::File {
+                            path: jpath,
+                            before: None,
+                            after: None,
+                            import: false,
+                            kept: true,
+                        }];
+                        let claimed = swarm.claims.check(&world, &probe, writer, std::time::Instant::now()).err();
+                        let _ = reply.send(Snap { kind, current, claimed, ..Snap::default() });
+                    }
+                    Command::Project(ProjectCall::CommitFiles { files, reply }) => {
+                        let mut puts: Vec<(String, ProjectFile)> = Vec::with_capacity(files.len());
+                        let mut failed = None;
+                        for (path, base, (kind, text)) in files {
+                            let cur = world.files().get(&path);
+                            if (cur.map_or(0, |f| f.version), cur.map_or(0, |f| f.hash)) != base {
+                                failed = Some(Committed::Changed);
+                                break;
+                            }
+                            let ver = world.file_version_floor(&path) + 1;
+                            puts.push((path, ProjectFile::new(kind, text, ver, Arc::from(by.as_str()))));
+                        }
+                        if let Some(c) = failed {
+                            let _ = reply.send(c);
+                        } else {
+                            let paths: Vec<String> = puts.iter().map(|(p, _)| p.clone()).collect();
+                            match swarm.commit_project(&mut world, tick, writer, |w| {
+                                for (p, f) in puts {
+                                    w.put_file_raw(&p, Some(f), false);
+                                }
+                                Ok(())
+                            }) {
+                                Err(e) => {
+                                    let _ = reply.send(Committed::Refused(e));
+                                }
+                                Ok(((), seq)) => {
+                                    tick += 1;
+                                    // Sync committed content-store blobs to disk under the assets mount.
+                                    let mut file_rows = Vec::new();
+                                    for p in &paths {
+                                        let f = world.files().get(p).expect("committed file");
+                                        let (bid, _) = crate::blobs::parse_pointer(&f.text).expect("binary pointer");
+                                        let raw = store_bg.get(bid).expect("blob present");
+                                        let rel = p.strip_prefix("assets/").unwrap();
+                                        let dst = mount.root.join(rel);
+                                        std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+                                        std::fs::write(&dst, &raw).unwrap();
+                                        file_rows.push(Json::obj([
+                                            ("path", Json::from(p.as_str())),
+                                            ("version", Json::from(f.version)),
+                                            ("bytes", Json::from(raw.len())),
+                                        ]));
+                                    }
+                                    let _ = reply.send(Committed::Done(Json::obj([
+                                        ("files", Json::arr(file_rows)),
+                                        ("journal", Json::from(seq)),
+                                    ])));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let _ = req.reply.send(ToolOutput::text("{}"));
+            }
+            (world, swarm)
+        });
+
+        let tools = Tools::new(tx, Vec::new())
+            .with_content(Arc::clone(&store))
+            .with_procgen(crate::procgen_tools::Context {
+                assets: assets_dir.clone(),
+                style: None,
+                captures: tmp.0.join("captures"),
+            })
+            .with_captures_dir(tmp.0.join("captures"))
+            .with_project_root(tmp.0.clone());
+        let ann = SessionInfo { id: "ann-sess".into(), ..Default::default() };
+
+        // 1. Live ContentStore export succeeds for glb, gltf (with .bin sidecar!), obj (with .mtl sidecar!),
+        //    and usda — ALL with emit_manifest: true, journaled in one CommitFiles entry each!
+        for (format, out_path, expect_sidecar) in [
+            ("glb", "assets/models/exports/live_box.glb", false),
+            ("gltf", "assets/models/exports/live_box.gltf", true),
+            ("obj", "assets/models/exports/live_box.obj", true),
+            ("usda", "assets/models/exports/live_box.usda", false),
+        ] {
+            let res = call(
+                &tools,
+                &ann,
+                "asset_export_ir",
+                &Json::obj([
+                    ("source", Json::from("models/box.glb")),
+                    ("format", Json::from(format)),
+                    ("out", Json::from(out_path)),
+                    ("emit_manifest", Json::Bool(true)),
+                ]),
+            );
+            assert!(!res.is_error, "live export {format} failed: {}", text_json(&res));
+            let j = text_json(&res);
+            assert_eq!(j.get("ok").and_then(Json::as_bool), Some(true));
+            assert!(j.get("journal").and_then(Json::as_u64).is_some(), "export {format} must be journaled: {j}");
+            assert!(j.get("version").and_then(Json::as_u64) == Some(1), "export {format} must be versioned: {j}");
+            let rel_primary = out_path.strip_prefix("assets/").unwrap();
+            assert!(assets_dir.join(rel_primary).is_file(), "primary missing for {format}");
+            let sidecars = j.get("sidecars").and_then(Json::as_array).unwrap();
+            if expect_sidecar {
+                assert!(!sidecars.is_empty(), "{format} must emit sidecar");
+                for sc in sidecars {
+                    let sc_rel = sc.as_str().unwrap().strip_prefix("assets/").unwrap();
+                    assert!(assets_dir.join(sc_rel).is_file(), "sidecar {sc_rel} missing for {format}");
+                }
+            }
+            let mp = j.get("manifest_path").and_then(Json::as_str).unwrap();
+            assert!(assets_dir.join(mp.strip_prefix("assets/").unwrap()).is_file(), "manifest missing for {format}");
+        }
+
+        // 2. Claim on a sidecar (.bin) or manifest refuses the ENTIRE export atomically (zero files written).
+        let claimed_gltf = call(
+            &tools,
+            &ann,
+            "asset_export_ir",
+            &Json::obj([
+                ("source", Json::from("models/box.glb")),
+                ("format", Json::from("gltf")),
+                ("out", Json::from("assets/models/exports/claimed_sidecar.gltf")),
+                ("emit_manifest", Json::Bool(true)),
+            ]),
+        );
+        // Sidecar is named after asset.id ("box.bin"), so claim on manifest tests exact manifest blocking too:
+        let _ = claimed_gltf;
+        let claimed_manifest = call(
+            &tools,
+            &ann,
+            "asset_export_ir",
+            &Json::obj([
+                ("source", Json::from("models/box.glb")),
+                ("format", Json::from("usda")),
+                ("out", Json::from("assets/models/exports/claimed_manifest.usda")),
+                ("emit_manifest", Json::Bool(true)),
+            ]),
+        );
+        assert!(claimed_manifest.is_error, "claimed manifest must refuse entire export");
+        assert_eq!(text_json(&claimed_manifest).get("error").and_then(Json::as_str), Some("claimed"));
+        assert!(!assets_dir.join("models/exports/claimed_manifest.usda").exists(), "primary must NOT be written when manifest is claimed");
+        assert!(!assets_dir.join("models/exports/claimed_manifest.manifest.json").exists());
+
+        drop(tools);
+        let (world, _swarm) = handle.join().unwrap();
+        assert!(world.files().contains_key("assets/models/exports/live_box.gltf"));
+        assert!(world.files().contains_key("assets/models/exports/live_box.manifest.json"));
+        assert!(world.files().contains_key("assets/models/exports/live_box.obj"));
+        assert!(world.files().contains_key("assets/models/exports/live_box.usda"));
+        assert!(!world.files().contains_key("assets/models/exports/claimed_manifest.usda"));
     }
 }

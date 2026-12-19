@@ -579,3 +579,62 @@ fn exemplar_take_create_dna_stamps_valid_character_dna_with_sha256_and_rejects_n
         assert!(e.contains("reserved"), "expected refusal for {reserved}: {e}");
     }
 }
+
+#[test]
+fn exemplar_take_create_dna_charges_disk_quota_for_both_recipe_and_dna_payloads() {
+    use crate::project::{FileKind, MountKind};
+    use crate::project_tools::{Committed, ProjectCall, Snap};
+    use crate::tools::{Command, Tools};
+    use std::sync::mpsc;
+    use std::thread;
+
+    let (tx, rx) = mpsc::channel::<crate::tools::Request>();
+    let commits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let commits_bg = std::sync::Arc::clone(&commits);
+    let handle = thread::spawn(move || {
+        while let Ok(req) = rx.recv() {
+            match req.command {
+                Command::Project(ProjectCall::RefreshPlan { reply, .. }) => {
+                    let _ = reply.send(crate::project::RefreshPlan::default());
+                }
+                Command::Project(ProjectCall::Snapshot { path, reply, .. }) => {
+                    let rel = path.strip_prefix("assets/").unwrap_or(&path);
+                    let kind = crate::project::kind_for(MountKind::Assets, rel);
+                    let context = vec![("assets/style.json".into(), FileKind::Style, std::sync::Arc::from(crate::scaffold::STYLE))];
+                    let _ = reply.send(Snap { kind, context, ..Snap::default() });
+                }
+                Command::Project(ProjectCall::CommitFiles { reply, .. }) => {
+                    commits_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = reply.send(Committed::Done(Json::obj([("journal", Json::from(1u64))])));
+                }
+                _ => {}
+            }
+            let _ = req.reply.send(ToolOutput::text("{}"));
+        }
+    });
+
+    let tools = Tools::new(tx, Vec::new());
+    let mut session = SessionInfo { id: "s_dna_quota".into(), ..Default::default() };
+    session.auth.token_id = Some("tok_dna_quota".into());
+    // Set disk_quota_mb = 1 MiB and pre-consume nearly all of it so `body.len() + dna_body.len()`
+    // overflows the remaining quota and must be refused BEFORE CommitFiles!
+    session.auth.rate.disk_quota_mb = 1;
+    let _ = tools.charge_disk_bytes(&session, (1 << 20) - 64);
+
+    let out = call(
+        &tools,
+        &session,
+        "exemplar_take",
+        &Json::obj([
+            ("name", Json::from("villager")),
+            ("as", Json::from("quota_villager")),
+            ("create_dna", Json::from("quota_villager")),
+            ("seed", Json::from(3)),
+        ]),
+    );
+    assert!(out.is_error, "create_dna must fail when combined recipe + DNA exceeds disk_quota_mb: {out:?}");
+    assert_eq!(commits.load(std::sync::atomic::Ordering::SeqCst), 0, "CommitFiles must NOT run when disk quota is exceeded");
+
+    drop(tools);
+    handle.join().unwrap();
+}

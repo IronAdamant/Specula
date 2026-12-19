@@ -144,6 +144,8 @@ pub trait WorldWrite {
     fn update(&mut self, key: &crate::world::EntityKey, change: crate::world::UpdateSpec, by: &str) -> Result<&crate::world::Entity, WorldError>;
     /// [`World::delete`].
     fn delete(&mut self, key: &crate::world::EntityKey, expect_version: Option<u64>) -> Result<crate::world::Deleted, WorldError>;
+    /// [`World::delete_by`]: deletes and attributes any cleared inbound references to `by`.
+    fn delete_by(&mut self, key: &crate::world::EntityKey, expect_version: Option<u64>, by: &str) -> Result<crate::world::Deleted, WorldError>;
     /// [`World::apply_batch`].
     fn apply_batch(&mut self, ops: Vec<crate::world::Op>, by: &str) -> Result<Vec<crate::world::OpResult>, (usize, WorldError)>;
     /// [`World::set_env`].
@@ -189,6 +191,9 @@ impl WorldWrite for World {
     }
     fn delete(&mut self, key: &crate::world::EntityKey, expect_version: Option<u64>) -> Result<crate::world::Deleted, WorldError> {
         World::delete(self, key, expect_version)
+    }
+    fn delete_by(&mut self, key: &crate::world::EntityKey, expect_version: Option<u64>, by: &str) -> Result<crate::world::Deleted, WorldError> {
+        World::delete_by(self, key, expect_version, by)
     }
     fn apply_batch(&mut self, ops: Vec<crate::world::Op>, by: &str) -> Result<Vec<crate::world::OpResult>, (usize, WorldError)> {
         World::apply_batch(self, ops, by)
@@ -541,23 +546,52 @@ fn fire_step(fire: Option<&specula_elementa::Config>, claims: &Claims, world: &W
 
 /// Structural entity path-prefix scope check (`SessionAuth::world_scopes`): every world mutation
 /// recorded in `changes` (entity spawns, deletes, poses, sets including rename/reparent `prev_path`,
-/// world env changes, and camera follow targets) must fall within `scopes`. Project files
-/// (`/project/...`) are gated separately by `caps.source`.
+/// cross-entity targets of `skin_host`/`parent_socket`/`interactions`, world env changes, and
+/// camera follow targets) must fall within `scopes`. Project files (`/project/...`) are gated
+/// separately by `caps.source`.
 #[cfg(feature = "agent")]
-fn check_world_scopes(changes: &[Change], scopes: &[String], tool: &str) -> Result<(), WorldError> {
+fn check_world_scopes(world: &World, changes: &[Change], scopes: &[String], tool: &str) -> Result<(), WorldError> {
     if scopes.is_empty() {
         return Ok(());
     }
+    let check_ref_id = |tid: u64| -> Result<(), WorldError> {
+        if world.get(tid).is_some() {
+            let tpath = world.path_of(tid);
+            if !crate::authority::path_in_world_scopes(scopes, &tpath) {
+                return crate::authority::require_world_scope(scopes, &format!("#{tid}"), tool);
+            }
+        } else if !crate::authority::path_in_world_scopes(scopes, "/") {
+            return crate::authority::require_world_scope(scopes, &format!("#{tid}"), tool);
+        }
+        Ok(())
+    };
+    let check_entity_refs = |e: &crate::world::Entity| -> Result<(), WorldError> {
+        if let Some(host_id) = e.skin_host {
+            check_ref_id(host_id)?;
+        }
+        if let Some(sock) = &e.parent_socket {
+            check_ref_id(sock.target_entity)?;
+        }
+        for c in &e.interactions {
+            check_ref_id(c.target_entity_id())?;
+        }
+        Ok(())
+    };
     for change in changes {
         match change {
-            Change::Spawn { path, .. } | Change::Delete { path, .. } | Change::Pose { path, .. } => {
+            Change::Spawn { path, after } => {
+                crate::authority::require_world_scope(scopes, path, tool)?;
+                check_entity_refs(after)?;
+            }
+            Change::Delete { path, .. } | Change::Pose { path, .. } => {
                 crate::authority::require_world_scope(scopes, path, tool)?;
             }
-            Change::Set { path, prev_path, .. } => {
+            Change::Set { path, prev_path, after, .. } => {
                 crate::authority::require_world_scope(scopes, path, tool)?;
                 if let Some(prev) = prev_path {
                     crate::authority::require_world_scope(scopes, prev, tool)?;
                 }
+                check_entity_refs(after)?;
             }
             Change::Env { .. } => {
                 crate::authority::require_world_scope(scopes, "/", tool)?;
@@ -593,7 +627,7 @@ fn check_game(
     let start = world.mark_changes(mark);
     let rules = reserved(&world.pending_changes()[start..], Reserved::GAME)
         .and_then(|()| crate::vfx::write_rules(world, &world.pending_changes()[start..]))
-        .and_then(|()| check_world_scopes(&world.pending_changes()[start..], world_scopes, "game_tool"));
+        .and_then(|()| check_world_scopes(world, &world.pending_changes()[start..], world_scopes, "game_tool"));
     if let Err(e) = rules {
         world.rollback_to(mark);
         return Err(e);
@@ -713,7 +747,7 @@ pub fn commit<T>(
         let changes = &wd.pending_changes()[start..];
         reserved(changes, Reserved::agent(rule))?;
         crate::vfx::write_rules(wd, changes)?;
-        check_world_scopes(changes, &world_scopes, rule.name())?;
+        check_world_scopes(wd, changes, &world_scopes, rule.name())?;
         // Removing a joint, or a body a joint links, lets go of the joint's other bodies: allowed
         // with the right to change them (physics_joint checks its own writes).
         if rule != Rule::Joint && blocks {
@@ -776,7 +810,7 @@ pub fn undo(world: &mut dyn WorldWrite, swarm: &mut Swarm, tick: u64, w: Writer,
     let (claims, journal) = swarm.claims_and_journal(&KEY);
     let claims_block = claims.could_block(w, now);
     let mut check = |world: &World, change: &Change| {
-        check_world_scopes(std::slice::from_ref(change), &world_scopes, "world_undo")?;
+        check_world_scopes(world, std::slice::from_ref(change), &world_scopes, "world_undo")?;
         if claims_block {
             claims_step(claims, fire.as_deref(), world, change, w, now, true)?;
         }

@@ -1327,6 +1327,7 @@ pub fn load_with_limits(
             return Err(e);
         }
     }
+    world.validate_all_entity_refs().map_err(|e| from_world(e, INDEX, None))?;
     world.set_next_id(next_id);
     for (&id, s) in saved.subtrees.iter_mut() {
         s.stamp = world.subtree_stamp(id);
@@ -2484,5 +2485,85 @@ mod tests {
         assert_eq!(r.skin_host, Some(host));
         assert_eq!(r.parent_socket.as_ref().unwrap().landmark, "saddle.seat");
         assert_eq!(r.interactions.len(), 2);
+    }
+
+    #[test]
+    fn load_rejects_dangling_entity_refs_and_skin_host_cycles() {
+        let mut w = World::default();
+        let a = w.spawn(SpawnSpec { name: Some("a".into()), ..SpawnSpec::new(Shape::Cube) }, "erin").unwrap().id;
+        let b = w.spawn(SpawnSpec { name: Some("b".into()), skin_host: Some(a), ..SpawnSpec::new(Shape::Cube) }, "erin").unwrap().id;
+        let files = render(&w);
+
+        // 1. Tamper world.json so b.skin_host points to non-existent ID 99999.
+        let dangling: Vec<(String, String)> = files
+            .iter()
+            .map(|(n, s)| {
+                if n == INDEX {
+                    let mut doc = Json::parse(s).unwrap();
+                    if let Json::Obj(fields) = &mut doc {
+                        for (k, v) in fields {
+                            if k == "entities" {
+                                if let Json::Arr(arr) = v {
+                                    for item in arr {
+                                        if item.get("id").and_then(Json::as_u64) == Some(b) {
+                                            item.set("skin_host", Json::from(99_999u64));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (n.clone(), doc.to_pretty())
+                } else {
+                    (n.clone(), s.clone())
+                }
+            })
+            .collect();
+        let err = load_with_limits(crate::two_d::ShapeLimits::default(), |f| {
+            dangling
+                .iter()
+                .find(|(n, _)| n == f)
+                .map(|(_, s)| s.clone())
+                .ok_or_else(|| PersistError::new("not_found", f.to_owned()))
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_world", "dangling skin_host on load must be rejected: {err:?}");
+        assert!(err.message.contains("does not exist"), "expected missing target error: {err:?}");
+
+        // 2. Tamper world.json so a.skin_host = b AND b.skin_host = a (cycle).
+        let cyclic: Vec<(String, String)> = files
+            .iter()
+            .map(|(n, s)| {
+                if n == INDEX {
+                    let mut doc = Json::parse(s).unwrap();
+                    if let Json::Obj(fields) = &mut doc {
+                        for (k, v) in fields {
+                            if k == "entities" {
+                                if let Json::Arr(arr) = v {
+                                    for item in arr {
+                                        if item.get("id").and_then(Json::as_u64) == Some(a) {
+                                            item.set("skin_host", Json::from(b));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (n.clone(), doc.to_pretty())
+                } else {
+                    (n.clone(), s.clone())
+                }
+            })
+            .collect();
+        let err = load_with_limits(crate::two_d::ShapeLimits::default(), |f| {
+            cyclic
+                .iter()
+                .find(|(n, _)| n == f)
+                .map(|(_, s)| s.clone())
+                .ok_or_else(|| PersistError::new("not_found", f.to_owned()))
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_world", "skin_host cycle on load must be rejected: {err:?}");
+        assert!(err.message.contains("cycle"), "expected cycle error: {err:?}");
     }
 }

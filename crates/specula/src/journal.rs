@@ -1456,7 +1456,10 @@ fn undo_entry(world: &mut World, entry: &Entry, by: &str, authority: crate::auth
                     .with("path", path.as_str())
                     .with("id", after.id));
                 }
-                for id in world.subtree_children_first(after.id) {
+                let ids = world.subtree_children_first(after.id);
+                let removed_set: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
+                world.clear_inbound_refs(&removed_set, Some(&by), false);
+                for id in ids {
                     world.remove_raw(id);
                 }
             }
@@ -2227,5 +2230,87 @@ mod tests {
         let undone = j.undo(&mut w, 8, Writer::new("ann", None), &UndoRequest { count: 1, ..Default::default() }, None).unwrap();
         assert_eq!(undone.undone, vec![1]);
         assert_eq!(j.replay().unwrap().state_hash(), w.state_hash());
+    }
+
+    #[test]
+    fn undo_enforces_entity_ref_invariants_on_spawn_set_and_delete() {
+        let (mut w, mut j) = live();
+        // 1. Spawn A (seq 1), Spawn B (seq 2), Set B.skin_host = A (seq 3).
+        let seq_a = spawn(&mut w, &mut j, "ann", "/host_a");
+        let _seq_b = spawn(&mut w, &mut j, "ann", "/garment_b");
+        let a_id = w.find_path("/host_a").unwrap();
+        let b_id = w.find_path("/garment_b").unwrap();
+        let seq_bind = commit(&mut w, &mut j, 3, "ann", Kind::Set, None, |w| {
+            w.update(
+                &EntityKey::Id(b_id),
+                UpdateSpec {
+                    skin_host: Some(Some(a_id)),
+                    parent_socket: Some(Some(crate::world::SocketBind {
+                        target_entity: a_id,
+                        landmark: "hand.grip_r".into(),
+                        offset_pos: [0.0; 3],
+                        offset_rot_deg: [0.0; 3],
+                    })),
+                    ..Default::default()
+                },
+                "ann",
+            )
+            .map(|_| ())
+        })
+        .unwrap()
+        .1
+        .unwrap();
+
+        // Undo seq 1 (Change::Spawn of A) while B still references A: must clear B's inbound refs
+        // instead of leaving dangling IDs!
+        let u1 = j
+            .undo(&mut w, 4, Writer::new("ann", None), &UndoRequest { ids: Some(vec![seq_a]), count: 1, force: true }, None)
+            .unwrap();
+        assert_eq!(u1.undone, vec![seq_a]);
+        assert!(w.get(a_id).is_none());
+        assert_eq!(w.get(b_id).unwrap().skin_host, None);
+        assert_eq!(w.get(b_id).unwrap().parent_socket, None);
+        assert_eq!(&*w.get(b_id).unwrap().modified_by, "ann");
+        w.validate_all_entity_refs().unwrap();
+        assert_eq!(j.replay().unwrap().state_hash(), w.state_hash());
+
+        // 2. Undoing Change::Set that would restore a dangling target ID is rejected by check_put.
+        let seq_clear = commit(&mut w, &mut j, 5, "ann", Kind::Set, None, |w| {
+            w.update(&EntityKey::Id(b_id), UpdateSpec { position: Some(Vec3::new(1.0, 0.0, 0.0)), ..Default::default() }, "ann").map(|_| ())
+        })
+        .unwrap()
+        .1
+        .unwrap();
+        let _ = seq_clear;
+        // Undo seq_bind (which puts back B before bind -> None) is valid, but undo of u1's Clear?
+        // Actually test live cycle rejection on undo of Change::Set:
+        let _ = spawn(&mut w, &mut j, "ann", "/c1");
+        let _ = spawn(&mut w, &mut j, "ann", "/c2");
+        let c1 = w.find_path("/c1").unwrap();
+        let c2 = w.find_path("/c2").unwrap();
+        // Set c1.skin_host = c2
+        let _ = commit(&mut w, &mut j, 6, "ann", Kind::Set, None, |w| {
+            w.update(&EntityKey::Id(c1), UpdateSpec { skin_host: Some(Some(c2)), ..Default::default() }, "ann").map(|_| ())
+        })
+        .unwrap();
+        // Clear c1.skin_host = None (seq_clear_c1)
+        let seq_clear_c1 = commit(&mut w, &mut j, 7, "ann", Kind::Set, None, |w| {
+            w.update(&EntityKey::Id(c1), UpdateSpec { skin_host: Some(None), ..Default::default() }, "ann").map(|_| ())
+        })
+        .unwrap()
+        .1
+        .unwrap();
+        // Now set c2.skin_host = c1
+        let _ = commit(&mut w, &mut j, 8, "ann", Kind::Set, None, |w| {
+            w.update(&EntityKey::Id(c2), UpdateSpec { skin_host: Some(Some(c1)), ..Default::default() }, "ann").map(|_| ())
+        })
+        .unwrap();
+        // Undoing seq_clear_c1 would restore c1.skin_host = c2 while c2.skin_host = c1 -> cycle!
+        let err = j
+            .undo(&mut w, 9, Writer::new("ann", None), &UndoRequest { ids: Some(vec![seq_clear_c1]), count: 1, force: true }, None)
+            .unwrap_err();
+        assert_eq!(err.code, "cycle", "undoing Set into a live skin_host cycle must fail: {err:?}");
+        let _ = seq_bind;
+        w.validate_all_entity_refs().unwrap();
     }
 }

@@ -536,7 +536,7 @@ pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, conte
         },
         // Binary files' bytes are checked by project_upload (project_binary::inspect); their
         // store text must name content.
-        FileKind::Png | FileKind::Glb | FileKind::Gltf | FileKind::Wav | FileKind::Ogg => {
+        FileKind::Png | FileKind::Glb | FileKind::Gltf | FileKind::Wav | FileKind::Ogg | FileKind::Export => {
             if crate::blobs::parse_pointer(text).is_none() {
                 out.push(Problem { file: path.to_owned(), severity: "error", code: "not_a_pointer".into(), at: String::new(), message: "a binary file's entry must name its content (write it with project_upload)".into(), offset: None });
             }

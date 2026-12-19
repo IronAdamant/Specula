@@ -966,6 +966,7 @@ impl LedgerStore {
         let _guard = self.io_lock.lock().unwrap_or_else(|p| p.into_inner());
         let mut idx = self.load_index()?;
         let mut entry = self.load_entry(id)?;
+        let prev_entry_text = entry.to_json().to_pretty() + "\n";
 
         let want_pinned = args.get("pinned").and_then(Json::as_bool);
 
@@ -1051,11 +1052,14 @@ impl LedgerStore {
         }
         entry.updated_by = Some(by.to_owned());
 
+        // Unpinning frees capacity so operators/agents can recover a Look Ledger at disk cap.
+        let need = if want_pinned == Some(false) { Need::Essential } else { Need::Agent };
+        let entry_path = self.entry_json_path(id);
         let text = entry.to_json().to_pretty() + "\n";
         let json_len = text.len() as u64;
         self.book
             .get()
-            .write_atomic(Category::LookLedger, "ledger", &self.entry_json_path(id), text.as_bytes(), Need::Agent)
+            .write_atomic(Category::LookLedger, "ledger", &entry_path, text.as_bytes(), need)
             .map_err(LedgerError::from_disk)?;
 
         if let Some(ie) = idx.entries.iter_mut().find(|e| e.id == id) {
@@ -1066,7 +1070,13 @@ impl LedgerStore {
             ie.note = entry.note.clone();
             ie.json_bytes = json_len;
         }
-        self.save_index(&idx, Need::Agent)?;
+        if let Err(err) = self.save_index(&idx, need) {
+            let _ = self
+                .book
+                .get()
+                .write_atomic(Category::LookLedger, "ledger", &entry_path, prev_entry_text.as_bytes(), Need::Essential);
+            return Err(err);
+        }
 
         Ok(entry.metadata_json(false))
     }
@@ -2478,6 +2488,72 @@ mod tests {
         let listed = call(&tools, &session, "ledger_list", &Json::obj(std::iter::empty::<(&str, Json)>()));
         let lt = listed.content.iter().find_map(|c| match c { Content::Text(t) => Some(t.as_str()), _ => None }).unwrap();
         assert_eq!(Json::parse(lt).unwrap().get("total").and_then(Json::as_u64), Some(2), "refused ledger_mix must not leave stray entry");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ledger_pin_unpins_at_disk_cap_and_rolls_back_entry_on_save_index_failure() {
+        let base = temp_dir("pin-cap-rollback");
+        let (store, book) = isolated_store(&base, 2048);
+        let r1 = make_recipe(1.66, 58.0, "bob", "II", "#d1a88f", None);
+        store
+            .record_entry_at(
+                RecordRequest {
+                    ledger_mode: None,
+                    subject: "hero".into(),
+                    source_tool: "studio_sheet".into(),
+                    by: "alice".into(),
+                    dna_id: None,
+                    recipe_json: r1,
+                    params_json: None,
+                    style_bytes: None,
+                    stage_json: None,
+                    png_bytes: None,
+                    tags: vec![],
+                    note: None,
+                    pinned: true,
+                    parent_ids: vec![],
+                },
+                1_700_000_000,
+            )
+            .unwrap();
+
+        // 1. Force Category::LookLedger cap to 0 MiB: pinning/modifying fails under Need::Agent,
+        //    but unpinning (`pinned: false`) succeeds via Need::Essential so space can be recovered!
+        let mut cap0 = DiskConfig { free_floor_mb: 0, total_mb: 1000, ..DiskConfig::default() };
+        cap0.caps_mb.insert(Category::LookLedger, 0);
+        book.configure_local(cap0, vec![(Category::LookLedger, store.root().to_path_buf())], None);
+
+        let pin_err = store
+            .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("note", Json::from("blocked at cap"))]), "alice", Authority::Agent)
+            .unwrap_err();
+        assert_eq!(pin_err.code, "limit", "non-unpin write must respect LookLedger cap");
+
+        let unpinned = store
+            .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(false))]), "alice", Authority::Agent)
+            .expect("unpinning must succeed via Need::Essential even when LookLedger is at disk cap");
+        assert_eq!(unpinned.get("pinned").and_then(Json::as_bool), Some(false));
+
+        // 2. Rollback check: narrow LookLedger root to `entries/` so `entries/look_00001.json`
+        //    succeeds, `save_index` (`index.json`) fails deterministically, and `ledger_pin`
+        //    rolls `entries/look_00001.json` back to its exact previous bytes!
+        let mut cap_ok = DiskConfig { free_floor_mb: 0, total_mb: 1000, ..DiskConfig::default() };
+        cap_ok.caps_mb.insert(Category::LookLedger, 2048);
+        book.configure_local(cap_ok, vec![(Category::LookLedger, store.root().join("entries"))], None);
+
+        let before_entry = std::fs::read(store.entry_json_path("look_00001")).unwrap();
+        let before_idx = std::fs::read(store.index_path()).unwrap();
+
+        let err = store
+            .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(true))]), "alice", Authority::Agent)
+            .unwrap_err();
+        assert!(!err.code.is_empty(), "save_index must fail when index.json is outside configured root");
+
+        let after_entry = std::fs::read(store.entry_json_path("look_00001")).unwrap();
+        let after_idx = std::fs::read(store.index_path()).unwrap();
+        assert_eq!(after_entry, before_entry, "entries/<id>.json must roll back cleanly on save_index failure");
+        assert_eq!(after_idx, before_idx, "index.json must remain unchanged on failure");
 
         let _ = std::fs::remove_dir_all(&base);
     }

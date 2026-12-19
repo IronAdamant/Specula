@@ -147,10 +147,15 @@ pub enum FileKind {
     /// `characters/<id>.dna.json` under the assets root: project-level Character DNA lock
     /// (`specula.character_dna.v1`; `specula_studio::dna`).
     CharacterDna,
+    /// Exported interchange artifacts and sidecars under `models/exports/` (`.obj`, `.mtl`,
+    /// `.stl`, `.usda`, `.bin`, `.png`, `*.manifest.json`): mirrored as binary content-store
+    /// blobs so `asset_export_ir` commits primary + sidecars + manifest atomically under
+    /// `write_policy::Rule::Project`.
+    Export,
 }
 
 impl FileKind {
-    pub const ALL: [FileKind; 33] = [
+    pub const ALL: [FileKind; 34] = [
         FileKind::Recipe,
         FileKind::Style,
         FileKind::StyleRules,
@@ -184,6 +189,7 @@ impl FileKind {
         FileKind::VoicePack,
         FileKind::Shader,
         FileKind::CharacterDna,
+        FileKind::Export,
     ];
 
     pub fn name(self) -> &'static str {
@@ -221,6 +227,7 @@ impl FileKind {
             FileKind::VoicePack => "voice_pack",
             FileKind::Shader => "shader",
             FileKind::CharacterDna => "character_dna",
+            FileKind::Export => "export",
         }
     }
 
@@ -236,7 +243,7 @@ impl FileKind {
     /// Bytes, not text: the store holds a pointer into the content store ([`crate::blobs`]);
     /// written with project_upload, read with project_read's `bytes`.
     pub fn is_binary(self) -> bool {
-        matches!(self, FileKind::Png | FileKind::Glb | FileKind::Gltf | FileKind::Wav | FileKind::Ogg)
+        matches!(self, FileKind::Png | FileKind::Glb | FileKind::Gltf | FileKind::Wav | FileKind::Ogg | FileKind::Export)
     }
 
     /// A module crate's file: validated by building it (`logic_build`).
@@ -628,6 +635,22 @@ fn device_name(name: &str) -> bool {
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT")
 }
 
+/// Unconditional character DNA identifier check matching `specula_studio::dna::valid_id`
+/// (1..=64 ASCII chars, starting with a lowercase letter, using `a-z`, `0-9`, `_`, `-`, and
+/// rejecting Windows reserved DOS device stems) so `specula` builds cleanly without `feature = "editor"`.
+fn valid_dna_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    if !bytes[0].is_ascii_lowercase()
+        || !bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    {
+        return false;
+    }
+    !device_name(id)
+}
+
 /// `name` folded for case-insensitive comparison the way Windows compares file names (Unicode
 /// simple uppercase): `Ä` and `ä` are one file there.
 pub fn fold_case(name: &str) -> String {
@@ -757,7 +780,7 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
             if segments.len() == 2 && segments[0] == "characters" {
                 return name
                     .strip_suffix(".dna.json")
-                    .is_some_and(specula_studio::dna::valid_id)
+                    .is_some_and(valid_dna_id)
                     .then_some(FileKind::CharacterDna);
             }
             if segments.len() == 2 && segments[0] == "shaders" && ext.as_deref() == Some("spesh") {
@@ -769,6 +792,13 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
             }
             if let Some(k) = binary_kind(&segments[..segments.len() - 1], ext.as_deref()) {
                 return Some(k);
+            }
+            if recipe_depth(&segments[..segments.len() - 1]).is_some_and(|(_, is_exports)| is_exports) {
+                let is_export_artifact = matches!(ext.as_deref(), Some("obj" | "mtl" | "stl" | "usda" | "bin" | "png"))
+                    || name.ends_with(".manifest.json");
+                if is_export_artifact {
+                    return Some(FileKind::Export);
+                }
             }
             if ext.as_deref() != Some("json") {
                 return None;
@@ -2767,8 +2797,28 @@ mod tests {
         assert_eq!(kind_for(a, "music_sets/default.json"), Some(FileKind::MusicSet));
         assert_eq!(kind_for(a, "characters/elena_v1.dna.json"), Some(FileKind::CharacterDna));
         assert_eq!(kind_for(a, "characters/BadId.dna.json"), None);
+        assert_eq!(kind_for(a, "characters/con.dna.json"), None);
+        assert_eq!(kind_for(a, "characters/nul.dna.json"), None);
+        assert_eq!(kind_for(a, "characters/com1.dna.json"), None);
+        assert_eq!(kind_for(a, "characters/lpt9.dna.json"), None);
         assert_eq!(kind_for(a, "characters/sub/elena.dna.json"), None);
         assert_eq!(kind_for(a, "characters/elena.json"), None);
+        // Exported interchange artifacts under models/exports/ are mirrored as FileKind::Export
+        // (binary content-store blobs), while arbitrary plain JSON there stays unmirrored.
+        for export_rel in [
+            "models/exports/box.obj",
+            "models/exports/box.mtl",
+            "models/exports/box.stl",
+            "models/exports/box.usda",
+            "models/exports/box.bin",
+            "models/exports/box.png",
+            "models/exports/box.manifest.json",
+            "models/exports/sub/box.bin",
+        ] {
+            assert_eq!(kind_for(a, export_rel), Some(FileKind::Export), "{export_rel}");
+        }
+        assert_eq!(FileKind::parse("export"), Some(FileKind::Export));
+        assert!(FileKind::Export.is_binary() && !FileKind::Export.is_json());
         for (name, expected) in [
             ("story", FileKind::Story),
             ("reputation", FileKind::Reputation),

@@ -1530,3 +1530,126 @@ fn the_policys_lend_of_the_projects_effects_is_read_once_for_a_hundred_commits()
     assert!(f.live.effects_reads() - before <= 1, "read {} times for 100 commits", f.live.effects_reads() - before);
     assert!(f.live.effects_reads() >= 1, "read at all");
 }
+
+#[test]
+fn world_scopes_enforced_structurally_on_skin_host_parent_socket_and_interactions() {
+    let mut f = fixture();
+    // Spawn /zone_a (in scope) and /secret/npc (out of scope) as unrestricted Alice.
+    let secret_id = f.live.commit(&mut f.sw, 1, ALICE, Kind::Spawn, Rule::World, |wd| {
+        wd.spawn(group("/secret"), "alice").map(|e| e.id)
+    })
+    .unwrap()
+    .0;
+    let zone_id = f.live.commit(&mut f.sw, 2, ALICE, Kind::Spawn, Rule::World, |wd| {
+        wd.spawn(group("/zone_a"), "alice").map(|e| e.id)
+    })
+    .unwrap()
+    .0;
+    let host_in_zone = f.live.commit(&mut f.sw, 3, ALICE, Kind::Spawn, Rule::World, |wd| {
+        let mut s = SpawnSpec::new(Shape::Cube);
+        s.name = Some("body".into());
+        s.parent = Some(EntityKey::Id(zone_id));
+        wd.spawn(s, "alice").map(|e| e.id)
+    })
+    .unwrap()
+    .0;
+
+    // Register a scoped token restricted strictly to `/zone_a`.
+    let mut scoped_sess = session("scoped_z1");
+    scoped_sess.auth.world_scopes = vec!["/zone_a".into()];
+    f.sw.sync_session_auth(&scoped_sess);
+    let _ = f.sw.hello(&scoped_sess, "scout".into(), "builder".into(), None, &[]);
+    let scout = Writer::new("scout", Some("scoped_z1"));
+
+    // 1. Spawn inside /zone_a with skin_host pointing to /secret must be refused by check_world_scopes!
+    let mut bad_skin = SpawnSpec::new(Shape::Cube);
+    bad_skin.name = Some("bad_garment".into());
+    bad_skin.parent = Some(EntityKey::Id(zone_id));
+    bad_skin.skin_host = Some(secret_id);
+    let err = f.live.commit(&mut f.sw, 10, scout, Kind::Spawn, Rule::World, |wd| wd.spawn(bad_skin, "scout").map(|e| e.id)).unwrap_err();
+    assert_eq!(err.code, "world_scope_denied", "out-of-scope skin_host must be refused: {err:?}");
+    assert!(!err.message.contains("/secret"), "refusal must not leak out-of-scope entity path: {err:?}");
+
+    // 2. Spawn inside /zone_a with parent_socket pointing to /secret must be refused!
+    let mut bad_sock = SpawnSpec::new(Shape::Cube);
+    bad_sock.name = Some("bad_prop".into());
+    bad_sock.parent = Some(EntityKey::Id(zone_id));
+    bad_sock.parent_socket = Some(crate::world::SocketBind {
+        target_entity: secret_id,
+        landmark: "hand.grip_r".into(),
+        offset_pos: [0.0; 3],
+        offset_rot_deg: [0.0; 3],
+    });
+    let err = f.live.commit(&mut f.sw, 11, scout, Kind::Spawn, Rule::World, |wd| wd.spawn(bad_sock, "scout").map(|e| e.id)).unwrap_err();
+    assert_eq!(err.code, "world_scope_denied", "out-of-scope parent_socket must be refused: {err:?}");
+
+    // 3. Spawn inside /zone_a with interactions pointing to /secret must be refused!
+    let mut bad_int = SpawnSpec::new(Shape::Cube);
+    bad_int.name = Some("bad_gaze".into());
+    bad_int.parent = Some(EntityKey::Id(zone_id));
+    bad_int.interactions = vec![crate::world::InteractionContract::Gaze {
+        target_entity: secret_id,
+        target_landmark: "head.eyes_mid".into(),
+        weight: 1.0,
+        head_share: 0.5,
+        max_head_deg: 60.0,
+        eye_vergence: true,
+    }];
+    let err = f.live.commit(&mut f.sw, 12, scout, Kind::Spawn, Rule::World, |wd| wd.spawn(bad_int, "scout").map(|e| e.id)).unwrap_err();
+    assert_eq!(err.code, "world_scope_denied", "out-of-scope interaction must be refused: {err:?}");
+
+    // 4. Spawn inside /zone_a referencing in-scope host_in_zone succeeds!
+    let mut ok_garment = SpawnSpec::new(Shape::Cube);
+    ok_garment.name = Some("ok_garment".into());
+    ok_garment.parent = Some(EntityKey::Id(zone_id));
+    ok_garment.skin_host = Some(host_in_zone);
+    let ok_id = f.live.commit(&mut f.sw, 13, scout, Kind::Spawn, Rule::World, |wd| wd.spawn(ok_garment, "scout").map(|e| e.id)).unwrap().0;
+
+    // 5. world_set on ok_id to bind skin_host to /secret is refused!
+    let err = f.live.commit(&mut f.sw, 14, scout, Kind::Set, Rule::World, |wd| {
+        wd.update(&EntityKey::Id(ok_id), UpdateSpec { skin_host: Some(Some(secret_id)), ..Default::default() }, "scout").map(|e| e.id)
+    }).unwrap_err();
+    assert_eq!(err.code, "world_scope_denied", "world_set out-of-scope skin_host must be refused: {err:?}");
+    assert_eq!(f.live.get(ok_id).unwrap().skin_host, Some(host_in_zone));
+
+    // 6. Engine-level pre-check (check_spawn_scope / check_set_scope / check_batch_scope) blocks
+    //    BOTH existing out-of-scope IDs and non-existent IDs with the exact same scope refusal
+    //    BEFORE World::check_entity_refs runs (closing the numeric ID existence oracle!).
+    let gpu = specula_gpu::Gpu::new_null(&specula_gpu::GpuOptions::default()).expect("null gpu");
+    let dir = std::env::temp_dir().join(format!("sp-scope-oracle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut engine = crate::Engine::new(gpu, &dir.join("captures"), crate::models::Library::new(&dir, None)).expect("engine");
+    let s_secret = engine.world.commit(&mut engine.swarm, 1, ALICE, Kind::Spawn, Rule::World, |wd| wd.spawn(group("/secret"), "alice").map(|e| e.id)).unwrap().0;
+    let s_zone = engine.world.commit(&mut engine.swarm, 2, ALICE, Kind::Spawn, Rule::World, |wd| wd.spawn(group("/zone_a"), "alice").map(|e| e.id)).unwrap().0;
+    let s_in = engine.world.commit(&mut engine.swarm, 3, ALICE, Kind::Spawn, Rule::World, |wd| {
+        let mut s = SpawnSpec::new(Shape::Cube);
+        s.name = Some("ally".into());
+        s.parent = Some(EntityKey::Id(s_zone));
+        wd.spawn(s, "alice").map(|e| e.id)
+    }).unwrap().0;
+    let scopes = vec!["/zone_a".to_owned()];
+
+    for probe_id in [s_secret, 999_999u64] {
+        let mut sp = SpawnSpec::new(Shape::Cube);
+        sp.name = Some("p".into());
+        sp.parent = Some(EntityKey::Path("/zone_a".into()));
+        sp.skin_host = Some(probe_id);
+        let e1 = engine.check_spawn_scope(&scopes, &sp, "world_spawn").unwrap_err();
+        assert_eq!(e1.code, "world_scope_denied", "probe {probe_id} must yield identical scope error");
+        assert!(!e1.message.contains("/secret"));
+
+        let upd = UpdateSpec { skin_host: Some(Some(probe_id)), ..Default::default() };
+        let e2 = engine.check_set_scope(&scopes, &EntityKey::Id(s_in), &upd, "world_set").unwrap_err();
+        assert_eq!(e2.code, "world_scope_denied", "set probe {probe_id} must yield identical scope error");
+
+        let e3 = engine.check_batch_scope(&scopes, &[crate::world::Op::Set(EntityKey::Id(s_in), upd)]).unwrap_err();
+        assert_eq!(e3.code, "world_scope_denied", "batch probe {probe_id} must yield identical scope error");
+    }
+    let mut good_sp = SpawnSpec::new(Shape::Cube);
+    good_sp.name = Some("ok".into());
+    good_sp.parent = Some(EntityKey::Path("/zone_a".into()));
+    good_sp.skin_host = Some(s_in);
+    engine.check_spawn_scope(&scopes, &good_sp, "world_spawn").unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

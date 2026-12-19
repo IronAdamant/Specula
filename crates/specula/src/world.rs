@@ -3512,6 +3512,21 @@ impl World {
         Ok(())
     }
 
+    /// Validates all cross-entity references (`skin_host`, `parent_socket`, `interactions`)
+    /// across the entire world: non-self, target existence, and `skin_host` acyclicity.
+    pub fn validate_all_entity_refs(&self) -> Result<(), WorldError> {
+        for e in self.entities.values() {
+            self.check_entity_refs(
+                e.id,
+                e.skin_host,
+                e.parent_socket.as_ref(),
+                &e.interactions,
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Enforces non-self, target existence (when `check_existence` is true), and `skin_host`
     /// acyclicity for entity cross-references (`skin_host`, `parent_socket`, `interactions`).
     fn check_entity_refs(
@@ -4096,29 +4111,26 @@ impl World {
     /// Removes an entity and its whole subtree, clearing any inbound `skin_host`, `parent_socket`,
     /// or `interactions` references from surviving entities inside the same journaled transaction.
     pub fn delete(&mut self, key: &EntityKey, expect_version: Option<u64>) -> Result<Deleted, WorldError> {
-        let (deleted, _) = self.delete_with_cleared(key, expect_version, false)?;
+        let (deleted, _) = self.delete_with_cleared(key, expect_version, false, None)?;
         Ok(deleted)
     }
 
-    fn delete_with_cleared(
+    /// Like [`World::delete`], attributing any surviving entities whose inbound references
+    /// (`skin_host`, `parent_socket`, `interactions`) were cleared to `by`.
+    pub fn delete_by(&mut self, key: &EntityKey, expect_version: Option<u64>, by: &str) -> Result<Deleted, WorldError> {
+        let (deleted, _) = self.delete_with_cleared(key, expect_version, false, Some(by))?;
+        Ok(deleted)
+    }
+
+    /// Clears inbound `skin_host`, `parent_socket`, and `interactions` references on surviving
+    /// entities outside `removed_set`, updating `version` + `modified_by` (when `by` is provided)
+    /// and recording persistent-only changes so transient entities never leak into the journal.
+    pub(crate) fn clear_inbound_refs(
         &mut self,
-        key: &EntityKey,
-        expect_version: Option<u64>,
+        removed_set: &BTreeSet<u64>,
+        by: Option<&str>,
         capture_cleared: bool,
-    ) -> Result<(Deleted, Vec<Entity>), WorldError> {
-        let id = self.resolve(key)?;
-        self.check_version(id, expect_version)?;
-        let path = self.path_of(id);
-        self.touch_removal(id);
-        let mut order = Vec::new();
-        let mut stack = vec![id];
-        while let Some(at) = stack.pop() {
-            order.push(at);
-            let first = stack.len();
-            stack.extend(self.child_range(at).map(|(_, &c)| c));
-            stack[first..].reverse();
-        }
-        let removed_set: BTreeSet<u64> = order.iter().copied().collect();
+    ) -> Vec<Entity> {
         let dependent_ids: Vec<u64> = self
             .entities
             .iter()
@@ -4130,11 +4142,17 @@ impl World {
             })
             .map(|(&eid, _)| eid)
             .collect();
+        if dependent_ids.is_empty() {
+            return Vec::new();
+        }
+        let by_arc = by.map(|b| self.intern(b));
         let mut cleared_before = Vec::with_capacity(if capture_cleared { dependent_ids.len() } else { 0 });
         for dep_id in dependent_ids {
-            let need_before = capture_cleared || self.recording == Recording::Full;
+            let dep_transient = self.entities[&dep_id].transient;
+            let record_full = self.recording == Recording::Full && !dep_transient;
+            let need_before = capture_cleared || record_full;
             let before = need_before.then(|| self.entities[&dep_id].clone());
-            let dep_path = (self.recording == Recording::Full).then(|| self.path_of(dep_id));
+            let dep_path = record_full.then(|| self.path_of(dep_id));
             self.draw_touch(dep_id);
             let dep = self.entities.get_mut(&dep_id).expect("surviving dependent");
             if dep.skin_host.is_some_and(|h| removed_set.contains(&h)) {
@@ -4145,8 +4163,10 @@ impl World {
             }
             dep.interactions.retain(|c| !removed_set.contains(&c.target_entity_id()));
             dep.version += 1;
+            if let Some(ref b) = by_arc {
+                dep.modified_by = Arc::clone(b);
+            }
             dep.hash.0.set(None);
-            let dep_transient = dep.transient;
             self.touch(dep_id);
             match self.recording {
                 Recording::Off => {}
@@ -4154,6 +4174,7 @@ impl World {
                 Recording::Snapshot => {
                     self.dirty.insert(dep_id, Dirty::Changed);
                 }
+                Recording::Full if dep_transient => {}
                 Recording::Full => {
                     let after = Box::new(self.entities[&dep_id].clone());
                     let b_for_log = before.clone().map(Box::new);
@@ -4169,6 +4190,30 @@ impl World {
                 cleared_before.push(b);
             }
         }
+        cleared_before
+    }
+
+    fn delete_with_cleared(
+        &mut self,
+        key: &EntityKey,
+        expect_version: Option<u64>,
+        capture_cleared: bool,
+        by: Option<&str>,
+    ) -> Result<(Deleted, Vec<Entity>), WorldError> {
+        let id = self.resolve(key)?;
+        self.check_version(id, expect_version)?;
+        let path = self.path_of(id);
+        self.touch_removal(id);
+        let mut order = Vec::new();
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            order.push(at);
+            let first = stack.len();
+            stack.extend(self.child_range(at).map(|(_, &c)| c));
+            stack[first..].reverse();
+        }
+        let removed_set: BTreeSet<u64> = order.iter().copied().collect();
+        let cleared_before = self.clear_inbound_refs(&removed_set, by, capture_cleared);
         let paths: Vec<String> =
             if self.recording == Recording::Off { Vec::new() } else { order.iter().map(|&i| self.path_of(i)).collect() };
         let removed: Vec<Entity> = order.into_iter().map(|i| self.unlink(i).expect("in the subtree")).collect();
@@ -4208,7 +4253,7 @@ impl World {
                     undo.push(Undo::Updated(before));
                     Ok(OpResult::Updated { id, path: self.path_of(id), version })
                 }),
-                Op::Delete(key, expect) => self.delete_with_cleared(&key, expect, true).map(|(d, cleared)| {
+                Op::Delete(key, expect) => self.delete_with_cleared(&key, expect, true, Some(by)).map(|(d, cleared)| {
                     let result = OpResult::Deleted { id: d.id, path: d.path, count: d.removed.len() };
                     for b in cleared {
                         undo.push(Undo::Updated(Box::new(b)));
@@ -4915,9 +4960,15 @@ impl World {
     }
 
     /// Removes one entity (its children, if any, are left in place: callers remove subtrees
-    /// children first). Recorded like any change.
+    /// children first), clearing any inbound cross-entity references (`skin_host`, `parent_socket`,
+    /// `interactions`) on surviving entities first. Recorded like any change.
     pub(crate) fn remove_raw(&mut self, id: u64) -> Option<Entity> {
-        let path = (self.recording != Recording::Off && self.entities.contains_key(&id)).then(|| self.path_of(id));
+        if !self.entities.contains_key(&id) {
+            return None;
+        }
+        let removed_set = BTreeSet::from([id]);
+        self.clear_inbound_refs(&removed_set, None, false);
+        let path = (self.recording != Recording::Off).then(|| self.path_of(id));
         self.touch_removal(id);
         let e = self.unlink_exact(id)?;
         self.bump(e.transient);
@@ -5096,6 +5147,13 @@ impl World {
             Some(&other) if other != e.id => return Err(self.name_taken(&e.name, other)),
             _ => {}
         }
+        self.check_entity_refs(
+            e.id,
+            e.skin_host,
+            e.parent_socket.as_ref(),
+            &e.interactions,
+            true,
+        )?;
         // Entities keep their kind (ids are per kind), so the old state's shape is in the same pool.
         let old = self.entities.get(&e.id).and_then(|o| shape_spec(o.two_d.as_ref()));
         self.check_shapes(shape_spec(e.two_d.as_ref()), old, e.transient)
@@ -6870,13 +6928,59 @@ mod tests {
         assert_eq!(w.get(b).unwrap().interactions.len(), 1);
 
         // Actual delete clears all inbound refs on B and records Change::Set before Change::Delete.
-        w.delete(&EntityKey::Id(a), None).unwrap();
+        w.delete_by(&EntityKey::Id(a), None, "deleter").unwrap();
         let b_after = w.get(b).unwrap();
         assert_eq!(b_after.skin_host, None);
         assert_eq!(b_after.parent_socket, None);
         assert!(b_after.interactions.is_empty());
+        assert_eq!(&*b_after.modified_by, "deleter", "delete_by must update dep.modified_by");
         let changes = w.take_changes();
         assert!(matches!(changes.first(), Some(Change::Set { .. })));
         assert!(matches!(changes.last(), Some(Change::Delete { .. })));
+    }
+
+    #[test]
+    fn delete_with_cleared_never_leaks_transient_dependents_into_journal_and_remove_raw_clears_refs() {
+        let mut w = World::default();
+        w.set_recording(Recording::Full);
+        let host = put(&mut w, Shape::Cube, "host", None, Vec3::ZERO);
+        let mut trans = SpawnSpec::new(Shape::Cube);
+        trans.name = Some("ghost_garment".into());
+        trans.transient = true;
+        trans.skin_host = Some(host);
+        let tid = w.spawn(trans, "game").unwrap().id;
+        let _ = w.take_changes();
+
+        // Deleting persistent `host` clears transient dependent's `skin_host`, updates `modified_by`,
+        // and MUST NOT push a `Change::Set` for the transient entity into `pending_changes()` or journal!
+        w.delete_by(&EntityKey::Id(host), None, "alice").unwrap();
+        assert_eq!(w.get(tid).unwrap().skin_host, None);
+        assert_eq!(&*w.get(tid).unwrap().modified_by, "alice");
+        assert!(
+            w.pending_changes().iter().all(|c| !c.is_transient()),
+            "transient dependent must never leak into pending_changes under Recording::Full"
+        );
+        let changes = w.take_changes();
+        assert_eq!(changes.len(), 1);
+        assert!(matches!(&changes[0], Change::Delete { .. }));
+
+        // `remove_raw` clears inbound refs on surviving entities, and `check_put` rejects dangling refs + cycles.
+        let a = put(&mut w, Shape::Cube, "a", None, Vec3::ZERO);
+        let b = put(&mut w, Shape::Cube, "b", None, Vec3::new(1.0, 0.0, 0.0));
+        w.update(&EntityKey::Id(b), UpdateSpec { skin_host: Some(Some(a)), ..Default::default() }, "t").unwrap();
+        let b_with_a = w.get(b).unwrap().clone();
+        let _ = w.take_changes();
+
+        w.remove_raw(a);
+        assert_eq!(w.get(b).unwrap().skin_host, None, "remove_raw must clear inbound refs");
+        assert_eq!(w.check_put(&b_with_a).unwrap_err().code, "not_found", "check_put must reject dangling skin_host");
+
+        // Re-spawn a2, link a2 -> b, then check_put(b pointing to a2) must reject live cycle.
+        let a2 = put(&mut w, Shape::Cube, "a2", None, Vec3::ZERO);
+        w.update(&EntityKey::Id(a2), UpdateSpec { skin_host: Some(Some(b)), ..Default::default() }, "t").unwrap();
+        let mut b_cycle = w.get(b).unwrap().clone();
+        b_cycle.skin_host = Some(a2);
+        assert_eq!(w.check_put(&b_cycle).unwrap_err().code, "cycle", "check_put must reject skin_host cycle");
+        w.validate_all_entity_refs().unwrap();
     }
 }

@@ -3220,6 +3220,7 @@ pub fn check_token_capability(
             | "save_delete"
             | "model_export"
             | "asset_export_ir"
+            | "asset_sight"
             | "desync_trace"
             | "perf_capture"
             | "lex_export"

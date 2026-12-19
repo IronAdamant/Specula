@@ -187,6 +187,19 @@ pub fn inspect(path: &str, kind: FileKind, bytes: &[u8]) -> Result<Json, Vec<Pro
                 ("warnings", Json::from(imported.warnings.len())),
             ]))
         }
+        FileKind::Export => {
+            if path.ends_with(".manifest.json") {
+                let text = std::str::from_utf8(bytes).map_err(|_| vec![problem(path, "utf8_invalid", "export manifest must be UTF-8")])?;
+                Json::parse(text).map_err(|e| vec![problem(path, "json_invalid", e.to_string())])?;
+            } else if path.ends_with(".png") {
+                specula_core::png::decode(bytes).map_err(|e| vec![problem(path, "png_invalid", e.to_string())])?;
+            } else if path.ends_with(".obj") || path.ends_with(".mtl") || path.ends_with(".usda") {
+                std::str::from_utf8(bytes).map_err(|_| vec![problem(path, "utf8_invalid", "text export artifact must be UTF-8")])?;
+            } else if bytes.is_empty() {
+                return Err(vec![problem(path, "empty_export", "binary export artifact must not be empty")]);
+            }
+            Ok(Json::obj([("bytes", Json::from(bytes.len()))]))
+        }
         other => Err(vec![problem(path, "not_binary", format!("{} files are text: use project_write", other.name()))]),
     }
 }
