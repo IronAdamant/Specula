@@ -170,10 +170,38 @@ fn partition_geometry(geom: &GeometryIR) -> Result<Vec<GeometryIR>, CodecError> 
         }
     };
 
-    let has_normals = geom.normals.len() == geom.positions.len();
-    let has_tangents = geom.tangents.len() == geom.positions.len();
-    let has_colors = geom.colors.len() == geom.positions.len();
+    let vcount = geom.positions.len();
+    let has_normals = geom.normals.len() == vcount;
+    let has_tangents = geom.tangents.len() == vcount;
+    let has_colors = geom.colors.len() == vcount;
     let uv_count = geom.uv_channels.len().min(2);
+    for (ci, ch) in geom.uv_channels.iter().enumerate() {
+        if ch.len() != vcount {
+            return Err(CodecError::validation_failed(
+                format!("geometry.uv_channels[{ci}]"),
+                format!("UV channel length {} does not match vertex count {vcount}", ch.len()),
+            ));
+        }
+    }
+    match &geom.skin {
+        Some(SkinWeightsIR::Four { joints, weights })
+            if joints.len() != vcount || weights.len() != vcount =>
+        {
+            return Err(CodecError::invalid_data(
+                "geometry.skin",
+                "4-influence skin buffer length does not match vertex count",
+            ));
+        }
+        Some(SkinWeightsIR::Eight { joints, weights })
+            if joints.len() != vcount || weights.len() != vcount =>
+        {
+            return Err(CodecError::invalid_data(
+                "geometry.skin",
+                "8-influence skin buffer length does not match vertex count",
+            ));
+        }
+        _ => {}
+    }
 
     let init_chunk = |c: &mut GeometryIR| {
         if c.uv_channels.is_empty() && uv_count > 0 {
@@ -196,8 +224,13 @@ fn partition_geometry(geom: &GeometryIR) -> Result<Vec<GeometryIR>, CodecError> 
 
     for sub in &submeshes {
         let start = sub.first_index as usize;
-        let end = (sub.first_index + sub.index_count) as usize;
-        if end > geom.indices.len() || !(end - start).is_multiple_of(3) {
+        let end = start.checked_add(sub.index_count as usize).ok_or_else(|| {
+            CodecError::invalid_data(
+                "geometry.submeshes",
+                format!("submesh '{}' index range overflow", sub.name),
+            )
+        })?;
+        if start > end || end > geom.indices.len() || !(end - start).is_multiple_of(3) {
             return Err(CodecError::invalid_data(
                 "geometry.submeshes",
                 format!("submesh '{}' range {start}..{end} out of bounds", sub.name),
@@ -236,6 +269,12 @@ fn partition_geometry(geom: &GeometryIR) -> Result<Vec<GeometryIR>, CodecError> 
                     None => {
                         let nv = cur.positions.len() as u32;
                         let oi = old_v as usize;
+                        if oi >= vcount {
+                            return Err(CodecError::invalid_data(
+                                "geometry.indices",
+                                format!("vertex index {old_v} out of range for {vcount} vertices"),
+                            ));
+                        }
                         cur.positions.push(geom.positions[oi]);
                         if has_normals {
                             cur.normals.push(geom.normals[oi]);
@@ -314,6 +353,14 @@ fn encode_single_mesh(
     let has_tangents = geom.tangents.len() == vcount && vcount > 0;
     let has_colors = geom.colors.len() == vcount && vcount > 0;
     let uv_channels = geom.uv_channels.len().min(2);
+    for (ci, ch) in geom.uv_channels.iter().enumerate() {
+        if ch.len() != vcount {
+            return Err(CodecError::validation_failed(
+                format!("geometry.uv_channels[{ci}]"),
+                format!("UV channel length {} does not match vertex count {vcount}", ch.len()),
+            ));
+        }
+    }
     let weights_per_vertex: u8 = match &geom.skin {
         None => 0,
         Some(SkinWeightsIR::Four { joints, weights }) => {
@@ -370,6 +417,25 @@ fn encode_single_mesh(
     } else {
         geom.submeshes.clone()
     };
+    for s in &submeshes {
+        let start = s.first_index as usize;
+        let end = start.checked_add(s.index_count as usize).ok_or_else(|| {
+            CodecError::invalid_data(
+                "geometry.submeshes",
+                format!("submesh '{}' index range overflow", s.name),
+            )
+        })?;
+        if start > end || end > indices_u16.len() {
+            return Err(CodecError::invalid_data(
+                "geometry.submeshes",
+                format!(
+                    "submesh '{}' range {start}..{end} out of bounds ({})",
+                    s.name,
+                    indices_u16.len()
+                ),
+            ));
+        }
+    }
 
     let built: BuiltMeshlets = build_meshlets(&ce2_positions, &indices_u16, &submeshes);
 

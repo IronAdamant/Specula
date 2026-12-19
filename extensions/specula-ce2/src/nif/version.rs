@@ -141,9 +141,29 @@ fn write_embedded_bstrishape(
     w.u32(bs_version);
 
     let start = ctx.first_index as usize;
-    let end = (ctx.first_index + ctx.index_count) as usize;
-    let slice = ctx.geometry.indices.get(start..end).unwrap_or(&ctx.geometry.indices);
+    let end = start.checked_add(ctx.index_count as usize).ok_or_else(|| {
+        CodecError::invalid_data("geometry.submeshes", "BSTriShape index range overflow")
+    })?;
+    if start > end || end > ctx.geometry.indices.len() {
+        return Err(CodecError::invalid_data(
+            "geometry.submeshes",
+            format!(
+                "BSTriShape index range {start}..{end} out of bounds ({})",
+                ctx.geometry.indices.len()
+            ),
+        ));
+    }
+    let slice = &ctx.geometry.indices[start..end];
     let tri_count = slice.len() / 3;
+    let tri_indices = &slice[..tri_count * 3];
+    for &idx in tri_indices {
+        if (idx as usize) >= vcount || u16::try_from(idx).is_err() {
+            return Err(CodecError::invalid_data(
+                "geometry.indices",
+                format!("BSTriShape vertex index {idx} out of range for {vcount} vertices"),
+            ));
+        }
+    }
 
     w.u32(vcount as u32);
     w.u32(tri_count as u32);
@@ -169,7 +189,7 @@ fn write_embedded_bstrishape(
             w.f32(uv[1]);
         }
     }
-    for &idx in slice {
+    for &idx in tri_indices {
         w.u16(idx as u16);
     }
 

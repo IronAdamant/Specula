@@ -820,3 +820,137 @@ fn sibling_nif_codecs_fo4_and_skyrim_se_share_scene_builder_with_zero_ir_changes
     assert!(parsed_sse.block_types.iter().any(|t| t == "BSTriShape"));
     assert!(parsed_sse.block_types.iter().any(|t| t == "BSLightingShaderProperty"));
 }
+
+#[test]
+fn ce2_adversarial_collisions_f16_neg_zero_bounds_multipart_lod_and_reader_caps() {
+    use specula_ce2::mat::export_materials;
+    use specula_ce2::mesh_ce2::encode_ce2_meshes;
+    use specula_ce2::mesh_pack::f32_to_f16;
+
+    // 1. f32_to_f16 subnormal negative underflow (mant_rounded == 0) must return +0.0 (0x0000), not 0x8000.
+    // -2^-25 = -2.9802322e-8 has unbiased = -25, mant = 0, round_up = false => mant_rounded == 0.
+    assert_eq!(f32_to_f16(-2.980_232_2e-8), 0x0000);
+    assert_eq!(f32_to_f16(-1e-8), 0x0000);
+
+    // 2. Material sidecar path collision resistance: armor / armor_1 / armor + Crimson-Fleet / crimson_fleet.
+    let mut ir = build_starfield_mech_fixture(false);
+    let mut swaps = BTreeMap::new();
+    swaps.insert(
+        "Crimson-Fleet".to_owned(),
+        MaterialSwapRef {
+            target_material: "hull_cf_dash".into(),
+            label: None,
+            tags: BTreeMap::new(),
+        },
+    );
+    swaps.insert(
+        "crimson_fleet".to_owned(),
+        MaterialSwapRef {
+            target_material: "hull_cf_under".into(),
+            label: None,
+            tags: BTreeMap::new(),
+        },
+    );
+    ir.materials = vec![
+        MaterialSlotIR { name: "armor".into(), material_swaps: swaps, ..MaterialSlotIR::default() },
+        MaterialSlotIR { name: "armor_1".into(), ..MaterialSlotIR::default() },
+        MaterialSlotIR { name: "armor".into(), ..MaterialSlotIR::default() },
+    ];
+    let mat_set = export_materials(&ir).expect("collision-free material export");
+    let unique_paths: BTreeSet<&str> = mat_set.artifacts.iter().map(|a| a.sidecar_path.as_str()).collect();
+    assert_eq!(unique_paths.len(), 5, "3 bases + 2 swaps must all have distinct paths: {unique_paths:?}");
+    let exported = StarfieldExporter::new()
+        .export(&ir, &ExportOptions::default())
+        .expect("full CE2 export with colliding names");
+    for a in &mat_set.artifacts {
+        assert!(exported.sidecars.contains_key(&a.sidecar_path), "missing sidecar {}", a.sidecar_path);
+    }
+
+    // 3. encode_single_mesh enforces UV channel length == vcount and checked submesh ranges.
+    let mut bad_uv = build_starfield_mech_fixture(false);
+    bad_uv.geometry.uv_channels[0].pop();
+    assert_eq!(
+        encode_ce2_meshes(&bad_uv.geometry, bad_uv.coordinate_system, SubmeshPartitionMode::Reject)
+            .unwrap_err()
+            .code,
+        CodecErrorCode::ValidationFailed
+    );
+
+    let mut bad_sub = build_starfield_mech_fixture(false);
+    bad_sub.geometry.submeshes[0].first_index = u32::MAX;
+    bad_sub.geometry.submeshes[0].index_count = 3;
+    assert_eq!(
+        encode_ce2_meshes(&bad_sub.geometry, bad_sub.coordinate_system, SubmeshPartitionMode::Reject)
+            .unwrap_err()
+            .code,
+        CodecErrorCode::InvalidData
+    );
+
+    // 4. Fallout4 BSTriShape checks submesh bounds & index overflow.
+    let bad_geom_input = vec![NifGeometryInput {
+        node_name: "bad".into(),
+        submesh_index: 0,
+        first_index: u32::MAX,
+        index_count: 3,
+        material_slot_index: 0,
+        material_path: "materials/x/m.bgsm".into(),
+        bounding_sphere: [0.0, 0.0, 0.0, 1.0],
+        geometry: &ir.geometry,
+        lod_meshes: Vec::new(),
+    }];
+    assert_eq!(
+        write_nif_scene(&ir, &bad_geom_input, &Fallout4NifCodec).unwrap_err().code,
+        CodecErrorCode::InvalidData
+    );
+
+    // 5. Multi-part LOD (> 65,535 vertices under Partition mode) must be explicitly rejected, not silently dropped.
+    let mut big_lod = GeometryIR::default();
+    let tri_count = (CE2_MAX_VERTICES_PER_MESH / 3) + 10;
+    big_lod.positions.reserve(tri_count * 3);
+    big_lod.indices.reserve(tri_count * 3);
+    for t in 0..tri_count {
+        let x = (t % 256) as f32 * 0.01;
+        let y = (t / 256) as f32 * 0.01;
+        let b = (t * 3) as u32;
+        big_lod.positions.push([x, y, 0.0]);
+        big_lod.positions.push([x + 0.005, y, 0.0]);
+        big_lod.positions.push([x, y + 0.005, 0.0]);
+        big_lod.indices.extend_from_slice(&[b, b + 1, b + 2]);
+    }
+    let mut lod_asset = build_starfield_mech_fixture(false);
+    lod_asset.lods.push(big_lod);
+    let part_exporter = StarfieldExporter::with_config(Ce2ExportConfig {
+        partition_mode: SubmeshPartitionMode::Partition,
+        ..Ce2ExportConfig::default()
+    });
+    assert_eq!(
+        part_exporter.export(&lod_asset, &ExportOptions::default()).unwrap_err().code,
+        CodecErrorCode::LimitExceeded
+    );
+
+    // 6. test_reader bounds Vec::with_capacity by r.remaining() / min_elem_bytes (zero OOM on hostile headers).
+    let mut hostile_mesh = Vec::new();
+    hostile_mesh.extend_from_slice(b"CE2M");
+    hostile_mesh.extend_from_slice(&2u32.to_le_bytes()); // version
+    hostile_mesh.extend_from_slice(&7u32.to_le_bytes()); // flags
+    hostile_mesh.extend_from_slice(&u32::MAX.to_le_bytes()); // vcount
+    hostile_mesh.extend_from_slice(&u32::MAX.to_le_bytes()); // icount
+    hostile_mesh.extend_from_slice(&u32::MAX.to_le_bytes()); // scount
+    hostile_mesh.extend_from_slice(&u32::MAX.to_le_bytes()); // mcount
+    hostile_mesh.extend_from_slice(&u32::MAX.to_le_bytes()); // mvcount
+    hostile_mesh.extend_from_slice(&u32::MAX.to_le_bytes()); // mpcount
+    hostile_mesh.extend_from_slice(&[2, 4, 0, 0]);
+    hostile_mesh.extend_from_slice(&[0u8; 16 * 4]); // bounds floats
+    assert!(test_reader::parse_ce2_mesh(&hostile_mesh).is_err());
+
+    let mut hostile_nif = Vec::new();
+    hostile_nif.extend_from_slice(b"Gamebryo File Format, Version 20.2.0.7\n");
+    hostile_nif.extend_from_slice(&0x1402_0007u32.to_le_bytes());
+    hostile_nif.push(1);
+    hostile_nif.extend_from_slice(&12u32.to_le_bytes());
+    hostile_nif.extend_from_slice(&u32::MAX.to_le_bytes()); // num_blocks
+    hostile_nif.extend_from_slice(&172u32.to_le_bytes());
+    hostile_nif.extend_from_slice(&[0, 0, 0]); // empty short strings
+    hostile_nif.extend_from_slice(&u16::MAX.to_le_bytes()); // num_block_types
+    assert!(test_reader::parse_nif(&hostile_nif).is_err());
+}

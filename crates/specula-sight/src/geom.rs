@@ -392,9 +392,11 @@ pub fn triangle_region_map(tri_count: usize, entries: &[ProvenanceEntry]) -> Vec
         for &(start, end) in &entry.triangle_ranges {
             let s = (start as usize).min(tri_count);
             let e = (end as usize).min(tri_count);
-            for slot in &mut map[s..e] {
-                if slot.is_none() {
-                    *slot = Some(ei);
+            if s < e {
+                for slot in &mut map[s..e] {
+                    if slot.is_none() {
+                        *slot = Some(ei);
+                    }
                 }
             }
         }

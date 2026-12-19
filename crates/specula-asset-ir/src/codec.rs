@@ -6,7 +6,7 @@ use std::fmt;
 
 use specula_core::Json;
 
-use crate::ir::{AssetIR, MetaValue};
+use crate::ir::{AlphaModeIR, AssetIR, ColliderIR, GeometryIR, MetaValue, SkinWeightsIR};
 
 /// Declared format capabilities for an exporter or importer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,15 +111,164 @@ impl CodecLimits {
                 format!("texture count {} exceeds limit {}", asset.textures.len(), self.max_textures),
             ));
         }
-        let tex_bytes: u64 = asset.textures.iter().map(|t| t.rgba8.len() as u64).sum();
+        let tex_bytes: u64 = asset
+            .textures
+            .iter()
+            .fold(0u64, |acc, t| acc.saturating_add(t.rgba8.len() as u64));
         if tex_bytes > self.max_texture_bytes {
             return Err(CodecError::limit_exceeded(
                 "textures",
                 format!("texture bytes {tex_bytes} exceeds limit {}", self.max_texture_bytes),
             ));
         }
+
+        validate_geometry_finite(&asset.geometry, "geometry")?;
+        for (li, lod) in asset.lods.iter().enumerate() {
+            validate_geometry_finite(lod, &format!("lods[{li}]"))?;
+        }
+        if asset.lod_ratios.iter().any(|r| !r.is_finite()) {
+            return Err(CodecError::validation_failed(
+                "lod_ratios",
+                "non-finite LOD ratio",
+            ));
+        }
+        if let Some(skel) = &asset.skeleton {
+            for (ji, j) in skel.joints.iter().enumerate() {
+                if !j.bind_translation.iter().all(|v| v.is_finite())
+                    || !j.bind_rotation.iter().all(|v| v.is_finite())
+                    || !j.bind_scale.iter().all(|v| v.is_finite())
+                    || !j.inverse_bind_matrix.iter().all(|v| v.is_finite())
+                    || j.tail_hint.is_some_and(|t| !t.iter().all(|v| v.is_finite()))
+                {
+                    return Err(CodecError::validation_failed(
+                        format!("skeleton.joints[{ji}]"),
+                        "non-finite joint transform",
+                    ));
+                }
+            }
+        }
+        for (si, s) in asset.sockets.iter().enumerate() {
+            let sweep_ok = s.sweep_envelope.as_ref().is_none_or(|env| {
+                env.pitch_deg.iter().all(|v| v.is_finite())
+                    && env.yaw_deg.iter().all(|v| v.is_finite())
+                    && env.fold_deg.iter().all(|v| v.is_finite())
+                    && env.swept_radius_m.is_finite()
+            });
+            if !s.position.iter().all(|v| v.is_finite())
+                || !s.rotation.iter().all(|v| v.is_finite())
+                || !s.scale.iter().all(|v| v.is_finite())
+                || !s.radius_m.is_finite()
+                || !sweep_ok
+            {
+                return Err(CodecError::validation_failed(
+                    format!("sockets[{si}]"),
+                    "non-finite socket transform or envelope",
+                ));
+            }
+        }
+        for (mi, m) in asset.materials.iter().enumerate() {
+            let cutoff_ok = match m.alpha_mode {
+                AlphaModeIR::Mask { cutoff } => cutoff.is_finite(),
+                AlphaModeIR::Opaque | AlphaModeIR::Blend => true,
+            };
+            if !m.base_color_factor.iter().all(|v| v.is_finite())
+                || !m.metallic_factor.is_finite()
+                || !m.roughness_factor.is_finite()
+                || !m.emissive_factor.iter().all(|v| v.is_finite())
+                || !m.emissive_strength.is_finite()
+                || !m.specular_factor.is_finite()
+                || !cutoff_ok
+            {
+                return Err(CodecError::validation_failed(
+                    format!("materials[{mi}]"),
+                    "non-finite material parameter",
+                ));
+            }
+        }
+        for (ci, c) in asset.colliders.iter().enumerate() {
+            let ok = match c {
+                ColliderIR::Aabb { min, max } => {
+                    min.iter().all(|v| v.is_finite()) && max.iter().all(|v| v.is_finite())
+                }
+                ColliderIR::Capsule { a, b, radius } => {
+                    a.iter().all(|v| v.is_finite())
+                        && b.iter().all(|v| v.is_finite())
+                        && radius.is_finite()
+                }
+                ColliderIR::ConvexHull { points, .. } => {
+                    points.iter().all(|p| p.iter().all(|v| v.is_finite()))
+                }
+                ColliderIR::TriangleMesh { positions, .. } => {
+                    positions.iter().all(|p| p.iter().all(|v| v.is_finite()))
+                }
+            };
+            if !ok {
+                return Err(CodecError::validation_failed(
+                    format!("colliders[{ci}]"),
+                    "non-finite collider coordinates",
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+fn validate_geometry_finite(geom: &GeometryIR, prefix: &str) -> Result<(), CodecError> {
+    if geom.positions.iter().any(|p| !p.iter().all(|v| v.is_finite())) {
+        return Err(CodecError::validation_failed(
+            format!("{prefix}.positions"),
+            "non-finite vertex position",
+        ));
+    }
+    if geom.normals.iter().any(|n| !n.iter().all(|v| v.is_finite())) {
+        return Err(CodecError::validation_failed(
+            format!("{prefix}.normals"),
+            "non-finite vertex normal",
+        ));
+    }
+    if geom.tangents.iter().any(|t| !t.iter().all(|v| v.is_finite())) {
+        return Err(CodecError::validation_failed(
+            format!("{prefix}.tangents"),
+            "non-finite vertex tangent",
+        ));
+    }
+    if geom.bitangents.iter().any(|b| !b.iter().all(|v| v.is_finite())) {
+        return Err(CodecError::validation_failed(
+            format!("{prefix}.bitangents"),
+            "non-finite vertex bitangent",
+        ));
+    }
+    for (ci, ch) in geom.uv_channels.iter().enumerate() {
+        if ch.iter().any(|uv| !uv[0].is_finite() || !uv[1].is_finite()) {
+            return Err(CodecError::validation_failed(
+                format!("{prefix}.uv_channels[{ci}]"),
+                "non-finite UV coordinate",
+            ));
+        }
+    }
+    if geom.colors.iter().any(|c| !c.iter().all(|v| v.is_finite())) {
+        return Err(CodecError::validation_failed(
+            format!("{prefix}.colors"),
+            "non-finite vertex color",
+        ));
+    }
+    if let Some(skin) = &geom.skin {
+        let non_finite = match skin {
+            SkinWeightsIR::Four { weights, .. } => {
+                weights.iter().any(|w| !w.iter().all(|v| v.is_finite()))
+            }
+            SkinWeightsIR::Eight { weights, .. } => {
+                weights.iter().any(|w| !w.iter().all(|v| v.is_finite()))
+            }
+        };
+        if non_finite {
+            return Err(CodecError::validation_failed(
+                format!("{prefix}.skin"),
+                "non-finite skinning weight",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Options supplied to an [`AssetExporter`].
@@ -288,6 +437,44 @@ pub fn validate_sidecar_path(path: &str) -> Result<(), CodecError> {
     for seg in path.split('/') {
         if seg.is_empty() || seg == "." || seg == ".." {
             return Err(CodecError::invalid_path(path, "sidecar path contains invalid segment"));
+        }
+        if seg.ends_with('.') || seg.ends_with(' ') {
+            return Err(CodecError::invalid_path(
+                path,
+                "sidecar path segment must not end with '.' or space",
+            ));
+        }
+        let stem = seg.split('.').next().unwrap_or(seg).to_ascii_lowercase();
+        let is_dos_device = matches!(
+            stem.as_str(),
+            "con"
+                | "prn"
+                | "aux"
+                | "nul"
+                | "com1"
+                | "com2"
+                | "com3"
+                | "com4"
+                | "com5"
+                | "com6"
+                | "com7"
+                | "com8"
+                | "com9"
+                | "lpt1"
+                | "lpt2"
+                | "lpt3"
+                | "lpt4"
+                | "lpt5"
+                | "lpt6"
+                | "lpt7"
+                | "lpt8"
+                | "lpt9"
+        );
+        if is_dos_device {
+            return Err(CodecError::invalid_path(
+                path,
+                "sidecar path contains Windows reserved DOS device name",
+            ));
         }
     }
     Ok(())

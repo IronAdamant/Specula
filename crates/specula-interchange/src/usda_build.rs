@@ -39,6 +39,23 @@ fn build_asset(
     let mut asset = AssetIR::new(root.name.clone());
     asset.version = ASSET_IR_VERSION;
 
+    // Stage unit scale (`metersPerUnit`, default 1.0).
+    let meters_per_unit = match stage.meta.get("metersPerUnit") {
+        Some(val) => {
+            let mpu = val.as_f64().ok_or_else(|| {
+                CodecError::invalid_data("usda.metersPerUnit", "metersPerUnit must be numeric")
+            })?;
+            if !mpu.is_finite() || mpu <= 0.0 {
+                return Err(CodecError::invalid_data(
+                    "usda.metersPerUnit",
+                    format!("metersPerUnit must be finite and positive, got {mpu}"),
+                ));
+            }
+            mpu
+        }
+        None => 1.0,
+    };
+
     // Coordinate system from `upAxis`.
     if let Some(axis) = stage.meta.get("upAxis").and_then(UsdVal::as_str) {
         asset.coordinate_system = match axis {
@@ -59,11 +76,7 @@ fn build_asset(
         }
         if let Some(ratios) = layer.get("specula_lod_ratios").and_then(UsdVal::as_array) {
             for r in ratios {
-                if let Some(f) = r.as_f32() {
-                    if f.is_finite() {
-                        asset.lod_ratios.push(f);
-                    }
-                }
+                asset.lod_ratios.push(read_f32(r, "customLayerData.specula_lod_ratios")?);
             }
         }
         if let Some(meta) = layer.get("specula_metadata").and_then(UsdVal::as_dict) {
@@ -198,7 +211,84 @@ fn build_asset(
         }
     }
 
+    if (meters_per_unit - 1.0).abs() > 1e-12 {
+        apply_meters_per_unit(&mut asset, meters_per_unit)?;
+    }
+
     Ok((asset, warnings))
+}
+
+fn scale_f32_mpu(v: f32, mpu: f64, path: &str) -> Result<f32, CodecError> {
+    let scaled = (f64::from(v) * mpu) as f32;
+    if !scaled.is_finite() {
+        return Err(CodecError::invalid_data(path, "metersPerUnit scaling overflowed f32"));
+    }
+    Ok(scaled)
+}
+
+fn scale_v3_mpu(v: [f32; 3], mpu: f64, path: &str) -> Result<[f32; 3], CodecError> {
+    Ok([
+        scale_f32_mpu(v[0], mpu, path)?,
+        scale_f32_mpu(v[1], mpu, path)?,
+        scale_f32_mpu(v[2], mpu, path)?,
+    ])
+}
+
+fn apply_meters_per_unit(asset: &mut AssetIR, mpu: f64) -> Result<(), CodecError> {
+    for p in &mut asset.geometry.positions {
+        *p = scale_v3_mpu(*p, mpu, "geometry.positions")?;
+    }
+    for (li, lod) in asset.lods.iter_mut().enumerate() {
+        let path = format!("lods[{li}].positions");
+        for p in &mut lod.positions {
+            *p = scale_v3_mpu(*p, mpu, &path)?;
+        }
+    }
+    if let Some(skel) = &mut asset.skeleton {
+        for j in &mut skel.joints {
+            j.bind_translation = scale_v3_mpu(j.bind_translation, mpu, "skeleton.bind_translation")?;
+            if let Some(tail) = &mut j.tail_hint {
+                *tail = scale_v3_mpu(*tail, mpu, "skeleton.tail_hint")?;
+            }
+            j.inverse_bind_matrix[12] =
+                scale_f32_mpu(j.inverse_bind_matrix[12], mpu, "skeleton.inverse_bind_matrix")?;
+            j.inverse_bind_matrix[13] =
+                scale_f32_mpu(j.inverse_bind_matrix[13], mpu, "skeleton.inverse_bind_matrix")?;
+            j.inverse_bind_matrix[14] =
+                scale_f32_mpu(j.inverse_bind_matrix[14], mpu, "skeleton.inverse_bind_matrix")?;
+        }
+    }
+    for s in &mut asset.sockets {
+        s.position = scale_v3_mpu(s.position, mpu, "sockets.position")?;
+        s.radius_m = scale_f32_mpu(s.radius_m, mpu, "sockets.radius_m")?;
+        if let Some(env) = &mut s.sweep_envelope {
+            env.swept_radius_m = scale_f32_mpu(env.swept_radius_m, mpu, "sockets.sweep_envelope")?;
+        }
+    }
+    for c in &mut asset.colliders {
+        match c {
+            ColliderIR::Aabb { min, max } => {
+                *min = scale_v3_mpu(*min, mpu, "colliders.aabb.min")?;
+                *max = scale_v3_mpu(*max, mpu, "colliders.aabb.max")?;
+            }
+            ColliderIR::Capsule { a, b, radius } => {
+                *a = scale_v3_mpu(*a, mpu, "colliders.capsule.a")?;
+                *b = scale_v3_mpu(*b, mpu, "colliders.capsule.b")?;
+                *radius = scale_f32_mpu(*radius, mpu, "colliders.capsule.radius")?;
+            }
+            ColliderIR::ConvexHull { points, .. } => {
+                for p in points {
+                    *p = scale_v3_mpu(*p, mpu, "colliders.convex_hull.points")?;
+                }
+            }
+            ColliderIR::TriangleMesh { positions, .. } => {
+                for p in positions {
+                    *p = scale_v3_mpu(*p, mpu, "colliders.triangle_mesh.positions")?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn collect_prims_by_type<'a>(prim: &'a UsdPrim, ty: &str, out: &mut Vec<&'a UsdPrim>) {
@@ -289,12 +379,15 @@ fn parse_skeleton(prim: &UsdPrim, max_joints: usize) -> Result<SkeletonIR, Codec
     let mut path_to_idx: BTreeMap<String, u16> = BTreeMap::new();
     let mut joints = Vec::with_capacity(joint_paths.len());
     for (i, jval) in joint_paths.iter().enumerate() {
+        let joint_u16 = u16::try_from(i).map_err(|_| {
+            CodecError::limit_exceeded("skeleton.joints", format!("joint index {i} exceeds u16 limit"))
+        })?;
         let path = jval
             .as_str()
             .ok_or_else(|| CodecError::invalid_data("skeleton.joints", "joint entry must be a token/string"))?;
         let leaf = path.rsplit('/').next().unwrap_or(path);
         let parent_from_path = path.rsplit_once('/').and_then(|(p, _)| path_to_idx.get(p).copied());
-        path_to_idx.insert(path.to_owned(), i as u16);
+        path_to_idx.insert(path.to_owned(), joint_u16);
 
         let rest_m = rest_mats.get(i).copied().unwrap_or(IDENTITY_MAT16);
         let (mut bt, mut br, mut bs) = decompose_mat16(&rest_m);
@@ -311,27 +404,34 @@ fn parse_skeleton(prim: &UsdPrim, max_joints: usize) -> Result<SkeletonIR, Codec
                 name = n.to_owned();
             }
             if let Some(p) = entry.get("parent").and_then(UsdVal::as_i64) {
-                parent = if p >= 0 && (p as usize) < i { Some(p as u16) } else { None };
+                parent = match u16::try_from(p) {
+                    Ok(pu) if usize::from(pu) < i => Some(pu),
+                    _ => None,
+                };
             }
             if let Some(arr) = entry.get("inverse_bind_matrix").and_then(UsdVal::as_array) {
-                if arr.len() == 16 {
-                    for (k, v) in arr.iter().enumerate() {
-                        if let Some(f) = v.as_f32() {
-                            ibm[k] = f;
-                        }
-                    }
+                if arr.len() != 16 {
+                    return Err(CodecError::invalid_data(
+                        "skeleton.inverse_bind_matrix",
+                        format!("expected 16 floats, got {}", arr.len()),
+                    ));
+                }
+                for (k, v) in arr.iter().enumerate() {
+                    ibm[k] = read_f32(v, "skeleton.inverse_bind_matrix")?;
                 }
             }
-            if let Some(v) = entry.get("bind_translation").and_then(parse_vec3_opt) {
-                bt = v;
+            if let Some(v) = entry.get("bind_translation") {
+                bt = parse_vec3_req(v, "skeleton.bind_translation")?;
             }
-            if let Some(v) = entry.get("bind_rotation").and_then(parse_vec4_opt) {
-                br = v;
+            if let Some(v) = entry.get("bind_rotation") {
+                br = parse_vec4_req(v, "skeleton.bind_rotation")?;
             }
-            if let Some(v) = entry.get("bind_scale").and_then(parse_vec3_opt) {
-                bs = v;
+            if let Some(v) = entry.get("bind_scale") {
+                bs = parse_vec3_req(v, "skeleton.bind_scale")?;
             }
-            tail_hint = entry.get("tail_hint").and_then(parse_vec3_opt);
+            if let Some(v) = entry.get("tail_hint") {
+                tail_hint = Some(parse_vec3_req(v, "skeleton.tail_hint")?);
+            }
         }
 
         joints.push(JointIR {
@@ -403,25 +503,40 @@ fn parse_mesh(
                 format!("face {fi} has invalid vertex count {count_i} (minimum 3)"),
             ));
         }
-        let count = count_i as usize;
-        if cursor.saturating_add(count) > fvi_arr.len() {
+        let count = usize::try_from(count_i).map_err(|_| {
+            CodecError::invalid_data("mesh.faceVertexCounts", format!("face {fi} count overflow"))
+        })?;
+        let next_cursor = cursor.checked_add(count).ok_or_else(|| {
+            CodecError::invalid_data("mesh.faceVertexIndices", format!("face {fi} index cursor overflow"))
+        })?;
+        if next_cursor > fvi_arr.len() {
             return Err(CodecError::invalid_data(
                 "mesh.faceVertexIndices",
-                format!("face {fi} overruns faceVertexIndices ({} > {})", cursor + count, fvi_arr.len()),
+                format!("face {fi} overruns faceVertexIndices ({next_cursor} > {})", fvi_arr.len()),
             ));
         }
-        let start_idx = indices.len() as u32;
+        let start_idx = u32::try_from(indices.len()).map_err(|_| {
+            CodecError::limit_exceeded("mesh.faceVertexIndices", "index buffer exceeds u32")
+        })?;
         let read_idx = |pos: usize| -> Result<u32, CodecError> {
             let raw = fvi_arr[pos].as_i64().ok_or_else(|| {
                 CodecError::invalid_data("mesh.faceVertexIndices", "face vertex index not integer")
             })?;
-            if raw < 0 || raw as usize >= vcount {
+            let idx_usize = usize::try_from(raw).map_err(|_| {
+                CodecError::invalid_data(
+                    "mesh.faceVertexIndices",
+                    format!("face vertex index {raw} negative or out of range"),
+                )
+            })?;
+            if idx_usize >= vcount {
                 return Err(CodecError::invalid_data(
                     "mesh.faceVertexIndices",
                     format!("face vertex index {raw} out of bounds for {vcount} vertices"),
                 ));
             }
-            Ok(raw as u32)
+            u32::try_from(idx_usize).map_err(|_| {
+                CodecError::invalid_data("mesh.faceVertexIndices", "vertex index exceeds u32")
+            })
         };
         let i0 = read_idx(cursor)?;
         for k in 1..count - 1 {
@@ -435,9 +550,11 @@ fn parse_mesh(
             indices.push(read_idx(cursor + k)?);
             indices.push(read_idx(cursor + k + 1)?);
         }
-        let end_idx = indices.len() as u32;
+        let end_idx = u32::try_from(indices.len()).map_err(|_| {
+            CodecError::limit_exceeded("mesh.faceVertexIndices", "index buffer exceeds u32")
+        })?;
         face_tri_ranges.push((start_idx, end_idx));
-        cursor += count;
+        cursor = next_cursor;
     }
 
     let normals = match prim.props.get("normals").and_then(|p| p.as_ref()).and_then(UsdVal::as_array) {
@@ -482,16 +599,15 @@ fn parse_mesh(
                 .get("primvars:displayOpacity")
                 .and_then(|p| p.as_ref())
                 .and_then(UsdVal::as_array);
-            rgb.into_iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    let a = opacities
-                        .and_then(|op| op.get(i))
-                        .and_then(UsdVal::as_f32)
-                        .unwrap_or(1.0);
-                    [c[0], c[1], c[2], a]
-                })
-                .collect()
+            let mut out_colors = Vec::with_capacity(rgb.len());
+            for (i, c) in rgb.into_iter().enumerate() {
+                let a = match opacities.and_then(|op| op.get(i)) {
+                    Some(v) => read_f32(v, "mesh.primvars:displayOpacity")?,
+                    None => 1.0,
+                };
+                out_colors.push([c[0], c[1], c[2], a]);
+            }
+            out_colors
         }
         _ => Vec::new(),
     };
@@ -499,13 +615,19 @@ fn parse_mesh(
     // Skinning primvars (`elementSize` 4 or 8).
     let skin = parse_skin_weights(prim, vcount)?;
 
-    // GeomSubsets -> SubmeshIR list.
-    let mut submeshes = Vec::new();
+    // GeomSubsets -> SubmeshIR list (reordering faces contiguously when subsets are non-contiguous/unsorted).
+    struct RawSubset {
+        name: String,
+        mat_idx: usize,
+        zone_bit: Option<u8>,
+        faces: Vec<usize>,
+    }
+    let mut raw_subsets: Vec<RawSubset> = Vec::new();
     for child in &prim.children {
         if child.type_name != "GeomSubset" {
             continue;
         }
-        if submeshes.len() >= limits.max_submeshes {
+        if raw_subsets.len() >= limits.max_submeshes {
             return Err(CodecError::limit_exceeded(
                 "mesh.submeshes",
                 format!("submesh count exceeds limit {}", limits.max_submeshes),
@@ -544,22 +666,125 @@ fn parse_mesh(
             .and_then(|i| u8::try_from(i).ok());
 
         if let Some(farr) = child.props.get("indices").and_then(|p| p.as_ref()).and_then(UsdVal::as_array) {
-            if let (Some(first_f), Some(last_f)) = (
-                farr.first().and_then(UsdVal::as_i64),
-                farr.last().and_then(UsdVal::as_i64),
-            ) {
-                if first_f >= 0 && last_f >= first_f && (last_f as usize) < face_tri_ranges.len() {
-                    let first_index = face_tri_ranges[first_f as usize].0;
-                    let end_index = face_tri_ranges[last_f as usize].1;
+            let mut faces = Vec::with_capacity(farr.len());
+            for fv in farr {
+                let raw = fv.as_i64().ok_or_else(|| {
+                    CodecError::invalid_data("mesh.GeomSubset.indices", "GeomSubset face index not integer")
+                })?;
+                let fi = usize::try_from(raw).map_err(|_| {
+                    CodecError::invalid_data(
+                        "mesh.GeomSubset.indices",
+                        format!("GeomSubset face index {raw} negative"),
+                    )
+                })?;
+                if fi >= face_tri_ranges.len() {
+                    return Err(CodecError::invalid_data(
+                        "mesh.GeomSubset.indices",
+                        format!(
+                            "GeomSubset face index {fi} out of bounds ({})",
+                            face_tri_ranges.len()
+                        ),
+                    ));
+                }
+                faces.push(fi);
+            }
+            if !faces.is_empty() {
+                raw_subsets.push(RawSubset { name, mat_idx, zone_bit, faces });
+            }
+        }
+    }
+
+    let mut submeshes = Vec::new();
+    if !raw_subsets.is_empty() {
+        // Fast path: check if subsets are already strictly contiguous ascending disjoint slices.
+        let mut already_contiguous = true;
+        let mut expected_next = 0usize;
+        for rs in &raw_subsets {
+            if rs.faces[0] != expected_next {
+                already_contiguous = false;
+                break;
+            }
+            for (k, &fi) in rs.faces.iter().enumerate() {
+                if fi != expected_next + k {
+                    already_contiguous = false;
+                    break;
+                }
+            }
+            if !already_contiguous {
+                break;
+            }
+            expected_next += rs.faces.len();
+        }
+        if already_contiguous && expected_next == face_tri_ranges.len() {
+            for rs in raw_subsets {
+                let first_index = face_tri_ranges[*rs.faces.first().unwrap()].0;
+                let end_index = face_tri_ranges[*rs.faces.last().unwrap()].1;
+                submeshes.push(SubmeshIR {
+                    name: rs.name,
+                    material_index: rs.mat_idx,
+                    first_index,
+                    index_count: end_index.saturating_sub(first_index),
+                    zone_bit: rs.zone_bit,
+                });
+            }
+        } else {
+            // General path: group each GeomSubset's faces contiguously into a rebuilt index buffer.
+            let mut new_indices: Vec<u32> = Vec::with_capacity(indices.len());
+            let mut assigned = vec![false; face_tri_ranges.len()];
+            for rs in raw_subsets {
+                let first_index = u32::try_from(new_indices.len()).map_err(|_| {
+                    CodecError::limit_exceeded("mesh.faceVertexIndices", "index buffer exceeds u32")
+                })?;
+                for fi in rs.faces {
+                    if assigned[fi] {
+                        continue;
+                    }
+                    assigned[fi] = true;
+                    let (s, e) = face_tri_ranges[fi];
+                    new_indices.extend_from_slice(&indices[s as usize..e as usize]);
+                }
+                let end_index = u32::try_from(new_indices.len()).map_err(|_| {
+                    CodecError::limit_exceeded("mesh.faceVertexIndices", "index buffer exceeds u32")
+                })?;
+                if end_index > first_index {
                     submeshes.push(SubmeshIR {
-                        name,
-                        material_index: mat_idx,
+                        name: rs.name,
+                        material_index: rs.mat_idx,
                         first_index,
-                        index_count: end_index.saturating_sub(first_index),
-                        zone_bit,
+                        index_count: end_index - first_index,
+                        zone_bit: rs.zone_bit,
                     });
                 }
             }
+            // Append any faces not covered by any GeomSubset so no geometry is lost.
+            let rem_start = u32::try_from(new_indices.len()).map_err(|_| {
+                CodecError::limit_exceeded("mesh.faceVertexIndices", "index buffer exceeds u32")
+            })?;
+            for (fi, &is_assigned) in assigned.iter().enumerate() {
+                if !is_assigned {
+                    let (s, e) = face_tri_ranges[fi];
+                    new_indices.extend_from_slice(&indices[s as usize..e as usize]);
+                }
+            }
+            let rem_end = u32::try_from(new_indices.len()).map_err(|_| {
+                CodecError::limit_exceeded("mesh.faceVertexIndices", "index buffer exceeds u32")
+            })?;
+            if rem_end > rem_start {
+                if submeshes.len() >= limits.max_submeshes {
+                    return Err(CodecError::limit_exceeded(
+                        "mesh.submeshes",
+                        format!("submesh count exceeds limit {}", limits.max_submeshes),
+                    ));
+                }
+                submeshes.push(SubmeshIR {
+                    name: prim.name.clone(),
+                    material_index: 0,
+                    first_index: rem_start,
+                    index_count: rem_end - rem_start,
+                    zone_bit: None,
+                });
+            }
+            indices = new_indices;
         }
     }
 
@@ -674,38 +899,49 @@ fn parse_socket(prim: &UsdPrim) -> Result<SocketIR, CodecError> {
         .and_then(|d| d.get("specula:parentJoint"))
         .and_then(UsdVal::as_str)
         .map(str::to_owned);
-    let position = prim
-        .props
-        .get("xformOp:translate")
-        .and_then(|p| p.as_ref())
-        .and_then(parse_vec3_opt)
-        .unwrap_or([0.0, 0.0, 0.0]);
+    let position = match prim.props.get("xformOp:translate").and_then(|p| p.as_ref()) {
+        Some(v) => parse_vec3_req(v, "socket.xformOp:translate")?,
+        None => [0.0, 0.0, 0.0],
+    };
     // OpenUSD quatf stores (real, i, j, k) = (w, x, y, z) -> convert to Specula [x, y, z, w].
-    let rotation = prim
-        .props
-        .get("xformOp:orient")
-        .and_then(|p| p.as_ref())
-        .and_then(parse_vec4_opt)
-        .map(|q| [q[1], q[2], q[3], q[0]])
-        .unwrap_or([0.0, 0.0, 0.0, 1.0]);
-    let scale = prim
-        .props
-        .get("xformOp:scale")
-        .and_then(|p| p.as_ref())
-        .and_then(parse_vec3_opt)
-        .unwrap_or([1.0, 1.0, 1.0]);
-    let radius_m = cd.and_then(|d| d.get("radius_m")).and_then(UsdVal::as_f32).unwrap_or(0.0);
+    let rotation = match prim.props.get("xformOp:orient").and_then(|p| p.as_ref()) {
+        Some(v) => {
+            let q = parse_vec4_req(v, "socket.xformOp:orient")?;
+            [q[1], q[2], q[3], q[0]]
+        }
+        None => [0.0, 0.0, 0.0, 1.0],
+    };
+    let scale = match prim.props.get("xformOp:scale").and_then(|p| p.as_ref()) {
+        Some(v) => parse_vec3_req(v, "socket.xformOp:scale")?,
+        None => [1.0, 1.0, 1.0],
+    };
+    let radius_m = match cd.and_then(|d| d.get("radius_m")) {
+        Some(v) => read_f32(v, "socket.radius_m")?,
+        None => 0.0,
+    };
 
-    let sweep_envelope = cd
-        .and_then(|d| d.get("sweep_envelope"))
-        .and_then(UsdVal::as_dict)
-        .and_then(|env| {
-            let pitch = env.get("pitch_deg").and_then(parse_vec2_opt)?;
-            let yaw = env.get("yaw_deg").and_then(parse_vec2_opt)?;
-            let fold = env.get("fold_deg").and_then(parse_vec2_opt)?;
-            let sr = env.get("swept_radius_m").and_then(UsdVal::as_f32)?;
+    let sweep_envelope = match cd.and_then(|d| d.get("sweep_envelope")).and_then(UsdVal::as_dict) {
+        Some(env) => {
+            let pitch = match env.get("pitch_deg") {
+                Some(v) => parse_vec2_req(v, "socket.sweep_envelope.pitch_deg")?,
+                None => return Err(CodecError::invalid_data("socket.sweep_envelope", "missing pitch_deg")),
+            };
+            let yaw = match env.get("yaw_deg") {
+                Some(v) => parse_vec2_req(v, "socket.sweep_envelope.yaw_deg")?,
+                None => return Err(CodecError::invalid_data("socket.sweep_envelope", "missing yaw_deg")),
+            };
+            let fold = match env.get("fold_deg") {
+                Some(v) => parse_vec2_req(v, "socket.sweep_envelope.fold_deg")?,
+                None => return Err(CodecError::invalid_data("socket.sweep_envelope", "missing fold_deg")),
+            };
+            let sr = match env.get("swept_radius_m") {
+                Some(v) => read_f32(v, "socket.sweep_envelope.swept_radius_m")?,
+                None => return Err(CodecError::invalid_data("socket.sweep_envelope", "missing swept_radius_m")),
+            };
             Some(SweepEnvelope { pitch_deg: pitch, yaw_deg: yaw, fold_deg: fold, swept_radius_m: sr })
-        });
+        }
+        None => None,
+    };
 
     let mut tags = BTreeMap::new();
     if let Some(tdict) = cd.and_then(|d| d.get("tags")).and_then(UsdVal::as_dict) {
@@ -737,16 +973,19 @@ fn parse_material(
         if let Some(ds) = d.get("double_sided").and_then(UsdVal::as_bool) {
             mat.double_sided = ds;
         }
-        if let Some(es) = d.get("emissive_strength").and_then(UsdVal::as_f32) {
-            mat.emissive_strength = es;
+        if let Some(v) = d.get("emissive_strength") {
+            mat.emissive_strength = read_f32(v, "material.emissive_strength")?;
         }
-        if let Some(sf) = d.get("specular_factor").and_then(UsdVal::as_f32) {
-            mat.specular_factor = sf;
+        if let Some(v) = d.get("specular_factor") {
+            mat.specular_factor = read_f32(v, "material.specular_factor")?;
         }
         if let Some(am) = d.get("alpha_mode").and_then(UsdVal::as_str) {
             mat.alpha_mode = match am {
                 "mask" => AlphaModeIR::Mask {
-                    cutoff: d.get("alpha_cutoff").and_then(UsdVal::as_f32).unwrap_or(0.5),
+                    cutoff: match d.get("alpha_cutoff") {
+                        Some(v) => read_f32(v, "material.alpha_cutoff")?,
+                        None => 0.5,
+                    },
                 },
                 "blend" => AlphaModeIR::Blend,
                 _ => AlphaModeIR::Opaque,
@@ -766,39 +1005,26 @@ fn parse_material(
         let info_id =
             sh.props.get("info:id").and_then(|p| p.as_ref()).and_then(UsdVal::as_str).unwrap_or("");
         if info_id == "UsdPreviewSurface" {
-            if let Some(c) =
-                sh.props.get("inputs:diffuseColor").and_then(|p| p.as_ref()).and_then(parse_vec3_opt)
-            {
+            if let Some(v) = sh.props.get("inputs:diffuseColor").and_then(|p| p.as_ref()) {
+                let c = parse_vec3_req(v, "material.inputs:diffuseColor")?;
                 mat.base_color_factor[0] = c[0];
                 mat.base_color_factor[1] = c[1];
                 mat.base_color_factor[2] = c[2];
             }
-            if let Some(o) =
-                sh.props.get("inputs:opacity").and_then(|p| p.as_ref()).and_then(UsdVal::as_f32)
-            {
-                mat.base_color_factor[3] = o;
+            if let Some(v) = sh.props.get("inputs:opacity").and_then(|p| p.as_ref()) {
+                mat.base_color_factor[3] = read_f32(v, "material.inputs:opacity")?;
             }
-            if let Some(m) =
-                sh.props.get("inputs:metallic").and_then(|p| p.as_ref()).and_then(UsdVal::as_f32)
-            {
-                mat.metallic_factor = m;
+            if let Some(v) = sh.props.get("inputs:metallic").and_then(|p| p.as_ref()) {
+                mat.metallic_factor = read_f32(v, "material.inputs:metallic")?;
             }
-            if let Some(r) =
-                sh.props.get("inputs:roughness").and_then(|p| p.as_ref()).and_then(UsdVal::as_f32)
-            {
-                mat.roughness_factor = r;
+            if let Some(v) = sh.props.get("inputs:roughness").and_then(|p| p.as_ref()) {
+                mat.roughness_factor = read_f32(v, "material.inputs:roughness")?;
             }
-            if let Some(e) =
-                sh.props.get("inputs:emissiveColor").and_then(|p| p.as_ref()).and_then(parse_vec3_opt)
-            {
-                mat.emissive_factor = e;
+            if let Some(v) = sh.props.get("inputs:emissiveColor").and_then(|p| p.as_ref()) {
+                mat.emissive_factor = parse_vec3_req(v, "material.inputs:emissiveColor")?;
             }
-            if let Some(th) = sh
-                .props
-                .get("inputs:opacityThreshold")
-                .and_then(|p| p.as_ref())
-                .and_then(UsdVal::as_f32)
-            {
+            if let Some(v) = sh.props.get("inputs:opacityThreshold").and_then(|p| p.as_ref()) {
+                let th = read_f32(v, "material.inputs:opacityThreshold")?;
                 mat.alpha_mode = AlphaModeIR::Mask { cutoff: th };
             }
         } else if info_id == "UsdUVTexture" {
@@ -930,40 +1156,34 @@ fn parse_collider(
         .unwrap_or("");
     match kind {
         "aabb" => {
-            let min = prim
-                .props
-                .get("specula:min")
-                .and_then(|p| p.as_ref())
-                .and_then(parse_vec3_opt)
-                .unwrap_or([0.0; 3]);
-            let max = prim
-                .props
-                .get("specula:max")
-                .and_then(|p| p.as_ref())
-                .and_then(parse_vec3_opt)
-                .unwrap_or([0.0; 3]);
+            let min = match prim.props.get("specula:min").and_then(|p| p.as_ref()) {
+                Some(v) => parse_vec3_req(v, "collider.aabb.min")?,
+                None => [0.0; 3],
+            };
+            let max = match prim.props.get("specula:max").and_then(|p| p.as_ref()) {
+                Some(v) => parse_vec3_req(v, "collider.aabb.max")?,
+                None => [0.0; 3],
+            };
             Ok(Some(ColliderIR::Aabb { min, max }))
         }
         "capsule" => {
-            let a = prim
-                .props
-                .get("specula:a")
-                .and_then(|p| p.as_ref())
-                .and_then(parse_vec3_opt)
-                .unwrap_or([0.0; 3]);
-            let b = prim
-                .props
-                .get("specula:b")
-                .and_then(|p| p.as_ref())
-                .and_then(parse_vec3_opt)
-                .unwrap_or([0.0; 3]);
-            let radius = prim
+            let a = match prim.props.get("specula:a").and_then(|p| p.as_ref()) {
+                Some(v) => parse_vec3_req(v, "collider.capsule.a")?,
+                None => [0.0; 3],
+            };
+            let b = match prim.props.get("specula:b").and_then(|p| p.as_ref()) {
+                Some(v) => parse_vec3_req(v, "collider.capsule.b")?,
+                None => [0.0; 3],
+            };
+            let radius = match prim
                 .props
                 .get("specula:radius")
                 .or_else(|| prim.props.get("radius"))
                 .and_then(|p| p.as_ref())
-                .and_then(UsdVal::as_f32)
-                .unwrap_or(0.0);
+            {
+                Some(v) => read_f32(v, "collider.capsule.radius")?,
+                None => 0.0,
+            };
             Ok(Some(ColliderIR::Capsule { a, b, radius }))
         }
         "convex_hull" | "triangle_mesh" => {
@@ -1026,7 +1246,8 @@ fn parse_vec2_opt(val: &UsdVal) -> Option<[f32; 2]> {
     if t.len() != 2 {
         return None;
     }
-    Some([t[0].as_f32()?, t[1].as_f32()?])
+    let out = [t[0].as_f32()?, t[1].as_f32()?];
+    out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
 fn parse_vec3_opt(val: &UsdVal) -> Option<[f32; 3]> {
@@ -1034,7 +1255,8 @@ fn parse_vec3_opt(val: &UsdVal) -> Option<[f32; 3]> {
     if t.len() != 3 {
         return None;
     }
-    Some([t[0].as_f32()?, t[1].as_f32()?, t[2].as_f32()?])
+    let out = [t[0].as_f32()?, t[1].as_f32()?, t[2].as_f32()?];
+    out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
 fn parse_vec4_opt(val: &UsdVal) -> Option<[f32; 4]> {
@@ -1042,7 +1264,20 @@ fn parse_vec4_opt(val: &UsdVal) -> Option<[f32; 4]> {
     if t.len() != 4 {
         return None;
     }
-    Some([t[0].as_f32()?, t[1].as_f32()?, t[2].as_f32()?, t[3].as_f32()?])
+    let out = [t[0].as_f32()?, t[1].as_f32()?, t[2].as_f32()?, t[3].as_f32()?];
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+fn parse_vec2_req(val: &UsdVal, path: &str) -> Result<[f32; 2], CodecError> {
+    parse_vec2_opt(val).ok_or_else(|| CodecError::invalid_data(path, "expected finite 2-float tuple"))
+}
+
+fn parse_vec3_req(val: &UsdVal, path: &str) -> Result<[f32; 3], CodecError> {
+    parse_vec3_opt(val).ok_or_else(|| CodecError::invalid_data(path, "expected finite 3-float tuple"))
+}
+
+fn parse_vec4_req(val: &UsdVal, path: &str) -> Result<[f32; 4], CodecError> {
+    parse_vec4_opt(val).ok_or_else(|| CodecError::invalid_data(path, "expected finite 4-float tuple"))
 }
 
 fn parse_vec2_array(arr: &[UsdVal], path: &str) -> Result<Vec<[f32; 2]>, CodecError> {

@@ -171,16 +171,35 @@ pub(crate) fn escape_usd_str(s: &str) -> String {
     out
 }
 
-/// Formats an `f32` deterministically without `-0` or redundant trailing decimals.
+/// Sanitizes an asset path for emission inside OpenUSD `@...@` delimiters.
+pub(crate) fn sanitize_usd_asset_path(s: &str) -> String {
+    s.chars()
+        .map(|ch| {
+            if ch == '@' || ch == '\n' || ch == '\r' || (ch as u32) < 0x20 || ch == '\x7f' {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
+/// Formats an `f32` deterministically without `-0`, `NaN`, or `inf`.
 #[inline]
 pub(crate) fn fmt_f32(v: f32) -> String {
+    if !v.is_finite() {
+        return "0".to_owned();
+    }
     let c = canon_f32(v);
     format!("{c}")
 }
 
-/// Formats an `f64` deterministically without `-0`.
+/// Formats an `f64` deterministically without `-0`, `NaN`, or `inf`.
 #[inline]
 pub(crate) fn fmt_f64(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".to_owned();
+    }
     let c = if v == 0.0 { 0.0 } else { v };
     format!("{c}")
 }
@@ -216,19 +235,23 @@ pub(crate) fn mat16_to_affine(m: &[f32; 16]) -> specula_anim::math::Affine {
     }
 }
 
-/// Decomposes a flat 16-element affine matrix into `(translation, quat_xyzw, scale)`.
+/// Decomposes a flat 16-element affine matrix into `(translation, quat_xyzw, scale)`, handling
+/// reflections (`det < 0`) by negating `sx` and the first basis column so `qfrom_cols` receives
+/// a right-handed rotation matrix.
 pub(crate) fn decompose_mat16(m: &[f32; 16]) -> ([f32; 3], [f32; 4], [f32; 3]) {
     let affine = mat16_to_affine(m);
     let t = affine.t;
-    let sx = specula_model::math3::length(affine.cols[0]).max(1e-8);
+    let mut sx = specula_model::math3::length(affine.cols[0]).max(1e-8);
     let sy = specula_model::math3::length(affine.cols[1]).max(1e-8);
     let sz = specula_model::math3::length(affine.cols[2]).max(1e-8);
-    let ortho = [
-        specula_model::math3::scale(affine.cols[0], 1.0 / sx),
-        specula_model::math3::scale(affine.cols[1], 1.0 / sy),
-        specula_model::math3::scale(affine.cols[2], 1.0 / sz),
-    ];
-    let r = specula_anim::math::qfrom_cols(ortho);
+    let mut c0 = specula_model::math3::scale(affine.cols[0], 1.0 / sx);
+    let c1 = specula_model::math3::scale(affine.cols[1], 1.0 / sy);
+    let c2 = specula_model::math3::scale(affine.cols[2], 1.0 / sz);
+    if specula_model::math3::dot(specula_model::math3::cross(c0, c1), c2) < 0.0 {
+        sx = -sx;
+        c0 = specula_model::math3::scale(c0, -1.0);
+    }
+    let r = specula_anim::math::qfrom_cols([c0, c1, c2]);
     (t, r, [sx, sy, sz])
 }
 

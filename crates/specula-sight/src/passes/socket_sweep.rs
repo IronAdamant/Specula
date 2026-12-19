@@ -71,10 +71,19 @@ pub fn run(asset: &AssetIR, size: u32) -> SightPassOutput {
         }
 
         if let Some(sp) = cam.project(origin, size, size) {
-            let lx = dmath::round(sp.x) as i32 + 4;
-            let ly = dmath::round(sp.y) as i32 - 6;
-            let short: String = sock.name.chars().take(12).collect();
-            canvas.draw_label_badge(lx, ly, &short, [245, 245, 255, 255], [10, 12, 18, 200]);
+            let lim = size as f32;
+            if sp.x.is_finite()
+                && sp.y.is_finite()
+                && sp.x >= -128.0
+                && sp.x <= lim + 128.0
+                && sp.y >= -128.0
+                && sp.y <= lim + 128.0
+            {
+                let lx = (dmath::round(sp.x) as i32).saturating_add(4);
+                let ly = (dmath::round(sp.y) as i32).saturating_sub(6);
+                let short: String = sock.name.chars().take(12).collect();
+                canvas.draw_label_badge(lx, ly, &short, [245, 245, 255, 255], [10, 12, 18, 200]);
+            }
         }
 
         socket_rows.push(Json::obj([

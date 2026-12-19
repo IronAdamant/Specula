@@ -10,7 +10,8 @@ use specula_asset_ir::ir::{
 };
 
 use crate::usda::{
-    affine_to_mat16, escape_usd_str, fmt_f32, fmt_f64, sanitize_usd_ident, texture_semantic_str,
+    affine_to_mat16, escape_usd_str, fmt_f32, fmt_f64, sanitize_usd_asset_path, sanitize_usd_ident,
+    texture_semantic_str,
 };
 
 /// Serializes `asset` to deterministic `#usda 1.0` text along with any non-fatal export warnings.
@@ -746,8 +747,9 @@ fn write_material(
             if let Some(t) = tex {
                 let path_str = t.uri.as_deref().unwrap_or("");
                 if !path_str.is_empty() {
+                    let safe_path = sanitize_usd_asset_path(path_str);
                     indent(out, depth + 2);
-                    let _ = writeln!(out, "asset inputs:file = @{path_str}@");
+                    let _ = writeln!(out, "asset inputs:file = @{safe_path}@");
                 }
                 let cs = match t.color_space {
                     TextureColorSpace::Srgb => "sRGB",

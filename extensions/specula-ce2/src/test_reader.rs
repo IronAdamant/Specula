@@ -279,7 +279,7 @@ pub fn parse_ce2_mesh(bytes: &[u8]) -> Result<ParsedCe2Mesh, String> {
     let pos_offset = read_v3(&mut r, "pos_offset")?;
     let pos_half_extent = read_v3(&mut r, "pos_half_extent")?;
 
-    let mut positions = Vec::with_capacity(vcount);
+    let mut positions = Vec::with_capacity(vcount.min(r.remaining() / 6));
     for _ in 0..vcount {
         let qx = r.u16("px").map_err(|e| e.to_string())? as i16;
         let qy = r.u16("py").map_err(|e| e.to_string())? as i16;
@@ -294,7 +294,7 @@ pub fn parse_ce2_mesh(bytes: &[u8]) -> Result<ParsedCe2Mesh, String> {
 
     let mut normals = Vec::new();
     if (flags & 1) != 0 {
-        normals.reserve(vcount);
+        normals.reserve(vcount.min(r.remaining() / 4));
         for _ in 0..vcount {
             let p = r.u32("normal").map_err(|e| e.to_string())?;
             let (n_ce2, _) = unpack_10_10_10_2(p);
@@ -304,7 +304,7 @@ pub fn parse_ce2_mesh(bytes: &[u8]) -> Result<ParsedCe2Mesh, String> {
 
     let mut tangents = Vec::new();
     if (flags & 2) != 0 {
-        tangents.reserve(vcount);
+        tangents.reserve(vcount.min(r.remaining() / 4));
         for _ in 0..vcount {
             let p = r.u32("tangent").map_err(|e| e.to_string())?;
             let (t_ce2, w) = unpack_10_10_10_2(p);
@@ -313,9 +313,10 @@ pub fn parse_ce2_mesh(bytes: &[u8]) -> Result<ParsedCe2Mesh, String> {
         }
     }
 
-    let mut uvs = Vec::with_capacity(uv_channels);
+    let min_uv_ch_bytes = vcount.saturating_mul(4).max(1);
+    let mut uvs = Vec::with_capacity(uv_channels.min(r.remaining() / min_uv_ch_bytes));
     for _ in 0..uv_channels {
-        let mut ch = Vec::with_capacity(vcount);
+        let mut ch = Vec::with_capacity(vcount.min(r.remaining() / 4));
         for _ in 0..vcount {
             let u = f16_to_f32(r.u16("u").map_err(|e| e.to_string())?);
             let v = f16_to_f32(r.u16("v").map_err(|e| e.to_string())?);
@@ -326,7 +327,7 @@ pub fn parse_ce2_mesh(bytes: &[u8]) -> Result<ParsedCe2Mesh, String> {
 
     let mut colors = Vec::new();
     if (flags & 4) != 0 {
-        colors.reserve(vcount);
+        colors.reserve(vcount.min(r.remaining() / 4));
         for _ in 0..vcount {
             let cr = r.u8("r").map_err(|e| e.to_string())? as f32 / 255.0;
             let cg = r.u8("g").map_err(|e| e.to_string())? as f32 / 255.0;
@@ -339,8 +340,9 @@ pub fn parse_ce2_mesh(bytes: &[u8]) -> Result<ParsedCe2Mesh, String> {
     let skin = match weights_per_vertex {
         0 => None,
         4 => {
-            let mut joints = Vec::with_capacity(vcount);
-            let mut weights = Vec::with_capacity(vcount);
+            let cap = vcount.min(r.remaining() / 16);
+            let mut joints = Vec::with_capacity(cap);
+            let mut weights = Vec::with_capacity(cap);
             for _ in 0..vcount {
                 let mut j = [0u16; 4];
                 let mut w = [0.0f32; 4];
@@ -354,8 +356,9 @@ pub fn parse_ce2_mesh(bytes: &[u8]) -> Result<ParsedCe2Mesh, String> {
             Some(SkinWeightsIR::Four { joints, weights })
         }
         8 => {
-            let mut joints = Vec::with_capacity(vcount);
-            let mut weights = Vec::with_capacity(vcount);
+            let cap = vcount.min(r.remaining() / 32);
+            let mut joints = Vec::with_capacity(cap);
+            let mut weights = Vec::with_capacity(cap);
             for _ in 0..vcount {
                 let mut j = [0u16; 8];
                 let mut w = [0.0f32; 8];
@@ -371,12 +374,12 @@ pub fn parse_ce2_mesh(bytes: &[u8]) -> Result<ParsedCe2Mesh, String> {
         other => return Err(format!("invalid weights_per_vertex {other}")),
     };
 
-    let mut indices = Vec::with_capacity(icount);
+    let mut indices = Vec::with_capacity(icount.min(r.remaining() / 2));
     for _ in 0..icount {
         indices.push(u32::from(r.u16("index").map_err(|e| e.to_string())?));
     }
 
-    let mut submeshes = Vec::with_capacity(scount);
+    let mut submeshes = Vec::with_capacity(scount.min(r.remaining() / 17));
     for _ in 0..scount {
         let material_index = r.u32("mat_idx").map_err(|e| e.to_string())? as usize;
         let first_index = r.u32("first_idx").map_err(|e| e.to_string())?;
@@ -392,7 +395,7 @@ pub fn parse_ce2_mesh(bytes: &[u8]) -> Result<ParsedCe2Mesh, String> {
         });
     }
 
-    let mut meshlet_hdrs = Vec::with_capacity(mcount);
+    let mut meshlet_hdrs = Vec::with_capacity(mcount.min(r.remaining() / 20));
     for _ in 0..mcount {
         meshlet_hdrs.push((
             r.u32("m_sub").map_err(|e| e.to_string())?,
@@ -402,11 +405,11 @@ pub fn parse_ce2_mesh(bytes: &[u8]) -> Result<ParsedCe2Mesh, String> {
             r.u32("m_pcnt").map_err(|e| e.to_string())?,
         ));
     }
-    let mut meshlet_vertex_indices = Vec::with_capacity(mvcount);
+    let mut meshlet_vertex_indices = Vec::with_capacity(mvcount.min(r.remaining() / 2));
     for _ in 0..mvcount {
         meshlet_vertex_indices.push(r.u16("mv").map_err(|e| e.to_string())?);
     }
-    let mut meshlet_primitive_indices = Vec::with_capacity(mpcount);
+    let mut meshlet_primitive_indices = Vec::with_capacity(mpcount.min(r.remaining() / 3));
     for _ in 0..mpcount {
         meshlet_primitive_indices.push([
             r.u8("mp0").map_err(|e| e.to_string())?,
@@ -414,7 +417,7 @@ pub fn parse_ce2_mesh(bytes: &[u8]) -> Result<ParsedCe2Mesh, String> {
             r.u8("mp2").map_err(|e| e.to_string())?,
         ]);
     }
-    let mut meshlets = Vec::with_capacity(mcount);
+    let mut meshlets = Vec::with_capacity(meshlet_hdrs.len().min(r.remaining() / 32));
     for (submesh_index, vertex_offset, vertex_count, primitive_offset, primitive_count) in meshlet_hdrs {
         let sphere_center = read_v3(&mut r, "m_center")?;
         let sphere_radius = r.f32("m_radius").map_err(|e| e.to_string())?;
@@ -495,22 +498,22 @@ pub fn parse_nif(bytes: &[u8]) -> Result<ParsedNif, String> {
     let _export = read_short_str(&mut r, "export_script")?;
 
     let num_block_types = r.u16("num_block_types").map_err(|e| e.to_string())? as usize;
-    let mut block_types = Vec::with_capacity(num_block_types);
+    let mut block_types = Vec::with_capacity(num_block_types.min(r.remaining() / 4));
     for _ in 0..num_block_types {
         block_types.push(r.str("block_type", 256).map_err(|e| e.to_string())?);
     }
-    let mut block_type_indices = Vec::with_capacity(num_blocks);
+    let mut block_type_indices = Vec::with_capacity(num_blocks.min(r.remaining() / 2));
     for _ in 0..num_blocks {
         block_type_indices.push(r.u16("block_type_index").map_err(|e| e.to_string())? as usize);
     }
-    let mut block_sizes = Vec::with_capacity(num_blocks);
+    let mut block_sizes = Vec::with_capacity(num_blocks.min(r.remaining() / 4));
     for _ in 0..num_blocks {
         block_sizes.push(r.u32("block_size").map_err(|e| e.to_string())? as usize);
     }
 
     let num_strings = r.u32("num_strings").map_err(|e| e.to_string())? as usize;
     let _max_str = r.u32("max_string_length").map_err(|e| e.to_string())?;
-    let mut strings = Vec::with_capacity(num_strings);
+    let mut strings = Vec::with_capacity(num_strings.min(r.remaining() / 4));
     for _ in 0..num_strings {
         strings.push(r.str("string_entry", 4096).map_err(|e| e.to_string())?);
     }
@@ -538,7 +541,7 @@ pub fn parse_nif(bytes: &[u8]) -> Result<ParsedNif, String> {
             "BSFadeNode" | "NiNode" => {
                 let name = lookup_str(&strings, br.i32("name").map_err(|e| e.to_string())?)?;
                 let ec = br.u32("extra_cnt").map_err(|e| e.to_string())? as usize;
-                let mut extra_data_refs = Vec::with_capacity(ec);
+                let mut extra_data_refs = Vec::with_capacity(ec.min(br.remaining() / 4));
                 for _ in 0..ec {
                     extra_data_refs.push(br.i32("extra_ref").map_err(|e| e.to_string())?);
                 }
@@ -556,7 +559,7 @@ pub fn parse_nif(bytes: &[u8]) -> Result<ParsedNif, String> {
                 }
                 let scale = br.f32("scale").map_err(|e| e.to_string())?;
                 let cc = br.u32("child_cnt").map_err(|e| e.to_string())? as usize;
-                let mut children = Vec::with_capacity(cc);
+                let mut children = Vec::with_capacity(cc.min(br.remaining() / 4));
                 for _ in 0..cc {
                     children.push(br.i32("child").map_err(|e| e.to_string())?);
                 }
@@ -631,7 +634,7 @@ pub fn parse_nif(bytes: &[u8]) -> Result<ParsedNif, String> {
                 let first_index = br.u32("first_index").map_err(|e| e.to_string())?;
                 let index_count = br.u32("index_count").map_err(|e| e.to_string())?;
                 let lod_cnt = br.u32("lod_cnt").map_err(|e| e.to_string())? as usize;
-                let mut lods = Vec::with_capacity(lod_cnt);
+                let mut lods = Vec::with_capacity(lod_cnt.min(br.remaining() / 28));
                 for _ in 0..lod_cnt {
                     let _ext_flags = br.u32("ext_flags").map_err(|e| e.to_string())?;
                     let path_idx = br.i32("mesh_path_idx").map_err(|e| e.to_string())?;
@@ -701,7 +704,7 @@ pub fn parse_nif(bytes: &[u8]) -> Result<ParsedNif, String> {
     }
 
     let num_roots = r.u32("num_roots").map_err(|e| e.to_string())? as usize;
-    let mut roots = Vec::with_capacity(num_roots);
+    let mut roots = Vec::with_capacity(num_roots.min(r.remaining() / 4));
     for _ in 0..num_roots {
         roots.push(r.u32("root").map_err(|e| e.to_string())?);
     }

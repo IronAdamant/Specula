@@ -193,3 +193,195 @@ fn malformed_glb_mismatched_joints_length_and_multi_prim_skinning() {
     assert_eq!(joints[0][0], 0);
     assert_eq!(joints[3][0], 1);
 }
+
+#[test]
+fn ir_codec_bounds_finite_caching_limits_attr_padding_and_skeleton_checks() {
+    use specula_asset_ir::codec::{AssetExporter, AssetImporter, ExportOptions};
+    use specula_asset_ir::ir::{AssetIR, SubmeshIR};
+    use specula_core::png;
+
+    let mut bin = Vec::new();
+    for v in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for c in v { bin.extend_from_slice(&c.to_le_bytes()); }
+    }
+    let idx_off = bin.len();
+    for u in [0u16, 1, 99] { bin.extend_from_slice(&u.to_le_bytes()); }
+
+    // 1. Out-of-bounds primitive index (>= prim_vcount) must be rejected.
+    let oob_idx_json = format!(
+        r#"{{
+            "asset": {{"version": "2.0"}},
+            "buffers": [{{"byteLength": {}}}],
+            "bufferViews": [
+                {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+                {{"buffer": 0, "byteOffset": {idx_off}, "byteLength": 6}}
+            ],
+            "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                {{"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}}
+            ],
+            "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}, "indices": 1}}]}}]
+        }}"#,
+        bin.len()
+    );
+    let err = GlbCodec
+        .import(&build_raw_glb(&oob_idx_json, &bin), &BTreeMap::new(), &ImportOptions::default())
+        .unwrap_err();
+    assert_eq!(err.code, CodecErrorCode::InvalidData);
+
+    // 2. Non-finite POSITION float must be rejected.
+    let mut nan_bin = bin.clone();
+    nan_bin[0..4].copy_from_slice(&f32::NAN.to_le_bytes());
+    let nan_json = r#"{
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": 36}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}]
+    }"#;
+    assert_eq!(
+        GlbCodec
+            .import(&build_raw_glb(nan_json, &nan_bin[..36]), &BTreeMap::new(), &ImportOptions::default())
+            .unwrap_err()
+            .code,
+        CodecErrorCode::InvalidData
+    );
+
+    // 3. Shared image source caching + max_texture_bytes + max_submeshes + max_sockets + max_input_bytes.
+    let png_bytes = png::encode_rgba8(16, 16, &vec![200u8; 16 * 16 * 4], specula_core::deflate::Level::Fastest);
+    let mut img_bin = bin[..36].to_vec();
+    let png_off = img_bin.len();
+    img_bin.extend_from_slice(&png_bytes);
+    let shared_img_json = format!(
+        r#"{{
+            "asset": {{"version": "2.0"}},
+            "buffers": [{{"byteLength": {}}}],
+            "bufferViews": [
+                {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+                {{"buffer": 0, "byteOffset": {png_off}, "byteLength": {}}}
+            ],
+            "accessors": [{{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}}],
+            "images": [{{"bufferView": 1, "mimeType": "image/png", "name": "shared"}}],
+            "textures": [{{"source": 0}}, {{"source": 0}}, {{"source": 0}}, {{"source": 0}}],
+            "nodes": [{{"name": "AP_One"}}, {{"name": "AP_Two"}}],
+            "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}}}]}}]
+        }}"#,
+        img_bin.len(),
+        png_bytes.len()
+    );
+    let shared_glb = build_raw_glb(&shared_img_json, &img_bin);
+    let mut lim_ok = ImportOptions::default();
+    lim_ok.limits.max_textures = 1; // 4 textures referencing 1 cached image -> passes!
+    let imported = GlbCodec.import(&shared_glb, &BTreeMap::new(), &lim_ok).expect("cached image passes");
+    assert_eq!(imported.asset.textures.len(), 1);
+
+    let mut lim_tex_bytes = ImportOptions::default();
+    lim_tex_bytes.limits.max_texture_bytes = 512; // 16x16x4 = 1024 > 512 -> rejected!
+    assert_eq!(
+        GlbCodec.import(&shared_glb, &BTreeMap::new(), &lim_tex_bytes).unwrap_err().code,
+        CodecErrorCode::LimitExceeded
+    );
+
+    let mut lim_socks = ImportOptions::default();
+    lim_socks.limits.max_sockets = 1;
+    assert_eq!(
+        GlbCodec.import(&shared_glb, &BTreeMap::new(), &lim_socks).unwrap_err().code,
+        CodecErrorCode::LimitExceeded
+    );
+
+    let mut lim_bytes = ImportOptions::default();
+    lim_bytes.limits.max_input_bytes = 16;
+    assert_eq!(
+        GlbCodec.import(&shared_glb, &BTreeMap::new(), &lim_bytes).unwrap_err().code,
+        CodecErrorCode::LimitExceeded
+    );
+
+    // 4. Full attribute-accessor tuple dedup + per-primitive missing attribute padding.
+    let mut pad_bin = bin[..36].to_vec();
+    let uv0_off = pad_bin.len();
+    for f in [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0] { pad_bin.extend_from_slice(&f.to_le_bytes()); }
+    let uv1_off = pad_bin.len();
+    for f in [0.5f32, 0.5, 0.6, 0.5, 0.5, 0.6] { pad_bin.extend_from_slice(&f.to_le_bytes()); }
+    let n_off = pad_bin.len();
+    for f in [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0] { pad_bin.extend_from_slice(&f.to_le_bytes()); }
+    let pad_json = format!(
+        r#"{{
+            "asset": {{"version": "2.0"}},
+            "buffers": [{{"byteLength": {}}}],
+            "bufferViews": [
+                {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+                {{"buffer": 0, "byteOffset": {uv0_off}, "byteLength": 24}},
+                {{"buffer": 0, "byteOffset": {uv1_off}, "byteLength": 24}},
+                {{"buffer": 0, "byteOffset": {n_off}, "byteLength": 36}}
+            ],
+            "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                {{"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2"}},
+                {{"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2"}},
+                {{"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC3"}}
+            ],
+            "meshes": [{{"primitives": [
+                {{"attributes": {{"POSITION": 0, "TEXCOORD_0": 1}}}},
+                {{"attributes": {{"POSITION": 0, "TEXCOORD_0": 2, "NORMAL": 3}}}}
+            ]}}]
+        }}"#,
+        pad_bin.len()
+    );
+    let pad_out = GlbCodec
+        .import(&build_raw_glb(&pad_json, &pad_bin), &BTreeMap::new(), &ImportOptions::default())
+        .expect("full-tuple dedup + normal padding");
+    assert_eq!(pad_out.asset.geometry.positions.len(), 6, "different TEXCOORD_0 must not collapse");
+    assert_eq!(pad_out.asset.geometry.normals.len(), 6, "missing NORMAL on prim 0 must be padded");
+    assert_eq!(pad_out.asset.geometry.uv_channels[0][0], [0.0, 0.0]);
+    assert_eq!(pad_out.asset.geometry.uv_channels[0][3], [0.5, 0.5]);
+
+    // 5. Out-of-bounds joint index vs skeleton.joints.len() must fail validation.
+    let mut skel_bin = bin[..36].to_vec();
+    let j_off = skel_bin.len();
+    for _ in 0..3 { for u in [5u16, 0, 0, 0] { skel_bin.extend_from_slice(&u.to_le_bytes()); } }
+    let w_off = skel_bin.len();
+    for _ in 0..3 { for f in [1.0f32, 0.0, 0.0, 0.0] { skel_bin.extend_from_slice(&f.to_le_bytes()); } }
+    let bad_joint_json = format!(
+        r#"{{
+            "asset": {{"version": "2.0"}},
+            "buffers": [{{"byteLength": {}}}],
+            "bufferViews": [
+                {{"buffer": 0, "byteOffset": 0, "byteLength": 36}},
+                {{"buffer": 0, "byteOffset": {j_off}, "byteLength": 24}},
+                {{"buffer": 0, "byteOffset": {w_off}, "byteLength": 48}}
+            ],
+            "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}},
+                {{"bufferView": 1, "componentType": 5123, "count": 3, "type": "VEC4"}},
+                {{"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4"}}
+            ],
+            "nodes": [{{"name": "root"}}],
+            "skins": [{{"joints": [0]}}],
+            "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}}}}]}}]
+        }}"#,
+        skel_bin.len()
+    );
+    assert_eq!(
+        GlbCodec
+            .import(&build_raw_glb(&bad_joint_json, &skel_bin), &BTreeMap::new(), &ImportOptions::default())
+            .unwrap_err()
+            .code,
+        CodecErrorCode::ValidationFailed
+    );
+
+    // 6. Export validates submesh start..end bounds without panicking.
+    let mut bad_exp = AssetIR::new("bad_submesh");
+    bad_exp.geometry.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    bad_exp.geometry.indices = vec![0, 1, 2];
+    bad_exp.geometry.submeshes = vec![SubmeshIR {
+        name: "oob".into(),
+        material_index: 0,
+        first_index: 10,
+        index_count: 3,
+        zone_bit: None,
+    }];
+    assert_eq!(
+        GlbCodec.export(&bad_exp, &ExportOptions::default()).unwrap_err().code,
+        CodecErrorCode::InvalidData
+    );
+}

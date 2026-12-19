@@ -221,45 +221,46 @@ fn mesh_to_geometry(
 }
 
 fn quantize_weights_u8(weights: [f32; 4]) -> [u8; 4] {
-    let clean: [f32; 4] = [
-        if weights[0].is_finite() && weights[0] > 0.0 { weights[0] } else { 0.0 },
-        if weights[1].is_finite() && weights[1] > 0.0 { weights[1] } else { 0.0 },
-        if weights[2].is_finite() && weights[2] > 0.0 { weights[2] } else { 0.0 },
-        if weights[3].is_finite() && weights[3] > 0.0 { weights[3] } else { 0.0 },
+    let clean: [f64; 4] = [
+        if weights[0].is_finite() && weights[0] > 0.0 { f64::from(weights[0]) } else { 0.0 },
+        if weights[1].is_finite() && weights[1] > 0.0 { f64::from(weights[1]) } else { 0.0 },
+        if weights[2].is_finite() && weights[2] > 0.0 { f64::from(weights[2]) } else { 0.0 },
+        if weights[3].is_finite() && weights[3] > 0.0 { f64::from(weights[3]) } else { 0.0 },
     ];
-    let sum: f32 = clean[0] + clean[1] + clean[2] + clean[3];
-    if sum <= 1e-12 {
+    let sum: f64 = clean[0] + clean[1] + clean[2] + clean[3];
+    if !sum.is_finite() || sum <= 1e-12 {
         return [255, 0, 0, 0];
     }
-    let scaled: [f32; 4] = [
-        clean[0] * (255.0 / sum),
-        clean[1] * (255.0 / sum),
-        clean[2] * (255.0 / sum),
-        clean[3] * (255.0 / sum),
+    let scale = 255.0 / sum;
+    let scaled: [f64; 4] = [
+        clean[0] * scale,
+        clean[1] * scale,
+        clean[2] * scale,
+        clean[3] * scale,
     ];
     // Fast exact path for already-quantized weights that round directly to sum 255.
     let rounded: [u16; 4] = [
-        dmath::round(scaled[0]) as u16,
-        dmath::round(scaled[1]) as u16,
-        dmath::round(scaled[2]) as u16,
-        dmath::round(scaled[3]) as u16,
+        dmath::round_f64(scaled[0]) as u16,
+        dmath::round_f64(scaled[1]) as u16,
+        dmath::round_f64(scaled[2]) as u16,
+        dmath::round_f64(scaled[3]) as u16,
     ];
     if rounded[0] + rounded[1] + rounded[2] + rounded[3] == 255 {
         return [rounded[0] as u8, rounded[1] as u8, rounded[2] as u8, rounded[3] as u8];
     }
     // Largest-remainder deterministic distribution so weights always sum to 255.
     let mut base = [0u16; 4];
-    let mut rem = [(0.0f32, 0usize); 4];
+    let mut rem = [(0.0f64, 0usize); 4];
     let mut total = 0u16;
     for k in 0..4 {
-        let fl = dmath::floor(scaled[k]);
+        let fl = dmath::floor_f64(scaled[k]);
         base[k] = fl as u16;
         total += base[k];
         rem[k] = (scaled[k] - fl, k);
     }
     rem.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let need = 255u16.saturating_sub(total) as usize;
-    for &( _, k ) in rem.iter().take(need.min(4)) {
+    for &(_, k) in rem.iter().take(need.min(4)) {
         base[k] += 1;
     }
     [base[0] as u8, base[1] as u8, base[2] as u8, base[3] as u8]
@@ -302,7 +303,10 @@ fn geometry_to_mesh(geom: &GeometryIR, materials: &[MaterialSlotIR]) -> Result<M
             let mut out_j = Vec::with_capacity(joints.len());
             let mut out_w = Vec::with_capacity(weights.len());
             for (v, (&j, &w)) in joints.iter().zip(weights.iter()).enumerate() {
-                let mut pairs: [(u16, f32); 8] = std::array::from_fn(|k| (j[k], w[k]));
+                let mut pairs: [(u16, f32); 8] = std::array::from_fn(|k| {
+                    let wk = if w[k].is_finite() && w[k] > 0.0 { w[k] } else { 0.0 };
+                    (j[k], wk)
+                });
                 pairs.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                 let mut jb = [0u8; 4];
                 let mut wf = [0.0f32; 4];

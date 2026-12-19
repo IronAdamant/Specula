@@ -433,3 +433,88 @@ fn pass8_distance_strip_measures_subpixel_growth_and_aspect_stability() {
     assert!(r50 >= r2, "expected subpixel ratio to rise with distance: 2m={r2}, 50m={r50}");
     assert!((0.0..=1.0).contains(&stability), "stability out of range: {stability}");
 }
+
+#[test]
+fn adversarial_sight_bounds_inverted_ranges_canvas_overflow_near_clip_and_offscreen_badges() {
+    use specula_sight::geom::triangle_region_map;
+    use specula_sight::raster::{Camera, Canvas, Projection};
+
+    // 1. Inverted provenance triangle range (start > end) must not panic.
+    let entries = vec![ProvenanceEntry {
+        handle: HandleKind::DrivenBy("inverted".into()),
+        triangle_ranges: vec![(8, 2), (100, 50)],
+        vertex_ranges: vec![],
+        triangle_count: 0,
+        vertex_count: 0,
+    }];
+    let map = triangle_region_map(10, &entries);
+    assert!(map.iter().all(Option::is_none));
+
+    // 2. Canvas saturating i32 operations never panic on extreme coordinates.
+    let mut c = Canvas::new(64, 64, [0, 0, 0, 255]);
+    c.fill_rect(i32::MAX - 5, i32::MAX - 5, 100, 100, [255, 0, 0, 255]);
+    c.draw_rect_outline(i32::MIN, i32::MIN, i32::MAX, i32::MAX, [0, 255, 0, 255]);
+    c.draw_line_2d(i32::MIN, i32::MIN, i32::MAX, i32::MAX, [0, 0, 255, 255]);
+    c.draw_label_badge(i32::MAX - 1, i32::MIN, "OFFSCREEN", [255; 4], [0, 0, 0, 255]);
+    c.draw_text(i32::MAX - 1, 10, "EXTREME", [255; 4], u32::MAX);
+
+    // 3. Triangle straddling the near plane clips cleanly and pins z = near without dropping.
+    let cam = Camera::look_at(
+        [0.0, 0.0, 2.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        Projection::Perspective { fov_y_deg: 60.0, near: 0.5, far: 100.0 },
+    );
+    let mut clip_canvas = Canvas::new(64, 64, [0, 0, 0, 255]);
+    // Vertex 0 is behind the near plane (z_world = 1.9 => vz = 0.1 < 0.5), vertices 1 & 2 are in front.
+    clip_canvas.draw_triangle_flat(
+        &cam,
+        [[0.0, 0.0, 1.9], [-1.0, -1.0, 0.0], [1.0, -1.0, 0.0]],
+        [200, 100, 50, 255],
+        None,
+    );
+    let lit = clip_canvas
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| **px == [200, 100, 50, 255])
+        .count();
+    assert!(lit > 10, "near-clipped triangle must rasterize, got only {lit} pixels");
+
+    // 4. Socket projected far off-screen must skip badge without i32 overflow.
+    let mut asset = make_box_asset("offscreen_sock", [-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]);
+    asset.sockets.push(SocketIR {
+        name: "AP_FAR_AWAY".into(),
+        parent_joint: None,
+        position: [1e8, 1e8, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+        radius_m: 0.05,
+        sweep_envelope: None,
+        tags: BTreeMap::new(),
+    });
+    let out = passes::socket_sweep::run(&asset, 128);
+    assert_valid_nonblank_png(&out.png_bytes, 128, 128, "offscreen_sock");
+}
+
+#[test]
+fn pass5_symmetry_diff_bounded_on_large_adversarial_mesh() {
+    // 6,000 vertices + 6,000 triangles stacked at one cluster (worst-case spatial hash collision).
+    let mut a = AssetIR::new("adversarial_sym");
+    let n_tris = 6_000usize;
+    a.geometry.positions.reserve(n_tris + 2);
+    a.geometry.indices.reserve(n_tris * 3);
+    a.geometry.positions.push([-0.1, 0.0, 0.0]);
+    a.geometry.positions.push([0.1, 0.0, 0.0]);
+    for i in 0..n_tris {
+        let off = (i as f32) * 1e-6;
+        a.geometry.positions.push([off, 0.1 + off, 0.0]);
+        let idx = (i + 2) as u32;
+        a.geometry.indices.extend_from_slice(&[0, 1, idx]);
+    }
+    let out = passes::symmetry_diff::run(&a, 128);
+    assert_valid_nonblank_png(&out.png_bytes, 128, 128, "adversarial_sym");
+    let drift = out.metrics.get("max_symmetry_drift_mm").and_then(|v| v.as_f64()).unwrap();
+    assert!(drift.is_finite());
+}

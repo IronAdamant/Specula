@@ -28,7 +28,7 @@ pub mod space;
 #[cfg(test)]
 pub(crate) mod test_reader;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use specula_asset_ir::{
     validate_sidecar_path, AssetExporter, AssetIR, AssetManifest, CodecError, ExportArtifact,
@@ -252,8 +252,22 @@ impl AssetExporter for StarfieldExporter {
             encode_ce2_meshes(&working.geometry, working.coordinate_system, partition_mode)?;
 
         let mut sidecars: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut emitted_sidecars: BTreeSet<String> = BTreeSet::new();
         let mut export_paths: BTreeMap<String, String> = BTreeMap::new();
         export_paths.insert("primary_nif".to_owned(), primary_nif_rel.clone());
+
+        let mut insert_sidecar =
+            |sidecars: &mut BTreeMap<String, Vec<u8>>, path: String, bytes: Vec<u8>| -> Result<(), CodecError> {
+                validate_sidecar_path(&path)?;
+                if !emitted_sidecars.insert(path.clone()) {
+                    return Err(CodecError::invalid_path(
+                        path,
+                        "duplicate sidecar path emitted during CE2 export",
+                    ));
+                }
+                sidecars.insert(path, bytes);
+                Ok(())
+            };
 
         let mut part_paths: Vec<String> = Vec::with_capacity(lod0_parts.len());
         for part in &lod0_parts {
@@ -262,21 +276,29 @@ impl AssetExporter for StarfieldExporter {
             } else {
                 format!("geometries/{asset_slug}/{asset_slug}_part{}.mesh", part.part_index)
             };
-            validate_sidecar_path(&mesh_path)?;
+            insert_sidecar(&mut sidecars, mesh_path.clone(), part.bytes.clone())?;
             export_paths.insert(format!("mesh_lod0_part{}", part.part_index), mesh_path.clone());
-            sidecars.insert(mesh_path.clone(), part.bytes.clone());
             part_paths.push(mesh_path);
         }
 
-        // Encode optional coarser LOD meshes when present and unpartitioned.
+        // Encode optional coarser LOD meshes; reject multi-part LODs explicitly rather than dropping parts.
         let mut extra_lod_refs: Vec<NifLodMeshRef> = Vec::new();
         for (li, lod_geom) in working.lods.iter().enumerate() {
             let encoded_lods = encode_ce2_meshes(lod_geom, working.coordinate_system, partition_mode)?;
+            if encoded_lods.len() > 1 {
+                return Err(CodecError::limit_exceeded(
+                    format!("lods[{li}]"),
+                    format!(
+                        "LOD {} partitioned into {} parts; CE2 external LOD slots require <= {CE2_MAX_VERTICES_PER_MESH} vertices in a single .mesh",
+                        li + 1,
+                        encoded_lods.len()
+                    ),
+                ));
+            }
             if let Some(first) = encoded_lods.first() {
                 let lod_path = format!("geometries/{asset_slug}/{asset_slug}_lod{}.mesh", li + 1);
-                validate_sidecar_path(&lod_path)?;
+                insert_sidecar(&mut sidecars, lod_path.clone(), first.bytes.clone())?;
                 export_paths.insert(format!("mesh_lod{}", li + 1), lod_path.clone());
-                sidecars.insert(lod_path.clone(), first.bytes.clone());
                 extra_lod_refs.push(NifLodMeshRef {
                     mesh_path: lod_path,
                     mesh_hash: first.content_hash,
@@ -289,13 +311,24 @@ impl AssetExporter for StarfieldExporter {
 
         // Register all `.mat` sidecars.
         for mat_art in &mat_set.artifacts {
-            validate_sidecar_path(&mat_art.sidecar_path)?;
-            let key = match &mat_art.swap_key {
+            insert_sidecar(&mut sidecars, mat_art.sidecar_path.clone(), mat_art.json_bytes.clone())?;
+            let base_key = match &mat_art.swap_key {
                 None => format!("mat_base_{}", mat_art.slot_index),
                 Some(sk) => format!("mat_swap_{}_{}", mat_art.slot_index, sanitize_slug(sk, "swap")),
             };
+            let key = if !export_paths.contains_key(&base_key) {
+                base_key
+            } else {
+                let mut suffix = 1usize;
+                loop {
+                    let cand = format!("{base_key}_{suffix}");
+                    if !export_paths.contains_key(&cand) {
+                        break cand;
+                    }
+                    suffix += 1;
+                }
+            };
             export_paths.insert(key, mat_art.sidecar_path.clone());
-            sidecars.insert(mat_art.sidecar_path.clone(), mat_art.json_bytes.clone());
         }
 
         // 3. Build NIF geometry descriptors linking each submesh to its `.mesh` and `.mat`.
@@ -392,13 +425,14 @@ impl AssetExporter for StarfieldExporter {
             record_hints,
         );
         if self.config.emit_manifest_json {
-            sidecars.insert(
+            insert_sidecar(
+                &mut sidecars,
                 json_manifest_path,
                 format!("{}\n", manifest.to_json_pretty()).into_bytes(),
-            );
+            )?;
         }
         if self.config.emit_manifest_toml {
-            sidecars.insert(toml_manifest_path, manifest.to_toml().into_bytes());
+            insert_sidecar(&mut sidecars, toml_manifest_path, manifest.to_toml().into_bytes())?;
         }
 
         let artifact = ExportArtifact {

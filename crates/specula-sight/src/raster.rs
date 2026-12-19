@@ -176,6 +176,9 @@ impl Camera {
     }
 }
 
+/// Hard upper bound per canvas dimension (prevents unchecked allocation / integer overflow).
+pub const MAX_CANVAS_DIM: u32 = 4096;
+
 /// Pure-CPU deterministic RGBA8 + f32 depth canvas.
 #[derive(Clone, Debug)]
 pub struct Canvas {
@@ -187,10 +190,15 @@ pub struct Canvas {
 
 impl Canvas {
     pub fn new(width: u32, height: u32, bg: Rgba8) -> Self {
-        let w = width.max(1);
-        let h = height.max(1);
-        let n = (w as usize).saturating_mul(h as usize);
-        let mut rgba = Vec::with_capacity(n * 4);
+        let w = width.clamp(1, MAX_CANVAS_DIM);
+        let h = height.clamp(1, MAX_CANVAS_DIM);
+        let n = (w as usize)
+            .checked_mul(h as usize)
+            .expect("clamped canvas pixel count cannot overflow");
+        let byte_len = n
+            .checked_mul(4)
+            .expect("clamped canvas RGBA byte count cannot overflow");
+        let mut rgba = Vec::with_capacity(byte_len);
         for _ in 0..n {
             rgba.extend_from_slice(&bg);
         }
@@ -236,10 +244,16 @@ impl Canvas {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgba8) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
         let x0 = x.max(0);
         let y0 = y.max(0);
-        let x1 = (x + w).min(self.width as i32);
-        let y1 = (y + h).min(self.height as i32);
+        let x1 = x.saturating_add(w).min(self.width as i32);
+        let y1 = y.saturating_add(h).min(self.height as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
         for py in y0..y1 {
             for px in x0..x1 {
                 self.blend_pixel(px, py, c);
@@ -251,33 +265,35 @@ impl Canvas {
         if w <= 0 || h <= 0 {
             return;
         }
-        self.draw_line_2d(x, y, x + w - 1, y, c);
-        self.draw_line_2d(x, y + h - 1, x + w - 1, y + h - 1, c);
-        self.draw_line_2d(x, y, x, y + h - 1, c);
-        self.draw_line_2d(x + w - 1, y, x + w - 1, y + h - 1, c);
+        let x1 = x.saturating_add(w).saturating_sub(1);
+        let y1 = y.saturating_add(h).saturating_sub(1);
+        self.draw_line_2d(x, y, x1, y, c);
+        self.draw_line_2d(x, y1, x1, y1, c);
+        self.draw_line_2d(x, y, x, y1, c);
+        self.draw_line_2d(x1, y, x1, y1, c);
     }
 
     /// Deterministic integer Bresenham 2D line.
     pub fn draw_line_2d(&mut self, mut x0: i32, mut y0: i32, x1: i32, y1: i32, c: Rgba8) {
-        let dx = (x1 - x0).abs();
-        let sx = if x0 < x1 { 1 } else { -1 };
-        let dy = -(y1 - y0).abs();
-        let sy = if y0 < y1 { 1 } else { -1 };
+        let dx = (i64::from(x1) - i64::from(x0)).abs();
+        let sx: i32 = if x0 < x1 { 1 } else { -1 };
+        let dy = -(i64::from(y1) - i64::from(y0)).abs();
+        let sy: i32 = if y0 < y1 { 1 } else { -1 };
         let mut err = dx + dy;
-        let max_steps = (dx - dy + 2).min(8192);
+        let max_steps = dx.saturating_sub(dy).saturating_add(2).min(8192) as usize;
         for _ in 0..max_steps {
             self.blend_pixel(x0, y0, c);
             if x0 == x1 && y0 == y1 {
                 break;
             }
-            let e2 = 2 * err;
+            let e2 = err.saturating_mul(2);
             if e2 >= dy {
-                err += dy;
-                x0 += sx;
+                err = err.saturating_add(dy);
+                x0 = x0.saturating_add(sx);
             }
             if e2 <= dx {
-                err += dx;
-                y0 += sy;
+                err = err.saturating_add(dx);
+                y0 = y0.saturating_add(sy);
             }
         }
     }
@@ -299,11 +315,13 @@ impl Canvas {
             return;
         }
         if va[2] < near {
-            let t = (near - va[2]) / (vb[2] - va[2]);
+            let t = ((near - va[2]) / (vb[2] - va[2])).clamp(0.0, 1.0);
             va = math3::lerp(va, vb, t);
+            va[2] = near;
         } else if vb[2] < near {
-            let t = (near - vb[2]) / (va[2] - vb[2]);
+            let t = ((near - vb[2]) / (va[2] - vb[2])).clamp(0.0, 1.0);
             vb = math3::lerp(vb, va, t);
+            vb[2] = near;
         }
         let (Some(pa), Some(pb)) = (
             cam.project_view(va, self.width, self.height),
@@ -311,6 +329,9 @@ impl Canvas {
         ) else {
             return;
         };
+        if !pa.x.is_finite() || !pa.y.is_finite() || !pb.x.is_finite() || !pb.y.is_finite() {
+            return;
+        }
         let dx = pb.x - pa.x;
         let dy = pb.y - pa.y;
         let steps = dmath::ceil(dx.abs().max(dy.abs())).min(4096.0) as i32;
@@ -485,42 +506,70 @@ impl Canvas {
 
     /// Draws deterministic 5×7 bitmap text at top-left pixel `(x, y)`.
     pub fn draw_text(&mut self, x: i32, y: i32, text: &str, color: Rgba8, scale: u32) {
-        let s = scale.max(1) as i32;
+        let s = scale.clamp(1, 64) as i32;
+        let glyph_h = 7i32.saturating_mul(s);
+        if y >= self.height as i32 || y.saturating_add(glyph_h) <= 0 {
+            return;
+        }
+        let step = 6i32.saturating_mul(s);
         let mut cx = x;
         for ch in text.chars() {
-            let rows = glyph_rows(ch);
-            for (ry, &mask) in rows.iter().enumerate() {
-                for rx in 0..5 {
-                    if (mask & (1 << (4 - rx))) != 0 {
-                        for sy in 0..s {
-                            for sx in 0..s {
-                                self.blend_pixel(cx + rx * s + sx, y + ry as i32 * s + sy, color);
+            if cx >= self.width as i32 {
+                break;
+            }
+            if cx.saturating_add(step) > 0 {
+                let rows = glyph_rows(ch);
+                for (ry, &mask) in rows.iter().enumerate() {
+                    let row_y = y.saturating_add((ry as i32).saturating_mul(s));
+                    for rx in 0..5i32 {
+                        if (mask & (1 << (4 - rx))) != 0 {
+                            let col_x = cx.saturating_add(rx.saturating_mul(s));
+                            for sy in 0..s {
+                                for sx in 0..s {
+                                    self.blend_pixel(
+                                        col_x.saturating_add(sx),
+                                        row_y.saturating_add(sy),
+                                        color,
+                                    );
+                                }
                             }
                         }
                     }
                 }
             }
-            cx += 6 * s;
+            cx = cx.saturating_add(step);
         }
     }
 
     /// Draws a compact high-contrast label badge with dark background and 5×7 text.
     pub fn draw_label_badge(&mut self, x: i32, y: i32, text: &str, fg: Rgba8, bg: Rgba8) {
-        let w = (text.chars().count() as i32 * 6).max(1) + 4;
-        let h = 11;
+        let chars = text.chars().count().min(1024) as i32;
+        let w = chars.saturating_mul(6).max(1).saturating_add(4);
+        let h = 11i32;
+        if x >= self.width as i32
+            || y >= self.height as i32
+            || x.saturating_add(w) <= 0
+            || y.saturating_add(h) <= 0
+        {
+            return;
+        }
         self.fill_rect(x, y, w, h, bg);
-        self.draw_text(x + 2, y + 2, text, fg, 1);
+        self.draw_text(x.saturating_add(2), y.saturating_add(2), text, fg, 1);
     }
 
     /// Copies `src` onto `self` at `(dst_x, dst_y)` (clamped to bounds).
     pub fn blit(&mut self, dst_x: u32, dst_y: u32, src: &Canvas) {
         for sy in 0..src.height {
-            let dy = dst_y + sy;
+            let Some(dy) = dst_y.checked_add(sy) else {
+                break;
+            };
             if dy >= self.height {
                 break;
             }
             for sx in 0..src.width {
-                let dx = dst_x + sx;
+                let Some(dx) = dst_x.checked_add(sx) else {
+                    break;
+                };
                 if dx >= self.width {
                     break;
                 }
@@ -540,13 +589,13 @@ impl Canvas {
 pub fn compose_2x2(tiles: [&Canvas; 4], divider: Rgba8) -> Canvas {
     let tw = tiles[0].width;
     let th = tiles[0].height;
-    let mut out = Canvas::new(tw * 2, th * 2, [18, 20, 26, 255]);
+    let mut out = Canvas::new(tw.saturating_mul(2), th.saturating_mul(2), [18, 20, 26, 255]);
     out.blit(0, 0, tiles[0]);
     out.blit(tw, 0, tiles[1]);
     out.blit(0, th, tiles[2]);
     out.blit(tw, th, tiles[3]);
-    out.draw_line_2d(tw as i32, 0, tw as i32, (th * 2) as i32 - 1, divider);
-    out.draw_line_2d(0, th as i32, (tw * 2) as i32 - 1, th as i32, divider);
+    out.draw_line_2d(tw as i32, 0, tw as i32, (out.height as i32).saturating_sub(1), divider);
+    out.draw_line_2d(0, th as i32, (out.width as i32).saturating_sub(1), th as i32, divider);
     out
 }
 
@@ -619,7 +668,9 @@ fn clip_tri_near(v: [[f32; 3]; 3], near: f32, out: &mut [[f32; 3]; 4]) -> usize 
             let denom = b[2] - a[2];
             if denom.abs() > 1e-12 {
                 let t = ((near - a[2]) / denom).clamp(0.0, 1.0);
-                out[n] = math3::lerp(a, b, t);
+                let mut v_clip = math3::lerp(a, b, t);
+                v_clip[2] = near;
+                out[n] = v_clip;
                 n += 1;
             }
         }

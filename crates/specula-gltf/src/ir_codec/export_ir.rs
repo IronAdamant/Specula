@@ -141,6 +141,7 @@ pub(crate) fn export_asset(
     options: &ExportOptions,
     is_glb: bool,
 ) -> Result<ExportArtifact, CodecError> {
+    options.limits.validate_ir(asset)?;
     let geom = &asset.geometry;
     let vcount = geom.positions.len();
     if vcount == 0 || geom.indices.is_empty() {
@@ -378,7 +379,27 @@ pub(crate) fn export_asset(
     };
     for sub in &submeshes_slice {
         let start = sub.first_index as usize;
-        let end = start.saturating_add(sub.index_count as usize).min(geom.indices.len());
+        let end = start.checked_add(sub.index_count as usize).ok_or_else(|| {
+            CodecError::invalid_data("geometry.submeshes", "submesh index range overflow")
+        })?;
+        if start > end || end > geom.indices.len() {
+            return Err(CodecError::invalid_data(
+                "geometry.submeshes",
+                format!(
+                    "submesh '{}' range {start}..{end} out of bounds ({})",
+                    sub.name,
+                    geom.indices.len()
+                ),
+            ));
+        }
+        for &idx in &geom.indices[start..end] {
+            if idx as usize >= vcount {
+                return Err(CodecError::invalid_data(
+                    "geometry.indices",
+                    format!("submesh '{}' index {idx} out of bounds ({vcount})", sub.name),
+                ));
+            }
+        }
         let idx_acc = out.indices_u32(&geom.indices[start..end]);
         let mut prim = vec![
             ("attributes", attr_json.clone()),

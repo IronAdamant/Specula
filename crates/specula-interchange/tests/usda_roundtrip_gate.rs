@@ -473,3 +473,166 @@ fn usda_malformed_and_hostile_inputs_never_panic() {
         assert!(res.is_err(), "expected error for malformed input: {:?}", raw);
     }
 }
+
+#[test]
+fn usda_utf8_string_linear_time_and_multibyte_escape() {
+    // 40,000 multi-byte UTF-8 codepoints in a single string literal (O(N^2) would hang for seconds).
+    let payload = "🦀".repeat(40_000);
+    let doc = format!(
+        "#usda 1.0\n(\n    defaultPrim = \"Root\"\n)\ndef Xform \"Root\" {{\n    custom string note = \"{payload}\"\n    custom string esc = \"\\é\"\n}}\n"
+    );
+    let out = UsdaCodec
+        .import(doc.as_bytes(), &BTreeMap::new(), &ImportOptions::default())
+        .expect("large UTF-8 string must parse in O(N)");
+    assert_eq!(out.asset.id, "Root");
+}
+
+#[test]
+fn usda_adversarial_f32_overflow_cursor_overflow_geom_subset_mpu_and_reflection() {
+    let opts = ImportOptions::default();
+
+    // 1. Finite f64 that overflows f32 to INFINITY (1e300) must fail everywhere.
+    let overflow_cases = [
+        "#usda 1.0\ndef Mesh \"M\" { point3f[] points = [(1e300, 0, 0), (1, 0, 0), (0, 1, 0)] int[] faceVertexCounts = [3] int[] faceVertexIndices = [0, 1, 2] }",
+        "#usda 1.0\ndef Xform \"R\" { def Scope \"Sockets\" { def Xform \"AP_A\" { double3 xformOp:translate = (1e300, 0, 0) } } }",
+        "#usda 1.0\ndef Xform \"R\" { def Scope \"Materials\" { def Material \"M\" { def Shader \"S\" { uniform token info:id = \"UsdPreviewSurface\" float inputs:roughness = 1e300 } } } }",
+        "#usda 1.0\ndef Xform \"R\" { def Scope \"Colliders\" { def Capsule \"C\" { custom string specula:colliderKind = \"capsule\" custom float specula:radius = 1e300 } } }",
+    ];
+    for doc in overflow_cases {
+        assert_eq!(
+            UsdaCodec.import(doc.as_bytes(), &BTreeMap::new(), &opts).unwrap_err().code,
+            CodecErrorCode::InvalidData,
+            "expected InvalidData for f32 overflow: {doc}"
+        );
+    }
+
+    // 2. faceVertexCounts overflow (cursor + i64::MAX) must return Err, never panic in format!.
+    let cursor_ovf = "#usda 1.0\ndef Mesh \"M\" { point3f[] points = [(0,0,0),(1,0,0),(0,1,0)] int[] faceVertexCounts = [3, 9223372036854775807] int[] faceVertexIndices = [0, 1, 2] }";
+    assert_eq!(
+        UsdaCodec.import(cursor_ovf.as_bytes(), &BTreeMap::new(), &opts).unwrap_err().code,
+        CodecErrorCode::InvalidData
+    );
+
+    // 3. Non-contiguous & unsorted GeomSubsets must reorder/group faces cleanly without dropping/corrupting.
+    let subset_doc = r#"#usda 1.0
+(
+    defaultPrim = "Root"
+)
+def Xform "Root" {
+    def Scope "Materials" {
+        def Material "MatA" {}
+        def Material "MatB" {}
+    }
+    def Mesh "M" {
+        point3f[] points = [(0,0,0), (1,0,0), (0,1,0), (1,1,0), (2,0,0), (2,1,0)]
+        int[] faceVertexCounts = [3, 3, 3, 3]
+        int[] faceVertexIndices = [0,1,2, 1,3,2, 1,4,3, 4,5,3]
+        def GeomSubset "Even" {
+            custom int specula:materialIndex = 0
+            int[] indices = [2, 0]
+        }
+        def GeomSubset "Odd" {
+            custom int specula:materialIndex = 1
+            int[] indices = [3, 1]
+        }
+    }
+}
+"#;
+    let sub_out = UsdaCodec.import(subset_doc.as_bytes(), &BTreeMap::new(), &opts).expect("non-contiguous GeomSubset");
+    assert_eq!(sub_out.asset.geometry.triangle_count(), 4);
+    assert_eq!(sub_out.asset.geometry.submeshes.len(), 2);
+    assert_eq!(sub_out.asset.geometry.submeshes[0].name, "Even");
+    assert_eq!(sub_out.asset.geometry.submeshes[0].first_index, 0);
+    assert_eq!(sub_out.asset.geometry.submeshes[0].index_count, 6);
+    assert_eq!(sub_out.asset.geometry.submeshes[1].name, "Odd");
+    assert_eq!(sub_out.asset.geometry.submeshes[1].first_index, 6);
+    assert_eq!(sub_out.asset.geometry.submeshes[1].index_count, 6);
+    // Face 2 = [1,4,3], Face 0 = [0,1,2]
+    assert_eq!(&sub_out.asset.geometry.indices[0..6], &[1, 4, 3, 0, 1, 2]);
+    // Face 3 = [4,5,3], Face 1 = [1,3,2]
+    assert_eq!(&sub_out.asset.geometry.indices[6..12], &[4, 5, 3, 1, 3, 2]);
+
+    // 4. metersPerUnit scaling on import + invalid metersPerUnit rejection.
+    let cm_doc = r#"#usda 1.0
+(
+    defaultPrim = "Root"
+    metersPerUnit = 0.01
+)
+def Xform "Root" {
+    def Mesh "M" {
+        point3f[] points = [(100, 0, 0), (0, 200, 0), (0, 0, 50)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+    }
+    def Scope "Sockets" {
+        def Xform "AP_Top" (
+            customData = {
+                double radius_m = 10
+            }
+        ) {
+            double3 xformOp:translate = (0, 150, 0)
+        }
+    }
+    def Scope "Colliders" {
+        def Cube "C0" {
+            custom string specula:colliderKind = "aabb"
+            custom float3 specula:min = (-50, 0, -50)
+            custom float3 specula:max = (50, 100, 50)
+        }
+    }
+}
+"#;
+    let cm_out = UsdaCodec.import(cm_doc.as_bytes(), &BTreeMap::new(), &opts).expect("cm metersPerUnit");
+    assert!((cm_out.asset.geometry.positions[0][0] - 1.0).abs() < 1e-6);
+    assert!((cm_out.asset.geometry.positions[1][1] - 2.0).abs() < 1e-6);
+    assert!((cm_out.asset.geometry.positions[2][2] - 0.5).abs() < 1e-6);
+    assert!((cm_out.asset.sockets[0].position[1] - 1.5).abs() < 1e-6);
+    assert!((cm_out.asset.sockets[0].radius_m - 0.1).abs() < 1e-6);
+    assert_eq!(
+        cm_out.asset.colliders[0],
+        ColliderIR::Aabb { min: [-0.5, 0.0, -0.5], max: [0.5, 1.0, 0.5] }
+    );
+    let bad_mpu = "#usda 1.0\n(\n    metersPerUnit = -1\n)\ndef Xform \"R\" {}\n";
+    assert_eq!(
+        UsdaCodec.import(bad_mpu.as_bytes(), &BTreeMap::new(), &opts).unwrap_err().code,
+        CodecErrorCode::InvalidData
+    );
+
+    // 5. Asset path `@`/`\n` and non-finite MetaValue::Float sanitization on export -> re-import cleanly.
+    let mut dirty = build_rich_usda_asset(false, false);
+    dirty.textures[0].uri = Some("tex@bad\n} def Xform \"Injected\"".to_owned());
+    dirty.metadata.insert("nan_meta".to_owned(), MetaValue::Float(f64::NAN));
+    let exp = UsdaCodec.export(&dirty, &ExportOptions::default()).expect("sanitized USDA export");
+    let text = std::str::from_utf8(&exp.primary_bytes).unwrap();
+    assert!(!text.contains("NaN"));
+    assert!(
+        text.contains("asset inputs:file = @tex_bad_} def Xform \"Injected\"@"),
+        "expected sanitized single-line asset path without @ or newline"
+    );
+    let reimp = UsdaCodec.import(&exp.primary_bytes, &BTreeMap::new(), &opts).expect("re-import sanitized USDA");
+    assert_eq!(reimp.asset.geometry.triangle_count(), dirty.geometry.triangle_count());
+
+    // 6. Reflection matrix decomposition (`dot(cross(c0, c1), c2) < 0` -> negate sx and c0).
+    let refl_doc = r#"#usda 1.0
+(
+    defaultPrim = "Root"
+)
+def Xform "Root" {
+    def Skeleton "Skeleton" {
+        uniform token[] joints = ["root"]
+        uniform matrix4d[] restTransforms = [
+            ( (-2, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 2, 3, 1) )
+        ]
+        uniform matrix4d[] bindTransforms = [
+            ( (-2, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (1, 2, 3, 1) )
+        ]
+    }
+}
+"#;
+    let refl_out = UsdaCodec.import(refl_doc.as_bytes(), &BTreeMap::new(), &opts).expect("reflection skeleton");
+    let j0 = &refl_out.asset.skeleton.as_ref().unwrap().joints[0];
+    assert!((j0.bind_scale[0] + 2.0).abs() < 1e-5, "expected sx = -2.0, got {:?}", j0.bind_scale);
+    assert!((j0.bind_scale[1] - 1.0).abs() < 1e-5);
+    assert!((j0.bind_scale[2] - 1.0).abs() < 1e-5);
+    assert!((j0.bind_rotation[3] - 1.0).abs() < 1e-5, "expected identity quat, got {:?}", j0.bind_rotation);
+}

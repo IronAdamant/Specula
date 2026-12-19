@@ -85,6 +85,9 @@ pub fn f32_to_f16(v: f32) -> u16 {
         let rem = sig & ((1u32 << shift) - 1);
         let round_up = rem > half || (rem == half && (mant & 1) != 0);
         let mant_rounded = mant + u32::from(round_up);
+        if mant_rounded == 0 {
+            return 0x0000;
+        }
         return sign | (mant_rounded as u16);
     }
     0x0000
@@ -305,7 +308,11 @@ pub fn build_meshlets(
         submeshes
             .iter()
             .enumerate()
-            .map(|(si, s)| (si as u32, s.first_index as usize, (s.first_index + s.index_count) as usize))
+            .map(|(si, s)| {
+                let start = s.first_index as usize;
+                let end = start.saturating_add(s.index_count as usize);
+                (si as u32, start, end)
+            })
             .collect()
     };
 
@@ -331,24 +338,33 @@ pub fn build_meshlets(
         for local_t in 0..tri_count {
             let base = start + local_t * 3;
             let tri = [indices[base], indices[base + 1], indices[base + 2]];
+            let (Some(&pa), Some(&pb), Some(&pc)) = (
+                positions.get(tri[0] as usize),
+                positions.get(tri[1] as usize),
+                positions.get(tri[2] as usize),
+            ) else {
+                continue;
+            };
+            let tid = tris.len();
             tris.push(tri);
-            let pa = positions[tri[0] as usize];
-            let pb = positions[tri[1] as usize];
-            let pc = positions[tri[2] as usize];
             let centroid = [
                 (pa[0] + pb[0] + pc[0]) / 3.0,
                 (pa[1] + pb[1] + pc[1]) / 3.0,
                 (pa[2] + pb[2] + pc[2]) / 3.0,
             ];
             let code = morton_3d_10bit(centroid, aabb_min, inv_extent);
-            morton_order.insert((code, local_t), local_t);
+            morton_order.insert((code, tid), tid);
             for &v in &tri {
-                vert_to_tris.entry(v).or_default().push(local_t);
+                vert_to_tris.entry(v).or_default().push(tid);
             }
+        }
+        let valid_tris = tris.len();
+        if valid_tris == 0 {
+            continue;
         }
 
         let ordered_tris: Vec<usize> = morton_order.values().copied().collect();
-        let mut visited = vec![false; tri_count];
+        let mut visited = vec![false; valid_tris];
         let mut seed_cursor = 0usize;
 
         while seed_cursor < ordered_tris.len() {

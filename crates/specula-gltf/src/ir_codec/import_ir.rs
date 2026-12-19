@@ -16,6 +16,7 @@ use crate::doc::{CHUNK_BIN, CHUNK_JSON, GLB_MAGIC};
 fn parse_container(
     primary_bytes: &[u8],
     sidecars: &BTreeMap<String, Vec<u8>>,
+    max_input_bytes: u64,
 ) -> Result<(Json, Vec<Vec<u8>>), CodecError> {
     if primary_bytes.len() >= 12
         && u32::from_le_bytes([primary_bytes[0], primary_bytes[1], primary_bytes[2], primary_bytes[3]]) == GLB_MAGIC
@@ -67,6 +68,7 @@ fn parse_container(
     let root = Json::parse(text)
         .map_err(|e| CodecError::invalid_data("gltf", format!("JSON parse error: {e}")))?;
     let mut buffers = Vec::new();
+    let mut decoded_bytes = primary_bytes.len() as u64;
     if let Some(arr) = root.get("buffers").and_then(Json::as_array) {
         for (bi, b) in arr.iter().enumerate() {
             let uri = b.get("uri").and_then(Json::as_str).unwrap_or("");
@@ -76,6 +78,13 @@ fn parse_container(
                     .ok_or_else(|| CodecError::invalid_data(format!("buffers[{bi}].uri"), "unsupported data URI"))?;
                 let bytes = base64::decode(b64)
                     .map_err(|e| CodecError::invalid_data(format!("buffers[{bi}].uri"), e.to_string()))?;
+                decoded_bytes = decoded_bytes.saturating_add(bytes.len() as u64);
+                if decoded_bytes > max_input_bytes {
+                    return Err(CodecError::limit_exceeded(
+                        format!("buffers[{bi}].uri"),
+                        format!("decoded buffer bytes {decoded_bytes} exceed limit {max_input_bytes}"),
+                    ));
+                }
                 buffers.push(bytes);
             } else if let Some(bytes) = sidecars.get(uri) {
                 buffers.push(bytes.clone());
@@ -204,6 +213,12 @@ fn read_accessor_f32(
                 }
                 _ => unreachable!(),
             };
+            if !val.is_finite() {
+                return Err(CodecError::invalid_data(
+                    format!("accessors[{acc_idx}]"),
+                    "non-finite float in accessor",
+                ));
+            }
             out.push(val);
         }
     }
@@ -262,75 +277,109 @@ fn read_accessor_u32(
     Ok(out)
 }
 
-fn json_v3(j: Option<&Json>, def: [f32; 3]) -> [f32; 3] {
-    let Some(a) = j.and_then(Json::as_array) else { return def };
+fn json_f32_checked(j: Option<&Json>, def: f32, path: &str) -> Result<f32, CodecError> {
+    let Some(val) = j else { return Ok(def) };
+    let Some(n) = val.as_f64() else {
+        return Ok(def);
+    };
+    let f = n as f32;
+    if !f.is_finite() {
+        return Err(CodecError::invalid_data(path, "non-finite float in JSON"));
+    }
+    Ok(f)
+}
+
+fn json_v2_checked(j: Option<&Json>, def: [f32; 2], path: &str) -> Result<[f32; 2], CodecError> {
+    let Some(a) = j.and_then(Json::as_array) else { return Ok(def) };
+    if a.len() < 2 {
+        return Ok(def);
+    }
+    Ok([
+        json_f32_checked(Some(&a[0]), def[0], path)?,
+        json_f32_checked(Some(&a[1]), def[1], path)?,
+    ])
+}
+
+fn json_v3_checked(j: Option<&Json>, def: [f32; 3], path: &str) -> Result<[f32; 3], CodecError> {
+    let Some(a) = j.and_then(Json::as_array) else { return Ok(def) };
     if a.len() < 3 {
-        return def;
+        return Ok(def);
     }
-    [
-        a[0].as_f64().unwrap_or(f64::from(def[0])) as f32,
-        a[1].as_f64().unwrap_or(f64::from(def[1])) as f32,
-        a[2].as_f64().unwrap_or(f64::from(def[2])) as f32,
-    ]
+    Ok([
+        json_f32_checked(Some(&a[0]), def[0], path)?,
+        json_f32_checked(Some(&a[1]), def[1], path)?,
+        json_f32_checked(Some(&a[2]), def[2], path)?,
+    ])
 }
 
-fn json_v4(j: Option<&Json>, def: [f32; 4]) -> [f32; 4] {
-    let Some(a) = j.and_then(Json::as_array) else { return def };
+fn json_v4_checked(j: Option<&Json>, def: [f32; 4], path: &str) -> Result<[f32; 4], CodecError> {
+    let Some(a) = j.and_then(Json::as_array) else { return Ok(def) };
     if a.len() < 4 {
-        return def;
+        return Ok(def);
     }
-    [
-        a[0].as_f64().unwrap_or(f64::from(def[0])) as f32,
-        a[1].as_f64().unwrap_or(f64::from(def[1])) as f32,
-        a[2].as_f64().unwrap_or(f64::from(def[2])) as f32,
-        a[3].as_f64().unwrap_or(f64::from(def[3])) as f32,
-    ]
+    Ok([
+        json_f32_checked(Some(&a[0]), def[0], path)?,
+        json_f32_checked(Some(&a[1]), def[1], path)?,
+        json_f32_checked(Some(&a[2]), def[2], path)?,
+        json_f32_checked(Some(&a[3]), def[3], path)?,
+    ])
 }
 
-fn parse_collider(j: &Json) -> Option<ColliderIR> {
-    let kind = j.get("kind").and_then(Json::as_str)?;
+fn parse_collider(j: &Json) -> Result<Option<ColliderIR>, CodecError> {
+    let Some(kind) = j.get("kind").and_then(Json::as_str) else {
+        return Ok(None);
+    };
     match kind {
-        "aabb" => Some(ColliderIR::Aabb {
-            min: json_v3(j.get("min"), [0.0; 3]),
-            max: json_v3(j.get("max"), [0.0; 3]),
-        }),
-        "capsule" => Some(ColliderIR::Capsule {
-            a: json_v3(j.get("a"), [0.0; 3]),
-            b: json_v3(j.get("b"), [0.0; 3]),
-            radius: j.get("radius").and_then(Json::as_f64).unwrap_or(0.0) as f32,
-        }),
+        "aabb" => Ok(Some(ColliderIR::Aabb {
+            min: json_v3_checked(j.get("min"), [0.0; 3], "colliders.aabb.min")?,
+            max: json_v3_checked(j.get("max"), [0.0; 3], "colliders.aabb.max")?,
+        })),
+        "capsule" => Ok(Some(ColliderIR::Capsule {
+            a: json_v3_checked(j.get("a"), [0.0; 3], "colliders.capsule.a")?,
+            b: json_v3_checked(j.get("b"), [0.0; 3], "colliders.capsule.b")?,
+            radius: json_f32_checked(j.get("radius"), 0.0, "colliders.capsule.radius")?,
+        })),
         "convex_hull" => {
-            let pts = j
-                .get("points")
-                .and_then(Json::as_array)?
+            let Some(pts_arr) = j.get("points").and_then(Json::as_array) else { return Ok(None) };
+            let Some(idx_arr) = j.get("indices").and_then(Json::as_array) else { return Ok(None) };
+            let mut pts = Vec::with_capacity(pts_arr.len());
+            for p in pts_arr {
+                pts.push(json_v3_checked(Some(p), [0.0; 3], "colliders.convex_hull.points")?);
+            }
+            let idx = idx_arr
                 .iter()
-                .map(|p| json_v3(Some(p), [0.0; 3]))
+                .filter_map(|i| i.as_u64().and_then(|v| u32::try_from(v).ok()))
                 .collect();
-            let idx = j
-                .get("indices")
-                .and_then(Json::as_array)?
-                .iter()
-                .filter_map(|i| i.as_u64().map(|v| v as u32))
-                .collect();
-            Some(ColliderIR::ConvexHull { points: pts, indices: idx })
+            Ok(Some(ColliderIR::ConvexHull { points: pts, indices: idx }))
         }
         "triangle_mesh" => {
-            let pos = j
-                .get("positions")
-                .and_then(Json::as_array)?
+            let Some(pos_arr) = j.get("positions").and_then(Json::as_array) else { return Ok(None) };
+            let Some(idx_arr) = j.get("indices").and_then(Json::as_array) else { return Ok(None) };
+            let mut pos = Vec::with_capacity(pos_arr.len());
+            for p in pos_arr {
+                pos.push(json_v3_checked(Some(p), [0.0; 3], "colliders.triangle_mesh.positions")?);
+            }
+            let idx = idx_arr
                 .iter()
-                .map(|p| json_v3(Some(p), [0.0; 3]))
+                .filter_map(|i| i.as_u64().and_then(|v| u32::try_from(v).ok()))
                 .collect();
-            let idx = j
-                .get("indices")
-                .and_then(Json::as_array)?
-                .iter()
-                .filter_map(|i| i.as_u64().map(|v| v as u32))
-                .collect();
-            Some(ColliderIR::TriangleMesh { positions: pos, indices: idx })
+            Ok(Some(ColliderIR::TriangleMesh { positions: pos, indices: idx }))
         }
-        _ => None,
+        _ => Ok(None),
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PrimAttrKey {
+    position: usize,
+    normal: Option<usize>,
+    tangent: Option<usize>,
+    texcoords: [Option<usize>; 4],
+    color: Option<usize>,
+    joints0: Option<usize>,
+    weights0: Option<usize>,
+    joints1: Option<usize>,
+    weights1: Option<usize>,
 }
 
 pub(crate) fn import_asset(
@@ -338,7 +387,23 @@ pub(crate) fn import_asset(
     sidecars: &BTreeMap<String, Vec<u8>>,
     options: &ImportOptions,
 ) -> Result<ImportOutcome, CodecError> {
-    let (root, buffers) = parse_container(primary_bytes, sidecars)?;
+    if sidecars.len() > options.limits.max_sidecars {
+        return Err(CodecError::limit_exceeded(
+            "sidecars",
+            format!("sidecar count {} exceeds limit {}", sidecars.len(), options.limits.max_sidecars),
+        ));
+    }
+    let total_input_bytes: u64 = sidecars
+        .values()
+        .fold(primary_bytes.len() as u64, |acc, b| acc.saturating_add(b.len() as u64));
+    if total_input_bytes > options.limits.max_input_bytes {
+        return Err(CodecError::limit_exceeded(
+            "input",
+            format!("input {total_input_bytes} bytes exceeds limit {}", options.limits.max_input_bytes),
+        ));
+    }
+
+    let (root, buffers) = parse_container(primary_bytes, sidecars, options.limits.max_input_bytes)?;
     let mut warnings = Vec::new();
     let root_ir_extra = root.get("extras").and_then(|e| e.get("specula_asset_ir"));
     let id = root_ir_extra
@@ -354,9 +419,11 @@ pub(crate) fn import_asset(
         .unwrap_or("gltf_asset")
         .to_owned();
 
-    // 1. Textures.
+    // 1. Textures (cached by image source index; enforcing max_textures and cumulative max_texture_bytes).
     let mut textures = Vec::new();
     let mut gltf_tex_to_ir: Vec<Option<usize>> = Vec::new();
+    let mut image_src_to_ir: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut cumulative_tex_bytes = 0u64;
     let images_arr = root.get("images").and_then(Json::as_array).unwrap_or(&[]);
     let textures_arr = root.get("textures").and_then(Json::as_array).unwrap_or(&[]);
     for t in textures_arr {
@@ -364,10 +431,20 @@ pub(crate) fn import_asset(
             gltf_tex_to_ir.push(None);
             continue;
         };
+        if let Some(&cached_idx) = image_src_to_ir.get(&src_i) {
+            gltf_tex_to_ir.push(Some(cached_idx));
+            continue;
+        }
         let Some(img) = images_arr.get(src_i) else {
             gltf_tex_to_ir.push(None);
             continue;
         };
+        if textures.len() >= options.limits.max_textures {
+            return Err(CodecError::limit_exceeded(
+                "textures",
+                format!("texture count exceeds limit {}", options.limits.max_textures),
+            ));
+        }
         let extra = img.get("extras").and_then(|e| e.get("specula_texture"));
         let color_space = match extra.and_then(|e| e.get("color_space")).and_then(Json::as_str) {
             Some("linear") => TextureColorSpace::Linear,
@@ -399,8 +476,19 @@ pub(crate) fn import_asset(
         } else {
             (0, 0, Vec::new())
         };
+        cumulative_tex_bytes = cumulative_tex_bytes.saturating_add(rgba8.len() as u64);
+        if cumulative_tex_bytes > options.limits.max_texture_bytes {
+            return Err(CodecError::limit_exceeded(
+                "textures",
+                format!(
+                    "decoded texture bytes {cumulative_tex_bytes} exceed limit {}",
+                    options.limits.max_texture_bytes
+                ),
+            ));
+        }
         let idx = textures.len();
         textures.push(TextureIR { name, width, height, color_space, semantic, rgba8, uri });
+        image_src_to_ir.insert(src_i, idx);
         gltf_tex_to_ir.push(Some(idx));
     }
 
@@ -424,26 +512,26 @@ pub(crate) fn import_asset(
             };
             let alpha_mode = match m.get("alphaMode").and_then(Json::as_str) {
                 Some("MASK") => AlphaModeIR::Mask {
-                    cutoff: m.get("alphaCutoff").and_then(Json::as_f64).unwrap_or(0.5) as f32,
+                    cutoff: json_f32_checked(m.get("alphaCutoff"), 0.5, "materials.alphaCutoff")?,
                 },
                 Some("BLEND") => AlphaModeIR::Blend,
                 _ => AlphaModeIR::Opaque,
             };
             let m_extra = m.get("extras").and_then(|e| e.get("specula_asset_ir"));
-            let emissive_strength = m_extra
-                .and_then(|e| e.get("emissive_strength"))
-                .and_then(Json::as_f64)
-                .or_else(|| {
+            let emissive_strength = json_f32_checked(
+                m_extra.and_then(|e| e.get("emissive_strength")).or_else(|| {
                     m.get("extensions")
                         .and_then(|e| e.get("KHR_materials_emissive_strength"))
                         .and_then(|e| e.get("emissiveStrength"))
-                        .and_then(Json::as_f64)
-                })
-                .unwrap_or(0.0) as f32;
-            let specular_factor = m_extra
-                .and_then(|e| e.get("specular_factor"))
-                .and_then(Json::as_f64)
-                .unwrap_or(0.5) as f32;
+                }),
+                0.0,
+                "materials.emissiveStrength",
+            )?;
+            let specular_factor = json_f32_checked(
+                m_extra.and_then(|e| e.get("specular_factor")),
+                0.5,
+                "materials.specular_factor",
+            )?;
             let mut material_swaps = BTreeMap::new();
             if let Some(swaps) = m_extra.and_then(|e| e.get("material_swaps")).and_then(Json::as_object) {
                 for (sk, sv) in swaps {
@@ -473,10 +561,26 @@ pub(crate) fn import_asset(
             let idx = materials.len();
             materials.push(MaterialSlotIR {
                 name: m.get("name").and_then(Json::as_str).unwrap_or("material").to_owned(),
-                base_color_factor: json_v4(pbr.and_then(|p| p.get("baseColorFactor")), [1.0, 1.0, 1.0, 1.0]),
-                metallic_factor: pbr.and_then(|p| p.get("metallicFactor")).and_then(Json::as_f64).unwrap_or(0.0) as f32,
-                roughness_factor: pbr.and_then(|p| p.get("roughnessFactor")).and_then(Json::as_f64).unwrap_or(0.5) as f32,
-                emissive_factor: json_v3(m.get("emissiveFactor"), [0.0; 3]),
+                base_color_factor: json_v4_checked(
+                    pbr.and_then(|p| p.get("baseColorFactor")),
+                    [1.0, 1.0, 1.0, 1.0],
+                    "materials.baseColorFactor",
+                )?,
+                metallic_factor: json_f32_checked(
+                    pbr.and_then(|p| p.get("metallicFactor")),
+                    0.0,
+                    "materials.metallicFactor",
+                )?,
+                roughness_factor: json_f32_checked(
+                    pbr.and_then(|p| p.get("roughnessFactor")),
+                    0.5,
+                    "materials.roughnessFactor",
+                )?,
+                emissive_factor: json_v3_checked(
+                    m.get("emissiveFactor"),
+                    [0.0; 3],
+                    "materials.emissiveFactor",
+                )?,
                 emissive_strength,
                 specular_factor,
                 alpha_mode,
@@ -493,12 +597,24 @@ pub(crate) fn import_asset(
         }
     }
 
-    // 3. Geometry from mesh 0 primitives (detecting shared vs per-primitive vertex buffers).
+    // 3. Geometry from mesh 0 primitives (keyed by full attribute-accessor tuple; padding missing attrs).
     let mut geom = GeometryIR::default();
     if let Some(mesh0) = root.get("meshes").and_then(Json::as_array).and_then(|m| m.first()) {
         if let Some(prims) = mesh0.get("primitives").and_then(Json::as_array) {
-            let mut pos_acc_base: BTreeMap<usize, u32> = BTreeMap::new();
+            if prims.len() > options.limits.max_submeshes {
+                return Err(CodecError::limit_exceeded(
+                    "geometry.submeshes",
+                    format!("submesh count {} exceeds limit {}", prims.len(), options.limits.max_submeshes),
+                ));
+            }
+            let mut attr_key_base: BTreeMap<PrimAttrKey, (u32, usize)> = BTreeMap::new();
             for (pi, prim) in prims.iter().enumerate() {
+                if geom.submeshes.len() >= options.limits.max_submeshes {
+                    return Err(CodecError::limit_exceeded(
+                        "geometry.submeshes",
+                        format!("submesh count exceeds limit {}", options.limits.max_submeshes),
+                    ));
+                }
                 let attrs = prim
                     .get("attributes")
                     .and_then(Json::as_object)
@@ -508,36 +624,63 @@ pub(crate) fn import_asset(
                 };
                 let pos_acc = get_attr("POSITION")
                     .ok_or_else(|| CodecError::invalid_data("primitives", "missing POSITION"))?;
-                let base_v = if let Some(&existing) = pos_acc_base.get(&pos_acc) {
+                let attr_key = PrimAttrKey {
+                    position: pos_acc,
+                    normal: get_attr("NORMAL"),
+                    tangent: get_attr("TANGENT"),
+                    texcoords: [
+                        get_attr("TEXCOORD_0"),
+                        get_attr("TEXCOORD_1"),
+                        get_attr("TEXCOORD_2"),
+                        get_attr("TEXCOORD_3"),
+                    ],
+                    color: get_attr("COLOR_0"),
+                    joints0: get_attr("JOINTS_0"),
+                    weights0: get_attr("WEIGHTS_0"),
+                    joints1: get_attr("JOINTS_1"),
+                    weights1: get_attr("WEIGHTS_1"),
+                };
+                let (base_v, prim_vcount) = if let Some(&existing) = attr_key_base.get(&attr_key) {
                     existing
                 } else {
                     let base = geom.positions.len();
                     let rem_verts = options.limits.max_vertices.saturating_sub(base);
                     let p_f = read_accessor_f32(&root, &buffers, pos_acc, 3, rem_verts)?;
                     let vc = p_f.len() / 3;
+                    let new_total_v = base + vc;
                     for c in p_f.as_chunks::<3>().0 {
                         geom.positions.push(*c);
                     }
-                    if let Some(na) = get_attr("NORMAL") {
+                    if let Some(na) = attr_key.normal {
                         let nf = read_accessor_f32(&root, &buffers, na, 3, vc)?;
                         if nf.len() != vc * 3 {
                             return Err(CodecError::invalid_data("primitives.NORMAL", "NORMAL count mismatch"));
                         }
+                        if geom.normals.len() < base {
+                            geom.normals.resize(base, [0.0, 1.0, 0.0]);
+                        }
                         for c in nf.as_chunks::<3>().0 {
                             geom.normals.push(*c);
                         }
+                    } else if !geom.normals.is_empty() {
+                        geom.normals.resize(new_total_v, [0.0, 1.0, 0.0]);
                     }
-                    if let Some(ta) = get_attr("TANGENT") {
+                    if let Some(ta) = attr_key.tangent {
                         let tf = read_accessor_f32(&root, &buffers, ta, 4, vc)?;
                         if tf.len() != vc * 4 {
                             return Err(CodecError::invalid_data("primitives.TANGENT", "TANGENT count mismatch"));
                         }
+                        if geom.tangents.len() < base {
+                            geom.tangents.resize(base, [1.0, 0.0, 0.0, 1.0]);
+                        }
                         for c in tf.as_chunks::<4>().0 {
                             geom.tangents.push(*c);
                         }
+                    } else if !geom.tangents.is_empty() {
+                        geom.tangents.resize(new_total_v, [1.0, 0.0, 0.0, 1.0]);
                     }
-                    for ci in 0..4usize {
-                        if let Some(ua) = get_attr(&format!("TEXCOORD_{ci}")) {
+                    for (ci, ua_opt) in attr_key.texcoords.iter().enumerate() {
+                        if let Some(ua) = *ua_opt {
                             let uf = read_accessor_f32(&root, &buffers, ua, 2, vc)?;
                             if uf.len() != vc * 2 {
                                 return Err(CodecError::invalid_data(
@@ -546,23 +689,36 @@ pub(crate) fn import_asset(
                                 ));
                             }
                             while geom.uv_channels.len() <= ci {
-                                geom.uv_channels.push(Vec::new());
+                                geom.uv_channels.push(vec![[0.0, 0.0]; base]);
+                            }
+                            if geom.uv_channels[ci].len() < base {
+                                geom.uv_channels[ci].resize(base, [0.0, 0.0]);
                             }
                             for c in uf.as_chunks::<2>().0 {
                                 geom.uv_channels[ci].push(*c);
                             }
                         }
                     }
-                    if let Some(ca) = get_attr("COLOR_0") {
+                    for ch in &mut geom.uv_channels {
+                        if ch.len() < new_total_v {
+                            ch.resize(new_total_v, [0.0, 0.0]);
+                        }
+                    }
+                    if let Some(ca) = attr_key.color {
                         let cf = read_accessor_f32(&root, &buffers, ca, 4, vc)?;
                         if cf.len() != vc * 4 {
                             return Err(CodecError::invalid_data("primitives.COLOR_0", "COLOR_0 count mismatch"));
                         }
+                        if geom.colors.len() < base {
+                            geom.colors.resize(base, [1.0, 1.0, 1.0, 1.0]);
+                        }
                         for c in cf.as_chunks::<4>().0 {
                             geom.colors.push(*c);
                         }
+                    } else if !geom.colors.is_empty() {
+                        geom.colors.resize(new_total_v, [1.0, 1.0, 1.0, 1.0]);
                     }
-                    if let (Some(j0a), Some(w0a)) = (get_attr("JOINTS_0"), get_attr("WEIGHTS_0")) {
+                    if let (Some(j0a), Some(w0a)) = (attr_key.joints0, attr_key.weights0) {
                         let j0 = read_accessor_u32(&root, &buffers, j0a, 4, vc)?;
                         let w0 = read_accessor_f32(&root, &buffers, w0a, 4, vc)?;
                         if j0.len() != vc * 4 || w0.len() != vc * 4 {
@@ -571,7 +727,15 @@ pub(crate) fn import_asset(
                                 "JOINTS_0/WEIGHTS_0 count does not match POSITION count",
                             ));
                         }
-                        if let (Some(j1a), Some(w1a)) = (get_attr("JOINTS_1"), get_attr("WEIGHTS_1")) {
+                        let to_u16 = |raw: u32| -> Result<u16, CodecError> {
+                            u16::try_from(raw).map_err(|_| {
+                                CodecError::invalid_data(
+                                    "primitives.skin",
+                                    format!("joint index {raw} exceeds u16 limit"),
+                                )
+                            })
+                        };
+                        if let (Some(j1a), Some(w1a)) = (attr_key.joints1, attr_key.weights1) {
                             let j1 = read_accessor_u32(&root, &buffers, j1a, 4, vc)?;
                             let w1 = read_accessor_f32(&root, &buffers, w1a, 4, vc)?;
                             if j1.len() != vc * 4 || w1.len() != vc * 4 {
@@ -584,8 +748,14 @@ pub(crate) fn import_asset(
                             let mut w8 = Vec::with_capacity(vc);
                             for v in 0..vc {
                                 j8.push([
-                                    j0[v * 4] as u16, j0[v * 4 + 1] as u16, j0[v * 4 + 2] as u16, j0[v * 4 + 3] as u16,
-                                    j1[v * 4] as u16, j1[v * 4 + 1] as u16, j1[v * 4 + 2] as u16, j1[v * 4 + 3] as u16,
+                                    to_u16(j0[v * 4])?,
+                                    to_u16(j0[v * 4 + 1])?,
+                                    to_u16(j0[v * 4 + 2])?,
+                                    to_u16(j0[v * 4 + 3])?,
+                                    to_u16(j1[v * 4])?,
+                                    to_u16(j1[v * 4 + 1])?,
+                                    to_u16(j1[v * 4 + 2])?,
+                                    to_u16(j1[v * 4 + 3])?,
                                 ]);
                                 w8.push([
                                     w0[v * 4], w0[v * 4 + 1], w0[v * 4 + 2], w0[v * 4 + 3],
@@ -598,7 +768,10 @@ pub(crate) fn import_asset(
                             let mut w4 = Vec::with_capacity(vc);
                             for v in 0..vc {
                                 j4.push([
-                                    j0[v * 4] as u16, j0[v * 4 + 1] as u16, j0[v * 4 + 2] as u16, j0[v * 4 + 3] as u16,
+                                    to_u16(j0[v * 4])?,
+                                    to_u16(j0[v * 4 + 1])?,
+                                    to_u16(j0[v * 4 + 2])?,
+                                    to_u16(j0[v * 4 + 3])?,
                                 ]);
                                 w4.push([w0[v * 4], w0[v * 4 + 1], w0[v * 4 + 2], w0[v * 4 + 3]]);
                             }
@@ -607,35 +780,52 @@ pub(crate) fn import_asset(
                     } else if let Some(skin) = &mut geom.skin {
                         match skin {
                             SkinWeightsIR::Four { joints, weights } => {
-                                joints.resize(base + vc, [0; 4]);
-                                weights.resize(base + vc, [1.0, 0.0, 0.0, 0.0]);
+                                joints.resize(new_total_v, [0; 4]);
+                                weights.resize(new_total_v, [1.0, 0.0, 0.0, 0.0]);
                             }
                             SkinWeightsIR::Eight { joints, weights } => {
-                                joints.resize(base + vc, [0; 8]);
-                                weights.resize(base + vc, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+                                joints.resize(new_total_v, [0; 8]);
+                                weights.resize(new_total_v, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
                             }
                         }
                     }
-                    let base_u32 = base as u32;
-                    pos_acc_base.insert(pos_acc, base_u32);
-                    base_u32
+                    let base_u32 = u32::try_from(base).map_err(|_| {
+                        CodecError::limit_exceeded("geometry.positions", "vertex count exceeds u32")
+                    })?;
+                    attr_key_base.insert(attr_key, (base_u32, vc));
+                    (base_u32, vc)
                 };
 
-                let first_index = geom.indices.len() as u32;
+                let first_index = u32::try_from(geom.indices.len()).map_err(|_| {
+                    CodecError::limit_exceeded("geometry.indices", "index count exceeds u32")
+                })?;
                 let max_indices = options.limits.max_triangles.saturating_mul(3).saturating_sub(geom.indices.len());
                 let prim_indices = if let Some(ia) = prim.get("indices").and_then(Json::as_u64) {
                     read_accessor_u32(&root, &buffers, ia as usize, 1, max_indices)?
                 } else {
-                    let count = geom.positions.len() - base_v as usize;
-                    if count > max_indices {
+                    if prim_vcount > max_indices {
                         return Err(CodecError::limit_exceeded("geometry.indices", "triangle limit exceeded"));
                     }
-                    (0..count as u32).collect()
+                    (0..prim_vcount as u32).collect()
                 };
                 for idx in prim_indices {
-                    geom.indices.push(base_v + idx);
+                    if (idx as usize) >= prim_vcount {
+                        return Err(CodecError::invalid_data(
+                            format!("primitives[{pi}].indices"),
+                            format!("primitive vertex index {idx} out of range ({prim_vcount})"),
+                        ));
+                    }
+                    let global_idx = base_v.checked_add(idx).ok_or_else(|| {
+                        CodecError::invalid_data(
+                            format!("primitives[{pi}].indices"),
+                            "vertex index base + offset overflow",
+                        )
+                    })?;
+                    geom.indices.push(global_idx);
                 }
-                let index_count = geom.indices.len() as u32 - first_index;
+                let index_count = u32::try_from(geom.indices.len())
+                    .map_err(|_| CodecError::limit_exceeded("geometry.indices", "index count exceeds u32"))?
+                    - first_index;
                 let mat_idx = prim
                     .get("material")
                     .and_then(Json::as_u64)
@@ -689,13 +879,19 @@ pub(crate) fn import_asset(
             };
             let mut joints = Vec::with_capacity(jnodes.len());
             for (ji, jv) in jnodes.iter().enumerate() {
+                let ji_u16 = u16::try_from(ji).map_err(|_| {
+                    CodecError::limit_exceeded("skeleton.joints", "joint index exceeds u16 limit")
+                })?;
                 if let Some(ni) = jv.as_u64().map(|v| v as usize) {
                     joint_node_set.insert(ni);
-                    joint_idx_by_node.insert(ni, ji as u16);
+                    joint_idx_by_node.insert(ni, ji_u16);
                 }
             }
             for (ji, jv) in jnodes.iter().enumerate() {
-                let ni = jv.as_u64().unwrap_or(0) as usize;
+                let ni = jv
+                    .as_u64()
+                    .ok_or_else(|| CodecError::invalid_data("skins", format!("joint {ji} missing node index")))?
+                    as usize;
                 let n = nodes_arr
                     .get(ni)
                     .ok_or_else(|| CodecError::invalid_data("skins", format!("joint node {ni} out of range")))?;
@@ -706,22 +902,70 @@ pub(crate) fn import_asset(
                 if (ji + 1) * 16 <= ibm.len() {
                     mat.copy_from_slice(&ibm[ji * 16..(ji + 1) * 16]);
                 }
-                let tail_hint = n
+                let tail_hint = match n
                     .get("extras")
                     .and_then(|e| e.get("specula_joint"))
                     .and_then(|e| e.get("tail_hint"))
-                    .map(|t| json_v3(Some(t), [0.0; 3]));
+                {
+                    Some(t) => Some(json_v3_checked(Some(t), [0.0; 3], "skins.joint.tail_hint")?),
+                    None => None,
+                };
                 joints.push(JointIR {
                     name: n.get("name").and_then(Json::as_str).unwrap_or("joint").to_owned(),
                     parent,
-                    bind_translation: json_v3(n.get("translation"), [0.0; 3]),
-                    bind_rotation: json_v4(n.get("rotation"), [0.0, 0.0, 0.0, 1.0]),
-                    bind_scale: json_v3(n.get("scale"), [1.0, 1.0, 1.0]),
+                    bind_translation: json_v3_checked(
+                        n.get("translation"),
+                        [0.0; 3],
+                        "skins.joint.translation",
+                    )?,
+                    bind_rotation: json_v4_checked(
+                        n.get("rotation"),
+                        [0.0, 0.0, 0.0, 1.0],
+                        "skins.joint.rotation",
+                    )?,
+                    bind_scale: json_v3_checked(
+                        n.get("scale"),
+                        [1.0, 1.0, 1.0],
+                        "skins.joint.scale",
+                    )?,
                     inverse_bind_matrix: mat,
                     tail_hint,
                 });
             }
-            skeleton = Some(SkeletonIR { joints });
+            let skel = SkeletonIR { joints };
+            skel.validate().map_err(|e| CodecError::validation_failed("skeleton", e))?;
+            skeleton = Some(skel);
+        }
+    }
+
+    // Verify all vertex skinning joint indices are in bounds of the skeleton.
+    if let (Some(skin), Some(skel)) = (&geom.skin, &skeleton) {
+        let jlen = skel.joints.len();
+        match skin {
+            SkinWeightsIR::Four { joints, .. } => {
+                for (v, js) in joints.iter().enumerate() {
+                    for &j in js {
+                        if usize::from(j) >= jlen {
+                            return Err(CodecError::validation_failed(
+                                format!("geometry.skin[{v}]"),
+                                format!("joint index {j} out of bounds for skeleton with {jlen} joints"),
+                            ));
+                        }
+                    }
+                }
+            }
+            SkinWeightsIR::Eight { joints, .. } => {
+                for (v, js) in joints.iter().enumerate() {
+                    for &j in js {
+                        if usize::from(j) >= jlen {
+                            return Err(CodecError::validation_failed(
+                                format!("geometry.skin[{v}]"),
+                                format!("joint index {j} out of bounds for skeleton with {jlen} joints"),
+                            ));
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -735,6 +979,12 @@ pub(crate) fn import_asset(
         if sock_ex.is_none() && !name.starts_with("AP_") && !name.starts_with("Bone_") {
             continue;
         }
+        if sockets.len() >= options.limits.max_sockets {
+            return Err(CodecError::limit_exceeded(
+                "sockets",
+                format!("socket count exceeds limit {}", options.limits.max_sockets),
+            ));
+        }
         let parent_joint = node_parent
             .get(ni)
             .copied()
@@ -742,24 +992,24 @@ pub(crate) fn import_asset(
             .and_then(|pn| joint_idx_by_node.get(&pn).copied())
             .and_then(|ji| skeleton.as_ref().and_then(|s| s.joints.get(ji as usize)))
             .map(|j| j.name.clone());
-        let radius_m = sock_ex.and_then(|e| e.get("radius_m")).and_then(Json::as_f64).unwrap_or(0.0) as f32;
-        let sweep_envelope = sock_ex.and_then(|e| e.get("sweep_envelope")).map(|se| {
-            let v2 = |k: &str| -> [f32; 2] {
-                match se.get(k).and_then(Json::as_array) {
-                    Some(a) if a.len() >= 2 => [
-                        a[0].as_f64().unwrap_or(0.0) as f32,
-                        a[1].as_f64().unwrap_or(0.0) as f32,
-                    ],
-                    _ => [0.0, 0.0],
-                }
-            };
-            SweepEnvelope {
-                pitch_deg: v2("pitch_deg"),
-                yaw_deg: v2("yaw_deg"),
-                fold_deg: v2("fold_deg"),
-                swept_radius_m: se.get("swept_radius_m").and_then(Json::as_f64).unwrap_or(0.0) as f32,
-            }
-        });
+        let radius_m = json_f32_checked(
+            sock_ex.and_then(|e| e.get("radius_m")),
+            0.0,
+            "sockets.radius_m",
+        )?;
+        let sweep_envelope = match sock_ex.and_then(|e| e.get("sweep_envelope")) {
+            Some(se) => Some(SweepEnvelope {
+                pitch_deg: json_v2_checked(se.get("pitch_deg"), [0.0, 0.0], "sockets.sweep.pitch_deg")?,
+                yaw_deg: json_v2_checked(se.get("yaw_deg"), [0.0, 0.0], "sockets.sweep.yaw_deg")?,
+                fold_deg: json_v2_checked(se.get("fold_deg"), [0.0, 0.0], "sockets.sweep.fold_deg")?,
+                swept_radius_m: json_f32_checked(
+                    se.get("swept_radius_m"),
+                    0.0,
+                    "sockets.sweep.swept_radius_m",
+                )?,
+            }),
+            None => None,
+        };
         let mut tags = BTreeMap::new();
         if let Some(t_obj) = sock_ex.and_then(|e| e.get("tags")).and_then(Json::as_object) {
             for (tk, tv) in t_obj {
@@ -771,9 +1021,9 @@ pub(crate) fn import_asset(
         sockets.push(SocketIR {
             name: name.to_owned(),
             parent_joint,
-            position: json_v3(n.get("translation"), [0.0; 3]),
-            rotation: json_v4(n.get("rotation"), [0.0, 0.0, 0.0, 1.0]),
-            scale: json_v3(n.get("scale"), [1.0, 1.0, 1.0]),
+            position: json_v3_checked(n.get("translation"), [0.0; 3], "sockets.translation")?,
+            rotation: json_v4_checked(n.get("rotation"), [0.0, 0.0, 0.0, 1.0], "sockets.rotation")?,
+            scale: json_v3_checked(n.get("scale"), [1.0, 1.0, 1.0], "sockets.scale")?,
             radius_m,
             sweep_envelope,
             tags,
@@ -783,7 +1033,7 @@ pub(crate) fn import_asset(
     let mut colliders = Vec::new();
     if let Some(arr) = root_ir_extra.and_then(|e| e.get("colliders")).and_then(Json::as_array) {
         for c in arr {
-            if let Some(parsed) = parse_collider(c) {
+            if let Some(parsed) = parse_collider(c)? {
                 colliders.push(parsed);
             }
         }
@@ -819,6 +1069,7 @@ pub(crate) fn import_asset(
     if options.canonicalize {
         asset.canonicalize();
     }
+    options.limits.validate_ir(&asset)?;
     asset.provenance = Some(ProvenanceTableIR::generate_synthetic(&asset));
     Ok(ImportOutcome { asset, warnings })
 }

@@ -30,7 +30,7 @@ fn closest_point_on_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3])
     }
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
+        let v = d1 / (d1 - d3).max(1e-20);
         return math3::add(a, math3::scale(ab, v));
     }
     let cp = math3::sub(p, c);
@@ -41,15 +41,15 @@ fn closest_point_on_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3])
     }
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
+        let w = d2 / (d2 - d6).max(1e-20);
         return math3::add(a, math3::scale(ac, w));
     }
     let va = d3 * d6 - d5 * d4;
     if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-20);
         return math3::add(b, math3::scale(math3::sub(c, b), w));
     }
-    let denom = 1.0 / (va + vb + vc);
+    let denom = 1.0 / (va + vb + vc).max(1e-20);
     let v = vb * denom;
     let w = vc * denom;
     math3::add(a, math3::add(math3::scale(ab, v), math3::scale(ac, w)))
@@ -294,36 +294,55 @@ pub(crate) fn check_sockets(
                 let l = &entries[li];
                 let r = &entries[ri];
                 let exp_pos = [-l.world_position[0], l.world_position[1], l.world_position[2]];
-                let pos_delta_mm = math3::length(math3::sub(r.world_position, exp_pos)) * 1000.0;
+                let pos_finite = l.world_position.iter().all(|v| v.is_finite())
+                    && r.world_position.iter().all(|v| v.is_finite());
+                let pos_delta_mm = if pos_finite {
+                    math3::length(math3::sub(r.world_position, exp_pos)) * 1000.0
+                } else {
+                    f32::NAN
+                };
                 let exp_rot = mirror_quat_x(l.world_rotation);
                 let q_diff = amath::qmul(amath::qconj(exp_rot), r.world_rotation);
-                let rot_delta_deg = amath::qangle_deg(q_diff);
-                let within_tolerance = pos_delta_mm <= profile.symmetry_pos_mm
-                    && rot_delta_deg <= profile.symmetry_rot_deg;
-                if pos_delta_mm > profile.symmetry_pos_mm {
+                let rot_finite = l.world_rotation.iter().all(|v| v.is_finite())
+                    && r.world_rotation.iter().all(|v| v.is_finite());
+                let rot_delta_deg = if rot_finite { amath::qangle_deg(q_diff) } else { f32::NAN };
+                let pos_bad = !pos_delta_mm.is_finite() || pos_delta_mm > profile.symmetry_pos_mm;
+                let rot_bad = !rot_delta_deg.is_finite() || rot_delta_deg > profile.symmetry_rot_deg;
+                let within_tolerance = !pos_bad && !rot_bad;
+                if pos_bad {
+                    let msg = if pos_delta_mm.is_finite() {
+                        format!(
+                            "mirror position delta {pos_delta_mm:.2} mm exceeds tolerance {:.2} mm",
+                            profile.symmetry_pos_mm
+                        )
+                    } else {
+                        "non-finite socket position in mirror symmetry check".to_owned()
+                    };
                     push_finding(
                         findings,
                         AuditCategory::Sockets,
                         AuditSeverity::Error,
                         "socket_asymmetry_pos",
                         format!("{}/{}", l.name, r.name),
-                        format!(
-                            "mirror position delta {pos_delta_mm:.2} mm exceeds tolerance {:.2} mm",
-                            profile.symmetry_pos_mm
-                        ),
+                        msg,
                     );
                 }
-                if rot_delta_deg > profile.symmetry_rot_deg {
+                if rot_bad {
+                    let msg = if rot_delta_deg.is_finite() {
+                        format!(
+                            "mirror rotation delta {rot_delta_deg:.2} deg exceeds tolerance {:.2} deg",
+                            profile.symmetry_rot_deg
+                        )
+                    } else {
+                        "non-finite socket rotation in mirror symmetry check".to_owned()
+                    };
                     push_finding(
                         findings,
                         AuditCategory::Sockets,
                         AuditSeverity::Error,
                         "socket_asymmetry_rot",
                         format!("{}/{}", l.name, r.name),
-                        format!(
-                            "mirror rotation delta {rot_delta_deg:.2} deg exceeds tolerance {:.2} deg",
-                            profile.symmetry_rot_deg
-                        ),
+                        msg,
                     );
                 }
                 symmetry_pairs.push(SocketSymmetryPair {

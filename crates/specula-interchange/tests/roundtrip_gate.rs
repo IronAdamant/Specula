@@ -449,3 +449,208 @@ fn roundtrip_gate_stl_binary_ascii_and_solid_header_trap() {
     let ascii_art = StlAsciiCodec.export(&src, &ExportOptions::default()).unwrap();
     assert_eq!(detect_stl_format(&ascii_art.primary_bytes).unwrap(), StlFormat::Ascii);
 }
+
+#[test]
+fn obj_adversarial_hardening_overflow_dos_limits_mtl_maps_and_strict_floats() {
+    let opts = ImportOptions::default();
+
+    // 1. i64::MIN negative relative face index must return Err, never panic on -i64::MIN.
+    let i64_min_obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -9223372036854775808 2 3\n";
+    assert_eq!(
+        ObjCodec.import(i64_min_obj.as_bytes(), &BTreeMap::new(), &opts).unwrap_err().code,
+        CodecErrorCode::InvalidData
+    );
+
+    // 2. Memory bypass: raw_pos / raw_uv / raw_norm must enforce max_vertices while pushing.
+    let mut tight_v = ImportOptions::default();
+    tight_v.limits.max_vertices = 4;
+    let many_vt = "vt 0 0\n".repeat(10);
+    assert_eq!(
+        ObjCodec.import(many_vt.as_bytes(), &BTreeMap::new(), &tight_v).unwrap_err().code,
+        CodecErrorCode::LimitExceeded
+    );
+    let many_vn = "vn 0 1 0\n".repeat(10);
+    assert_eq!(
+        ObjCodec.import(many_vn.as_bytes(), &BTreeMap::new(), &tight_v).unwrap_err().code,
+        CodecErrorCode::LimitExceeded
+    );
+
+    // 3. Ear-clipping DoS: >256-gon rejected before ear_clip_polygon; also max_triangles checked before ear_clip.
+    let mut big_poly = String::new();
+    for i in 0..300 {
+        let ang = (i as f32) * 0.02;
+        big_poly.push_str(&format!("v {} {} 0\n", ang, ang * 0.5));
+    }
+    big_poly.push('f');
+    for i in 1..=300 {
+        big_poly.push_str(&format!(" {i}"));
+    }
+    big_poly.push('\n');
+    assert_eq!(
+        ObjCodec.import(big_poly.as_bytes(), &BTreeMap::new(), &opts).unwrap_err().code,
+        CodecErrorCode::LimitExceeded
+    );
+
+    let mut tight_t = ImportOptions::default();
+    tight_t.limits.max_triangles = 3;
+    let hex_obj = "v 0 0 0\nv 1 0 0\nv 2 1 0\nv 2 2 0\nv 1 3 0\nv 0 2 0\nf 1 2 3 4 5 6\n";
+    assert_eq!(
+        ObjCodec.import(hex_obj.as_bytes(), &BTreeMap::new(), &tight_t).unwrap_err().code,
+        CodecErrorCode::LimitExceeded
+    );
+
+    // 4. ObjCodec::export submesh bounds, u32::MAX index overflow, and name sanitization.
+    let mut bad_sub = build_parametric_socketed_asset(false);
+    bad_sub.geometry.submeshes[0].first_index = 9999;
+    assert_eq!(
+        ObjCodec.export(&bad_sub, &ExportOptions::default()).unwrap_err().code,
+        CodecErrorCode::InvalidData
+    );
+    let mut max_idx = AssetIR::new("max_idx");
+    max_idx.geometry.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    max_idx.geometry.indices = vec![0, 1, u32::MAX];
+    assert_eq!(
+        ObjCodec.export(&max_idx, &ExportOptions::default()).unwrap_err().code,
+        CodecErrorCode::InvalidData
+    );
+
+    // Whitespace/newline sanitization in o/usemtl/newmtl + map_Kd/norm round-trip.
+    let mut tex_asset = AssetIR::new("mtl_maps");
+    tex_asset.geometry.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    tex_asset.geometry.indices = vec![0, 1, 2];
+    tex_asset.geometry.submeshes = vec![SubmeshIR {
+        name: "part with\nnewline".into(),
+        material_index: 0,
+        first_index: 0,
+        index_count: 3,
+        zone_bit: None,
+    }];
+    tex_asset.textures = vec![
+        TextureIR {
+            name: "albedo".into(),
+            width: 0,
+            height: 0,
+            color_space: TextureColorSpace::Srgb,
+            semantic: TextureSemantic::BaseColor,
+            rgba8: Vec::new(),
+            uri: Some("textures/albedo.png".into()),
+        },
+        TextureIR {
+            name: "normal".into(),
+            width: 0,
+            height: 0,
+            color_space: TextureColorSpace::Linear,
+            semantic: TextureSemantic::Normal,
+            rgba8: Vec::new(),
+            uri: Some("textures/normal.png".into()),
+        },
+    ];
+    tex_asset.materials = vec![MaterialSlotIR {
+        name: "mat bad\nname".into(),
+        base_color_texture: Some(0),
+        normal_texture: Some(1),
+        ..MaterialSlotIR::default()
+    }];
+    let exp = ObjCodec.export(&tex_asset, &ExportOptions::default()).expect("export OBJ+MTL");
+    let imp = ObjCodec.import(&exp.primary_bytes, &exp.sidecars, &opts).expect("re-import OBJ+MTL");
+    assert_eq!(imp.asset.geometry.submeshes[0].name, "part_with_newline");
+    assert_eq!(imp.asset.materials[0].name, "mat_bad_name");
+    let bc_idx = imp.asset.materials[0].base_color_texture.expect("map_Kd parsed");
+    let nm_idx = imp.asset.materials[0].normal_texture.expect("norm parsed");
+    assert_eq!(imp.asset.textures[bc_idx].uri.as_deref(), Some("textures/albedo.png"));
+    assert_eq!(imp.asset.textures[nm_idx].uri.as_deref(), Some("textures/normal.png"));
+
+    // 5. Malformed/non-finite floats must fail instead of filter_map shifting indices.
+    for bad_obj in [
+        "v abc 1 2 3\n",
+        "v NaN 0 0\n",
+        "vt abc 0.5 0.5\n",
+        "vn 0 inf 0\n",
+        "# specula_socket S - 0 NaN 0 0 0 0 1 1 1 1 0.1\n",
+    ] {
+        assert_eq!(
+            ObjCodec.import(bad_obj.as_bytes(), &BTreeMap::new(), &opts).unwrap_err().code,
+            CodecErrorCode::InvalidData,
+            "expected InvalidData for: {bad_obj}"
+        );
+    }
+    let bad_mtl = BTreeMap::from([("a.mtl".to_owned(), b"newmtl M\nKd abc 1 0 0\n".to_vec())]);
+    let ref_obj = b"mtllib a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n";
+    assert_eq!(
+        ObjCodec.import(ref_obj, &bad_mtl, &opts).unwrap_err().code,
+        CodecErrorCode::InvalidData
+    );
+}
+
+#[test]
+fn stl_adversarial_hardening_gt3_verts_normal_reset_and_quant_bounds() {
+    let opts = ImportOptions::default();
+
+    // 1. ASCII STL facet with >3 vertices must be rejected.
+    let quad_stl = "\
+solid quad
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 0
+      vertex 1 0 0
+      vertex 1 1 0
+      vertex 0 1 0
+    endloop
+  endfacet
+endsolid quad
+";
+    assert_eq!(
+        StlCodec.import(quad_stl.as_bytes(), &BTreeMap::new(), &opts).unwrap_err().code,
+        CodecErrorCode::InvalidData
+    );
+
+    // 2. cur_n must reset per facet (facet 2 omits normal -> must compute its own +Y normal, not inherit +Z).
+    let reset_stl = "\
+solid reset_test
+  facet normal 0 0 1
+    outer loop
+      vertex 0 0 0
+      vertex 1 0 0
+      vertex 0 1 0
+    endloop
+  endfacet
+  facet
+    outer loop
+      vertex 0 0 0
+      vertex 0 0 1
+      vertex 1 0 0
+    endloop
+  endfacet
+endsolid reset_test
+";
+    let imp = StlCodec.import(reset_stl.as_bytes(), &BTreeMap::new(), &opts).expect("valid 2-facet STL");
+    assert_eq!(imp.asset.geometry.triangle_count(), 2);
+    // Second triangle lies in XZ plane with (0,0,0)->(0,0,1)->(1,0,0) => normal +Y.
+    let i3 = imp.asset.geometry.indices[3] as usize;
+    assert!((imp.asset.geometry.normals[i3][1] - 1.0).abs() < 1e-5);
+
+    // 3. Overflow-prone quantization (|v| > 1e12) and non-finite coords rejected in ASCII and Binary STL.
+    let huge_ascii = "\
+solid huge
+  facet normal 0 0 1
+    outer loop
+      vertex 1e20 0 0
+      vertex 1 0 0
+      vertex 0 1 0
+    endloop
+  endfacet
+endsolid huge
+";
+    assert_eq!(
+        StlCodec.import(huge_ascii.as_bytes(), &BTreeMap::new(), &opts).unwrap_err().code,
+        CodecErrorCode::InvalidData
+    );
+
+    let mut huge_bin = vec![0u8; 84 + 50];
+    huge_bin[80..84].copy_from_slice(&1u32.to_le_bytes());
+    huge_bin[84 + 12..84 + 16].copy_from_slice(&1e20f32.to_le_bytes());
+    assert_eq!(
+        StlCodec.import(&huge_bin, &BTreeMap::new(), &opts).unwrap_err().code,
+        CodecErrorCode::InvalidData
+    );
+}

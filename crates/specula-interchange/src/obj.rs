@@ -11,10 +11,13 @@ use specula_asset_ir::codec::{
 };
 use specula_asset_ir::ir::{
     AlphaModeIR, AssetIR, CoordinateSystem, GeometryIR, MaterialSlotIR, MaterialSwapRef, SocketIR,
-    SubmeshIR, SweepEnvelope, ASSET_IR_VERSION,
+    SubmeshIR, SweepEnvelope, TextureColorSpace, TextureIR, TextureSemantic, ASSET_IR_VERSION,
 };
 use specula_asset_ir::provenance::ProvenanceTableIR;
 use specula_model::math3;
+
+/// Hard upper bound on vertices in a single OBJ polygon face to prevent O(n^3) ear-clipping DoS.
+const MAX_OBJ_POLY_VERTS: usize = 256;
 
 /// Wavefront `.obj` + `.mtl` bidirectional codec.
 #[derive(Clone, Copy, Debug, Default)]
@@ -47,6 +50,30 @@ fn safe_stem(id: &str) -> String {
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
         .collect();
     if clean.is_empty() { "asset".to_owned() } else { clean }
+}
+
+fn sanitize_obj_ident(s: &str, fallback: &str) -> String {
+    let clean: String = s
+        .chars()
+        .map(|c| if c.is_whitespace() || c.is_control() { '_' } else { c })
+        .collect();
+    if clean.is_empty() { fallback.to_owned() } else { clean }
+}
+
+fn sanitize_obj_path(s: &str) -> String {
+    s.chars()
+        .map(|c| if c == '\r' || c == '\n' || c.is_control() { '_' } else { c })
+        .collect()
+}
+
+fn parse_finite_f32(tok: &str, path: &str) -> Result<f32, CodecError> {
+    let v = tok
+        .parse::<f32>()
+        .map_err(|_| CodecError::invalid_data(path, format!("invalid float '{tok}'")))?;
+    if !v.is_finite() {
+        return Err(CodecError::invalid_data(path, format!("non-finite float '{tok}'")));
+    }
+    Ok(v)
 }
 
 fn encode_token(s: &str) -> String {
@@ -89,6 +116,7 @@ impl AssetExporter for ObjCodec {
     }
 
     fn export(&self, asset: &AssetIR, options: &ExportOptions) -> Result<ExportArtifact, CodecError> {
+        options.limits.validate_ir(asset)?;
         let geom = &asset.geometry;
         if geom.positions.is_empty() || geom.indices.is_empty() {
             return Err(CodecError::invalid_data("geometry", "OBJ export requires non-empty geometry"));
@@ -141,14 +169,41 @@ impl AssetExporter for ObjCodec {
         };
 
         for sub in &subs {
-            let _ = writeln!(obj, "o {}", sub.name);
+            let _ = writeln!(obj, "o {}", sanitize_obj_ident(&sub.name, "default"));
             if let Some(mat) = asset.materials.get(sub.material_index) {
-                let _ = writeln!(obj, "usemtl {}", mat.name);
+                let _ = writeln!(obj, "usemtl {}", sanitize_obj_ident(&mat.name, "default"));
             }
             let start = sub.first_index as usize;
-            let end = start.saturating_add(sub.index_count as usize).min(geom.indices.len());
+            let end = start.checked_add(sub.index_count as usize).ok_or_else(|| {
+                CodecError::invalid_data("geometry.submeshes", "submesh index range overflow")
+            })?;
+            if start > end || end > geom.indices.len() {
+                return Err(CodecError::invalid_data(
+                    "geometry.submeshes",
+                    format!(
+                        "submesh '{}' range {start}..{end} exceeds index buffer ({})",
+                        sub.name,
+                        geom.indices.len()
+                    ),
+                ));
+            }
+            let vcount = geom.positions.len();
             for &[a, b, c] in geom.indices[start..end].as_chunks::<3>().0 {
-                let (i1, i2, i3) = (a + 1, b + 1, c + 1);
+                if a as usize >= vcount || b as usize >= vcount || c as usize >= vcount {
+                    return Err(CodecError::invalid_data(
+                        "geometry.indices",
+                        format!("triangle index out of range for {vcount} vertices"),
+                    ));
+                }
+                let i1 = a.checked_add(1).ok_or_else(|| {
+                    CodecError::invalid_data("geometry.indices", "OBJ 1-based vertex index overflow")
+                })?;
+                let i2 = b.checked_add(1).ok_or_else(|| {
+                    CodecError::invalid_data("geometry.indices", "OBJ 1-based vertex index overflow")
+                })?;
+                let i3 = c.checked_add(1).ok_or_else(|| {
+                    CodecError::invalid_data("geometry.indices", "OBJ 1-based vertex index overflow")
+                })?;
                 match (has_uv, has_n) {
                     (true, true) => {
                         let _ = writeln!(obj, "f {i1}/{i1}/{i1} {i2}/{i2}/{i2} {i3}/{i3}/{i3}");
@@ -220,7 +275,7 @@ fn build_mtl(asset: &AssetIR) -> Vec<u8> {
     let mut mtl = String::new();
     let _ = writeln!(mtl, "# Specula AssetIR MTL");
     for m in &asset.materials {
-        let _ = writeln!(mtl, "newmtl {}", m.name);
+        let _ = writeln!(mtl, "newmtl {}", sanitize_obj_ident(&m.name, "default"));
         let _ = writeln!(
             mtl,
             "Kd {} {} {}",
@@ -235,10 +290,10 @@ fn build_mtl(asset: &AssetIR) -> Vec<u8> {
             m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2]
         );
         if let Some(uri) = m.base_color_texture.and_then(|i| asset.textures.get(i)).and_then(|t| t.uri.as_deref()) {
-            let _ = writeln!(mtl, "map_Kd {uri}");
+            let _ = writeln!(mtl, "map_Kd {}", sanitize_obj_path(uri));
         }
         if let Some(uri) = m.normal_texture.and_then(|i| asset.textures.get(i)).and_then(|t| t.uri.as_deref()) {
-            let _ = writeln!(mtl, "norm {uri}");
+            let _ = writeln!(mtl, "norm {}", sanitize_obj_path(uri));
         }
         for (sk, sw) in &m.material_swaps {
             let label = sw.label.as_deref().map_or("-".to_owned(), encode_token);
@@ -360,10 +415,10 @@ fn ear_clip_polygon<T: Copy>(corners: &[T], pos_of: impl Fn(T) -> [f32; 3]) -> V
 
 fn resolve_obj_index(raw: i64, len: usize) -> Option<usize> {
     if raw > 0 {
-        let idx = (raw - 1) as usize;
+        let idx = usize::try_from(raw.checked_sub(1)?).ok()?;
         (idx < len).then_some(idx)
     } else if raw < 0 {
-        let back = (-raw) as usize;
+        let back = usize::try_from(raw.unsigned_abs()).ok()?;
         (back <= len).then(|| len - back)
     } else {
         None
@@ -372,18 +427,60 @@ fn resolve_obj_index(raw: i64, len: usize) -> Option<usize> {
 
 type CornerKey = (usize, Option<usize>, Option<usize>);
 
-fn parse_mtl(bytes: &[u8]) -> BTreeMap<String, MaterialSlotIR> {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return BTreeMap::new();
+fn intern_mtl_texture(
+    uri: &str,
+    semantic: TextureSemantic,
+    color_space: TextureColorSpace,
+    textures: &mut Vec<TextureIR>,
+    tex_lookup: &mut BTreeMap<(String, u8), usize>,
+    max_textures: usize,
+) -> Result<usize, CodecError> {
+    let sem_tag = match semantic {
+        TextureSemantic::BaseColor => 0u8,
+        TextureSemantic::Normal => 1u8,
+        TextureSemantic::MetallicRoughness => 2u8,
+        TextureSemantic::Occlusion => 3u8,
+        TextureSemantic::Emissive => 4u8,
+        TextureSemantic::Custom => 5u8,
     };
+    let key = (uri.to_owned(), sem_tag);
+    if let Some(&idx) = tex_lookup.get(&key) {
+        return Ok(idx);
+    }
+    if textures.len() >= max_textures {
+        return Err(CodecError::limit_exceeded("textures", "MTL texture limit exceeded"));
+    }
+    let idx = textures.len();
+    textures.push(TextureIR {
+        name: uri.to_owned(),
+        width: 0,
+        height: 0,
+        color_space,
+        semantic,
+        rgba8: Vec::new(),
+        uri: Some(uri.to_owned()),
+    });
+    tex_lookup.insert(key, idx);
+    Ok(idx)
+}
+
+fn parse_mtl(
+    bytes: &[u8],
+    textures: &mut Vec<TextureIR>,
+    tex_lookup: &mut BTreeMap<(String, u8), usize>,
+    max_textures: usize,
+) -> Result<BTreeMap<String, MaterialSlotIR>, CodecError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| CodecError::invalid_data("mtl", format!("invalid UTF-8 in MTL: {e}")))?;
     let mut mats: BTreeMap<String, MaterialSlotIR> = BTreeMap::new();
     let mut current: Option<String> = None;
 
-    for raw_line in text.lines() {
+    for (line_no, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
         }
+        let path = format!("mtl:{}", line_no + 1);
         if let Some(rest) = line.strip_prefix("# specula_swap ") {
             if let Some(mat_name) = &current {
                 let mut parts = rest.split_whitespace();
@@ -421,61 +518,113 @@ fn parse_mtl(bytes: &[u8]) -> BTreeMap<String, MaterialSlotIR> {
             }
             "Kd" => {
                 if let Some(slot) = current.as_ref().and_then(|k| mats.get_mut(k)) {
-                    let f: Vec<f32> = toks.filter_map(|t| t.parse::<f32>().ok()).collect();
-                    if f.len() >= 3 {
-                        slot.base_color_factor[0] = f[0];
-                        slot.base_color_factor[1] = f[1];
-                        slot.base_color_factor[2] = f[2];
-                    }
+                    let r = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "Kd requires 3 floats"))?,
+                        &path,
+                    )?;
+                    let g = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "Kd requires 3 floats"))?,
+                        &path,
+                    )?;
+                    let b = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "Kd requires 3 floats"))?,
+                        &path,
+                    )?;
+                    slot.base_color_factor[0] = r;
+                    slot.base_color_factor[1] = g;
+                    slot.base_color_factor[2] = b;
                 }
             }
             "d" => {
                 if let Some(slot) = current.as_ref().and_then(|k| mats.get_mut(k)) {
-                    if let Some(a) = toks.next().and_then(|t| t.parse::<f32>().ok()) {
-                        slot.base_color_factor[3] = a;
-                        if a < 1.0 {
-                            slot.alpha_mode = AlphaModeIR::Blend;
-                        }
+                    let tok = toks.next().ok_or_else(|| CodecError::invalid_data(&path, "d requires 1 float"))?;
+                    let a = parse_finite_f32(tok, &path)?;
+                    slot.base_color_factor[3] = a;
+                    if a < 1.0 {
+                        slot.alpha_mode = AlphaModeIR::Blend;
                     }
                 }
             }
             "Tr" => {
                 if let Some(slot) = current.as_ref().and_then(|k| mats.get_mut(k)) {
-                    if let Some(tr) = toks.next().and_then(|t| t.parse::<f32>().ok()) {
-                        let a = (1.0 - tr).clamp(0.0, 1.0);
-                        slot.base_color_factor[3] = a;
-                        if a < 1.0 {
-                            slot.alpha_mode = AlphaModeIR::Blend;
-                        }
+                    let tok = toks.next().ok_or_else(|| CodecError::invalid_data(&path, "Tr requires 1 float"))?;
+                    let tr = parse_finite_f32(tok, &path)?;
+                    let a = (1.0 - tr).clamp(0.0, 1.0);
+                    slot.base_color_factor[3] = a;
+                    if a < 1.0 {
+                        slot.alpha_mode = AlphaModeIR::Blend;
                     }
                 }
             }
             "Pr" => {
                 if let Some(slot) = current.as_ref().and_then(|k| mats.get_mut(k)) {
-                    if let Some(v) = toks.next().and_then(|t| t.parse::<f32>().ok()) {
-                        slot.roughness_factor = v;
-                    }
+                    let tok = toks.next().ok_or_else(|| CodecError::invalid_data(&path, "Pr requires 1 float"))?;
+                    slot.roughness_factor = parse_finite_f32(tok, &path)?;
                 }
             }
             "Pm" => {
                 if let Some(slot) = current.as_ref().and_then(|k| mats.get_mut(k)) {
-                    if let Some(v) = toks.next().and_then(|t| t.parse::<f32>().ok()) {
-                        slot.metallic_factor = v;
-                    }
+                    let tok = toks.next().ok_or_else(|| CodecError::invalid_data(&path, "Pm requires 1 float"))?;
+                    slot.metallic_factor = parse_finite_f32(tok, &path)?;
                 }
             }
             "Ke" => {
                 if let Some(slot) = current.as_ref().and_then(|k| mats.get_mut(k)) {
-                    let f: Vec<f32> = toks.filter_map(|t| t.parse::<f32>().ok()).collect();
-                    if f.len() >= 3 {
-                        slot.emissive_factor = [f[0], f[1], f[2]];
+                    let r = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "Ke requires 3 floats"))?,
+                        &path,
+                    )?;
+                    let g = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "Ke requires 3 floats"))?,
+                        &path,
+                    )?;
+                    let b = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "Ke requires 3 floats"))?,
+                        &path,
+                    )?;
+                    slot.emissive_factor = [r, g, b];
+                }
+            }
+            "map_Kd" => {
+                if let Some(mat_name) = current.as_ref() {
+                    let uri = line[cmd.len()..].trim();
+                    if !uri.is_empty() {
+                        let tidx = intern_mtl_texture(
+                            uri,
+                            TextureSemantic::BaseColor,
+                            TextureColorSpace::Srgb,
+                            textures,
+                            tex_lookup,
+                            max_textures,
+                        )?;
+                        if let Some(slot) = mats.get_mut(mat_name) {
+                            slot.base_color_texture = Some(tidx);
+                        }
+                    }
+                }
+            }
+            "norm" => {
+                if let Some(mat_name) = current.as_ref() {
+                    let uri = line[cmd.len()..].trim();
+                    if !uri.is_empty() {
+                        let tidx = intern_mtl_texture(
+                            uri,
+                            TextureSemantic::Normal,
+                            TextureColorSpace::Linear,
+                            textures,
+                            tex_lookup,
+                            max_textures,
+                        )?;
+                        if let Some(slot) = mats.get_mut(mat_name) {
+                            slot.normal_texture = Some(tidx);
+                        }
                     }
                 }
             }
             _ => {}
         }
     }
-    mats
+    Ok(mats)
 }
 
 impl AssetImporter for ObjCodec {
@@ -489,6 +638,9 @@ impl AssetImporter for ObjCodec {
         sidecars: &BTreeMap<String, Vec<u8>>,
         options: &ImportOptions,
     ) -> Result<ImportOutcome, CodecError> {
+        if primary_bytes.len() as u64 > options.limits.max_input_bytes {
+            return Err(CodecError::limit_exceeded("obj", "OBJ input exceeds max_input_bytes"));
+        }
         let text = std::str::from_utf8(primary_bytes)
             .map_err(|e| CodecError::invalid_data("obj", format!("invalid UTF-8: {e}")))?;
 
@@ -514,57 +666,70 @@ impl AssetImporter for ObjCodec {
             if line.is_empty() {
                 continue;
             }
+            let path = format!("obj:{}", line_no + 1);
             if let Some(rest) = line.strip_prefix("# specula_asset_ir ") {
                 asset_id = decode_token(rest.trim());
                 continue;
             }
             if let Some(rest) = line.strip_prefix("# specula_socket ") {
                 let parts: Vec<&str> = rest.split_whitespace().collect();
-                if parts.len() >= 13 {
-                    let parse_f = |i: usize| parts[i].parse::<f32>().ok();
-                    if let (
-                        Some(px), Some(py), Some(pz),
-                        Some(qx), Some(qy), Some(qz), Some(qw),
-                        Some(sx), Some(sy), Some(sz),
-                        Some(radius_m),
-                    ) = (
-                        parse_f(2), parse_f(3), parse_f(4),
-                        parse_f(5), parse_f(6), parse_f(7), parse_f(8),
-                        parse_f(9), parse_f(10), parse_f(11), parse_f(12),
-                    ) {
-                        let parent_joint = if parts[1] == "-" { None } else { Some(decode_token(parts[1])) };
-                        let mut tags = BTreeMap::new();
-                        let mut sweep_envelope = None;
-                        for kv in &parts[13..] {
-                            if let Some(rest_sw) = kv.strip_prefix("sweep=") {
-                                let nums: Vec<f32> = rest_sw.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
-                                if nums.len() == 7 {
-                                    sweep_envelope = Some(SweepEnvelope {
-                                        pitch_deg: [nums[0], nums[1]],
-                                        yaw_deg: [nums[2], nums[3]],
-                                        fold_deg: [nums[4], nums[5]],
-                                        swept_radius_m: nums[6],
-                                    });
-                                }
-                            } else if let Some((k, v)) = kv.split_once('=') {
-                                tags.insert(decode_token(k), decode_token(v));
-                            }
+                if parts.len() < 13 {
+                    return Err(CodecError::invalid_data(
+                        &path,
+                        "specula_socket directive requires at least 13 fields",
+                    ));
+                }
+                let px = parse_finite_f32(parts[2], &path)?;
+                let py = parse_finite_f32(parts[3], &path)?;
+                let pz = parse_finite_f32(parts[4], &path)?;
+                let qx = parse_finite_f32(parts[5], &path)?;
+                let qy = parse_finite_f32(parts[6], &path)?;
+                let qz = parse_finite_f32(parts[7], &path)?;
+                let qw = parse_finite_f32(parts[8], &path)?;
+                let sx = parse_finite_f32(parts[9], &path)?;
+                let sy = parse_finite_f32(parts[10], &path)?;
+                let sz = parse_finite_f32(parts[11], &path)?;
+                let radius_m = parse_finite_f32(parts[12], &path)?;
+
+                let parent_joint = if parts[1] == "-" { None } else { Some(decode_token(parts[1])) };
+                let mut tags = BTreeMap::new();
+                let mut sweep_envelope = None;
+                for kv in &parts[13..] {
+                    if let Some(rest_sw) = kv.strip_prefix("sweep=") {
+                        let raw_nums: Vec<&str> = rest_sw.split(',').collect();
+                        if raw_nums.len() != 7 {
+                            return Err(CodecError::invalid_data(
+                                &path,
+                                "specula_socket sweep requires 7 floats",
+                            ));
                         }
-                        if sockets.len() >= options.limits.max_sockets {
-                            return Err(CodecError::limit_exceeded("sockets", "socket limit exceeded"));
+                        let mut nums = [0.0f32; 7];
+                        for (i, s) in raw_nums.iter().enumerate() {
+                            nums[i] = parse_finite_f32(s, &path)?;
                         }
-                        sockets.push(SocketIR {
-                            name: decode_token(parts[0]),
-                            parent_joint,
-                            position: [px, py, pz],
-                            rotation: [qx, qy, qz, qw],
-                            scale: [sx, sy, sz],
-                            radius_m,
-                            sweep_envelope,
-                            tags,
+                        sweep_envelope = Some(SweepEnvelope {
+                            pitch_deg: [nums[0], nums[1]],
+                            yaw_deg: [nums[2], nums[3]],
+                            fold_deg: [nums[4], nums[5]],
+                            swept_radius_m: nums[6],
                         });
+                    } else if let Some((k, v)) = kv.split_once('=') {
+                        tags.insert(decode_token(k), decode_token(v));
                     }
                 }
+                if sockets.len() >= options.limits.max_sockets {
+                    return Err(CodecError::limit_exceeded("sockets", "socket limit exceeded"));
+                }
+                sockets.push(SocketIR {
+                    name: decode_token(parts[0]),
+                    parent_joint,
+                    position: [px, py, pz],
+                    rotation: [qx, qy, qz, qw],
+                    scale: [sx, sy, sz],
+                    radius_m,
+                    sweep_envelope,
+                    tags,
+                });
                 continue;
             }
             if line.starts_with('#') {
@@ -575,26 +740,54 @@ impl AssetImporter for ObjCodec {
             let Some(cmd) = toks.next() else { continue };
             match cmd {
                 "v" => {
-                    let f: Vec<f32> = toks.filter_map(|t| t.parse::<f32>().ok()).collect();
-                    if f.len() < 3 {
-                        return Err(CodecError::invalid_data(
-                            format!("obj:{}", line_no + 1),
-                            "vertex requires 3 floats",
-                        ));
+                    if raw_pos.len() >= options.limits.max_vertices {
+                        return Err(CodecError::limit_exceeded("geometry.positions", "vertex limit exceeded"));
                     }
-                    raw_pos.push([f[0], f[1], f[2]]);
+                    let x = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "vertex requires 3 floats"))?,
+                        &path,
+                    )?;
+                    let y = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "vertex requires 3 floats"))?,
+                        &path,
+                    )?;
+                    let z = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "vertex requires 3 floats"))?,
+                        &path,
+                    )?;
+                    raw_pos.push([x, y, z]);
                 }
                 "vt" => {
-                    let f: Vec<f32> = toks.filter_map(|t| t.parse::<f32>().ok()).collect();
-                    if f.len() >= 2 {
-                        raw_uv.push([f[0], 1.0 - f[1]]);
+                    if raw_uv.len() >= options.limits.max_vertices {
+                        return Err(CodecError::limit_exceeded("geometry.uv_channels", "UV vertex limit exceeded"));
                     }
+                    let u = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "vt requires 2 floats"))?,
+                        &path,
+                    )?;
+                    let v = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "vt requires 2 floats"))?,
+                        &path,
+                    )?;
+                    raw_uv.push([u, 1.0 - v]);
                 }
                 "vn" => {
-                    let f: Vec<f32> = toks.filter_map(|t| t.parse::<f32>().ok()).collect();
-                    if f.len() >= 3 {
-                        raw_norm.push(math3::normalize([f[0], f[1], f[2]]));
+                    if raw_norm.len() >= options.limits.max_vertices {
+                        return Err(CodecError::limit_exceeded("geometry.normals", "normal vertex limit exceeded"));
                     }
+                    let nx = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "vn requires 3 floats"))?,
+                        &path,
+                    )?;
+                    let ny = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "vn requires 3 floats"))?,
+                        &path,
+                    )?;
+                    let nz = parse_finite_f32(
+                        toks.next().ok_or_else(|| CodecError::invalid_data(&path, "vn requires 3 floats"))?,
+                        &path,
+                    )?;
+                    raw_norm.push(math3::normalize([nx, ny, nz]));
                 }
                 "mtllib" => {
                     if let Some(m) = toks.next() {
@@ -614,16 +807,19 @@ impl AssetImporter for ObjCodec {
                 "f" => {
                     let mut poly: Vec<CornerKey> = Vec::new();
                     for tok in toks {
+                        if poly.len() >= MAX_OBJ_POLY_VERTS {
+                            return Err(CodecError::limit_exceeded(
+                                &path,
+                                format!("polygon face exceeds maximum vertex count ({MAX_OBJ_POLY_VERTS})"),
+                            ));
+                        }
                         let mut segs = tok.split('/');
                         let vi_raw = segs
                             .next()
                             .and_then(|s| s.parse::<i64>().ok())
-                            .ok_or_else(|| {
-                                CodecError::invalid_data(format!("obj:{}", line_no + 1), "invalid face index")
-                            })?;
-                        let vi = resolve_obj_index(vi_raw, raw_pos.len()).ok_or_else(|| {
-                            CodecError::invalid_data(format!("obj:{}", line_no + 1), "vertex index out of range")
-                        })?;
+                            .ok_or_else(|| CodecError::invalid_data(&path, "invalid face index"))?;
+                        let vi = resolve_obj_index(vi_raw, raw_pos.len())
+                            .ok_or_else(|| CodecError::invalid_data(&path, "vertex index out of range"))?;
                         let vti = segs
                             .next()
                             .filter(|s| !s.is_empty())
@@ -639,11 +835,15 @@ impl AssetImporter for ObjCodec {
                     if poly.len() < 3 {
                         continue;
                     }
-                    let tris = ear_clip_polygon(&poly, |c| raw_pos[c.0]);
-                    total_tris += tris.len();
-                    if total_tris > options.limits.max_triangles {
+                    let face_tris = poly.len() - 2;
+                    let next_total_tris = total_tris
+                        .checked_add(face_tris)
+                        .ok_or_else(|| CodecError::limit_exceeded("geometry.indices", "triangle count overflow"))?;
+                    if next_total_tris > options.limits.max_triangles {
                         return Err(CodecError::limit_exceeded("geometry.indices", "triangle limit exceeded"));
                     }
+                    let tris = ear_clip_polygon(&poly, |c| raw_pos[c.0]);
+                    total_tris = next_total_tris;
                     let need_new = groups
                         .last()
                         .is_none_or(|g| g.name != cur_name || g.material != cur_mat);
@@ -664,16 +864,28 @@ impl AssetImporter for ObjCodec {
         }
 
         // Load companion MTLs deterministically.
+        let mut textures: Vec<TextureIR> = Vec::new();
+        let mut tex_lookup: BTreeMap<(String, u8), usize> = BTreeMap::new();
         let mut mtl_map: BTreeMap<String, MaterialSlotIR> = BTreeMap::new();
         for lib in &mtllibs {
             if let Some(bytes) = sidecars.get(lib) {
-                mtl_map.extend(parse_mtl(bytes));
+                mtl_map.extend(parse_mtl(
+                    bytes,
+                    &mut textures,
+                    &mut tex_lookup,
+                    options.limits.max_textures,
+                )?);
             }
         }
         if mtl_map.is_empty() {
             for (path, bytes) in sidecars {
                 if path.ends_with(".mtl") {
-                    mtl_map.extend(parse_mtl(bytes));
+                    mtl_map.extend(parse_mtl(
+                        bytes,
+                        &mut textures,
+                        &mut tex_lookup,
+                        options.limits.max_textures,
+                    )?);
                 }
             }
         }
@@ -763,7 +975,7 @@ impl AssetImporter for ObjCodec {
             skeleton: None,
             sockets,
             materials,
-            textures: Vec::new(),
+            textures,
             colliders: Vec::new(),
             provenance: None,
             metadata: BTreeMap::new(),

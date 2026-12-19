@@ -59,7 +59,7 @@ impl UsdVal {
     }
 
     pub(crate) fn as_f32(&self) -> Option<f32> {
-        self.as_f64().map(|v| v as f32)
+        self.as_f64().map(|v| v as f32).filter(|v| v.is_finite())
     }
 
     pub(crate) fn as_dict(&self) -> Option<&BTreeMap<String, UsdVal>> {
@@ -158,6 +158,7 @@ enum Tok {
 }
 
 struct Lexer<'a> {
+    src: &'a str,
     bytes: &'a [u8],
     pos: usize,
     line: usize,
@@ -165,7 +166,7 @@ struct Lexer<'a> {
 
 impl<'a> Lexer<'a> {
     fn new(src: &'a str) -> Self {
-        Lexer { bytes: src.as_bytes(), pos: 0, line: 1 }
+        Lexer { src, bytes: src.as_bytes(), pos: 0, line: 1 }
     }
 
     fn err(&self, msg: impl Into<String>) -> CodecError {
@@ -229,8 +230,10 @@ impl<'a> Lexer<'a> {
             while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
                 self.pos += 1;
             }
-            let s = std::str::from_utf8(&self.bytes[start..self.pos])
-                .map_err(|_| self.err("invalid UTF-8 in header"))?;
+            let s = self
+                .src
+                .get(start..self.pos)
+                .ok_or_else(|| self.err("invalid UTF-8 in header"))?;
             return Ok(Some(s.trim_end().to_owned()));
         }
         Ok(None)
@@ -263,8 +266,10 @@ impl<'a> Lexer<'a> {
         while self.pos < self.bytes.len() {
             let c = self.bytes[self.pos];
             if c == close {
-                let s = std::str::from_utf8(&self.bytes[start..self.pos])
-                    .map_err(|_| self.err(format!("invalid UTF-8 in {kind}")))?;
+                let s = self
+                    .src
+                    .get(start..self.pos)
+                    .ok_or_else(|| self.err(format!("invalid UTF-8 in {kind}")))?;
                 self.pos += 1;
                 return Ok(s.to_owned());
             }
@@ -323,23 +328,35 @@ impl<'a> Lexer<'a> {
                     ));
                 }
                 let esc = self.bytes[self.pos];
-                self.pos += 1;
-                match esc {
-                    b'\\' => out.push('\\'),
-                    b'"' => out.push('"'),
-                    b'\'' => out.push('\''),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'x' if self.pos + 2 <= self.bytes.len() => {
-                        let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 2])
-                            .map_err(|_| self.err("invalid hex escape"))?;
-                        let byte = u8::from_str_radix(hex, 16)
-                            .map_err(|_| self.err("invalid hex escape"))?;
-                        out.push(byte as char);
-                        self.pos += 2;
+                if esc >= 0x80 {
+                    let tail = self
+                        .src
+                        .get(self.pos..)
+                        .ok_or_else(|| self.err("invalid UTF-8 inside escape sequence"))?;
+                    let ch = tail.chars().next().ok_or_else(|| self.err("unexpected EOF in escape"))?;
+                    out.push(ch);
+                    self.pos += ch.len_utf8();
+                } else {
+                    self.pos += 1;
+                    match esc {
+                        b'\\' => out.push('\\'),
+                        b'"' => out.push('"'),
+                        b'\'' => out.push('\''),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'x' if self.pos + 2 <= self.bytes.len() => {
+                            let hex = self
+                                .src
+                                .get(self.pos..self.pos + 2)
+                                .ok_or_else(|| self.err("invalid hex escape"))?;
+                            let byte = u8::from_str_radix(hex, 16)
+                                .map_err(|_| self.err("invalid hex escape"))?;
+                            out.push(byte as char);
+                            self.pos += 2;
+                        }
+                        other => out.push(other as char),
                     }
-                    other => out.push(other as char),
                 }
             } else if c < 0x80 {
                 if c == b'\n' {
@@ -348,9 +365,11 @@ impl<'a> Lexer<'a> {
                 out.push(c as char);
                 self.pos += 1;
             } else {
-                // Multi-byte UTF-8 codepoint.
-                let tail = std::str::from_utf8(&self.bytes[self.pos..])
-                    .map_err(|_| self.err("invalid UTF-8 inside string"))?;
+                // Multi-byte UTF-8 codepoint in O(1) directly from validated `src`.
+                let tail = self
+                    .src
+                    .get(self.pos..)
+                    .ok_or_else(|| self.err("invalid UTF-8 inside string"))?;
                 let ch = tail.chars().next().ok_or_else(|| self.err("unexpected EOF in string"))?;
                 if ch == '\n' {
                     self.line += 1;
@@ -401,8 +420,10 @@ impl<'a> Lexer<'a> {
         if !has_digits {
             return Err(self.err("malformed number literal"));
         }
-        let slice = std::str::from_utf8(&self.bytes[start..self.pos])
-            .map_err(|_| self.err("invalid UTF-8 in number"))?;
+        let slice = self
+            .src
+            .get(start..self.pos)
+            .ok_or_else(|| self.err("invalid UTF-8 in number"))?;
         if is_float {
             let v = slice.parse::<f64>().map_err(|_| self.err(format!("invalid float '{slice}'")))?;
             if !v.is_finite() {
@@ -430,7 +451,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap_or("");
+        let s = self.src.get(start..self.pos).unwrap_or("");
         Tok::Ident(s.to_owned())
     }
 }

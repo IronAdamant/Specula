@@ -206,9 +206,51 @@ fn read_v3_le(bytes: &[u8], off: usize) -> [f32; 3] {
     [read_f32_le(bytes, off), read_f32_le(bytes, off + 4), read_f32_le(bytes, off + 8)]
 }
 
+/// Maximum finite coordinate magnitude safe for `1e6` quantization into `i64` without overflow.
+const STL_MAX_COORD_MAG: f32 = 1e12;
+
 #[inline]
-fn quant(v: f32, inv_eps: f64) -> i64 {
-    dmath::round_f64(f64::from(v) * inv_eps) as i64
+fn quant_checked(v: f32, inv_eps: f64, path: &str) -> Result<i64, CodecError> {
+    if !v.is_finite() || v.abs() > STL_MAX_COORD_MAG {
+        return Err(CodecError::invalid_data(
+            path,
+            format!("non-finite or out-of-range STL coordinate {v}"),
+        ));
+    }
+    let scaled = f64::from(v) * inv_eps;
+    if !scaled.is_finite() || scaled.abs() > 9.0e18 {
+        return Err(CodecError::invalid_data(
+            path,
+            format!("STL coordinate {v} overflows quantization bounds"),
+        ));
+    }
+    Ok(dmath::round_f64(scaled) as i64)
+}
+
+fn parse_stl_f32(tok: &str, path: &str) -> Result<f32, CodecError> {
+    let v = tok
+        .parse::<f32>()
+        .map_err(|_| CodecError::invalid_data(path, format!("invalid float '{tok}'")))?;
+    if !v.is_finite() {
+        return Err(CodecError::invalid_data(path, format!("non-finite float '{tok}'")));
+    }
+    Ok(v)
+}
+
+fn normalize_normal_f64(n: [f32; 3]) -> Option<[f32; 3]> {
+    if !n.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let nx = f64::from(n[0]);
+    let ny = f64::from(n[1]);
+    let nz = f64::from(n[2]);
+    let len2 = nx * nx + ny * ny + nz * nz;
+    if !len2.is_finite() || len2 <= 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / len2.sqrt();
+    let out = [(nx * inv) as f32, (ny * inv) as f32, (nz * inv) as f32];
+    out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
 fn weld_stl_triangles(
@@ -225,17 +267,32 @@ fn weld_stl_triangles(
     let inv_norm = 1e4f64;
 
     for &(raw_n, verts) in raw_tris {
-        let n = if raw_n.iter().all(|v| v.is_finite()) && math3::dot(raw_n, raw_n) > 1e-6 {
-            math3::normalize(raw_n)
-        } else {
-            face_normal(verts[0], verts[1], verts[2])
-        };
-        let qn = [quant(n[0], inv_norm), quant(n[1], inv_norm), quant(n[2], inv_norm)];
         for v in verts {
-            if !v.iter().all(|c| c.is_finite()) {
-                return Err(CodecError::invalid_data("stl", "non-finite vertex coordinate in STL"));
+            for c in v {
+                if !c.is_finite() || c.abs() > STL_MAX_COORD_MAG {
+                    return Err(CodecError::invalid_data(
+                        "stl",
+                        format!("non-finite or out-of-range vertex coordinate {c} in STL"),
+                    ));
+                }
             }
-            let key = [quant(v[0], inv_pos), quant(v[1], inv_pos), quant(v[2], inv_pos), qn[0], qn[1], qn[2]];
+        }
+        let n = normalize_normal_f64(raw_n)
+            .unwrap_or_else(|| face_normal(verts[0], verts[1], verts[2]));
+        let qn = [
+            quant_checked(n[0], inv_norm, "stl.normal")?,
+            quant_checked(n[1], inv_norm, "stl.normal")?,
+            quant_checked(n[2], inv_norm, "stl.normal")?,
+        ];
+        for v in verts {
+            let key = [
+                quant_checked(v[0], inv_pos, "stl.vertex")?,
+                quant_checked(v[1], inv_pos, "stl.vertex")?,
+                quant_checked(v[2], inv_pos, "stl.vertex")?,
+                qn[0],
+                qn[1],
+                qn[2],
+            ];
             let idx = match weld_map.get(&key) {
                 Some(&existing) => existing,
                 None => {
@@ -306,6 +363,9 @@ impl AssetImporter for StlCodec {
         _sidecars: &BTreeMap<String, Vec<u8>>,
         options: &ImportOptions,
     ) -> Result<ImportOutcome, CodecError> {
+        if primary_bytes.len() as u64 > options.limits.max_input_bytes {
+            return Err(CodecError::limit_exceeded("stl", "STL input exceeds max_input_bytes"));
+        }
         let format = detect_stl_format(primary_bytes)?;
         match format {
             StlFormat::Binary => {
@@ -357,28 +417,64 @@ impl AssetImporter for StlCodec {
                             id = name.to_owned();
                         }
                     } else if cmd.eq_ignore_ascii_case("facet") {
-                        let _ = toks.next(); // "normal"
-                        let f: Vec<f32> = toks.filter_map(|t| t.parse::<f32>().ok()).collect();
-                        if f.len() >= 3 {
-                            cur_n = [f[0], f[1], f[2]];
-                        }
+                        cur_n = [0.0; 3];
                         loop_verts.clear();
+                        let path = format!("stl:{}", line_no + 1);
+                        if let Some(sub) = toks.next() {
+                            if sub.eq_ignore_ascii_case("normal") {
+                                if let Some(t0) = toks.next() {
+                                    let nx = parse_stl_f32(t0, &path)?;
+                                    let ny = parse_stl_f32(
+                                        toks.next().ok_or_else(|| {
+                                            CodecError::invalid_data(&path, "facet normal requires 3 floats")
+                                        })?,
+                                        &path,
+                                    )?;
+                                    let nz = parse_stl_f32(
+                                        toks.next().ok_or_else(|| {
+                                            CodecError::invalid_data(&path, "facet normal requires 3 floats")
+                                        })?,
+                                        &path,
+                                    )?;
+                                    cur_n = [nx, ny, nz];
+                                }
+                            }
+                        }
                     } else if cmd.eq_ignore_ascii_case("vertex") {
-                        let f: Vec<f32> = toks.filter_map(|t| t.parse::<f32>().ok()).collect();
-                        if f.len() < 3 {
+                        let path = format!("stl:{}", line_no + 1);
+                        if loop_verts.len() >= 3 {
                             return Err(CodecError::invalid_data(
-                                format!("stl:{}", line_no + 1),
-                                "vertex requires 3 floats",
+                                &path,
+                                "ASCII STL facet contains more than 3 vertices",
                             ));
                         }
-                        loop_verts.push([f[0], f[1], f[2]]);
+                        let x = parse_stl_f32(
+                            toks.next().ok_or_else(|| CodecError::invalid_data(&path, "vertex requires 3 floats"))?,
+                            &path,
+                        )?;
+                        let y = parse_stl_f32(
+                            toks.next().ok_or_else(|| CodecError::invalid_data(&path, "vertex requires 3 floats"))?,
+                            &path,
+                        )?;
+                        let z = parse_stl_f32(
+                            toks.next().ok_or_else(|| CodecError::invalid_data(&path, "vertex requires 3 floats"))?,
+                            &path,
+                        )?;
+                        loop_verts.push([x, y, z]);
                     } else if cmd.eq_ignore_ascii_case("endfacet") {
+                        if loop_verts.len() > 3 {
+                            return Err(CodecError::invalid_data(
+                                format!("stl:{}", line_no + 1),
+                                "ASCII STL facet contains more than 3 vertices",
+                            ));
+                        }
                         if loop_verts.len() == 3 {
                             if tris.len() >= options.limits.max_triangles {
                                 return Err(CodecError::limit_exceeded("stl", "ASCII STL triangle limit exceeded"));
                             }
                             tris.push((cur_n, [loop_verts[0], loop_verts[1], loop_verts[2]]));
                         }
+                        cur_n = [0.0; 3];
                         loop_verts.clear();
                     }
                 }

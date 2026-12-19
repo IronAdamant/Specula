@@ -307,3 +307,44 @@ fn fault_non_unit_normals_tangents_and_duplicates_detected() {
     assert!(report.has_finding_code("non_unit_tangent"));
     assert!(report.has_finding_code("duplicate_vertices"));
 }
+
+#[test]
+fn fault_nan_socket_symmetry_and_degenerate_triangle_closest_point() {
+    let mut ir = clean_cube_ir();
+    // Add a degenerate zero-area triangle so closest_point_on_triangle hits zero denominators.
+    let base = ir.geometry.positions.len() as u32;
+    ir.geometry.positions.extend_from_slice(&[[0.0, 0.0, 0.0]; 3]);
+    ir.geometry.normals.extend_from_slice(&[[0.0, 1.0, 0.0]; 3]);
+    ir.geometry.tangents.extend_from_slice(&[[1.0, 0.0, 0.0, 1.0]; 3]);
+    ir.geometry.uv_channels[0].extend_from_slice(&[[0.0, 0.0]; 3]);
+    ir.geometry.colors.extend_from_slice(&[[1.0; 4]; 3]);
+    ir.geometry.indices.extend_from_slice(&[base, base + 1, base + 2]);
+
+    ir.sockets.push(SocketIR {
+        name: "AP_Wing_L".into(),
+        parent_joint: None,
+        position: [0.6, 0.5, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+        radius_m: 0.02,
+        sweep_envelope: None,
+        tags: BTreeMap::new(),
+    });
+    ir.sockets.push(SocketIR {
+        name: "AP_Wing_R".into(),
+        parent_joint: None,
+        position: [f32::NAN, 0.5, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+        radius_m: 0.02,
+        sweep_envelope: None,
+        tags: BTreeMap::new(),
+    });
+
+    let report = AuditEngine::audit(&ir, &AuditProfile::universal());
+    assert!(!report.passed);
+    assert!(report.sockets.entries[0].nearest_triangle_distance_m.is_finite());
+    assert_eq!(report.sockets.symmetry_pairs.len(), 1);
+    assert!(!report.sockets.symmetry_pairs[0].within_tolerance);
+    assert!(report.has_finding_code("socket_asymmetry_pos"));
+}

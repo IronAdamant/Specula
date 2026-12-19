@@ -453,3 +453,119 @@ fn roundtrip_diff_detects_drift() {
     assert!(diff.failures.len() >= 6);
     assert_eq!(diff.to_json().get("passed").and_then(Json::as_bool), Some(false));
 }
+
+#[test]
+fn bridge_quantize_weights_f64_and_sanitizes_nan_in_eight_influence() {
+    let mut ir = AssetIR::new("skin_nan_test");
+    ir.geometry.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    ir.geometry.normals = vec![[0.0, 0.0, 1.0]; 3];
+    ir.geometry.indices = vec![0, 1, 2];
+    ir.geometry.submeshes = vec![SubmeshIR {
+        name: "m".into(),
+        material_index: 0,
+        first_index: 0,
+        index_count: 3,
+        zone_bit: None,
+    }];
+    ir.materials.push(MaterialSlotIR { name: "m".into(), ..MaterialSlotIR::default() });
+    // Vertex 0: NaN, +Inf, and negative weights must be sanitized to 0 before sorting top-4.
+    // Vertex 1: subnormal/tiny weights must still quantize accurately in f64 summing to 255.
+    // Vertex 2: normal 8-influence split.
+    ir.geometry.skin = Some(SkinWeightsIR::Eight {
+        joints: vec![
+            [10, 11, 12, 1, 2, 0, 0, 0],
+            [3, 4, 0, 0, 0, 0, 0, 0],
+            [0, 1, 2, 3, 4, 5, 6, 7],
+        ],
+        weights: vec![
+            [f32::NAN, f32::INFINITY, -5.0, 0.6, 0.4, 0.0, 0.0, 0.0],
+            [1e-25, 1e-25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.3, 0.25, 0.2, 0.15, 0.04, 0.03, 0.02, 0.01],
+        ],
+    });
+
+    let model = ir.to_specula_model().expect("8-influence bridge with NaN/tiny weights");
+    let mesh = &model.lods[0];
+    // Vertex 0 must pick joints 1 and 2 (0.6 and 0.4), NOT NaN/Inf joints 10/11.
+    assert_eq!(mesh.joints[0][0], 1);
+    assert_eq!(mesh.joints[0][1], 2);
+    assert_eq!(mesh.weights[0].iter().map(|&w| u32::from(w)).sum::<u32>(), 255);
+    assert!(mesh.weights[0][0] >= 150 && mesh.weights[0][1] >= 100);
+    // Vertex 1 tiny weights sum to 255 cleanly in f64 (1e-25 + 1e-25 < 1e-12 fallback -> [255,0,0,0]).
+    assert_eq!(mesh.weights[1].iter().map(|&w| u32::from(w)).sum::<u32>(), 255);
+    // Vertex 2 top-4 sum to 255.
+    assert_eq!(mesh.weights[2].iter().map(|&w| u32::from(w)).sum::<u32>(), 255);
+}
+
+#[test]
+fn validate_sidecar_path_rejects_dos_devices_and_trailing_dot_space() {
+    let bad = [
+        "con",
+        "CON.txt",
+        "materials/nul.mat",
+        "PRN",
+        "textures/aux.png",
+        "com1",
+        "COM9.json",
+        "lpt1",
+        "LPT9.bin",
+        "materials/armor.",
+        "materials/armor ",
+        "dir./file.mat",
+        "dir /file.mat",
+    ];
+    for p in bad {
+        let err = validate_sidecar_path(p).unwrap_err();
+        assert_eq!(err.code, CodecErrorCode::InvalidPath, "expected InvalidPath for '{p}'");
+    }
+    let good = [
+        "materials/console.mat",
+        "textures/null_mask.png",
+        "geometries/com10.mesh",
+        "manifests/lpt0.json",
+    ];
+    for p in good {
+        validate_sidecar_path(p).unwrap_or_else(|e| panic!("expected valid path '{p}': {e}"));
+    }
+}
+
+#[test]
+fn codec_limits_validate_ir_rejects_non_finite_coords() {
+    let limits = CodecLimits::default();
+    let base = || {
+        let mut ir = AssetIR::new("finite_check");
+        ir.geometry.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        ir.geometry.indices = vec![0, 1, 2];
+        ir
+    };
+    limits.validate_ir(&base()).expect("clean IR passes");
+
+    let mut bad_pos = base();
+    bad_pos.geometry.positions[1][0] = f32::NAN;
+    assert_eq!(limits.validate_ir(&bad_pos).unwrap_err().code, CodecErrorCode::ValidationFailed);
+
+    let mut bad_sock = base();
+    bad_sock.sockets.push(SocketIR {
+        name: "AP_INF".into(),
+        parent_joint: None,
+        position: [0.0, f32::INFINITY, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0, 1.0, 1.0],
+        radius_m: 0.1,
+        sweep_envelope: None,
+        tags: BTreeMap::new(),
+    });
+    assert_eq!(limits.validate_ir(&bad_sock).unwrap_err().code, CodecErrorCode::ValidationFailed);
+
+    let mut bad_mat = base();
+    bad_mat.materials.push(MaterialSlotIR {
+        name: "bad".into(),
+        roughness_factor: f32::NEG_INFINITY,
+        ..MaterialSlotIR::default()
+    });
+    assert_eq!(limits.validate_ir(&bad_mat).unwrap_err().code, CodecErrorCode::ValidationFailed);
+
+    let mut bad_col = base();
+    bad_col.colliders.push(ColliderIR::Capsule { a: [0.0; 3], b: [0.0, 1.0, 0.0], radius: f32::NAN });
+    assert_eq!(limits.validate_ir(&bad_col).unwrap_err().code, CodecErrorCode::ValidationFailed);
+}

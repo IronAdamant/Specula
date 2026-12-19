@@ -6,7 +6,7 @@
 //! material slot plus one faction swap `.mat` sidecar for every entry in
 //! [`MaterialSlotIR::material_swaps`].
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use specula_asset_ir::{
     canon_f32, validate_sidecar_path, AlphaModeIR, AssetIR, CodecError, MaterialSlotIR,
@@ -294,6 +294,28 @@ fn build_mat_json(
     ])
 }
 
+fn allocate_unique_mat_path(
+    used_paths: &mut BTreeSet<String>,
+    asset_slug: &str,
+    stem: &str,
+) -> Result<(String, String), CodecError> {
+    let mut candidate_stem = stem.to_owned();
+    let mut candidate_path = format!("materials/{asset_slug}/{candidate_stem}.mat");
+    if !used_paths.insert(candidate_path.clone()) {
+        let mut suffix = 1usize;
+        loop {
+            candidate_stem = format!("{stem}_{suffix}");
+            candidate_path = format!("materials/{asset_slug}/{candidate_stem}.mat");
+            if used_paths.insert(candidate_path.clone()) {
+                break;
+            }
+            suffix += 1;
+        }
+    }
+    validate_sidecar_path(&candidate_path)?;
+    Ok((candidate_stem, candidate_path))
+}
+
 /// Exports all base `.mat` files and faction swap `.mat` sidecars for `asset`.
 pub fn export_materials(asset: &AssetIR) -> Result<MaterialExportSet, CodecError> {
     let asset_slug = sanitize_slug(&asset.id, "asset");
@@ -305,22 +327,14 @@ pub fn export_materials(asset: &AssetIR) -> Result<MaterialExportSet, CodecError
         &asset.materials
     };
 
-    let mut used_slugs: BTreeMap<String, usize> = BTreeMap::new();
+    let mut used_paths: BTreeSet<String> = BTreeSet::new();
     let mut base_paths = Vec::with_capacity(slots.len());
     let mut artifacts = Vec::new();
 
     for (slot_idx, slot) in slots.iter().enumerate() {
         let raw_slug = sanitize_slug(&slot.name, &format!("mat_{slot_idx}"));
-        let count = used_slugs.entry(raw_slug.clone()).or_insert(0);
-        let mat_slug = if *count == 0 {
-            raw_slug
-        } else {
-            format!("{raw_slug}_{count}")
-        };
-        *count += 1;
-
-        let base_path = format!("materials/{asset_slug}/{mat_slug}.mat");
-        validate_sidecar_path(&base_path)?;
+        let (mat_slug, base_path) =
+            allocate_unique_mat_path(&mut used_paths, &asset_slug, &raw_slug)?;
 
         let tex_slots = resolve_texture_slots(&asset_slug, &mat_slug, slot, &asset.textures);
         let base_components = build_components(slot, &tex_slots, None);
@@ -344,8 +358,9 @@ pub fn export_materials(asset: &AssetIR) -> Result<MaterialExportSet, CodecError
 
         for (swap_key, swap_ref) in &slot.material_swaps {
             let swap_slug = sanitize_slug(swap_key, "swap");
-            let swap_path = format!("materials/{asset_slug}/{mat_slug}_swap_{swap_slug}.mat");
-            validate_sidecar_path(&swap_path)?;
+            let swap_stem = format!("{mat_slug}_swap_{swap_slug}");
+            let (_, swap_path) =
+                allocate_unique_mat_path(&mut used_paths, &asset_slug, &swap_stem)?;
 
             let target_stem = sanitize_slug(&swap_ref.target_material, &format!("{mat_slug}_{swap_slug}"));
             let swap_tex = Ce2TextureSlots {
@@ -385,6 +400,7 @@ pub fn export_materials(asset: &AssetIR) -> Result<MaterialExportSet, CodecError
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use specula_asset_ir::{TextureColorSpace, TextureSemantic};
 
     #[test]
