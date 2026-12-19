@@ -140,6 +140,7 @@ const TOP_ABOUT: &[(&str, &str)] = &[
     ("about", "one-line summary (at most 400 chars)"),
     ("description", "a line of what it is"),
     ("category", "style category (budgets and checks)"),
+    ("dna", "optional Character DNA id (assets/characters/<id>.dna.json)"),
     ("seed", "whole number for its random parts (default 0)"),
     ("params", "{name: {default, min, max}}: caller params"),
     ("let", "{name: expression}: named values worked out once"),
