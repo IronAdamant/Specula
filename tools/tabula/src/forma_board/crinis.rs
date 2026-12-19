@@ -10,6 +10,11 @@
 //! surface index (`caput::propinquus::Near`), applies P.11.3's counted-and-left-out filters
 //! (off-mesh roots > 1 mm, 1-point strands, stray roots whose 6th nearest distinct root in the
 //! group exceeds 20 mm), and computes all 9 strand measures S1-S9 deterministically.
+//!
+//! Reference groom attribution: Blender Studio *Einar* (*Charge* open movie character, Blender
+//! Foundation / Blender Studio), licensed under CC BY 4.0
+//! (<https://creativecommons.org/licenses/by/4.0/>); reference files are external to the
+//! repository and only derived summary statistics are used.
 
 mod measure;
 #[cfg(test)]

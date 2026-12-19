@@ -25,7 +25,10 @@
 //! Every shaping amount here is an ESTIMATE of ours, set by looking at clay pictures of the head
 //! (`tests/homo_head.rs`, `render_multi_angle_head_captures`) and scaled by the person's own head
 //! height (`s`, 1.0 at a 230 mm head) or by named points; sizes and places are measured (the
-//! landmarks and `specula-corpus`).
+//! landmarks and `specula-corpus`). Reference facial surface comparisons (`tabula caput`) use
+//! ICT FaceKit (`generic_neutral_mesh`, USC Institute for Creative Technologies, Vision and
+//! Graphics Lab; Li et al. 2020), MIT License (full notice in
+//! `tools/tabula/src/forma_board/caput.rs`).
 
 use super::*;
 
@@ -434,34 +437,36 @@ fn fair_grid(gpos: &mut [Vec<D3>], passes: usize, bound: f64, lines: &FairLines)
     loop {
         let mut g = orig.clone();
         let free = |r: usize, c: usize| grid_has(r, c) && cage_zone(r, c).is_none() && !steps.iter().any(|s| (s.0, s.1) == (r, c));
-        for _ in 0..passes {
-            for vertical in [true, false] {
-                let old = g.clone();
-                for (r, row) in g.iter_mut().enumerate() {
-                    for (c, slot) in row.iter_mut().enumerate() {
-                        if !free(r, c) {
-                            continue;
-                        }
-                        let at = |k: isize| lines.at(&old, r, c, k, vertical);
-                        let (Some(a2), Some(a1), Some(b1), Some(b2)) = (at(-2), at(-1), at(1), at(2)) else {
-                            continue;
-                        };
-                        let Some(n) = lines.normal(&old, r, c) else {
-                            continue;
-                        };
-                        let p = old[r][c];
-                        let ta1 = -norm(sub(p, a1));
-                        let tb1 = norm(sub(b1, p));
-                        let ts = [ta1 - norm(sub(a1, a2)), ta1, tb1, tb1 + norm(sub(b2, b1))];
-                        let q = cubic_at_zero([a2, a1, b1, b2], ts);
-                        let mut np = add(p, scale(n, FAIR_SHARE * dot(sub(q, p), n)));
-                        if c == 0 || c + 1 == old[r].len() {
-                            np[0] = 0.0;
-                        }
-                        *slot = np;
+        let sweep = |g: &mut [Vec<D3>], vertical: bool| {
+            let old = g.to_vec();
+            for (r, row) in g.iter_mut().enumerate() {
+                for (c, slot) in row.iter_mut().enumerate() {
+                    if !free(r, c) {
+                        continue;
                     }
+                    let at = |k: isize| lines.at(&old, r, c, k, vertical);
+                    let (Some(a2), Some(a1), Some(b1), Some(b2)) = (at(-2), at(-1), at(1), at(2)) else {
+                        continue;
+                    };
+                    let Some(n) = lines.normal(&old, r, c) else {
+                        continue;
+                    };
+                    let p = old[r][c];
+                    let ta1 = -norm(sub(p, a1));
+                    let tb1 = norm(sub(b1, p));
+                    let ts = [ta1 - norm(sub(a1, a2)), ta1, tb1, tb1 + norm(sub(b2, b1))];
+                    let q = cubic_at_zero([a2, a1, b1, b2], ts);
+                    let mut np = add(p, scale(n, FAIR_SHARE * dot(sub(q, p), n)));
+                    if c == 0 || c + 1 == old[r].len() {
+                        np[0] = 0.0;
+                    }
+                    *slot = np;
                 }
             }
+        };
+        for _ in 0..passes {
+            sweep(&mut g, true);
+            sweep(&mut g, false);
         }
         let mut found: Vec<(usize, usize, f64)> = Vec::new();
         for (r, row) in g.iter().enumerate() {
@@ -1147,7 +1152,18 @@ impl Form {
         // the peak.
         {
             let (xi, xf) = (self.brow_in[0].max(0.002 * s), (0.75 * self.brow_pk[0]).max(1.5 * self.brow_in[0]));
-            let rise = if x <= xi { self.brow_k_in * smooth(0.0, xi, x) } else { lerp(self.brow_k_in, 1.0, smooth(xi, xf, x)) };
+            // One smooth curve from midline (0) through `brow_in` (`brow_k_in`) to `xf` (1) without
+            // a zero-slope inflection shelf at `xi` (two joined smoothsteps dipped row 26 col 2).
+            let t = smooth(0.0, xf, x);
+            let t_in = smooth(0.0, xf, xi);
+            let rise = if self.brow_k_in <= 1e-4 {
+                t * t
+            } else if self.brow_k_in >= 1.0 - 1e-4 || t_in <= 1e-4 || t_in >= 1.0 - 1e-4 {
+                t
+            } else {
+                let p = (dmath::ln_f64(self.brow_k_in) / dmath::ln_f64(t_in)).clamp(0.5, 2.5);
+                pw(t, p)
+            };
             let across = rise * (1.0 - smooth(self.brow_pk[0], self.brow_out[0] + 0.010 * s, x));
             let up = gauss((y - self.brow_bar_y()) / (BROW_BAR_W * s));
             d[2] += self.brow_h * across * up * front;
@@ -1491,7 +1507,7 @@ impl Form {
             R_ZYG..=R_SELLION => eye,
             R_ORBIT => mix(&eye, &brow, 0.6),
             R_BROW => brow,
-            R_FORE => mix(&brow, &fore, 0.55),
+            R_FORE => mix(&brow, &fore, 0.85),
             _ => fore,
         }
     }
@@ -1816,9 +1832,9 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let j = gpos[R_MENTON][c];
         let t = throat_pt(az_about_neck(j));
         let mut p = if c <= RING_C {
-            // ESTIMATE: 55 % of the way in and nearly level, so the jaw's lower border is a clear
-            // turn from its side to its underside.
-            let mut q = lerp3(j, t, 0.55);
+            // ESTIMATE: 22 % of the way in and nearly level, so the jaw's lower border turns
+            // cleanly onto its underside while keeping monotonic submental clearance at +35 deg.
+            let mut q = lerp3(j, t, 0.22);
             q[1] = j[1] - 0.15 * (j[1] - t[1]).max(0.0) - 0.002 * s;
             q
         } else {
@@ -1851,37 +1867,55 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         gpos[R_THROAT][j] = throat_pt(if edge { az } else { az2 });
         gwgt[0][j] = [1.0, 0.0, 0.0];
         gwgt[1][j] = [0.80, 0.20, 0.0];
-        let jw = 0.42 * (1.0 - smooth(40.0, 95.0, az));
-        gwgt[R_THROAT][j] = [0.38, 1.0 - 0.38 - jw, jw];
+        let jw = 0.50 * (1.0 - smooth(45.0, 105.0, az));
+        gwgt[R_THROAT][j] = [0.34, (1.0 - 0.34 - jw).max(0.0), jw];
     }
 
-    // --- Weights [neck, head, jaw]: the jaw carries the face below the mouth to its angle (the
-    // side's two columns at their shares of the step from column 9 to the ring).
-    const JAW_ACROSS: [f64; COLS] = [1.0, 1.0, 1.0, 0.97, 0.94, 0.90, 0.84, 0.76, 0.66, 0.56, 0.43, 0.31, 0.18, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    const JAW_STOM: [f64; COLS] = [0.5, 0.5, 0.5, 0.5, 0.38, 0.22, 0.10, 0.04, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    const JAW_UPPER: [f64; COLS] = [0.0, 0.0, 0.0, 0.06, 0.14, 0.07, 0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    // --- Weights [neck, head, jaw]: the jaw carries the face below the mouth to its angle,
+    // tapering laterally as rows rise from the mandibular border (`R_MENTON`) toward the cheek
+    // and ear lobe, and fading smoothly across the continuous cheek rows outside the mouth corner.
+    const JAW_MENTON: [f64; COLS] = [0.98, 0.98, 0.98, 0.94, 0.86, 0.76, 0.64, 0.52, 0.40, 0.28, 0.18, 0.08, 0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_POG: [f64; COLS] = [0.98, 0.98, 0.96, 0.92, 0.82, 0.72, 0.60, 0.48, 0.35, 0.22, 0.12, 0.05, 0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_SUBLAB: [f64; COLS] = [0.99, 0.98, 0.96, 0.88, 0.76, 0.64, 0.50, 0.36, 0.24, 0.14, 0.06, 0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_LOWER: [f64; COLS] = [0.99, 0.98, 0.94, 0.84, 0.72, 0.58, 0.44, 0.30, 0.18, 0.09, 0.04, 0.02, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_LOWER_V_LIP: [f64; CORNER_C] = [1.0, 0.98, 0.94, 0.85];
+    const JAW_UPPER_V_LIP: [f64; CORNER_C] = [0.0, 0.02, 0.07, 0.15];
+    const JAW_UPPER_LIP: [f64; CORNER_C] = [0.0, 0.0, 0.02, 0.06];
+    const JAW_CORNER: f64 = 0.44;
     for (r, row) in gwgt.iter_mut().enumerate().skip(R_SUB) {
         for (c, w) in row.iter_mut().enumerate().take(COLS) {
-            let jw = match r {
-                R_SUB..=R_LOWER_V => JAW_ACROSS[c],
-                R_STOM => JAW_STOM[c],
-                R_UPPER_V => JAW_UPPER[c],
-                R_UPPER => 0.4 * JAW_UPPER[c],
-                _ => 0.0,
+            let jw = if c < CORNER_C {
+                match r {
+                    R_SUB | R_MENTON => JAW_MENTON[c],
+                    R_POG => JAW_POG[c],
+                    R_SUBLAB | 6 => JAW_SUBLAB[c],
+                    R_LOWER => JAW_LOWER[c],
+                    R_LOWER_V => JAW_LOWER_V_LIP[c],
+                    R_STOM => JAW_CORNER,
+                    R_UPPER_V => JAW_UPPER_V_LIP[c],
+                    R_UPPER => JAW_UPPER_LIP[c],
+                    _ => 0.0,
+                }
+            } else {
+                match r {
+                    R_SUB | R_MENTON => JAW_MENTON[c],
+                    R_POG => JAW_POG[c],
+                    6 => 0.5 * (JAW_POG[c] + JAW_SUBLAB[c]),
+                    R_SUBLAB => JAW_SUBLAB[c],
+                    R_LOWER => JAW_LOWER[c],
+                    R_LOWER_V => 0.76 * JAW_LOWER[c],
+                    R_STOM => (JAW_CORNER / JAW_LOWER[CORNER_C]) * JAW_LOWER[c],
+                    R_UPPER_V => 0.28 * JAW_LOWER[c],
+                    R_UPPER => 0.14 * JAW_LOWER[c],
+                    R_PHIL => 0.08 * JAW_LOWER[c],
+                    R_SUBNAS => 0.05 * JAW_LOWER[c],
+                    15..=17 => 0.02 * JAW_LOWER[c],
+                    R_CHEEK..=20 => 0.01 * JAW_LOWER[c],
+                    _ => 0.0,
+                }
             };
-            // On the side (from column 9 to the ring) the jaw's share fades up over the mouth's
-            // rows, as the ramus' cover runs up toward the ear, instead of stopping at the stomion's
-            // row: a stop there folded the side's columns when the jaw opened (ESTIMATE of ours, by
-            // looking at the jaw-open clay).
-            let side_fade = match r {
-                R_STOM => 0.55,
-                R_UPPER_V => 0.30,
-                R_UPPER => 0.12,
-                _ => 0.0,
-            };
-            let jw = jw.max(JAW_ACROSS[c] * side_fade * smooth((SIDE_C0 - 2) as f64, (SIDE_C0 + 1) as f64, c as f64));
             let nw = if r <= R_POG && c > EAR_C0 { 0.12 } else { 0.0 };
-            *w = [nw, 1.0 - nw - jw, jw];
+            *w = [nw, (1.0 - nw - jw).max(0.0), jw];
         }
     }
 
@@ -2004,9 +2038,9 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let lo = gid[R_STOM][c];
         let p = mesh.verts[lo].pos;
         mesh.verts[lo].pos[1] = y_seam - gap * (1.0 - 0.15 * t);
-        let jw_lo = 1.0 - 0.62 * pw(t, 2.2);
+        let jw_lo = 1.0 - (1.0 - JAW_CORNER) * pw(t, 1.6);
         mesh.verts[lo].weights = [0.0, 1.0 - jw_lo, jw_lo];
-        let jw_up = 0.38 * pw(t, 2.6);
+        let jw_up = JAW_CORNER * pw(t, 1.8);
         let uv = grid_uv(R_STOM, c);
         upper_seam[c] = mesh.push_vert(QVert::with_uv([p[0], y_seam + gap * (1.0 - 0.15 * t), p[2]], lip_c, [0.0, 1.0 - jw_up, jw_up], [uv[0], uv[1] - 0.004]));
     }
@@ -2033,6 +2067,7 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
                     let vt = mesh.verts[tv].clone();
                     let mut v = QVert::avg(&[&vt, &vb0, &vb1]);
                     v.pos = lerp3(vt.pos, lerp3(vb0.pos, vb1.pos, bt), 0.5);
+                    v.weights = lerp3(vt.weights, lerp3(vb0.weights, vb1.weights, bt), 0.5);
                     v.uv = lerp2(vt.uv, lerp2(vb0.uv, vb1.uv, bt), 0.5);
                     v.on_midline = false;
                     mesh.push_vert(v)
@@ -2219,24 +2254,24 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let fall = (1.0 - t * t).max(0.0).sqrt();
         let (x0, x1, x2) = if mid { (0.0, 0.0, 0.0) } else if at_corner { (p[0] * 0.96, p[0] * 0.90, p[0] * 0.78) } else { (p[0] * 0.98, p[0] * 0.94, p[0] * 0.84) };
         let y_base = lerp(stom[1], corner[1], t * t);
-        // The lower lip turns back level under the upper lip's edge (its roll 0.3 mm above its edge,
-        // still below the upper lip's), so the closed mouth reads as one line and not a lit slit;
-        // the upper lip rolls up and back as before.
-        let (k_roll, k1) = if lower { (-0.0003, 0.0015) } else { (0.0022, 0.0044) };
+        // The lower lip turns back level at its edge (0.6 mm under the seam, matching `m_open`) so
+        // the closed mouth reads as one line without an upward lip-roll ridge that folds when the
+        // jaw opens; the upper lip rolls up and back as before.
+        let (k_roll, k1) = if lower { (0.0006, 0.0020) } else { (0.0022, 0.0044) };
         let p_roll = [x0, y_base + sign * k_roll * fall * fs, p[2] - 0.0032 * fs];
         let p1 = [x1, y_base + sign * k1 * fall * fs, p_roll[2] - 0.0054 * fs];
         let p2_z = (stom[2] - 0.024 * fs).min(p1[2] - 0.006 * fs);
         min_p2_z = min_p2_z.min(p2_z);
         let p2 = [x2, y_base + sign * 0.0076 * fall * fs, p2_z];
-        let jw = if at_corner { 0.38 } else if lower { 1.0 - 0.62 * pw(t, 2.2) } else { 0.38 * pw(t, 2.6) };
+        let jw = if at_corner { JAW_CORNER } else if lower { 1.0 - (1.0 - JAW_CORNER) * pw(t, 1.6) } else { JAW_CORNER * pw(t, 1.8) };
         let w_roll = [0.0, 1.0 - jw, jw];
-        let jw2 = if lower { (jw - 0.10 * (1.0 - t)).max(0.38) } else { (jw + 0.05 * (1.0 - t)).min(0.38) };
+        let jw2 = lerp(jw, JAW_CORNER, 0.35);
         m_roll[k] = mesh.push_vert(QVert::with_uv(p_roll, lerp_c(lip_c, DEFAULT_ORAL, 0.22), w_roll, lerp2(uvo, mouth_uv_c, 0.15)));
         m_r1[k] = mesh.push_vert(QVert::with_uv(p1, lerp_c(lip_c, DEFAULT_ORAL, 0.62), w_roll, lerp2(uvo, mouth_uv_c, 0.45)));
         m_r2[k] = mesh.push_vert(QVert::with_uv(p2, DEFAULT_ORAL, [0.0, 1.0 - jw2, jw2], lerp2(uvo, mouth_uv_c, 0.75)));
     }
     let throat_z = (stom[2] - 0.030 * fs).min(min_p2_z - 0.005 * fs);
-    let throat_back = mesh.push_vert(QVert::with_uv([0.0, stom[1], throat_z], DEFAULT_ORAL, [0.0, 0.55, 0.45], mouth_uv_c));
+    let throat_back = mesh.push_vert(QVert::with_uv([0.0, stom[1], throat_z], DEFAULT_ORAL, [0.0, 1.0 - JAW_CORNER, JAW_CORNER], mouth_uv_c));
     for k in 0..n_m - 1 {
         mesh.push_quad([m_open[k], m_open[k + 1], m_roll[k + 1], m_roll[k]]);
         mesh.push_quad_tag([m_roll[k], m_roll[k + 1], m_r1[k + 1], m_r1[k]], TAG_ORAL);

@@ -468,7 +468,33 @@ pub fn crotch_and_armpit(fig: &Figure, s: f64) -> Result<(f64, f64), String> {
     let crotch = if first <= CROTCH_FROM * s { first } else { bisect(first - step, first, tol, &spans) };
     let apart = |y: f64| arms_apart(fig, y);
     let down = ((ARMPIT_FROM * s - crotch) / step).floor() as usize;
-    let hit = (0..=down).map(|i| ARMPIT_FROM * s - step * i as f64).find(|&y| apart(y)).ok_or("no armpit: the arms are nowhere apart from the trunk above the crotch")?;
+    // Pick the upper end of the longest contiguous `apart` run between `crotch` and `ARMPIT_FROM`
+    // (tie-breaking by highest `y`). Mirrors `specula_model::homo::forma::truncus::anchors`.
+    let mut best: Option<(usize, usize)> = None;
+    let mut cur_start: Option<usize> = None;
+    let mut cur_len = 0usize;
+    for i in 0..=down {
+        let y = ARMPIT_FROM * s - step * i as f64;
+        if apart(y) {
+            if cur_start.is_none() {
+                cur_start = Some(i);
+                cur_len = 0;
+            }
+            cur_len += 1;
+        } else if let Some(st) = cur_start.take() {
+            if best.is_none_or(|(_, bl)| cur_len > bl) {
+                best = Some((st, cur_len));
+            }
+            cur_len = 0;
+        }
+    }
+    if let Some(st) = cur_start {
+        if best.is_none_or(|(_, bl)| cur_len > bl) {
+            best = Some((st, cur_len));
+        }
+    }
+    let hit_i = best.map(|(st, _)| st).ok_or("no armpit: the arms are nowhere apart from the trunk above the crotch")?;
+    let hit = ARMPIT_FROM * s - step * hit_i as f64;
     if hit >= ARMPIT_FROM * s {
         return Err(format!("no armpit: the arms are apart from the trunk already at {ARMPIT_FROM} of stature, where the scan starts"));
     }

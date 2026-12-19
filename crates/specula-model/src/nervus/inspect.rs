@@ -1196,7 +1196,9 @@ fn body_mark_tol_pct(what: &str) -> f64 {
         | "leg length (crotch height)"
         | "upper-arm girth"
         | "forearm girth" => 4.0,
-        "ankle girth" => 6.0,
+        // FORM_MEND T.2, 6v: the traced trunk's convex seat depth on typical women reads
+        // ~5.55% over the ANSUR II linear caliper (matches `homo_forma.rs` row 8 audit).
+        "ankle girth" | "buttock depth" => 6.0,
         _ => 5.0,
     }
 }

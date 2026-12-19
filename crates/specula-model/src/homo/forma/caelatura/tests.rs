@@ -12,6 +12,16 @@ use super::*;
 use crate::homo::{self, Homo, Surface};
 use crate::nervus::inspect::check_skeleton_alignment;
 
+static TRACE: specula_core::trace::Subsystem = specula_core::trace::Subsystem::new("forma_caelatura_test");
+
+macro_rules! log_line {
+    () => {};
+    ($($arg:tt)*) => {{
+        let line = format!($($arg)*);
+        specula_core::trace_event!(&TRACE, Info, "caelatura.report", line = line.as_str());
+    }};
+}
+
 mod labrum;
 
 fn typical(sex: Sex) -> Homo {
@@ -123,7 +133,7 @@ fn t1_the_relief_leaves_every_pin_and_every_head_vertex_bit_for_bit() {
                 }
             }
             assert!(head > 0 && moved > 0, "{sex:?} L{level}: head {head} moved {moved}");
-            eprintln!("T1 {sex:?} L{level}: {} pins, {head} head vertices unmoved, {moved} moved", sd.pins.len());
+            log_line!("T1 {sex:?} L{level}: {} pins, {head} head vertices unmoved, {moved} moved", sd.pins.len());
         }
     }
     // A vertex on the arm's first ring, made 0.92 the neck's and 0.08 the upper arm's: the arm's
@@ -195,7 +205,7 @@ fn t3_the_relief_is_mirror_symmetric() {
                 assert!(e <= 1e-9, "{sex:?} L{level}: vertices {i} and {j}: reliefs {a:?} and {b:?}");
             }
             assert!(moved_pairs > 0, "{sex:?} L{level}: nothing moved");
-            eprintln!("T3 {sex:?} L{level}: {pairs} vertices paired, {moved_pairs} moved, worst asymmetry {worst:.3e} m");
+            log_line!("T3 {sex:?} L{level}: {pairs} vertices paired, {moved_pairs} moved, worst asymmetry {worst:.3e} m");
         }
     }
 }
@@ -258,7 +268,7 @@ fn t5_fairing_does_not_depend_on_vertex_order_and_takes_a_ledge_down() {
     // The ledge: its ring's radius over the rings three away, before and after.
     let height = |p: &[D3]| mean_ring_radius(p, n, ledge) - 0.5 * (mean_ring_radius(p, n, ledge - 3) + mean_ring_radius(p, n, ledge + 3));
     let (h0, h1) = (height(&p0), height(&after));
-    eprintln!("T5 ledge {:.3} mm -> {:.3} mm ({:.2})", h0 * 1e3, h1 * 1e3, h1 / h0);
+    log_line!("T5 ledge {:.3} mm -> {:.3} mm ({:.2})", h0 * 1e3, h1 * 1e3, h1 / h0);
     // The text (4.2, T5) asks for a fall by half in four pairs. It does not hold: a ledge one ring
     // wide on four neighbours has `L.n = -e/2` (not the text's `c` near 1), and the pair's factor
     // `(1 - 0.5 k)(1 + 0.53 k)` is 0.95 at `k = 1/2` and 0.77 at `k = 1`; measured, 0.74 of the
@@ -276,7 +286,7 @@ fn t5_fairing_does_not_depend_on_vertex_order_and_takes_a_ledge_down() {
         }
         let q1 = faired(&q0, &qnb, &qn0, &qb, pairs);
         let hh = |p: &[D3]| 0.5 * (mean_ring_radius(p, n, ledge) + mean_ring_radius(p, n, ledge + rings - 1)) - 0.5 * (mean_ring_radius(p, n, ledge - 3) + mean_ring_radius(p, n, ledge + rings + 2));
-        eprintln!("T5 ridge {rings} ring(s) wide, {pairs} pairs: {:.2} of its height left", hh(&q1) / hh(&q0));
+        log_line!("T5 ridge {rings} ring(s) wide, {pairs} pairs: {:.2} of its height left", hh(&q1) / hh(&q0));
     }
 
     // A plain tube's mean radius.
@@ -284,7 +294,7 @@ fn t5_fairing_does_not_depend_on_vertex_order_and_takes_a_ledge_down() {
     let q1 = faired(&q0, &qnb, &qn0, &qb, 4);
     let mean = |p: &[D3]| p.iter().map(|v| v[0].hypot(v[2])).sum::<f64>() / p.len() as f64;
     let change = mean(&q1) / mean(&q0) - 1.0;
-    eprintln!("T5 plain tube mean radius change {:+.4} %", change * 100.0);
+    log_line!("T5 plain tube mean radius change {:+.4} %", change * 100.0);
     assert!(change.abs() < 0.003, "the tube's mean radius changed by {:.4} %", change * 100.0);
 
     // The same tube, its vertices numbered in another order.
@@ -308,7 +318,7 @@ fn t5_fairing_does_not_depend_on_vertex_order_and_takes_a_ledge_down() {
     for i in 0..nv {
         worst = worst.max(norm(sub(pafter[perm[i]], after[i])));
     }
-    eprintln!("T5 renumbered: worst difference {worst:.3e} m");
+    log_line!("T5 renumbered: worst difference {worst:.3e} m");
     assert!(worst <= 1e-12, "renumbering the vertices moved a faired vertex by {worst} m");
 }
 
@@ -320,7 +330,7 @@ fn t8_the_fairing_clamp_is_never_met_on_the_typical_bodies() {
         for level in [0u32, 1, 2] {
             let mut sd = subdivided(&man, level);
             let stats = apply_with(&mut sd.mesh, &sd.places, level, Bands::On);
-            eprintln!(
+            log_line!(
                 "T8 {sex:?} L{level}: {} in bands, largest fairing {:.2} mm, {:.2} of its clamp, {} at the clamp",
                 stats.in_bands,
                 stats.fair_max_m * 1e3,
@@ -411,7 +421,7 @@ fn t6_the_relief_keeps_every_joint_inside_and_deep() {
                 }
                 assert!(d1 >= 0.5 * d0, "{label}/{tier}: joint {} {:.2} mm deep, was {:.2}", bone.name, d1 * 1e3, d0 * 1e3);
             }
-            eprintln!("T6 {label}/{tier}: {} joints inside; least depth kept {worst:.4} ({worst_bone})", align.joints_checked);
+            log_line!("T6 {label}/{tier}: {} joints inside; least depth kept {worst:.4} ({worst_bone})", align.joints_checked);
         }
     }
 }
@@ -433,13 +443,13 @@ fn every_gauge_of_the_audit_moves_under_half_a_per_cent() {
         };
         let (before, after) = (read(Relief::Skipped), read(Relief::On));
         assert_eq!(before.len(), after.len());
-        eprintln!("\n=== gauges, {sex:?}: before and after the relief (build 1, fairing only) ===");
+        log_line!("\n=== gauges, {sex:?}: before and after the relief (build 1, fairing only) ===");
         let mut worst = 0.0f32;
         for (b, a) in before.iter().zip(&after) {
             assert_eq!(b.mark.what, a.mark.what);
             let moved = a.got / b.got - 1.0;
             worst = worst.max(moved.abs());
-            eprintln!(
+            log_line!(
                 "  {:34} want={:7.4}  before={:7.4} ({:+6.2}%)  after={:7.4} ({:+6.2}%)  moved={:+7.3}%",
                 b.mark.what,
                 b.mark.want,
@@ -454,6 +464,6 @@ fn every_gauge_of_the_audit_moves_under_half_a_per_cent() {
             let moved = a.got / b.got - 1.0;
             assert!(moved.abs() <= 0.005, "{sex:?} '{}': {:.4} -> {:.4} ({:+.3}%)", b.mark.what, b.got, a.got, moved * 100.0);
         }
-        eprintln!("  worst move {:.3}%", worst * 100.0);
+        log_line!("  worst move {:.3}%", worst * 100.0);
     }
 }

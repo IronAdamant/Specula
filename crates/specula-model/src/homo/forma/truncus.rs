@@ -30,6 +30,7 @@ use crate::dmath;
 use crate::homo::Homo;
 
 mod functio;
+pub(super) use functio::traced_chest_breadth;
 pub use functio::TracedTrunk;
 
 /// The cage's trunk rows the rings are read between: row 0 (the crotch's seam, on the leg's first
@@ -959,7 +960,36 @@ pub(super) fn anchors(sec: &Sections, floor: f64, s: f64) -> Result<(f64, f64), 
         rs.iter().any(|r| r[1] < t[0]) && rs.iter().any(|r| r[0] > t[1])
     };
     let down = dmath::floor_f64((ARMPIT_FROM * s - crotch) / step) as usize;
-    let hit = (0..=down).map(|i| ARMPIT_FROM * s - step * i as f64).find(|&h| apart(h)).ok_or(TruncusError::NoArmpit { crotch_m: floor + crotch, at_m: None })?;
+    // Pick the upper end of the longest contiguous `apart` run between `crotch` and `ARMPIT_FROM`
+    // (tie-breaking by highest `h`). On typical bodies there is one `apart` band (bit-identical to
+    // the first hit scanning down); on short heavy bodies whose deltoid caps rise slightly above
+    // the collar hollow beside the neck, this skips the narrow neck-and-shoulder-cap island above
+    // the shoulder girdle and lands on the true armpit below it.
+    let mut best: Option<(usize, usize)> = None;
+    let mut cur_start: Option<usize> = None;
+    let mut cur_len = 0usize;
+    for i in 0..=down {
+        let h = ARMPIT_FROM * s - step * i as f64;
+        if apart(h) {
+            if cur_start.is_none() {
+                cur_start = Some(i);
+                cur_len = 0;
+            }
+            cur_len += 1;
+        } else if let Some(st) = cur_start.take() {
+            if best.is_none_or(|(_, bl)| cur_len > bl) {
+                best = Some((st, cur_len));
+            }
+            cur_len = 0;
+        }
+    }
+    if let Some(st) = cur_start {
+        if best.is_none_or(|(_, bl)| cur_len > bl) {
+            best = Some((st, cur_len));
+        }
+    }
+    let hit_i = best.map(|(st, _)| st).ok_or(TruncusError::NoArmpit { crotch_m: floor + crotch, at_m: None })?;
+    let hit = ARMPIT_FROM * s - step * hit_i as f64;
     if hit >= ARMPIT_FROM * s {
         return Err(TruncusError::NoArmpit { crotch_m: floor + crotch, at_m: Some(floor + hit) });
     }
@@ -1077,7 +1107,7 @@ impl TrunkLandmarks {
 /// `y_s` over the 0.5 mm cuts and every taken vertex's own height under the seat (ruling 6x(a)),
 /// the rows from the cage's heights, the waist from the survey, and the default `upper_fade`;
 /// `arm_ring` (the arm's first ring as subdivided) for comparison only.
-#[allow(clippy::too_many_arguments, reason = "landmarks needs the body, skeleton, cage, frame cache, mesh topology and arm ring")]
+#[allow(clippy::too_many_arguments, reason = "landmarks needs the body, skeleton, cage, frame cache, mesh topology and arm rings")]
 pub(super) fn landmarks(
     man: &Homo,
     sk: &MorphedSkeleton,
@@ -1087,13 +1117,14 @@ pub(super) fn landmarks(
     rings: &[Ring],
     nbrs: &[Vec<usize>],
     arm_ring: &[usize],
+    arm_barrier: &[usize],
 ) -> Result<(TrunkLandmarks, Vec<usize>), TruncusError> {
     let body = man.body();
     let (floor, s) = floor_and_stature(pos);
     let (crotch, armpit) = anchors(&frames.sec, floor, s)?;
     let axis = body_axis(pos, frames.sec.tris)?;
     let start = start_of(pos, rings, crotch, armpit)?;
-    let taken_ids = taken(pos, nbrs, crotch, armpit, start);
+    let taken_ids = taken(pos, nbrs, crotch, armpit, start, arm_barrier);
     // `posed_y` and `trunk_y` as `build_half_body` takes every row's height.
     let at = |name: &'static str| -> Result<f64, TruncusError> {
         let mm = body.dimension(name).ok_or(TruncusError::Dimension { name })?;
@@ -1189,11 +1220,19 @@ pub(super) fn neighbours(n: usize, tris: &[[usize; 3]]) -> Vec<Vec<usize>> {
 
 /// The vertices the stage moves, in rising order: from `start` (a vertex of the trunk on the
 /// midline), spread over the triangles' edges whose two ends both lie strictly between the
-/// crotch's level and the armpit's. Not by the cage's member lists and not by skin weights.
-pub(super) fn taken(pos: &[D3], nbrs: &[Vec<usize>], crotch: f64, armpit: f64, start: usize) -> Vec<usize> {
+/// crotch's level and the armpit's, stopping at `arm_barrier` (both arms' root rings are taken
+/// where between the levels, but the walk never crosses them out onto the arm tubes on short or
+/// narrow-shouldered bodies whose armpit lies above the elbow or forearm).
+pub(super) fn taken(pos: &[D3], nbrs: &[Vec<usize>], crotch: f64, armpit: f64, start: usize, arm_barrier: &[usize]) -> Vec<usize> {
     let inside = |v: usize| crotch < pos[v][1] && pos[v][1] < armpit;
     if !inside(start) {
         return Vec::new();
+    }
+    let mut is_arm = vec![false; pos.len()];
+    for &v in arm_barrier {
+        if v < is_arm.len() {
+            is_arm[v] = true;
+        }
     }
     let mut seen = vec![false; pos.len()];
     seen[start] = true;
@@ -1202,7 +1241,9 @@ pub(super) fn taken(pos: &[D3], nbrs: &[Vec<usize>], crotch: f64, armpit: f64, s
         for &v in &nbrs[u] {
             if !seen[v] && inside(v) {
                 seen[v] = true;
-                queue.push_back(v);
+                if !is_arm[v] {
+                    queue.push_back(v);
+                }
             }
         }
     }
@@ -1967,8 +2008,8 @@ pub(super) fn stage_with(mesh: &mut BodyQuadMesh, cage: &TrunkCage, man: &Homo, 
     let chest = row_loop(mesh, cage, CAGE_ROWS - 1, level)?;
     let nbrs = neighbours(pos.len(), &tris);
     let mut frames = Frames::new(Sections::new(&pos, &tris));
-    let (mut marks, taken) = landmarks(man, sk, &cage.heights, &mut frames, &pos, &rings, &nbrs, &arm)?;
     let arms: Vec<usize> = arm.iter().chain(&arm_r).copied().collect();
+    let (mut marks, taken) = landmarks(man, sk, &cage.heights, &mut frames, &pos, &rings, &nbrs, &arm, &arms)?;
     let counts = counts(mesh, &taken, &rings, &seam, &chest, &arms);
     let out_of_order = rings.iter().filter(|r| !ring_in_order(&mut frames, &pos, r)).count();
     let mut surfaces: BTreeMap<u64, Option<SurfaceFrame>> = BTreeMap::new();

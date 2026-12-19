@@ -33,7 +33,7 @@ pub mod inertia;
 pub mod nervus;
 
 pub use ansur::{Row, Sex};
-pub use body::{Body, BodyError};
+pub use body::{Body, BodyError, BuildPreset, DEFAULT_HUMAN_BUILD};
 pub use check::{balance, proportions, Balance, Proportion};
 pub use frame::{Frame, Joint, Side};
 pub use inertia::{centre_of_mass, parts, Part};

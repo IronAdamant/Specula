@@ -205,19 +205,19 @@ pub(super) fn lip_at_leg_root(label: &str, body: &Body, level: u32) -> [Lip; 12]
         let s = dot(sub(p, hip), axis);
         (s * 1e3, norm(sub(sub(p, hip), scale(axis, s))) * 1e3)
     };
-    eprintln!("\n=== lip at the leg's root: {label}, level {level} (s: mm along the thigh's axis from the hip's joint, + toward the knee; d: mm from the axis) ===");
+    log_line!("\n=== lip at the leg's root: {label}, level {level} (s: mm along the thigh's axis from the hip's joint, + toward the knee; d: mm from the axis) ===");
     let mut out = [Lip { height_mm: 0.0, ridge_mm: 0.0, ridge_at_mm: 0.0, groove_mm: 0.0, groove_at_mm: 0.0, width_mm: 0.0, lost: 0 }; 12];
     for k in 0..12 {
         let place = pos[sd.places.leg_r0[k]];
         let (prof, lip) = read_place(&pos, &tris, hip, axis, place);
         out[k] = lip;
         let (s0, d0) = axis_pt(place);
-        eprintln!(
+        log_line!(
             "LIP {label} L{level} k={k:2}: height {:6.2} mm  ridge {:+6.2} at {:+5.0}  groove {:+6.2} at {:+5.0}  width {:5.1} mm  lost {:3}  (seam s={s0:6.1} d={d0:6.1})",
             lip.height_mm, lip.ridge_mm, lip.ridge_at_mm, lip.groove_mm, lip.groove_at_mm, lip.width_mm, lip.lost
         );
         let line: Vec<String> = prof.iter().map(|d| d.map_or("-".to_string(), |d| format!("{:.1}", d * 1e3))).collect();
-        eprintln!("PROFILE {label} L{level} k={k:2}: {}", line.join(" "));
+        log_line!("PROFILE {label} L{level} k={k:2}: {}", line.join(" "));
         // The cage's column through this place: rows 2, 1, 0 of the trunk (columns 1 to 9 meet
         // the ring's places 11 to 3), then the thigh's first two rings.
         let cage = |id: usize| axis_pt(sd.cage[id]);
@@ -233,7 +233,7 @@ pub(super) fn lip_at_leg_root(label: &str, body: &Body, level: u32) -> [Lip; 12]
         col.push(("T0", cage(sd.places.thigh_top[0][k])));
         col.push(("S1", cage(sd.places.thigh_top[1][k])));
         let text: Vec<String> = col.iter().map(|(n, (s, d))| format!("{n} s={s:6.1} d={d:6.1}")).collect();
-        eprintln!("CAGE {label} L{level} k={k:2}: {}", text.join(" | "));
+        log_line!("CAGE {label} L{level} k={k:2}: {}", text.join(" | "));
     }
     // The trunk's level cut at the buttock's height (where the audit reads the hip's girth and
     // the buttock's depth), the arms left out, beside what the pelvis's fit predicted.
@@ -254,14 +254,14 @@ pub(super) fn lip_at_leg_root(label: &str, body: &Body, level: u32) -> [Lip; 12]
             }
         }
         let (zmin, zmax) = cut.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
-        eprintln!(
+        log_line!(
             "CUT {label} L{level}: girth {:.4} depth {:.4} at y {y:.4}",
             crate::homo::forma::hull_perimeter_2d(&cut),
             zmax - zmin
         );
     }
     let worst = out.iter().map(|l| l.height_mm).fold(0.0f64, f64::max);
-    eprintln!("LIP {label} L{level}: worst height {worst:.2} mm");
+    log_line!("LIP {label} L{level}: worst height {worst:.2} mm");
     out
 }
 

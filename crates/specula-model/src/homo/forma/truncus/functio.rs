@@ -37,7 +37,7 @@ use std::f64::consts::TAU;
 
 use specula_corpus::Sex;
 
-use super::super::hull_perimeter_2d;
+use super::super::{hull_perimeter_2d, BodyStyleOverrides};
 use super::{ellipse_perimeter, SurfaceLevel, TrunkLandmarks, TrunkSurface, TruncusError};
 use crate::dmath;
 use crate::homo::vestigium::{self, truncus_data, LandmarkMap, Landmarks, Table, ANGLES};
@@ -227,25 +227,58 @@ impl TracedTrunk {
     /// table's name, while that table is [`Table::UNTRACED`]; refused by name for a body with no
     /// size the function reads.
     pub fn of(man: &Homo) -> Result<TracedTrunk, TruncusError> {
+        Self::of_styled(man, &BodyStyleOverrides::default())
+    }
+
+    /// [`Self::of`] with style breadth overrides (`style.torso_width`: `[shoulders/chest, waist, hips]`).
+    /// Bit-identical to [`Self::of`] whenever `style.torso_width == [1.0, 1.0, 1.0]`.
+    pub fn of_styled(man: &Homo, style: &BodyStyleOverrides) -> Result<TracedTrunk, TruncusError> {
         match man.body().sex() {
-            Sex::Male => TracedTrunk::with_table(man, &truncus_data::MEN, "men"),
-            Sex::Female => TracedTrunk::with_table(man, &truncus_data::WOMEN, "women"),
+            Sex::Male => TracedTrunk::with_table_styled(man, &truncus_data::MEN, "men", style),
+            Sex::Female => TracedTrunk::with_table_styled(man, &truncus_data::WOMEN, "women", style),
         }
     }
 
     /// The same with the table given (its name for the refusal). A table any of whose stations has
     /// no size (as [`Table::UNTRACED`] has none) is refused as untraced.
     pub(super) fn with_table(man: &Homo, table: &'static Table, name: &'static str) -> Result<TracedTrunk, TruncusError> {
+        Self::with_table_styled(man, table, name, &BodyStyleOverrides::default())
+    }
+
+    fn with_table_styled(
+        man: &Homo,
+        table: &'static Table,
+        name: &'static str,
+        style: &BodyStyleOverrides,
+    ) -> Result<TracedTrunk, TruncusError> {
         if table.stations.iter().any(|s| !(s.b > 0.0 && s.d > 0.0)) {
             return Err(TruncusError::Untraced { table: name });
         }
         let body = man.body();
         let m = |name: &'static str| body.dimension(name).map(|v| v / 1000.0).ok_or(TruncusError::Dimension { name });
-        let sizes = Sizes {
-            seat: [m("buttock_circumference")?, m("hip_breadth")?, m("buttock_depth")?],
-            navel: [m("waist_circumference")?, m("waist_breadth")?, m("waist_depth")?],
-            chest: [m("chest_circumference")?, m("chest_depth")?, m("chest_breadth")?],
+        let scale_row = |girth: f64, breadth: f64, depth: f64, tw: f64| -> [f64; 3] {
+            if (tw - 1.0).abs() < 1e-12 {
+                [girth, breadth, depth]
+            } else {
+                let p0 = ellipse_perimeter(0.5 * breadth, 0.5 * depth).max(1e-9);
+                let p1 = ellipse_perimeter(0.5 * breadth * tw, 0.5 * depth);
+                [girth * (p1 / p0), breadth * tw, depth]
+            }
         };
+        let [tw_chest, tw_waist, tw_hip] = style.torso_width;
+        let seat = scale_row(m("buttock_circumference")?, m("hip_breadth")?, m("buttock_depth")?, tw_hip);
+        let navel = scale_row(m("waist_circumference")?, m("waist_breadth")?, m("waist_depth")?, tw_waist);
+        let chest = {
+            let (cg, cd, cb) = (m("chest_circumference")?, m("chest_depth")?, m("chest_breadth")?);
+            if (tw_chest - 1.0).abs() < 1e-12 {
+                [cg, cd, cb]
+            } else {
+                let p0 = ellipse_perimeter(0.5 * cb, 0.5 * cd).max(1e-9);
+                let p1 = ellipse_perimeter(0.5 * cb * tw_chest, 0.5 * cd);
+                [cg * (p1 / p0), cd, cb * tw_chest]
+            }
+        };
+        let sizes = Sizes { seat, navel, chest };
         Ok(TracedTrunk { table, name, sizes, fitted: RefCell::new(None) })
     }
 
@@ -314,7 +347,8 @@ impl TracedTrunk {
                     hi = mid;
                 }
             }
-            let b = hi;
+            // FORM_MEND 2.2: never under the caliper's chest breadth.
+            let b = hi.max(0.5 * caliper);
             let f_tab = tape(&pts, b, d) / ellipse_perimeter(b, d);
             FitRow { y: marks.chest, f, table_b, table_d, b, d, k_b: b / table_b, k_d: d / table_d, girth, tape: tape(&pts, b, d), q: d / b, f_tab, f_s: f64::NAN, caliper_b: 0.5 * caliper, caliper_d: d }
         };
@@ -347,4 +381,55 @@ impl TrunkSurface for TracedTrunk {
         let (b, d, zc, f) = at?;
         Some(SurfaceLevel { b, d, zc, pts: loop_at(self.table, f) })
     }
+}
+
+/// Solves the chest's full breadth (metres) on the traced trunk table (`MEN` / `WOMEN`) at the
+/// body's ANSUR II chest landmark fraction so [`super::super::chest_rule`] agrees with the
+/// default [`TracedTrunk`] body geometry.
+pub(in super::super) fn traced_chest_breadth(body: &specula_corpus::Body) -> Option<f64> {
+    let table = match body.sex() {
+        Sex::Male => &truncus_data::MEN,
+        Sex::Female => &truncus_data::WOMEN,
+    };
+    let mm = |name: &'static str| body.dimension(name).map(|v| v / 1000.0);
+    let (girth, depth) = (mm("chest_circumference")?, mm("chest_depth")?);
+    let (crotch, seat, navel, chest, armpit) = (
+        mm("crotch_height")?,
+        mm("buttock_height")?,
+        mm("waist_height_omphalion")?,
+        mm("chest_height")?,
+        mm("axilla_height")?,
+    );
+    let tenth = mm("tenth_rib_height").unwrap_or(navel + 0.04);
+    let ilio = mm("iliocristale_height").unwrap_or(navel);
+    let s = body.stature();
+    let waist = (0.5 * (tenth + ilio))
+        .max(navel + super::WAIST_OVER_NAVEL * s)
+        .min(armpit - super::WAIST_UNDER_ARMPIT * s);
+    let ours = Landmarks { crotch, seat, waist, armpit };
+    let f = LandmarkMap::of(ours, table)
+        .map(|map| map.table_f(chest))
+        .unwrap_or_else(|| ((chest - crotch) / (armpit - crotch).max(1e-6)).clamp(0.0, 1.0));
+    let pts = loop_at(table, f);
+    let d = 0.5 * depth;
+    let least = tape(&pts, 0.0, d);
+    if girth <= least {
+        return None;
+    }
+    let (mut lo, mut hi) = (0.0, 0.5 * girth);
+    if tape(&pts, hi, d) < girth {
+        return None;
+    }
+    while hi - lo > CHEST_TOL {
+        let mid = 0.5 * (lo + hi);
+        if mid <= lo || mid >= hi {
+            break;
+        }
+        if tape(&pts, mid, d) < girth {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some(2.0 * hi)
 }

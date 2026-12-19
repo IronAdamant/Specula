@@ -549,7 +549,10 @@ fn stage_f_people_pass_homo_measure_body_proportions() {
                 let (want, tol) = match m.mark.what {
                     "stature (as posed)" => (want_h, 0.025),
                     "chest girth" => (m.mark.want * chest_s, 0.08),
-                    "waist girth" | "waist breadth" | "waist depth" => (m.mark.want * waist_s, 0.08),
+                    // `torso_waist` (`waist_s`) is a breadth multiplier (`biped.rs`, `forma.rs`);
+                    // waist depth stays at the unscaled ANSUR II `waist_depth` (like `buttock depth`).
+                    "waist girth" | "waist breadth" => (m.mark.want * waist_s, 0.08),
+                    "waist depth" => (m.mark.want, 0.08),
                     "hip breadth" | "buttock depth" | "hip girth" => (m.mark.want, 0.09),
                     "thigh girth" | "knee girth (lower thigh)" | "calf girth" | "ankle girth" => (m.mark.want * slim, 0.13),
                     "upper-arm girth" => (m.mark.want * slim * biceps_rel as f32, 0.12),

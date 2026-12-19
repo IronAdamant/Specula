@@ -86,6 +86,8 @@ enum Kind {
     Material,
     /// One of these strings.
     Choice(&'static [&'static str]),
+    /// A number (or expression) or one of these named presets.
+    NumOrChoice(&'static [&'static str]),
     /// One shape node with optional `ops` (scatter items).
     ShapeOps,
     /// Parameter ranges: `{name: n | [min, max]}`.
@@ -260,6 +262,7 @@ impl Kind {
             Objs(_) => "objects",
             Material => "material",
             Choice(_) => "one of a list",
+            NumOrChoice(_) => "number or preset",
             ShapeOps => "a shape",
             Ranges => "ranges",
             Name => "name",
@@ -684,7 +687,7 @@ impl Parser<'_> {
             },
             Jitter => Val::Obj(self.node(path, v, "jitter", JITTER, false)?),
             FormArgs => self.form_args(path, v)?,
-            Operands | Sdf | Sdfs | Obj(_) | Objs(_) | Material | Choice(_) | ShapeOps | Ranges | Name | BodyPlan | BodyPlanRig | PlanFile | NumMap | ColorMap => {
+            Operands | Sdf | Sdfs | Obj(_) | Objs(_) | Material | Choice(_) | NumOrChoice(_) | ShapeOps | Ranges | Name | BodyPlan | BodyPlanRig | PlanFile | NumMap | ColorMap => {
                 self.procgen_value(path, kind, v)?
             }
         })

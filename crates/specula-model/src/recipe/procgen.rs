@@ -201,7 +201,7 @@ pub(super) const FIGURE_FIELDS: &[Field] = &[
     r("sex", Choice(&["female", "male"])),
     o("part", Choice(&crate::figure::Part::NAMES)),
     o("stature", Num),
-    o("build", Num),
+    o("build", NumOrChoice(&specula_corpus::BuildPreset::NAMES)),
     o("weight", Num),
     o("age", Num),
     o("traits", Ranges),
@@ -215,7 +215,7 @@ pub(super) const FIGURE_FIELDS: &[Field] = &[
 pub(super) const HOMO_FIELDS: &[Field] = &[
     r("sex", Choice(&["female", "male"])),
     o("stature", Num),
-    o("build", Num),
+    o("build", NumOrChoice(&specula_corpus::BuildPreset::NAMES)),
     o("weight", Num),
     o("age", Num),
     o("traits", Ranges),
@@ -230,7 +230,7 @@ pub(super) const HOMO_FIELDS: &[Field] = &[
 pub(super) const HOMO_RIG_FIELDS: &[Field] = &[
     r("sex", Choice(&["female", "male"])),
     o("stature", Num),
-    o("build", Num),
+    o("build", NumOrChoice(&specula_corpus::BuildPreset::NAMES)),
     o("weight", Num),
     o("age", Num),
     o("traits", Ranges),
@@ -250,7 +250,7 @@ pub(super) const HOMO_RIG_FIELDS: &[Field] = &[
 pub(super) const HOMO_HEAD_FIELDS: &[Field] = &[
     r("sex", Choice(&["female", "male"])),
     o("stature", Num),
-    o("build", Num),
+    o("build", NumOrChoice(&specula_corpus::BuildPreset::NAMES)),
     o("weight", Num),
     o("age", Num),
     o("traits", Ranges),
@@ -267,7 +267,7 @@ pub(super) const HOMO_HEAD_FIELDS: &[Field] = &[
 pub(super) const HOMO_BODY_FIELDS: &[Field] = &[
     r("sex", Choice(&["female", "male"])),
     o("stature", Num),
-    o("build", Num),
+    o("build", NumOrChoice(&specula_corpus::BuildPreset::NAMES)),
     o("weight", Num),
     o("age", Num),
     o("traits", Ranges),
@@ -578,6 +578,10 @@ impl Parser<'_> {
             Choice(opts) => match v.as_str() {
                 Some(s) if opts.contains(&s) => Val::Str(s.to_string()),
                 _ => return Err(type_err(path, &format!("one of {}", opts.join(", ")))),
+            },
+            NumOrChoice(opts) => match v.as_str() {
+                Some(s) if opts.contains(&s) => Val::Str(s.to_string()),
+                _ => Val::Num(self.expr(path, v)?),
             },
             Name => match v.as_str() {
                 Some(s) if is_ident(s) => Val::Str(s.to_string()),
@@ -1317,8 +1321,15 @@ impl Ctx<'_> {
             let weight = self.ranged(n, "weight", typical.weight(), 1.0, 1000.0)? as f64;
             let weight = Body::weights(sex, stature).into_iter().find(|limit| (weight - limit).abs() < 1e-4).unwrap_or(weight);
             Body::new(sex, stature, weight)
+        } else if let Some(Val::Str(preset_name)) = n.get("build") {
+            let preset = specula_corpus::BuildPreset::parse(preset_name)
+                .ok_or_else(|| e(&n.at("build"), ErrorCode::OutOfRange, format!("unknown build preset '{preset_name}'")))?;
+            Body::with_preset(sex, stature, preset)
         } else {
-            Body::with_build(sex, stature, self.ranged(n, "build", 0.0, -20.0, 20.0)? as f64)
+            // Owner ruling (2026-12-17): default human figures use the leaner ANSUR II build
+            // (`DEFAULT_HUMAN_BUILD = -1.2` SD), while the ANSUR II mean soldier remains
+            // selectable via `"build": "soldier"` or `"build": 0.0`.
+            Body::with_build(sex, stature, self.ranged(n, "build", specula_corpus::DEFAULT_HUMAN_BUILD, -20.0, 20.0)? as f64)
         }
         .map_err(refused)?;
         if n.get("age").is_some() {

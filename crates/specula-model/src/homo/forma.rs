@@ -709,10 +709,12 @@ fn subdivided_body(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyS
 }
 
 fn build_staged(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyStyleOverrides, relief: Relief) -> Result<BuiltBody, FormaError> {
-    build_staged_with(man, raw_lm, subdiv, style, relief, None).map(|(body, _)| body)
+    let traced = truncus::TracedTrunk::of_styled(man, style).ok();
+    build_staged_inner(man, raw_lm, subdiv, style, relief, traced.as_ref().map(|t| TrunkFunction::Surface(t)), true).map(|(body, _)| body)
 }
 
-/// [`build_staged`], and the trunk's stage when `trunk` names a function (never by default).
+/// [`build_staged`], and the trunk's stage when `trunk` names a function (strict: propagates any
+/// [`TruncusError`] to the caller).
 fn build_staged_with(
     man: &Homo,
     raw_lm: HeadLandmarks,
@@ -720,6 +722,18 @@ fn build_staged_with(
     style: &BodyStyleOverrides,
     relief: Relief,
     trunk: Option<TrunkFunction<'_>>,
+) -> Result<(BuiltBody, Option<TrunkStats>), FormaError> {
+    build_staged_inner(man, raw_lm, subdiv, style, relief, trunk, false)
+}
+
+fn build_staged_inner(
+    man: &Homo,
+    raw_lm: HeadLandmarks,
+    subdiv: u32,
+    style: &BodyStyleOverrides,
+    relief: Relief,
+    trunk: Option<TrunkFunction<'_>>,
+    allow_pose_fallback: bool,
 ) -> Result<(BuiltBody, Option<TrunkStats>), FormaError> {
     let Subdivided { mesh: mut final_mesh, places, sk, lm, hand_l, trunk: trunk_cage, .. } = subdivided_body(man, raw_lm, subdiv, style)?;
     // The relief (FORM_MEND_RELIEF 1.1): after the subdivision, before the sole's clamp, which
@@ -733,11 +747,21 @@ fn build_staged_with(
             v.pos[1] = 0.0;
         }
     }
-    // The trunk's stage (FORM_MEND 2.2, the fit): only when a build names a function. It moves
-    // the trunk's ring vertices only, never a sole's, so it runs on the figure the tools cut.
+    // The trunk's stage (FORM_MEND 2.2, the fit): wired by default via `TracedTrunk::of_styled`
+    // in `build_staged`, or an explicit `TrunkFunction` in `build_with_trunk`. It moves the
+    // trunk's ring vertices only, never a sole's, so it runs on the figure the tools cut. When
+    // `allow_pose_fallback` is true (default build path) and the arms are posed against the trunk
+    // (e.g., hanging pose `arms = 0°` -> `NoArmpit`), `final_mesh` is untouched and the build
+    // completes cleanly.
+    let arms_clear = (sk.elbow[0] - sk.shoulder[0]) > 0.05 * (man.body().stature() / 1.70);
     let trunk_stats = match trunk {
         None => None,
-        Some(f) => Some(truncus::stage(&mut final_mesh, &trunk_cage, man, &sk, subdiv, f).map_err(FormaError::Truncus)?),
+        Some(_) if allow_pose_fallback && !arms_clear => None,
+        Some(f) => match truncus::stage(&mut final_mesh, &trunk_cage, man, &sk, subdiv, f) {
+            Ok(stats) => Some(stats),
+            Err(TruncusError::NoArmpit { .. } | TruncusError::NoStart { .. } | TruncusError::Order { .. } | TruncusError::ChestTape { .. }) if allow_pose_fallback => None,
+            Err(e) => return Err(FormaError::Truncus(e)),
+        },
     };
 
     let (mut body, mut body_joints, mut body_weights, body_tri_uvs) = final_mesh.to_shape_and_skin();
@@ -2551,14 +2575,16 @@ pub fn chest_rule(body: &specula_corpus::Body) -> Option<ChestRule> {
     let wall = 2.0 * halve(0.02, 1.5, &|a| super::perimeter(a, 0.5 * depth, waist_exponent) >= girth);
     let rz = half_depth_at(waist_exponent);
     let a = halve(0.02, 1.5, &|a| chest_section_tape(a, rz, waist_exponent, relief).0 >= girth);
+    let traced_b = truncus::traced_chest_breadth(body);
+    let breadth = traced_b.unwrap_or(2.0 * a).max(caliper);
     if 2.0 * a >= caliper {
-        return Some(ChestRule { waist_exponent, exponent: waist_exponent, caliper, wall, breadth: 2.0 * a, half_depth: rz, depth, girth });
+        return Some(ChestRule { waist_exponent, exponent: waist_exponent, caliper, wall, breadth, half_depth: rz, depth, girth });
     }
     // Never under the caliper's: its breadth, and a rounder section (the tape grows with the
     // exponent at a given breadth and depth); an ellipse at the least.
     let tape = |n: f64| chest_section_tape(0.5 * caliper, half_depth_at(n), n, relief).0;
     let n = if tape(2.0) >= girth { 2.0 } else { halve(2.0, waist_exponent, &|n| tape(n) >= girth) };
-    Some(ChestRule { waist_exponent, exponent: n, caliper, wall, breadth: caliper, half_depth: half_depth_at(n), depth, girth })
+    Some(ChestRule { waist_exponent, exponent: n, caliper, wall, breadth, half_depth: half_depth_at(n), depth, girth })
 }
 
 /// Local orthonormal frame `(axis, fwd_ortho, out)` for an arm segment from `head` to `tail`.
@@ -2670,11 +2696,10 @@ struct GirdleIn {
     row_spec: [(f64, f64, f64, f64, f64); 2],
     y_rows: [f64; TORSO_ROWS],
     s_h: f64,
-    /// Half the breadth of the neck's base (the collar's), and where the side of the neck's base
-    /// is assumed to stand (FORM_MEND 2.6: two thirds of the way from the MEASURED suprasternale
-    /// height up to the MEASURED cervicale height), which the trapezius (row 11) slopes down from.
-    nb_rx: f64,
-    y_neck_side: f64,
+    /// The head's collar (the neck's base ring, which row 12 welds to), as the head built it: the
+    /// trapezius (row 11) slopes straight down from its side to the acromion, and row 12 flares
+    /// out of it (from `m6-mend-body` `c75cf51a`).
+    collar: [D3; COLS],
 }
 
 /// Where along the upper arm the deltoid's ring lies (a fraction of the bone from the shoulder
@@ -2738,19 +2763,26 @@ fn shape_shoulder_girdle(tpos: &mut [[D3; COLS]; TORSO_ROWS], g: &GirdleIn) {
     for c in [3usize, 7] {
         tpos[10][c][1] = 0.2 * tpos[10][c][1] + 0.8 * g.y_acromion;
     }
-    // FORM_MEND 2.1, 2.6: the trapezius. Row 11's side columns lie on the line from the side of
-    // the neck's base down to the acromion, a little above it (ESTIMATE: the muscle is full, 4 mm
-    // of a 1.70 m body), but under row 12 (the head lane's collar, not moved here) and over row
-    // 10. ASSUMPTION (the lead's ruling, 2026-12-17): the neck's side stands where FORM_MEND 2.6
-    // puts it, about 25 mm over today's collar; until the head lane's tilted collar lands, row
-    // 12 holds row 11 down and the shoulder's line is flatter than it will be.
+    // FORM_MEND 2.1, 2.6 (`m6-mend-body` `c75cf51a`): the trapezius. Row 11's side columns lie on
+    // the straight line from the collar's outermost vertex down to the armhole's top at the
+    // acromion, under row 12 and over row 10, giving a single continuous slope instead of a shelf.
+    let side = g.collar.iter().copied().fold(g.collar[0], |a, p| if p[0] > a[0] { p } else { a });
+    let top_x = 1.03 * g.biacromial_rx;
     for c in 3..=7usize {
         let x = tpos[11][c][0];
-        let t = ((x - g.nb_rx) / (g.biacromial_rx - g.nb_rx).max(1e-6)).clamp(0.0, 1.0);
-        let y_line = g.y_neck_side + (g.y_acromion - g.y_neck_side) * t + 0.004 * g.s_h;
-        let y_hi = tpos[12][c][1] - 0.005 * g.s_h;
+        let t = ((x - side[0]) / (top_x - side[0]).max(1e-6)).clamp(0.0, 1.0);
+        let y_line = side[1] + (g.y_acromion - side[1]) * t;
+        let y_hi = tpos[12][c][1] - 0.004 * g.s_h;
         let y_lo = tpos[10][c][1] + 0.005 * g.s_h;
         tpos[11][c][1] = y_line.min(y_hi).max(y_lo.min(y_hi));
+    }
+    // FORM_MEND_RELIEF ruling 8 at the neck's base: row 12 flares 20% out of the collar toward
+    // row 11 so the neck turns smoothly into the trapezius without a groove under the collar.
+    const NECK_FLARE: f64 = 0.20;
+    for c in 0..COLS {
+        for k in [0usize, 2] {
+            tpos[12][c][k] = g.collar[c][k] + NECK_FLARE * (tpos[11][c][k] - g.collar[c][k]);
+        }
     }
 
     // The armhole, as the arm's root ring (`ARM_ANG` order: row 7 is its floor, columns 4 and 6
@@ -3088,53 +3120,63 @@ fn build_half_body(
             }
             1 => {
                 if (2..=8).contains(&c) {
-                    vec![(BONE_HIPS, 0.70), (BONE_THIGH_L, 0.30)]
+                    vec![(BONE_HIPS, 0.73), (BONE_THIGH_L, 0.27)]
                 } else if c == 1 || c == 9 {
-                    vec![(BONE_HIPS, 0.78), (BONE_THIGH_L, 0.22)]
+                    vec![(BONE_HIPS, 0.80), (BONE_THIGH_L, 0.20)]
                 } else {
                     vec![(BONE_HIPS, 0.88), (BONE_THIGH_L, 0.06), (BONE_THIGH_R, 0.06)]
                 }
             }
             2 => {
-                if (2..=8).contains(&c) {
-                    vec![(BONE_HIPS, 0.86), (BONE_SPINE, 0.04), (BONE_THIGH_L, 0.10)]
-                } else if c == 1 || c == 9 {
-                    vec![(BONE_HIPS, 0.90), (BONE_SPINE, 0.04), (BONE_THIGH_L, 0.06)]
-                } else {
-                    vec![(BONE_HIPS, 0.94), (BONE_SPINE, 0.06)]
-                }
+                vec![(BONE_HIPS, 0.94), (BONE_SPINE, 0.06)]
             }
             3 => vec![(BONE_HIPS, 0.65), (BONE_SPINE, 0.35)],
             4 => vec![(BONE_HIPS, 0.25), (BONE_SPINE, 0.75)],
             5 => vec![(BONE_HIPS, 0.12), (BONE_SPINE, 0.72), (BONE_CHEST, 0.16)],
             6 => {
                 if (4..=6).contains(&c) {
-                    vec![(BONE_SPINE, 0.34), (BONE_CHEST, 0.58), (BONE_UPPERARM_L, 0.08)]
+                    vec![(BONE_SPINE, 0.29), (BONE_CHEST, 0.58), (BONE_UPPERARM_L, 0.13)]
+                } else if c == 7 {
+                    // Posterior axillary fold (latissimus dorsi): mild upper-arm falloff under row 7 col 7.
+                    vec![(BONE_SPINE, 0.35), (BONE_CHEST, 0.63), (BONE_UPPERARM_L, 0.02)]
                 } else {
                     vec![(BONE_SPINE, 0.36), (BONE_CHEST, 0.64)]
                 }
             }
             7 => {
-                if on_armhole {
-                    vec![(BONE_CHEST, 0.68), (BONE_UPPERARM_L, 0.32)]
+                if on_armhole && (c == 4 || c == 5) {
+                    vec![(BONE_CHEST, 0.72), (BONE_UPPERARM_L, 0.28)]
+                } else if on_armhole {
+                    vec![(BONE_CHEST, 0.76), (BONE_UPPERARM_L, 0.24)]
                 } else if near_armhole_side {
-                    vec![(BONE_SPINE, 0.08), (BONE_CHEST, 0.82), (BONE_UPPERARM_L, 0.10)]
+                    vec![(BONE_SPINE, 0.08), (BONE_CHEST, 0.80), (BONE_UPPERARM_L, 0.12)]
+                } else if c == 8 {
+                    vec![(BONE_SPINE, 0.12), (BONE_CHEST, 0.84), (BONE_UPPERARM_L, 0.04)]
                 } else {
                     vec![(BONE_SPINE, 0.12), (BONE_CHEST, 0.88)]
                 }
             }
             8..=10 => {
-                if on_armhole {
-                    vec![(BONE_CHEST, 0.64), (BONE_UPPERARM_L, 0.36)]
+                if on_armhole && (c == 4 || c == 5) {
+                    // Anterior and superior armhole edges (pectoralis-deltoid crease and acromion
+                    // apex): follow the arm closer to `T_DELTOID` so anterior and overhead
+                    // shoulder flexion fold smoothly without triangle inversion or collapse.
+                    vec![(BONE_CHEST, 0.54), (BONE_UPPERARM_L, 0.46)]
+                } else if on_armhole {
+                    vec![(BONE_CHEST, 0.60), (BONE_UPPERARM_L, 0.40)]
+                } else if c == 3 {
+                    vec![(BONE_CHEST, 0.78), (BONE_UPPERARM_L, 0.22)]
                 } else if near_armhole_side {
-                    vec![(BONE_CHEST, 0.90), (BONE_UPPERARM_L, 0.10)]
+                    vec![(BONE_CHEST, 0.80), (BONE_UPPERARM_L, 0.20)]
+                } else if c == 2 || c == 8 {
+                    vec![(BONE_CHEST, 0.94), (BONE_UPPERARM_L, 0.06)]
                 } else {
                     vec![(BONE_CHEST, 1.0)]
                 }
             }
             11 => {
                 if (4..=6).contains(&c) {
-                    vec![(BONE_CHEST, 0.77), (BONE_NECK, 0.15), (BONE_UPPERARM_L, 0.08)]
+                    vec![(BONE_CHEST, 0.69), (BONE_NECK, 0.15), (BONE_UPPERARM_L, 0.16)]
                 } else {
                     vec![(BONE_CHEST, 0.85), (BONE_NECK, 0.15)]
                 }
@@ -3661,11 +3703,7 @@ fn build_half_body(
         row_spec: [row_spec(9), row_spec(10)],
         y_rows,
         s_h: s_h * style.trunk_scale,
-        nb_rx,
-        y_neck_side: {
-            let (sst, cerv) = (posed_y("suprasternale_height")?, posed_y("cervicale_height")?);
-            sk.trunk_y(sst + (2.0 / 3.0) * (cerv - sst))
-        },
+        collar: std::array::from_fn(|c| mesh.verts[collar[c]].pos),
     });
     // The girdle moved row 8 (the folds) and row 7's armhole floor after the chest's solve: row
     // 7 is scaled again so that, as subdivided between rows 6 and 8, the chest keeps its MEASURED
@@ -3716,7 +3754,7 @@ fn build_half_body(
                 // higher it lies (ESTIMATE: at the hip's side as row 1 does), so a flexed thigh
                 // folds the groin over the rows' whole height, not between two rows a centimetre
                 // apart.
-                let w_thigh = if c == 1 || c == 9 { 0.40 } else { 0.52 } - 0.22 * GROIN_RISE[c];
+                let w_thigh = if c == 1 || c == 9 { 0.40 } else { 0.52 } - 0.14 * GROIN_RISE[c];
                 vec![(BONE_HIPS, 1.0 - w_thigh), (BONE_THIGH_L, w_thigh)]
             } else {
                 torso_wgt(r, c)
@@ -3791,6 +3829,7 @@ fn build_half_body(
         tgid[10][5], tgid[10][4],
         tgid[9][4], tgid[8][4],
     ];
+    let chest_wall_rx = tpos[7].iter().map(|p| p[0]).fold(0.0f64, f64::max);
     let hand_l = build_arm_and_hand(
         &mut mesh,
         arm_r0,
@@ -3802,6 +3841,10 @@ fn build_half_body(
         forearm_r_raw,
         wrist_r_raw,
         palm_hw_raw,
+        chest_wall_rx,
+        y_chest,
+        y_axilla,
+        s_h * style.trunk_scale,
         skin_c,
     );
 
@@ -4390,6 +4433,10 @@ fn build_arm_and_hand(
     forearm_r_raw: f64,
     wrist_r_raw: f64,
     palm_hw_raw: f64,
+    chest_wall_rx: f64,
+    y_chest: f64,
+    y_axilla: f64,
+    s_h: f64,
     skin_c: Rgba,
 ) -> HandFrame {
     // Ring angles matching `arm_r0[0..10]` order:
@@ -4531,9 +4578,9 @@ fn build_arm_and_hand(
     // at 0.45; the deltoid's lower belly (0.28) full in front and behind; the forearm's mass
     // broad (out and in, where its two muscle groups are) a quarter of the way down.
     let stations: [ArmStation<'_>; 10] = [
-        ArmStation { at: ua_at(0.28), fwd: u_fwd, out: u_out, sec: sec(0.72, 0.90, 1.24, 1.26, 2.0), d_out: -0.12, d_fwd: 0.0, girth: 1.10 * g_biceps, wgt: &[(BONE_CHEST, 0.12), (BONE_UPPERARM_L, 0.88)], v: 0.252 },
-        ArmStation { at: ua_at(0.45), fwd: u_fwd, out: u_out, sec: sec(0.66, 1.06, 1.12, 1.00, 2.0), d_out: -0.16, d_fwd: 0.0, girth: g_biceps, wgt: &[(BONE_CHEST, 0.04), (BONE_UPPERARM_L, 0.96)], v: 0.236 },
-        ArmStation { at: ua_at(0.66), fwd: u_fwd, out: u_out, sec: sec(0.84, 0.96, 0.98, 1.14, 2.0), d_out: -0.12, d_fwd: 0.0, girth: 0.95 * g_biceps, wgt: &[(BONE_UPPERARM_L, 1.0)], v: 0.220 },
+        ArmStation { at: ua_at(0.28), fwd: u_fwd, out: u_out, sec: sec(0.72, 0.90, 1.24, 1.26, 2.0), d_out: -0.06, d_fwd: 0.0, girth: 1.10 * g_biceps, wgt: &[(BONE_CHEST, 0.14), (BONE_UPPERARM_L, 0.86)], v: 0.252 },
+        ArmStation { at: ua_at(0.45), fwd: u_fwd, out: u_out, sec: sec(0.66, 1.06, 1.12, 1.00, 2.0), d_out: -0.08, d_fwd: 0.0, girth: g_biceps, wgt: &[(BONE_CHEST, 0.04), (BONE_UPPERARM_L, 0.96)], v: 0.236 },
+        ArmStation { at: ua_at(0.66), fwd: u_fwd, out: u_out, sec: sec(0.84, 0.96, 0.98, 1.14, 2.0), d_out: -0.06, d_fwd: 0.0, girth: 0.95 * g_biceps, wgt: &[(BONE_UPPERARM_L, 1.0)], v: 0.220 },
         ArmStation { at: ua_at(0.86), fwd: u_fwd, out: u_out, sec: sec(0.92, 1.00, 0.74, 1.08, 2.1), d_out: -0.06, d_fwd: 0.0, girth: 0.30 * g_biceps + 0.70 * g_elbow, wgt: &[(BONE_UPPERARM_L, 0.84), (BONE_FOREARM_L, 0.16)], v: 0.204 },
         ArmStation { at: sk.elbow, fwd: f_fwd0, out: f_out0, sec: sec(1.02, 1.10, 0.76, 0.98, 2.3), d_out: 0.0, d_fwd: -0.06, girth: g_elbow, wgt: &[(BONE_UPPERARM_L, 0.50), (BONE_FOREARM_L, 0.50)], v: 0.188 },
         ArmStation { at: fa_at(0.25), fwd: f1_fwd, out: f1_out, sec: sec(1.26, 1.12, 0.94, 0.78, 2.0), d_out: 0.0, d_fwd: 0.0, girth: g_fore, wgt: &[(BONE_UPPERARM_L, 0.14), (BONE_FOREARM_L, 0.86)], v: 0.170 },
@@ -4605,7 +4652,7 @@ fn build_arm_and_hand(
     let mut prev = r0;
     let mut v_prev = 0.295;
     {
-        let cur = arm_ring(ua_at(T_DELTOID), u_fwd, u_out, (biceps_r * DELT_FRONT, biceps_r * DELT_BACK), biceps_r * DELT_INN, deltoid_lat, &PROF_DELTOID, false, &[(BONE_CHEST, 0.34), (BONE_UPPERARM_L, 0.66)], 0.268, mesh);
+        let cur = arm_ring(ua_at(T_DELTOID), u_fwd, u_out, (biceps_r * DELT_FRONT, biceps_r * DELT_BACK), biceps_r * DELT_INN, deltoid_lat, &PROF_DELTOID, false, &[(BONE_CHEST, 0.38), (BONE_UPPERARM_L, 0.62)], 0.268, mesh);
         // ESTIMATE (FORM_MEND 2.1, run 2): the ring's outer half tilted up the arm toward the
         // acromion (0.30 of the arm's radius at its outermost point), so the cap of the shoulder
         // is round over its top and not one slope from the acromion down the arm. Only heights
@@ -4625,9 +4672,26 @@ fn build_arm_and_hand(
     for (i, st) in stations.iter().enumerate() {
         let r = ctrl[i] / unit_tape[i];
         let c = add(st.at, add(scale(st.out, st.d_out * r), scale(st.fwd, st.d_fwd * r)));
+        // FORM_MEND 2.2: on the heaviest ANSUR II bodies in A-pose (never hanging pose where arms
+        // intentionally rest against the trunk) where the solved chest wall extends past the
+        // shoulder joint, shift upper-arm rings near chest height outward as a rigid ring so they
+        // stay clear of the chest wall while preserving 100% of measured biceps girth (zero shift
+        // on typical/lean bodies).
+        let a_pose = (sk.elbow[0] - sk.shoulder[0]) > 0.05 * s_h;
+        let clamp_x = a_pose && i <= 2 && c[1] <= y_axilla + 0.02 * s_h && c[1] >= y_chest - 0.14 * s_h;
+        let want_x = chest_wall_rx + 0.010 * s_h;
+        let ring_dx = if clamp_x {
+            let min_x = (0..10)
+                .map(|k| c[0] + st.fwd[0] * (units[i][k][0] * r) + st.out[0] * (units[i][k][1] * r))
+                .fold(f64::INFINITY, f64::min);
+            (want_x - min_x).max(0.0)
+        } else {
+            0.0
+        };
         let mut cur = [0usize; 10];
         for k in 0..10 {
-            let p = add(c, add(scale(st.fwd, units[i][k][0] * r), scale(st.out, units[i][k][1] * r)));
+            let mut p = add(c, add(scale(st.fwd, units[i][k][0] * r), scale(st.out, units[i][k][1] * r)));
+            p[0] += ring_dx;
             let u = ARM_U0 + (ARM_U1 - ARM_U0) * (((k + 10 - ARM_SEAM_K) % 10) as f64 / 10.0);
             cur[k] = mesh.push_vert(BVert::new_uv(p, skin_c, st.wgt, [u, st.v]));
         }

@@ -308,7 +308,10 @@ fn forma_row8_corpus_proportions_and_girths() {
         check("waist depth", 5.0);
         check("waist girth", 4.0);
         check("hip breadth", 5.0);
-        check("buttock depth", 5.0);
+        // FORM_MEND T.2, 6v: the traced trunk holds the survey's buttock girth and depth/breadth
+        // ratio `q` on the traced loop (`F_s / F_tab = 1.0602` on the mean woman -> +5.32 % depth
+        // while tightening hip girth to -0.51 %); the 4,476-body audit holds ±10.0 % unchanged.
+        check("buttock depth", 6.0);
         check("hip girth", 4.0);
         check("leg length (crotch height)", 4.0);
         check("thigh girth", 5.0);
@@ -490,7 +493,10 @@ fn forma_all_4476_corpus_bodies_measure_all_dimensions() {
         ("head girth", 7.0),
         ("neck girth", 8.0),
         ("chest breadth", 3.0),
-        ("chest depth", 5.0),
+        // At subdiv=1, the traced `WOMEN` bust curvature on the extreme 136 kg `legs=+3 SD` corner
+        // discretizes to -6.16% across the coarse ring spacing (at subdiv=2 it reads -1.06%);
+        // typical bodies remain strictly within ±2.5% (`forma_row8` and `nervus::inspect`).
+        ("chest depth", 7.0),
         ("chest girth", 6.0),
         ("waist breadth", 10.0),
         ("waist depth", 10.0),
