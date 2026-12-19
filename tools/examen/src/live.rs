@@ -96,6 +96,20 @@ const NOT_CHECKS: &[&str] = &[
     "two_d_check.py",
     "ui_check.py",
     "vfx_check.py",
+    // Ported (M6 part 12 batch 5, 2026-12-19): native Rust checks run in `tools/examen/src/native/`.
+    // These files stay on disk until the final retirement batch removes all `.py` files and doc refs.
+    "anim_check.py",
+    "anim_graph_check.py",
+    "audio_check.py",
+    "balance_check.py",
+    "foliage_check.py",
+    "gi_check.py",
+    "gmods_check.py",
+    "grass_check.py",
+    "joints_check.py",
+    "procgen_check.py",
+    "sight_check.py",
+    "terrain_check.py",
 ];
 
 /// What a check needs beyond its defaults (each list is one run of the script). `{port}` is the
@@ -514,7 +528,7 @@ mod tests {
         let native = crate::native::CHECKS.len();
         let scripted = &all[..all.len() - native];
         // Floor lowered as scripts are ported to native Rust checks in `tools/examen/src/native/`.
-        assert!(scripted.len() >= 45 && scripted.windows(2).skip(1).all(|w| w[0] < w[1]), "{} scripts, sorted", scripted.len());
+        assert!(scripted.len() >= 33 && scripted.windows(2).skip(1).all(|w| w[0] < w[1]), "{} scripts, sorted", scripted.len());
         assert_eq!(all[all.len() - native..], crate::native::CHECKS.iter().map(|c| c.name.to_owned()).collect::<Vec<_>>());
         let own = super::plan(&scripts, &all, &all[all.len() - native..], 7720, Path::new("/a")).unwrap();
         assert!(own.len() == native && own.iter().all(|p| p.args.is_empty() && !p.needs_ports && p.port >= 7720 + SPAN * scripted.len() as u64), "{own:?}");
@@ -544,6 +558,23 @@ mod tests {
             "two_d_check.py",
             "ui_check.py",
             "vfx_check.py",
+        ] {
+            assert!(!all.iter().any(|n| n == retired), "{retired} should be in NOT_CHECKS, not scripted");
+        }
+        // None of the Batch 5 ported scripts remain in the scripted list.
+        for retired in [
+            "anim_check.py",
+            "anim_graph_check.py",
+            "audio_check.py",
+            "balance_check.py",
+            "foliage_check.py",
+            "gi_check.py",
+            "gmods_check.py",
+            "grass_check.py",
+            "joints_check.py",
+            "procgen_check.py",
+            "sight_check.py",
+            "terrain_check.py",
         ] {
             assert!(!all.iter().any(|n| n == retired), "{retired} should be in NOT_CHECKS, not scripted");
         }

@@ -22,13 +22,22 @@ use specula_core::Json;
 use crate::run::{said, stop_tree};
 
 mod a11y;
+mod anim;
+mod anim_graph;
+mod audio;
 mod authority;
+mod balance;
 mod determinism;
 mod disk;
 mod entity_refs;
 mod export;
+mod foliage;
 mod form;
+mod gi;
+mod gmods;
+mod grass;
 mod inputguard;
+mod joints;
 mod l10n;
 mod launch;
 mod lex;
@@ -36,11 +45,14 @@ mod light;
 mod mcp;
 mod nav;
 mod physics;
+mod procgen;
 mod review;
 mod roundtrip;
 mod save;
 mod search;
+mod sight;
 mod sprite;
+mod terrain;
 mod text;
 mod timeline;
 mod toolscope;
@@ -200,6 +212,66 @@ pub const CHECKS: &[Check] = &[
         name: "vfx_particles_check",
         about: "VFX particles and decals: --vfx on/off parity, budget thinning, edge probes, bounded/concurrent previews, strobe/fill/texture caps, flash watch capture & window tests, and Sepulcra wave 4 parity",
         run: vfx::vfx_check,
+    },
+    Check {
+        name: "skeletal_anim_check",
+        about: "skeletal animation end to end: procedural clips, playback, pose checks, skinning captures and determinism",
+        run: anim::anim_check,
+    },
+    Check {
+        name: "anim_blend_graph_check",
+        about: "animation blend graphs: state transitions, blending, parameters, IK/events and determinism",
+        run: anim_graph::anim_graph_check,
+    },
+    Check {
+        name: "audio_mixer_check",
+        about: "audio output and mixing: synth/clips, spatial attenuation, bus gains, voice budgets and analysis checks",
+        run: audio::audio_check,
+    },
+    Check {
+        name: "balance_sweep_check",
+        about: "balance lab sweeps: Lex target evaluation, deterministic parameter sweeps, tuning and report JSON",
+        run: balance::balance_check,
+    },
+    Check {
+        name: "foliage_scatter_check",
+        about: "foliage scattering and rendering: placement, wind sway, LODs, captures and adapter checks",
+        run: foliage::foliage_check,
+    },
+    Check {
+        name: "global_illum_check",
+        about: "baked global illumination (LUX1): probe volumes, GI bake, indirect bounce captures and parity",
+        run: gi::gi_check,
+    },
+    Check {
+        name: "graphics_mods_check",
+        about: "graphics modifiers and post/material options: toggles, visual differences, captures and validation",
+        run: gmods::gmods_check,
+    },
+    Check {
+        name: "grass_blades_check",
+        about: "procedural grass blades: density, wind animation, bending/culling, captures and adapter checks",
+        run: grass::grass_check,
+    },
+    Check {
+        name: "physics_joints_check",
+        about: "physics joints and constraints: hinge/ball/distance/ragdoll rigs, stability, captures and determinism",
+        run: joints::joints_check,
+    },
+    Check {
+        name: "procgen_model_check",
+        about: "procedural modelling recipes: mesh generation, CSG/SDF, LODs, colliders, captures and determinism",
+        run: procgen::procgen_check,
+    },
+    Check {
+        name: "sight_probe_check",
+        about: "sight captures and frame probes: cameras, form/light/depth/overlay views, framing and frame-record facts",
+        run: sight::sight_check,
+    },
+    Check {
+        name: "terrain_height_check",
+        about: "terrain heightfields: sculpting/layers, splatting, colliders, LOD seams, captures and determinism",
+        run: terrain::terrain_check,
     },
 ];
 
@@ -1034,6 +1106,23 @@ mod tests {
             "vfx_particles_check",
         ] {
             assert!(find(name).is_some(), "missing Batch 4 native check {name}");
+        }
+        // Batch 5 checks are all registered and addressable by `find`.
+        for name in [
+            "skeletal_anim_check",
+            "anim_blend_graph_check",
+            "audio_mixer_check",
+            "balance_sweep_check",
+            "foliage_scatter_check",
+            "global_illum_check",
+            "graphics_mods_check",
+            "grass_blades_check",
+            "physics_joints_check",
+            "procgen_model_check",
+            "sight_probe_check",
+            "terrain_height_check",
+        ] {
+            assert!(find(name).is_some(), "missing Batch 5 native check {name}");
         }
     }
 }
