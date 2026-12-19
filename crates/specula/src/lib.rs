@@ -528,6 +528,7 @@ const USAGE: &str = "usage: specula [--bind ADDR] [--port N] [--headless] [--ada
 [--paused] [--max-fps N] [--audio device|null|off] [--response-format concise|detailed] [--tools-default core|all] [--physics-threads N] [--vfx on|off] [--terrain on|off] \n[--trace DIR] [--trace-file on|off] [--crash-dir DIR] [--strict-budget] \
 [--owner NAME] [--lead NAME] [--reviewer NAME] [--tokens FILE] [--require-tokens] [--allow-remote-owner] [--tls-cert-thumbprint HEX] [--tls-store user|machine] [--allowed-host HOST] [--remote-pause-threshold N] \
 [--settings DIR|off] [--no-activate] [--project DIR] [--run | --run-as-is] [--script FILE] [--launcher] [-- GAME ARGS...]\n\
+note: --style FILE: path to style.json palette file; style.toml holds studio rules\n\
 commands (specula help): projects | open --last|NAME|FOLDER | new NAME | forget NAME | list | tools [FILTER] | call TOOL ['{json}'] | export [PROJECT] --out DIR | token new|list|revoke | mod pack|check|list | audit ASSET | sight ASSET --pass NAME --out DIR | export-ir ASSET --format FMT --out PATH";
 
 /// How long a capture waits (parked, the engine serving others) for models still building.
@@ -720,7 +721,11 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--assets" => args.assets = Some(PathBuf::from(value()?)),
             "--pack" => args.packs.push(PathBuf::from(value()?)),
             "--no-mods" => args.no_mods = true,
-            "--style" => args.style = Some(PathBuf::from(value()?)),
+            "--style" => {
+                let p = PathBuf::from(value()?);
+                launch_cli::validate_style_flag(&p).map_err(|e| format!("{e}\n{USAGE}"))?;
+                args.style = Some(p);
+            }
             "--port" => args.port = value()?.parse().map_err(|_| format!("bad port\n{USAGE}"))?,
             "--bind" => args.bind = value()?,
             "--tokens" => args.tokens = Some(PathBuf::from(value()?)),
@@ -1437,6 +1442,33 @@ impl Startup {
     }
 }
 
+/// Resolves all CLI path flags against the launch working directory BEFORE `--project DIR`
+/// switches `current_dir` into the project folder so relative paths like `--look-ledger target\foo\ledger`
+/// never resolve inside `--project`.
+#[cfg(feature = "agent")]
+fn absolutize_project_flag_paths(args: &mut Args) {
+    for folder in [
+        &mut args.assets,
+        &mut args.style,
+        &mut args.trace,
+        &mut args.crash_dir,
+        &mut args.captures,
+        &mut args.cache,
+        &mut args.perf,
+        &mut args.worlds,
+        &mut args.saves,
+        &mut args.tokens,
+        &mut args.look_ledger,
+    ] {
+        if let Some(absolute) = folder.as_ref().and_then(|f| std::path::absolute(f).ok()) {
+            *folder = Some(absolute);
+        }
+    }
+    if let Some(absolute) = args.settings.as_ref().filter(|s| s.as_str() != "off").and_then(|s| std::path::absolute(s).ok()) {
+        args.settings = Some(absolute.to_string_lossy().into_owned());
+    }
+}
+
 #[cfg(feature = "agent")]
 fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     // The command line's words (docs/design/LAUNCH.md): `specula projects`, `open`, `list`,
@@ -1474,16 +1506,9 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     if args.project.is_some() {
         // `--project` makes that folder the working directory. Every other folder the command
         // line names was written against the one the engine was started in, and is read there:
-        // above all `--settings`, the person's own folder, which a relative path would have put
-        // inside the project (review R1-5).
-        for folder in [&mut args.assets, &mut args.style, &mut args.trace, &mut args.crash_dir, &mut args.captures, &mut args.cache, &mut args.perf, &mut args.worlds, &mut args.saves, &mut args.tokens] {
-            if let Some(absolute) = folder.as_ref().and_then(|f| std::path::absolute(f).ok()) {
-                *folder = Some(absolute);
-            }
-        }
-        if let Some(absolute) = args.settings.as_ref().filter(|s| s.as_str() != "off").and_then(|s| std::path::absolute(s).ok()) {
-            args.settings = Some(absolute.to_string_lossy().into_owned());
-        }
+        // above all `--settings` and `--look-ledger`, which a relative path would otherwise put
+        // inside the project (review R1-5; Blind E2E #1 Finding #1).
+        absolutize_project_flag_paths(&mut args);
     }
     // The executable opened with no argument (double-clicked) while another program has the
     // usual port: a free one, said in its instance file, rather than no window at all.
@@ -7976,5 +8001,30 @@ mod tests {
         want.sort();
         assert_eq!(left, want);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cli_style_flag_rejects_toml_and_project_flag_absolutizes_look_ledger() {
+        assert!(USAGE.contains("--style FILE: path to style.json palette file; style.toml holds studio rules"));
+
+        let err = parse_args_from(["--style".to_owned(), "assets/style.toml".to_owned()].into_iter())
+            .err()
+            .expect("--style style.toml must fail fast at startup");
+        assert!(err.contains("style.json") && err.contains("style.toml"), "{err}");
+
+        let ok = parse_args_from([
+            "--project".to_owned(),
+            "target/foo/project".to_owned(),
+            "--look-ledger".to_owned(),
+            "target/foo/ledger".to_owned(),
+            "--style".to_owned(),
+            "assets/style.json".to_owned(),
+        ].into_iter())
+        .expect("valid --style style.json and relative --look-ledger must parse");
+        let mut args = ok;
+        absolutize_project_flag_paths(&mut args);
+        let cwd = std::env::current_dir().unwrap();
+        let expected = std::path::absolute(cwd.join("target/foo/ledger")).unwrap();
+        assert_eq!(args.look_ledger.as_deref(), Some(expected.as_path()));
     }
 }

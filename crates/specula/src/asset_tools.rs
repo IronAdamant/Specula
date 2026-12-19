@@ -531,6 +531,82 @@ fn rollback_detached_writes(canon_root: &Path, written: &[(PathBuf, Option<Vec<u
     }
 }
 
+/// Renames generated `.bin` (glTF) and `.mtl` (OBJ) sidecars to match `out_stem` and updates
+/// primary-file references (`buffers[i].uri` / `mtllib <name>`) in place so multiple exported
+/// variants from the same source asset never collide on `<asset.id>.bin` or `<asset.id>.mtl`.
+fn remap_export_sidecars(
+    format: &str,
+    out_stem: &str,
+    artifact: &mut specula_asset_ir::ExportArtifact,
+) -> Result<(), String> {
+    if out_stem.is_empty() || artifact.sidecars.is_empty() {
+        return Ok(());
+    }
+    match format {
+        "gltf" => {
+            let old_bin = artifact
+                .sidecars
+                .keys()
+                .find(|k| k.to_ascii_lowercase().ends_with(".bin"))
+                .cloned();
+            let Some(old_name) = old_bin else { return Ok(()) };
+            let new_name = format!("{out_stem}.bin");
+            if old_name == new_name {
+                return Ok(());
+            }
+            let text = std::str::from_utf8(&artifact.primary_bytes)
+                .map_err(|e| format!("exported glTF is not UTF-8: {e}"))?;
+            let mut doc = Json::parse(text)
+                .map_err(|e| format!("exported glTF JSON failed to parse: {e}"))?;
+            if let Json::Obj(ref mut root_pairs) = doc {
+                if let Some((_, Json::Arr(ref mut buffers))) = root_pairs.iter_mut().find(|(k, _)| k == "buffers") {
+                    for buf in buffers.iter_mut() {
+                        if buf.get("uri").and_then(Json::as_str) == Some(old_name.as_str()) {
+                            buf.set("uri", Json::from(new_name.as_str()));
+                        }
+                    }
+                }
+            }
+            artifact.primary_bytes = doc.to_pretty().into_bytes();
+            if let Some(bytes) = artifact.sidecars.remove(&old_name) {
+                artifact.sidecars.insert(new_name, bytes);
+            }
+        }
+        "obj" => {
+            let old_mtl = artifact
+                .sidecars
+                .keys()
+                .find(|k| k.to_ascii_lowercase().ends_with(".mtl"))
+                .cloned();
+            let Some(old_name) = old_mtl else { return Ok(()) };
+            let new_name = format!("{out_stem}.mtl");
+            if old_name == new_name {
+                return Ok(());
+            }
+            let text = std::str::from_utf8(&artifact.primary_bytes)
+                .map_err(|e| format!("exported OBJ is not UTF-8: {e}"))?;
+            let needle = format!("mtllib {old_name}");
+            let replacement = format!("mtllib {new_name}");
+            let mut updated = String::with_capacity(text.len() + new_name.len());
+            for line in text.split_inclusive('\n') {
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if trimmed == needle {
+                    updated.push_str(&replacement);
+                    updated.push_str(&line[trimmed.len()..]);
+                } else {
+                    updated.push_str(line);
+                }
+            }
+            artifact.primary_bytes = updated.into_bytes();
+            if let Some(bytes) = artifact.sidecars.remove(&old_name) {
+                artifact.sidecars.insert(new_name, bytes);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOutput, String> {
     check_keys(args, "asset_export_ir", &[&["source", "format", "out", "emit_manifest"]])?;
     let raw_source = string_arg(args, "source")?.ok_or("'source' is required (relative asset path inside assets root)")?;
@@ -568,10 +644,14 @@ fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<To
         Ok(r) => r,
         Err(e) => return Ok(json_err("registry_error", e.to_string())),
     };
-    let artifact = match registry.export_checked(export_codec_id, &asset, &ExportOptions::default()) {
+    let mut artifact = match registry.export_checked(export_codec_id, &asset, &ExportOptions::default()) {
         Ok(a) => a,
         Err(e) => return Ok(json_err("export_failed", e.to_string())),
     };
+    let out_stem = Path::new(&project_out).file_stem().and_then(|s| s.to_str()).unwrap_or("asset");
+    if let Err(why) = remap_export_sidecars(&format, out_stem, &mut artifact) {
+        return Ok(json_err("export_failed", why));
+    }
     let total_bytes: u64 = (artifact.primary_bytes.len() as u64)
         .saturating_add(artifact.sidecars.values().map(|b| b.len() as u64).sum::<u64>());
     if total_bytes > MAX_BLOB_BYTES {
@@ -627,8 +707,7 @@ fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<To
         sidecar_rels.push((rel.clone(), sc_project));
     }
     let manifest_rel = if emit_manifest {
-        let stem = Path::new(&project_out).file_stem().and_then(|s| s.to_str()).unwrap_or("asset");
-        let mp = format!("{}/{stem}.manifest.json", parent_project.to_string_lossy().replace('\\', "/"));
+        let mp = format!("{}/{out_stem}.{format}.manifest.json", parent_project.to_string_lossy().replace('\\', "/"));
         crate::project::check_path(&mp).map_err(|e| e.message)?;
         Some(mp)
     } else {
@@ -867,7 +946,7 @@ pub fn definitions() -> Vec<ToolDef> {
                         ("source", str_bound("Relative path to the input asset inside the assets root")),
                         ("format", enum_str(&EXPORT_FORMATS, "Target export format")),
                         ("out", str_bound("Relative output path inside assets/models/exports/ matching the chosen format")),
-                        ("emit_manifest", Json::obj([("type", Json::from("boolean")), ("description", Json::from("Write a companion .manifest.json sidecar (default false)"))])),
+                        ("emit_manifest", Json::obj([("type", Json::from("boolean")), ("description", Json::from("Write a companion <stem>.<format>.manifest.json sidecar (default false)"))])),
                     ]),
                 ),
                 ("required", Json::arr([Json::from("source"), Json::from("format"), Json::from("out")])),
@@ -1103,7 +1182,7 @@ mod tests {
         assert_eq!(ej.get("ok").and_then(Json::as_bool), Some(true));
         assert_eq!(ej.get("out").and_then(Json::as_str), Some("assets/models/exports/roundtrip.usda"));
         assert!(tmp.0.join("assets/models/exports/roundtrip.usda").is_file());
-        assert!(tmp.0.join("assets/models/exports/roundtrip.manifest.json").is_file());
+        assert!(tmp.0.join("assets/models/exports/roundtrip.usda.manifest.json").is_file());
         assert!(!ej.to_string().contains(&tmp.0.display().to_string()), "host path leaked in {ej}");
 
         let re_audit = call(&tools, &session, "asset_audit", &Json::obj([("path", Json::from("models/exports/roundtrip.usda"))]));
@@ -1174,7 +1253,7 @@ mod tests {
                     &world,
                     &bob_sess,
                     ClaimSpec {
-                        scope: Scope::path("/project/assets/models/exports/claimed_manifest.manifest.json").unwrap(),
+                        scope: Scope::path("/project/assets/models/exports/claimed_manifest.usda.manifest.json").unwrap(),
                         lease: DEFAULT_LEASE,
                         note: "bob owns manifest".into(),
                     },
@@ -1313,7 +1392,7 @@ mod tests {
             assert!(assets_dir.join(mp.strip_prefix("assets/").unwrap()).is_file(), "manifest missing for {format}");
         }
 
-        // 2. Claim on a sidecar (.bin) or manifest refuses the ENTIRE export atomically (zero files written).
+        // 2. Claim on a sidecar (.bin) or per-format manifest refuses the ENTIRE export atomically (zero files written).
         let claimed_gltf = call(
             &tools,
             &ann,
@@ -1325,8 +1404,12 @@ mod tests {
                 ("emit_manifest", Json::Bool(true)),
             ]),
         );
-        // Sidecar is named after asset.id ("box.bin"), so claim on manifest tests exact manifest blocking too:
-        let _ = claimed_gltf;
+        assert!(claimed_gltf.is_error, "claimed sidecar (.bin) must refuse entire glTF export");
+        assert_eq!(text_json(&claimed_gltf).get("error").and_then(Json::as_str), Some("claimed"));
+        assert!(!assets_dir.join("models/exports/claimed_sidecar.gltf").exists(), "primary must NOT be written when sidecar is claimed");
+        assert!(!assets_dir.join("models/exports/claimed_sidecar.bin").exists());
+        assert!(!assets_dir.join("models/exports/claimed_sidecar.gltf.manifest.json").exists());
+
         let claimed_manifest = call(
             &tools,
             &ann,
@@ -1341,15 +1424,64 @@ mod tests {
         assert!(claimed_manifest.is_error, "claimed manifest must refuse entire export");
         assert_eq!(text_json(&claimed_manifest).get("error").and_then(Json::as_str), Some("claimed"));
         assert!(!assets_dir.join("models/exports/claimed_manifest.usda").exists(), "primary must NOT be written when manifest is claimed");
-        assert!(!assets_dir.join("models/exports/claimed_manifest.manifest.json").exists());
+        assert!(!assets_dir.join("models/exports/claimed_manifest.usda.manifest.json").exists());
+
+        // 2b. Verify sidecars match output stem (live_box.bin / live_box.mtl, NOT box.bin / box.mtl),
+        //     and per-format manifests all coexist without clobbering across glb/gltf/obj/usda!
+        let gltf_text = std::fs::read_to_string(assets_dir.join("models/exports/live_box.gltf")).unwrap();
+        let gltf_doc = Json::parse(&gltf_text).unwrap();
+        assert_eq!(
+            gltf_doc.get("buffers").and_then(Json::as_array).and_then(|a| a.first()).and_then(|b| b.get("uri")).and_then(Json::as_str),
+            Some("live_box.bin"),
+            "glTF buffer URI must match output stem 'live_box.bin'"
+        );
+        assert!(assets_dir.join("models/exports/live_box.bin").is_file());
+        assert!(!assets_dir.join("models/exports/box.bin").exists(), "must not emit colliding asset.id sidecar 'box.bin'");
+
+        let obj_text = std::fs::read_to_string(assets_dir.join("models/exports/live_box.obj")).unwrap();
+        assert!(obj_text.lines().any(|l| l == "mtllib live_box.mtl"), "OBJ must reference 'mtllib live_box.mtl': {obj_text}");
+        assert!(assets_dir.join("models/exports/live_box.mtl").is_file());
+        assert!(!assets_dir.join("models/exports/box.mtl").exists(), "must not emit colliding asset.id sidecar 'box.mtl'");
+
+        for fmt in ["glb", "gltf", "obj", "usda"] {
+            let mpath = assets_dir.join(format!("models/exports/live_box.{fmt}.manifest.json"));
+            assert!(mpath.is_file(), "per-format manifest missing: {}", mpath.display());
+            let mdoc = Json::parse(&std::fs::read_to_string(&mpath).unwrap()).unwrap();
+            assert!(
+                mdoc.get("export_paths").and_then(|ep| ep.get(fmt)).is_some(),
+                "manifest for {fmt} must record its own export_paths entry: {mdoc}"
+            );
+        }
+
+        // Exporting a second glTF variant from the same source must emit its own stem-matched .bin without collision.
+        let var_b = call(
+            &tools,
+            &ann,
+            "asset_export_ir",
+            &Json::obj([
+                ("source", Json::from("models/box.glb")),
+                ("format", Json::from("gltf")),
+                ("out", Json::from("assets/models/exports/live_box_v2.gltf")),
+                ("emit_manifest", Json::Bool(true)),
+            ]),
+        );
+        assert!(!var_b.is_error, "second variant export failed: {}", text_json(&var_b));
+        assert!(assets_dir.join("models/exports/live_box_v2.bin").is_file());
+        assert!(assets_dir.join("models/exports/live_box.bin").is_file());
 
         drop(tools);
         let (world, _swarm) = handle.join().unwrap();
         assert!(world.files().contains_key("assets/models/exports/live_box.gltf"));
-        assert!(world.files().contains_key("assets/models/exports/live_box.manifest.json"));
+        assert!(world.files().contains_key("assets/models/exports/live_box.bin"));
         assert!(world.files().contains_key("assets/models/exports/live_box.obj"));
+        assert!(world.files().contains_key("assets/models/exports/live_box.mtl"));
         assert!(world.files().contains_key("assets/models/exports/live_box.usda"));
+        assert!(world.files().contains_key("assets/models/exports/live_box.glb.manifest.json"));
+        assert!(world.files().contains_key("assets/models/exports/live_box.gltf.manifest.json"));
+        assert!(world.files().contains_key("assets/models/exports/live_box.obj.manifest.json"));
+        assert!(world.files().contains_key("assets/models/exports/live_box.usda.manifest.json"));
         assert!(!world.files().contains_key("assets/models/exports/claimed_manifest.usda"));
+        assert!(!world.files().contains_key("assets/models/exports/claimed_sidecar.gltf"));
 
         // 3. Pass 5 #2 & #5: `project_read` on exported `.gltf` (with external `.bin` sidecar)
         //    succeeds with `info` and ZERO `problems`, and direct `project_upload` into

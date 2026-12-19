@@ -953,8 +953,15 @@ pub fn apply_slots(base_recipe: &Json, slots: &LookSlots) -> Result<Json> {
     }
     let mut recipe = base_recipe.clone();
 
-    if let Some(d) = &slots.dna_id {
-        recipe.set("dna", Json::from(d.as_str()));
+    match &slots.dna_id {
+        Some(d) => {
+            recipe.set("dna", Json::from(d.as_str()));
+        }
+        None => {
+            if let Json::Obj(pairs) = &mut recipe {
+                pairs.retain(|(k, _)| k != "dna");
+            }
+        }
     }
 
     if !slots.expression.is_empty() {
@@ -2975,5 +2982,45 @@ mod tests {
         // blend_oklab_srgb handles 1e308 & NaN/Inf safely.
         let c = blend_oklab_srgb(&[([1.0, 0.0, 0.0], 1e308), ([0.0, 0.0, 1.0], 1e308), ([0.0, 1.0, 0.0], f64::NAN)]);
         assert!(c.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn apply_slots_removes_stale_dna_key_when_mix_unlocks_dna() {
+        let base_a = human_recipe("female", 1.66, 58.0, 1.0, 0.048, "bob", "II", "#d1a88f", Some("aria"));
+        let base_b = human_recipe("female", 1.78, 70.0, 1.2, 0.056, "long", "V", "#b48366", None);
+        let sa = extract_slots(&base_a).unwrap();
+        let sb = extract_slots(&base_b).unwrap();
+        let sources = vec![
+            LookSource { id: "look_0001".into(), slots: sa, dna_id: Some("aria".into()) },
+            LookSource { id: "look_0002".into(), slots: sb, dna_id: None },
+        ];
+
+        // Breaking DNA lock with unlock_dna: true clears slots.dna_id -> apply_slots MUST strip "dna".
+        let mut picks = BTreeMap::new();
+        picks.insert(SlotName::Body, "look_0002".into());
+        let unlocked = mix_looks(
+            &sources,
+            &MixRequest { mode: MixMode::Graft { picks }, primary: Some("look_0001".into()), unlock_dna: true, dna_id: None },
+        )
+        .unwrap();
+        assert!(unlocked.dna_broken);
+        assert!(unlocked.slots.dna_id.is_none());
+        let emitted = apply_slots(&base_a, &unlocked.slots).unwrap();
+        assert!(
+            emitted.get("dna").is_none(),
+            "apply_slots must remove stale top-level 'dna' field when slots.dna_id is None: {emitted}"
+        );
+
+        // Grafting a mutable slot (hair) preserves DNA lock and keeps "dna": "aria".
+        let mut hair_picks = BTreeMap::new();
+        hair_picks.insert(SlotName::Hair, "look_0002".into());
+        let kept = mix_looks(
+            &sources,
+            &MixRequest { mode: MixMode::Graft { picks: hair_picks }, primary: Some("look_0001".into()), unlock_dna: false, dna_id: None },
+        )
+        .unwrap();
+        assert!(!kept.dna_broken);
+        let emitted_kept = apply_slots(&base_a, &kept.slots).unwrap();
+        assert_eq!(emitted_kept.get("dna").and_then(Json::as_str), Some("aria"));
     }
 }

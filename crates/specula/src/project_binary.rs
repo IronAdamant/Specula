@@ -101,6 +101,22 @@ fn cache_sub_ext(path: &str, kind: FileKind) -> &'static str {
     if kind == FileKind::Export { export_sub_ext(path) } else { "" }
 }
 
+fn is_utf8_text_export(path: &str, kind: FileKind) -> bool {
+    kind == FileKind::Export
+        && matches!(export_sub_ext(path), "gltf" | "obj" | "mtl" | "usda" | "manifest.json")
+}
+
+fn line_arg(args: &Json, key: &str) -> Result<Option<usize>, String> {
+    match args.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=u64::from(u32::MAX)).contains(n))
+            .map(|n| Some(n as usize))
+            .ok_or_else(|| format!("'{key}' must be an integer 1..{}", u32::MAX)),
+    }
+}
+
 /// Checks done, by `(BlobId, FileKind, sub_ext)`: `project_read` answers from here. Bounded.
 /// A check's result: what the file is, or its problems.
 type Checked = Result<Json, Vec<Problem>>;
@@ -344,7 +360,56 @@ pub fn read(tools: &Tools, path: &str, snap: &Snap, version: Option<u64>, args: 
         out.push(("modified_by", Json::from(&*cur.modified_by)));
     }
     let want_bytes = bool_arg(args, "bytes")?.unwrap_or(false) || args.get("offset").is_some() || args.get("length").is_some();
+    let want_lines = args.get("from_line").is_some_and(|v| !v.is_null()) || args.get("to_line").is_some_and(|v| !v.is_null());
+    if want_bytes && want_lines {
+        return Err("give either from_line/to_line or bytes/offset/length, not both".to_owned());
+    }
     let want_problems = bool_arg(args, "problems")?.unwrap_or(true);
+    let mut loaded_bytes: Option<Vec<u8>> = None;
+    if want_lines {
+        let from = line_arg(args, "from_line")?.unwrap_or(1);
+        let to = line_arg(args, "to_line")?;
+        let allow_ascii_stl = cur.kind == FileKind::Export && export_sub_ext(path) == "stl";
+        if !is_utf8_text_export(path, cur.kind) && !allow_ascii_stl {
+            return Err(format!(
+                "'from_line' and 'to_line' read text files or UTF-8 text exports (.gltf, .obj, .mtl, .usda, .manifest.json); {path} is binary: use bytes: true or offset/length"
+            ));
+        }
+        let bytes = match store.get(id) {
+            Ok(b) => b,
+            Err(e) => return Ok(disk_err(&e)),
+        };
+        let body = match std::str::from_utf8(&bytes) {
+            Ok(s) if !allow_ascii_stl || s.trim_start_matches('\u{feff}').trim_start().to_ascii_lowercase().starts_with("solid") => s,
+            _ => {
+                return Err(format!(
+                    "'from_line' and 'to_line' need UTF-8 text; {path} is binary: use bytes: true or offset/length"
+                ));
+            }
+        };
+        let lines: Vec<&str> = body.split_inclusive('\n').collect();
+        let total = lines.len();
+        if from > total.max(1) {
+            return Err(format!("'from_line' {from} is past the end ({total} lines)"));
+        }
+        let last = to.unwrap_or(total).min(total);
+        let mut chunk = String::new();
+        let mut end = from.saturating_sub(1);
+        for l in lines.iter().take(last).skip(from - 1) {
+            if !chunk.is_empty() && chunk.len() + l.len() > DEFAULT_READ_BYTES {
+                break;
+            }
+            chunk.push_str(l);
+            end += 1;
+        }
+        out.push(("lines", Json::arr([Json::from(from), Json::from(end)])));
+        out.push(("total_lines", Json::from(total)));
+        out.push(("text", Json::from(chunk)));
+        if end < last {
+            out.push(("next_line", Json::from(end + 1)));
+        }
+        loaded_bytes = Some(bytes);
+    }
     if want_bytes {
         let offset = args.get("offset").map(|v| v.as_u64().ok_or("'offset' must be a byte offset (an integer)")).transpose()?.unwrap_or(0);
         let length = args.get("length").map(|v| v.as_u64().filter(|n| (1..=MAX_READ_BYTES as u64).contains(n)).ok_or(format!("'length' must be 1..{MAX_READ_BYTES}"))).transpose()?.map_or(DEFAULT_READ_BYTES, |n| n as usize);
@@ -369,7 +434,7 @@ pub fn read(tools: &Tools, path: &str, snap: &Snap, version: Option<u64>, args: 
         let sub_ext = cache_sub_ext(path, cur.kind);
         let result = match checked(id, cur.kind, sub_ext) {
             Some(r) => Some(r),
-            None => match store.get(id) {
+            None => match loaded_bytes.map(Ok).unwrap_or_else(|| store.get(id)) {
                 Ok(bytes) => {
                     let r = inspect(path, cur.kind, &bytes);
                     remember(id, cur.kind, sub_ext, &r);
@@ -876,5 +941,109 @@ mod tests {
             "json_invalid"
         );
         forget_checked(bid);
+    }
+
+    #[test]
+    fn project_read_honors_from_line_and_to_line_on_utf8_text_exports() {
+        let dir = std::env::temp_dir().join(format!(
+            "specula-export-lines-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        let store = Arc::new(ContentStore::open(&dir).expect("open store"));
+        let (tx, _rx) = mpsc::channel();
+        let tools = Tools::new(tx, Vec::new()).with_content(Arc::clone(&store));
+
+        let make_snap = |bytes: &[u8]| {
+            let id = store.put(bytes).unwrap();
+            let ptr = Arc::from(blobs::pointer(id, bytes.len() as u64));
+            let pf = crate::project::ProjectFile::new(FileKind::Export, ptr, 1, Arc::from("builder"));
+            Snap { kind: Some(FileKind::Export), current: Some(pf), ..Snap::default() }
+        };
+        let parse_out = |out: ToolOutput| -> Json {
+            assert!(!out.is_error, "unexpected error: {out:?}");
+            let t = out.content.iter().find_map(|c| match c {
+                specula_protocol::Content::Text(s) => Some(s.as_str()),
+                _ => None,
+            }).unwrap();
+            Json::parse(t).unwrap()
+        };
+
+        // 1. UTF-8 text exports (.gltf, .obj, .mtl, .usda, .manifest.json) return bounded lines + metadata.
+        let samples: [(&str, &[u8], usize, usize, &str); 5] = [
+            (
+                "assets/models/exports/hero.gltf",
+                b"{\n  \"asset\": {\n    \"version\": \"2.0\"\n  }\n}\n",
+                2,
+                4,
+                "  \"asset\": {\n    \"version\": \"2.0\"\n  }\n",
+            ),
+            (
+                "assets/models/exports/hero.obj",
+                b"# obj\nmtllib hero.mtl\nv 0 0 0\nv 1 0 0\n",
+                2,
+                3,
+                "mtllib hero.mtl\nv 0 0 0\n",
+            ),
+            (
+                "assets/models/exports/hero.mtl",
+                b"newmtl steel\nKd 0.5 0.5 0.5\nKs 0.2 0.2 0.2\n",
+                1,
+                2,
+                "newmtl steel\nKd 0.5 0.5 0.5\n",
+            ),
+            (
+                "assets/models/exports/hero.usda",
+                b"#usda 1.0\n(\n    upAxis = \"Y\"\n)\n",
+                1,
+                3,
+                "#usda 1.0\n(\n    upAxis = \"Y\"\n",
+            ),
+            (
+                "assets/models/exports/hero.gltf.manifest.json",
+                b"{\n  \"schema\": \"specula.mod_manifest.v1\",\n  \"ok\": true\n}\n",
+                2,
+                2,
+                "  \"schema\": \"specula.mod_manifest.v1\",\n",
+            ),
+        ];
+
+        for (path, bytes, from, to, expect_text) in samples {
+            let snap = make_snap(bytes);
+            let out = read(
+                &tools,
+                path,
+                &snap,
+                None,
+                &Json::obj([("from_line", Json::from(from)), ("to_line", Json::from(to))]),
+            )
+            .unwrap();
+            let j = parse_out(out);
+            assert_eq!(j.get("text").and_then(Json::as_str), Some(expect_text), "path={path}: {j}");
+            assert_eq!(
+                j.get("lines").and_then(Json::as_array).map(|a| a.iter().filter_map(Json::as_u64).collect::<Vec<_>>()),
+                Some(vec![from as u64, to as u64]),
+                "path={path}: {j}"
+            );
+            assert!(j.get("total_lines").and_then(Json::as_u64).is_some());
+            assert!(j.get("info").is_some(), "metadata info must accompany text lines for {path}: {j}");
+            assert!(j.get("problems").is_none(), "valid export must have no problems for {path}: {j}");
+
+            // Without from_line/to_line, metadata-only behavior is preserved.
+            let meta_only = parse_out(read(&tools, path, &snap, None, &Json::obj::<&str>([])).unwrap());
+            assert!(meta_only.get("text").is_none());
+            assert!(meta_only.get("info").is_some());
+        }
+
+        // 2. Out-of-range from_line fails cleanly; combining from_line with bytes fails cleanly;
+        //    non-text binary export (.bin) refuses from_line/to_line with an actionable error.
+        let obj_snap = make_snap(b"v 0 0 0\nv 1 0 0\n");
+        assert!(read(&tools, "assets/models/exports/a.obj", &obj_snap, None, &Json::obj([("from_line", Json::from(99))])).is_err());
+        assert!(read(&tools, "assets/models/exports/a.obj", &obj_snap, None, &Json::obj([("from_line", Json::from(1)), ("bytes", Json::Bool(true))])).is_err());
+        let bin_snap = make_snap(&[0u8, 1, 2, 3, 255]);
+        let bin_err = read(&tools, "assets/models/exports/a.bin", &bin_snap, None, &Json::obj([("from_line", Json::from(1))])).unwrap_err();
+        assert!(bin_err.contains("bytes"), "expected binary guidance: {bin_err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

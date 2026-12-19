@@ -84,8 +84,7 @@ playtest as data (tool calls at ticks, expectations on their answers, captures) 
 hash; playtest_report polls it. Heavy tools (sight_frame, perf_frame, engine_info, world_list, world_query, world_history, \
 play_state, logic_status, playtest_*) answer concisely by default; pass response_format: \"detailed\" for everything, or \
 make detailed your session's default with agent_hello {response_format: \"detailed\"} (an engine started with \
---response-format detailed defaults every session to it). Scripts that check data in depth should do one of these \
-(scripts/specula_mcp.py does it for you). \
+--response-format detailed defaults every session to it). Tools or harnesses that check data in depth should pass one of these. \
 Save games: save_write \
 keeps the whole simulation at a tick (the world, the game's state, physics' hidden state, module state) and save_read \
 continues it bit-identically (save_list, save_delete). The balance lab: balance_targets checks designer targets as data \

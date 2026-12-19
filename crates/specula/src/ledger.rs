@@ -121,14 +121,31 @@ pub struct LedgerConfig {
     pub project_name: Option<String>,
 }
 
+fn absolutize_path(path: &Path) -> Result<PathBuf, LedgerError> {
+    if path.is_absolute() {
+        return Ok(disk::canonical(path));
+    }
+    let abs = std::path::absolute(path).or_else(|_| std::env::current_dir().map(|cwd| cwd.join(path))).map_err(|e| {
+        LedgerError::new(
+            "invalid_path",
+            format!("could not resolve relative Look Ledger path '{}': {e}", path.display()),
+        )
+    })?;
+    Ok(disk::canonical(&abs))
+}
+
 impl LedgerConfig {
     /// Resolves the physical directory for this project's Look Ledger:
     /// - When `override_dir` (`--look-ledger DIR`) is set: `<DIR>/<project_slug>-<8hex>/`.
     /// - When omitted: `<project>/.specula/look_ledger`.
+    ///
+    /// Relative paths are always resolved against `std::env::current_dir()` and canonicalized
+    /// before computing the project slug directory so `DiskBook` registers an absolute root.
     pub fn resolve_root(&self) -> Result<PathBuf, LedgerError> {
-        let proj = disk::canonical(&self.project_root);
+        let proj = absolutize_path(&self.project_root)?;
         match &self.override_dir {
             Some(dir) => {
+                let base_dir = absolutize_path(dir)?;
                 let raw_name = self
                     .project_name
                     .as_deref()
@@ -138,7 +155,7 @@ impl LedgerConfig {
                 let canon_key = proj.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
                 let digest = sha256_hex(canon_key.as_bytes())?;
                 let short = &digest[..8];
-                Ok(disk::canonical(dir).join(format!("{slug}-{short}")))
+                Ok(base_dir.join(format!("{slug}-{short}")))
             }
             None => Ok(proj.join(".specula").join("look_ledger")),
         }
@@ -1644,8 +1661,28 @@ pub fn tool_defs() -> Vec<ToolDef> {
                         ("mode", Json::obj([("type", Json::from("string")), ("enum", Json::arr([Json::from("graft"), Json::from("blend")]))])),
                         ("sources", Json::obj([("type", Json::from("array")), ("minItems", Json::from(MIN_MIX_SOURCES)), ("maxItems", Json::from(MAX_MIX_SOURCES))])),
                         ("weights", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(MAX_MIX_MAP_KEYS))])),
-                        ("slot_weights", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(MAX_MIX_MAP_KEYS))])),
-                        ("picks", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(MAX_MIX_MAP_KEYS))])),
+                        (
+                            "slot_weights",
+                            Json::obj([
+                                ("type", Json::from("object")),
+                                ("maxProperties", Json::from(MAX_MIX_MAP_KEYS)),
+                                (
+                                    "description",
+                                    Json::from("Optional per-slot source weight overrides for blend mode. Valid slot names: body, head, hair, expression, palette, garments, props."),
+                                ),
+                            ]),
+                        ),
+                        (
+                            "picks",
+                            Json::obj([
+                                ("type", Json::from("object")),
+                                ("maxProperties", Json::from(MAX_MIX_MAP_KEYS)),
+                                (
+                                    "description",
+                                    Json::from("Map of slot name to source look ID for graft mode. Valid slot names: body, head, hair, expression, palette, garments, props."),
+                                ),
+                            ]),
+                        ),
                         ("primary", Json::obj([("type", Json::from("string"))])),
                         ("unlock_dna", Json::obj([("type", Json::from("boolean"))])),
                         ("dna_id", Json::obj([("type", Json::from("string"))])),
@@ -2556,5 +2593,185 @@ mod tests {
         assert_eq!(after_idx, before_idx, "index.json must remain unchanged on failure");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn relative_look_ledger_override_resolves_against_cwd_without_polluting_project() {
+        // Create an isolated project directory and a NON-EXISTENT relative override dir under
+        // `target/` (relative to current working directory) to reproduce Blind E2E #1 Finding #1.
+        let base = temp_dir("rel-ledger-proj");
+        let proj = base.join("project");
+        std::fs::create_dir_all(&proj).unwrap();
+
+        let stamp = format!(
+            "specula-rel-ledger-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+        );
+        let rel_ledger = PathBuf::from("target").join(&stamp).join("ledger");
+        let cwd = std::env::current_dir().unwrap();
+        let expected_parent = disk::canonical(&cwd.join(&rel_ledger));
+
+        let cfg = LedgerConfig {
+            override_dir: Some(rel_ledger.clone()),
+            project_root: proj.clone(),
+            project_name: Some("rel_test".into()),
+        };
+        let book = Arc::new(DiskBook::default());
+        book.configure_local(DiskConfig { free_floor_mb: 0, total_mb: 1000, ..DiskConfig::default() }, vec![], None);
+        let store = LedgerStore::open_with_book(&cfg, Arc::clone(&book)).unwrap();
+
+        assert!(store.root().is_absolute(), "resolved root must be absolute: {}", store.root().display());
+        assert!(
+            store.root().starts_with(&expected_parent),
+            "resolved root {} must live under {}",
+            store.root().display(),
+            expected_parent.display()
+        );
+        assert!(
+            !store.root().starts_with(disk::canonical(&proj)),
+            "resolved root must never live inside --project"
+        );
+
+        // Recording (as studio_check auto-save does), listing, and getting must all succeed with zero path_not_allowed!
+        let rec = store
+            .record_entry_at(
+                RecordRequest {
+                    ledger_mode: None,
+                    subject: "sentinel".into(),
+                    source_tool: "studio_check".into(),
+                    by: "builder".into(),
+                    dna_id: None,
+                    recipe_json: make_recipe(1.88, 86.0, "crop", "I", "#9c937e", None),
+                    params_json: None,
+                    style_bytes: None,
+                    stage_json: None,
+                    png_bytes: Some(vec![137, 80, 78, 71, 13, 10, 26, 10]),
+                    tags: vec!["check".into()],
+                    note: None,
+                    pinned: false,
+                    parent_ids: vec![],
+                },
+                1_700_000_000,
+            )
+            .expect("relative --look-ledger must record cleanly without path_not_allowed");
+        assert!(matches!(rec, RecordOutcome::Recorded { ref id, seq: 1, .. } if id == "look_00001"));
+
+        let listed = store.ledger_list(&Json::obj(std::iter::empty::<(&str, Json)>())).unwrap();
+        assert_eq!(listed.get("total").and_then(Json::as_u64), Some(1));
+
+        let got = store
+            .ledger_get(
+                &Json::obj([
+                    ("id", Json::from("look_00001")),
+                    ("include_recipe", Json::Bool(true)),
+                    ("include_image", Json::Bool(true)),
+                ]),
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(got.metadata.get("id").and_then(Json::as_str), Some("look_00001"));
+        assert!(got.png_bytes.is_some());
+
+        // Project directory must remain completely unpolluted (zero entries created inside --project).
+        assert_eq!(std::fs::read_dir(&proj).unwrap().count(), 0, "--project must not be polluted by --look-ledger");
+
+        let _ = std::fs::remove_dir_all(cwd.join("target").join(&stamp));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ledger_mix_unlock_dna_strips_stale_dna_field_from_emitted_recipe() {
+        let base = temp_dir("mix-unlock-dna");
+        let (store, _book) = isolated_store(&base, 2048);
+
+        let r1 = make_recipe(1.68, 60.0, "crop", "I", "#9c937e", Some("oathbreaker"));
+        let r2 = make_recipe(1.62, 54.0, "long", "IV", "#d1a88f", None);
+        for (i, (r, dna)) in [(r1, Some("oathbreaker".to_owned())), (r2, None)].into_iter().enumerate() {
+            store
+                .record_entry_at(
+                    RecordRequest {
+                        ledger_mode: None,
+                        subject: "char".into(),
+                        source_tool: "studio_sheet".into(),
+                        by: "alice".into(),
+                        dna_id: dna,
+                        recipe_json: r,
+                        params_json: None,
+                        style_bytes: None,
+                        stage_json: None,
+                        png_bytes: None,
+                        tags: vec![],
+                        note: None,
+                        pinned: false,
+                        parent_ids: vec![],
+                    },
+                    1_700_000_000 + i as u64,
+                )
+                .unwrap();
+        }
+
+        let (out, _pending) = store
+            .ledger_mix_prepare(
+                &Json::obj([
+                    ("mode", Json::from("graft")),
+                    ("sources", Json::arr([Json::from("look_00001"), Json::from("look_00002")])),
+                    ("primary", Json::from("look_00001")),
+                    ("picks", Json::obj([("body", Json::from("look_00002"))])),
+                    ("unlock_dna", Json::Bool(true)),
+                    ("commit_path", Json::from("assets/recipes/mixed.json")),
+                ]),
+                "alice",
+            )
+            .expect("unlock_dna: true must allow grafting body");
+
+        assert!(out.dna_broken);
+        assert!(out.dna_id.is_none());
+        assert!(
+            out.recipe_json.get("dna").is_none(),
+            "emitted recipe JSON must not retain stale 'dna' key after unlock_dna: {}",
+            out.recipe_json
+        );
+        let commit_doc = Json::parse(&out.commit_payload.as_ref().unwrap().content).unwrap();
+        assert!(commit_doc.get("dna").is_none(), "committed recipe text must not retain stale 'dna' key");
+
+        // Grafting a mutable slot (hair) without breaking DNA must keep `"dna": "oathbreaker"`.
+        let (kept, _) = store
+            .ledger_mix_prepare(
+                &Json::obj([
+                    ("mode", Json::from("graft")),
+                    ("sources", Json::arr([Json::from("look_00001"), Json::from("look_00002")])),
+                    ("primary", Json::from("look_00001")),
+                    ("picks", Json::obj([("hair", Json::from("look_00002"))])),
+                ]),
+                "alice",
+            )
+            .unwrap();
+        assert!(!kept.dna_broken);
+        assert_eq!(kept.recipe_json.get("dna").and_then(Json::as_str), Some("oathbreaker"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ledger_mix_schema_lists_valid_slots_and_mcp_instructions_omit_retired_python_script() {
+        let defs = tool_defs();
+        let mix_def = defs.iter().find(|d| d.name == "ledger_mix").expect("ledger_mix definition");
+        let picks_desc = mix_def
+            .input_schema
+            .get("properties")
+            .and_then(|p| p.get("picks"))
+            .and_then(|p| p.get("description"))
+            .and_then(Json::as_str)
+            .expect("ledger_mix picks must have description");
+        for slot in ["body", "head", "hair", "expression", "palette", "garments", "props"] {
+            assert!(picks_desc.contains(slot), "ledger_mix picks description missing slot '{slot}': {picks_desc}");
+        }
+        assert!(
+            !crate::tools::INSTRUCTIONS.contains("specula_mcp.py"),
+            "MCP initialize instructions must not reference retired scripts/specula_mcp.py"
+        );
     }
 }

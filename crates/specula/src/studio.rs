@@ -1710,7 +1710,7 @@ impl Ctx<'_> {
                 Ok((text, _)) => match specula_studio::dna::CharacterDna::parse(&text) {
                     Ok(dna) => {
                         let computed = crate::project_kinds::dna_identity_hash(&dna).ok();
-                        r.extend(specula_studio::dna::check(&s.facts, &dna, computed.as_deref(), &|c| specula_studio::colour::parse_hex(c)));
+                        r.extend(specula_studio::dna::check(&s.facts, &dna, computed.as_deref(), &|c| s.bible.resolve_color(c)));
                     }
                     Err(e) => {
                         r.findings.push(Finding::flag(
@@ -3214,5 +3214,32 @@ render_tier = ["gltf_textured"]
             "mixed-material model with untextured material must trigger envelope_render_tier: {:?}",
             report.findings
         );
+    }
+
+    #[test]
+    fn style_check_dna_pigment_resolves_sepulcra_oathbreaker_palette_names() {
+        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../games/sepulcra/assets");
+        let style_text = std::fs::read_to_string(assets.join("style.json")).unwrap();
+        let toml_text = std::fs::read_to_string(assets.join("style.toml")).unwrap();
+        let recipe_text = std::fs::read_to_string(assets.join("recipes/oathbreaker_sentinel.json")).unwrap();
+        let dna_text = std::fs::read_to_string(assets.join("characters/oathbreaker.dna.json")).unwrap();
+
+        let style = specula_model::Style::parse(&style_text).unwrap();
+        let bible = Bible::load(&style, Some(&toml_text), "style.toml").unwrap();
+        let dna = specula_studio::dna::CharacterDna::parse(&dna_text).unwrap();
+        let model = specula_model::build(&recipe_text, &specula_model::BuildParams::new(&style)).unwrap();
+        let info = specula_studio::facts::RecipeInfo::parse(&recipe_text).expect("recipe info");
+        assert_eq!(info.pigment.skin.as_deref(), Some("bone_shadow"));
+        assert_eq!(info.pigment.iris.as_deref(), Some("grave_glow"));
+
+        let facts = AssetFacts::from_model(&model, Some(&info), Some("oathbreaker_sentinel"), &[], 0);
+        let computed = crate::project_kinds::dna_identity_hash(&dna).ok();
+        let findings = specula_studio::dna::check(&facts, &dna, computed.as_deref(), &|c| bible.resolve_color(c));
+        let pigment = findings.iter().find(|f| f.check == "dna_pigment").expect("dna_pigment finding");
+        assert!(
+            pigment.passed,
+            "oathbreaker_sentinel palette names ('bone_shadow', 'grave_glow') must resolve via style.json and pass dna_pigment: {pigment:?}"
+        );
+        assert!(pigment.value < 1e-6, "exact style.json palette match must yield ΔE ~ 0, got {}", pigment.value);
     }
 }

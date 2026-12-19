@@ -1504,6 +1504,12 @@ pub fn check(
     out
 }
 
+/// Resolves a recipe colour string (`#rrggbb`, `style.json` palette name, material name, or
+/// role name) against `style` for [`check`]'s `dna_pigment` verification.
+pub fn resolve_style_color(style: &specula_model::Style, name: &str) -> Option<[f32; 3]> {
+    parse_hex(name).or_else(|| style.color_for("", name).map(|c| [c[0], c[1], c[2]]))
+}
+
 fn check_pigment(
     facts: &AssetFacts,
     dna: &CharacterDna,
@@ -1536,6 +1542,7 @@ fn check_pigment(
     let mut worst = if tol_valid { 0.0f64 } else { fail_de };
     let mut rows = Vec::new();
     let mut missing = Vec::new();
+    let mut unresolved = Vec::new();
     let slots = [
         ("skin", locked_pigment.skin.as_deref(), facts.recipe_pigment.skin.as_deref()),
         ("iris", locked_pigment.iris.as_deref(), facts.recipe_pigment.iris.as_deref()),
@@ -1561,19 +1568,36 @@ fn check_pigment(
                 ]));
             }
             None => {
-                missing.push(slot);
                 worst = worst.max(fail_de);
+                let actual_val = match got_opt {
+                    Some(raw) => {
+                        unresolved.push(format!("{slot}='{raw}'"));
+                        Json::from(raw)
+                    }
+                    None => {
+                        missing.push(slot);
+                        Json::Null
+                    }
+                };
                 rows.push(Json::obj([
                     ("slot", Json::from(slot)),
                     ("expected", Json::from(want_hex)),
-                    ("actual", Json::Null),
+                    ("actual", actual_val),
                     ("delta_e", Json::from(quantize6(fail_de))),
                 ]));
             }
         }
     }
-    let msg = if !missing.is_empty() {
+    let msg = if !missing.is_empty() && !unresolved.is_empty() {
+        format!(
+            "locked pigment missing ({}) and unresolved against style.json palette ({})",
+            missing.join(", "),
+            unresolved.join(", ")
+        )
+    } else if !missing.is_empty() {
         format!("locked pigment missing in recipe colors: {}", missing.join(", "))
+    } else if !unresolved.is_empty() {
+        format!("locked pigment colour name not found in active style.json palette: {}", unresolved.join(", "))
     } else if worst > tol + 1e-9 {
         format!("pigment drifted by ΔE {worst:.4} (Oklab), tolerance {tol:.4}")
     } else {
@@ -1932,5 +1956,71 @@ mod tests {
         assert!(f.iter().any(|x| x.check == "dna_body_proportions" && x.is_error()));
         assert!(f.iter().any(|x| x.check == "dna_face_proportions" && x.is_error()));
         assert!(f.iter().any(|x| x.check == "dna_pigment" && x.is_error()));
+    }
+
+    #[test]
+    fn dna_pigment_resolves_style_json_palette_names_for_oathbreaker() {
+        let style = Style::parse(
+            r##"{
+                "palette": {
+                    "bone": "#d8cfb8",
+                    "bone_shadow": "#9c937e",
+                    "grave_glow": "#9cff4f",
+                    "slag_crust": "#5e4a40",
+                    "obsidian": "#222026"
+                },
+                "materials": {
+                    "bone": { "color": "#d8cfb8" }
+                }
+            }"##,
+        )
+        .unwrap();
+        let bible = crate::Bible::load(&style, None, "defaults").unwrap();
+        let dna = CharacterDna::parse(
+            r##"{
+                "format": "specula.character_dna.v1",
+                "id": "oathbreaker",
+                "anchor_age_years": 38,
+                "sex": "male",
+                "style": "realistic",
+                "locked": {
+                    "stature_m": 1.88,
+                    "build_factor": 1.0,
+                    "traits": { "shoulders": 0.85, "chest": 0.65, "legs": 0.35 },
+                    "body_overrides": { "head_scale": 1.0, "trunk_scale": 1.04 },
+                    "face_overrides": { "brow_ridge": 1.35, "jaw_narrow": 0.92 },
+                    "pigment": { "skin": "#9c937e", "iris": "#9cff4f" }
+                },
+                "tolerances": { "ratio_abs": 0.025, "color_delta_e": 0.03 }
+            }"##,
+        )
+        .unwrap();
+        let facts = AssetFacts {
+            subject: "oathbreaker_sentinel".into(),
+            name: "oathbreaker_sentinel".into(),
+            dna_id: Some("oathbreaker".into()),
+            recipe_pigment: DnaPigment {
+                skin: Some("bone_shadow".into()),
+                iris: Some("grave_glow".into()),
+            },
+            ..AssetFacts::default()
+        };
+
+        // Bible::resolve_color and resolve_style_color both resolve palette names cleanly.
+        let by_bible = check(&facts, &dna, None, &|c| bible.resolve_color(c));
+        let pig = by_bible.iter().find(|f| f.check == "dna_pigment").expect("dna_pigment");
+        assert!(pig.passed, "palette names must pass dna_pigment via Bible::resolve_color: {pig:?}");
+        assert!(pig.value < 1e-6, "exact palette match must have ΔE ~ 0, got {}", pig.value);
+
+        let by_style = check(&facts, &dna, None, &|c| resolve_style_color(&style, c));
+        let pig2 = by_style.iter().find(|f| f.check == "dna_pigment").expect("dna_pigment");
+        assert!(pig2.passed, "palette names must pass dna_pigment via resolve_style_color: {pig2:?}");
+
+        // Drifted palette name (e.g. "obsidian" instead of "bone_shadow") must still fail!
+        let mut drifted = facts.clone();
+        drifted.recipe_pigment.skin = Some("obsidian".into());
+        let bad = check(&drifted, &dna, None, &|c| bible.resolve_color(c));
+        let bad_pig = bad.iter().find(|f| f.check == "dna_pigment").expect("dna_pigment");
+        assert!(bad_pig.is_error(), "drifted palette colour must fail dna_pigment: {bad_pig:?}");
     }
 }

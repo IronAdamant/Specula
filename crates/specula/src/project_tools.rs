@@ -875,7 +875,7 @@ pub fn definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "project_read".into(),
-            description: "A project file's text and version (pass the version to a write as expect_version). At most 64 KiB per call: from_line/to_line pick lines, next_line continues. json_path returns one value of a JSON file (\"parts[1].shape\"). version reads an earlier version from the journal. 'problems' says what validation finds now (the same checks a write runs). Binary files (png, glb, gltf, wav) answer metadata (bytes, content id, and 'info': image size, audio rate and length, model counts); bytes: true or offset/length return up to 192 KiB of their bytes as base64 (next_offset continues).".into(),
+            description: "A project file's text and version (pass the version to a write as expect_version). At most 64 KiB per call: from_line/to_line pick lines, next_line continues. json_path returns one value of a JSON file (\"parts[1].shape\"). version reads an earlier version from the journal. 'problems' says what validation finds now (the same checks a write runs). Binary files (png, glb, gltf, wav, exports) answer metadata (bytes, content id, and 'info': image size, audio rate and length, model counts); UTF-8 text exports (.gltf, .obj, .mtl, .usda, .manifest.json) also accept from_line/to_line to return bounded text lines alongside metadata; bytes: true or offset/length return up to 192 KiB of their bytes as base64 (next_offset continues).".into(),
             input_schema: obj(
                 vec![
                     ("path", path()),

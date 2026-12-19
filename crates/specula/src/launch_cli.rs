@@ -322,7 +322,30 @@ specula sight ASSET --pass turnaround|region_id|pose_strain|silhouette_diff|xray
                                  headless CPU diagnostic render writing deterministic PNG + metrics JSON
 specula export-ir ASSET --format glb|gltf|obj|stl_bin|stl_ascii|usda --out PATH [--emit-manifest]
                                  convert via AssetIR, run round-trip audit gate, write output + optional manifest
-specula --help                   the engine's own flags";
+specula --help                   the engine's own flags (--style FILE: path to style.json palette file; style.toml holds studio rules)";
+
+/// Rejects passing a `.toml` studio rules file to `--style FILE`, which expects a `style.json`
+/// palette/materials file.
+pub(crate) fn validate_style_flag(path: &std::path::Path) -> Result<(), String> {
+    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("toml")) {
+        return Err(format!(
+            "'--style' expects a style.json palette file, not a .toml file ('{}'); style.toml holds studio rules and is auto-discovered beside recipes (pass --style path/to/style.json or omit --style)",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_engine_style_args(engine_args: &[String]) -> Result<(), String> {
+    for (idx, flag) in engine_args.iter().enumerate() {
+        if flag == "--style" {
+            if let Some(val) = engine_args.get(idx + 1) {
+                validate_style_flag(std::path::Path::new(val))?;
+            }
+        }
+    }
+    Ok(())
+}
 
 const WORDS: [&str; 19] = ["projects", "open", "play", "run", "check", "new", "forget", "sdk", "export", "token", "mod", "audit", "sight", "export-ir", "list", "stop", "tools", "call", "help"];
 
@@ -728,6 +751,7 @@ pub fn parse(args: &[String]) -> Result<Option<Cli>, String> {
             if let Some(bad) = engine_args.iter().find(|a| matches!(a.as_str(), "--project" | "--settings")) {
                 return Err(format!("'{bad}' is set by 'specula open' itself: leave it out"));
             }
+            validate_engine_style_args(&engine_args)?;
             let f = flags(&rest[..split], &["--last", "--front"])?;
             let which = match (f.last, f.rest.len()) {
                 (true, 0) => Which::Last,
@@ -745,6 +769,7 @@ pub fn parse(args: &[String]) -> Result<Option<Cli>, String> {
             if let Some(bad) = engine_args.iter().find(|a| matches!(a.as_str(), "--project" | "--settings")) {
                 return Err(format!("'{bad}' is set by 'specula play' itself: leave it out"));
             }
+            validate_engine_style_args(&engine_args)?;
             let f = flags(&rest[..split], &["--last", "--as-is"])?;
             let which = match (f.last, f.rest.len()) {
                 (true, 0) => Which::Last,
@@ -1278,5 +1303,22 @@ mod tests {
         for w in WORDS.iter().filter(|w| **w != "help") {
             assert!(HELP.contains(&format!("specula {w}")), "{w}");
         }
+        assert!(HELP.contains("--style FILE"), "HELP must clarify --style FILE");
+        assert!(HELP.contains("style.json") && HELP.contains("style.toml"), "HELP must distinguish style.json vs style.toml");
+    }
+
+    #[test]
+    fn style_flag_rejects_toml_files_with_actionable_error() {
+        for bad in ["style.toml", "assets/style.toml", "C:/proj/STYLE.TOML"] {
+            let err = validate_style_flag(Path::new(bad)).unwrap_err();
+            assert!(err.contains("style.json"), "error must mention style.json: {err}");
+            assert!(err.contains("style.toml"), "error must mention style.toml: {err}");
+        }
+        assert!(validate_style_flag(Path::new("assets/style.json")).is_ok());
+        assert!(validate_style_flag(Path::new("palette.json")).is_ok());
+
+        let open_err = p("open myproj -- --style assets/style.toml").unwrap_err();
+        assert!(open_err.contains("style.json") && open_err.contains("style.toml"), "{open_err}");
+        assert!(p("open myproj -- --style assets/style.json").is_ok());
     }
 }

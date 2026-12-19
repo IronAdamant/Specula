@@ -402,25 +402,39 @@ fn mb(bytes: u64) -> Json {
 }
 
 /// Canonical when it exists; otherwise the nearest existing ancestor's canonical form with the
-/// rest appended (a root the engine will create).
+/// rest appended (a root the engine will create). Relative non-existent paths are resolved
+/// against the current working directory first so callers never receive an unanchored relative
+/// path when no prefix exists on disk yet.
 pub fn canonical(path: &Path) -> PathBuf {
-    if let Ok(c) = path.canonicalize() {
+    let owned;
+    let target = if path.is_absolute() {
+        path
+    } else {
+        owned = std::path::absolute(path)
+            .ok()
+            .or_else(|| std::env::current_dir().ok().map(|cwd| cwd.join(path)))
+            .unwrap_or_else(|| path.to_path_buf());
+        owned.as_path()
+    };
+    if let Ok(c) = target.canonicalize() {
         return c;
     }
     let mut rest = Vec::new();
-    let mut at = path;
+    let mut at = target;
     while let Some(parent) = at.parent() {
         if let Some(n) = at.file_name() {
             rest.push(n.to_owned());
         }
-        if let Ok(c) = parent.canonicalize() {
-            let mut out = c;
-            out.extend(rest.iter().rev());
-            return out;
+        if !parent.as_os_str().is_empty() {
+            if let Ok(c) = parent.canonicalize() {
+                let mut out = c;
+                out.extend(rest.iter().rev());
+                return out;
+            }
         }
         at = parent;
     }
-    path.to_path_buf()
+    target.to_path_buf()
 }
 
 impl DiskBook {

@@ -73,6 +73,9 @@ impl std::error::Error for StyleError {}
 pub struct Bible {
     pub rules: rules::StyleRules,
     pub palette: palette::Palette,
+    /// Additional named colours from `style.json` (`materials` and `roles` base colours)
+    /// used alongside [`Bible::palette`] when resolving recipe colour names (e.g. `dna_pigment`).
+    style_colors: std::collections::BTreeMap<String, colour::Rgb>,
 }
 
 impl Bible {
@@ -94,7 +97,24 @@ impl Bible {
             });
         }
         let palette = palette::Palette::new(style.palette.iter().map(|(n, c)| (n.as_str(), [c[0], c[1], c[2]])), &rules);
-        Ok(Bible { rules, palette })
+        let mut style_colors = std::collections::BTreeMap::new();
+        for (name, mat) in &style.materials {
+            style_colors.insert(name.clone(), [mat.color[0], mat.color[1], mat.color[2]]);
+        }
+        for (role, mat_name) in &style.roles {
+            if let Some(mat) = style.materials.get(mat_name) {
+                style_colors.entry(role.clone()).or_insert([mat.color[0], mat.color[1], mat.color[2]]);
+            }
+        }
+        Ok(Bible { rules, palette, style_colors })
+    }
+
+    /// Resolves a recipe colour string (`#rrggbb`, `style.json` palette name, material name, or
+    /// role name) to sRGB `[0..=1]`.
+    pub fn resolve_color(&self, name: &str) -> Option<colour::Rgb> {
+        colour::parse_hex(name)
+            .or_else(|| self.palette.colour(name))
+            .or_else(|| self.style_colors.get(name).copied())
     }
 
     /// The `style.toml` rules on one asset's facts.
