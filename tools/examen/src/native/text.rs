@@ -8,7 +8,7 @@
 //!    grazing/far captures, contrast, rich-text cyan, stroke solidity, `text_edit` typing/selection/
 //!    copy/IME compose/commit/history/refusals, glyph store memory, packet monitor cleanliness and
 //!    zero validation errors.
-//! 3. When the release `sepulcra-app` binary is present, also runs the optional windowed Sepulcra
+//! 3. When the release `sepulcra` binary is present, also runs the optional windowed Sepulcra
 //!    phase: epitaphs, title stone, keyboard-focus authority + typing banner over the HUD (via
 //!    `specula_platform::probe`, read-only `PrintWindow` shots only), HUD text CPU/GPU budgets, and
 //!    zero validation errors.
@@ -934,6 +934,29 @@ fn keyboard(
     Ok(())
 }
 
+fn sepulcra_args<'a>(adapter: &'a str, caps_s: &'a str) -> [&'a str; 18] {
+    [
+        "--adapter",
+        adapter,
+        "--size",
+        "1280x720",
+        "--captures",
+        caps_s,
+        "--lead",
+        "text-check",
+        "--owner",
+        "text-check-owner",
+        "--",
+        "--seed",
+        "7",
+        "--mute",
+        "--title",
+        "off",
+        "--intro",
+        "off",
+    ]
+}
+
 fn sepulcra(
     t: &mut Tally<'_>,
     exe: &Path,
@@ -943,22 +966,7 @@ fn sepulcra(
     frames: u64,
 ) -> Result<(), String> {
     let caps_s = out.join("captures").to_string_lossy().into_owned();
-    let args = [
-        "--adapter",
-        adapter,
-        "--size",
-        "1280x720",
-        "--captures",
-        &caps_s,
-        "--lead",
-        "text-check",
-        "--owner",
-        "text-check-owner",
-        "--",
-        "--seed",
-        "7",
-        "--mute",
-    ];
+    let args = sepulcra_args(adapter, &caps_s);
     let mut eng = ProcEngine::start(
         exe,
         port,
@@ -1183,7 +1191,7 @@ pub fn text_check(cx: &mut Cx) -> Result<String, String> {
     for adapter in ["discrete", "integrated"] {
         run_adapter(&mut t, &exe, adapter, &out, port)?;
     }
-    let sep_exe = exe_path("sepulcra-app", true);
+    let sep_exe = exe_path("sepulcra", true);
     if sep_exe.is_file() {
         sepulcra(&mut t, &sep_exe, "integrated", &out, port + 1, 300)?;
     }
@@ -1193,6 +1201,14 @@ pub fn text_check(cx: &mut Cx) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sepulcra_args_bypass_title_and_intro_to_reach_hud() {
+        let args = sepulcra_args("integrated", "caps");
+        assert!(args.windows(2).any(|w| w == ["--title", "off"]));
+        assert!(args.windows(2).any(|w| w == ["--intro", "off"]));
+        assert!(args.contains(&"--mute"));
+    }
 
     #[test]
     fn parses_font_manifest_toml() {
