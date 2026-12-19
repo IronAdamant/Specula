@@ -3293,23 +3293,25 @@ impl Engine {
         self.advance_clock_budgeted(None);
     }
 
-    /// Like [`Engine::advance_clock`], bounding how long a paused frame drains queued stepped
-    /// ticks so draining excess ticks across frames never stalls a frame past its budget.
-    #[cfg(feature = "agent")]
+    /// Like [`Engine::advance_clock`], bounding how long a single frame spends executing ticks
+    /// (`FRAME_TICK_SLICE`, 8 ms) for BOTH paused queued-step draining and live unpaused catch-up
+    /// ticks, checking wall-clock elapsed time after every single tick so a frame never spirals
+    /// into multi-hundred-ms `sim/tick` stalls.
     fn advance_clock_for_frame(&mut self) {
-        self.advance_clock_budgeted(Some(QUEUED_STEP_SLICE));
+        self.advance_clock_budgeted(Some(FRAME_TICK_SLICE));
     }
 
-    fn advance_clock_budgeted(&mut self, paused_budget: Option<Duration>) {
+    fn advance_clock_budgeted(&mut self, tick_budget: Option<Duration>) {
         self.sync_audio_project();
         #[cfg(feature = "agent")]
         let paused = self.swarm.pause_dispatch();
-        self.advance_clock_ticks(paused_budget);
+        self.advance_clock_ticks(tick_budget);
         #[cfg(feature = "agent")]
         self.swarm.resume_dispatch(paused);
     }
 
-    fn advance_clock_ticks(&mut self, paused_budget: Option<Duration>) {
+    fn advance_clock_ticks(&mut self, tick_budget: Option<Duration>) {
+        let slice_start = Instant::now();
         // CJK re-layouts the font loader finished are taken up here, between frames and calls,
         // so a frame or capture and its sight packet see one layout per text.
         text_world::adopt_relayouts();
@@ -3328,6 +3330,11 @@ impl Engine {
             if self.nav.loading() {
                 return;
             }
+            if let Some(limit) = tick_budget {
+                if slice_start.elapsed() >= limit {
+                    return;
+                }
+            }
         }
         // The start's hold: no tick until the start mount's release, which sets `last_advance`
         // (docs/design/WORKERS.md, "The start mount lands before tick 1").
@@ -3338,7 +3345,6 @@ impl Engine {
         let was_paused = self.clock.paused();
         let ticks = self.clock.advance(now - self.last_advance);
         self.last_advance = now;
-        let slice_start = Instant::now();
         let mut ran = 0u64;
         let _z = profile::zone("sim");
         for i in 0..ticks {
@@ -3348,13 +3354,18 @@ impl Engine {
                 self.clock.cancel_steps();
                 break;
             }
-            if was_paused {
-                if let Some(limit) = paused_budget {
-                    let left = ticks - (i + 1);
-                    if left > 0 && slice_start.elapsed() >= limit {
+            if let Some(limit) = tick_budget {
+                let left = ticks - (i + 1);
+                if left > 0 && slice_start.elapsed() >= limit {
+                    if was_paused {
                         self.clock.step(left);
-                        break;
+                    } else {
+                        // Drop excess real-time catch-up ticks and reset pending time / clock
+                        // anchor so heavy combat ticks never death-spiral across frames.
+                        self.clock.drop_pending();
+                        self.last_advance = Instant::now();
                     }
+                    break;
                 }
             }
         }
@@ -4575,7 +4586,7 @@ impl Engine {
             #[cfg(not(feature = "agent"))]
             self.pump_workers();
             on_frame();
-            self.advance_clock();
+            self.advance_clock_for_frame();
             let now = Instant::now();
             let dt = now - last_frame;
             last_frame = now;
@@ -7526,9 +7537,9 @@ fn batch_summary(results: &[world::OpResult]) -> Json {
 #[cfg(feature = "agent")]
 const TIME_STEP_SLICE: Duration = Duration::from_millis(6);
 
-/// Per-frame wall-clock budget when draining excess `clock.queued()` stepped ticks in the loop.
-#[cfg(feature = "agent")]
-const QUEUED_STEP_SLICE: Duration = Duration::from_millis(8);
+/// Per-frame wall-clock budget when running simulation ticks in [`Engine::advance_clock_for_frame`]
+/// (bounds both paused queued-step draining and live unpaused catch-up ticks strictly under 30 ms).
+const FRAME_TICK_SLICE: Duration = Duration::from_millis(8);
 
 /// Budgeted [`steps::StepJob`] for `time_control { action: "step", ticks: N }`.
 ///
@@ -7581,6 +7592,7 @@ impl steps::StepJob for TimeStepJob {
     }
 
     fn step(&mut self, e: &mut Engine, _reply: &jobs::Reply) -> steps::Step {
+        let slice_start = Instant::now();
         if self.remaining == 0 {
             return steps::Step::Done(self.finish(e));
         }
@@ -7601,16 +7613,14 @@ impl steps::StepJob for TimeStepJob {
             let _z = profile::zone("nav_load");
             e.build_nav_load(nav::LOAD_FRAME);
             e.last_advance = Instant::now();
-            if e.nav.loading() {
-                return steps::Step::More;
-            }
+            // Always yield after a nav_load slice instead of stacking nav_load + ticks in one step.
+            return steps::Step::More;
         }
         e.sync_audio_project();
         let paused = e.swarm.pause_dispatch();
         text_world::adopt_relayouts();
         e.models.refresh_anim_env(&e.library, &e.world, e.world_generation);
         e.last_advance = Instant::now();
-        let slice_start = Instant::now();
         let mut ran_slice = 0u64;
         {
             let _z = profile::zone("sim");
@@ -8285,5 +8295,61 @@ mod tests {
         assert_eq!(json2.get("queued").and_then(Json::as_u64), Some(25));
         assert_eq!(e_sliced.clock.queued(), 25);
         assert_eq!(e_sliced.clock.until_next(), Duration::ZERO, "paused clock with queued steps must wake immediately");
+    }
+
+    /// Clean Blind E2E #3 P1 #10: both `TimeStepJob` and `advance_clock_for_frame` (paused AND
+    /// live unpaused) check wall-clock elapsed time after every single tick and yield immediately
+    /// once the slice budget is exceeded, never accumulating multiple heavy ticks into a stall.
+    #[test]
+    fn time_step_job_and_advance_clock_for_frame_bound_heavy_ticks_tightly() {
+        assert_eq!(TIME_STEP_SLICE, Duration::from_millis(6), "TIME_STEP_SLICE must stay 6 ms");
+        assert_eq!(FRAME_TICK_SLICE, Duration::from_millis(8), "FRAME_TICK_SLICE must stay 8 ms");
+
+        let Some(mut e) = crate::workers::charge_tests::engine() else { return };
+
+        // 1. TimeStepJob checks wall-clock elapsed time after every single tick and yields
+        // immediately once `slice_budget` is exceeded (Duration::ZERO simulates a single tick
+        // exceeding its slice without sleeping).
+        e.clock.set_paused(true);
+        let (reply, _answer) = jobs::channel();
+        let mut job = TimeStepJob {
+            due: 10,
+            ran: 0,
+            remaining: 10,
+            excess: 0,
+            stopped_by_game: false,
+            finished: false,
+            slice_budget: Duration::ZERO,
+        };
+        let step1 = steps::StepJob::step(&mut job, &mut e, &reply);
+        assert!(matches!(step1, steps::Step::More), "must yield after 1 over-budget tick");
+        assert_eq!(job.ran, 1, "TimeStepJob must not accumulate multiple over-budget ticks in one slice");
+        assert_eq!(job.remaining, 9);
+
+        // 2. advance_clock_budgeted (used by advance_clock_for_frame with FRAME_TICK_SLICE) while
+        // UNPAUSED with 8 due catch-up ticks yields after 1 tick once the wall-clock budget is
+        // exceeded, and drops excess catch-up time so the next immediate frame does not spiral.
+        e.clock.set_paused(false);
+        let tick_before = e.clock.tick();
+        e.last_advance = Instant::now().checked_sub(Duration::from_secs(5)).unwrap_or_else(Instant::now);
+        e.advance_clock_budgeted(Some(Duration::ZERO));
+        assert_eq!(
+            e.clock.tick() - tick_before,
+            1,
+            "unpaused budgeted advance must stop after 1 tick once the wall-clock budget is exceeded"
+        );
+        // Immediate follow-up frame must see zero leftover catch-up ticks (no death spiral).
+        let tick_after = e.clock.tick();
+        e.advance_clock_for_frame();
+        assert_eq!(e.clock.tick(), tick_after, "excess catch-up time must be dropped after budgeted early exit");
+
+        // 3. advance_clock_budgeted while PAUSED with 10 queued stepped ticks yields after 1 tick
+        // once the wall-clock budget is exceeded and keeps the remaining 9 queued without dropping them.
+        e.clock.set_paused(true);
+        e.clock.step(10);
+        let tick_paused = e.clock.tick();
+        e.advance_clock_budgeted(Some(Duration::ZERO));
+        assert_eq!(e.clock.tick() - tick_paused, 1, "paused budgeted advance must stop after 1 over-budget tick");
+        assert_eq!(e.clock.queued(), 9, "remaining paused stepped ticks must stay queued");
     }
 }

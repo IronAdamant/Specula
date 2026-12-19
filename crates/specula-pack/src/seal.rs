@@ -113,6 +113,113 @@ pub fn seal_pack(pack_path: &Path) -> Result<SealStatus, PackError> {
 
 /// Compute an OS SHA-256 seal for in-memory `.spak` bytes after validating header and TOC.
 pub fn seal_bytes(bytes: &[u8]) -> Result<SealStatus, PackError> {
+    let header = validate_pack_bytes(bytes)?;
+    match digest::sha256(bytes) {
+        Ok(raw) => Ok(SealStatus::Verified(PackSeal {
+            sha256_hex: digest::hex(&raw),
+            byte_len: bytes.len() as u64,
+            entry_count: header.entry_count,
+            toc_crc32: header.toc_crc32,
+        })),
+        Err(e) if e.code == "unsupported" => Ok(SealStatus::UnsupportedPlatform),
+        Err(e) => Err(PackError::SealFailed {
+            os_err_code: e.code,
+            message: e.message,
+            os_code: e.os_code,
+        }),
+    }
+}
+
+/// Verify the `.spak` file at `pack_path` against `expected_sha256_hex` using OS SHA-256.
+///
+/// Follows authenticate-then-parse: enforces [`MAX_SEAL_BYTES`] from a single open handle,
+/// compares OS SHA-256 against `expected_sha256_hex` first (reporting [`SealStatus::Mismatch`]
+/// for any tampered header, payload, or TOC byte without trusting tampered structure), and only
+/// parses the SPAK header and TOC after the cryptographic seal matches (or when OS SHA-256 is
+/// unsupported on this platform).
+pub fn verify_seal(pack_path: &Path, expected_sha256_hex: &str) -> Result<SealStatus, PackError> {
+    validate_sha256_hex(expected_sha256_hex)?;
+    let bytes = read_bounded_pack_bytes(pack_path)?;
+    verify_seal_bytes(&bytes, expected_sha256_hex)
+}
+
+/// Verify `pack_path` against `expected_sha256_hex` and open a [`PackReader`] backed by those
+/// exact verified bytes, eliminating TOCTOU races between verification and opening.
+///
+/// Follows authenticate-then-parse: compares OS SHA-256 against `expected_sha256_hex` before
+/// parsing header/TOC so any tampered byte (header, payload, or TOC) returns
+/// `Ok((SealStatus::Mismatch { .. }, None))`. Returns `Ok((SealStatus::Verified(seal), Some(reader)))`
+/// only when OS SHA-256 matches and the SPAK header and TOC validate cleanly. On `Mismatch` or
+/// `UnsupportedPlatform`, returns `None` for the reader.
+pub fn verify_and_open(
+    pack_path: &Path,
+    expected_sha256_hex: &str,
+) -> Result<(SealStatus, Option<PackReader>), PackError> {
+    validate_sha256_hex(expected_sha256_hex)?;
+    let bytes = read_bounded_pack_bytes(pack_path)?;
+    let expected = expected_sha256_hex.to_ascii_lowercase();
+    match digest::sha256(&bytes) {
+        Ok(raw) => {
+            let actual = digest::hex(&raw);
+            if actual != expected {
+                return Ok((SealStatus::Mismatch { expected, actual }, None));
+            }
+            let byte_len = bytes.len() as u64;
+            let reader = PackReader::from_bytes(bytes)?;
+            let header = *reader.header();
+            Ok((
+                SealStatus::Verified(PackSeal {
+                    sha256_hex: actual,
+                    byte_len,
+                    entry_count: header.entry_count,
+                    toc_crc32: header.toc_crc32,
+                }),
+                Some(reader),
+            ))
+        }
+        Err(e) if e.code == "unsupported" => {
+            let _ = validate_pack_bytes(&bytes)?;
+            Ok((SealStatus::UnsupportedPlatform, None))
+        }
+        Err(e) => Err(PackError::SealFailed {
+            os_err_code: e.code,
+            message: e.message,
+            os_code: e.os_code,
+        }),
+    }
+}
+
+/// Verify in-memory `.spak` bytes against `expected_sha256_hex` using OS SHA-256.
+pub fn verify_seal_bytes(bytes: &[u8], expected_sha256_hex: &str) -> Result<SealStatus, PackError> {
+    validate_sha256_hex(expected_sha256_hex)?;
+    let expected = expected_sha256_hex.to_ascii_lowercase();
+    match digest::sha256(bytes) {
+        Ok(raw) => {
+            let actual = digest::hex(&raw);
+            if actual != expected {
+                return Ok(SealStatus::Mismatch { expected, actual });
+            }
+            let header = validate_pack_bytes(bytes)?;
+            Ok(SealStatus::Verified(PackSeal {
+                sha256_hex: actual,
+                byte_len: bytes.len() as u64,
+                entry_count: header.entry_count,
+                toc_crc32: header.toc_crc32,
+            }))
+        }
+        Err(e) if e.code == "unsupported" => {
+            let _ = validate_pack_bytes(bytes)?;
+            Ok(SealStatus::UnsupportedPlatform)
+        }
+        Err(e) => Err(PackError::SealFailed {
+            os_err_code: e.code,
+            message: e.message,
+            os_code: e.os_code,
+        }),
+    }
+}
+
+fn validate_pack_bytes(bytes: &[u8]) -> Result<PackHeader, PackError> {
     let header = PackHeader::decode(bytes, bytes.len() as u64)?;
     let toc_start = usize::try_from(header.toc_offset).map_err(|_| PackError::InvalidTocBounds {
         toc_offset: header.toc_offset,
@@ -135,67 +242,21 @@ pub fn seal_bytes(bytes: &[u8]) -> Result<SealStatus, PackError> {
         file_len: bytes.len() as u64,
     })?;
     let _entries = decode_toc(&header, toc_slice)?;
-    match digest::sha256(bytes) {
-        Ok(raw) => Ok(SealStatus::Verified(PackSeal {
-            sha256_hex: digest::hex(&raw),
-            byte_len: bytes.len() as u64,
-            entry_count: header.entry_count,
-            toc_crc32: header.toc_crc32,
-        })),
-        Err(e) if e.code == "unsupported" => Ok(SealStatus::UnsupportedPlatform),
-        Err(e) => Err(PackError::SealFailed {
-            os_err_code: e.code,
-            message: e.message,
-            os_code: e.os_code,
-        }),
-    }
+    Ok(header)
 }
 
-/// Verify the `.spak` file at `pack_path` against `expected_sha256_hex` using OS SHA-256.
-pub fn verify_seal(pack_path: &Path, expected_sha256_hex: &str) -> Result<SealStatus, PackError> {
-    validate_sha256_hex(expected_sha256_hex)?;
-    let bytes = read_validated_pack_bytes(pack_path)?;
-    verify_seal_bytes(&bytes, expected_sha256_hex)
-}
-
-/// Verify `pack_path` against `expected_sha256_hex` and open a [`PackReader`] backed by those
-/// exact verified bytes, eliminating TOCTOU races between verification and opening.
-///
-/// Returns `Ok((SealStatus::Verified(seal), Some(reader)))` only when OS SHA-256 verification
-/// succeeds and matches `expected_sha256_hex`. On `Mismatch` or `UnsupportedPlatform`, returns
-/// `None` for the reader.
-pub fn verify_and_open(
-    pack_path: &Path,
-    expected_sha256_hex: &str,
-) -> Result<(SealStatus, Option<PackReader>), PackError> {
-    validate_sha256_hex(expected_sha256_hex)?;
-    let bytes = read_validated_pack_bytes(pack_path)?;
-    let status = verify_seal_bytes(&bytes, expected_sha256_hex)?;
-    if matches!(status, SealStatus::Verified(_)) {
-        let reader = PackReader::from_bytes(bytes)?;
-        Ok((status, Some(reader)))
-    } else {
-        Ok((status, None))
+fn read_bounded_pack_bytes(pack_path: &Path) -> Result<Vec<u8>, PackError> {
+    let mut file = File::open(pack_path).map_err(|e| PackError::io(Some(pack_path), e))?;
+    let file_len = file
+        .metadata()
+        .map_err(|e| PackError::io(Some(pack_path), e))?
+        .len();
+    if file_len > MAX_SEAL_BYTES {
+        return Err(PackError::InvalidHeader {
+            reason: format!("pack file length {file_len} exceeds seal cap {MAX_SEAL_BYTES}"),
+        });
     }
-}
-
-/// Verify in-memory `.spak` bytes against `expected_sha256_hex` using OS SHA-256.
-pub fn verify_seal_bytes(bytes: &[u8], expected_sha256_hex: &str) -> Result<SealStatus, PackError> {
-    validate_sha256_hex(expected_sha256_hex)?;
-    let expected = expected_sha256_hex.to_ascii_lowercase();
-    match seal_bytes(bytes)? {
-        SealStatus::Verified(seal) => {
-            if seal.sha256_hex == expected {
-                Ok(SealStatus::Verified(seal))
-            } else {
-                Ok(SealStatus::Mismatch {
-                    expected,
-                    actual: seal.sha256_hex,
-                })
-            }
-        }
-        other => Ok(other),
-    }
+    read_exact_file_bytes(&mut file, pack_path, file_len)
 }
 
 fn read_validated_pack_bytes(pack_path: &Path) -> Result<Vec<u8>, PackError> {
@@ -234,12 +295,16 @@ fn read_validated_pack_bytes(pack_path: &Path) -> Result<Vec<u8>, PackError> {
 
     file.seek(SeekFrom::Start(0))
         .map_err(|e| PackError::io(Some(pack_path), e))?;
+    read_exact_file_bytes(&mut file, pack_path, file_len)
+}
+
+fn read_exact_file_bytes(file: &mut File, pack_path: &Path, file_len: u64) -> Result<Vec<u8>, PackError> {
     let expected_len = usize::try_from(file_len).map_err(|_| PackError::InvalidHeader {
         reason: format!("pack file length {file_len} exceeds addressable memory"),
     })?;
     let mut out = Vec::with_capacity(expected_len);
     let mut chunk = [0u8; 64 * 1024];
-    let mut limited = (&mut file).take(file_len.saturating_add(1));
+    let mut limited = file.take(file_len.saturating_add(1));
     loop {
         let n = limited
             .read(&mut chunk)

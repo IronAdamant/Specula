@@ -110,6 +110,9 @@ pub(crate) fn store_use(command: &crate::tools::Command) -> StoreUse {
         C::Review(crate::review_tools::ReviewCall::Decide { .. } | crate::review_tools::ReviewCall::DecidePrep { .. }) => Held,
         // elementa_info names the store's elements.json (`Elementa::info_json`).
         C::Elementa(crate::elementa_tools::ElementaCall::Info { .. }) => Held,
+        // anim_check and ragdoll_info(checks: true) read style.toml via Engine::motion_rules.
+        C::Anim(crate::anim_tools::AnimCall::Check { .. })
+        | C::Physics(crate::physics_tools::PhysicsCall::Ragdoll(crate::ragdoll_tools::RagdollCall::Info { checks: true, .. })) => Held,
         // Shader listing, shader check (snapshots `World::files` for `use` imports), and non-reset reload read project `assets/shaders/*.spesh`.
         C::Shader(crate::shader_tools::ShaderCall::List { .. })
         | C::Shader(crate::shader_tools::ShaderCall::Check { .. }) => Held,

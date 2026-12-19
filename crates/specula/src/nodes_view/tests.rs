@@ -56,18 +56,21 @@ fn the_tool_is_declared_routed_and_bounded() {
 fn the_median_man_is_answered_as_vinculum_places_him() {
     let (_, nodes) = median_man();
     let j = answer(nodes, &ask(r#"{"response_format": "detailed"}"#), Fault::None);
-    // The counts are vinculum's (its own test: 329 listed, 24 buried, 177 flagged).
-    assert_eq!((n(&j, &["counts", "listed"]), n(&j, &["counts", "buried"]), n(&j, &["counts", "flagged"])), (329, 24, 177), "{}", j.get("counts").unwrap());
+    // The recipe omits `build`, so since Form Mend's leaner default human build (owner ruling
+    // 2026-12-17: DEFAULT_HUMAN_BUILD = -1.2 SD) four station rays that are buried on the heavier
+    // ANSUR II mean (`Body::typical`: 329 listed, 24 buried, 177 flagged) sit unburied and listed:
+    // 333 listed, 20 buried, 177 flagged (333 + 20 == 329 + 24 == 353 total).
+    assert_eq!((n(&j, &["counts", "listed"]), n(&j, &["counts", "buried"]), n(&j, &["counts", "flagged"])), (333, 20, 177), "{}", j.get("counts").unwrap());
     assert_eq!(n(&j, &["counts", "listed"]) as usize, nodes.nodes.len());
     assert_eq!(list(&j, "buried").len(), nodes.buried.len());
     // The ceiling: 256 shown, the rest counted, and by bone.
     assert_eq!(list(&j, "nodes").len(), MAX_NODES);
-    assert_eq!(n(&j, &["cut", "nodes"]) as usize, 329 - MAX_NODES);
+    assert_eq!(n(&j, &["cut", "nodes"]) as usize, 333 - MAX_NODES);
     let by: u64 = match j.get("cut").unwrap().get("nodes_by_bone").unwrap() {
         Json::Obj(pairs) => pairs.iter().map(|(_, v)| v.as_u64().unwrap()).sum(),
         other => panic!("{other}"),
     };
-    assert_eq!(by as usize, 329 - MAX_NODES);
+    assert_eq!(by as usize, 333 - MAX_NODES);
     // Every link from the data, both ends placed; one of each kind exists.
     let all = links(nodes, Fault::None);
     check_links(nodes, &all).unwrap();

@@ -214,8 +214,10 @@ fn a_recipes_format_is_one_short_answer_and_pointed_at() {
     let text = whole.to_string();
     assert!(text.len() <= specula_model::SCHEMA_FIRST_BYTES, "{} bytes", text.len());
     // What a cold agent has to guess without it: a part's name, where a shape goes, how a part
-    // is turned, and that a build reports whether a model is closed.
-    for needs in ["the part's name (required)", "\"shape\"", "rotate: deg", "closure", "\"example\"", "formae_list"] {
+    // is turned, how to build/picture it, and the shape library (model_build's description below
+    // tells the agent about closure; schema.rs trimmed "closure" from the first answer in Wave B
+    // to preserve SCHEMA_FIRST_HEADROOM).
+    for needs in ["the part's name (required)", "\"shape\"", "rotate: deg", "model_build", "\"example\"", "formae_list"] {
         assert!(text.contains(needs), "the first answer does not say {needs:?}: {text}");
     }
     // One thing, field by field; and a wrong name answers with the right ones.

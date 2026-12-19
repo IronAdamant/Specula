@@ -7,7 +7,7 @@
 //! of the source shows that they call it, where, and that the window's input is cleared in the
 //! pass it says so. This test reads `crates/specula/src/lib.rs` and fails unless:
 //! - in `fn run_windowed` and in `fn run_headless`, `self.start_pass()` occurs once, and every
-//!   `self.advance_clock()` of the same body comes after it (there is at least one);
+//!   `self.advance_clock*(` call of the same body comes after it (there is at least one);
 //! - in `fn run_windowed`, it is bound by `let NAME = self.start_pass();` and the call
 //!   `self.game_frame(...)` (once) gives `NAME` as its last argument;
 //! - `fn game_frame` takes `held: bool` (not `_held`), and its body calls
@@ -53,6 +53,20 @@ fn places(text: &str, pat: &str) -> Vec<usize> {
     text.match_indices(pat).map(|(i, _)| i).collect()
 }
 
+/// Every `self.advance_clock*(` call site in `text` (covers `advance_clock()`,
+/// `advance_clock_for_frame()`, `advance_clock_budgeted(`, etc.).
+fn clock_places(text: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (i, _) in text.match_indices("self.advance_clock") {
+        let rest = &text[i + "self.advance_clock".len()..];
+        let name_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+        if rest[name_end..].starts_with('(') {
+            out.push(i);
+        }
+    }
+    out
+}
+
 /// What breaks the order in `src` (a `lib.rs`), one line each.
 fn check(src: &str) -> Vec<String> {
     let mut bad = Vec::new();
@@ -62,16 +76,16 @@ fn check(src: &str) -> Vec<String> {
             continue;
         };
         let pass = places(&b, "self.start_pass()");
-        let clock = places(&b, "self.advance_clock()");
+        let clock = clock_places(&b);
         if pass.len() != 1 {
             bad.push(format!("fn {lp}: self.start_pass() occurs {} times, not once", pass.len()));
             continue;
         }
         if clock.is_empty() {
-            bad.push(format!("fn {lp}: no self.advance_clock() (did the clock's call move?)"));
+            bad.push(format!("fn {lp}: no self.advance_clock*() call (did the clock's call move?)"));
         }
         if let Some(c) = clock.iter().find(|c| **c < pass[0]) {
-            bad.push(format!("fn {lp}: self.advance_clock() at byte {c} of its body comes before self.start_pass() (byte {})", pass[0]));
+            bad.push(format!("fn {lp}: self.advance_clock*() at byte {c} of its body comes before self.start_pass() (byte {})", pass[0]));
         }
         if lp == "run_windowed" {
             let line = b[..pass[0]].rsplit('\n').next().unwrap_or("").trim();
@@ -137,23 +151,24 @@ fn the_guard_sees_each_break() {
     }
     fn run_windowed(&mut self) {
         loop {
-            // self.advance_clock() in a comment is not a call
+            // self.advance_clock_for_frame() in a comment is not a call
             let held = self.start_pass();
-            self.advance_clock();
+            self.advance_clock_for_frame();
             self.game_frame(size, held);
         }
     }
     fn run_headless(&mut self) {
         loop {
             self.start_pass();
-            self.advance_clock();
+            self.advance_clock_for_frame();
         }
     }
 ";
     assert!(check(good).is_empty(), "{:?}", check(good));
     let broken = [
         ("the call removed from run_headless", good.replacen("            self.start_pass();\n", "", 1)),
-        ("moved after advance_clock in run_windowed", good.replacen("            let held = self.start_pass();\n            self.advance_clock();\n", "            self.advance_clock();\n            let held = self.start_pass();\n", 1)),
+        ("moved after advance_clock_for_frame in run_windowed", good.replacen("            let held = self.start_pass();\n            self.advance_clock_for_frame();\n", "            self.advance_clock_for_frame();\n            let held = self.start_pass();\n", 1)),
+        ("advance_clock before start_pass in run_headless", good.replacen("            self.start_pass();\n            self.advance_clock_for_frame();\n", "            self.advance_clock();\n            self.start_pass();\n", 1)),
         ("the clearing moved before launch_frame", good.replacen("        let start = self.launch_frame(size);\n        self.hold_window_input(held);\n", "        self.hold_window_input(held);\n        let start = self.launch_frame(size);\n", 1)),
         ("the clearing after review_frame", good.replacen("        self.hold_window_input(held);\n        let modal = self.review_frame(size) || start;\n", "        let modal = self.review_frame(size) || start;\n        self.hold_window_input(held);\n", 1)),
         ("game_frame not given the hold", good.replacen("self.game_frame(size, held)", "self.game_frame(size, false)", 1)),

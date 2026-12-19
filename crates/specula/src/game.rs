@@ -842,6 +842,12 @@ impl Clock {
         self.steps = 0;
     }
 
+    /// Drops accumulated un-stepped real-time nanoseconds (called when a live frame exceeds its
+    /// per-frame tick wall-clock budget so heavy ticks never spiral into catch-up stalls).
+    pub fn drop_pending(&mut self) {
+        self.pending_ns = 0;
+    }
+
     /// Adds real time; returns how many ticks to run now.
     pub fn advance(&mut self, real: Duration) -> u64 {
         if self.paused {

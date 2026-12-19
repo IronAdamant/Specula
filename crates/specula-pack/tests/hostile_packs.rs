@@ -595,7 +595,7 @@ fn seal_bytes_validates_toc_and_verify_and_open_avoids_toctou() {
     let sealed = seal_bytes(&valid_bytes).unwrap();
     if let SealStatus::Verified(seal) = sealed {
         let (status, reader) = verify_and_open(&tmp, &seal.sha256_hex).unwrap();
-        assert_eq!(status, SealStatus::Verified(seal));
+        assert_eq!(status, SealStatus::Verified(seal.clone()));
         let reader = reader.expect("verified reader");
         assert_eq!(reader.read_bytes("a.json").unwrap(), b"{\"x\":1}");
 
@@ -604,6 +604,16 @@ fn seal_bytes_validates_toc_and_verify_and_open_avoids_toctou() {
         let (bad_status, no_reader) = verify_and_open(&tmp, &wrong).unwrap();
         assert!(matches!(bad_status, SealStatus::Mismatch { .. }));
         assert!(no_reader.is_none());
+
+        // Tampering ANY byte (including the TOC tail) reports SealStatus::Mismatch first
+        // (authenticate-then-parse) rather than leaking TOC parse errors on untrusted bytes.
+        let mut tampered_toc = valid_bytes.clone();
+        let tail = tampered_toc.len() - 1;
+        tampered_toc[tail] ^= 0x01;
+        std::fs::write(&tmp, &tampered_toc).unwrap();
+        let (toc_tamper_status, toc_no_reader) = verify_and_open(&tmp, &seal.sha256_hex).unwrap();
+        assert!(matches!(toc_tamper_status, SealStatus::Mismatch { .. }), "got {toc_tamper_status:?}");
+        assert!(toc_no_reader.is_none());
     }
     let _ = std::fs::remove_file(&tmp);
 }

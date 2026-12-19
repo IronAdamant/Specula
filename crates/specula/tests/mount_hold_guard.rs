@@ -58,6 +58,7 @@ struct Place {
 }
 
 const PLACES: &[Place] = &[
+    Place { file: "anim_tools.rs", counts: &[(".files()", 1)], class: Held("motion_rules reads style.toml from World::files; reached from anim_check and ragdoll_info(checks: true), both held by store_use") },
     Place { file: "asset_scan.rs", counts: &[(".files()", 1)], class: Own("assets_written: the texts a store write just made reach the model library; called after a held call's or the landing's write") },
     Place { file: "disk_tools.rs", counts: &[(".files()", 1), (".files_revision()", 1)], class: Figure("disk_pump: the store's size for the disk budget and what it must never prune; a smaller store during a mount only delays a prune") },
     Place { file: "effectus.rs", counts: &[(".files()", 3), (".files_revision()", 2)], class: AfterStart("Effects::current (vfx::Library::sync, write_policy::publish_effects) caches by files_revision and re-reads once a mount lands; effects_for (vfx::write_rules) runs only inside write_policy commits, which are held/refused while a mount lands") },
@@ -71,7 +72,7 @@ const PLACES: &[Place] = &[
     Place { file: "review_engine.rs", counts: &[(".undo(", 1)], class: Held("review_decide's revert: Command::Review(Decide) is held") },
     Place { file: "sprite_bake/job.rs", counts: &[("project_call(", 1)], class: Held("its commit, through project_call on the engine thread: held in project_deferred") },
     Place { file: "swarm_engine.rs", counts: &[(".files()", 1)], class: Held("task_post's rail check: task_post with a rail is held") },
-    Place { file: "taste.rs", counts: &[(".files()", 14), (".files_revision()", 1), (".project_put(", 4), (".project_put_all(", 6), (".project_remove(", 1)], class: Held("the taste tools and review_decide prep are held; their writes through project_put* / project_commit_batch are refused mount_landing besides") },
+    Place { file: "taste.rs", counts: &[(".files()", 15), (".files_revision()", 1), (".project_put(", 4), (".project_put_all(", 6), (".project_remove(", 1)], class: Held("the taste tools (including taste_offload_ledger_pick's recipe read) and review_decide prep are held; their writes through project_put* / project_commit_batch are refused mount_landing besides") },
     Place { file: "timeline.rs", counts: &[(".files()", 2)], class: Kept("timeline_load: an agent's timeline tools are calls and are held by store_use; a hosted game's requests made while the start reads are kept and served by the release, before tick 1") },
     Place { file: "timeline_tools.rs", counts: &[(".files()", 2)], class: Held("the timeline tools are held") },
     Place { file: "world.rs", counts: &[("adopt_files(", 1), ("files_snapshot(", 1), ("lend_files(", 1), (".put_file_raw(", 2), ("return_files(", 1), ("take_files(", 1)], class: Own("the world's own store: its accessors, apply and rollback of journal entries") },
