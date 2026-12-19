@@ -138,7 +138,7 @@ impl fmt::Display for DnaError {
 
 impl std::error::Error for DnaError {}
 
-/// Optional locked skin and iris pigment colours (lowercase `#rrggbb`).
+/// Optional locked skin and iris pigment colours (lowercase `#rrggbb` or a `style.json` palette token).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DnaPigment {
     pub skin: Option<String>,
@@ -405,12 +405,31 @@ fn finite_in(v: &Json, path: &str, lo: f64, hi: f64) -> Result<f64, DnaError> {
     Ok(x)
 }
 
-fn normalize_hex6(s: &str, path: &str) -> Result<String, DnaError> {
-    let raw = s.strip_prefix('#').unwrap_or("");
-    if raw.len() != 6 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(DnaError::new(path, "invalid_color", format!("'{path}' must be \"#rrggbb\" (got '{s}')")));
+fn normalize_pigment(s: &str, path: &str) -> Result<String, DnaError> {
+    if let Some(raw) = s.strip_prefix('#') {
+        if raw.len() != 6 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(DnaError::new(
+                path,
+                "invalid_color",
+                format!("'{path}' must be \"#rrggbb\" or a lowercase style.json palette token ([a-z0-9_-]{{1..={MAX_ID_LEN}}}), got '{s}'"),
+            ));
+        }
+        return Ok(format!("#{}", raw.to_ascii_lowercase()));
     }
-    Ok(format!("#{}", raw.to_ascii_lowercase()))
+    let bytes = s.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > MAX_ID_LEN
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    {
+        return Err(DnaError::new(
+            path,
+            "invalid_color",
+            format!("'{path}' must be \"#rrggbb\" or a lowercase style.json palette token ([a-z0-9_-]{{1..={MAX_ID_LEN}}}), got '{s}'"),
+        ));
+    }
+    Ok(s.to_owned())
 }
 
 fn parse_sex(s: &str) -> Option<Sex> {
@@ -757,15 +776,19 @@ impl CharacterDna {
                 let skin = match pv.get("skin") {
                     None | Some(Json::Null) => None,
                     Some(sv) => {
-                        let s = sv.as_str().ok_or_else(|| DnaError::new("locked.pigment.skin", "wrong_type", "skin must be \"#rrggbb\""))?;
-                        Some(normalize_hex6(s, "locked.pigment.skin")?)
+                        let s = sv.as_str().ok_or_else(|| {
+                            DnaError::new("locked.pigment.skin", "wrong_type", "skin must be \"#rrggbb\" or a palette token string")
+                        })?;
+                        Some(normalize_pigment(s, "locked.pigment.skin")?)
                     }
                 };
                 let iris = match pv.get("iris") {
                     None | Some(Json::Null) => None,
                     Some(iv) => {
-                        let s = iv.as_str().ok_or_else(|| DnaError::new("locked.pigment.iris", "wrong_type", "iris must be \"#rrggbb\""))?;
-                        Some(normalize_hex6(s, "locked.pigment.iris")?)
+                        let s = iv.as_str().ok_or_else(|| {
+                            DnaError::new("locked.pigment.iris", "wrong_type", "iris must be \"#rrggbb\" or a palette token string")
+                        })?;
+                        Some(normalize_pigment(s, "locked.pigment.iris")?)
                     }
                 };
                 if skin.is_none() && iris.is_none() {
@@ -1052,7 +1075,7 @@ impl CharacterDna {
                 cobj.iter()
                     .find(|(k, _)| k == key)
                     .and_then(|(_, v)| v.as_str())
-                    .and_then(|s| normalize_hex6(s, key).ok())
+                    .and_then(|s| normalize_pigment(s, key).ok())
             };
             let skin = pick("skin");
             let iris = pick("iris");
@@ -1548,12 +1571,23 @@ fn check_pigment(
         ("iris", locked_pigment.iris.as_deref(), facts.recipe_pigment.iris.as_deref()),
     ];
     for (slot, want_opt, got_opt) in slots {
-        let Some(want_hex) = want_opt else { continue };
-        let Some(want_rgb) = parse_hex(want_hex) else { continue };
+        let Some(want_raw) = want_opt else { continue };
+        let want_rgb = parse_hex(want_raw).or_else(|| resolve_color(want_raw));
+        let Some(want_rgb) = want_rgb else {
+            worst = worst.max(fail_de);
+            unresolved.push(format!("locked {slot}='{want_raw}'"));
+            rows.push(Json::obj([
+                ("slot", Json::from(slot)),
+                ("expected", Json::from(want_raw)),
+                ("actual", got_opt.map_or(Json::Null, Json::from)),
+                ("delta_e", Json::from(quantize6(fail_de))),
+            ]));
+            continue;
+        };
         let got_rgb = got_opt.and_then(|g| parse_hex(g).or_else(|| resolve_color(g)));
         match got_rgb {
             Some(rgb) => {
-                let raw_de = if rgb.iter().all(|c| c.is_finite()) {
+                let raw_de = if want_rgb.iter().all(|c| c.is_finite()) && rgb.iter().all(|c| c.is_finite()) {
                     delta_e_dmath(want_rgb, rgb)
                 } else {
                     fail_de
@@ -1562,7 +1596,7 @@ fn check_pigment(
                 worst = worst.max(de);
                 rows.push(Json::obj([
                     ("slot", Json::from(slot)),
-                    ("expected", Json::from(want_hex)),
+                    ("expected", Json::from(want_raw)),
                     ("actual", Json::from(got_opt.unwrap_or(""))),
                     ("delta_e", Json::from(quantize6(de))),
                 ]));
@@ -1581,7 +1615,7 @@ fn check_pigment(
                 };
                 rows.push(Json::obj([
                     ("slot", Json::from(slot)),
-                    ("expected", Json::from(want_hex)),
+                    ("expected", Json::from(want_raw)),
                     ("actual", actual_val),
                     ("delta_e", Json::from(quantize6(fail_de))),
                 ]));
@@ -1720,7 +1754,10 @@ mod tests {
             (r#"{"format":"specula.character_dna.v1","id":"../evil","anchor_age_years":30,"sex":"female","locked":{"stature_m":1.6}}"#, "invalid_id"),
             (r#"{"format":"specula.character_dna.v1","id":"a","anchor_age_years":30,"sex":"other","locked":{"stature_m":1.6}}"#, "unknown_value"),
             (r#"{"format":"specula.character_dna.v1","id":"a","anchor_age_years":30,"sex":"female","locked":{"stature_m":1.6,"face_overrides":{"bogus.knob":1.0}}}"#, "unknown_override"),
-            (r#"{"format":"specula.character_dna.v1","id":"a","anchor_age_years":30,"sex":"female","locked":{"stature_m":1.6,"pigment":{"skin":"nothex"}}}"#, "invalid_color"),
+            (r##"{"format":"specula.character_dna.v1","id":"a","anchor_age_years":30,"sex":"female","locked":{"stature_m":1.6,"pigment":{"skin":"#xyz"}}}"##, "invalid_color"),
+            (r#"{"format":"specula.character_dna.v1","id":"a","anchor_age_years":30,"sex":"female","locked":{"stature_m":1.6,"pigment":{"skin":"Bad_Caps"}}}"#, "invalid_color"),
+            (r#"{"format":"specula.character_dna.v1","id":"a","anchor_age_years":30,"sex":"female","locked":{"stature_m":1.6,"pigment":{"skin":"has space"}}}"#, "invalid_color"),
+            (r#"{"format":"specula.character_dna.v1","id":"a","anchor_age_years":30,"sex":"female","locked":{"stature_m":1.6,"pigment":{"skin":""}}}"#, "invalid_color"),
             (r#"{"format":"specula.character_dna.v1","id":"a","anchor_age_years":30,"sex":"female","age_curve":"alien","locked":{"stature_m":1.6}}"#, "unknown_value"),
         ] {
             let err = CharacterDna::parse(bad).unwrap_err();
@@ -2022,5 +2059,90 @@ mod tests {
         let bad = check(&drifted, &dna, None, &|c| bible.resolve_color(c));
         let bad_pig = bad.iter().find(|f| f.check == "dna_pigment").expect("dna_pigment");
         assert!(bad_pig.is_error(), "drifted palette colour must fail dna_pigment: {bad_pig:?}");
+    }
+
+    #[test]
+    fn dna_locked_pigment_accepts_palette_tokens_and_matches_named_and_hex_recipes() {
+        let style = Style::parse(
+            r##"{
+                "palette": {
+                    "bone_shadow": "#9c937e",
+                    "grave_glow": "#9cff4f",
+                    "obsidian": "#222026"
+                },
+                "materials": {
+                    "bone": { "color": "#d8cfb8" }
+                }
+            }"##,
+        )
+        .unwrap();
+        let bible = crate::Bible::load(&style, None, "defaults").unwrap();
+        let dna_json = r##"{
+            "format": "specula.character_dna.v1",
+            "id": "oathbreaker_pal",
+            "anchor_age_years": 38,
+            "sex": "male",
+            "style": "realistic",
+            "locked": {
+                "stature_m": 1.88,
+                "pigment": { "skin": "bone_shadow", "iris": "grave_glow" }
+            },
+            "tolerances": { "ratio_abs": 0.025, "color_delta_e": 0.03 }
+        }"##;
+        let dna = CharacterDna::parse(dna_json).expect("palette tokens must parse in locked.pigment");
+        assert_eq!(dna.locked.pigment.as_ref().and_then(|p| p.skin.as_deref()), Some("bone_shadow"));
+        assert_eq!(dna.locked.pigment.as_ref().and_then(|p| p.iris.as_deref()), Some("grave_glow"));
+
+        // canonical_bytes must be deterministic and survive to_json() -> parse() round-trip.
+        let rt = CharacterDna::parse(&dna.to_json().to_pretty()).unwrap();
+        assert_eq!(dna.canonical_bytes(), rt.canonical_bytes());
+
+        // 1. Matches a palette-named recipe.
+        let named_facts = AssetFacts {
+            subject: "oathbreaker".into(),
+            name: "oathbreaker".into(),
+            dna_id: Some("oathbreaker_pal".into()),
+            recipe_pigment: DnaPigment {
+                skin: Some("bone_shadow".into()),
+                iris: Some("grave_glow".into()),
+            },
+            ..AssetFacts::default()
+        };
+        let named_out = check(&named_facts, &dna, None, &|c| bible.resolve_color(c));
+        let named_pig = named_out.iter().find(|f| f.check == "dna_pigment").unwrap();
+        assert!(named_pig.passed && named_pig.value < 1e-6, "palette-named recipe must match: {named_pig:?}");
+
+        // 2. Matches an equivalent #hex recipe.
+        let hex_facts = AssetFacts {
+            subject: "oathbreaker".into(),
+            name: "oathbreaker".into(),
+            dna_id: Some("oathbreaker_pal".into()),
+            recipe_pigment: DnaPigment {
+                skin: Some("#9C937E".into()),
+                iris: Some("#9cff4f".into()),
+            },
+            ..AssetFacts::default()
+        };
+        let hex_out = check(&hex_facts, &dna, None, &|c| bible.resolve_color(c));
+        let hex_pig = hex_out.iter().find(|f| f.check == "dna_pigment").unwrap();
+        assert!(hex_pig.passed && hex_pig.value < 1e-6, "#hex recipe must match locked palette token: {hex_pig:?}");
+
+        // 3. Rejects an unresolved locked palette token (never silently skips!).
+        let missing_dna = CharacterDna::parse(
+            r##"{
+                "format": "specula.character_dna.v1",
+                "id": "oathbreaker_pal",
+                "anchor_age_years": 38,
+                "sex": "male",
+                "locked": {
+                    "stature_m": 1.88,
+                    "pigment": { "skin": "missing_swatch", "iris": "grave_glow" }
+                }
+            }"##,
+        )
+        .unwrap();
+        let unres_out = check(&named_facts, &missing_dna, None, &|c| bible.resolve_color(c));
+        let unres_pig = unres_out.iter().find(|f| f.check == "dna_pigment").unwrap();
+        assert!(unres_pig.is_error(), "unresolved locked palette token must fail closed: {unres_pig:?}");
     }
 }

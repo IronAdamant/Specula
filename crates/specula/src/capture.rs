@@ -988,7 +988,7 @@ impl Engine {
         let (set, mut subjects) = {
             let _z = profile::zone("sight.subjects");
             self.subject_cache.refresh(&self.world, self.world_generation);
-            let set = sight::subject_set(&self.subject_cache, &self.world, &view_proj, w, h, opts.include_ui);
+            let set = sight::subject_set_with_models(&self.subject_cache, &self.world, Some(&self.models), &view_proj, w, h, opts.include_ui);
             let subjects = if project_now { set.project() } else { Vec::new() };
             (std::sync::Arc::new(set), subjects)
         };

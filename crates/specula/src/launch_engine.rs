@@ -36,15 +36,21 @@ pub fn open(dir: &Path, enter: bool) -> Result<Opened, String> {
     if enter {
         std::env::set_current_dir(&path).map_err(|e| format!("--project {}: {e}", path.display()))?;
     }
-    let (marker, note) = match store::read_marker(&path)? {
+    let existing = store::read_marker(&path)?;
+    // Use the marker's named assets subfolder when present; otherwise auto-detect `DIR/assets`
+    // if that directory exists so `--project DIR` without `--assets` mounts `DIR/assets` cleanly
+    // for both `project_*` ("assets/...") and `model_build` ("recipes/...").
+    let assets_rel = existing.as_ref().and_then(|m| m.assets.as_deref()).unwrap_or("assets");
+    let assets_candidate = path.join(assets_rel);
+    let assets = assets_candidate.is_dir().then_some(assets_candidate);
+    let (marker, note) = match existing {
         Some(m) => (m, None),
         None => {
-            let m = Marker { name: store::name_for(&path), assets: None };
+            let m = Marker { name: store::name_for(&path), assets: assets.as_ref().map(|_| "assets".to_owned()) };
             let note = store::write_marker(&path, &m).err().map(|e| format!("{} could not be written ({e}): the folder is opened as a project all the same", path.join(crate::launch_list::MARKER).display()));
             (m, note)
         }
     };
-    let assets = marker.assets.as_ref().map(|a| path.join(a)).filter(|a| a.is_dir());
     Ok(Opened { path, name: marker.name, assets, note })
 }
 
@@ -364,6 +370,22 @@ mod tests {
         // A working directory is a project only when it holds a marker that is one.
         assert!(of_working_directory(&made).is_some());
         assert!(of_working_directory(&plain).is_none() && of_working_directory(&dir).is_none());
+
+        // A folder without a marker that already contains `DIR/assets` auto-detects `DIR/assets`
+        // so `--project DIR` without `--assets` agrees across `project_*` and `model_build`.
+        let with_assets = dir.join("prepopulated");
+        std::fs::create_dir_all(with_assets.join("assets").join("recipes")).unwrap();
+        let o = open(&with_assets, false).unwrap();
+        assert_eq!(o.assets, Some(with_assets.join("assets")));
+        assert_eq!(store::read_marker(&with_assets).unwrap().and_then(|m| m.assets), Some("assets".to_owned()));
+
+        // An existing marker omitting `"assets"` still auto-detects `DIR/assets` when present.
+        let legacy = dir.join("legacy_marker");
+        std::fs::create_dir_all(legacy.join("assets")).unwrap();
+        store::write_marker(&legacy, &Marker { name: "legacy".into(), assets: None }).unwrap();
+        let o = open(&legacy, false).unwrap();
+        assert_eq!(o.assets, Some(legacy.join("assets")));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

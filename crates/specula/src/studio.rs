@@ -3241,5 +3241,29 @@ render_tier = ["gltf_textured"]
             "oathbreaker_sentinel palette names ('bone_shadow', 'grave_glow') must resolve via style.json and pass dna_pigment: {pigment:?}"
         );
         assert!(pigment.value < 1e-6, "exact style.json palette match must yield ΔE ~ 0, got {}", pigment.value);
+
+        // Also prove a .dna.json whose locked.pigment itself uses palette names ("bone_shadow",
+        // "grave_glow") parses cleanly and matches both the palette-named recipe and a #hex recipe.
+        let mut pal_dna = dna.clone();
+        pal_dna.identity_hash = None;
+        pal_dna.locked.pigment = Some(specula_studio::dna::DnaPigment {
+            skin: Some("bone_shadow".into()),
+            iris: Some("grave_glow".into()),
+        });
+        let pal_dna_text = pal_dna.to_json().to_pretty();
+        let pal_dna = specula_studio::dna::CharacterDna::parse(&pal_dna_text).expect("palette locked.pigment must parse");
+        let pal_hash = crate::project_kinds::dna_identity_hash(&pal_dna).ok();
+        let pal_findings = specula_studio::dna::check(&facts, &pal_dna, pal_hash.as_deref(), &|c| bible.resolve_color(c));
+        let pal_pig = pal_findings.iter().find(|f| f.check == "dna_pigment").expect("dna_pigment");
+        assert!(pal_pig.passed && pal_pig.value < 1e-6, "palette locked.pigment vs palette recipe: {pal_pig:?}");
+
+        let mut hex_facts = facts.clone();
+        hex_facts.recipe_pigment = specula_studio::dna::DnaPigment {
+            skin: Some("#9c937e".into()),
+            iris: Some("#9cff4f".into()),
+        };
+        let hex_findings = specula_studio::dna::check(&hex_facts, &pal_dna, pal_hash.as_deref(), &|c| bible.resolve_color(c));
+        let hex_pig = hex_findings.iter().find(|f| f.check == "dna_pigment").expect("dna_pigment");
+        assert!(hex_pig.passed && hex_pig.value < 1e-6, "palette locked.pigment vs #hex recipe: {hex_pig:?}");
     }
 }

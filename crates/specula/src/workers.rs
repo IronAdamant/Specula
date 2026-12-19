@@ -153,6 +153,10 @@ impl Cancel {
         self.0.load(Ordering::Relaxed)
     }
 
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
+    }
+
     fn set(&self) {
         self.0.store(true, Ordering::Relaxed);
     }

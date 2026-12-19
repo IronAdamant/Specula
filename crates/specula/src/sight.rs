@@ -1186,8 +1186,14 @@ pub fn subjects_cached(cache: &SubjectCache, world: &World, view_proj: &Mat4, wi
 /// thread (it reads the world: transient entities, cards); [`SubjectSet::project`] needs nothing
 /// else, so a worker makes the projection (6-8 ms at 20,000 entities on the reference iGPU,
 /// `docs/design/WORKERS.md`).
+struct SubjectItem {
+    base: std::sync::Arc<SubjectBase>,
+    card: Option<[Vec3; 4]>,
+    corners: Option<[Vec3; 8]>,
+}
+
 pub struct SubjectSet {
-    items: Vec<(std::sync::Arc<SubjectBase>, Option<[Vec3; 4]>)>,
+    items: Vec<SubjectItem>,
     view_proj: Mat4,
     width: u32,
     height: u32,
@@ -1196,19 +1202,67 @@ pub struct SubjectSet {
 
 /// [`subjects_cached`] up to the projection (see [`SubjectSet`]).
 pub fn subject_set(cache: &SubjectCache, world: &World, view_proj: &Mat4, width: u32, height: u32, include_ui: bool) -> SubjectSet {
+    subject_set_with_models(cache, world, None, view_proj, width, height, include_ui)
+}
+
+/// Like [`subject_set`], applying active solved `interaction_poses` world transforms (and any
+/// posed model-space bounds recorded by [`GpuModels::draw_model_with_overrides`]) so `Mount`-
+/// and `parent_socket`-bound entities project to where they were actually drawn.
+pub fn subject_set_with_models(
+    cache: &SubjectCache,
+    world: &World,
+    models: Option<&GpuModels>,
+    view_proj: &Mat4,
+    width: u32,
+    height: u32,
+    include_ui: bool,
+) -> SubjectSet {
     let view = specula_gpu::view_2d(&view_proj.to_cols_array(), true);
+    let has_interactions = models.is_some_and(GpuModels::has_interaction_poses);
     let card = |base: &SubjectBase, e: Option<&Entity>| -> Option<[Vec3; 4]> {
         if !base.flat {
             return None;
         }
         e.or_else(|| world.get(base.id)).and_then(|e| e.two_d.as_ref().and_then(|t| crate::two_d::billboard_corners(t, &e.model(), &view)))
     };
-    let mut items: Vec<(std::sync::Arc<SubjectBase>, Option<[Vec3; 4]>)> =
-        cache.entries().iter().filter(|b| b.in_frame(include_ui)).map(|b| (std::sync::Arc::clone(b), card(b, None))).collect();
+    let solved_corners = |base: &SubjectBase, e: Option<&Entity>| -> Option<[Vec3; 8]> {
+        if !has_interactions {
+            return None;
+        }
+        let gm = models?;
+        let ent = e.or_else(|| world.get(base.id))?;
+        let solved_world = gm.interaction_world(base.id, ent.skin_host)?;
+        let (mut lo, mut hi) = ent.local_bounds()?;
+        if let Some((plo, phi)) = gm.posed_bounds(base.id) {
+            lo = lo.min(plo);
+            hi = hi.max(phi);
+        }
+        let mut out = [Vec3::ZERO; 8];
+        for (i, slot) in out.iter_mut().enumerate() {
+            let corner = Vec3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            );
+            *slot = solved_world.transform_point(corner);
+        }
+        Some(out)
+    };
+    let mut items: Vec<SubjectItem> = cache
+        .entries()
+        .iter()
+        .filter(|b| b.in_frame(include_ui))
+        .map(|b| SubjectItem {
+            base: std::sync::Arc::clone(b),
+            card: card(b, None),
+            corners: solved_corners(b, None),
+        })
+        .collect();
     for e in world.transient_entities() {
         if let Some(b) = SubjectBase::of(world, e).filter(|b| b.in_frame(include_ui)) {
             let c = card(&b, Some(e));
-            items.push((std::sync::Arc::new(b), c));
+            let ov = solved_corners(&b, Some(e));
+            items.push(SubjectItem { base: std::sync::Arc::new(b), card: c, corners: ov });
         }
     }
     SubjectSet { items, view_proj: *view_proj, width, height, ortho: view.ortho }
@@ -1223,7 +1277,7 @@ impl SubjectSet {
 
     /// The bases, in the subjects' order (index `i` is the projection's `i`-th subject).
     pub fn bases(&self) -> impl Iterator<Item = &SubjectBase> {
-        self.items.iter().map(|(b, _)| &**b)
+        self.items.iter().map(|it| &*it.base)
     }
 
     pub fn len(&self) -> usize {
@@ -1238,8 +1292,10 @@ impl SubjectSet {
     pub fn project(&self) -> Vec<Subject> {
         self.items
             .iter()
-            .map(|(base, card)| {
-                let (screen, distance) = project_box(&base.corners, *card, &self.view_proj, self.width, self.height, self.ortho);
+            .map(|it| {
+                let base = &it.base;
+                let corners = it.corners.as_ref().unwrap_or(&base.corners);
+                let (screen, distance) = project_box(corners, it.card, &self.view_proj, self.width, self.height, self.ortho);
                 let area = screen.map_or(0, |r| u64::from(r[2]) * u64::from(r[3]));
                 Subject {
                     id: base.id,
@@ -2564,5 +2620,67 @@ mod tests {
         assert!(areas.windows(2).all(|w| w[0] >= w[1]), "largest first: {areas:?}");
         let (everything, none) = most_relevant(&all, 100);
         assert_eq!((everything.len(), none), (31, 0));
+    }
+
+    /// Clean Blind E2E #2 Finding #2: `Mount`-bound (and `parent_socket`-bound) entities elevated
+    /// by `GpuModels::interaction_poses` must have their projected `screen` AABB track the solved
+    /// world transform (plus any posed bounds) so `trace_engine::check_packet` reports zero
+    /// `pixels_outside_projection`.
+    #[test]
+    fn subject_projection_tracks_solved_mount_interaction_transform_without_pixels_outside_projection() {
+        let mut world = World::default();
+        // Rider sits on the ground at y = 0 in raw World state, while the Mount solver elevates it
+        // onto the saddle at y = +2.5 m (and extends limbs forward in +Z via posed_bounds).
+        spawn(&mut world, Shape::Cube, "rider", Vec3::new(0.0, 0.0, 0.0));
+        let rider = world.find_path("/rider").expect("rider entity");
+        let camera = cam(Vec3::new(0.0, 1.5, 10.0), Vec3::new(0.0, 1.5, 0.0), 50.0);
+        let (w, h) = (640, 480);
+        let vp = camera.view_proj(w, h);
+        let mut cache = SubjectCache::default();
+        cache.refresh(&world, 1);
+
+        // Baseline without interaction override projects around y = 0 (lower half of frame).
+        let raw_subj = subject_set(&cache, &world, &vp, w, h, false).project();
+        let raw_box = raw_subj.iter().find(|s| s.id == rider).and_then(|s| s.screen).expect("raw screen");
+
+        // Solved Mount transform elevates the rider to y = +2.5 m and adds posed arm reach.
+        let gm = GpuModels::default();
+        let solved = Mat4::from_trs(Vec3::new(0.0, 2.5, 0.0), specula_core::math::Quat::IDENTITY, Vec3::ONE);
+        gm.set_interaction_pose_for_test(
+            rider,
+            solved,
+            Some((Vec3::new(-0.6, -0.5, -0.5), Vec3::new(0.6, 0.7, 0.8))),
+        );
+        let mut mounted_subj = subject_set_with_models(&cache, &world, Some(&gm), &vp, w, h, false).project();
+        let mounted = mounted_subj.iter_mut().find(|s| s.id == rider).expect("mounted subject");
+        let mounted_box = mounted.screen.expect("mounted screen");
+
+        // Mounted box must move upward on screen (smaller Y in top-left pixel coords) cleanly off raw_box.
+        assert!(
+            mounted_box[1] + mounted_box[3] < raw_box[1],
+            "mounted box {mounted_box:?} must sit strictly above unmounted ground box {raw_box:?}"
+        );
+
+        // Simulate ID-buffer pixels landing inside the elevated mounted pose: check_packet must pass
+        // with zero `pixels_outside_projection` against the mounted projection (and would have failed
+        // against the stale raw projection!).
+        let exact = [mounted_box[0] + 2, mounted_box[1] + 2, mounted_box[2].saturating_sub(4).max(1), mounted_box[3].saturating_sub(4).max(1)];
+        mounted.vis = Some(Visibility {
+            px: Some(u64::from(exact[2]) * u64::from(exact[3]) / 2 + 1),
+            exact: Some(Some(exact)),
+            approx: false,
+            occluded: false,
+            no_pixels: false,
+        });
+        let mounted_json = mounted.full();
+        #[cfg(feature = "agent")]
+        {
+            let problems = crate::trace_engine::check_packet(std::slice::from_ref(&mounted_json), w, h, None);
+            assert!(
+                problems.is_empty(),
+                "mounted subject must have zero packet inconsistencies: {problems:?}"
+            );
+        }
+        let _ = mounted_json;
     }
 }

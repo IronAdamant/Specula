@@ -27,6 +27,10 @@ struct InteractSnapshotActor {
     anim: Option<crate::world::AnimSpec>,
     anim_set: Option<Arc<AnimSet>>,
     scale: f32,
+    /// Uncached model spec + world anim-asset overlay captured on the engine thread (zero I/O)
+    /// so `InteractionCheckJob::run_until` can build its `Model` + `Skeleton` + `landmarks`
+    /// off-thread when the entity has not been rendered/built in `ModelLibrary` yet.
+    pending_model: Option<(crate::world::ModelSpec, Option<crate::anim::AssetSet>)>,
 }
 
 /// Off-engine-thread job for `anim_check { entity, interactions: true, sample_hz, duration_s }`.
@@ -34,6 +38,7 @@ pub(super) struct InteractionCheckJob {
     subject_id: u64,
     subject_path: String,
     actors: Vec<InteractSnapshotActor>,
+    library: Option<Arc<crate::models::SharedLibrary>>,
     sample_hz: f32,
     duration_s: f32,
     t0: f64,
@@ -135,8 +140,10 @@ impl InteractionCheckJob {
             let anim_set = ent.resolved_model().and_then(|rm| lib.anim_set(rm.handle));
             let mut skeleton = anim_set.as_ref().map(|s| s.skeleton.clone());
             let mut landmarks = Vec::new();
+            let mut has_built = false;
             if let Some(rm) = ent.resolved_model() {
                 if let Some(built) = lib.built(rm.handle) {
+                    has_built = true;
                     landmarks = built.model.extras.landmarks.clone();
                     if skeleton.is_none() {
                         skeleton = built
@@ -147,6 +154,14 @@ impl InteractionCheckJob {
                     }
                 }
             }
+            let pending_model = if !has_built {
+                ent.model.as_ref().map(|spec| {
+                    let overlay = lib.anim_assets_for(&spec.recipe).cloned();
+                    (spec.clone(), overlay)
+                })
+            } else {
+                None
+            };
             let facial = e
                 .models
                 .get_facial(id)
@@ -176,6 +191,7 @@ impl InteractionCheckJob {
                 anim: ent.anim.clone(),
                 anim_set,
                 scale: crate::anim::entity_scale(ent),
+                pending_model,
             });
         }
         drop(lib);
@@ -184,6 +200,7 @@ impl InteractionCheckJob {
             subject_id,
             subject_path,
             actors,
+            library: Some(Arc::clone(&e.library)),
             sample_hz,
             duration_s,
             t0,
@@ -192,10 +209,34 @@ impl InteractionCheckJob {
     }
 
     fn run_until(self, cancel: &crate::workers::Cancel) -> ToolOutput {
-        self.run_until_with(|| cancel.is_set())
+        let flag = cancel.flag();
+        self.run_until_with(flag, || cancel.is_set())
     }
 
-    fn run_until_with(self, cancelled: impl Fn() -> bool) -> ToolOutput {
+    fn run_until_with(mut self, cancel_flag: Arc<std::sync::atomic::AtomicBool>, cancelled: impl Fn() -> bool) -> ToolOutput {
+        if cancelled() {
+            return error("cancelled", "the session closed; the interaction checks stopped");
+        }
+        // Build any uncached participant entity off-thread so cold, never-rendered targets
+        // provide their real Skeleton, landmarks and AnimSet instead of failing `missing_target`.
+        if let Some(lib) = self.library.as_ref() {
+            for snap in &mut self.actors {
+                if cancelled() {
+                    return error("cancelled", "the session closed; the interaction checks stopped");
+                }
+                if let Some((spec, anim_assets)) = snap.pending_model.take() {
+                    if let Some(data) = lib.build_for_interaction_check(&spec, anim_assets.as_ref(), &cancel_flag) {
+                        snap.actor.landmarks = data.landmarks;
+                        if snap.actor.skeleton.is_none() {
+                            snap.actor.skeleton = data.skeleton;
+                        }
+                        if snap.anim_set.is_none() {
+                            snap.anim_set = data.anim_set;
+                        }
+                    }
+                }
+            }
+        }
         if cancelled() {
             return error("cancelled", "the session closed; the interaction checks stopped");
         }
@@ -1619,17 +1660,134 @@ mod tests {
             subject_id: 1,
             subject_path: "/zone_a/hero".into(),
             actors: Vec::new(),
+            library: None,
             sample_hz: 240.0,
             duration_s: 10.0,
             t0: 0.0,
             max_checks: 40,
         };
-        let out = job.run_until_with(|| true);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let out = job.run_until_with(cancel, || true);
         assert!(out.is_error);
         let text = out.content.iter().find_map(|c| match c {
             Content::Text(t) => Some(t.as_str()),
             Content::Image { .. } => None,
         }).unwrap();
         assert!(text.contains("cancelled"), "{text}");
+    }
+
+    /// Clean Blind E2E #2 Finding #1: `anim_check { interactions: true }` must not falsely report
+    /// `missing_target` (`gaze_angle_deg: 180`) when a newly spawned target entity's recipe has
+    /// never been rendered or cached in `ModelLibrary` yet.
+    #[test]
+    fn interaction_check_job_builds_cold_uncached_target_off_thread() {
+        let dir = std::env::temp_dir().join(format!(
+            "specula-interact-cold-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("recipes")).unwrap();
+        std::fs::write(
+            dir.join("style.json"),
+            r##"{"style": "cold_test", "materials": {"skin": {"color": "#c9a082"}}}"##,
+        )
+        .unwrap();
+        let human_recipe = r##"{
+            "recipe": 1,
+            "name": "gazer",
+            "category": "character",
+            "rig": {
+                "homo": {
+                    "sex": "female",
+                    "stature": 1.66,
+                    "build": 0.0,
+                    "age": 28,
+                    "expressions_full": true
+                }
+            },
+            "parts": [{
+                "name": "body",
+                "material": "skin",
+                "shape": {
+                    "op": "homo_body",
+                    "sex": "female",
+                    "stature": 1.66,
+                    "build": 0.0,
+                    "age": 28,
+                    "subdiv": 0,
+                    "expressions_full": true,
+                    "colors": { "skin": "#c9a082" }
+                }
+            }]
+        }"##;
+        std::fs::write(dir.join("recipes/gazer.json"), human_recipe).unwrap();
+
+        let shared_lib = Arc::new(crate::models::SharedLibrary::new(crate::models::Library::new(&dir, None)));
+        // Neither actor has ever been built or cached in `shared_lib` (`lib.built(...)` is None).
+        let spec = crate::world::ModelSpec::new("recipes/gazer.json");
+        assert_eq!(shared_lib.lock().counts().1, 0, "library build cache must start completely cold");
+
+        let make_actor = |entity_id: u64, label: &str, t: [f32; 3], interactions: Vec<specula_anim::interact::InteractionContract>| {
+            InteractSnapshotActor {
+                actor: checks::InteractionCheckActor {
+                    entity_id,
+                    label: label.to_owned(),
+                    world_transform: specula_anim::math::Affine {
+                        cols: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                        t,
+                    },
+                    skeleton: None,
+                    landmarks: Vec::new(),
+                    parent_socket: None,
+                    interactions,
+                    facial: None,
+                },
+                anim: None,
+                anim_set: None,
+                scale: 1.0,
+                pending_model: Some((spec.clone(), None)),
+            }
+        };
+
+        let gaze = specula_anim::interact::InteractionContract::Gaze {
+            target_entity: 2,
+            target_landmark: "head.eyes_mid".into(),
+            weight: 1.0,
+            head_share: 0.65,
+            max_head_deg: 65.0,
+            eye_vergence: true,
+        };
+        let job = InteractionCheckJob {
+            subject_id: 1,
+            subject_path: "/hero".into(),
+            actors: vec![
+                make_actor(1, "/hero", [0.0, 0.0, 0.0], vec![gaze]),
+                make_actor(2, "/target", [0.0, 0.0, 2.0], Vec::new()),
+            ],
+            library: Some(Arc::clone(&shared_lib)),
+            sample_hz: 15.0,
+            duration_s: 0.2,
+            t0: 0.0,
+            max_checks: 40,
+        };
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let out = job.run_until_with(cancel, || false);
+        assert!(!out.is_error, "cold interaction check failed: {out:?}");
+        let text = out.content.iter().find_map(|c| match c {
+            Content::Text(t) => Some(t.as_str()),
+            Content::Image { .. } => None,
+        }).expect("text output");
+        let json = Json::parse(text).unwrap();
+        assert_eq!(json.get("passed").and_then(Json::as_bool), Some(true), "cold gaze check must pass: {json}");
+        assert!(!text.contains("missing_target"), "must never emit missing_target on cold cache: {json}");
+        let checks = json.get("checks").and_then(Json::as_array).expect("checks array");
+        assert!(!checks.is_empty(), "expected gaze checks to run: {json}");
+        for c in checks {
+            if c.get("check").and_then(Json::as_str) == Some("gaze_angle_deg") {
+                let deg = c.get("value").and_then(Json::as_f64).unwrap_or(180.0);
+                assert!(deg < 10.0, "cold gaze target must resolve accurately, got {deg} deg: {json}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

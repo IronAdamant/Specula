@@ -3290,15 +3290,26 @@ impl Engine {
     /// simulation's, not the caller's call: commits they make (held input firing as its holder)
     /// aren't counted toward one call, one commit.
     fn advance_clock(&mut self) {
+        self.advance_clock_budgeted(None);
+    }
+
+    /// Like [`Engine::advance_clock`], bounding how long a paused frame drains queued stepped
+    /// ticks so draining excess ticks across frames never stalls a frame past its budget.
+    #[cfg(feature = "agent")]
+    fn advance_clock_for_frame(&mut self) {
+        self.advance_clock_budgeted(Some(QUEUED_STEP_SLICE));
+    }
+
+    fn advance_clock_budgeted(&mut self, paused_budget: Option<Duration>) {
         self.sync_audio_project();
         #[cfg(feature = "agent")]
         let paused = self.swarm.pause_dispatch();
-        self.advance_clock_ticks();
+        self.advance_clock_ticks(paused_budget);
         #[cfg(feature = "agent")]
         self.swarm.resume_dispatch(paused);
     }
 
-    fn advance_clock_ticks(&mut self) {
+    fn advance_clock_ticks(&mut self, paused_budget: Option<Duration>) {
         // CJK re-layouts the font loader finished are taken up here, between frames and calls,
         // so a frame or capture and its sight packet see one layout per text.
         text_world::adopt_relayouts();
@@ -3324,10 +3335,43 @@ impl Engine {
         if self.start_hold.is_some() {
             return;
         }
+        let was_paused = self.clock.paused();
         let ticks = self.clock.advance(now - self.last_advance);
         self.last_advance = now;
+        let slice_start = Instant::now();
+        let mut ran = 0u64;
         let _z = profile::zone("sim");
-        for _ in 0..ticks {
+        for i in 0..ticks {
+            let stopped = self.run_single_tick();
+            ran += 1;
+            if stopped {
+                self.clock.cancel_steps();
+                break;
+            }
+            if was_paused {
+                if let Some(limit) = paused_budget {
+                    let left = ticks - (i + 1);
+                    if left > 0 && slice_start.elapsed() >= limit {
+                        self.clock.step(left);
+                        break;
+                    }
+                }
+            }
+        }
+        self.world.set_clock_s(self.clock.seconds());
+        if ran > 0 {
+            // A tick may have asked for something (the game's wave-start autosave).
+            self.serve_game_requests();
+            self.serve_game_timelines();
+        }
+        // Sounds the ticks' (and agents' hook calls') module calls asked for: presentation only.
+        self.play_module_sounds();
+    }
+
+    /// Executes one deterministic fixed simulation tick. Returns `true` when the hosted game
+    /// stopped the clock or asked to quit on this tick.
+    fn run_single_tick(&mut self) -> bool {
+        {
             // The simulation runs in the default floating-point environment, whatever rendering,
             // a driver or an overlay did to this thread since the last tick (rule 6).
             self.fp.check(self.clock.tick(), "between_ticks");
@@ -3417,19 +3461,8 @@ impl Engine {
             #[cfg(not(feature = "agent"))]
             let quit = false;
             let held = self.serve_game_clock() == Some(true);
-            if quit || held {
-                self.clock.cancel_steps();
-                break;
-            }
+            quit || held
         }
-        self.world.set_clock_s(self.clock.seconds());
-        if ticks > 0 {
-            // A tick may have asked for something (the game's wave-start autosave).
-            self.serve_game_requests();
-            self.serve_game_timelines();
-        }
-        // Sounds the ticks' (and agents' hook calls') module calls asked for: presentation only.
-        self.play_module_sounds();
     }
 
     /// `game_state`: how the hosted game's run stands, as the game says it, with the tick and
@@ -4757,7 +4790,7 @@ impl Engine {
             self.gi_pump();
             // The start's release, before the clock (it holds the window's input for this pass).
             let held = self.start_pass();
-            self.advance_clock();
+            self.advance_clock_for_frame();
             let now = Instant::now();
             let dt = now - last_frame;
             last_frame = now;
@@ -5009,7 +5042,7 @@ impl Engine {
             }
             // The start's release, before the clock.
             self.start_pass();
-            self.advance_clock();
+            self.advance_clock_for_frame();
             self.autosave_if_due();
             self.pump_world_saves();
             self.sweep_claims(server);
@@ -5266,6 +5299,14 @@ impl Engine {
             self.start_shader_reload(request);
             return;
         }
+        if let Command::Time(TimeOp::Step(n)) = request.command {
+            // Run `time_control { action: "step" }` in budgeted slices via `Engine::step_job`
+            // so heavy multi-tick steps (e.g. wave first-spawns across 150 ticks) never hold the
+            // engine thread past `Class::Sim`'s 30 ms budget while still replying once the bounded
+            // batch finishes deterministically.
+            self.start_time_step(request, n, server);
+            return;
+        }
         let by = self.swarm.agent_name(&request.session);
         // Project files this call changes (an undo, a load) are on disk before it answers.
         let files_before = self.world.files_revision();
@@ -5513,23 +5554,11 @@ impl Engine {
                 if let Some(n) = name {
                     self.clock_set_by = Some((by.clone(), n));
                 }
-                let mut stepped = None;
                 let mut played = None;
                 match op {
                     TimeOp::Pause => self.clock.set_paused(true),
                     TimeOp::Resume => self.clock.set_paused(false),
-                    TimeOp::Step(n) => {
-                        self.clock.set_paused(true);
-                        // (Ticks an earlier step queued and that have not run yet are due too.)
-                        let due = self.clock.queued().saturating_add(n);
-                        self.clock.step(n);
-                        // Holds of agents gone since the last frame end before these ticks fire them.
-                        self.lex_live_end_holds(server);
-                        // Run them now, so the reply shows the result.
-                        let before = self.clock.tick();
-                        self.advance_clock();
-                        stepped = Some((due, before));
-                    }
+                    TimeOp::Step(_) => unreachable!("time_control step is handled by start_time_step above"),
                     TimeOp::Scale(x) => self.clock.set_scale(x),
                     TimeOp::Info => {}
                     TimeOp::Play(n) => {
@@ -5547,26 +5576,6 @@ impl Engine {
                 }
                 if let Some(running) = self.script_clock {
                     answer.set("game_clock", Json::from(if running { "running" } else { "held" }));
-                }
-                // A step says what became of its ticks, each one counted once: how many ran in
-                // this call, how many are still queued (a call runs a bounded number, and the
-                // frames after it run the rest), and how many were dropped because the hosted
-                // game stopped the clock on one of them (its run ended, it paused). Review R2
-                // of M6 part 3: every tick that had not run yet was said to be dropped, and a
-                // step of 1,000 answered "488 not run" for ticks that ran a moment later.
-                if let Some((due, before)) = stepped {
-                    let ran = self.clock.tick() - before;
-                    let queued = self.clock.queued();
-                    let dropped = stepped_dropped(due, ran, queued);
-                    answer.set("ran", Json::from(ran));
-                    if queued > 0 {
-                        answer.set("queued", Json::from(queued));
-                        answer.set("queued_note", Json::from("still to run: one call runs a bounded number of ticks and the frames after it run the rest (time_control info shows the tick); do not step them again"));
-                    }
-                    if dropped > 0 {
-                        answer.set("not_run", Json::from(dropped));
-                        answer.set("why", Json::from("the clock was stopped on the last tick that ran (set_by says by whom): the ticks left were dropped, not queued"));
-                    }
                 }
                 ToolOutput::text(answer.to_pretty())
             }
@@ -7512,6 +7521,181 @@ fn batch_summary(results: &[world::OpResult]) -> Json {
     Json::obj(out)
 }
 
+/// Per-slice wall-clock budget for `time_control { action: "step" }` [`TimeStepJob`] slices
+/// (strictly under `steps::MAX_CREDIT_MS` and `Class::Sim`'s 30 ms stall budget).
+#[cfg(feature = "agent")]
+const TIME_STEP_SLICE: Duration = Duration::from_millis(6);
+
+/// Per-frame wall-clock budget when draining excess `clock.queued()` stepped ticks in the loop.
+#[cfg(feature = "agent")]
+const QUEUED_STEP_SLICE: Duration = Duration::from_millis(8);
+
+/// Budgeted [`steps::StepJob`] for `time_control { action: "step", ticks: N }`.
+///
+/// Small steps finish inline within `steps::INLINE_MS`; large or heavy steps (e.g. wave
+/// first-spawns) yield between [`TIME_STEP_SLICE`] slices so frames, model builds and other
+/// calls keep moving without triggering `engine.stall`, replying once all ticks in the bounded
+/// batch (`<= game::STEPS_AT_MOST`) complete deterministically.
+#[cfg(feature = "agent")]
+struct TimeStepJob {
+    due: u64,
+    ran: u64,
+    remaining: u64,
+    excess: u64,
+    stopped_by_game: bool,
+    finished: bool,
+    slice_budget: Duration,
+}
+
+#[cfg(feature = "agent")]
+impl TimeStepJob {
+    fn finish(&mut self, e: &mut Engine) -> ToolOutput {
+        self.finished = true;
+        if !self.stopped_by_game && self.excess > 0 {
+            e.clock.step(self.excess);
+            self.excess = 0;
+        }
+        let mut answer = e.clock_json();
+        if let Some(running) = e.script_clock {
+            answer.set("game_clock", Json::from(if running { "running" } else { "held" }));
+        }
+        let queued = e.clock.queued();
+        let dropped = stepped_dropped(self.due, self.ran, queued);
+        answer.set("ran", Json::from(self.ran));
+        if queued > 0 {
+            answer.set("queued", Json::from(queued));
+            answer.set("queued_note", Json::from("still to run: one call runs a bounded number of ticks and the frames after it run the rest (time_control info shows the tick); do not step them again"));
+        }
+        if dropped > 0 {
+            answer.set("not_run", Json::from(dropped));
+            answer.set("why", Json::from("the clock was stopped on the last tick that ran (set_by says by whom): the ticks left were dropped, not queued"));
+        }
+        ToolOutput::text(answer.to_pretty())
+    }
+}
+
+#[cfg(feature = "agent")]
+impl steps::StepJob for TimeStepJob {
+    fn kind(&self) -> &'static str {
+        "time_control"
+    }
+
+    fn step(&mut self, e: &mut Engine, _reply: &jobs::Reply) -> steps::Step {
+        if self.remaining == 0 {
+            return steps::Step::Done(self.finish(e));
+        }
+        // If another owner took or resumed the clock between slices, stop cleanly.
+        if e.playtests.running() || e.script_clock.is_some() {
+            self.remaining = 0;
+            self.excess = 0;
+            return steps::Step::Done(self.finish(e));
+        }
+        if !e.clock.paused() {
+            self.remaining = 0;
+            return steps::Step::Done(self.finish(e));
+        }
+        if e.start_hold.is_some() {
+            return steps::Step::Wait;
+        }
+        if e.nav.loading() {
+            let _z = profile::zone("nav_load");
+            e.build_nav_load(nav::LOAD_FRAME);
+            e.last_advance = Instant::now();
+            if e.nav.loading() {
+                return steps::Step::More;
+            }
+        }
+        e.sync_audio_project();
+        let paused = e.swarm.pause_dispatch();
+        text_world::adopt_relayouts();
+        e.models.refresh_anim_env(&e.library, &e.world, e.world_generation);
+        e.last_advance = Instant::now();
+        let slice_start = Instant::now();
+        let mut ran_slice = 0u64;
+        {
+            let _z = profile::zone("sim");
+            while self.remaining > 0 {
+                let stopped = e.run_single_tick();
+                self.remaining -= 1;
+                self.ran += 1;
+                ran_slice += 1;
+                if stopped {
+                    self.stopped_by_game = true;
+                    self.remaining = 0;
+                    self.excess = 0;
+                    e.clock.cancel_steps();
+                    break;
+                }
+                if slice_start.elapsed() >= self.slice_budget {
+                    break;
+                }
+            }
+        }
+        e.world.set_clock_s(e.clock.seconds());
+        if ran_slice > 0 {
+            e.serve_game_requests();
+            e.serve_game_timelines();
+        }
+        e.play_module_sounds();
+        e.swarm.resume_dispatch(paused);
+        if self.remaining == 0 {
+            steps::Step::Done(self.finish(e))
+        } else {
+            steps::Step::More
+        }
+    }
+}
+
+#[cfg(feature = "agent")]
+impl Engine {
+    fn start_time_step(&mut self, request: Request, n: u64, server: &Server) {
+        if playtest_engine::clock_refused(TimeOp::Step(n), self.playtests.running()) {
+            let _ = request.reply.send(playtest_engine::clock_busy());
+            return;
+        }
+        if script_run::clock_refused(TimeOp::Step(n), self.script_clock.is_some()) {
+            let _ = request.reply.send(world_error(&WorldError::new(
+                "script_has_the_clock",
+                "a headless run (specula run) has this engine's clock until it ends: time_control info still answers",
+            )));
+            return;
+        }
+        if self.nav.loading() && !self.build_nav_load(nav::LOAD_CALL_WAIT) {
+            let _ = request.reply.send(self.nav_loading_error());
+            return;
+        }
+        let by = self.swarm.agent_name(&request.session);
+        self.clock_set_by = Some((by.clone(), "step"));
+        self.clock.set_paused(true);
+        // Holds of agents gone since the last frame end before these ticks fire them.
+        self.lex_live_end_holds(server);
+        let prev_queued = self.clock.queued();
+        self.clock.cancel_steps();
+        let due = prev_queued.saturating_add(n);
+        let target = due.min(game::STEPS_AT_MOST);
+        let excess = due.saturating_sub(target);
+        let owner = jobs::JobOwner { name: by, key: self.swarm.key(&request.session) };
+        let start = steps::StepStart {
+            owner,
+            session: request.session.id,
+            call: request.call,
+            reply: request.reply,
+            deadline: request.deadline,
+            class: schedule::Class::Sim,
+        };
+        let job = TimeStepJob {
+            due,
+            ran: 0,
+            remaining: target,
+            excess,
+            stopped_by_game: false,
+            finished: false,
+            slice_budget: TIME_STEP_SLICE,
+        };
+        self.step_job(start, Box::new(job));
+    }
+}
+
 /// Of the `due` ticks of a step (its own, and any an earlier step left queued), how many were
 /// dropped: the ones that neither `ran` in the call nor are still `queued` (the hosted game
 /// stopped the clock on a tick). A tick still queued is not dropped: it runs in a frame after.
@@ -8026,5 +8210,80 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         let expected = std::path::absolute(cwd.join("target/foo/ledger")).unwrap();
         assert_eq!(args.look_ledger.as_deref(), Some(expected.as_path()));
+    }
+
+    /// Clean Blind E2E #2 Finding #4: `TimeStepJob` executes multi-tick `time_control step` in
+    /// bounded slices so heavy steps never stall the engine thread past `Class::Sim`'s 30 ms
+    /// budget, while producing bit-for-bit identical simulation tick hashes and preserving
+    /// `ran`/`queued` semantics.
+    #[test]
+    fn time_step_job_slices_deterministically_and_preserves_queued_excess() {
+        let Some(mut e_sliced) = crate::workers::charge_tests::engine() else { return };
+        let Some(mut e_direct) = crate::workers::charge_tests::engine() else { return };
+        e_sliced.clock.set_paused(true);
+        e_direct.clock.set_paused(true);
+
+        // 1. Compare 150 ticks sliced (1 tick/slice via Duration::ZERO budget) vs direct advance_clock().
+        let (reply, answer) = jobs::channel();
+        let mut job = TimeStepJob {
+            due: 150,
+            ran: 0,
+            remaining: 150,
+            excess: 0,
+            stopped_by_game: false,
+            finished: false,
+            slice_budget: Duration::ZERO,
+        };
+        let mut slices = 0usize;
+        let out = loop {
+            slices += 1;
+            match steps::StepJob::step(&mut job, &mut e_sliced, &reply) {
+                steps::Step::More => assert!(slices < 200, "job must converge"),
+                steps::Step::Done(out) => break out,
+                steps::Step::Handed | steps::Step::Wait => panic!("unexpected step outcome"),
+            }
+        };
+        assert_eq!(slices, 150, "zero-budget test must slice 1 tick at a time");
+        assert!(!out.is_error, "{out:?}");
+        let text = match out.content.first() {
+            Some(Content::Text(t)) => t.as_str(),
+            other => panic!("expected text: {other:?}"),
+        };
+        let json = Json::parse(text).unwrap();
+        assert_eq!(json.get("ran").and_then(Json::as_u64), Some(150));
+        assert_eq!(json.get("queued"), None);
+        assert_eq!(e_sliced.clock.tick(), 150);
+
+        e_direct.clock.step(150);
+        e_direct.advance_clock();
+        assert_eq!(e_direct.clock.tick(), 150);
+        assert_eq!(e_sliced.tick_hashes, e_direct.tick_hashes, "sliced stepping must match direct stepping bit-for-bit");
+        drop(answer);
+
+        // 2. Excess past STEPS_AT_MOST is restored into `clock.queued()` and reported cleanly,
+        // and `until_next()` wakes immediately (`Duration::ZERO`) while paused with queued steps.
+        let excess_total = game::STEPS_AT_MOST + 25;
+        let mut big = TimeStepJob {
+            due: excess_total,
+            ran: 0,
+            remaining: game::STEPS_AT_MOST,
+            excess: 25,
+            stopped_by_game: false,
+            finished: false,
+            slice_budget: Duration::from_secs(1),
+        };
+        let out2 = match steps::StepJob::step(&mut big, &mut e_sliced, &reply) {
+            steps::Step::Done(o) => o,
+            _ => panic!("expected completion in one slice"),
+        };
+        let text2 = match out2.content.first() {
+            Some(Content::Text(t)) => t.as_str(),
+            other => panic!("expected text: {other:?}"),
+        };
+        let json2 = Json::parse(text2).unwrap();
+        assert_eq!(json2.get("ran").and_then(Json::as_u64), Some(game::STEPS_AT_MOST));
+        assert_eq!(json2.get("queued").and_then(Json::as_u64), Some(25));
+        assert_eq!(e_sliced.clock.queued(), 25);
+        assert_eq!(e_sliced.clock.until_next(), Duration::ZERO, "paused clock with queued steps must wake immediately");
     }
 }

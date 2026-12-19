@@ -3892,6 +3892,130 @@ impl SharedLibrary {
         }
         guard
     }
+
+    /// Builds an uncached entity's model off-thread for `anim_check { interactions: true }`
+    /// (`InteractionCheckJob::run_until`), extracting its `Skeleton`, `landmarks` and overlaid
+    /// `AnimSet` without doing any blocking I/O on the engine thread or holding the library lock
+    /// across disk reads or model builds.
+    pub fn build_for_interaction_check(
+        &self,
+        spec: &ModelSpec,
+        anim_assets: Option<&crate::anim::AssetSet>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Option<InteractionModelData> {
+        if cancel.load(Ordering::Relaxed) || spec.check().is_err() {
+            return None;
+        }
+        {
+            let lib = self.lock();
+            if let Some(&h) = lib.by_spec.get(&spec.key()) {
+                if let Some(built) = lib.built(h) {
+                    let anim_set = lib.anim_set(h);
+                    let skeleton = anim_set
+                        .as_ref()
+                        .map(|s| s.skeleton.clone())
+                        .or_else(|| built.model.rig.as_ref().and_then(|r| Skeleton::from_rig(r).ok()));
+                    return Some(InteractionModelData {
+                        skeleton,
+                        landmarks: built.model.extras.landmarks.clone(),
+                        anim_set,
+                    });
+                }
+            }
+        }
+        let known = self.lock().known(&spec.recipe);
+        if !known {
+            for _ in 0..READ_AGAIN {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let read = self.read_for(spec);
+                let mut lib = self.lock();
+                match lib.apply_request_read(spec, read) {
+                    Err(ReadError::Stale) => continue,
+                    Err(ReadError::Is(_)) => return None,
+                    Ok(_) => break,
+                }
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let job = {
+            let lib = self.lock();
+            if let Some(g) = lib.gltfs.get(&spec.recipe) {
+                Job {
+                    id: 0,
+                    key: (g.content, String::new(), None),
+                    recipe: spec.recipe.clone(),
+                    text: Arc::from(""),
+                    library: Arc::new(BTreeMap::new()),
+                    style: Arc::new(Style::default()),
+                    style_path: PathBuf::new(),
+                    params: Vec::new(),
+                    seed: None,
+                    gltf: Some(g.path.clone()),
+                    asset_source: lib.asset_source.clone(),
+                    anims: None,
+                    kind: false,
+                    adapter_is_discrete: lib.adapter_kind == AdapterKind::Discrete,
+                    cancel: Arc::clone(cancel),
+                    trace: specula_core::trace::Ctx::current(),
+                }
+            } else {
+                let info = lib.recipes.get(&spec.recipe)?;
+                Job {
+                    id: 0,
+                    key: (info.content, String::new(), spec.seed),
+                    recipe: spec.recipe.clone(),
+                    text: Arc::clone(&info.text),
+                    library: Arc::clone(&info.library),
+                    style: Arc::clone(&info.style),
+                    style_path: info.style_path.clone(),
+                    params: spec.params.clone(),
+                    seed: spec.seed,
+                    gltf: None,
+                    asset_source: None,
+                    anims: info.anims.clone(),
+                    kind: info.kind,
+                    adapter_is_discrete: lib.adapter_kind == AdapterKind::Discrete,
+                    cancel: Arc::clone(cancel),
+                    trace: specula_core::trace::Ctx::current(),
+                }
+            }
+        };
+        let _flag = specula_model::work::cancel_on(Arc::clone(cancel));
+        let Outcome::Built(model, extras) = run(&job, specula_model::build) else {
+            return None;
+        };
+        let landmarks = model.extras.landmarks.clone();
+        let base_anim = extras.anims.map(Arc::new);
+        let anim_set = match (base_anim, anim_assets) {
+            (Some(base), Some(ov)) => {
+                let (overlaid, _) = base.with_overlay(&ov.clips, &ov.graphs);
+                Some(Arc::new(overlaid))
+            }
+            (Some(base), None) => Some(base),
+            (None, Some(ov)) => model.rig.as_ref().and_then(|r| Skeleton::from_rig(r).ok()).map(|skel| {
+                let (overlaid, _) = AnimSet::new(skel).with_overlay(&ov.clips, &ov.graphs);
+                Arc::new(overlaid)
+            }),
+            (None, None) => None,
+        };
+        let skeleton = anim_set
+            .as_ref()
+            .map(|s| s.skeleton.clone())
+            .or_else(|| model.rig.as_ref().and_then(|r| Skeleton::from_rig(r).ok()));
+        Some(InteractionModelData { skeleton, landmarks, anim_set })
+    }
+}
+
+/// Skeleton, landmarks and optional anim set built off-thread for an uncached entity inside
+/// `anim_check { interactions: true }`.
+pub struct InteractionModelData {
+    pub skeleton: Option<Skeleton>,
+    pub landmarks: Vec<specula_model::ModelLandmark>,
+    pub anim_set: Option<Arc<AnimSet>>,
 }
 
 /// RAII pin returned by [`SharedLibrary::prepare_specs`]: releases the preparation pins on drop.
@@ -4219,6 +4343,24 @@ pub fn part_influence(skeleton: &Skeleton, vertices: &[Vertex], skin: &[SkinVert
     reach.iter().enumerate().filter(|(_, r)| **r >= 0.0).map(|(b, r)| (b as u16, *r)).collect()
 }
 
+/// Model-space axis-aligned box containing every vertex of a part posed by `model` (the union
+/// of each influencing bone's posed bounding sphere, with the same rounding slack as [`posed_sphere`]).
+pub fn posed_aabb(influence: &[(u16, f32)], model: &[Affine]) -> Option<(Vec3, Vec3)> {
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for &(b, r) in influence {
+        let m = model.get(b as usize)?;
+        let rad = r * stretch(m.cols) * 1.001 + 1e-4;
+        for k in 0..3 {
+            lo[k] = lo[k].min(m.t[k] - rad);
+            hi[k] = hi[k].max(m.t[k] + rad);
+        }
+    }
+    if lo[0] > hi[0] || !lo.iter().chain(hi.iter()).all(|v| v.is_finite()) {
+        return None;
+    }
+    Some((Vec3::new(lo[0], lo[1], lo[2]), Vec3::new(hi[0], hi[1], hi[2])))
+}
+
 /// A model-space sphere holding every vertex of a part posed by `model` (the bones' posed
 /// model-space transforms). A vertex weighted to bone b lies within `reach_b × stretch(b)` of
 /// the bone's posed origin under that bone alone, and linear blend skinning puts it in the convex
@@ -4489,6 +4631,9 @@ struct AnimFrame {
     /// `ensure_host_skin`, enabling `draw_model_with_overrides` to walk multi-hop `skin_host`
     /// chains (`C -> B -> A`) transitively when resolving `interaction_poses`.
     skin_hosts: BTreeMap<u64, u64>,
+    /// Per-frame model-space AABB of skinned parts posed during `draw_model_with_overrides`,
+    /// cleared each frame so `sight_frame` projected bounds enclose posed interaction geometry.
+    posed_bounds: BTreeMap<u64, (Vec3, Vec3)>,
 }
 
 /// Model → world of an entity, as the animation library's affine.
@@ -5047,6 +5192,7 @@ impl GpuModels {
         a.interaction_poses.clear();
         a.frame_skins.clear();
         a.skin_hosts.clear();
+        a.posed_bounds.clear();
     }
 
     /// Reads the world's ground and anim assets again when an entity that matters changed, and
@@ -5269,6 +5415,7 @@ impl GpuModels {
         a.frame_skins.clear();
         a.interaction_poses.clear();
         a.skin_hosts.clear();
+        a.posed_bounds.clear();
         if a.frame.is_multiple_of(64) {
             // Entities not drawn for a while (deleted, hidden, off screen) give their animators back.
             let frame = a.frame;
@@ -6269,6 +6416,8 @@ impl GpuModels {
             }
         };
         let tint = m.color;
+        let mut posed_lo = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut posed_hi = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         for p in &model.lods[level] {
             if let Some(zb) = p.zone_bit {
                 if zb < 32 && (effective_hidden_zones & (1u32 << zb)) != 0 {
@@ -6276,6 +6425,12 @@ impl GpuModels {
                 }
             }
             stats.triangles += u64::from(p.triangles);
+            if let Some(a) = posed.as_ref() {
+                if let Some((lo, hi)) = posed_aabb(&p.influence, &a.model) {
+                    posed_lo = posed_lo.min(lo);
+                    posed_hi = posed_hi.max(hi);
+                }
+            }
             let bounds = posed.as_ref().and_then(|a| posed_sphere(&p.influence, &a.model)).map(|(centre, r)| {
                 let w = world.transform_point(Vec3::new(centre[0], centre[1], centre[2]));
                 [w.x, w.y, w.z, r * m.stretch]
@@ -6289,6 +6444,55 @@ impl GpuModels {
                 skin,
                 bounds,
             });
+        }
+        if let Some(mut a) = posed {
+            if posed_lo.x <= posed_hi.x {
+                a.posed_bounds.insert(m.id, (posed_lo, posed_hi));
+            }
+        }
+    }
+
+    /// Whether the current frame has any live solved interaction poses (`Mount`, `parent_socket`,
+    /// `Gaze`, `Grip`).
+    pub fn has_interaction_poses(&self) -> bool {
+        !self.anim.borrow().interaction_poses.is_empty()
+    }
+
+    /// Active solved world transform for `entity_id` from the last `sync_interactions` pass
+    /// (direct `interaction_poses` entry or transitively inherited via `skin_host` up to
+    /// `MAX_SKIN_HOST_DEPTH`), matching [`GpuModels::draw_model_with_overrides`].
+    pub fn interaction_world(&self, entity_id: u64, skin_host: Option<u64>) -> Option<Mat4> {
+        let a = self.anim.borrow();
+        if let Some((w, _)) = a.interaction_poses.get(&entity_id) {
+            return Some(*w);
+        }
+        let mut cur = skin_host;
+        let mut steps = 0usize;
+        while let Some(host_id) = cur {
+            if steps >= Self::MAX_SKIN_HOST_DEPTH {
+                break;
+            }
+            steps += 1;
+            if let Some((w, _)) = a.interaction_poses.get(&host_id) {
+                return Some(*w);
+            }
+            cur = a.skin_hosts.get(&host_id).copied();
+        }
+        None
+    }
+
+    /// Model-space posed AABB recorded during the current frame's `draw_model_with_overrides` for
+    /// `entity_id`, if its skinned parts were posed.
+    pub fn posed_bounds(&self, entity_id: u64) -> Option<(Vec3, Vec3)> {
+        self.anim.borrow().posed_bounds.get(&entity_id).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_interaction_pose_for_test(&self, entity_id: u64, world: Mat4, posed_bounds: Option<(Vec3, Vec3)>) {
+        let mut a = self.anim.borrow_mut();
+        a.interaction_poses.insert(entity_id, (world, None));
+        if let Some(b) = posed_bounds {
+            a.posed_bounds.insert(entity_id, b);
         }
     }
 }

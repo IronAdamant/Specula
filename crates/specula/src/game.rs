@@ -883,7 +883,7 @@ impl Clock {
     /// Real time until the next tick is due (headless engines sleep this long at most).
     pub fn until_next(&self) -> Duration {
         if self.paused {
-            return Duration::from_millis(100);
+            return if self.steps > 0 { Duration::ZERO } else { Duration::from_millis(100) };
         }
         let left = self.tick_ns().saturating_sub(self.pending_ns);
         Duration::from_nanos((left as f64 / f64::from(self.scale)) as u64)

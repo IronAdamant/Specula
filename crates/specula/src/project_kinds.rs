@@ -1019,5 +1019,29 @@ metallic = [0.5, 1.0]
         assert!(validate("assets/recipes/tombstone.json", FileKind::Recipe, &with_dna, None, &ctx).is_empty());
         let bad_dna = tomb.replacen("{", "{\"dna\": \"../bad\", ", 1);
         assert!(validate("assets/recipes/tombstone.json", FileKind::Recipe, &bad_dna, None, &ctx).iter().any(Problem::is_error));
+
+        // 4. CharacterDna with style.json palette token names in locked.pigment validates and hashes deterministically.
+        let palette_dna = r##"{
+            "format": "specula.character_dna.v1",
+            "id": "oathbreaker",
+            "anchor_age_years": 38,
+            "sex": "male",
+            "style": "realistic",
+            "locked": {
+                "stature_m": 1.88,
+                "pigment": { "skin": "bone_shadow", "iris": "grave_glow" }
+            }
+        }"##;
+        assert!(
+            validate("assets/characters/oathbreaker.dna.json", FileKind::CharacterDna, palette_dna, None, &[]).is_empty(),
+            "palette tokens in locked.pigment must pass project_kinds validation"
+        );
+        let mut pal_parsed = specula_studio::dna::CharacterDna::parse(palette_dna).unwrap();
+        if let Ok(hash) = dna_identity_hash(&pal_parsed) {
+            pal_parsed.identity_hash = Some(hash.clone());
+            let stamped = pal_parsed.to_json().to_pretty();
+            assert!(validate("assets/characters/oathbreaker.dna.json", FileKind::CharacterDna, &stamped, None, &[]).is_empty());
+            assert_eq!(dna_identity_hash(&specula_studio::dna::CharacterDna::parse(&stamped).unwrap()).unwrap(), hash);
+        }
     }
 }
