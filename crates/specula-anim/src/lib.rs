@@ -41,6 +41,7 @@ pub mod gen;
 pub mod graph;
 pub mod human_curves;
 pub mod ik;
+pub mod interact;
 pub mod math;
 pub mod measure;
 pub mod play;

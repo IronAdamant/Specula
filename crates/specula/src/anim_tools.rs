@@ -63,12 +63,55 @@ pub enum Row {
     Transition(TransitionSubject),
 }
 
+/// Pending `parent_socket` write parsed by `anim_interact` (target resolved on the engine thread).
+pub enum SocketSpec {
+    Clear,
+    Set {
+        target: EntityKey,
+        landmark: String,
+        offset_pos: [f32; 3],
+        offset_rot_deg: [f32; 3],
+    },
+}
+
+/// Pending interaction contract parsed by `anim_interact` (target resolved on the engine thread).
+pub enum ContractSpec {
+    Gaze {
+        target: EntityKey,
+        target_landmark: String,
+        weight: f32,
+        head_share: f32,
+        max_head_deg: f32,
+        eye_vergence: bool,
+    },
+    Grip {
+        hand: specula_anim::interact::HandSide,
+        target: EntityKey,
+        target_landmark: String,
+        grip_kind: specula_anim::interact::GripKind,
+        grip_radius_m: f32,
+        thumb_oppose: bool,
+        pole_hint: Option<[f32; 3]>,
+    },
+    Mount {
+        mount: EntityKey,
+        seat_landmark: String,
+        stirrup_l: Option<String>,
+        stirrup_r: Option<String>,
+        rein_l: Option<String>,
+        rein_r: Option<String>,
+        bounce_damping: f32,
+    },
+}
+
 pub enum AnimCall {
     Get { source: String, seed: Option<u64>, clip: Option<String>, graph: Option<String> },
     Set { source: String, seed: Option<u64>, name: String, what: SetWhat, expect_version: Option<u64> },
     State { key: EntityKey, time_s: Option<f64>, window_s: f64 },
     Expression { key: EntityKey, clear: bool, set: Option<specula_anim::facial::FacialParams>, blend_s: f32 },
-    Check { source: Option<String>, seed: Option<u64>, key: Option<EntityKey>, graph: String, clips: Option<Vec<String>>, states: Option<Vec<StateSubject>>, transitions: Vec<TransitionSubject>, scale: Option<f32>, max_checks: usize },
+    Interact { key: EntityKey, parent_socket: Option<SocketSpec>, contract: Option<ContractSpec>, replace: bool, expect_version: Option<u64> },
+    InteractClear { key: EntityKey, kind: Option<String>, hand: Option<specula_anim::interact::HandSide>, clear_socket: bool, expect_version: Option<u64> },
+    Check { source: Option<String>, seed: Option<u64>, key: Option<EntityKey>, graph: String, clips: Option<Vec<String>>, states: Option<Vec<StateSubject>>, transitions: Vec<TransitionSubject>, scale: Option<f32>, max_checks: usize, interactions: bool, sample_hz: f32, duration_s: f32 },
     Filmstrip { source: Option<String>, seed: Option<u64>, key: Option<EntityKey>, graph: String, rows: Vec<Row>, frames: u32, tile: u32, window_s: f32, scale: Option<f32>, checks: bool },
 }
 
@@ -76,7 +119,7 @@ pub enum AnimCall {
 pub fn call_class(call: &AnimCall) -> schedule::Class {
     match call {
         AnimCall::Filmstrip { .. } => schedule::Class::Render,
-        AnimCall::Set { .. } => schedule::Class::Edit,
+        AnimCall::Set { .. } | AnimCall::Interact { .. } | AnimCall::InteractClear { .. } => schedule::Class::Edit,
         AnimCall::Check { .. } => schedule::Class::Big,
         AnimCall::Get { .. } | AnimCall::State { .. } | AnimCall::Expression { .. } => schedule::Class::Read,
     }
@@ -229,13 +272,156 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<AnimCall, String>> {
             };
             Ok(AnimCall::Expression { key, clear, set, blend_s })
         })(),
+        "anim_interact" => (|| {
+            tools::check_keys(
+                args,
+                name,
+                &[&[
+                    "id", "path", "entity", "parent_socket", "kind", "target_entity", "target_landmark",
+                    "weight", "head_share", "max_head_deg", "eye_vergence", "hand", "grip_kind",
+                    "grip_radius_m", "thumb_oppose", "pole_hint", "mount_entity", "seat_landmark",
+                    "stirrup_l", "stirrup_r", "rein_l", "rein_r", "bounce_damping", "replace",
+                    "expect_version",
+                ]],
+            )?;
+            let key = entity_arg(args, name)?.ok_or("anim_interact needs the entity: 'id', 'path' or 'entity'")?;
+            let replace = tools::bool_arg(args, "replace")?.unwrap_or(true);
+            let expect_version = tools::int_arg(args, "expect_version", 1, u64::MAX >> 11)?;
+
+            let parent_socket = match args.get("parent_socket") {
+                None => None,
+                Some(Json::Null) | Some(Json::Bool(false)) => Some(SocketSpec::Clear),
+                Some(v @ Json::Obj(pairs)) => {
+                    for (k, _) in pairs {
+                        if !matches!(k.as_str(), "target_entity" | "landmark" | "offset_pos" | "offset_rot_deg") {
+                            return Err(format!("'parent_socket.{k}' is not a valid field (target_entity, landmark, offset_pos, offset_rot_deg)"));
+                        }
+                    }
+                    let target_v = v.get("target_entity").filter(|x| !x.is_null()).ok_or("'parent_socket.target_entity' is required")?;
+                    let target = tools::key_value(target_v, "parent_socket.target_entity")?;
+                    let landmark = v.get("landmark").and_then(Json::as_str).ok_or("'parent_socket.landmark' must be a string")?.to_owned();
+                    if !specula_anim::interact::is_valid_landmark_name(&landmark) {
+                        return Err(format!("'parent_socket.landmark' must be a valid landmark name (1..={} chars)", specula_anim::interact::MAX_LANDMARK_NAME));
+                    }
+                    let offset_pos = tools::vec3_arg(v, "offset_pos")?.map_or([0.0; 3], |p| [p.x, p.y, p.z]);
+                    let offset_rot_deg = tools::vec3_arg(v, "offset_rot_deg")?.map_or([0.0; 3], |r| [r.x, r.y, r.z]);
+                    Some(SocketSpec::Set { target, landmark, offset_pos, offset_rot_deg })
+                }
+                Some(_) => return Err("'parent_socket' must be {target_entity, landmark, offset_pos?, offset_rot_deg?} or false/null".into()),
+            };
+
+            let contract = match tools::string_arg(args, "kind")? {
+                None => None,
+                Some("gaze") => {
+                    let target_v = args.get("target_entity").filter(|x| !x.is_null()).ok_or("'target_entity' is required for kind 'gaze'")?;
+                    let target = tools::key_value(target_v, "target_entity")?;
+                    let target_landmark = tools::string_arg(args, "target_landmark")?.unwrap_or("head.eyes_mid").to_owned();
+                    if !specula_anim::interact::is_valid_landmark_name(&target_landmark) {
+                        return Err("'target_landmark' is not a valid landmark name".into());
+                    }
+                    Some(ContractSpec::Gaze {
+                        target,
+                        target_landmark,
+                        weight: tools::num_in(args, "weight", 0.0..=1.0)?.unwrap_or(1.0),
+                        head_share: tools::num_in(args, "head_share", 0.0..=1.0)?.unwrap_or(0.65),
+                        max_head_deg: tools::num_in(args, "max_head_deg", 0.0..=90.0)?.unwrap_or(65.0),
+                        eye_vergence: tools::bool_arg(args, "eye_vergence")?.unwrap_or(true),
+                    })
+                }
+                Some("grip") => {
+                    let hand_s = tools::string_arg(args, "hand")?.ok_or("'hand' ('left' or 'right') is required for kind 'grip'")?;
+                    let hand = specula_anim::interact::HandSide::parse(hand_s).ok_or("'hand' must be 'left' or 'right'")?;
+                    let target_v = args.get("target_entity").filter(|x| !x.is_null()).ok_or("'target_entity' is required for kind 'grip'")?;
+                    let target = tools::key_value(target_v, "target_entity")?;
+                    let target_landmark = tools::string_arg(args, "target_landmark")?.ok_or("'target_landmark' is required for kind 'grip'")?.to_owned();
+                    if !specula_anim::interact::is_valid_landmark_name(&target_landmark) {
+                        return Err("'target_landmark' is not a valid landmark name".into());
+                    }
+                    let grip_kind = match tools::string_arg(args, "grip_kind")? {
+                        None => specula_anim::interact::GripKind::Power,
+                        Some(s) => specula_anim::interact::GripKind::parse(s).ok_or("'grip_kind' must be power, pinch, rein or flat")?,
+                    };
+                    let default_thumb = grip_kind != specula_anim::interact::GripKind::Flat;
+                    let pole_hint = tools::vec3_arg(args, "pole_hint")?.map(|v| [v.x, v.y, v.z]);
+                    if let Some(p) = pole_hint {
+                        if (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() < 1e-5 {
+                            return Err("'pole_hint' must be non-zero".into());
+                        }
+                    }
+                    Some(ContractSpec::Grip {
+                        hand,
+                        target,
+                        target_landmark,
+                        grip_kind,
+                        grip_radius_m: tools::num_in(args, "grip_radius_m", 0.0..=0.25)?.unwrap_or(0.018),
+                        thumb_oppose: tools::bool_arg(args, "thumb_oppose")?.unwrap_or(default_thumb),
+                        pole_hint,
+                    })
+                }
+                Some("mount") => {
+                    let mount_v = args.get("mount_entity").or_else(|| args.get("target_entity")).filter(|x| !x.is_null()).ok_or("'mount_entity' is required for kind 'mount'")?;
+                    let mount = tools::key_value(mount_v, "mount_entity")?;
+                    let seat_landmark = tools::string_arg(args, "seat_landmark")?.unwrap_or("saddle.seat").to_owned();
+                    let lm_opt = |k: &str| -> Result<Option<String>, String> {
+                        match tools::string_arg(args, k)? {
+                            None => Ok(None),
+                            Some(s) if specula_anim::interact::is_valid_landmark_name(s) => Ok(Some(s.to_owned())),
+                            Some(_) => Err(format!("'{k}' is not a valid landmark name")),
+                        }
+                    };
+                    if !specula_anim::interact::is_valid_landmark_name(&seat_landmark) {
+                        return Err("'seat_landmark' is not a valid landmark name".into());
+                    }
+                    Some(ContractSpec::Mount {
+                        mount,
+                        seat_landmark,
+                        stirrup_l: lm_opt("stirrup_l")?,
+                        stirrup_r: lm_opt("stirrup_r")?,
+                        rein_l: lm_opt("rein_l")?,
+                        rein_r: lm_opt("rein_r")?,
+                        bounce_damping: tools::num_in(args, "bounce_damping", 0.0..=1.0)?.unwrap_or(0.35),
+                    })
+                }
+                Some(other) => return Err(format!("'kind' must be 'gaze', 'grip' or 'mount' (got '{other}')")),
+            };
+
+            if parent_socket.is_none() && contract.is_none() {
+                return Err("anim_interact requires 'kind' (gaze, grip or mount) and/or 'parent_socket'".into());
+            }
+            Ok(AnimCall::Interact { key, parent_socket, contract, replace, expect_version })
+        })(),
+        "anim_interact_clear" => (|| {
+            tools::check_keys(args, name, &[&["id", "path", "entity", "kind", "hand", "parent_socket", "expect_version"]])?;
+            let key = entity_arg(args, name)?.ok_or("anim_interact_clear needs the entity: 'id', 'path' or 'entity'")?;
+            let kind = match tools::string_arg(args, "kind")? {
+                None => None,
+                Some(k @ ("gaze" | "grip" | "mount")) => Some(k.to_owned()),
+                Some(other) => return Err(format!("'kind' must be 'gaze', 'grip' or 'mount' (got '{other}')")),
+            };
+            let hand = match tools::string_arg(args, "hand")? {
+                None => None,
+                Some(h) => Some(specula_anim::interact::HandSide::parse(h).ok_or("'hand' must be 'left' or 'right'")?),
+            };
+            if hand.is_some() && kind.as_deref().is_some_and(|k| k != "grip") {
+                return Err("'hand' only applies when clearing grip contracts".into());
+            }
+            let clear_socket = tools::bool_arg(args, "parent_socket")?.unwrap_or(kind.is_none() && hand.is_none());
+            let expect_version = tools::int_arg(args, "expect_version", 1, u64::MAX >> 11)?;
+            Ok(AnimCall::InteractClear { key, kind, hand, clear_socket, expect_version })
+        })(),
         "anim_check" => (|| {
-            tools::check_keys(args, name, &[&["recipe", "seed", "id", "path", "entity", "graph", "clips", "states", "transitions", "scale", "max_checks"]])?;
+            tools::check_keys(args, name, &[&["recipe", "seed", "id", "path", "entity", "graph", "clips", "states", "transitions", "scale", "max_checks", "interactions", "sample_hz", "duration_s"]])?;
             let source = source_arg(args, false)?;
             let seed = seed_arg(args)?;
             let key = entity_arg(args, name)?;
+            let interactions = tools::bool_arg(args, "interactions")?.unwrap_or(false);
+            let sample_hz = tools::num_in(args, "sample_hz", 1.0..=240.0)?.unwrap_or(30.0);
+            let duration_s = tools::num_in(args, "duration_s", 0.0..=10.0)?.unwrap_or(1.0);
             if source.is_some() == key.is_some() {
                 return Err("anim_check takes 'recipe' (check the model's clips and states) or the entity ('id', 'path' or 'entity'), not both".into());
+            }
+            if interactions && key.is_none() {
+                return Err("'interactions': true requires an entity ('id', 'path' or 'entity')".into());
             }
             if key.is_some() && seed.is_some() {
                 return Err("'seed' goes with 'recipe' (an entity uses its own model's seed)".into());
@@ -253,6 +439,9 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<AnimCall, String>> {
                 transitions,
                 scale: tools::num_in(args, "scale", 0.01..=100.0)?,
                 max_checks: tools::int_arg(args, "max_checks", 1, 500)?.unwrap_or(DEFAULT_MAX_CHECKS as u64) as usize,
+                interactions,
+                sample_hz,
+                duration_s,
             })
         })(),
         "anim_filmstrip" => (|| {
@@ -592,6 +781,73 @@ pub fn definitions() -> Vec<ToolDef> {
             ),
         },
         ToolDef {
+            name: "anim_interact".into(),
+            description: "Declares a landmark-to-landmark IK interaction contract (gaze, grip or mount; up to 8 per entity) \
+                          and/or a parent_socket attachment on an entity. Committed via write_policy::Rule::World \
+                          (claim-checked, journaled, undoable, saved in .specsave). Targets may be given by entity id, \
+                          path or unique name. Verify accuracy with anim_check {entity, interactions: true}."
+                .into(),
+            input_schema: schema(
+                {
+                    let en = |vals: &[&str], d: &str| {
+                        Json::obj([("type", Json::from("string")), ("enum", Json::arr(vals.iter().map(|v| Json::from(*v)))), ("description", Json::from(d))])
+                    };
+                    let nr = |lo: f64, hi: f64, d: &str| {
+                        Json::obj([("type", Json::from("number")), ("minimum", Json::from(lo)), ("maximum", Json::from(hi)), ("description", Json::from(d))])
+                    };
+                    let mut p = entity();
+                    p.extend([
+                        ("parent_socket", Json::obj([("description", Json::from("{target_entity, landmark, offset_pos?, offset_rot_deg?} or false/null to clear"))])),
+                        ("kind", en(&["gaze", "grip", "mount"], "Interaction contract kind")),
+                        ("target_entity", Json::obj([("description", Json::from("Target entity (id, /path or name) for gaze or grip"))])),
+                        ("target_landmark", t("string", "Target landmark name (e.g. head.eyes_mid, hilt.grip)")),
+                        ("weight", nr(0.0, 1.0, "Gaze blend weight (default 1.0)")),
+                        ("head_share", nr(0.0, 1.0, "Gaze head/neck/chest share (default 0.65)")),
+                        ("max_head_deg", nr(0.0, 90.0, "Gaze max head turn degrees (default 65)")),
+                        ("eye_vergence", t("boolean", "Per-eye independent vergence (default true)")),
+                        ("hand", en(&["left", "right"], "Hand side for grip")),
+                        ("grip_kind", en(&["power", "pinch", "rein", "flat"], "Grip finger posture (default power)")),
+                        ("grip_radius_m", nr(0.0, 0.25, "Handle cylinder radius in metres (default 0.018)")),
+                        ("thumb_oppose", t("boolean", "Wrap thumb onto opposite hemisphere (default true except flat)")),
+                        ("pole_hint", t("array", "Optional model-space elbow pole direction [x, y, z]")),
+                        ("mount_entity", Json::obj([("description", Json::from("Mount entity (id, /path or name) for kind=mount"))])),
+                        ("seat_landmark", t("string", "Seat landmark on mount (default saddle.seat)")),
+                        ("stirrup_l", t("string", "Optional left stirrup landmark on mount")),
+                        ("stirrup_r", t("string", "Optional right stirrup landmark on mount")),
+                        ("rein_l", t("string", "Optional left rein landmark on mount")),
+                        ("rein_r", t("string", "Optional right rein landmark on mount")),
+                        ("bounce_damping", nr(0.0, 1.0, "Mount pitch/roll damping 0..1 (default 0.35)")),
+                        ("replace", t("boolean", "Replace matching contract slot (default true)")),
+                        ("expect_version", t("integer", "Only if entity is still at this version")),
+                    ]);
+                    p
+                },
+                &[],
+            ),
+        },
+        ToolDef {
+            name: "anim_interact_clear".into(),
+            description: "Clears landmark-to-landmark IK interaction contracts (all, or filtered by kind/hand) and/or \
+                          parent_socket on an entity via write_policy::Rule::World (claim-checked, journaled, undoable)."
+                .into(),
+            input_schema: schema(
+                {
+                    let en = |vals: &[&str], d: &str| {
+                        Json::obj([("type", Json::from("string")), ("enum", Json::arr(vals.iter().map(|v| Json::from(*v)))), ("description", Json::from(d))])
+                    };
+                    let mut p = entity();
+                    p.extend([
+                        ("kind", en(&["gaze", "grip", "mount"], "Optional contract kind to clear (omitted: clear all)")),
+                        ("hand", en(&["left", "right"], "Optional hand filter for grip contracts")),
+                        ("parent_socket", t("boolean", "Also clear parent_socket (default true when kind/hand omitted)")),
+                        ("expect_version", t("integer", "Only if entity is still at this version")),
+                    ]);
+                    p
+                },
+                &[],
+            ),
+        },
+        ToolDef {
             name: "anim_check".into(),
             description: "Measures motion and reports it as data against the game's style.toml [motion] rules (found next to \
                           the recipe or above it in the assets root; defaults otherwise): foot_sliding (cm/s while a sole is \
@@ -601,11 +857,10 @@ pub fn definitions() -> Vec<ToolDef> {
                           loop_seam (mm), hover (cm a flyer's lowest point leaves its [motion.hover] band), leap_apex (cm a \
                           leap's apex misses its spec), footfalls (cycle error in foot contact order, relative phase and duty \
                           against a clip's gait pattern), stride (ratio error of stride against hip/leg height for its Froude \
-                          or pattern band). A value over its limit is an error (in 'errors', with the subject, bone \
-                          and time); [motion.allow] exempts deliberate style (a state takes its clips' exemptions); \
-                          checks a subject skips are listed in 'skipped'. Subjects: 'recipe' checks every clip and every base-layer \
-                          state (or those listed in clips/states, with params) plus listed transitions (parameter changes); \
-                          an entity checks what it plays now, at its own scale."
+                          or pattern band). With interactions:true on an entity, runs the multi-actor IK interaction solver off \
+                          the engine thread and reports mm/deg tolerances (gaze_angle_deg, gaze_miss_mm, eyelid_clearance_mm, \
+                          out_of_cone, grip_contact_mm, grip_thumb_wrap_mm, grip_penetration_mm, arm_ik_miss_mm, \
+                          mount_seat_mm, mount_penetration_mm, mount_stirrup_l/r_mm, mount_rein_l/r_mm)."
                 .into(),
             input_schema: schema(
                 {
@@ -618,6 +873,9 @@ pub fn definitions() -> Vec<ToolDef> {
                         ("transitions", t("array", &format!("Parameter changes to check for pops: [{{from: {{...}}, to: {{...}}, settle_s?}}] ({params_doc})"))),
                         ("scale", t("number", "World metres per model metre for match_speed states (default 1; an entity's own)")),
                         ("max_checks", t("integer", "Checks listed, failures first (default 40, at most 500); the rest are counted")),
+                        ("interactions", t("boolean", "Entity mode: verify Gaze/Grip/Mount IK interaction contracts over time")),
+                        ("sample_hz", t("number", "Interaction sampling rate in Hz, 1..240 (default 30)")),
+                        ("duration_s", t("number", "Interaction sampling window in seconds, 0..10 (default 1)")),
                     ]);
                     p
                 },
@@ -821,6 +1079,12 @@ impl Engine {
             AnimCall::Set { source, seed, name, what, expect_version } => self.anim_set(&source, seed, &name, what, expect_version, w, tick),
             AnimCall::State { key, time_s, window_s } => self.anim_state(&key, time_s, window_s),
             AnimCall::Expression { key, clear, set, blend_s } => self.anim_expression(&key, clear, set, blend_s),
+            AnimCall::Interact { key, parent_socket, contract, replace, expect_version } => {
+                self.anim_interact(&key, parent_socket, contract, replace, expect_version, w, tick)
+            }
+            AnimCall::InteractClear { key, kind, hand, clear_socket, expect_version } => {
+                self.anim_interact_clear(&key, kind.as_deref(), hand, clear_socket, expect_version, w, tick)
+            }
             // Step jobs (see `anim_steps`), started by `Engine::handle`.
             AnimCall::Check { .. } | AnimCall::Filmstrip { .. } => error("internal", "anim_check and anim_filmstrip run as step jobs"),
         }
@@ -1275,6 +1539,18 @@ impl Engine {
                         })),
                     ));
                 }
+                if let Some(tb) = player.ik.two_bone.iter().find(|t| t.name == *n) {
+                    f.push(("miss_m", round(tb.reach.miss as f64, 4)));
+                    f.push(("stretch", round(tb.reach.stretch as f64, 4)));
+                    f.push(("orient_err_deg", round(tb.orient_err_deg as f64, 3)));
+                }
+                if let Some(la) = player.ik.look_at.iter().find(|l| l.name == *n) {
+                    f.push(("turned_deg", round(la.turned_deg as f64, 3)));
+                    f.push(("residual_deg", round(la.residual_deg as f64, 3)));
+                    if la.out_of_cone {
+                        f.push(("out_of_cone", Json::from(true)));
+                    }
+                }
                 Json::obj(f)
             })),
         );
@@ -1367,6 +1643,253 @@ impl Engine {
             out.set("expression", p.to_json());
         }
         ToolOutput::text(out.to_string())
+    }
+
+    /// Declares or updates `parent_socket` and/or an [`crate::world::InteractionContract`] on an
+    /// entity through `write_policy::Rule::World` (claim-checked, journaled, undoable).
+    #[allow(clippy::too_many_arguments)]
+    fn anim_interact(
+        &mut self,
+        key: &EntityKey,
+        parent_socket: Option<SocketSpec>,
+        contract: Option<ContractSpec>,
+        replace: bool,
+        expect_version: Option<u64>,
+        w: Writer,
+        tick: u64,
+    ) -> ToolOutput {
+        let id = match self.world.resolve(key) {
+            Ok(id) => id,
+            Err(e) => return world_error(&e),
+        };
+        let ent = self.world.get(id).expect("resolved").clone();
+        let path = self.world.path_of(id);
+
+        let resolve_other = |target_key: &EntityKey, field: &str| -> Result<u64, ToolOutput> {
+            let tid = self.world.resolve(target_key).map_err(|e| world_error(&e))?;
+            if tid == id {
+                return Err(error("self_target", format!("{field} cannot target the same entity ({path})")));
+            }
+            Ok(tid)
+        };
+
+        let mut change = UpdateSpec { expect_version, ..UpdateSpec::default() };
+        if let Some(sock_spec) = parent_socket {
+            change.parent_socket = Some(match sock_spec {
+                SocketSpec::Clear => None,
+                SocketSpec::Set { target, landmark, offset_pos, offset_rot_deg } => {
+                    let target_entity = match resolve_other(&target, "parent_socket.target_entity") {
+                        Ok(tid) => tid,
+                        Err(out) => return out,
+                    };
+                    let bind = crate::world::SocketBind { target_entity, landmark, offset_pos, offset_rot_deg };
+                    if let Err(m) = bind.check() {
+                        return error("invalid_argument", m);
+                    }
+                    Some(bind)
+                }
+            });
+        }
+
+        if let Some(c_spec) = contract {
+            let resolved = match c_spec {
+                ContractSpec::Gaze { target, target_landmark, weight, head_share, max_head_deg, eye_vergence } => {
+                    let target_entity = match resolve_other(&target, "target_entity") {
+                        Ok(tid) => tid,
+                        Err(out) => return out,
+                    };
+                    crate::world::InteractionContract::Gaze {
+                        target_entity,
+                        target_landmark,
+                        weight,
+                        head_share,
+                        max_head_deg,
+                        eye_vergence,
+                    }
+                }
+                ContractSpec::Grip { hand, target, target_landmark, grip_kind, grip_radius_m, thumb_oppose, pole_hint } => {
+                    let target_entity = match resolve_other(&target, "target_entity") {
+                        Ok(tid) => tid,
+                        Err(out) => return out,
+                    };
+                    crate::world::InteractionContract::Grip {
+                        hand,
+                        target_entity,
+                        target_landmark,
+                        grip_kind,
+                        grip_radius_m,
+                        thumb_oppose,
+                        pole_hint,
+                    }
+                }
+                ContractSpec::Mount { mount, seat_landmark, stirrup_l, stirrup_r, rein_l, rein_r, bounce_damping } => {
+                    let mount_entity = match resolve_other(&mount, "mount_entity") {
+                        Ok(tid) => tid,
+                        Err(out) => return out,
+                    };
+                    crate::world::InteractionContract::Mount {
+                        mount_entity,
+                        seat_landmark,
+                        stirrup_l,
+                        stirrup_r,
+                        rein_l,
+                        rein_r,
+                        bounce_damping,
+                    }
+                }
+            };
+            if let Err(m) = resolved.check() {
+                return error("invalid_argument", m);
+            }
+            let mut list = ent.interactions.clone();
+            if replace {
+                let same_slot = |a: &crate::world::InteractionContract, b: &crate::world::InteractionContract| match (a, b) {
+                    (crate::world::InteractionContract::Gaze { .. }, crate::world::InteractionContract::Gaze { .. }) => true,
+                    (crate::world::InteractionContract::Grip { hand: h1, .. }, crate::world::InteractionContract::Grip { hand: h2, .. }) => h1 == h2,
+                    (crate::world::InteractionContract::Mount { .. }, crate::world::InteractionContract::Mount { .. }) => true,
+                    _ => false,
+                };
+                if let Some(slot) = list.iter_mut().find(|existing| same_slot(existing, &resolved)) {
+                    *slot = resolved;
+                } else {
+                    list.push(resolved);
+                }
+            } else {
+                list.push(resolved);
+            }
+            if list.len() > crate::world::MAX_ENTITY_INTERACTIONS {
+                return error(
+                    "limit",
+                    format!(
+                        "entity {path} would have {} interaction contracts; at most {}",
+                        list.len(),
+                        crate::world::MAX_ENTITY_INTERACTIONS
+                    ),
+                );
+            }
+            change.interactions = Some(list);
+        }
+
+        let by = w.name.to_owned();
+        let res = self.world.commit(&mut self.swarm, tick, w, Kind::Set, crate::write_policy::Rule::World, |wd| {
+            wd.update(&EntityKey::Id(id), change, &by).map(|e| e.version)
+        });
+        let (version, seq) = match res {
+            Ok(r) => r,
+            Err(e) => return world_error(&e),
+        };
+        let updated = self.world.get(id).expect("updated");
+        specula_core::trace_event!(
+            &crate::trace_sink::ENGINE,
+            Info,
+            "anim.interact.set",
+            entity = path.as_str(),
+            count = updated.interactions.len() as u64
+        );
+        let mut out = Json::obj([
+            ("entity", Json::from(path.as_str())),
+            ("id", Json::from(id)),
+            ("version", Json::from(version)),
+            ("journal", Json::from(seq)),
+            (
+                "interactions",
+                Json::arr(updated.interactions.iter().map(crate::world::InteractionContract::to_json)),
+            ),
+        ]);
+        if let Some(sock) = &updated.parent_socket {
+            out.set("parent_socket", sock.to_json());
+        }
+        ToolOutput::text(out.to_string())
+    }
+
+    /// Clears `interactions` (all, or filtered by `kind`/`hand`) and/or `parent_socket` on an
+    /// entity through `write_policy::Rule::World` (claim-checked, journaled, undoable).
+    #[allow(clippy::too_many_arguments)]
+    fn anim_interact_clear(
+        &mut self,
+        key: &EntityKey,
+        kind: Option<&str>,
+        hand: Option<specula_anim::interact::HandSide>,
+        clear_socket: bool,
+        expect_version: Option<u64>,
+        w: Writer,
+        tick: u64,
+    ) -> ToolOutput {
+        let id = match self.world.resolve(key) {
+            Ok(id) => id,
+            Err(e) => return world_error(&e),
+        };
+        let ent = self.world.get(id).expect("resolved").clone();
+        let path = self.world.path_of(id);
+
+        let before_n = ent.interactions.len();
+        let had_socket = ent.parent_socket.is_some();
+        let mut remaining = Vec::with_capacity(before_n);
+        for c in &ent.interactions {
+            let matches_filter = match (kind, hand) {
+                (None, None) => true,
+                (Some(k), None) => c.kind_name() == k,
+                (None | Some("grip"), Some(h)) => {
+                    matches!(c, crate::world::InteractionContract::Grip { hand: ch, .. } if *ch == h)
+                }
+                _ => false,
+            };
+            if !matches_filter {
+                remaining.push(c.clone());
+            }
+        }
+        let cleared_interactions = before_n - remaining.len();
+        let cleared_socket = clear_socket && had_socket;
+
+        let mut change = UpdateSpec { expect_version, ..UpdateSpec::default() };
+        if cleared_interactions > 0 || (kind.is_none() && hand.is_none()) {
+            change.interactions = Some(remaining);
+        }
+        if clear_socket {
+            change.parent_socket = Some(None);
+        }
+        if change.is_empty() {
+            return ToolOutput::text(
+                Json::obj([
+                    ("entity", Json::from(path.as_str())),
+                    ("id", Json::from(id)),
+                    ("version", Json::from(ent.version)),
+                    ("cleared_interactions", Json::from(0)),
+                    ("cleared_socket", Json::from(false)),
+                    ("remaining", Json::from(ent.interactions.len())),
+                ])
+                .to_string(),
+            );
+        }
+
+        let by = w.name.to_owned();
+        let res = self.world.commit(&mut self.swarm, tick, w, Kind::Set, crate::write_policy::Rule::World, |wd| {
+            wd.update(&EntityKey::Id(id), change, &by).map(|e| e.version)
+        });
+        let (version, seq) = match res {
+            Ok(r) => r,
+            Err(e) => return world_error(&e),
+        };
+        let updated = self.world.get(id).expect("updated");
+        specula_core::trace_event!(
+            &crate::trace_sink::ENGINE,
+            Info,
+            "anim.interact.clear",
+            entity = path.as_str(),
+            cleared = cleared_interactions as u64
+        );
+        ToolOutput::text(
+            Json::obj([
+                ("entity", Json::from(path.as_str())),
+                ("id", Json::from(id)),
+                ("version", Json::from(version)),
+                ("journal", Json::from(seq)),
+                ("cleared_interactions", Json::from(cleared_interactions)),
+                ("cleared_socket", Json::from(cleared_socket)),
+                ("remaining", Json::from(updated.interactions.len())),
+            ])
+            .to_string(),
+        )
     }
 
     /// Renders one stage tile: `draws` (with `bones`) through `eye` → `target`, into `sheet`.
@@ -1837,5 +2360,56 @@ mod tests {
         models.set_facial(id, None, None, 2.0, 0.0);
         assert!(!models.has_facial(id));
         assert_eq!(world.state_hash(), hash_before, "presentation facial controller must produce ZERO world_hash drift");
+    }
+
+    #[test]
+    fn anim_interact_and_interact_check_parse_and_pass_bounds() {
+        let ok = |name: &str, a: &str| {
+            let v = Json::parse(a).unwrap();
+            let def = definitions().into_iter().find(|d| d.name == name).expect(name);
+            assert!(crate::bounds::check_args(&def, &v).is_ok(), "{name} bounds failed for {a}");
+            parse(name, &v).expect(name).unwrap_or_else(|e| panic!("{name} {a}: {e}"))
+        };
+        let bad = |name: &str, a: &str| {
+            parse(name, &Json::parse(a).unwrap())
+                .expect(name)
+                .err()
+                .unwrap_or_else(|| panic!("{name} {a} should fail"))
+        };
+
+        assert!(matches!(
+            ok("anim_interact", r#"{"path":"/hero","kind":"gaze","target_entity":"/npc","target_landmark":"head.eyes_mid","weight":0.9}"#),
+            AnimCall::Interact { contract: Some(ContractSpec::Gaze { .. }), .. }
+        ));
+        assert!(matches!(
+            ok("anim_interact", r#"{"path":"/hero","kind":"grip","hand":"right","target_entity":"/sword","target_landmark":"hilt.grip","grip_kind":"power","grip_radius_m":0.018}"#),
+            AnimCall::Interact { contract: Some(ContractSpec::Grip { .. }), .. }
+        ));
+        assert!(matches!(
+            ok("anim_interact", r#"{"path":"/rider","kind":"mount","mount_entity":"/horse","seat_landmark":"saddle.seat","stirrup_l":"saddle.stirrup_l","rein_r":"bridle.rein_r"}"#),
+            AnimCall::Interact { contract: Some(ContractSpec::Mount { .. }), .. }
+        ));
+        assert!(matches!(
+            ok("anim_interact", r#"{"path":"/sword","parent_socket":{"target_entity":"/hero","landmark":"hand.grip_r","offset_pos":[0,0.01,0]}}"#),
+            AnimCall::Interact { parent_socket: Some(SocketSpec::Set { .. }), .. }
+        ));
+        assert!(bad("anim_interact", r#"{"path":"/hero"}"#).contains("requires"));
+        assert!(bad("anim_interact", r#"{"path":"/hero","kind":"grip","target_entity":2,"target_landmark":"hilt.grip"}"#).contains("hand"));
+
+        assert!(matches!(
+            ok("anim_interact_clear", r#"{"path":"/hero"}"#),
+            AnimCall::InteractClear { kind: None, clear_socket: true, .. }
+        ));
+        assert!(matches!(
+            ok("anim_interact_clear", r#"{"path":"/hero","kind":"grip","hand":"left"}"#),
+            AnimCall::InteractClear { kind: Some(_), hand: Some(specula_anim::interact::HandSide::Left), clear_socket: false, .. }
+        ));
+        assert!(bad("anim_interact_clear", r#"{"path":"/hero","kind":"gaze","hand":"left"}"#).contains("grip"));
+
+        assert!(matches!(
+            ok("anim_check", r#"{"path":"/hero","interactions":true,"sample_hz":30,"duration_s":1.0}"#),
+            AnimCall::Check { interactions: true, .. }
+        ));
+        assert!(bad("anim_check", r#"{"recipe":"recipes/woman.json","interactions":true}"#).contains("entity"));
     }
 }

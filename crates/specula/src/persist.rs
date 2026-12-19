@@ -53,11 +53,12 @@ pub const FORMAT_V1: &str = "specula.world/v1";
 const INDEX: &str = "world.json";
 const INDEX_TMP: &str = "world.json.tmp";
 /// Keys an entity record may have; anything else is a typo worth reporting.
-const RECORD_KEYS: [&str; 38] = [
+const RECORD_KEYS: [&str; 42] = [
     "path", "id", "shape", "position", "rotation_deg", "scale", "color", "material", "opacity", "emissive",
     "metallic", "roughness", "specular", "seed", "color2", "light", "profile", "segments", "tags", "props",
     "collider", "body", "version", "created_by", "modified_by", "recipe", "params", "visible", "layer", "anim",
     "sprite", "tilemap", "shape2d", "vfx", "decal", "water", "text", "born",
+    "hidden_zones", "skin_host", "parent_socket", "interactions",
 ];
 const INDEX_KEYS: &[&str] = &["format", "generation", "next_id", "entity_count", "time_s", "env", "subtrees", "cameras", "entities"];
 const CAMERAS_KEYS: &[&str] = &["format", "cameras"];
@@ -776,6 +777,21 @@ fn record(e: &Entity, path: &str) -> Json {
     }
     if let Some(w) = &e.water {
         f.push(("water", w.to_json()));
+    }
+    if e.hidden_zones != 0 {
+        f.push(("hidden_zones", Json::from(e.hidden_zones)));
+    }
+    if let Some(host) = e.skin_host {
+        f.push(("skin_host", Json::from(host)));
+    }
+    if let Some(sock) = &e.parent_socket {
+        f.push(("parent_socket", sock.to_json()));
+    }
+    if !e.interactions.is_empty() {
+        f.push((
+            "interactions",
+            Json::arr(e.interactions.iter().map(crate::world::InteractionContract::to_json)),
+        ));
     }
     f.push(("version", Json::from(e.version)));
     f.push(("born", Json::from(format!("{:016x}", e.born()))));
@@ -2412,5 +2428,61 @@ mod tests {
              1-district change: plan {planned:?} (engine thread) + write {executed:?}, load {loaded:?}"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn wave_b_entity_fields_round_trip_through_world_save_and_specsave() {
+        let mut w = sample();
+        let host = w
+            .spawn(SpawnSpec { name: Some("horse".into()), ..SpawnSpec::new(Shape::Cube) }, "erin")
+            .unwrap()
+            .id;
+        let mut rider = SpawnSpec::new(Shape::Cube);
+        rider.name = Some("rider".into());
+        rider.hidden_zones = 0x001F;
+        rider.skin_host = Some(host);
+        rider.parent_socket = Some(crate::world::SocketBind {
+            target_entity: host,
+            landmark: "saddle.seat".into(),
+            offset_pos: [0.0, 0.01, -0.02],
+            offset_rot_deg: [0.0, 5.0, 0.0],
+        });
+        rider.interactions = vec![
+            crate::world::InteractionContract::Gaze {
+                target_entity: host,
+                target_landmark: "head.eyes_mid".into(),
+                weight: 1.0,
+                head_share: 0.65,
+                max_head_deg: 65.0,
+                eye_vergence: true,
+            },
+            crate::world::InteractionContract::Grip {
+                hand: crate::world::HandSide::Left,
+                target_entity: host,
+                target_landmark: "bridle.rein_l".into(),
+                grip_kind: crate::world::GripKind::Rein,
+                grip_radius_m: 0.012,
+                thumb_oppose: true,
+                pole_hint: Some([0.4, -0.7, -0.3]),
+            },
+        ];
+        let rid = w.spawn(rider, "erin").unwrap().id;
+        let hash = w.state_hash();
+
+        let files = render(&w);
+        let (back, _) = load_with_limits(crate::two_d::ShapeLimits::default(), |f| {
+            files
+                .iter()
+                .find(|(n, _)| n == f)
+                .map(|(_, s)| s.clone())
+                .ok_or_else(|| PersistError::new("not_found", f.to_owned()))
+        })
+        .unwrap();
+        assert_eq!(back.state_hash(), hash, "Wave B fields must round-trip bit-exact through persist/specsave");
+        let r = back.get(rid).unwrap();
+        assert_eq!(r.hidden_zones, 0x001F);
+        assert_eq!(r.skin_host, Some(host));
+        assert_eq!(r.parent_socket.as_ref().unwrap().landmark, "saddle.seat");
+        assert_eq!(r.interactions.len(), 2);
     }
 }

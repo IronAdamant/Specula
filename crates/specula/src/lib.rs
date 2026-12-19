@@ -5610,6 +5610,8 @@ impl Engine {
                 let scoped = match &call {
                     anim_tools::AnimCall::State { key, .. } => Some((key, "anim_state")),
                     anim_tools::AnimCall::Expression { key, .. } => Some((key, "anim_expression")),
+                    anim_tools::AnimCall::Interact { key, .. } => Some((key, "anim_interact")),
+                    anim_tools::AnimCall::InteractClear { key, .. } => Some((key, "anim_interact_clear")),
                     _ => None,
                 };
                 if let Some((key, tool)) = scoped {

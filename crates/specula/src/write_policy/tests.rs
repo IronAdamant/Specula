@@ -823,6 +823,72 @@ const ROWS: &[(&str, Write, Expect)] = &[
     }, Expect::Refused("claimed")),
     ("world_set's element prop on the writer's own subtree, nobody's claim below (elements M1)", |f| burnable(f, "/mg", element_prop()), Expect::Allowed),
     ("world_set's element prop that fire leaves standing, a claimed thing below (elements M1)", |f| burnable(f, "/mshed", Json::obj([("material", Json::from("stone"))])), Expect::Allowed),
+    // Pillar 7 (anim_interact / anim_interact_clear): Rule::World entity writes hold claims.
+    ("anim_interact setting gaze on another agent's claimed entity (Pillar 7)", |f| {
+        let id = f.abox;
+        let target = f.hook;
+        agent(f, MALLORY, Kind::Set, Rule::World, |wd| {
+            wd.update(
+                &EntityKey::Id(id),
+                UpdateSpec {
+                    interactions: Some(vec![crate::world::InteractionContract::Gaze {
+                        target_entity: target,
+                        target_landmark: "head.eyes_mid".into(),
+                        weight: 1.0,
+                        head_share: 0.65,
+                        max_head_deg: 65.0,
+                        eye_vergence: true,
+                    }]),
+                    ..UpdateSpec::default()
+                },
+                "mallory",
+            )
+            .map(|_| ())
+        })
+    }, Expect::Refused("claimed")),
+    ("anim_interact_clear clearing interactions on another agent's claimed entity (Pillar 7)", |f| {
+        let id = f.abox;
+        agent(f, MALLORY, Kind::Set, Rule::World, |wd| {
+            wd.update(
+                &EntityKey::Id(id),
+                UpdateSpec {
+                    parent_socket: Some(None),
+                    interactions: Some(Vec::new()),
+                    ..UpdateSpec::default()
+                },
+                "mallory",
+            )
+            .map(|_| ())
+        })
+    }, Expect::Refused("claimed")),
+    ("anim_interact setting socket and gaze on writer's own entity (Pillar 7)", |f| {
+        let id = f.note;
+        let target = f.hook;
+        agent(f, MALLORY, Kind::Set, Rule::World, |wd| {
+            wd.update(
+                &EntityKey::Id(id),
+                UpdateSpec {
+                    parent_socket: Some(Some(crate::world::SocketBind {
+                        target_entity: target,
+                        landmark: "hand.grip_r".into(),
+                        offset_pos: [0.0; 3],
+                        offset_rot_deg: [0.0; 3],
+                    })),
+                    interactions: Some(vec![crate::world::InteractionContract::Gaze {
+                        target_entity: target,
+                        target_landmark: "head.eyes_mid".into(),
+                        weight: 1.0,
+                        head_share: 0.65,
+                        max_head_deg: 65.0,
+                        eye_vergence: true,
+                    }]),
+                    ..UpdateSpec::default()
+                },
+                "mallory",
+            )
+            .map(|_| ())
+        })
+    }, Expect::Allowed),
     ("a module's tick (exempt)", |f| {
         let id = f.abox;
         f.live.session(&mut f.sw, 1, Opener::Modules, |wd, sw| {

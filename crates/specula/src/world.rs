@@ -37,6 +37,7 @@ use specula_core::math::{Mat4, Quat, Vec3};
 use specula_core::Json;
 use crate::two_d::{TileEdits, TwoD};
 use specula_gpu::{Environment, Material, Surface};
+pub use specula_anim::interact::{GripKind, HandSide, InteractionContract, SocketBind, MAX_ENTITY_INTERACTIONS};
 pub use specula_scintilla::{DecalSpec, VfxSpec};
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -238,6 +239,21 @@ pub fn check_spawn(s: &SpawnSpec) -> Result<(), WorldError> {
         a.check()?;
     }
     s.body.as_ref().map_or(Ok(()), check_body)?;
+    if s.skin_host == Some(0) {
+        return Err(invalid("skin_host", "'skin_host' must be a valid entity id (>= 1)".into()));
+    }
+    if let Some(sock) = &s.parent_socket {
+        sock.check().map_err(|m| invalid("parent_socket", m))?;
+    }
+    if s.interactions.len() > MAX_ENTITY_INTERACTIONS {
+        return Err(invalid(
+            "interactions",
+            format!("'interactions' has {} contracts; at most {MAX_ENTITY_INTERACTIONS}", s.interactions.len()),
+        ));
+    }
+    for c in &s.interactions {
+        c.check().map_err(|m| invalid("interactions", m))?;
+    }
     crate::physics::check_pair(s.collider.as_ref(), s.body.as_ref())
 }
 
@@ -276,6 +292,23 @@ pub fn check_update(u: &UpdateSpec) -> Result<(), WorldError> {
     }
     if let Some(Some(a)) = &u.anim {
         a.check()?;
+    }
+    if let Some(Some(0)) = u.skin_host {
+        return Err(invalid("skin_host", "'skin_host' must be a valid entity id (>= 1)".into()));
+    }
+    if let Some(Some(sock)) = &u.parent_socket {
+        sock.check().map_err(|m| invalid("parent_socket", m))?;
+    }
+    if let Some(list) = &u.interactions {
+        if list.len() > MAX_ENTITY_INTERACTIONS {
+            return Err(invalid(
+                "interactions",
+                format!("'interactions' has {} contracts; at most {MAX_ENTITY_INTERACTIONS}", list.len()),
+            ));
+        }
+        for c in list {
+            c.check().map_err(|m| invalid("interactions", m))?;
+        }
     }
     Ok(())
 }
@@ -1272,6 +1305,14 @@ pub struct Entity {
     pub decal: Option<DecalSpec>,
     /// A water surface on the entity's local XZ plane (`crate::water`): cosmetic world data.
     pub water: Option<crate::water::WaterSpec>,
+    /// Bitmask of anatomical body zones masked under opaque clothing (`0` = none masked).
+    pub hidden_zones: u32,
+    /// Optional host entity whose posed bone palette this equipped garment entity shares.
+    pub skin_host: Option<u64>,
+    /// Optional attachment to a named [`specula_model::ModelLandmark`] on another entity.
+    pub parent_socket: Option<SocketBind>,
+    /// Declared landmark-to-landmark IK interaction contracts (capped at [`MAX_ENTITY_INTERACTIONS`]).
+    pub interactions: Vec<InteractionContract>,
     /// `false` hides the entity and everything below it: not drawn, not a sight subject, not in
     /// the world's bounds. Still saved, queried, journaled and claimed like any field.
     pub visible: bool,
@@ -1551,6 +1592,18 @@ impl Entity {
         if let Some(w) = &self.water {
             fields.push(("water", w.to_json()));
         }
+        if self.hidden_zones != 0 {
+            fields.push(("hidden_zones", Json::from(self.hidden_zones)));
+        }
+        if let Some(host) = self.skin_host {
+            fields.push(("skin_host", Json::from(host)));
+        }
+        if let Some(sock) = &self.parent_socket {
+            fields.push(("parent_socket", sock.to_json()));
+        }
+        if !self.interactions.is_empty() {
+            fields.push(("interactions", Json::arr(self.interactions.iter().map(InteractionContract::to_json))));
+        }
         if !self.visible {
             fields.push(("visible", Json::from(false)));
         }
@@ -1667,6 +1720,25 @@ impl Entity {
         if let Some(w) = &self.water {
             w.hash_into(h);
         }
+        if self.hidden_zones != 0 {
+            h.write_str("hidden_zones");
+            h.write_u32(self.hidden_zones);
+        }
+        if let Some(host) = self.skin_host {
+            h.write_str("skin_host");
+            h.write_u64(host);
+        }
+        if let Some(sock) = &self.parent_socket {
+            h.write_str("parent_socket");
+            sock.hash_into(h);
+        }
+        if !self.interactions.is_empty() {
+            h.write_str("interactions");
+            h.write_u64(self.interactions.len() as u64);
+            for c in &self.interactions {
+                c.hash_into(h);
+            }
+        }
     }
 }
 
@@ -1726,6 +1798,14 @@ pub struct SpawnSpec {
     pub decal: Option<DecalSpec>,
     /// See [`Entity::water`].
     pub water: Option<crate::water::WaterSpec>,
+    /// See [`Entity::hidden_zones`].
+    pub hidden_zones: u32,
+    /// See [`Entity::skin_host`].
+    pub skin_host: Option<u64>,
+    /// See [`Entity::parent_socket`].
+    pub parent_socket: Option<SocketBind>,
+    /// See [`Entity::interactions`].
+    pub interactions: Vec<InteractionContract>,
     pub visible: bool,
     pub layer: Layer,
     /// See [`Entity::transient`]. A child of a transient parent is transient whatever this says.
@@ -1757,6 +1837,10 @@ impl SpawnSpec {
             vfx: None,
             decal: None,
             water: None,
+            hidden_zones: 0,
+            skin_host: None,
+            parent_socket: None,
+            interactions: Vec::new(),
             visible: true,
             layer: Layer::World,
             transient: false,
@@ -1808,6 +1892,14 @@ pub struct UpdateSpec {
     pub decal: Option<Option<DecalSpec>>,
     /// `Some(None)` removes the water surface.
     pub water: Option<Option<crate::water::WaterSpec>>,
+    /// Replaces `hidden_zones` (`Some(0)` clears all masked zones).
+    pub hidden_zones: Option<u32>,
+    /// `Some(None)` clears `skin_host`.
+    pub skin_host: Option<Option<u64>>,
+    /// `Some(None)` clears `parent_socket`.
+    pub parent_socket: Option<Option<SocketBind>>,
+    /// Replaces `interactions` (`Some(vec![])` clears all contracts).
+    pub interactions: Option<Vec<InteractionContract>>,
     pub visible: Option<bool>,
     pub layer: Option<Layer>,
     /// 2D entities only: replaces the component (of the same kind).
@@ -1838,6 +1930,10 @@ impl UpdateSpec {
             && self.vfx.is_none()
             && self.decal.is_none()
             && self.water.is_none()
+            && self.hidden_zones.is_none()
+            && self.skin_host.is_none()
+            && self.parent_socket.is_none()
+            && self.interactions.is_none()
             && self.visible.is_none()
             && self.layer.is_none()
             && self.two_d.is_none()
@@ -1867,6 +1963,10 @@ impl UpdateSpec {
             && self.vfx.is_none()
             && self.decal.is_none()
             && self.water.is_none()
+            && self.hidden_zones.is_none()
+            && self.skin_host.is_none()
+            && self.parent_socket.is_none()
+            && self.interactions.is_none()
             && self.visible.is_none()
             && self.layer.is_none()
             && self.two_d.is_none()
@@ -3503,6 +3603,10 @@ impl World {
                 d
             }),
             water: spec.water,
+            hidden_zones: spec.hidden_zones,
+            skin_host: spec.skin_host,
+            parent_socket: spec.parent_socket,
+            interactions: spec.interactions,
             visible: spec.visible,
             layer: spec.layer,
             transient,
@@ -3818,6 +3922,18 @@ impl World {
         }
         if let Some(w) = change.water {
             e.water = w;
+        }
+        if let Some(hz) = change.hidden_zones {
+            e.hidden_zones = hz;
+        }
+        if let Some(sh) = change.skin_host {
+            e.skin_host = sh;
+        }
+        if let Some(ps) = change.parent_socket {
+            e.parent_socket = ps;
+        }
+        if let Some(ints) = change.interactions {
+            e.interactions = ints;
         }
         if e.vfx.is_some() || e.decal.is_some() {
             self.fx.insert(id);
@@ -6384,5 +6500,75 @@ mod tests {
         assert!(close(w.get(id).unwrap().world_position(), Vec3::new(0.0, 0.0, 17.0)));
         // Generous: debug builds on a busy CI machine. This catches accidental O(n²), not tuning.
         assert!(started.elapsed().as_secs() < 20, "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn wave_b_entity_fields_have_zero_hash_drift_when_default_and_round_trip() {
+        let mut w = World::default();
+        let a = put(&mut w, Shape::Cube, "hero", None, Vec3::ZERO);
+        let b = put(&mut w, Shape::Cube, "npc", None, Vec3::new(1.0, 0.0, 2.0));
+        let base_hash = w.state_hash();
+        let base_json = w.get(a).unwrap().to_json("/hero");
+        for key in ["hidden_zones", "skin_host", "parent_socket", "interactions"] {
+            assert!(base_json.get(key).is_none(), "default field '{key}' must be omitted from JSON");
+        }
+
+        // Setting all 4 fields changes world_hash and surfaces in Entity::to_json.
+        let sock = SocketBind {
+            target_entity: b,
+            landmark: "hand.grip_r".into(),
+            offset_pos: [0.0, 0.02, 0.0],
+            offset_rot_deg: [0.0, 90.0, 0.0],
+        };
+        let gaze = InteractionContract::Gaze {
+            target_entity: b,
+            target_landmark: "head.eyes_mid".into(),
+            weight: 1.0,
+            head_share: 0.65,
+            max_head_deg: 65.0,
+            eye_vergence: true,
+        };
+        w.update(
+            &EntityKey::Id(a),
+            UpdateSpec {
+                hidden_zones: Some(0b1011),
+                skin_host: Some(Some(b)),
+                parent_socket: Some(Some(sock.clone())),
+                interactions: Some(vec![gaze.clone()]),
+                ..Default::default()
+            },
+            "t",
+        )
+        .unwrap();
+        assert_ne!(w.state_hash(), base_hash, "non-default Wave B fields must change world_hash");
+        let set_json = w.get(a).unwrap().to_json("/hero");
+        assert_eq!(set_json.get("hidden_zones").and_then(Json::as_u64), Some(0b1011));
+        assert_eq!(set_json.get("skin_host").and_then(Json::as_u64), Some(b));
+        assert_eq!(SocketBind::from_json(set_json.get("parent_socket").unwrap()).unwrap(), sock);
+        assert_eq!(
+            InteractionContract::from_json(&set_json.get("interactions").unwrap().as_array().unwrap()[0]).unwrap(),
+            gaze
+        );
+
+        // Clearing back to defaults restores the exact original world_hash (0 drift!).
+        w.update(
+            &EntityKey::Id(a),
+            UpdateSpec {
+                hidden_zones: Some(0),
+                skin_host: Some(None),
+                parent_socket: Some(None),
+                interactions: Some(Vec::new()),
+                ..Default::default()
+            },
+            "t",
+        )
+        .unwrap();
+        assert_eq!(w.state_hash(), base_hash, "clearing Wave B fields back to default must yield 0 world_hash drift");
+
+        // Enforces MAX_ENTITY_INTERACTIONS = 8.
+        let too_many = vec![gaze; MAX_ENTITY_INTERACTIONS + 1];
+        assert!(w
+            .update(&EntityKey::Id(a), UpdateSpec { interactions: Some(too_many), ..Default::default() }, "t")
+            .is_err());
     }
 }

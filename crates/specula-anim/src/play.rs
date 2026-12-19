@@ -1126,11 +1126,38 @@ pub struct Surroundings<'a> {
     pub external: Option<&'a Pose>,
 }
 
+/// Telemetry from one `TwoBone` IK solve in [`IkReport`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TwoBoneReport {
+    pub name: String,
+    pub weight: f32,
+    pub reach: ik::Reach,
+    /// End-effector orientation error in degrees (`0.0` when `keep_end` preserved or unconstrained).
+    pub orient_err_deg: f32,
+}
+
+/// Telemetry from one `LookAt` / Gaze solve in [`IkReport`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LookAtReport {
+    pub name: String,
+    pub weight: f32,
+    /// Angle the head/end bone turned (degrees).
+    pub turned_deg: f32,
+    /// Residual angle from the final forward direction to the target (degrees).
+    pub residual_deg: f32,
+    /// True when the target lay beyond the solver's angular limit cone.
+    pub out_of_cone: bool,
+}
+
 /// What the IK did in the last evaluation (for tools).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct IkReport {
     /// Per solver: name, effective weight, and for feet the result.
     pub solvers: Vec<(String, f32, Option<ik::FeetResult>)>,
+    /// Per `TwoBone` solver: reach miss/stretch and orientation error.
+    pub two_bone: Vec<TwoBoneReport>,
+    /// Per `LookAt` / Gaze solver: turned angle, residual gaze angle, and cone status.
+    pub look_at: Vec<LookAtReport>,
 }
 
 /// A reusable evaluator: one per animated entity (or a pool), holding scratch poses.
@@ -1269,6 +1296,8 @@ impl GraphPlayer {
         let skel = &g.set.skeleton;
         if self.report_ik {
             self.ik.solvers.clear();
+            self.ik.two_bone.clear();
+            self.ik.look_at.clear();
         }
         let to_world = around.to_world.unwrap_or(Affine::IDENTITY);
         let from_world = crate::math::inverse(&to_world).unwrap_or(Affine::IDENTITY);
@@ -1284,12 +1313,45 @@ impl GraphPlayer {
                     }
                     Solver::TwoBone { chain, target, keep_end } => {
                         if let RVal::Vec3(Some(p)) = self.scratch.params[*target as usize] {
-                            ik::two_bone(skel, &mut self.pose, &mut self.model, chain, from_world.apply_point(p), w, *keep_end);
+                            let before_rot = crate::math::rotation_of(&self.model[chain.end]);
+                            let reach = ik::two_bone(skel, &mut self.pose, &mut self.model, chain, from_world.apply_point(p), w, *keep_end);
+                            if self.report_ik {
+                                let orient_err_deg = if *keep_end {
+                                    let after_rot = crate::math::rotation_of(&self.model[chain.end]);
+                                    crate::math::qangle_deg(crate::math::qmul(crate::math::qconj(before_rot), after_rot))
+                                } else {
+                                    0.0
+                                };
+                                self.ik.two_bone.push(TwoBoneReport {
+                                    name: solver.name.clone(),
+                                    weight: w,
+                                    reach,
+                                    orient_err_deg,
+                                });
+                            }
                         }
                     }
                     Solver::LookAt { spec, target } => {
                         if let RVal::Vec3(Some(p)) = self.scratch.params[*target as usize] {
-                            ik::look_at(skel, &mut self.pose, &mut self.model, spec, from_world.apply_point(p), w);
+                            let target_m = from_world.apply_point(p);
+                            let turned_deg = ik::look_at(skel, &mut self.pose, &mut self.model, spec, target_m, w);
+                            if self.report_ik {
+                                let (residual_deg, out_of_cone) = if let Some(&(last, _)) = spec.bones.last() {
+                                    let fwd = crate::math::qrot(crate::math::rotation_of(&self.model[last]), spec.axis);
+                                    let to = crate::math::math3::sub(target_m, self.model[last].t);
+                                    let res = crate::math::qangle_deg(crate::math::qarc(fwd, to));
+                                    (res, w >= 0.999 && res > 1.5)
+                                } else {
+                                    (0.0, false)
+                                };
+                                self.ik.look_at.push(LookAtReport {
+                                    name: solver.name.clone(),
+                                    weight: w,
+                                    turned_deg,
+                                    residual_deg,
+                                    out_of_cone,
+                                });
+                            }
                         }
                     }
                 }

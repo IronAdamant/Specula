@@ -836,7 +836,12 @@ fn command_model_specs(command: &Command) -> Vec<crate::world::ModelSpec> {
             let src = match call {
                 AnimCall::Get { source, seed, .. } | AnimCall::Set { source, seed, .. } => Some((source.as_str(), *seed)),
                 AnimCall::Check { source: Some(source), seed, .. } | AnimCall::Filmstrip { source: Some(source), seed, .. } => Some((source.as_str(), *seed)),
-                AnimCall::State { .. } | AnimCall::Expression { .. } | AnimCall::Check { source: None, .. } | AnimCall::Filmstrip { source: None, .. } => None,
+                AnimCall::State { .. }
+                | AnimCall::Expression { .. }
+                | AnimCall::Interact { .. }
+                | AnimCall::InteractClear { .. }
+                | AnimCall::Check { source: None, .. }
+                | AnimCall::Filmstrip { source: None, .. } => None,
             };
             if let Some((source, seed)) = src {
                 let mut spec = crate::world::ModelSpec::new(source);

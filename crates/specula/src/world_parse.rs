@@ -10,7 +10,10 @@ use specula_core::Json;
 use std::collections::BTreeSet;
 
 pub(crate) const LOOK_KEYS: &[&str] = &["material", "opacity", "emissive", "metallic", "roughness", "specular", "color2", "seed", "light"];
-pub(crate) const COMPONENT_KEYS: &[&str] = &["tags", "props", "collider", "body", "anim", "vfx", "decal", "water"];
+pub(crate) const COMPONENT_KEYS: &[&str] = &[
+    "tags", "props", "collider", "body", "anim", "vfx", "decal", "water",
+    "hidden_zones", "skin_host", "parent_socket", "interactions",
+];
 pub(crate) const SPAWN_KEYS: &[&str] = &[
     "shape", "name", "parent", "path", "position", "rotation_deg", "scale", "color", "profile", "segments", "recipe",
     "params", "visible", "layer", "transient", "sprite", "tilemap", "shape2d", "text",
@@ -363,6 +366,59 @@ fn effect_arg<T>(args: &Json, key: &str, parse: fn(&Json) -> Result<T, String>) 
     }
 }
 
+fn hidden_zones_arg(args: &Json) -> Result<Option<u32>, String> {
+    match args.get("hidden_zones") {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .filter(|&x| x <= u64::from(u32::MAX))
+            .map(|x| Some(x as u32))
+            .ok_or_else(|| "'hidden_zones' must be an unsigned 32-bit integer bitmask".into()),
+    }
+}
+
+fn skin_host_arg(args: &Json) -> Result<Option<Option<u64>>, String> {
+    match args.get("skin_host") {
+        None => Ok(None),
+        Some(Json::Null) | Some(Json::Bool(false)) => Ok(Some(None)),
+        Some(v) => v
+            .as_u64()
+            .filter(|&id| id > 0)
+            .map(|id| Some(Some(id)))
+            .ok_or_else(|| "'skin_host' must be a positive entity id, null or false".into()),
+    }
+}
+
+fn parent_socket_arg(args: &Json) -> Result<Option<Option<world::SocketBind>>, String> {
+    match args.get("parent_socket") {
+        None => Ok(None),
+        Some(Json::Null) | Some(Json::Bool(false)) => Ok(Some(None)),
+        Some(v) => world::SocketBind::from_json(v).map(|s| Some(Some(s))),
+    }
+}
+
+fn interactions_arg(args: &Json) -> Result<Option<Vec<world::InteractionContract>>, String> {
+    match args.get("interactions") {
+        None => Ok(None),
+        Some(Json::Null) | Some(Json::Bool(false)) => Ok(Some(Vec::new())),
+        Some(Json::Arr(items)) => {
+            if items.len() > world::MAX_ENTITY_INTERACTIONS {
+                return Err(format!(
+                    "'interactions' has {} contracts; at most {}",
+                    items.len(),
+                    world::MAX_ENTITY_INTERACTIONS
+                ));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for it in items {
+                out.push(world::InteractionContract::from_json(it)?);
+            }
+            Ok(Some(out))
+        }
+        Some(_) => Err("'interactions' must be an array of interaction contracts".into()),
+    }
+}
+
 pub(crate) fn parse_spawn(args: &Json) -> Result<SpawnSpec, String> {
     check_keys(args, "world_spawn", &[SPAWN_KEYS, LOOK_KEYS, COMPONENT_KEYS])?;
     parse_spawn_fields(args)
@@ -452,6 +508,10 @@ pub(crate) fn parse_spawn_fields(args: &Json) -> Result<SpawnSpec, String> {
     spec.vfx = crate::vfx::vfx_arg(args)?.flatten();
     spec.decal = crate::vfx::decal_arg(args)?.flatten();
     spec.water = crate::water::water_arg(args)?.flatten();
+    spec.hidden_zones = hidden_zones_arg(args)?.unwrap_or(0);
+    spec.skin_host = skin_host_arg(args)?.flatten();
+    spec.parent_socket = parent_socket_arg(args)?.flatten();
+    spec.interactions = interactions_arg(args)?.unwrap_or_default();
     world::check_spawn(&spec).map_err(value_error)?;
     Ok(spec)
 }
@@ -508,6 +568,10 @@ pub(crate) fn parse_set_fields(args: &Json) -> Result<(EntityKey, UpdateSpec), S
         vfx: crate::vfx::vfx_arg(args)?,
         decal: crate::vfx::decal_arg(args)?,
         water: crate::water::water_arg(args)?,
+        hidden_zones: hidden_zones_arg(args)?,
+        skin_host: skin_host_arg(args)?,
+        parent_socket: parent_socket_arg(args)?,
+        interactions: interactions_arg(args)?,
         recipe: string_arg(args, "recipe")?.map(str::to_owned),
         params: params_arg(args)?,
         visible: bool_arg(args, "visible")?,

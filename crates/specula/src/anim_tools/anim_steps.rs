@@ -16,6 +16,196 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Keys of filmstrips' GPU pins (apart from the studio's call ids).
 static PIN_KEYS: AtomicU64 = AtomicU64::new(1 << 62);
 
+/// Maximum entities collected in one connected interaction snapshot for `anim_check { interactions: true }`.
+const MAX_INTERACT_SNAPSHOT: usize = 64;
+
+/// Cloned per-entity state for off-engine-thread interaction verification (`AGENTS.md` Rule 15).
+struct InteractSnapshotActor {
+    actor: checks::InteractionCheckActor,
+    anim: Option<crate::world::AnimSpec>,
+    anim_set: Option<Arc<AnimSet>>,
+    scale: f32,
+}
+
+/// Off-engine-thread job for `anim_check { entity, interactions: true, sample_hz, duration_s }`.
+pub(super) struct InteractionCheckJob {
+    subject_id: u64,
+    subject_path: String,
+    actors: Vec<InteractSnapshotActor>,
+    sample_hz: f32,
+    duration_s: f32,
+    t0: f64,
+    max_checks: usize,
+}
+
+impl InteractionCheckJob {
+    /// Captures a bounded deterministic snapshot of the entity and its connected interaction graph
+    /// on the engine thread so the solver runs strictly on a worker thread.
+    pub(super) fn new(
+        e: &mut Engine,
+        key: &EntityKey,
+        sample_hz: f32,
+        duration_s: f32,
+        max_checks: usize,
+    ) -> Result<Self, ToolOutput> {
+        let subject_id = e.world.resolve(key).map_err(|err| world_error(&err))?;
+        let subject_path = e.world.path_of(subject_id);
+        let t0 = e.time_s();
+
+        // Collect connected interaction component deterministically (BFS in ascending id order).
+        let mut visited = std::collections::BTreeSet::new();
+        let mut queue = VecDeque::new();
+        visited.insert(subject_id);
+        queue.push_back(subject_id);
+        while let Some(cur_id) = queue.pop_front() {
+            if visited.len() >= MAX_INTERACT_SNAPSHOT {
+                break;
+            }
+            let Some(ent) = e.world.get(cur_id) else {
+                continue;
+            };
+            let mut neighbors = std::collections::BTreeSet::new();
+            if let Some(sock) = &ent.parent_socket {
+                neighbors.insert(sock.target_entity);
+            }
+            for c in &ent.interactions {
+                neighbors.insert(c.target_entity_id());
+            }
+            // Also include any entity whose socket or interaction targets `cur_id` (e.g. mutual gaze).
+            for other in e.world.entities() {
+                if other.parent_socket.as_ref().is_some_and(|s| s.target_entity == cur_id)
+                    || other.interactions.iter().any(|c| c.target_entity_id() == cur_id)
+                {
+                    neighbors.insert(other.id);
+                }
+            }
+            for nid in neighbors {
+                if visited.len() < MAX_INTERACT_SNAPSHOT && e.world.get(nid).is_some() && visited.insert(nid) {
+                    queue.push_back(nid);
+                }
+            }
+        }
+
+        let lib = e.library.lock();
+        let mut actors = Vec::with_capacity(visited.len());
+        for id in visited {
+            let Some(ent) = e.world.get(id) else {
+                continue;
+            };
+            let label = e.world.path_of(id);
+            let m = ent.model();
+            let c = &m.cols;
+            let world_transform = specula_anim::math::Affine {
+                cols: [
+                    [c[0][0], c[0][1], c[0][2]],
+                    [c[1][0], c[1][1], c[1][2]],
+                    [c[2][0], c[2][1], c[2][2]],
+                ],
+                t: [c[3][0], c[3][1], c[3][2]],
+            };
+            let anim_set = crate::anim::anim_set_of(&e.world, ent);
+            let mut skeleton = anim_set.as_ref().map(|s| s.skeleton.clone());
+            let mut landmarks = Vec::new();
+            if let Some(rm) = ent.resolved_model() {
+                if let Some(built) = lib.built(rm.handle) {
+                    landmarks = built.model.extras.landmarks.clone();
+                    if skeleton.is_none() {
+                        skeleton = built
+                            .model
+                            .rig
+                            .as_ref()
+                            .and_then(|r| specula_anim::Skeleton::from_rig(r).ok());
+                    }
+                }
+            }
+            let facial = e
+                .models
+                .get_facial(id)
+                .map(|p| specula_anim::facial::FacialController::new(p, t0));
+            actors.push(InteractSnapshotActor {
+                actor: checks::InteractionCheckActor {
+                    entity_id: id,
+                    label,
+                    world_transform,
+                    skeleton,
+                    landmarks,
+                    parent_socket: ent.parent_socket.clone(),
+                    interactions: ent.interactions.clone(),
+                    facial,
+                },
+                anim: ent.anim.clone(),
+                anim_set,
+                scale: crate::anim::entity_scale(ent),
+            });
+        }
+        drop(lib);
+
+        Ok(Self {
+            subject_id,
+            subject_path,
+            actors,
+            sample_hz,
+            duration_s,
+            t0,
+            max_checks,
+        })
+    }
+
+    fn run_until(self, cancel: &crate::workers::Cancel) -> ToolOutput {
+        if cancel.is_set() {
+            return error("cancelled", "the session closed; the interaction checks stopped");
+        }
+        let check_actors: Vec<checks::InteractionCheckActor> =
+            self.actors.iter().map(|s| s.actor.clone()).collect();
+        let mut players: std::collections::BTreeMap<u64, GraphPlayer> = std::collections::BTreeMap::new();
+        let by_id: std::collections::BTreeMap<u64, &InteractSnapshotActor> =
+            self.actors.iter().map(|s| (s.actor.entity_id, s)).collect();
+
+        let report = checks::check_interactions(
+            self.subject_id,
+            &check_actors,
+            self.sample_hz,
+            self.duration_s,
+            self.t0,
+            |eid, t| {
+                let snap = by_id.get(&eid)?;
+                let sk = snap.actor.skeleton.as_ref()?;
+                let Some(anim) = snap.anim.as_ref() else {
+                    return Some(sk.rest_pose());
+                };
+                let set = snap.anim_set.as_ref()?;
+                if let Some(gp) = anim.graph.as_deref() {
+                    let graph = set.graph(&gp.graph)?;
+                    let g = Graphed { set, graph, scale: snap.scale };
+                    let timing = Timing { anchor: anim.start.unwrap_or(0.0), speed: anim.speed };
+                    let player = players.entry(eid).or_default();
+                    return Some(player.evaluate(g, gp, timing, t, &Surroundings::default()).clone());
+                }
+                let id = set.id(&anim.clip)?;
+                let clip = set.clip(id);
+                let u = anim.clip_time(t);
+                let mut pose = sk.rest_pose();
+                blend::sample(sk, clip, set.track_bones(id), clip.local_time(u), blend::Base::Rest, &mut pose);
+                Some(pose)
+            },
+        );
+        if cancel.is_set() {
+            return error("cancelled", "the session closed; the interaction checks stopped");
+        }
+        let mut out = report.to_json(self.max_checks);
+        out.set("entity", Json::from(self.subject_path.as_str()));
+        out.set("mode", Json::from("interactions"));
+        out.set(
+            "counts",
+            Json::obj([
+                ("checks", Json::from(report.report.checks.len())),
+                ("failed", Json::from(report.report.failures().count())),
+            ]),
+        );
+        ToolOutput::text(out.to_string())
+    }
+}
+
 /// What `anim_check` checks, in order: clips, then states, then transitions.
 enum Subject {
     Clip(String),
@@ -926,7 +1116,38 @@ impl Engine {
         let owner = jobs::JobOwner { name: self.swarm.agent_name(&session), key: self.swarm.key(&session) };
         let start = |class| StepStart { owner: owner.clone(), session: session.id.clone(), call: call_id, reply: reply.clone(), deadline, class };
         let job: Result<(Box<dyn StepJob>, schedule::Class), ToolOutput> = match call {
-            AnimCall::Check { source, seed, key, graph, clips, states, transitions, scale, max_checks } => {
+            AnimCall::Check { source, seed, key, graph, clips, states, transitions, scale, max_checks, interactions, sample_hz, duration_s } => {
+                if interactions {
+                    let Some(k) = key else {
+                        let _ = reply.send(error("invalid_argument", "'interactions': true requires an entity"));
+                        return;
+                    };
+                    let job = match InteractionCheckJob::new(self, &k, sample_hz, duration_s, max_checks) {
+                        Ok(job) => job,
+                        Err(out) => {
+                            let _ = reply.send(out);
+                            return;
+                        }
+                    };
+                    let kind = crate::workers::JobKind::AnimCheck;
+                    let o = crate::workers::Offload::agent(kind, owner, &session.id, call_id).class(schedule::Class::Big);
+                    let (theirs, refused) = (reply.clone(), reply.clone());
+                    let offloaded = self.offload(
+                        o,
+                        move |cancel| {
+                            let _ = theirs.send(job.run_until(cancel));
+                        },
+                        move |_, r| {
+                            if let Err(f) = r {
+                                let _ = reply.send(f.to_output(kind));
+                            }
+                        },
+                    );
+                    if let Err(e) = offloaded {
+                        refused.refuse(&e);
+                    }
+                    return;
+                }
                 // The checks need nothing of the engine once their subjects are known: they run
                 // on a worker, which answers (one state's three cycles took 30-80 ms of the
                 // engine thread as a step).

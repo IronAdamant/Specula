@@ -924,7 +924,7 @@ pub fn access(tool: &str) -> Option<Access> {
         "story_check" | "voice_status" => ReadOnly,
         // The world, through the write policy.
         "world_spawn" | "world_set" | "world_delete" | "world_batch" | "world_env" | "world_undo" | "world_place" | "tilemap_set" | "text_edit" | "nav_agent" | "ai_set"
-        | "model_collider" | "anim_set" | "ragdoll_set" | "physics_impulse" | "procgen_terrain" | "procgen_scatter" => World("world"),
+        | "model_collider" | "anim_set" | "anim_interact" | "anim_interact_clear" | "ragdoll_set" | "physics_impulse" | "procgen_terrain" | "procgen_scatter" => World("world"),
         "camera_set" | "camera_delete" => Owned(Store::Cameras),
         "physics_joint" => World("joint"),
         "nav_build" => World("nav"),

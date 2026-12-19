@@ -85,7 +85,7 @@ pub const KITS: &[Kit] = &[
         name: "animate",
         about: "a character's motion: clips and graphs as data",
         tools: &["anim_get", "anim_set", "anim_check", "anim_filmstrip"],
-        more: &["anim_state", "anim_expression", "ragdoll_set", "ragdoll_info"],
+        more: &["anim_state", "anim_expression", "anim_interact", "anim_interact_clear", "ragdoll_set", "ragdoll_info"],
         steps: "anim_get a clip or graph the game has as the pattern; anim_set yours; anim_filmstrip to see it frame by frame; anim_check",
         done: "anim_check passes its motion checks (foot slide, pops, reach) for every clip you made",
     },

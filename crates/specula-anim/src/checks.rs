@@ -1842,6 +1842,526 @@ pub fn check_transition(g: Graphed, rig: &str, graph_name: &str, from: &[(String
     out
 }
 
+// ---------------------------------------------------------------------------------------------
+// Pillar 7: Landmark-to-landmark IK interaction verification (`anim_check { interactions: true }`)
+
+/// Gaze angular accuracy limit within the actor's head+eye cone (degrees).
+pub const GAZE_ANGLE_DEG_LIMIT: f32 = 1.5;
+/// Minimum eyelid-to-cornea clearance (mm).
+pub const EYELID_CLEARANCE_MM_MIN: f32 = 0.8;
+/// Maximum palm-to-handle surface contact error (mm).
+pub const GRIP_CONTACT_MM_LIMIT: f32 = 4.0;
+/// Maximum opposed-thumb distal phalanx wrap distance error (mm).
+pub const GRIP_THUMB_WRAP_MM_LIMIT: f32 = 4.0;
+/// Maximum handle penetration by palm/fingers/thumb (mm).
+pub const GRIP_PENETRATION_MM_LIMIT: f32 = 2.0;
+/// Maximum arm 2-bone IK reach miss (mm).
+pub const ARM_IK_MISS_MM_LIMIT: f32 = 4.0;
+/// Maximum rider pelvis-to-saddle seat error (mm).
+pub const MOUNT_SEAT_MM_LIMIT: f32 = 6.0;
+/// Maximum rider seat penetration below saddle surface (mm).
+pub const MOUNT_PENETRATION_MM_LIMIT: f32 = 2.0;
+/// Maximum foot-ball-to-stirrup error (mm).
+pub const MOUNT_STIRRUP_MM_LIMIT: f32 = 8.0;
+/// Maximum hand-to-rein error (mm).
+pub const MOUNT_REIN_MM_LIMIT: f32 = 8.0;
+
+/// Snapshot of one actor participating in [`check_interactions`].
+#[derive(Clone, Debug)]
+pub struct InteractionCheckActor {
+    pub entity_id: u64,
+    pub label: String,
+    pub world_transform: Affine,
+    pub skeleton: Option<crate::skeleton::Skeleton>,
+    pub landmarks: Vec<specula_model::ModelLandmark>,
+    pub parent_socket: Option<crate::interact::SocketBind>,
+    pub interactions: Vec<crate::interact::InteractionContract>,
+    pub facial: Option<crate::facial::FacialController>,
+}
+
+/// Summary of one evaluated interaction contract across all sampled frames.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InteractionContractSummary {
+    pub kind: &'static str,
+    pub target_entity: u64,
+    pub target_landmark: String,
+    pub out_of_cone: bool,
+    pub metrics: Vec<(&'static str, f32)>,
+}
+
+/// Full report returned by [`check_interactions`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InteractionCheckReport {
+    pub report: Report,
+    pub frames_sampled: usize,
+    pub sample_hz: f32,
+    pub duration_s: f32,
+    pub topo_order: Vec<u64>,
+    pub cycle_nodes: Vec<u64>,
+    pub summaries: Vec<InteractionContractSummary>,
+}
+
+impl InteractionCheckReport {
+    pub fn passed(&self) -> bool {
+        self.report.passed()
+    }
+
+    pub fn to_json(&self, max_checks: usize) -> Json {
+        let r = |x: f32| Json::Num(specula_core::dmath::round_f64(f64::from(x) * 1000.0) / 1000.0);
+        let mut out = self.report.to_json(max_checks);
+        out.set("frames_sampled", Json::from(self.frames_sampled));
+        out.set("sample_hz", r(self.sample_hz));
+        out.set("duration_s", r(self.duration_s));
+        out.set("topo_order", Json::arr(self.topo_order.iter().map(|id| Json::from(*id))));
+        out.set("cycle_nodes", Json::arr(self.cycle_nodes.iter().map(|id| Json::from(*id))));
+        out.set(
+            "interactions",
+            Json::arr(self.summaries.iter().map(|s| {
+                let mut f = vec![
+                    ("kind", Json::from(s.kind)),
+                    ("target_entity", Json::from(s.target_entity)),
+                    ("target_landmark", Json::from(s.target_landmark.as_str())),
+                ];
+                if s.out_of_cone {
+                    f.push(("out_of_cone", Json::from(true)));
+                }
+                for (k, v) in &s.metrics {
+                    f.push((*k, r(*v)));
+                }
+                Json::obj(f)
+            })),
+        );
+        out
+    }
+}
+
+/// Verifies every [`crate::interact::InteractionContract`] on `subject_id` across frames in
+/// `[t0, t0 + duration_s]` at `sample_hz` using the exact [`crate::interact::solve_scene`] solver.
+///
+/// `base_pose_at(entity_id, time_s)` supplies each rigged actor's base pose from its clip or graph
+/// at `time_s` (`None` falls back to the skeleton's rest pose).
+pub fn check_interactions(
+    subject_id: u64,
+    actors: &[InteractionCheckActor],
+    sample_hz: f32,
+    duration_s: f32,
+    t0: f64,
+    mut base_pose_at: impl FnMut(u64, f64) -> Option<Pose>,
+) -> InteractionCheckReport {
+    let hz = if sample_hz.is_finite() { sample_hz.clamp(1.0, 240.0) } else { 30.0 };
+    let dur = if duration_s.is_finite() { duration_s.clamp(0.0, 10.0) } else { 1.0 };
+    let n_steps = if dur <= 1e-6 {
+        0usize
+    } else {
+        (specula_core::dmath::ceil(dur * hz) as usize).clamp(1, MAX_FRAMES)
+    };
+
+    let subject_label = actors
+        .iter()
+        .find(|a| a.entity_id == subject_id)
+        .map(|a| a.label.clone())
+        .unwrap_or_else(|| format!("entity:{subject_id}"));
+
+    #[derive(Clone, Default)]
+    struct GazeAcc {
+        target_entity: u64,
+        target_landmark: String,
+        worst_angle: f32,
+        worst_angle_at: f32,
+        worst_miss_mm: f32,
+        worst_head_deg: f32,
+        min_lid_mm: f32,
+        min_lid_at: f32,
+        out_of_cone: bool,
+        missing: bool,
+    }
+    #[derive(Clone, Default)]
+    struct GripAcc {
+        target_entity: u64,
+        target_landmark: String,
+        hand: Option<crate::interact::HandSide>,
+        worst_contact_mm: f32,
+        worst_contact_at: f32,
+        worst_thumb_mm: Option<f32>,
+        worst_thumb_at: f32,
+        worst_thumb_dot: Option<f32>,
+        worst_pen_mm: f32,
+        worst_pen_at: f32,
+        worst_arm_mm: f32,
+        worst_arm_at: f32,
+        worst_orient_deg: f32,
+        has_hand_bones: bool,
+        missing: bool,
+    }
+    #[derive(Clone, Default)]
+    struct MountAcc {
+        mount_entity: u64,
+        seat_landmark: String,
+        worst_seat_mm: f32,
+        worst_seat_at: f32,
+        worst_pen_mm: f32,
+        worst_pen_at: f32,
+        worst_stirrup_l: Option<(f32, f32)>,
+        worst_stirrup_r: Option<(f32, f32)>,
+        worst_rein_l: Option<(f32, f32)>,
+        worst_rein_r: Option<(f32, f32)>,
+        missing: bool,
+    }
+
+    let mut gaze_accs: Vec<GazeAcc> = Vec::new();
+    let mut grip_accs: Vec<GripAcc> = Vec::new();
+    let mut mount_accs: Vec<MountAcc> = Vec::new();
+    let mut topo_order = Vec::new();
+    let mut cycle_nodes = Vec::new();
+
+    for k in 0..=n_steps {
+        let rel_t = if n_steps == 0 { 0.0 } else { dur * (k as f32 / n_steps as f32) };
+        let t = t0 + f64::from(rel_t);
+        let mut frame_actors: Vec<crate::interact::InteractActor<'_>> = actors
+            .iter()
+            .map(|a| {
+                let base_pose = a.skeleton.as_ref().map(|sk| {
+                    base_pose_at(a.entity_id, t).unwrap_or_else(|| sk.rest_pose())
+                });
+                crate::interact::InteractActor {
+                    entity_id: a.entity_id,
+                    world_transform: a.world_transform,
+                    skeleton: a.skeleton.as_ref(),
+                    base_pose,
+                    landmarks: &a.landmarks,
+                    parent_socket: a.parent_socket.as_ref(),
+                    interactions: &a.interactions,
+                    facial: a.facial.as_ref(),
+                    time_s: t,
+                    lip_flap: 0.0,
+                    secondary: None,
+                    wind: crate::secondary::WindField::calm(),
+                    secondary_dt_s: 0.0,
+                }
+            })
+            .collect();
+
+        let solved = crate::interact::solve_scene(&mut frame_actors);
+        if k == 0 {
+            topo_order = solved.plan.topo_order;
+            cycle_nodes = solved.plan.cycle_nodes;
+        }
+        let Some(sub) = solved.actors.get(&subject_id) else {
+            continue;
+        };
+
+        if gaze_accs.len() < sub.gazes.len() {
+            for g in &sub.gazes[gaze_accs.len()..] {
+                gaze_accs.push(GazeAcc {
+                    target_entity: g.target_entity,
+                    target_landmark: g.target_landmark.clone(),
+                    min_lid_mm: f32::MAX,
+                    ..Default::default()
+                });
+            }
+        }
+        for (acc, g) in gaze_accs.iter_mut().zip(&sub.gazes) {
+            if g.missing_target {
+                acc.missing = true;
+            }
+            if g.gaze_angle_deg >= acc.worst_angle {
+                acc.worst_angle = g.gaze_angle_deg;
+                acc.worst_angle_at = rel_t;
+            }
+            acc.worst_miss_mm = acc.worst_miss_mm.max(g.gaze_miss_mm);
+            acc.worst_head_deg = acc.worst_head_deg.max(g.head_turned_deg);
+            if g.eyelid_clearance_mm < acc.min_lid_mm {
+                acc.min_lid_mm = g.eyelid_clearance_mm;
+                acc.min_lid_at = rel_t;
+            }
+            acc.out_of_cone |= g.out_of_cone;
+        }
+
+        if grip_accs.len() < sub.grips.len() {
+            for g in &sub.grips[grip_accs.len()..] {
+                grip_accs.push(GripAcc {
+                    target_entity: g.target_entity,
+                    target_landmark: g.target_landmark.clone(),
+                    hand: g.hand,
+                    ..Default::default()
+                });
+            }
+        }
+        for (acc, g) in grip_accs.iter_mut().zip(&sub.grips) {
+            if g.missing_target {
+                acc.missing = true;
+            }
+            acc.has_hand_bones |= g.has_hand_bones;
+            if g.grip_contact_mm >= acc.worst_contact_mm {
+                acc.worst_contact_mm = g.grip_contact_mm;
+                acc.worst_contact_at = rel_t;
+            }
+            if let Some(tw) = g.grip_thumb_wrap_mm {
+                if acc.worst_thumb_mm.is_none_or(|w| tw >= w) {
+                    acc.worst_thumb_mm = Some(tw);
+                    acc.worst_thumb_at = rel_t;
+                }
+            }
+            if let Some(dot) = g.thumb_finger_dot {
+                // Worst (largest, i.e. least opposed) dot product across frames.
+                if acc.worst_thumb_dot.is_none_or(|w| dot > w) {
+                    acc.worst_thumb_dot = Some(dot);
+                }
+            }
+            if g.grip_penetration_mm >= acc.worst_pen_mm {
+                acc.worst_pen_mm = g.grip_penetration_mm;
+                acc.worst_pen_at = rel_t;
+            }
+            if g.arm_ik_miss_mm >= acc.worst_arm_mm {
+                acc.worst_arm_mm = g.arm_ik_miss_mm;
+                acc.worst_arm_at = rel_t;
+            }
+            acc.worst_orient_deg = acc.worst_orient_deg.max(g.arm_orient_err_deg);
+        }
+
+        if mount_accs.len() < sub.mounts.len() {
+            for m in &sub.mounts[mount_accs.len()..] {
+                mount_accs.push(MountAcc {
+                    mount_entity: m.mount_entity,
+                    seat_landmark: m.seat_landmark.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+        for (acc, m) in mount_accs.iter_mut().zip(&sub.mounts) {
+            if m.missing_target {
+                acc.missing = true;
+            }
+            if m.mount_seat_mm >= acc.worst_seat_mm {
+                acc.worst_seat_mm = m.mount_seat_mm;
+                acc.worst_seat_at = rel_t;
+            }
+            if m.mount_penetration_mm >= acc.worst_pen_mm {
+                acc.worst_pen_mm = m.mount_penetration_mm;
+                acc.worst_pen_at = rel_t;
+            }
+            let upd = |slot: &mut Option<(f32, f32)>, v: Option<f32>| {
+                if let Some(x) = v {
+                    if slot.is_none_or(|(w, _)| x >= w) {
+                        *slot = Some((x, rel_t));
+                    }
+                }
+            };
+            upd(&mut acc.worst_stirrup_l, m.mount_stirrup_l_mm);
+            upd(&mut acc.worst_stirrup_r, m.mount_stirrup_r_mm);
+            upd(&mut acc.worst_rein_l, m.mount_rein_l_mm);
+            upd(&mut acc.worst_rein_r, m.mount_rein_r_mm);
+        }
+    }
+
+    let mut report = Report::default();
+    let mut summaries = Vec::new();
+
+    for acc in &gaze_accs {
+        let subj = format!("{subject_label}/gaze:{}", acc.target_landmark);
+        if acc.missing {
+            report.notes.push(format!("missing_target: gaze target entity {} landmark '{}'", acc.target_entity, acc.target_landmark));
+        }
+        if acc.out_of_cone {
+            report.notes.push(format!("out_of_cone: gaze target entity {} landmark '{}' lies outside head+eye cone", acc.target_entity, acc.target_landmark));
+        }
+        let lid_mm = if acc.min_lid_mm < f32::MAX * 0.5 { acc.min_lid_mm } else { 0.0 };
+        report.checks.push(Check {
+            check: "gaze_angle_deg",
+            subject: subj.clone(),
+            value: if acc.missing { 180.0 } else { acc.worst_angle },
+            limit: GAZE_ANGLE_DEG_LIMIT,
+            unit: "deg",
+            passed: !acc.missing && !acc.out_of_cone && acc.worst_angle <= GAZE_ANGLE_DEG_LIMIT,
+            exempt: false,
+            at_s: Some(acc.worst_angle_at),
+            bone: Some("head".into()),
+            detail: vec![
+                ("gaze_miss_mm", acc.worst_miss_mm),
+                ("head_turned_deg", acc.worst_head_deg),
+                ("out_of_cone", if acc.out_of_cone { 1.0 } else { 0.0 }),
+            ],
+        });
+        report.checks.push(Check {
+            check: "eyelid_clearance_mm",
+            subject: subj,
+            value: lid_mm,
+            limit: EYELID_CLEARANCE_MM_MIN,
+            unit: "mm",
+            passed: !acc.missing && lid_mm >= EYELID_CLEARANCE_MM_MIN,
+            exempt: false,
+            at_s: Some(acc.min_lid_at),
+            bone: Some("eyelid_l".into()),
+            detail: Vec::new(),
+        });
+        summaries.push(InteractionContractSummary {
+            kind: "gaze",
+            target_entity: acc.target_entity,
+            target_landmark: acc.target_landmark.clone(),
+            out_of_cone: acc.out_of_cone,
+            metrics: vec![
+                ("gaze_angle_deg", acc.worst_angle),
+                ("gaze_miss_mm", acc.worst_miss_mm),
+                ("eyelid_clearance_mm", lid_mm),
+            ],
+        });
+    }
+
+    for acc in &grip_accs {
+        let hand_name = acc.hand.map_or("hand", |h| h.name());
+        let hand_bone = acc.hand.map(|h| format!("hand_{}", h.suffix()));
+        let subj = format!("{subject_label}/grip:{hand_name}:{}", acc.target_landmark);
+        if acc.missing {
+            report.notes.push(format!("missing_target: grip target entity {} landmark '{}'", acc.target_entity, acc.target_landmark));
+        }
+        report.checks.push(Check {
+            check: "grip_contact_mm",
+            subject: subj.clone(),
+            value: if acc.missing { 999.0 } else { acc.worst_contact_mm },
+            limit: GRIP_CONTACT_MM_LIMIT,
+            unit: "mm",
+            passed: !acc.missing && acc.worst_contact_mm <= GRIP_CONTACT_MM_LIMIT,
+            exempt: false,
+            at_s: Some(acc.worst_contact_at),
+            bone: hand_bone.clone(),
+            detail: vec![
+                ("arm_ik_miss_mm", acc.worst_arm_mm),
+                ("arm_orient_err_deg", acc.worst_orient_deg),
+            ],
+        });
+        report.checks.push(Check {
+            check: "grip_penetration_mm",
+            subject: subj.clone(),
+            value: if acc.missing { 999.0 } else { acc.worst_pen_mm },
+            limit: GRIP_PENETRATION_MM_LIMIT,
+            unit: "mm",
+            passed: !acc.missing && acc.worst_pen_mm <= GRIP_PENETRATION_MM_LIMIT,
+            exempt: false,
+            at_s: Some(acc.worst_pen_at),
+            bone: hand_bone.clone(),
+            detail: Vec::new(),
+        });
+        report.checks.push(Check {
+            check: "arm_ik_miss_mm",
+            subject: subj.clone(),
+            value: if acc.missing { 999.0 } else { acc.worst_arm_mm },
+            limit: ARM_IK_MISS_MM_LIMIT,
+            unit: "mm",
+            passed: !acc.missing && acc.worst_arm_mm <= ARM_IK_MISS_MM_LIMIT,
+            exempt: false,
+            at_s: Some(acc.worst_arm_at),
+            bone: hand_bone.clone(),
+            detail: vec![("arm_orient_err_deg", acc.worst_orient_deg)],
+        });
+        let mut metrics = vec![
+            ("grip_contact_mm", acc.worst_contact_mm),
+            ("grip_penetration_mm", acc.worst_pen_mm),
+            ("arm_ik_miss_mm", acc.worst_arm_mm),
+        ];
+        if let Some(tw) = acc.worst_thumb_mm {
+            let dot = acc.worst_thumb_dot.unwrap_or(0.0);
+            let opposed = dot < 0.0;
+            if !opposed {
+                report.notes.push(format!("grip_thumb_wrap: {subj} thumb is not on opposite hemisphere (dot={dot:.3} >= 0)"));
+            }
+            report.checks.push(Check {
+                check: "grip_thumb_wrap_mm",
+                subject: subj,
+                value: tw,
+                limit: GRIP_THUMB_WRAP_MM_LIMIT,
+                unit: "mm",
+                passed: !acc.missing && opposed && tw <= GRIP_THUMB_WRAP_MM_LIMIT,
+                exempt: false,
+                at_s: Some(acc.worst_thumb_at),
+                bone: acc.hand.map(|h| format!("thumb_3_{}", h.suffix())),
+                detail: vec![("thumb_finger_dot", dot)],
+            });
+            metrics.push(("grip_thumb_wrap_mm", tw));
+            metrics.push(("thumb_finger_dot", dot));
+        }
+        summaries.push(InteractionContractSummary {
+            kind: "grip",
+            target_entity: acc.target_entity,
+            target_landmark: acc.target_landmark.clone(),
+            out_of_cone: false,
+            metrics,
+        });
+    }
+
+    for acc in &mount_accs {
+        let subj = format!("{subject_label}/mount:{}", acc.seat_landmark);
+        if acc.missing {
+            report.notes.push(format!("missing_target: mount entity {} seat landmark '{}'", acc.mount_entity, acc.seat_landmark));
+        }
+        report.checks.push(Check {
+            check: "mount_seat_mm",
+            subject: subj.clone(),
+            value: if acc.missing { 999.0 } else { acc.worst_seat_mm },
+            limit: MOUNT_SEAT_MM_LIMIT,
+            unit: "mm",
+            passed: !acc.missing && acc.worst_seat_mm <= MOUNT_SEAT_MM_LIMIT,
+            exempt: false,
+            at_s: Some(acc.worst_seat_at),
+            bone: Some("hips".into()),
+            detail: Vec::new(),
+        });
+        report.checks.push(Check {
+            check: "mount_penetration_mm",
+            subject: subj.clone(),
+            value: if acc.missing { 999.0 } else { acc.worst_pen_mm },
+            limit: MOUNT_PENETRATION_MM_LIMIT,
+            unit: "mm",
+            passed: !acc.missing && acc.worst_pen_mm <= MOUNT_PENETRATION_MM_LIMIT,
+            exempt: false,
+            at_s: Some(acc.worst_pen_at),
+            bone: Some("hips".into()),
+            detail: Vec::new(),
+        });
+        let mut metrics = vec![
+            ("mount_seat_mm", acc.worst_seat_mm),
+            ("mount_penetration_mm", acc.worst_pen_mm),
+        ];
+        let mut push_opt = |name: &'static str, slot: Option<(f32, f32)>, limit: f32, bone: &str| {
+            if let Some((val, at)) = slot {
+                report.checks.push(Check {
+                    check: name,
+                    subject: subj.clone(),
+                    value: val,
+                    limit,
+                    unit: "mm",
+                    passed: !acc.missing && val <= limit,
+                    exempt: false,
+                    at_s: Some(at),
+                    bone: Some(bone.into()),
+                    detail: Vec::new(),
+                });
+                metrics.push((name, val));
+            }
+        };
+        push_opt("mount_stirrup_l_mm", acc.worst_stirrup_l, MOUNT_STIRRUP_MM_LIMIT, "foot_l");
+        push_opt("mount_stirrup_r_mm", acc.worst_stirrup_r, MOUNT_STIRRUP_MM_LIMIT, "foot_r");
+        push_opt("mount_rein_l_mm", acc.worst_rein_l, MOUNT_REIN_MM_LIMIT, "hand_l");
+        push_opt("mount_rein_r_mm", acc.worst_rein_r, MOUNT_REIN_MM_LIMIT, "hand_r");
+        summaries.push(InteractionContractSummary {
+            kind: "mount",
+            target_entity: acc.mount_entity,
+            target_landmark: acc.seat_landmark.clone(),
+            out_of_cone: false,
+            metrics,
+        });
+    }
+
+    InteractionCheckReport {
+        report,
+        frames_sampled: n_steps + 1,
+        sample_hz: hz,
+        duration_s: dur,
+        topo_order,
+        cycle_nodes,
+        summaries,
+    }
+}
+
 #[cfg(test)]
 mod rotation_term_tests {
     //! D1's rotation term by its formula, on hand windows (docs/design/EXEMPLARIA.md, "The rolling
@@ -2011,5 +2531,111 @@ mod rotation_term_tests {
         let detail = |k: &str| c.detail.iter().find(|(n, _)| *n == k).map(|(_, v)| *v);
         assert_eq!(detail("wheels_checked"), Some(0.0), "{c:?}");
         assert_eq!(detail("wheels_too_fast"), Some(1.0), "{c:?}");
+    }
+
+    #[test]
+    fn check_interactions_reports_gaze_out_of_cone_and_passing_contracts() {
+        use crate::interact::{GripKind, HandSide, InteractionContract};
+        use crate::skeleton::Skeleton;
+        use specula_model::{Bone, ModelLandmark, Rig};
+
+        let b = |name: &str, parent: Option<usize>, head: [f32; 3], tail: [f32; 3]| Bone {
+            name: name.into(),
+            parent,
+            head,
+            tail,
+        };
+        let skel = Skeleton::from_rig(&Rig {
+            bones: vec![
+                b("root", None, [0.0, 0.0, 0.0], [0.0, 0.1, 0.0]),
+                b("hips", Some(0), [0.0, 0.95, 0.0], [0.0, 1.12, 0.0]),
+                b("chest", Some(1), [0.0, 1.30, 0.0], [0.0, 1.48, 0.0]),
+                b("neck", Some(2), [0.0, 1.48, 0.0], [0.0, 1.58, 0.0]),
+                b("head", Some(3), [0.0, 1.58, 0.0], [0.0, 1.78, 0.0]),
+                b("eye_l", Some(4), [0.032, 1.67, 0.085], [0.032, 1.67, 0.10]),
+                b("eye_r", Some(4), [-0.032, 1.67, 0.085], [-0.032, 1.67, 0.10]),
+                b("eyelid_l", Some(4), [0.032, 1.67, 0.085], [0.032, 1.68, 0.10]),
+                b("eyelid_r", Some(4), [-0.032, 1.67, 0.085], [-0.032, 1.68, 0.10]),
+                b("upperarm_r", Some(2), [-0.19, 1.43, 0.0], [-0.24, 1.14, 0.0]),
+                b("forearm_r", Some(9), [-0.24, 1.14, 0.0], [-0.26, 0.87, 0.02]),
+                b("hand_r", Some(10), [-0.26, 0.87, 0.02], [-0.26, 0.78, 0.02]),
+            ],
+        })
+        .unwrap();
+
+        let target_lms = vec![ModelLandmark {
+            name: "target.pt".into(),
+            bone_idx: None,
+            pos: [0.0, 0.0, 0.0],
+            frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            radius_m: 0.018,
+        }];
+
+        // 1. In-cone gaze + reachable right-hand grip passes every tolerance.
+        let actors = vec![
+            super::InteractionCheckActor {
+                entity_id: 1,
+                label: "/hero".into(),
+                world_transform: crate::math::Affine::IDENTITY,
+                skeleton: Some(skel.clone()),
+                landmarks: Vec::new(),
+                parent_socket: None,
+                interactions: vec![
+                    InteractionContract::Gaze {
+                        target_entity: 2,
+                        target_landmark: "target.pt".into(),
+                        weight: 1.0,
+                        head_share: 0.65,
+                        max_head_deg: 65.0,
+                        eye_vergence: true,
+                    },
+                    InteractionContract::Grip {
+                        hand: HandSide::Right,
+                        target_entity: 3,
+                        target_landmark: "target.pt".into(),
+                        grip_kind: GripKind::Power,
+                        grip_radius_m: 0.018,
+                        thumb_oppose: true,
+                        pole_hint: None,
+                    },
+                ],
+                facial: None,
+            },
+            super::InteractionCheckActor {
+                entity_id: 2,
+                label: "/focus".into(),
+                world_transform: crate::math::Affine::translate([0.4, 1.75, 1.6]),
+                skeleton: None,
+                landmarks: target_lms.clone(),
+                parent_socket: None,
+                interactions: Vec::new(),
+                facial: None,
+            },
+            super::InteractionCheckActor {
+                entity_id: 3,
+                label: "/hilt".into(),
+                world_transform: crate::math::Affine::translate([-0.22, 1.08, 0.32]),
+                skeleton: None,
+                landmarks: target_lms.clone(),
+                parent_socket: None,
+                interactions: Vec::new(),
+                facial: None,
+            },
+        ];
+        let rep = super::check_interactions(1, &actors, 10.0, 0.2, 0.0, |_, _| None);
+        assert!(rep.passed(), "in-cone gaze + grip should pass: {}", rep.to_json(40));
+        assert_eq!(rep.frames_sampled, 3);
+
+        // 2. Target directly behind actor triggers explicit "out_of_cone" diagnostic.
+        let mut behind = actors.clone();
+        behind[1].world_transform = crate::math::Affine::translate([0.0, 1.67, -2.0]);
+        let rep_behind = super::check_interactions(1, &behind, 10.0, 0.0, 0.0, |_, _| None);
+        assert!(!rep_behind.passed(), "behind-actor gaze must report out_of_cone failure");
+        assert!(
+            rep_behind.report.notes.iter().any(|n| n.contains("out_of_cone")),
+            "notes must explicitly contain out_of_cone: {:?}",
+            rep_behind.report.notes
+        );
+        assert!(rep_behind.summaries[0].out_of_cone);
     }
 }

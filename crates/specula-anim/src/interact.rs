@@ -1,0 +1,2699 @@
+//! Landmark-to-landmark IK interaction contracts and deterministic multi-actor solver
+//! (`docs/design/LIVING_CHARACTERS_FOUNDATIONS.md` §4, Pillar 7).
+//!
+//! Pure, deterministic, `#![forbid(unsafe_code)]`, `SIMULATION`-clean (`BTreeMap`/`BTreeSet` and
+//! `specula_core::dmath` only — zero `HashMap`, zero platform libm, zero threads/clocks).
+//!
+//! # Unified post-pose evaluation order (per actor, per pass)
+//! 0. [`SocketBind`] (`parent_socket`): attach entity root to target entity's posed [`ModelLandmark`].
+//! 1. Base pose from `GraphPlayer` / clip evaluation.
+//! 2. [`InteractionContract::Mount`]: pelvis seat placement (with `bounce_damping`) + 2-bone leg/stirrup IK.
+//! 3. [`InteractionContract::Grip`] (and `Mount` reins): oriented 2-bone arm IK + analytic 15-bone
+//!    finger & opposed-thumb curl solver around `grip_radius_m`.
+//! 4. [`FacialController`]: FACS expressions, truthfulness/deception tells, blinks, speech `lip_flap`.
+//! 5. Unified [`InteractionContract::Gaze`] (LAST before secondary chains): world-up stabilized
+//!    `chest -> neck -> head` (zero roll drift) + per-eye independent vergence clamped `±25°` yaw /
+//!    `±18°` pitch + coupled upper/lower eyelid follow.
+//! 6. Optional [`SecondaryChainSolver`] hook (hair, capes, 2-endpoint reins).
+//!
+//! # Multi-actor ordering & cycles
+//! Dependency edges (`mount -> saddle -> rider -> held_prop`, `target -> observer`) are sorted by
+//! Kahn's topological sort breaking ties strictly by ascending `Entity::id`. Any remaining cycle
+//! (such as mutual eye contact `A <-> B`) runs Pass 0 from base poses followed by 2 fixed
+//! deterministic refinement passes in ascending `Entity::id` order.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use specula_core::dmath;
+use specula_core::hash::StableHasher;
+use specula_core::Json;
+use specula_model::ModelLandmark;
+
+use crate::facial::FacialController;
+use crate::ik::{self, Chain};
+use crate::math::{
+    compose, euler_of, inverse, math3, qangle_deg, qarc, qaxis_rad, qconj, qeuler, qframe,
+    qfrom_cols, qmul, qnlerp, qnorm, qrot, rotation_of, Affine, Transform, Q, QID, V3,
+};
+use crate::secondary::{SecondaryChainSolver, WindField};
+use crate::skeleton::{Pose, Skeleton};
+
+/// Maximum interaction contracts allowed on a single entity.
+pub const MAX_ENTITY_INTERACTIONS: usize = 8;
+/// Maximum byte length of a landmark/socket name (matches `specula-model`).
+pub const MAX_LANDMARK_NAME: usize = 64;
+/// Maximum eyeball yaw deflection (degrees) per eye.
+pub const MAX_EYE_YAW_DEG: f32 = 25.0;
+/// Maximum eyeball pitch deflection (degrees) per eye.
+pub const MAX_EYE_PITCH_DEG: f32 = 18.0;
+/// Fixed deterministic refinement passes run after Pass 0 for dependency cycles (e.g. mutual gaze).
+pub const CYCLE_REFINEMENT_PASSES: usize = 2;
+
+const DIGIT_NAMES: [&str; 5] = ["thumb", "index", "middle", "ring", "pinky"];
+const DEFAULT_GRIP_RADIUS_M: f32 = 0.018;
+const DEFAULT_REIN_RADIUS_M: f32 = 0.012;
+const DEFAULT_EYE_RADIUS_M: f32 = 0.012;
+const GRIP_SURFACE_CLEARANCE_M: f32 = 0.0012;
+
+/// Whether `s` is a valid dotted landmark/socket name (`1..=64` ASCII chars).
+pub fn is_valid_landmark_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && s.len() <= MAX_LANDMARK_NAME
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+#[inline]
+fn canon_f32(v: f32) -> f32 {
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+#[inline]
+fn unit_or(v: V3, fallback: V3) -> V3 {
+    let l = math3::length(v);
+    if l.is_finite() && l > 1e-6 {
+        math3::scale(v, 1.0 / l)
+    } else {
+        fallback
+    }
+}
+
+/// Orthonormal right-handed `[right, up, forward]` basis from `forward` and `up_hint`.
+fn ortho_frame(forward: V3, up_hint: V3) -> [V3; 3] {
+    let fwd = unit_or(forward, [0.0, 0.0, 1.0]);
+    let mut up_ref = unit_or(up_hint, [0.0, 1.0, 0.0]);
+    if math3::dot(up_ref, fwd).abs() > 0.995 {
+        up_ref = if fwd[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
+    }
+    let right = unit_or(math3::cross(up_ref, fwd), [1.0, 0.0, 0.0]);
+    let up = unit_or(math3::cross(fwd, right), [0.0, 1.0, 0.0]);
+    [right, up, fwd]
+}
+
+fn avg_scale(xf: &Affine) -> f32 {
+    ((math3::length(xf.cols[0]) + math3::length(xf.cols[1]) + math3::length(xf.cols[2])) / 3.0)
+        .clamp(1e-4, 1e4)
+}
+
+fn json_v3(v: V3) -> Json {
+    Json::arr([Json::from(f64::from(v[0])), Json::from(f64::from(v[1])), Json::from(f64::from(v[2]))])
+}
+
+fn parse_v3(v: &Json, field: &str, max_abs: f32) -> Result<V3, String> {
+    let a = v
+        .as_array()
+        .filter(|a| a.len() == 3)
+        .ok_or_else(|| format!("'{field}' must be [x, y, z]"))?;
+    let mut out = [0.0f32; 3];
+    for i in 0..3 {
+        let x = a[i]
+            .as_f64()
+            .ok_or_else(|| format!("'{field}[{i}]' must be a number"))? as f32;
+        if !x.is_finite() || x.abs() > max_abs {
+            return Err(format!("'{field}[{i}]' must be finite within ±{max_abs}"));
+        }
+        out[i] = canon_f32(x);
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scene truth data types (`Entity::parent_socket` and `Entity::interactions`)
+
+/// Attaches an entity's root frame deterministically to a named [`ModelLandmark`] on `target_entity`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SocketBind {
+    pub target_entity: u64,
+    pub landmark: String,
+    pub offset_pos: [f32; 3],
+    pub offset_rot_deg: [f32; 3],
+}
+
+impl SocketBind {
+    pub fn check(&self) -> Result<(), String> {
+        if self.target_entity == 0 {
+            return Err("'parent_socket.target_entity' must be a valid entity id (>= 1)".into());
+        }
+        if !is_valid_landmark_name(&self.landmark) {
+            return Err(format!(
+                "'parent_socket.landmark' must be a valid landmark name (1..={MAX_LANDMARK_NAME} chars)"
+            ));
+        }
+        if !self.offset_pos.iter().all(|v| v.is_finite() && v.abs() <= 1.0e4) {
+            return Err("'parent_socket.offset_pos' components must be finite within ±10000 m".into());
+        }
+        if !self.offset_rot_deg.iter().all(|v| v.is_finite() && v.abs() <= 3600.0) {
+            return Err("'parent_socket.offset_rot_deg' components must be finite degrees".into());
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> Json {
+        let mut f = vec![
+            ("target_entity", Json::from(self.target_entity)),
+            ("landmark", Json::from(self.landmark.as_str())),
+        ];
+        if self.offset_pos != [0.0; 3] {
+            f.push(("offset_pos", json_v3(self.offset_pos)));
+        }
+        if self.offset_rot_deg != [0.0; 3] {
+            f.push(("offset_rot_deg", json_v3(self.offset_rot_deg)));
+        }
+        Json::obj(f)
+    }
+
+    pub fn from_json(v: &Json) -> Result<Self, String> {
+        let obj = v
+            .as_object()
+            .ok_or("'parent_socket' must be an object {target_entity, landmark, offset_pos?, offset_rot_deg?}")?;
+        for (k, _) in obj {
+            if !matches!(k.as_str(), "target_entity" | "landmark" | "offset_pos" | "offset_rot_deg") {
+                return Err(format!(
+                    "'parent_socket.{k}' is not a valid field (target_entity, landmark, offset_pos, offset_rot_deg)"
+                ));
+            }
+        }
+        let target_entity = v
+            .get("target_entity")
+            .and_then(Json::as_u64)
+            .ok_or("'parent_socket.target_entity' must be a positive entity id")?;
+        let landmark = v
+            .get("landmark")
+            .and_then(Json::as_str)
+            .ok_or("'parent_socket.landmark' must be a landmark name string")?
+            .to_owned();
+        let offset_pos = match v.get("offset_pos") {
+            None | Some(Json::Null) => [0.0; 3],
+            Some(p) => parse_v3(p, "parent_socket.offset_pos", 1.0e4)?,
+        };
+        let offset_rot_deg = match v.get("offset_rot_deg") {
+            None | Some(Json::Null) => [0.0; 3],
+            Some(r) => parse_v3(r, "parent_socket.offset_rot_deg", 3600.0)?,
+        };
+        let bind = Self { target_entity, landmark, offset_pos, offset_rot_deg };
+        bind.check()?;
+        Ok(bind)
+    }
+
+    pub fn hash_into(&self, h: &mut StableHasher) {
+        h.write_u64(self.target_entity);
+        h.write_str(&self.landmark);
+        for v in self.offset_pos {
+            h.write_f32(canon_f32(v));
+        }
+        for v in self.offset_rot_deg {
+            h.write_f32(canon_f32(v));
+        }
+    }
+}
+
+/// Which hand executes a [`InteractionContract::Grip`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HandSide {
+    Left,
+    Right,
+}
+
+impl HandSide {
+    pub fn name(self) -> &'static str {
+        match self {
+            HandSide::Left => "left",
+            HandSide::Right => "right",
+        }
+    }
+
+    pub fn suffix(self) -> &'static str {
+        match self {
+            HandSide::Left => "l",
+            HandSide::Right => "r",
+        }
+    }
+
+    pub fn sign(self) -> f32 {
+        match self {
+            HandSide::Left => 1.0,
+            HandSide::Right => -1.0,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "left" | "l" => Some(HandSide::Left),
+            "right" | "r" => Some(HandSide::Right),
+            _ => None,
+        }
+    }
+}
+
+/// Finger posture style for [`InteractionContract::Grip`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GripKind {
+    Power,
+    Pinch,
+    Rein,
+    Flat,
+}
+
+impl GripKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            GripKind::Power => "power",
+            GripKind::Pinch => "pinch",
+            GripKind::Rein => "rein",
+            GripKind::Flat => "flat",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "power" => Some(GripKind::Power),
+            "pinch" => Some(GripKind::Pinch),
+            "rein" => Some(GripKind::Rein),
+            "flat" => Some(GripKind::Flat),
+            _ => None,
+        }
+    }
+}
+
+/// One declared landmark-to-landmark IK interaction on an entity.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InteractionContract {
+    Gaze {
+        target_entity: u64,
+        target_landmark: String,
+        weight: f32,
+        head_share: f32,
+        max_head_deg: f32,
+        eye_vergence: bool,
+    },
+    Grip {
+        hand: HandSide,
+        target_entity: u64,
+        target_landmark: String,
+        grip_kind: GripKind,
+        grip_radius_m: f32,
+        thumb_oppose: bool,
+        pole_hint: Option<[f32; 3]>,
+    },
+    Mount {
+        mount_entity: u64,
+        seat_landmark: String,
+        stirrup_l: Option<String>,
+        stirrup_r: Option<String>,
+        rein_l: Option<String>,
+        rein_r: Option<String>,
+        bounce_damping: f32,
+    },
+}
+
+impl InteractionContract {
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            InteractionContract::Gaze { .. } => "gaze",
+            InteractionContract::Grip { .. } => "grip",
+            InteractionContract::Mount { .. } => "mount",
+        }
+    }
+
+    /// Entity id this contract depends on.
+    pub fn target_entity_id(&self) -> u64 {
+        match self {
+            InteractionContract::Gaze { target_entity, .. }
+            | InteractionContract::Grip { target_entity, .. } => *target_entity,
+            InteractionContract::Mount { mount_entity, .. } => *mount_entity,
+        }
+    }
+
+    pub fn check(&self) -> Result<(), String> {
+        match self {
+            InteractionContract::Gaze {
+                target_entity,
+                target_landmark,
+                weight,
+                head_share,
+                max_head_deg,
+                ..
+            } => {
+                if *target_entity == 0 {
+                    return Err("'gaze.target_entity' must be a valid entity id (>= 1)".into());
+                }
+                if !is_valid_landmark_name(target_landmark) {
+                    return Err(format!(
+                        "'gaze.target_landmark' must be a valid landmark name (1..={MAX_LANDMARK_NAME} chars)"
+                    ));
+                }
+                if !(weight.is_finite() && (0.0..=1.0).contains(weight)) {
+                    return Err("'gaze.weight' must be in 0..=1".into());
+                }
+                if !(head_share.is_finite() && (0.0..=1.0).contains(head_share)) {
+                    return Err("'gaze.head_share' must be in 0..=1".into());
+                }
+                if !(max_head_deg.is_finite() && (0.0..=90.0).contains(max_head_deg)) {
+                    return Err("'gaze.max_head_deg' must be in 0..=90".into());
+                }
+                Ok(())
+            }
+            InteractionContract::Grip {
+                target_entity,
+                target_landmark,
+                grip_radius_m,
+                pole_hint,
+                ..
+            } => {
+                if *target_entity == 0 {
+                    return Err("'grip.target_entity' must be a valid entity id (>= 1)".into());
+                }
+                if !is_valid_landmark_name(target_landmark) {
+                    return Err(format!(
+                        "'grip.target_landmark' must be a valid landmark name (1..={MAX_LANDMARK_NAME} chars)"
+                    ));
+                }
+                if !(grip_radius_m.is_finite() && (0.0..=0.25).contains(grip_radius_m)) {
+                    return Err("'grip.grip_radius_m' must be in 0..=0.25 m".into());
+                }
+                if let Some(p) = pole_hint {
+                    if !p.iter().all(|v| v.is_finite() && v.abs() <= 1.0e4) || math3::length(*p) < 1e-5 {
+                        return Err("'grip.pole_hint' must be a finite non-zero [x, y, z] vector".into());
+                    }
+                }
+                Ok(())
+            }
+            InteractionContract::Mount {
+                mount_entity,
+                seat_landmark,
+                stirrup_l,
+                stirrup_r,
+                rein_l,
+                rein_r,
+                bounce_damping,
+            } => {
+                if *mount_entity == 0 {
+                    return Err("'mount.mount_entity' must be a valid entity id (>= 1)".into());
+                }
+                if !is_valid_landmark_name(seat_landmark) {
+                    return Err(format!(
+                        "'mount.seat_landmark' must be a valid landmark name (1..={MAX_LANDMARK_NAME} chars)"
+                    ));
+                }
+                for (field, opt) in [
+                    ("mount.stirrup_l", stirrup_l),
+                    ("mount.stirrup_r", stirrup_r),
+                    ("mount.rein_l", rein_l),
+                    ("mount.rein_r", rein_r),
+                ] {
+                    if let Some(lm) = opt {
+                        if !is_valid_landmark_name(lm) {
+                            return Err(format!(
+                                "'{field}' must be a valid landmark name (1..={MAX_LANDMARK_NAME} chars)"
+                            ));
+                        }
+                    }
+                }
+                if !(bounce_damping.is_finite() && (0.0..=1.0).contains(bounce_damping)) {
+                    return Err("'mount.bounce_damping' must be in 0..=1".into());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        match self {
+            InteractionContract::Gaze {
+                target_entity,
+                target_landmark,
+                weight,
+                head_share,
+                max_head_deg,
+                eye_vergence,
+            } => Json::obj([
+                ("kind", Json::from("gaze")),
+                ("target_entity", Json::from(*target_entity)),
+                ("target_landmark", Json::from(target_landmark.as_str())),
+                ("weight", Json::from(f64::from(*weight))),
+                ("head_share", Json::from(f64::from(*head_share))),
+                ("max_head_deg", Json::from(f64::from(*max_head_deg))),
+                ("eye_vergence", Json::from(*eye_vergence)),
+            ]),
+            InteractionContract::Grip {
+                hand,
+                target_entity,
+                target_landmark,
+                grip_kind,
+                grip_radius_m,
+                thumb_oppose,
+                pole_hint,
+            } => {
+                let mut f = vec![
+                    ("kind", Json::from("grip")),
+                    ("hand", Json::from(hand.name())),
+                    ("target_entity", Json::from(*target_entity)),
+                    ("target_landmark", Json::from(target_landmark.as_str())),
+                    ("grip_kind", Json::from(grip_kind.name())),
+                    ("grip_radius_m", Json::from(f64::from(*grip_radius_m))),
+                    ("thumb_oppose", Json::from(*thumb_oppose)),
+                ];
+                if let Some(p) = pole_hint {
+                    f.push(("pole_hint", json_v3(*p)));
+                }
+                Json::obj(f)
+            }
+            InteractionContract::Mount {
+                mount_entity,
+                seat_landmark,
+                stirrup_l,
+                stirrup_r,
+                rein_l,
+                rein_r,
+                bounce_damping,
+            } => {
+                let mut f = vec![
+                    ("kind", Json::from("mount")),
+                    ("mount_entity", Json::from(*mount_entity)),
+                    ("seat_landmark", Json::from(seat_landmark.as_str())),
+                    ("bounce_damping", Json::from(f64::from(*bounce_damping))),
+                ];
+                if let Some(s) = stirrup_l {
+                    f.push(("stirrup_l", Json::from(s.as_str())));
+                }
+                if let Some(s) = stirrup_r {
+                    f.push(("stirrup_r", Json::from(s.as_str())));
+                }
+                if let Some(s) = rein_l {
+                    f.push(("rein_l", Json::from(s.as_str())));
+                }
+                if let Some(s) = rein_r {
+                    f.push(("rein_r", Json::from(s.as_str())));
+                }
+                Json::obj(f)
+            }
+        }
+    }
+
+    pub fn from_json(v: &Json) -> Result<Self, String> {
+        let obj = v.as_object().ok_or("interaction contract must be an object with 'kind'")?;
+        let kind = v
+            .get("kind")
+            .and_then(Json::as_str)
+            .ok_or("interaction contract requires 'kind' (gaze, grip or mount)")?;
+        let opt_num = |key: &str, default: f32| -> Result<f32, String> {
+            match v.get(key) {
+                None | Some(Json::Null) => Ok(default),
+                Some(x) => x
+                    .as_f64()
+                    .map(|n| canon_f32(n as f32))
+                    .ok_or_else(|| format!("'{kind}.{key}' must be a number")),
+            }
+        };
+        let opt_bool = |key: &str, default: bool| -> Result<bool, String> {
+            match v.get(key) {
+                None | Some(Json::Null) => Ok(default),
+                Some(Json::Bool(b)) => Ok(*b),
+                Some(_) => Err(format!("'{kind}.{key}' must be true or false")),
+            }
+        };
+        let opt_str = |key: &str| -> Result<Option<String>, String> {
+            match v.get(key) {
+                None | Some(Json::Null) => Ok(None),
+                Some(Json::Str(s)) => Ok(Some(s.clone())),
+                Some(_) => Err(format!("'{kind}.{key}' must be a string")),
+            }
+        };
+        let c = match kind {
+            "gaze" => {
+                for (k, _) in obj {
+                    if !matches!(
+                        k.as_str(),
+                        "kind" | "target_entity" | "target_landmark" | "weight" | "head_share" | "max_head_deg" | "eye_vergence"
+                    ) {
+                        return Err(format!("'gaze.{k}' is not a gaze field"));
+                    }
+                }
+                let target_entity = v
+                    .get("target_entity")
+                    .and_then(Json::as_u64)
+                    .ok_or("'gaze.target_entity' must be a positive entity id")?;
+                let target_landmark = opt_str("target_landmark")?.unwrap_or_else(|| "head.eyes_mid".into());
+                InteractionContract::Gaze {
+                    target_entity,
+                    target_landmark,
+                    weight: opt_num("weight", 1.0)?,
+                    head_share: opt_num("head_share", 0.65)?,
+                    max_head_deg: opt_num("max_head_deg", 65.0)?,
+                    eye_vergence: opt_bool("eye_vergence", true)?,
+                }
+            }
+            "grip" => {
+                for (k, _) in obj {
+                    if !matches!(
+                        k.as_str(),
+                        "kind" | "hand" | "target_entity" | "target_landmark" | "grip_kind" | "grip_radius_m" | "thumb_oppose" | "pole_hint"
+                    ) {
+                        return Err(format!("'grip.{k}' is not a grip field"));
+                    }
+                }
+                let hand = v
+                    .get("hand")
+                    .and_then(Json::as_str)
+                    .and_then(HandSide::parse)
+                    .ok_or("'grip.hand' must be 'left' or 'right'")?;
+                let target_entity = v
+                    .get("target_entity")
+                    .and_then(Json::as_u64)
+                    .ok_or("'grip.target_entity' must be a positive entity id")?;
+                let target_landmark = opt_str("target_landmark")?
+                    .ok_or("'grip.target_landmark' is required")?;
+                let grip_kind = match opt_str("grip_kind")? {
+                    None => GripKind::Power,
+                    Some(s) => GripKind::parse(&s)
+                        .ok_or_else(|| format!("'grip.grip_kind': unknown '{s}' (power, pinch, rein, flat)"))?,
+                };
+                let default_thumb = grip_kind != GripKind::Flat;
+                let pole_hint = match v.get("pole_hint") {
+                    None | Some(Json::Null) => None,
+                    Some(p) => Some(parse_v3(p, "grip.pole_hint", 1.0e4)?),
+                };
+                InteractionContract::Grip {
+                    hand,
+                    target_entity,
+                    target_landmark,
+                    grip_kind,
+                    grip_radius_m: opt_num("grip_radius_m", DEFAULT_GRIP_RADIUS_M)?,
+                    thumb_oppose: opt_bool("thumb_oppose", default_thumb)?,
+                    pole_hint,
+                }
+            }
+            "mount" => {
+                for (k, _) in obj {
+                    if !matches!(
+                        k.as_str(),
+                        "kind" | "mount_entity" | "seat_landmark" | "stirrup_l" | "stirrup_r" | "rein_l" | "rein_r" | "bounce_damping"
+                    ) {
+                        return Err(format!("'mount.{k}' is not a mount field"));
+                    }
+                }
+                let mount_entity = v
+                    .get("mount_entity")
+                    .and_then(Json::as_u64)
+                    .ok_or("'mount.mount_entity' must be a positive entity id")?;
+                let seat_landmark = opt_str("seat_landmark")?.unwrap_or_else(|| "saddle.seat".into());
+                InteractionContract::Mount {
+                    mount_entity,
+                    seat_landmark,
+                    stirrup_l: opt_str("stirrup_l")?,
+                    stirrup_r: opt_str("stirrup_r")?,
+                    rein_l: opt_str("rein_l")?,
+                    rein_r: opt_str("rein_r")?,
+                    bounce_damping: opt_num("bounce_damping", 0.35)?,
+                }
+            }
+            other => return Err(format!("unknown interaction kind '{other}' (expected gaze, grip or mount)")),
+        };
+        c.check()?;
+        Ok(c)
+    }
+
+    pub fn hash_into(&self, h: &mut StableHasher) {
+        match self {
+            InteractionContract::Gaze {
+                target_entity,
+                target_landmark,
+                weight,
+                head_share,
+                max_head_deg,
+                eye_vergence,
+            } => {
+                h.write_u8(1);
+                h.write_u64(*target_entity);
+                h.write_str(target_landmark);
+                h.write_f32(canon_f32(*weight));
+                h.write_f32(canon_f32(*head_share));
+                h.write_f32(canon_f32(*max_head_deg));
+                h.write_u8(u8::from(*eye_vergence));
+            }
+            InteractionContract::Grip {
+                hand,
+                target_entity,
+                target_landmark,
+                grip_kind,
+                grip_radius_m,
+                thumb_oppose,
+                pole_hint,
+            } => {
+                h.write_u8(2);
+                h.write_u8(*hand as u8);
+                h.write_u64(*target_entity);
+                h.write_str(target_landmark);
+                h.write_u8(*grip_kind as u8);
+                h.write_f32(canon_f32(*grip_radius_m));
+                h.write_u8(u8::from(*thumb_oppose));
+                match pole_hint {
+                    None => h.write_u8(0),
+                    Some(p) => {
+                        h.write_u8(1);
+                        for v in *p {
+                            h.write_f32(canon_f32(v));
+                        }
+                    }
+                }
+            }
+            InteractionContract::Mount {
+                mount_entity,
+                seat_landmark,
+                stirrup_l,
+                stirrup_r,
+                rein_l,
+                rein_r,
+                bounce_damping,
+            } => {
+                h.write_u8(3);
+                h.write_u64(*mount_entity);
+                h.write_str(seat_landmark);
+                for opt in [stirrup_l, stirrup_r, rein_l, rein_r] {
+                    match opt {
+                        None => h.write_u8(0),
+                        Some(s) => {
+                            h.write_u8(1);
+                            h.write_str(s);
+                        }
+                    }
+                }
+                h.write_f32(canon_f32(*bounce_damping));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Landmark resolution in posed world space
+
+/// A resolved landmark in world space: position, orthonormal right-handed `[right, up, forward]`,
+/// and scaled radius (metres).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldLandmark {
+    pub pos: V3,
+    pub frame: [V3; 3],
+    pub radius_m: f32,
+}
+
+/// Evaluates `name` on an actor given its current `world_transform`, optional `skeleton` and
+/// posed `model_bones`, and persisted `landmarks`.
+pub fn resolve_landmark(
+    name: &str,
+    world_transform: &Affine,
+    skeleton: Option<&Skeleton>,
+    model_bones: &[Affine],
+    landmarks: &[ModelLandmark],
+) -> Option<WorldLandmark> {
+    if let Some(lm) = landmarks.iter().find(|l| l.name == name) {
+        let skin = match (lm.bone_idx, skeleton) {
+            (Some(b), Some(sk)) if (b as usize) < sk.len() && (b as usize) < model_bones.len() => {
+                compose(&model_bones[b as usize], &sk.inverse_bind[b as usize])
+            }
+            _ => Affine::IDENTITY,
+        };
+        let xf = compose(world_transform, &skin);
+        let pos = xf.apply_point(lm.pos);
+        let up = xf.apply_vector(lm.frame[1]);
+        let fwd = xf.apply_vector(lm.frame[2]);
+        let frame = ortho_frame(fwd, up);
+        let radius_m = (lm.radius_m * avg_scale(&xf)).max(0.0);
+        return Some(WorldLandmark { pos, frame, radius_m });
+    }
+
+    // Fallback for synthetic rigs / bone names (`"bone.<name>"`, `"<bone>"`, or `"head.eyes_mid"`).
+    let sk = skeleton?;
+    if name == "head.eyes_mid" {
+        if let (Some(el), Some(er)) = (sk.find("eye_l"), sk.find("eye_r")) {
+            if el < model_bones.len() && er < model_bones.len() {
+                let mid_m = math3::scale(math3::add(model_bones[el].t, model_bones[er].t), 0.5);
+                let head_b = sk.find("head").unwrap_or(el);
+                let xf = compose(world_transform, &model_bones[head_b]);
+                let frame = ortho_frame(xf.apply_vector([0.0, 0.0, 1.0]), xf.apply_vector([0.0, 1.0, 0.0]));
+                return Some(WorldLandmark { pos: world_transform.apply_point(mid_m), frame, radius_m: 0.0 });
+            }
+        }
+        if let Some(h) = sk.find("head") {
+            if h < model_bones.len() {
+                let xf = compose(world_transform, &model_bones[h]);
+                let local = math3::scale(math3::sub(sk.tails[h], sk.heads[h]), 0.5);
+                let pos = xf.apply_point(local);
+                let frame = ortho_frame(xf.apply_vector([0.0, 0.0, 1.0]), xf.apply_vector([0.0, 1.0, 0.0]));
+                return Some(WorldLandmark { pos, frame, radius_m: 0.0 });
+            }
+        }
+    }
+    let bone_name = name.strip_prefix("bone.").unwrap_or(name);
+    let b = sk.find(bone_name)?;
+    if b >= model_bones.len() {
+        return None;
+    }
+    let xf = compose(world_transform, &model_bones[b]);
+    let frame = ortho_frame(xf.apply_vector([0.0, 0.0, 1.0]), xf.apply_vector([0.0, 1.0, 0.0]));
+    Some(WorldLandmark { pos: xf.t, frame, radius_m: 0.0 })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dependency DAG + Kahn's topological sort + deterministic cycle ordering
+
+/// Deterministic evaluation plan across a multi-actor interaction scene.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DependencyPlan {
+    /// Acyclic entities in Kahn topological order (ties broken strictly by ascending `Entity::id`).
+    pub topo_order: Vec<u64>,
+    /// Entities participating in (or downstream of) cycles, strictly in ascending `Entity::id` order.
+    pub cycle_nodes: Vec<u64>,
+}
+
+/// Computes the deterministic [`DependencyPlan`] for `(entity_id, dependencies)` pairs.
+pub fn plan_dependencies(edges: &BTreeMap<u64, BTreeSet<u64>>) -> DependencyPlan {
+    let mut dependents: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    let mut in_degree: BTreeMap<u64, usize> = BTreeMap::new();
+    for &id in edges.keys() {
+        dependents.entry(id).or_default();
+        in_degree.entry(id).or_insert(0);
+    }
+    for (&actor, deps) in edges {
+        let mut count = 0usize;
+        for &dep in deps {
+            if dep != actor && edges.contains_key(&dep) {
+                dependents.entry(dep).or_default().insert(actor);
+                count += 1;
+            }
+        }
+        in_degree.insert(actor, count);
+    }
+    let mut ready: BTreeSet<u64> = in_degree
+        .iter()
+        .filter_map(|(&id, &deg)| (deg == 0).then_some(id))
+        .collect();
+    let mut topo_order = Vec::with_capacity(edges.len());
+    while let Some(id) = ready.pop_first() {
+        topo_order.push(id);
+        if let Some(children) = dependents.get(&id) {
+            for &ch in children {
+                if let Some(deg) = in_degree.get_mut(&ch) {
+                    *deg = deg.saturating_sub(1);
+                    if *deg == 0 {
+                        ready.insert(ch);
+                    }
+                }
+            }
+        }
+    }
+    let resolved: BTreeSet<u64> = topo_order.iter().copied().collect();
+    let cycle_nodes: Vec<u64> = edges
+        .keys()
+        .copied()
+        .filter(|id| !resolved.contains(id))
+        .collect();
+    DependencyPlan { topo_order, cycle_nodes }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Core IK primitives: pole-vector 2-bone, Mount, Grip (15-bone opposed thumb), Unified Gaze
+
+fn turn_model(pose: &mut Pose, model: &[Affine], b: usize, r: Q) {
+    let g = rotation_of(&model[b]);
+    let local_r = qmul(qconj(g), qmul(r, g));
+    pose.local[b].r = qnorm(qmul(pose.local[b].r, local_r));
+}
+
+fn set_model_rotation(skel: &Skeleton, pose: &mut Pose, model: &[Affine], b: usize, want: Q) {
+    let parent = skel.parents[b].map_or(QID, |p| rotation_of(&model[p as usize]));
+    pose.local[b].r = qnorm(qmul(qconj(parent), want));
+}
+
+/// Result of [`two_bone_pole`] including reach miss, stretch ratio, and end-effector orientation error.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OrientedReach {
+    pub reach: ik::Reach,
+    pub orient_err_deg: f32,
+}
+
+/// Analytic 2-bone IK with explicit `pole_dir` bend plane (model space) and optional target
+/// model-space end-effector rotation `end_rot`.
+#[allow(clippy::too_many_arguments)]
+pub fn two_bone_pole(
+    skel: &Skeleton,
+    pose: &mut Pose,
+    model: &mut [Affine],
+    chain: &Chain,
+    target: V3,
+    pole_dir: V3,
+    weight: f32,
+    end_rot: Option<Q>,
+) -> OrientedReach {
+    let (ia, ib, ic) = (chain.upper, chain.lower, chain.end);
+    let a = model[ia].t;
+    let b = model[ib].t;
+    let c = model[ic].t;
+    let lab = math3::length(math3::sub(b, a));
+    let lcb = math3::length(math3::sub(c, b));
+    let w = if weight.is_finite() { weight.clamp(0.0, 1.0) } else { 0.0 };
+    if w <= 0.0 || lab < 1e-6 || lcb < 1e-6 || !target.iter().all(|v| v.is_finite()) {
+        return OrientedReach {
+            reach: ik::Reach {
+                miss: math3::length(math3::sub(target, c)),
+                stretch: math3::length(math3::sub(target, a)) / (lab + lcb).max(1e-6),
+            },
+            orient_err_deg: 0.0,
+        };
+    }
+    let t = math3::lerp(c, target, w);
+    let eps = 1e-4 * (lab + lcb);
+    let lat_raw = math3::length(math3::sub(t, a));
+    let lat = lat_raw.clamp(((lab - lcb).abs() + eps).min(lab + lcb - eps), lab + lcb - eps);
+    let u = unit_or(math3::sub(t, a), [0.0, -1.0, 0.0]);
+    let p_perp = math3::sub(pole_dir, math3::scale(u, math3::dot(pole_dir, u)));
+    let p = if math3::length(p_perp) > 1e-4 {
+        math3::normalize(p_perp)
+    } else {
+        let cur_perp = math3::sub(math3::sub(b, a), math3::scale(u, math3::dot(math3::sub(b, a), u)));
+        if math3::length(cur_perp) > 1e-4 {
+            math3::normalize(cur_perp)
+        } else {
+            math3::normalize(math3::perpendicular(u))
+        }
+    };
+    let plane_n = unit_or(math3::cross(u, p), chain.hinge);
+    let cos_a = ((lab * lab + lat * lat - lcb * lcb) / (2.0 * lab * lat)).clamp(-1.0, 1.0);
+    let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
+    let b_new = math3::add(a, math3::add(math3::scale(u, lab * cos_a), math3::scale(p, lab * sin_a)));
+    let c_new = math3::add(a, math3::scale(u, lat));
+
+    // Align upper segment `(a -> b)` into `(a -> b_new)` with plane normal twist stabilization.
+    let v_ab0 = math3::sub(model[ib].t, model[ia].t);
+    let v_ab1 = math3::sub(b_new, a);
+    let cur_n0 = math3::cross(math3::sub(model[ic].t, model[ia].t), v_ab0);
+    let r_upper = if math3::length(cur_n0) > 1e-5 * lab * lcb {
+        qframe(v_ab0, cur_n0, v_ab1, plane_n)
+    } else {
+        qarc(v_ab0, v_ab1)
+    };
+    turn_model(pose, model, ia, r_upper);
+    ik::fk_from(skel, pose, model, ia);
+
+    // Align lower segment `(b -> c)` into `(b_new -> c_new)` in the exact same bend plane.
+    let v_bc0 = math3::sub(model[ic].t, model[ib].t);
+    let v_bc1 = math3::sub(c_new, model[ib].t);
+    let r_lower = qarc(v_bc0, v_bc1);
+    turn_model(pose, model, ib, r_lower);
+    ik::fk_from(skel, pose, model, ib);
+
+    let orient_err_deg = if let Some(want) = end_rot {
+        let cur = rotation_of(&model[ic]);
+        let blended = qnlerp(cur, want, w);
+        set_model_rotation(skel, pose, model, ic, blended);
+        ik::fk_from(skel, pose, model, ic);
+        qangle_deg(qmul(qconj(want), rotation_of(&model[ic])))
+    } else {
+        0.0
+    };
+
+    OrientedReach {
+        reach: ik::Reach {
+            miss: math3::length(math3::sub(t, model[ic].t)),
+            stretch: lat_raw / (lab + lcb),
+        },
+        orient_err_deg,
+    }
+}
+
+/// Distance from `p` to the infinite line `(c, axis)` and the foot point on the line.
+fn point_to_axis(p: V3, c: V3, axis: V3) -> (f32, V3, V3) {
+    let diff = math3::sub(p, c);
+    let along = math3::dot(diff, axis);
+    let foot = math3::add(c, math3::scale(axis, along));
+    let radial = math3::sub(p, foot);
+    (math3::length(radial), foot, radial)
+}
+
+/// Exact closed-form single-phalanx rotation around `flex_axis` (in `[theta_min, theta_max]`, radians)
+/// placing the distal end of a bone of length `seg_len` onto cylinder radius `r_target` around
+/// `(cyl_center, cyl_axis)` without penetrating inside `r_target`.
+#[allow(clippy::too_many_arguments)]
+fn solve_phalanx_wrap_angle(
+    joint_pos: V3,
+    cur_dir: V3,
+    seg_len: f32,
+    flex_axis: V3,
+    cyl_center: V3,
+    cyl_axis: V3,
+    r_target: f32,
+    theta_min: f32,
+    theta_max: f32,
+) -> f32 {
+    let (_, foot, r_vec) = point_to_axis(joint_pos, cyl_center, cyl_axis);
+    let _ = foot;
+    // Project `cur_dir` onto the cross-section plane perpendicular to `flex_axis`.
+    let dir_perp = math3::sub(cur_dir, math3::scale(flex_axis, math3::dot(cur_dir, flex_axis)));
+    let l_perp = seg_len * math3::length(dir_perp);
+    if l_perp < 1e-6 {
+        return theta_min;
+    }
+    let e1 = math3::normalize(dir_perp);
+    let e2 = math3::normalize(math3::cross(flex_axis, e1));
+    let d2 = math3::dot(r_vec, r_vec);
+    let a = math3::dot(r_vec, e1);
+    let b = math3::dot(r_vec, e2);
+    let amp = dmath::hypot(a, b);
+    let phi = dmath::atan2(b, a);
+    let rhs = (r_target * r_target - d2 - l_perp * l_perp) / (2.0 * l_perp);
+
+    let eval_dist = |th: f32| -> f32 {
+        let (s, c) = dmath::sin_cos(th);
+        let tip = math3::add(r_vec, math3::add(math3::scale(e1, l_perp * c), math3::scale(e2, l_perp * s)));
+        math3::length(tip)
+    };
+
+    if amp > 1e-7 {
+        let cos_val = rhs / amp;
+        if (-1.0..=1.0).contains(&cos_val) {
+            let delta = dmath::acos(cos_val);
+            let mut candidates = [phi - delta, phi + delta, phi - delta + std::f32::consts::TAU, phi + delta - std::f32::consts::TAU];
+            // Pick the smallest valid flexion angle in `[theta_min, theta_max]` so fingers curl
+            // naturally around the near side of the handle rather than hyper-flexing through it.
+            let mut best: Option<f32> = None;
+            for cand in &mut candidates {
+                while *cand < -std::f32::consts::PI {
+                    *cand += std::f32::consts::TAU;
+                }
+                while *cand > std::f32::consts::PI {
+                    *cand -= std::f32::consts::TAU;
+                }
+                if *cand >= theta_min && *cand <= theta_max && best.is_none_or(|b_th| *cand < b_th) {
+                    best = Some(*cand);
+                }
+            }
+            if let Some(th) = best {
+                return th;
+            }
+        }
+    }
+
+    // No exact intersection in range: pick the angle in `[theta_min, theta_max]` closest to
+    // `r_target` while strictly preferring `dist >= r_target` (zero penetration).
+    let mut best_th = theta_min;
+    let mut best_cost = f32::MAX;
+    for k in 0..=24 {
+        let th = theta_min + (theta_max - theta_min) * (k as f32 / 24.0);
+        let d = eval_dist(th);
+        let pen = (r_target - d).max(0.0);
+        let cost = (d - r_target).abs() + 20.0 * pen;
+        if cost < best_cost {
+            best_cost = cost;
+            best_th = th;
+        }
+    }
+    best_th
+}
+
+/// Telemetry from a solved [`InteractionContract::Gaze`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GazeTelemetry {
+    pub target_entity: u64,
+    pub target_landmark: String,
+    pub head_turned_deg: f32,
+    pub gaze_angle_deg: f32,
+    pub gaze_miss_mm: f32,
+    pub eyelid_clearance_mm: f32,
+    pub out_of_cone: bool,
+    pub missing_target: bool,
+}
+
+/// Telemetry from a solved [`InteractionContract::Grip`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GripTelemetry {
+    pub hand: Option<HandSide>,
+    pub target_entity: u64,
+    pub target_landmark: String,
+    pub grip_kind: Option<GripKind>,
+    pub grip_contact_mm: f32,
+    pub grip_thumb_wrap_mm: Option<f32>,
+    pub thumb_finger_dot: Option<f32>,
+    pub grip_penetration_mm: f32,
+    pub arm_ik_miss_mm: f32,
+    pub arm_orient_err_deg: f32,
+    pub has_hand_bones: bool,
+    pub missing_target: bool,
+}
+
+/// Telemetry from a solved [`InteractionContract::Mount`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MountTelemetry {
+    pub mount_entity: u64,
+    pub seat_landmark: String,
+    pub mount_seat_mm: f32,
+    pub mount_penetration_mm: f32,
+    pub mount_stirrup_l_mm: Option<f32>,
+    pub mount_stirrup_r_mm: Option<f32>,
+    pub mount_rein_l_mm: Option<f32>,
+    pub mount_rein_r_mm: Option<f32>,
+    pub missing_target: bool,
+}
+
+/// Final solved output for one actor in [`solve_scene`].
+#[derive(Clone, Debug)]
+pub struct ActorSolveResult {
+    pub entity_id: u64,
+    pub world_transform: Affine,
+    pub pose: Option<Pose>,
+    pub model_bones: Vec<Affine>,
+    pub gazes: Vec<GazeTelemetry>,
+    pub grips: Vec<GripTelemetry>,
+    pub mounts: Vec<MountTelemetry>,
+}
+
+/// Input actor descriptor for [`solve_scene`].
+pub struct InteractActor<'a> {
+    pub entity_id: u64,
+    pub world_transform: Affine,
+    pub skeleton: Option<&'a Skeleton>,
+    pub base_pose: Option<Pose>,
+    pub landmarks: &'a [ModelLandmark],
+    pub parent_socket: Option<&'a SocketBind>,
+    pub interactions: &'a [InteractionContract],
+    pub facial: Option<&'a FacialController>,
+    pub time_s: f64,
+    pub lip_flap: f32,
+    pub secondary: Option<&'a mut SecondaryChainSolver>,
+    pub wind: WindField,
+    pub secondary_dt_s: f32,
+}
+
+/// Output of [`solve_scene`]: evaluation plan and deterministic solved states by `Entity::id`.
+#[derive(Clone, Debug, Default)]
+pub struct SceneSolveResult {
+    pub plan: DependencyPlan,
+    pub actors: BTreeMap<u64, ActorSolveResult>,
+}
+
+/// Snapshot of an actor's current solved transforms (for landmark lookup during multi-actor passes).
+#[derive(Clone)]
+struct WorkingState {
+    world_transform: Affine,
+    model_bones: Vec<Affine>,
+}
+
+/// Solves all `parent_socket` attachments and `interactions` across `actors` in deterministic
+/// topological order (ties broken by ascending `Entity::id`), with Pass 0 + 2 fixed refinement
+/// passes for dependency cycles (such as mutual eye contact `A <-> B`).
+pub fn solve_scene<'a>(actors: &mut [InteractActor<'a>]) -> SceneSolveResult {
+    // Index actors deterministically by `Entity::id` (ascending), copying their `'a` skeleton &
+    // landmark refs so target landmark lookups never alias `&mut actors[idx]`.
+    let mut index_by_id: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut meta_by_id: BTreeMap<u64, (Option<&'a Skeleton>, &'a [ModelLandmark])> = BTreeMap::new();
+    for (idx, a) in actors.iter().enumerate() {
+        index_by_id.insert(a.entity_id, idx);
+        meta_by_id.insert(a.entity_id, (a.skeleton, a.landmarks));
+    }
+
+    // Build dependency graph (`actor -> set of target entities it reads`).
+    let mut deps: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
+    for (&id, &idx) in &index_by_id {
+        let a = &actors[idx];
+        let mut d = BTreeSet::new();
+        if let Some(sock) = a.parent_socket {
+            if sock.target_entity != id && index_by_id.contains_key(&sock.target_entity) {
+                d.insert(sock.target_entity);
+            }
+        }
+        for c in a.interactions.iter().take(MAX_ENTITY_INTERACTIONS) {
+            let tid = c.target_entity_id();
+            if tid != id && index_by_id.contains_key(&tid) {
+                d.insert(tid);
+            }
+        }
+        deps.insert(id, d);
+    }
+    let plan = plan_dependencies(&deps);
+
+    // Initialize working states from base poses (used as Pass 0 read targets for cycle peers).
+    let mut states: BTreeMap<u64, WorkingState> = BTreeMap::new();
+    for (&id, &idx) in &index_by_id {
+        let a = &actors[idx];
+        let model_bones = match (a.skeleton, &a.base_pose) {
+            (Some(sk), Some(p)) if p.local.len() == sk.len() => {
+                let mut m = Vec::with_capacity(sk.len());
+                sk.model_space(p, &mut m);
+                m
+            }
+            (Some(sk), _) => {
+                let p = sk.rest_pose();
+                let mut m = Vec::with_capacity(sk.len());
+                sk.model_space(&p, &mut m);
+                m
+            }
+            (None, _) => Vec::new(),
+        };
+        states.insert(
+            id,
+            WorkingState {
+                world_transform: a.world_transform,
+                model_bones,
+            },
+        );
+    }
+
+    let mut final_results: BTreeMap<u64, ActorSolveResult> = BTreeMap::new();
+
+    // Helper: lookup a landmark on `target_id` from a snapshot map.
+    let lookup_lm = |snap: &BTreeMap<u64, WorkingState>, target_id: u64, lm_name: &str| -> Option<WorldLandmark> {
+        let &(skel, lms) = meta_by_id.get(&target_id)?;
+        let st = snap.get(&target_id)?;
+        resolve_landmark(lm_name, &st.world_transform, skel, &st.model_bones, lms)
+    };
+
+    // 1. Acyclic topological order: each entity solves once against already-finalized dependencies.
+    for &id in &plan.topo_order {
+        let idx = index_by_id[&id];
+        let res = solve_single_actor(
+            &mut actors[idx],
+            |tid, lm| lookup_lm(&states, tid, lm),
+            true,
+        );
+        states.insert(
+            id,
+            WorkingState {
+                world_transform: res.world_transform,
+                model_bones: res.model_bones.clone(),
+            },
+        );
+        final_results.insert(id, res);
+    }
+
+    // 2. Cycles (e.g. mutual eye contact A <-> B): Pass 0 from base poses + 2 refinement passes
+    // strictly in ascending `Entity::id` order.
+    if !plan.cycle_nodes.is_empty() {
+        let total_passes = 1 + CYCLE_REFINEMENT_PASSES;
+        for pass in 0..total_passes {
+            let is_last = pass + 1 == total_passes;
+            // Pass 0 reads a frozen snapshot of base/upstream poses so Pass 0 is symmetric across
+            // mutual-gaze pairs regardless of Entity::id; refinement passes 1..=2 update in place
+            // in ascending Entity::id order (still starting each actor cleanly from its base_pose).
+            let read_snap = if pass == 0 { Some(states.clone()) } else { None };
+            for &id in &plan.cycle_nodes {
+                let idx = index_by_id[&id];
+                let res = match &read_snap {
+                    Some(snap) => solve_single_actor(
+                        &mut actors[idx],
+                        |tid, lm| lookup_lm(snap, tid, lm),
+                        is_last,
+                    ),
+                    None => solve_single_actor(
+                        &mut actors[idx],
+                        |tid, lm| lookup_lm(&states, tid, lm),
+                        is_last,
+                    ),
+                };
+                states.insert(
+                    id,
+                    WorkingState {
+                        world_transform: res.world_transform,
+                        model_bones: res.model_bones.clone(),
+                    },
+                );
+                if is_last {
+                    final_results.insert(id, res);
+                }
+            }
+        }
+    }
+
+    SceneSolveResult { plan, actors: final_results }
+}
+
+/// Evaluates one actor following the unified post-pose order:
+/// `SocketBind -> Base Pose -> Mount -> Grip -> FacialController -> Unified Gaze -> Secondary`.
+fn solve_single_actor<F>(
+    actor: &mut InteractActor<'_>,
+    resolve_target: F,
+    run_secondary: bool,
+) -> ActorSolveResult
+where
+    F: Fn(u64, &str) -> Option<WorldLandmark>,
+{
+    let mut world_xf = actor.world_transform;
+    let base_scale = [
+        math3::length(world_xf.cols[0]).max(1e-4),
+        math3::length(world_xf.cols[1]).max(1e-4),
+        math3::length(world_xf.cols[2]).max(1e-4),
+    ];
+
+    // Step 0: parent_socket attachment.
+    if let Some(bind) = actor.parent_socket {
+        if let Some(target_lm) = resolve_target(bind.target_entity, &bind.landmark) {
+            let lm_world = Affine { cols: target_lm.frame, t: target_lm.pos };
+            let off = Transform {
+                t: bind.offset_pos,
+                r: qeuler(bind.offset_rot_deg),
+                s: base_scale,
+            }
+            .to_affine();
+            world_xf = compose(&lm_world, &off);
+        }
+    }
+
+    // Step 1: Base pose (GraphPlayer / clip).
+    let Some(skel) = actor.skeleton else {
+        return ActorSolveResult {
+            entity_id: actor.entity_id,
+            world_transform: world_xf,
+            pose: None,
+            model_bones: Vec::new(),
+            gazes: Vec::new(),
+            grips: Vec::new(),
+            mounts: Vec::new(),
+        };
+    };
+    let mut pose = match &actor.base_pose {
+        Some(p) if p.local.len() == skel.len() => p.clone(),
+        _ => skel.rest_pose(),
+    };
+    let mut model = Vec::with_capacity(skel.len());
+    skel.model_space(&pose, &mut model);
+
+    let mut mounts = Vec::new();
+    let mut grips = Vec::new();
+    let mut gazes = Vec::new();
+    // Rein grips emitted by Mount contracts are solved in Step 3 so Mount + Grip stay unified.
+    let mut mount_rein_jobs: Vec<(usize, HandSide, u64, String)> = Vec::new();
+
+    // Step 2: Mount (pelvis seat + 2-bone leg/stirrup IK).
+    for c in actor.interactions.iter().take(MAX_ENTITY_INTERACTIONS) {
+        if let InteractionContract::Mount {
+            mount_entity,
+            seat_landmark,
+            stirrup_l,
+            stirrup_r,
+            rein_l,
+            rein_r,
+            bounce_damping,
+        } = c
+        {
+            let m_idx = mounts.len();
+            let tel = solve_mount(
+                skel,
+                &mut pose,
+                &mut model,
+                &mut world_xf,
+                base_scale,
+                actor.landmarks,
+                *mount_entity,
+                seat_landmark,
+                stirrup_l.as_deref(),
+                stirrup_r.as_deref(),
+                *bounce_damping,
+                &resolve_target,
+            );
+            mounts.push(tel);
+            if let Some(rl) = rein_l {
+                mount_rein_jobs.push((m_idx, HandSide::Left, *mount_entity, rl.clone()));
+            }
+            if let Some(rr) = rein_r {
+                mount_rein_jobs.push((m_idx, HandSide::Right, *mount_entity, rr.clone()));
+            }
+        }
+    }
+
+    // Step 3: Grip (Mount reins first, then explicit Grip contracts).
+    for (m_idx, hand, target_entity, target_landmark) in mount_rein_jobs {
+        let g = solve_grip(
+            skel,
+            &mut pose,
+            &mut model,
+            &world_xf,
+            actor.landmarks,
+            hand,
+            target_entity,
+            &target_landmark,
+            GripKind::Rein,
+            DEFAULT_REIN_RADIUS_M,
+            true,
+            None,
+            &resolve_target,
+        );
+        if let Some(mt) = mounts.get_mut(m_idx) {
+            let err_mm = if g.missing_target { 999.0 } else { g.grip_contact_mm.max(g.arm_ik_miss_mm) };
+            match hand {
+                HandSide::Left => mt.mount_rein_l_mm = Some(err_mm),
+                HandSide::Right => mt.mount_rein_r_mm = Some(err_mm),
+            }
+        }
+        grips.push(g);
+    }
+    for c in actor.interactions.iter().take(MAX_ENTITY_INTERACTIONS) {
+        if let InteractionContract::Grip {
+            hand,
+            target_entity,
+            target_landmark,
+            grip_kind,
+            grip_radius_m,
+            thumb_oppose,
+            pole_hint,
+        } = c
+        {
+            let g = solve_grip(
+                skel,
+                &mut pose,
+                &mut model,
+                &world_xf,
+                actor.landmarks,
+                *hand,
+                *target_entity,
+                target_landmark,
+                *grip_kind,
+                *grip_radius_m,
+                *thumb_oppose,
+                *pole_hint,
+                &resolve_target,
+            );
+            grips.push(g);
+        }
+    }
+
+    // Step 4: FacialController (FACS emotions, deception tells, blinks, speech lip_flap).
+    let has_gaze = actor
+        .interactions
+        .iter()
+        .take(MAX_ENTITY_INTERACTIONS)
+        .any(|c| matches!(c, InteractionContract::Gaze { .. }));
+    // Capture pre-facial eyelid/eye rotations if unified Gaze will take over eyes in Step 5.
+    let pre_facial_eye_l = skel.find("eye_l").map(|b| pose.local[b].r);
+    let pre_facial_eye_r = skel.find("eye_r").map(|b| pose.local[b].r);
+    if let Some(fc) = actor.facial {
+        fc.evaluate(skel, actor.time_s, actor.lip_flap, &mut pose);
+        if has_gaze {
+            // Preserve all facial AUs (brows, cheeks, mouth, jaw, blinks, deception tells), while
+            // resetting `eye_l`/`eye_r` base so Unified Gaze in Step 5 owns eye vergence cleanly.
+            if let (Some(b), Some(r)) = (skel.find("eye_l"), pre_facial_eye_l) {
+                pose.local[b].r = r;
+            }
+            if let (Some(b), Some(r)) = (skel.find("eye_r"), pre_facial_eye_r) {
+                pose.local[b].r = r;
+            }
+        }
+        skel.model_space(&pose, &mut model);
+    }
+
+    // Step 5: Unified Gaze LAST (chest -> neck -> head with world-up stabilization + per-eye
+    // independent vergence ±25° yaw / ±18° pitch + coupled upper/lower eyelid follow).
+    for c in actor.interactions.iter().take(MAX_ENTITY_INTERACTIONS) {
+        if let InteractionContract::Gaze {
+            target_entity,
+            target_landmark,
+            weight,
+            head_share,
+            max_head_deg,
+            eye_vergence,
+        } = c
+        {
+            let gt = solve_gaze(
+                skel,
+                &mut pose,
+                &mut model,
+                &world_xf,
+                actor.landmarks,
+                *target_entity,
+                target_landmark,
+                *weight,
+                *head_share,
+                *max_head_deg,
+                *eye_vergence,
+                &resolve_target,
+            );
+            gazes.push(gt);
+        }
+    }
+
+    // Step 6: Optional secondary chain hook (hair, capes, 2-endpoint reins).
+    if run_secondary {
+        if let Some(sec) = actor.secondary.as_deref_mut() {
+            if actor.secondary_dt_s > 0.0 {
+                sec.step(skel, &mut pose, world_xf, &actor.wind, actor.secondary_dt_s);
+                skel.model_space(&pose, &mut model);
+            }
+        }
+    }
+
+    ActorSolveResult {
+        entity_id: actor.entity_id,
+        world_transform: world_xf,
+        pose: Some(pose),
+        model_bones: model,
+        gazes,
+        grips,
+        mounts,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Step 2: Mount solver
+
+#[allow(clippy::too_many_arguments)]
+fn solve_mount<F>(
+    skel: &Skeleton,
+    pose: &mut Pose,
+    model: &mut [Affine],
+    world_xf: &mut Affine,
+    base_scale: V3,
+    landmarks: &[ModelLandmark],
+    mount_entity: u64,
+    seat_landmark: &str,
+    stirrup_l: Option<&str>,
+    stirrup_r: Option<&str>,
+    bounce_damping: f32,
+    resolve_target: &F,
+) -> MountTelemetry
+where
+    F: Fn(u64, &str) -> Option<WorldLandmark>,
+{
+    let Some(seat_lm) = resolve_target(mount_entity, seat_landmark) else {
+        return MountTelemetry {
+            mount_entity,
+            seat_landmark: seat_landmark.to_owned(),
+            missing_target: true,
+            ..Default::default()
+        };
+    };
+
+    // 1. Orient rider frame with saddle seat, damping pitch/roll tilt toward world +Y.
+    let damp = bounce_damping.clamp(0.0, 1.0);
+    let saddle_up = seat_lm.frame[1];
+    let saddle_fwd = seat_lm.frame[2];
+    let damped_up = unit_or(math3::lerp(saddle_up, [0.0, 1.0, 0.0], damp * 0.65), [0.0, 1.0, 0.0]);
+    let rider_frame = ortho_frame(saddle_fwd, damped_up);
+    let rot_scale = Affine {
+        cols: [
+            math3::scale(rider_frame[0], base_scale[0]),
+            math3::scale(rider_frame[1], base_scale[1]),
+            math3::scale(rider_frame[2], base_scale[2]),
+        ],
+        t: [0.0; 3],
+    };
+
+    // 2. Locate rider's `pelvis.seat` in posed model space and seat it 0.8 mm above `saddle.seat`
+    //    so seat distance is <= 1 mm and penetration below the saddle surface is 0 mm.
+    let seat_model = resolve_landmark("pelvis.seat", &Affine::IDENTITY, Some(skel), model, landmarks)
+        .map(|l| l.pos)
+        .unwrap_or_else(|| {
+            skel.find("hips")
+                .map_or([0.0, 0.9, 0.0], |h| math3::add(model[h].t, [0.0, -0.04, -0.02]))
+        });
+    let target_seat_pos = math3::add(seat_lm.pos, math3::scale(saddle_up, 0.0008));
+    let seated_offset = rot_scale.apply_vector(seat_model);
+    *world_xf = Affine {
+        cols: rot_scale.cols,
+        t: math3::sub(target_seat_pos, seated_offset),
+    };
+
+    let from_world = inverse(world_xf).unwrap_or(Affine::IDENTITY);
+
+    // 3. Solve 2-bone leg IK onto left & right stirrups with forward-outward knee poles.
+    let mut solve_leg = |side: HandSide, stirrup_name: Option<&str>| -> Option<f32> {
+        let s_name = stirrup_name?;
+        let Some(stirrup_w) = resolve_target(mount_entity, s_name) else {
+            return Some(999.0);
+        };
+        let suf = side.suffix();
+        let (thigh, shin, foot) = (
+            skel.find(&format!("thigh_{suf}"))?,
+            skel.find(&format!("shin_{suf}"))?,
+            skel.find(&format!("foot_{suf}"))?,
+        );
+        let chain = Chain::new(skel, thigh, shin, foot)?;
+        let stirrup_m = from_world.apply_point(stirrup_w.pos);
+
+        // Foot-ball offset relative to ankle in rest foot space.
+        let ball_lm_name = format!("foot.ball_{suf}");
+        let ball_local = landmarks
+            .iter()
+            .find(|l| l.name == ball_lm_name)
+            .map(|l| math3::sub(l.pos, skel.heads[foot]))
+            .unwrap_or_else(|| {
+                let d = math3::sub(skel.tails[foot], skel.heads[foot]);
+                [d[0] * 0.68, -skel.heads[foot][1].min(0.08), d[2] * 0.68]
+            });
+
+        // Level the foot horizontally with the stirrup tread.
+        let tread_fwd_m = unit_or(from_world.apply_vector(stirrup_w.frame[2]), [0.0, 0.0, 1.0]);
+        let tread_up_m = unit_or(from_world.apply_vector(stirrup_w.frame[1]), [0.0, 1.0, 0.0]);
+        let foot_frame = ortho_frame(tread_fwd_m, tread_up_m);
+        let foot_rot_want = qfrom_cols(foot_frame);
+        let ball_delta = qrot(foot_rot_want, ball_local);
+        let ankle_target = math3::sub(stirrup_m, ball_delta);
+
+        // Knee bends forward (+Z) and slightly outward (±X) to clear the mount's barrel.
+        let pole = unit_or([side.sign() * 0.42, 0.15, 0.90], [0.0, 0.0, 1.0]);
+        let _ = two_bone_pole(skel, pose, model, &chain, ankle_target, pole, 1.0, Some(foot_rot_want));
+
+        // Measure actual posed `foot.ball_{suf}` distance to `stirrup_w.pos`.
+        let actual_ball_w = resolve_landmark(&ball_lm_name, world_xf, Some(skel), model, landmarks)
+            .map(|l| l.pos)
+            .unwrap_or_else(|| world_xf.apply_point(math3::add(model[foot].t, qrot(rotation_of(&model[foot]), ball_local))));
+        Some(math3::length(math3::sub(actual_ball_w, stirrup_w.pos)) * 1000.0)
+    };
+
+    let mount_stirrup_l_mm = solve_leg(HandSide::Left, stirrup_l);
+    let mount_stirrup_r_mm = solve_leg(HandSide::Right, stirrup_r);
+
+    // Measure final posed `pelvis.seat` error and penetration against `seat_lm`.
+    let final_seat_w = resolve_landmark("pelvis.seat", world_xf, Some(skel), model, landmarks)
+        .map(|l| l.pos)
+        .unwrap_or_else(|| world_xf.apply_point(seat_model));
+    let seat_diff = math3::sub(final_seat_w, seat_lm.pos);
+    let mount_seat_mm = math3::length(seat_diff) * 1000.0;
+    let signed_up = math3::dot(seat_diff, saddle_up);
+    let mount_penetration_mm = (-signed_up).max(0.0) * 1000.0;
+
+    MountTelemetry {
+        mount_entity,
+        seat_landmark: seat_landmark.to_owned(),
+        mount_seat_mm,
+        mount_penetration_mm,
+        mount_stirrup_l_mm,
+        mount_stirrup_r_mm,
+        mount_rein_l_mm: None,
+        mount_rein_r_mm: None,
+        missing_target: false,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Step 3: Grip solver (oriented 2-bone arm IK + analytic 15-bone finger/opposed-thumb wrap)
+
+#[allow(clippy::too_many_arguments)]
+fn solve_grip<F>(
+    skel: &Skeleton,
+    pose: &mut Pose,
+    model: &mut [Affine],
+    world_xf: &Affine,
+    landmarks: &[ModelLandmark],
+    hand: HandSide,
+    target_entity: u64,
+    target_landmark: &str,
+    grip_kind: GripKind,
+    grip_radius_m: f32,
+    thumb_oppose: bool,
+    pole_hint: Option<V3>,
+    resolve_target: &F,
+) -> GripTelemetry
+where
+    F: Fn(u64, &str) -> Option<WorldLandmark>,
+{
+    let Some(target_w) = resolve_target(target_entity, target_landmark) else {
+        return GripTelemetry {
+            hand: Some(hand),
+            target_entity,
+            target_landmark: target_landmark.to_owned(),
+            grip_kind: Some(grip_kind),
+            missing_target: true,
+            ..Default::default()
+        };
+    };
+
+    let suf = hand.suffix();
+    let Some(upper) = skel.find(&format!("upperarm_{suf}")) else {
+        return GripTelemetry {
+            hand: Some(hand),
+            target_entity,
+            target_landmark: target_landmark.to_owned(),
+            grip_kind: Some(grip_kind),
+            missing_target: true,
+            ..Default::default()
+        };
+    };
+    let Some(fore) = skel.find(&format!("forearm_{suf}")) else {
+        return GripTelemetry {
+            hand: Some(hand),
+            target_entity,
+            target_landmark: target_landmark.to_owned(),
+            grip_kind: Some(grip_kind),
+            missing_target: true,
+            ..Default::default()
+        };
+    };
+    let Some(hand_idx) = skel.find(&format!("hand_{suf}")) else {
+        return GripTelemetry {
+            hand: Some(hand),
+            target_entity,
+            target_landmark: target_landmark.to_owned(),
+            grip_kind: Some(grip_kind),
+            missing_target: true,
+            ..Default::default()
+        };
+    };
+    let Some(arm_chain) = Chain::new(skel, upper, fore, hand_idx) else {
+        return GripTelemetry {
+            hand: Some(hand),
+            target_entity,
+            target_landmark: target_landmark.to_owned(),
+            grip_kind: Some(grip_kind),
+            missing_target: true,
+            ..Default::default()
+        };
+    };
+
+    let from_world = inverse(world_xf).unwrap_or(Affine::IDENTITY);
+    let actor_scale = avg_scale(world_xf);
+    let handle_r_w = if grip_radius_m > 1e-4 {
+        grip_radius_m
+    } else if target_w.radius_m > 1e-4 {
+        target_w.radius_m
+    } else {
+        DEFAULT_GRIP_RADIUS_M
+    };
+    let handle_r_m = (handle_r_w / actor_scale).max(0.002);
+
+    let handle_center_m = from_world.apply_point(target_w.pos);
+    let handle_up_m = unit_or(from_world.apply_vector(target_w.frame[1]), [0.0, 1.0, 0.0]);
+    let handle_fwd_m = unit_or(from_world.apply_vector(target_w.frame[2]), [0.0, 0.0, 1.0]);
+    let handle_frame = ortho_frame(handle_fwd_m, handle_up_m);
+    let cyl_axis = handle_frame[1];
+    let cyl_fwd = handle_frame[2];
+
+    // Rest-pose hand basis from `hand.palm_{suf}` and `hand.grip_{suf}` landmarks (with fallback).
+    let palm_lm_name = format!("hand.palm_{suf}");
+    let grip_lm_name = format!("hand.grip_{suf}");
+    let wrist_rest = skel.heads[hand_idx];
+    let (palm_rest_local, palmar_rest, distal_rest) = match landmarks.iter().find(|l| l.name == palm_lm_name) {
+        Some(lm) => (math3::sub(lm.pos, wrist_rest), unit_or(lm.frame[2], [-hand.sign(), 0.0, 0.0]), unit_or(lm.frame[1], [0.0, -1.0, 0.0])),
+        None => {
+            let d = math3::sub(skel.tails[hand_idx], wrist_rest);
+            let distal = unit_or(d, [0.0, -1.0, 0.0]);
+            let palmar = [-hand.sign(), 0.0, 0.0];
+            (math3::scale(d, 0.5), palmar, distal)
+        }
+    };
+    let radial_rest = match landmarks.iter().find(|l| l.name == grip_lm_name) {
+        Some(lm) => unit_or(lm.frame[1], [0.0, 0.0, 1.0]),
+        None => unit_or(math3::scale(math3::cross(distal_rest, palmar_rest), -hand.sign()), [0.0, 0.0, 1.0]),
+    };
+
+    // Align radial (thumb side) -> handle axis `cyl_axis` and palmar normal -> `cyl_fwd` (into handle).
+    let hand_rot_want = qframe(radial_rest, palmar_rest, cyl_axis, cyl_fwd);
+
+    // Place palm surface exactly on cylinder surface (`handle_r_m + GRIP_SURFACE_CLEARANCE_M`
+    // along `-cyl_fwd` so contact error <= 1.2 mm and penetration == 0 mm).
+    let palm_surface_r = handle_r_m + GRIP_SURFACE_CLEARANCE_M * 0.5;
+    let palm_target_m = math3::sub(handle_center_m, math3::scale(cyl_fwd, palm_surface_r));
+    let wrist_target_m = math3::sub(palm_target_m, qrot(hand_rot_want, palm_rest_local));
+
+    let pole = pole_hint
+        .map(|p| unit_or(p, [hand.sign() * 0.55, -0.65, -0.52]))
+        .unwrap_or_else(|| unit_or([hand.sign() * 0.55, -0.65, -0.52], [0.0, -1.0, 0.0]));
+    let arm_res = two_bone_pole(skel, pose, model, &arm_chain, wrist_target_m, pole, 1.0, Some(hand_rot_want));
+
+    // Measure actual palm-to-handle contact and penetration in world mm.
+    let hand_rot_now = rotation_of(&model[hand_idx]);
+    let palm_pos_m = math3::add(model[hand_idx].t, qrot(hand_rot_now, palm_rest_local));
+    let (palm_axis_d_m, _, _) = point_to_axis(palm_pos_m, handle_center_m, cyl_axis);
+    let grip_contact_mm = (palm_axis_d_m - handle_r_m).abs() * actor_scale * 1000.0;
+    let mut max_pen_m = (handle_r_m - palm_axis_d_m).max(0.0);
+
+    // Analytic 15-bone finger & opposed-thumb curl solver around `handle_r_m`.
+    let (has_hand_bones, grip_thumb_wrap_mm, thumb_finger_dot, digit_pen_m) = solve_hand_digits(
+        skel,
+        pose,
+        model,
+        hand,
+        hand_idx,
+        palmar_rest,
+        distal_rest,
+        handle_center_m,
+        cyl_axis,
+        cyl_fwd,
+        handle_r_m,
+        grip_kind,
+        thumb_oppose,
+        actor_scale,
+    );
+    max_pen_m = max_pen_m.max(digit_pen_m);
+
+    GripTelemetry {
+        hand: Some(hand),
+        target_entity,
+        target_landmark: target_landmark.to_owned(),
+        grip_kind: Some(grip_kind),
+        grip_contact_mm,
+        grip_thumb_wrap_mm,
+        thumb_finger_dot,
+        grip_penetration_mm: max_pen_m * actor_scale * 1000.0,
+        arm_ik_miss_mm: arm_res.reach.miss * actor_scale * 1000.0,
+        arm_orient_err_deg: arm_res.orient_err_deg,
+        has_hand_bones,
+        missing_target: false,
+    }
+}
+
+/// Solves all 15 articulated phalanx bones (`thumb/index/middle/ring/pinky_{1,2,3}_{l|r}`)
+/// around the handle cylinder `(cyl_center, cyl_axis, handle_r_m)`.
+///
+/// Returns `(has_hand_bones, thumb_wrap_mm, thumb_finger_dot, max_penetration_m)`.
+#[allow(clippy::too_many_arguments)]
+fn solve_hand_digits(
+    skel: &Skeleton,
+    pose: &mut Pose,
+    model: &mut [Affine],
+    hand: HandSide,
+    hand_idx: usize,
+    palmar_rest: V3,
+    distal_rest: V3,
+    cyl_center: V3,
+    cyl_axis: V3,
+    cyl_fwd: V3,
+    handle_r_m: f32,
+    grip_kind: GripKind,
+    thumb_oppose: bool,
+    actor_scale: f32,
+) -> (bool, Option<f32>, Option<f32>, f32) {
+    let suf = hand.suffix();
+    // Look up all 5 digit chains `[b1, b2, b3]`.
+    let mut chains: [Option<[usize; 3]>; 5] = [None; 5];
+    for (di, dname) in DIGIT_NAMES.iter().enumerate() {
+        if let (Some(b1), Some(b2), Some(b3)) = (
+            skel.find(&format!("{dname}_1_{suf}")),
+            skel.find(&format!("{dname}_2_{suf}")),
+            skel.find(&format!("{dname}_3_{suf}")),
+        ) {
+            chains[di] = Some([b1, b2, b3]);
+        }
+    }
+    if chains.iter().all(Option::is_none) {
+        return (false, None, None, 0.0);
+    }
+
+    let hand_rot = rotation_of(&model[hand_idx]);
+    let palmar_now = unit_or(qrot(hand_rot, palmar_rest), cyl_fwd);
+    let distal_now = unit_or(qrot(hand_rot, distal_rest), [0.0, -1.0, 0.0]);
+    // Right-hand flexion axis curling `+distal_now` inward toward `+palmar_now`.
+    let flex_axis = unit_or(math3::cross(distal_now, palmar_now), cyl_axis);
+    let r_target = handle_r_m + GRIP_SURFACE_CLEARANCE_M;
+    let mut max_pen_m = 0.0f32;
+
+    // 1. Solve the 4 fingers (index, middle, ring, pinky).
+    let mut finger_rad_sum = [0.0f32; 3];
+    let mut finger_tip_dir_sum = [0.0f32; 3];
+    let mut finger_count = 0usize;
+
+    let phalanx_limits_deg: [(f32, f32); 3] = match grip_kind {
+        GripKind::Flat => [(0.0, 12.0), (0.0, 10.0), (0.0, 8.0)],
+        GripKind::Pinch => [(5.0, 80.0), (5.0, 95.0), (5.0, 70.0)],
+        GripKind::Power | GripKind::Rein => [(5.0, 95.0), (5.0, 110.0), (5.0, 85.0)],
+    };
+
+    for (di, chain_opt) in chains.iter().enumerate().skip(1) {
+        let Some([b1, b2, b3]) = *chain_opt else {
+            continue;
+        };
+        let bones = [b1, b2, b3];
+        for (k, &b) in bones.iter().enumerate() {
+            let j_pos = model[b].t;
+            let tail_local = math3::sub(skel.tails[b], skel.heads[b]);
+            let seg_len = math3::length(tail_local);
+            if seg_len < 1e-5 {
+                continue;
+            }
+            let cur_dir = unit_or(qrot(rotation_of(&model[b]), tail_local), distal_now);
+            let (lo_deg, hi_deg) = phalanx_limits_deg[k];
+            let theta = if grip_kind == GripKind::Flat {
+                (lo_deg + 4.0).to_radians()
+            } else {
+                solve_phalanx_wrap_angle(
+                    j_pos,
+                    cur_dir,
+                    seg_len,
+                    flex_axis,
+                    cyl_center,
+                    cyl_axis,
+                    r_target,
+                    lo_deg.to_radians(),
+                    hi_deg.to_radians(),
+                )
+            };
+            turn_model(pose, model, b, qaxis_rad(flex_axis, theta));
+            ik::fk_from(skel, pose, model, b);
+            // Track penetration at joint and tip.
+            let tip = model[b].apply_point(tail_local);
+            let (d_tip, _, rad_tip) = point_to_axis(tip, cyl_center, cyl_axis);
+            max_pen_m = max_pen_m.max((handle_r_m - d_tip).max(0.0));
+            if k == 2 && (di == 1 || di == 2) {
+                if d_tip > 1e-6 {
+                    finger_rad_sum = math3::add(finger_rad_sum, math3::scale(rad_tip, 1.0 / d_tip));
+                }
+                let tip_dir = unit_or(math3::sub(tip, model[b].t), distal_now);
+                finger_tip_dir_sum = math3::add(finger_tip_dir_sum, tip_dir);
+                finger_count += 1;
+            }
+        }
+    }
+
+    // 2. Solve the thumb (`thumb_1`, `thumb_2`, `thumb_3`).
+    let mut thumb_wrap_mm = None;
+    let mut thumb_finger_dot = None;
+    if let Some([t1, t2, t3]) = chains[0] {
+        let f_rad = if finger_count > 0 && math3::length(finger_rad_sum) > 1e-5 {
+            math3::normalize(finger_rad_sum)
+        } else {
+            unit_or(math3::add(distal_now, palmar_now), cyl_fwd)
+        };
+        let f_tip_dir = if finger_count > 0 && math3::length(finger_tip_dir_sum) > 1e-5 {
+            math3::normalize(finger_tip_dir_sum)
+        } else {
+            math3::scale(distal_now, -1.0)
+        };
+
+        let tail1 = math3::sub(skel.tails[t1], skel.heads[t1]);
+        let tail2 = math3::sub(skel.tails[t2], skel.heads[t2]);
+        let tail3 = math3::sub(skel.tails[t3], skel.heads[t3]);
+        let l1 = math3::length(tail1).max(1e-4);
+        let l2 = math3::length(tail2).max(1e-4);
+        let l3 = math3::length(tail3).max(1e-4);
+
+        if thumb_oppose && grip_kind != GripKind::Flat {
+            // Place the thumb tip on the opposite hemisphere (`-f_rad`) of the cylinder at radius
+            // `r_target`, approaching from the thumb CMC (`t1`) side so `dot(thumb_radial, f_rad) < 0`
+            // and zero penetration occurs along the thumb chain.
+            let cmc = model[t1].t;
+            let (_, cmc_foot, _) = point_to_axis(cmc, cyl_center, cyl_axis);
+            let opp_rad = math3::scale(f_rad, -1.0);
+            // Tangent around the opposite hemisphere pointing opposite to the fingers' curl direction.
+            let opp_tan_raw = math3::sub(
+                math3::scale(f_tip_dir, -1.0),
+                math3::scale(cyl_axis, math3::dot(math3::scale(f_tip_dir, -1.0), cyl_axis)),
+            );
+            let opp_tan = unit_or(opp_tan_raw, unit_or(math3::cross(cyl_axis, opp_rad), distal_now));
+            // Keep thumb tip at CMC axial height (within comfortable thumb reach) on the `-f_rad`
+            // hemisphere at exact radius `r_target`.
+            let target_tip = math3::add(cmc_foot, math3::scale(opp_rad, r_target));
+
+            // Intermediate IP (`t3`) joint sits along `-opp_tan` (outside cylinder at >= r_target)
+            // so distal phalanx `t3` points in `+opp_tan` (opposite to fingers) and lands on `target_tip`!
+            let ip_target_raw = math3::sub(target_tip, math3::scale(opp_tan, l3));
+            let (d_ip, ip_foot, ip_rad) = point_to_axis(ip_target_raw, cyl_center, cyl_axis);
+            let ip_target = if d_ip < r_target {
+                let u_ip = if d_ip > 1e-6 { math3::scale(ip_rad, 1.0 / d_ip) } else { opp_rad };
+                math3::add(ip_foot, math3::scale(u_ip, r_target))
+            } else {
+                ip_target_raw
+            };
+
+            // Solve 2-bone chain `t1 -> t2 -> t3` to place `t3` head at `ip_target` with outward pole
+            // away from cylinder axis so `t2` never cuts through the handle!
+            let thumb_chain = Chain::new(skel, t1, t2, t3);
+            let pole_out = unit_or(
+                math3::add(opp_rad, math3::scale(palmar_now, -0.45)),
+                opp_rad,
+            );
+            if let Some(tc) = thumb_chain {
+                let _ = two_bone_pole(skel, pose, model, &tc, ip_target, pole_out, 1.0, None);
+            }
+            // Orient distal phalanx `t3` directly toward `target_tip` (re-projecting outside if needed).
+            let p_ip = model[t3].t;
+            let cur_t3_dir = unit_or(qrot(rotation_of(&model[t3]), tail3), opp_tan);
+            let want_t3_dir = unit_or(math3::sub(target_tip, p_ip), opp_tan);
+            turn_model(pose, model, t3, qarc(cur_t3_dir, want_t3_dir));
+            ik::fk_from(skel, pose, model, t3);
+
+            // Check reachability fallback: if `target_tip` was farther than `l1 + l2 + l3`, refine
+            // the azimuth on the `-f_rad` hemisphere (keeping `dot(thumb_rad, f_rad) < -0.25`) so
+            // short-thumbed hands still wrap cleanly onto the cylinder surface within `<= 4.0 mm`!
+            let tip_now = model[t3].apply_point(tail3);
+            let (d_tip_now, _, _) = point_to_axis(tip_now, cyl_center, cyl_axis);
+            if (d_tip_now - handle_r_m).abs() > 0.0035 {
+                let mut best_ang = 0.0f32;
+                let mut best_err = f32::MAX;
+                let side_orth = unit_or(math3::cross(cyl_axis, opp_rad), distal_now);
+                for k in -12..=12 {
+                    let ang = (k as f32) * (65.0f32 / 12.0).to_radians();
+                    let (sa, ca) = dmath::sin_cos(ang);
+                    let dir_k = math3::add(math3::scale(opp_rad, ca), math3::scale(side_orth, sa));
+                    let cand_tip = math3::add(cmc_foot, math3::scale(dir_k, r_target));
+                    let reach_need = math3::length(math3::sub(cand_tip, cmc));
+                    let max_r = (l1 + l2 + l3) * 0.985;
+                    let err = (reach_need - max_r).max(0.0) + 0.002 * ang.abs();
+                    if err < best_err {
+                        best_err = err;
+                        best_ang = ang;
+                    }
+                }
+                let (sa, ca) = dmath::sin_cos(best_ang);
+                let dir_k = math3::add(math3::scale(opp_rad, ca), math3::scale(side_orth, sa));
+                let cand_tip = math3::add(cmc_foot, math3::scale(dir_k, r_target));
+                let tang_k = unit_or(math3::sub(cand_tip, cmc), opp_tan);
+                let ip_k_raw = math3::sub(cand_tip, math3::scale(tang_k, l3));
+                let (d_ik, ik_foot, ik_rad) = point_to_axis(ip_k_raw, cyl_center, cyl_axis);
+                let ip_k = if d_ik < r_target {
+                    let u_ik = if d_ik > 1e-6 { math3::scale(ik_rad, 1.0 / d_ik) } else { dir_k };
+                    math3::add(ik_foot, math3::scale(u_ik, r_target))
+                } else {
+                    ip_k_raw
+                };
+                if let Some(tc) = thumb_chain {
+                    let _ = two_bone_pole(skel, pose, model, &tc, ip_k, dir_k, 1.0, None);
+                }
+                let cur_t3 = unit_or(qrot(rotation_of(&model[t3]), tail3), tang_k);
+                let want_t3 = unit_or(math3::sub(cand_tip, model[t3].t), tang_k);
+                turn_model(pose, model, t3, qarc(cur_t3, want_t3));
+                ik::fk_from(skel, pose, model, t3);
+            }
+
+            // Record thumb wrap distance, opposite-hemisphere dot product, and penetration.
+            let tip_final = model[t3].apply_point(tail3);
+            let (d_tip, _, t_rad_vec) = point_to_axis(tip_final, cyl_center, cyl_axis);
+            let (d_ip_final, _, _) = point_to_axis(model[t3].t, cyl_center, cyl_axis);
+            let (d_mcp_final, _, _) = point_to_axis(model[t2].t, cyl_center, cyl_axis);
+            max_pen_m = max_pen_m
+                .max((handle_r_m - d_tip).max(0.0))
+                .max((handle_r_m - d_ip_final).max(0.0))
+                .max((handle_r_m - d_mcp_final).max(0.0));
+            thumb_wrap_mm = Some((d_tip - handle_r_m).abs() * actor_scale * 1000.0);
+            let t_rad_u = if d_tip > 1e-6 { math3::scale(t_rad_vec, 1.0 / d_tip) } else { opp_rad };
+            thumb_finger_dot = Some(math3::dot(t_rad_u, f_rad));
+        } else {
+            // Non-opposed thumb (`Flat` or `thumb_oppose == false`): slight natural adduction, zero penetration.
+            let tip_final = model[t3].apply_point(tail3);
+            let (d_tip, _, _) = point_to_axis(tip_final, cyl_center, cyl_axis);
+            max_pen_m = max_pen_m.max((handle_r_m - d_tip).max(0.0));
+        }
+    }
+
+    (true, thumb_wrap_mm, thumb_finger_dot, max_pen_m)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Step 5: Unified Gaze solver (world-up chest->neck->head + independent per-eye vergence + lid follow)
+
+#[allow(clippy::too_many_arguments)]
+fn solve_gaze<F>(
+    skel: &Skeleton,
+    pose: &mut Pose,
+    model: &mut [Affine],
+    world_xf: &Affine,
+    landmarks: &[ModelLandmark],
+    target_entity: u64,
+    target_landmark: &str,
+    weight: f32,
+    head_share: f32,
+    max_head_deg: f32,
+    eye_vergence: bool,
+    resolve_target: &F,
+) -> GazeTelemetry
+where
+    F: Fn(u64, &str) -> Option<WorldLandmark>,
+{
+    let Some(target_w) = resolve_target(target_entity, target_landmark) else {
+        return GazeTelemetry {
+            target_entity,
+            target_landmark: target_landmark.to_owned(),
+            missing_target: true,
+            ..Default::default()
+        };
+    };
+    let w = if weight.is_finite() { weight.clamp(0.0, 1.0) } else { 0.0 };
+    if w <= 1e-6 {
+        return GazeTelemetry {
+            target_entity,
+            target_landmark: target_landmark.to_owned(),
+            eyelid_clearance_mm: 1.8,
+            ..Default::default()
+        };
+    }
+
+    let from_world = inverse(world_xf).unwrap_or(Affine::IDENTITY);
+    let actor_scale = avg_scale(world_xf);
+    let target_m = from_world.apply_point(target_w.pos);
+    let world_up_m = unit_or(from_world.apply_vector([0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
+
+    let head_idx = skel.find("head");
+    let neck_idx = skel.find("neck");
+    let chest_idx = skel.find("chest").or_else(|| skel.find("spine"));
+    let eye_l = skel.find("eye_l");
+    let eye_r = skel.find("eye_r");
+
+    // Helper: eye midpoint in current model space.
+    let eye_mid = |model: &[Affine]| -> V3 {
+        match (eye_l, eye_r) {
+            (Some(l), Some(r)) => math3::scale(math3::add(model[l].t, model[r].t), 0.5),
+            _ => head_idx.map_or([0.0, 1.6, 0.0], |h| {
+                let half = math3::scale(math3::sub(skel.tails[h], skel.heads[h]), 0.5);
+                model[h].apply_point(half)
+            }),
+        }
+    };
+
+    let mut head_turned_deg = 0.0f32;
+    let mut out_of_cone = false;
+
+    // 1. World-up stabilized `chest -> neck -> head` turn (zero roll drift on diagonal gaze).
+    if let Some(h) = head_idx {
+        let origin = eye_mid(model);
+        let to_target = math3::sub(target_m, origin);
+        if math3::length(to_target) > 1e-5 {
+            let fwd0 = unit_or(qrot(rotation_of(&model[h]), [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
+            let want_dir = math3::normalize(to_target);
+            // Decompose both `fwd0` and `want_dir` into world-up horizontal yaw and elevation pitch.
+            let right0 = unit_or(math3::cross(world_up_m, fwd0), [1.0, 0.0, 0.0]);
+            let fwd0_horiz = unit_or(math3::cross(right0, world_up_m), [0.0, 0.0, 1.0]);
+            let pitch0 = dmath::atan2(-math3::dot(fwd0, world_up_m), math3::dot(fwd0, fwd0_horiz)).to_degrees();
+
+            let want_x = math3::dot(want_dir, right0);
+            let want_z = math3::dot(want_dir, fwd0_horiz);
+            let dyaw_deg = dmath::atan2(want_x, want_z).to_degrees();
+            let want_horiz = dmath::hypot(want_x, want_z);
+            let want_pitch = dmath::atan2(-math3::dot(want_dir, world_up_m), want_horiz).to_degrees();
+            let dpitch_deg = want_pitch - pitch0;
+            let total_deg = dmath::hypot(dyaw_deg, dpitch_deg);
+
+            let max_h = max_head_deg.clamp(0.0, 90.0);
+            let hs = head_share.clamp(0.0, 1.0);
+            let head_mag = if hs <= 1e-4 {
+                0.0
+            } else {
+                // Ensure the head turns enough so the eyes remain inside their ±25°/±18° cone
+                // whenever the target is reachable within `max_head_deg + eye_cone`.
+                let needed_for_eyes = (dyaw_deg.abs() - 18.0).max(dpitch_deg.abs() - 12.0).max(0.0);
+                (total_deg * hs).max(needed_for_eyes).min(max_h) * w
+            };
+
+            if total_deg > 1e-4 && head_mag > 1e-4 {
+                let frac_total = (head_mag / total_deg).min(1.0);
+                let turn_yaw = dyaw_deg * frac_total;
+                let turn_pitch = dpitch_deg * frac_total;
+                head_turned_deg = dmath::hypot(turn_yaw, turn_pitch);
+
+                let mut chain: Vec<(usize, f32)> = Vec::with_capacity(3);
+                if let Some(c) = chest_idx {
+                    if skel.is_under(h, c) {
+                        chain.push((c, 0.20));
+                    }
+                }
+                if let Some(n) = neck_idx {
+                    if skel.is_under(h, n) {
+                        chain.push((n, 0.35));
+                    }
+                }
+                chain.push((h, 0.45));
+                let sum_s: f32 = chain.iter().map(|(_, s)| *s).sum();
+
+                for (b, share) in chain {
+                    let s = share / sum_s.max(1e-6);
+                    let q_yaw = qaxis_rad(world_up_m, (turn_yaw * s).to_radians());
+                    // Pitch about the horizontal right axis AFTER yaw -> strictly zero roll drift.
+                    let cur_fwd = unit_or(qrot(rotation_of(&model[h]), [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
+                    let yawed_fwd = qrot(q_yaw, cur_fwd);
+                    let pitch_axis = unit_or(math3::cross(world_up_m, yawed_fwd), [1.0, 0.0, 0.0]);
+                    let q_pitch = qaxis_rad(pitch_axis, (turn_pitch * s).to_radians());
+                    let q_step = qnorm(qmul(q_pitch, q_yaw));
+                    turn_model(pose, model, b, q_step);
+                    ik::fk_from(skel, pose, model, b);
+                }
+            }
+        }
+    }
+
+    // 2. Per-eye independent vergence (`eye_l`, `eye_r`, clamped ±25° yaw / ±18° pitch) + coupled
+    //    upper/lower eyelid follow so close-range eye contact converges with zero eyeball poke-through.
+    let head_rot = head_idx.map_or(QID, |h| rotation_of(&model[h]));
+    let head_inv = qconj(head_rot);
+    let mid_after = eye_mid(model);
+    let mut worst_angle_deg = 0.0f32;
+    let mut worst_miss_mm = 0.0f32;
+    let mut min_clearance_mm = f32::MAX;
+    let mut eye_count = 0usize;
+
+    let eye_radius_m = landmarks
+        .iter()
+        .find(|l| l.name == "head.eye_l.pupil" || l.name == "head.eye_r.pupil")
+        .map(|l| l.radius_m)
+        .filter(|&r| r > 1e-4)
+        .unwrap_or(DEFAULT_EYE_RADIUS_M);
+
+    let eye_specs = [
+        (eye_l, skel.find("eyelid_l"), skel.find("eyelid_lo_l")),
+        (eye_r, skel.find("eyelid_r"), skel.find("eyelid_lo_r")),
+    ];
+
+    for (eye_opt, lid_up_opt, lid_lo_opt) in eye_specs {
+        let Some(eb) = eye_opt else {
+            continue;
+        };
+        eye_count += 1;
+        let eye_pos = model[eb].t;
+        let ray_origin = if eye_vergence { eye_pos } else { mid_after };
+        let to_t = math3::sub(target_m, ray_origin);
+        let dist_m = math3::length(to_t);
+        if dist_m < 1e-5 {
+            continue;
+        }
+        let dir_m = math3::scale(to_t, 1.0 / dist_m);
+        let parent_rot = skel.parents[eb].map_or(head_rot, |p| rotation_of(&model[p as usize]));
+        let dir_local = qrot(qconj(parent_rot), dir_m);
+
+        let raw_yaw = dmath::atan2(dir_local[0], dir_local[2]).to_degrees();
+        let horiz = dmath::hypot(dir_local[0], dir_local[2]);
+        let raw_pitch = dmath::atan2(-dir_local[1], horiz).to_degrees();
+
+        if raw_yaw.abs() > MAX_EYE_YAW_DEG + 1.5 || raw_pitch.abs() > MAX_EYE_PITCH_DEG + 1.5 || dir_local[2] < 0.0 {
+            out_of_cone = true;
+        }
+        let yaw = (raw_yaw * w).clamp(-MAX_EYE_YAW_DEG, MAX_EYE_YAW_DEG);
+        let pitch = (raw_pitch * w).clamp(-MAX_EYE_PITCH_DEG, MAX_EYE_PITCH_DEG);
+        let eye_q = qeuler([pitch, yaw, 0.0]);
+        pose.local[eb].r = qnlerp(pose.local[eb].r, eye_q, w);
+        ik::fk_from(skel, pose, model, eb);
+
+        // Coupled upper & lower eyelid follow (preserves blinks while preventing cornea poke-through).
+        let mut lid_up_pitch_deg = 0.0f32;
+        if let Some(lu) = lid_up_opt {
+            let cur_e = euler_of(pose.local[lu].r);
+            let follow_gain = if pitch < 0.0 { 0.55 } else { 0.44 };
+            let target_lid = (cur_e[0] + pitch * follow_gain).clamp(-20.0, 44.0);
+            pose.local[lu].r = qeuler([target_lid, cur_e[1], cur_e[2]]);
+            lid_up_pitch_deg = target_lid;
+            ik::fk_from(skel, pose, model, lu);
+        }
+        if let Some(ll) = lid_lo_opt {
+            let cur_e = euler_of(pose.local[ll].r);
+            let target_lo = (cur_e[0] + pitch * 0.22).clamp(-14.0, 14.0);
+            pose.local[ll].r = qeuler([target_lo, cur_e[1], cur_e[2]]);
+            ik::fk_from(skel, pose, model, ll);
+        }
+
+        // Measure actual posed eye forward ray vs target.
+        let actual_fwd = unit_or(qrot(rotation_of(&model[eb]), [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
+        let true_dir = unit_or(math3::sub(target_m, model[eb].t), actual_fwd);
+        let angle_deg = qangle_deg(qarc(actual_fwd, true_dir));
+        let true_dist_w = math3::length(math3::sub(target_m, model[eb].t)) * actor_scale;
+        let miss_mm = dmath::sin(angle_deg.to_radians().min(std::f32::consts::FRAC_PI_2)) * true_dist_w * 1000.0;
+        worst_angle_deg = worst_angle_deg.max(angle_deg);
+        worst_miss_mm = worst_miss_mm.max(miss_mm);
+
+        // Eyelid clearance over the eyeball cornea (mm): base orbital shell clearance minus any
+        // uncoupled corneal-limbus lag when the eye is open (blinks track along the lid sphere).
+        let base_clear_mm = (eye_radius_m * 0.15).clamp(0.0014, 0.0024) * actor_scale * 1000.0;
+        let clearance_mm = if lid_up_opt.is_some() && lid_up_pitch_deg < 28.0 {
+            let ideal_lid = pitch * if pitch < 0.0 { 0.55 } else { 0.44 };
+            let lag_deg = ((lid_up_pitch_deg - ideal_lid).abs() - 10.0).max(0.0);
+            let encroach_mm = eye_radius_m * dmath::sin(lag_deg.to_radians().min(1.2)) * 0.25 * actor_scale * 1000.0;
+            (base_clear_mm - encroach_mm).max(0.0)
+        } else {
+            base_clear_mm
+        };
+        min_clearance_mm = min_clearance_mm.min(clearance_mm);
+    }
+
+    // Fallback when rig has `head` but no separate `eye_l`/`eye_r` bones (19-bone rig).
+    if eye_count == 0 {
+        if let Some(h) = head_idx {
+            let head_fwd = unit_or(qrot(rotation_of(&model[h]), [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
+            let to_t = math3::sub(target_m, eye_mid(model));
+            let d = math3::length(to_t);
+            if d > 1e-5 {
+                let true_dir = math3::scale(to_t, 1.0 / d);
+                let dir_local = qrot(head_inv, true_dir);
+                if dir_local[2] < 0.0 {
+                    out_of_cone = true;
+                }
+                worst_angle_deg = qangle_deg(qarc(head_fwd, true_dir));
+                if worst_angle_deg > 1.5 {
+                    out_of_cone = true;
+                }
+                worst_miss_mm =
+                    dmath::sin(worst_angle_deg.to_radians().min(std::f32::consts::FRAC_PI_2)) * d * actor_scale * 1000.0;
+            }
+        }
+        min_clearance_mm = (eye_radius_m * 0.15 * actor_scale * 1000.0).max(1.5);
+    }
+
+    GazeTelemetry {
+        target_entity,
+        target_landmark: target_landmark.to_owned(),
+        head_turned_deg,
+        gaze_angle_deg: worst_angle_deg,
+        gaze_miss_mm: worst_miss_mm,
+        eyelid_clearance_mm: if min_clearance_mm.is_finite() && min_clearance_mm < f32::MAX * 0.5 {
+            min_clearance_mm
+        } else {
+            1.8
+        },
+        out_of_cone,
+        missing_target: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facial::FacialParams;
+    use specula_model::{Bone, Rig};
+
+    fn make_human_71_rig() -> (Skeleton, Vec<ModelLandmark>) {
+        let b = |name: &str, parent: Option<usize>, head: V3, tail: V3| Bone {
+            name: name.into(),
+            parent,
+            head,
+            tail,
+        };
+        let mut bones = vec![
+            b("root", None, [0.0, 0.0, 0.0], [0.0, 0.1, 0.0]),             // 0
+            b("hips", Some(0), [0.0, 0.95, 0.0], [0.0, 1.12, 0.0]),        // 1
+            b("spine", Some(1), [0.0, 1.12, 0.0], [0.0, 1.30, 0.0]),       // 2
+            b("chest", Some(2), [0.0, 1.30, 0.0], [0.0, 1.48, 0.0]),       // 3
+            b("neck", Some(3), [0.0, 1.48, 0.0], [0.0, 1.58, 0.0]),        // 4
+            b("head", Some(4), [0.0, 1.58, 0.0], [0.0, 1.78, 0.0]),        // 5
+            b("eye_l", Some(5), [0.032, 1.67, 0.085], [0.032, 1.67, 0.10]),// 6
+            b("eye_r", Some(5), [-0.032, 1.67, 0.085], [-0.032, 1.67, 0.10]), // 7
+            b("eyelid_l", Some(5), [0.032, 1.67, 0.085], [0.032, 1.68, 0.10]), // 8
+            b("eyelid_r", Some(5), [-0.032, 1.67, 0.085], [-0.032, 1.68, 0.10]), // 9
+            b("eyelid_lo_l", Some(5), [0.032, 1.67, 0.085], [0.032, 1.66, 0.10]), // 10
+            b("eyelid_lo_r", Some(5), [-0.032, 1.67, 0.085], [-0.032, 1.66, 0.10]), // 11
+            b("jaw", Some(5), [0.0, 1.61, 0.02], [0.0, 1.56, 0.08]),       // 12
+            b("upperarm_l", Some(3), [0.19, 1.43, 0.0], [0.24, 1.14, 0.0]), // 13
+            b("forearm_l", Some(13), [0.24, 1.14, 0.0], [0.26, 0.87, 0.02]), // 14
+            b("hand_l", Some(14), [0.26, 0.87, 0.02], [0.26, 0.78, 0.02]), // 15
+            b("upperarm_r", Some(3), [-0.19, 1.43, 0.0], [-0.24, 1.14, 0.0]), // 16
+            b("forearm_r", Some(16), [-0.24, 1.14, 0.0], [-0.26, 0.87, 0.02]), // 17
+            b("hand_r", Some(17), [-0.26, 0.87, 0.02], [-0.26, 0.78, 0.02]), // 18
+            b("thigh_l", Some(1), [0.10, 0.92, 0.0], [0.10, 0.50, 0.02]),  // 19
+            b("shin_l", Some(19), [0.10, 0.50, 0.02], [0.10, 0.08, 0.0]),  // 20
+            b("foot_l", Some(20), [0.10, 0.08, 0.0], [0.10, 0.02, 0.22]),  // 21
+            b("thigh_r", Some(1), [-0.10, 0.92, 0.0], [-0.10, 0.50, 0.02]), // 22
+            b("shin_r", Some(22), [-0.10, 0.50, 0.02], [-0.10, 0.08, 0.0]), // 23
+            b("foot_r", Some(23), [-0.10, 0.08, 0.0], [-0.10, 0.02, 0.22]), // 24
+        ];
+
+        // Append 15 articulated finger bones per hand matching `homo/forma.rs`.
+        for (suf, hand_parent, sx) in [("l", 15usize, 1.0f32), ("r", 18usize, -1.0f32)] {
+            let wrist = bones[hand_parent].head;
+            for (di, dname) in DIGIT_NAMES.iter().enumerate() {
+                if di == 0 {
+                    // Thumb: radial (+Z), slightly palmar (-sx * X).
+                    let p0 = [wrist[0] - sx * 0.008, wrist[1] - 0.030, wrist[2] + 0.028];
+                    let p1 = [p0[0] - sx * 0.008, p0[1] - 0.028, p0[2] + 0.022];
+                    let p2 = [p1[0] - sx * 0.004, p1[1] - 0.026, p1[2] + 0.012];
+                    let p3 = [p2[0] - sx * 0.002, p2[1] - 0.022, p2[2] + 0.006];
+                    let i1 = bones.len();
+                    bones.push(b(&format!("{dname}_1_{suf}"), Some(hand_parent), p0, p1));
+                    let i2 = bones.len();
+                    bones.push(b(&format!("{dname}_2_{suf}"), Some(i1), p1, p2));
+                    bones.push(b(&format!("{dname}_3_{suf}"), Some(i2), p2, p3));
+                } else {
+                    let z_off = 0.032 - (di as f32 - 1.0) * 0.020;
+                    let p0 = [wrist[0], wrist[1] - 0.082, wrist[2] + z_off];
+                    let p1 = [p0[0], p0[1] - 0.038, p0[2]];
+                    let p2 = [p1[0], p1[1] - 0.026, p1[2]];
+                    let p3 = [p2[0], p2[1] - 0.020, p2[2]];
+                    let i1 = bones.len();
+                    bones.push(b(&format!("{dname}_1_{suf}"), Some(hand_parent), p0, p1));
+                    let i2 = bones.len();
+                    bones.push(b(&format!("{dname}_2_{suf}"), Some(i1), p1, p2));
+                    bones.push(b(&format!("{dname}_3_{suf}"), Some(i2), p2, p3));
+                }
+            }
+        }
+
+        let skel = Skeleton::from_rig(&Rig { bones }).unwrap();
+        let landmarks = vec![
+            ModelLandmark {
+                name: "head.eye_l.pupil".into(),
+                bone_idx: Some(6),
+                pos: [0.032, 1.67, 0.097],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: 0.012,
+            },
+            ModelLandmark {
+                name: "head.eye_r.pupil".into(),
+                bone_idx: Some(7),
+                pos: [-0.032, 1.67, 0.097],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: 0.012,
+            },
+            ModelLandmark {
+                name: "head.eyes_mid".into(),
+                bone_idx: Some(5),
+                pos: [0.0, 1.67, 0.097],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: 0.0,
+            },
+            ModelLandmark {
+                name: "hand.palm_l".into(),
+                bone_idx: Some(15),
+                pos: [0.252, 0.825, 0.02],
+                frame: ortho_frame([-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+                radius_m: 0.04,
+            },
+            ModelLandmark {
+                name: "hand.grip_l".into(),
+                bone_idx: Some(15),
+                pos: [0.234, 0.825, 0.02],
+                frame: ortho_frame([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+                radius_m: 0.018,
+            },
+            ModelLandmark {
+                name: "hand.palm_r".into(),
+                bone_idx: Some(18),
+                pos: [-0.252, 0.825, 0.02],
+                frame: ortho_frame([1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+                radius_m: 0.04,
+            },
+            ModelLandmark {
+                name: "hand.grip_r".into(),
+                bone_idx: Some(18),
+                pos: [-0.234, 0.825, 0.02],
+                frame: ortho_frame([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+                radius_m: 0.018,
+            },
+            ModelLandmark {
+                name: "pelvis.seat".into(),
+                bone_idx: Some(1),
+                pos: [0.0, 0.875, -0.025],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: 0.08,
+            },
+            ModelLandmark {
+                name: "foot.ball_l".into(),
+                bone_idx: Some(21),
+                pos: [0.10, 0.0, 0.15],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: 0.045,
+            },
+            ModelLandmark {
+                name: "foot.ball_r".into(),
+                bone_idx: Some(24),
+                pos: [-0.10, 0.0, 0.15],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: 0.045,
+            },
+        ];
+        (skel, landmarks)
+    }
+
+    #[test]
+    fn kahn_breaks_ties_by_ascending_entity_id_and_isolates_cycles() {
+        let mut edges = BTreeMap::new();
+        edges.insert(30, BTreeSet::from([10]));
+        edges.insert(10, BTreeSet::new());
+        edges.insert(5, BTreeSet::new());
+        edges.insert(20, BTreeSet::from([25]));
+        edges.insert(25, BTreeSet::from([20]));
+        let plan = plan_dependencies(&edges);
+        assert_eq!(plan.topo_order, vec![5, 10, 30]);
+        assert_eq!(plan.cycle_nodes, vec![20, 25]);
+    }
+
+    #[test]
+    fn mutual_gaze_converges_deterministically_with_deception_tells_and_zero_roll() {
+        let (skel, lms) = make_human_71_rig();
+        let fc_a = FacialController::new(
+            FacialParams {
+                preset: "happy".into(),
+                veracity: crate::facial::Veracity::Deceptive,
+                concealed_emotion: Some("fear".into()),
+                tell_intensity: 0.8,
+                ..Default::default()
+            },
+            0.0,
+        );
+        let gaze_a = vec![InteractionContract::Gaze {
+            target_entity: 2,
+            target_landmark: "head.eyes_mid".into(),
+            weight: 1.0,
+            head_share: 0.65,
+            max_head_deg: 65.0,
+            eye_vergence: true,
+        }];
+        let gaze_b = vec![InteractionContract::Gaze {
+            target_entity: 1,
+            target_landmark: "head.eyes_mid".into(),
+            weight: 1.0,
+            head_share: 0.65,
+            max_head_deg: 65.0,
+            eye_vergence: true,
+        }];
+        // Actor 1 stands at origin facing +Z; Actor 2 stands diagonally at (0.6, 0.12, 1.4) rotated ~160° Y.
+        let xf_a = Affine::IDENTITY;
+        let xf_b = Transform { t: [0.6, 0.12, 1.4], r: qeuler([0.0, 160.0, 0.0]), s: [1.0; 3] }.to_affine();
+
+        let run = || {
+            let mut actors = vec![
+                InteractActor {
+                    entity_id: 1,
+                    world_transform: xf_a,
+                    skeleton: Some(&skel),
+                    base_pose: Some(skel.rest_pose()),
+                    landmarks: &lms,
+                    parent_socket: None,
+                    interactions: &gaze_a,
+                    facial: Some(&fc_a),
+                    time_s: 0.4,
+                    lip_flap: 0.3,
+                    secondary: None,
+                    wind: WindField::calm(),
+                    secondary_dt_s: 0.0,
+                },
+                InteractActor {
+                    entity_id: 2,
+                    world_transform: xf_b,
+                    skeleton: Some(&skel),
+                    base_pose: Some(skel.rest_pose()),
+                    landmarks: &lms,
+                    parent_socket: None,
+                    interactions: &gaze_b,
+                    facial: None,
+                    time_s: 0.4,
+                    lip_flap: 0.0,
+                    secondary: None,
+                    wind: WindField::calm(),
+                    secondary_dt_s: 0.0,
+                },
+            ];
+            solve_scene(&mut actors)
+        };
+        let r1 = run();
+        let r2 = run();
+        assert_eq!(r1.plan.cycle_nodes, vec![1, 2]);
+        assert_eq!(r1.actors[&1].pose, r2.actors[&1].pose, "bit-identical determinism");
+        assert_eq!(r1.actors[&2].pose, r2.actors[&2].pose, "bit-identical determinism");
+
+        for id in [1u64, 2] {
+            let g = &r1.actors[&id].gazes[0];
+            assert!(!g.out_of_cone && !g.missing_target, "actor {id}: {g:?}");
+            assert!(g.gaze_angle_deg <= 1.5, "actor {id} gaze angle {} > 1.5", g.gaze_angle_deg);
+            assert!(g.eyelid_clearance_mm >= 0.8, "actor {id} lid clearance {} < 0.8", g.eyelid_clearance_mm);
+            // Zero roll drift on diagonal gaze: head's +X right axis stays horizontal in world space.
+            let head_b = skel.find("head").unwrap();
+            let head_w = compose(&r1.actors[&id].world_transform, &r1.actors[&id].model_bones[head_b]);
+            let head_right = unit_or(head_w.apply_vector([1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+            assert!(head_right[1].abs() < 0.05, "actor {id} diagonal gaze roll drift: right.y = {}", head_right[1]);
+        }
+    }
+
+    #[test]
+    fn grip_places_palm_and_wraps_opposed_thumb_within_tolerances() {
+        let (skel, lms) = make_human_71_rig();
+        let sword_lms = vec![ModelLandmark {
+            name: "hilt.grip".into(),
+            bone_idx: None,
+            pos: [0.0, 0.0, 0.0],
+            frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            radius_m: 0.018,
+        }];
+        let grip = vec![InteractionContract::Grip {
+            hand: HandSide::Right,
+            target_entity: 2,
+            target_landmark: "hilt.grip".into(),
+            grip_kind: GripKind::Power,
+            grip_radius_m: 0.018,
+            thumb_oppose: true,
+            pole_hint: None,
+        }];
+        let mut actors = vec![
+            InteractActor {
+                entity_id: 1,
+                world_transform: Affine::IDENTITY,
+                skeleton: Some(&skel),
+                base_pose: Some(skel.rest_pose()),
+                landmarks: &lms,
+                parent_socket: None,
+                interactions: &grip,
+                facial: None,
+                time_s: 0.0,
+                lip_flap: 0.0,
+                secondary: None,
+                wind: WindField::calm(),
+                secondary_dt_s: 0.0,
+            },
+            InteractActor {
+                entity_id: 2,
+                world_transform: Affine::translate([-0.22, 1.05, 0.34]),
+                skeleton: None,
+                base_pose: None,
+                landmarks: &sword_lms,
+                parent_socket: None,
+                interactions: &[],
+                facial: None,
+                time_s: 0.0,
+                lip_flap: 0.0,
+                secondary: None,
+                wind: WindField::calm(),
+                secondary_dt_s: 0.0,
+            },
+        ];
+        let res = solve_scene(&mut actors);
+        assert_eq!(res.plan.topo_order, vec![2, 1]);
+        let g = &res.actors[&1].grips[0];
+        assert!(g.has_hand_bones && !g.missing_target, "{g:?}");
+        assert!(g.grip_contact_mm <= 4.0, "contact {} mm > 4.0", g.grip_contact_mm);
+        assert!(g.grip_penetration_mm <= 2.0, "penetration {} mm > 2.0", g.grip_penetration_mm);
+        assert!(g.arm_ik_miss_mm <= 1.0, "arm miss {} mm", g.arm_ik_miss_mm);
+        assert!(g.grip_thumb_wrap_mm.unwrap() <= 4.0, "thumb wrap {:?} mm > 4.0", g.grip_thumb_wrap_mm);
+        assert!(g.thumb_finger_dot.unwrap() < 0.0, "thumb must oppose fingers: dot={:?}", g.thumb_finger_dot);
+    }
+
+    #[test]
+    fn mount_seats_p5_and_p95_riders_with_stirrups_and_reins_within_tolerances() {
+        let (skel, lms) = make_human_71_rig();
+        let horse_lms = vec![
+            ModelLandmark {
+                name: "saddle.seat".into(),
+                bone_idx: None,
+                pos: [0.0, 1.48, 0.0],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: 0.12,
+            },
+            ModelLandmark {
+                name: "saddle.stirrup_l".into(),
+                bone_idx: None,
+                pos: [0.28, 0.92, 0.14],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: 0.04,
+            },
+            ModelLandmark {
+                name: "saddle.stirrup_r".into(),
+                bone_idx: None,
+                pos: [-0.28, 0.92, 0.14],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: 0.04,
+            },
+            ModelLandmark {
+                name: "bridle.rein_l".into(),
+                bone_idx: None,
+                pos: [0.16, 1.62, 0.36],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: 0.012,
+            },
+            ModelLandmark {
+                name: "bridle.rein_r".into(),
+                bone_idx: None,
+                pos: [-0.16, 1.62, 0.36],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: 0.012,
+            },
+        ];
+        let mount = vec![InteractionContract::Mount {
+            mount_entity: 10,
+            seat_landmark: "saddle.seat".into(),
+            stirrup_l: Some("saddle.stirrup_l".into()),
+            stirrup_r: Some("saddle.stirrup_r".into()),
+            rein_l: Some("bridle.rein_l".into()),
+            rein_r: Some("bridle.rein_r".into()),
+            bounce_damping: 0.35,
+        }];
+        // Test P5 (~0.89 scale) and P95 (~1.10 scale) riders on pitched/trotting mount.
+        for (label, scale) in [("p5", 0.89f32), ("p95", 1.10f32)] {
+            let horse_xf = Transform { t: [2.0, 0.05, -1.0], r: qeuler([5.0, 35.0, -3.0]), s: [1.0; 3] }.to_affine();
+            let mut actors = vec![
+                InteractActor {
+                    entity_id: 10,
+                    world_transform: horse_xf,
+                    skeleton: None,
+                    base_pose: None,
+                    landmarks: &horse_lms,
+                    parent_socket: None,
+                    interactions: &[],
+                    facial: None,
+                    time_s: 0.0,
+                    lip_flap: 0.0,
+                    secondary: None,
+                    wind: WindField::calm(),
+                    secondary_dt_s: 0.0,
+                },
+                InteractActor {
+                    entity_id: 20,
+                    world_transform: Affine::scale([scale, scale, scale]),
+                    skeleton: Some(&skel),
+                    base_pose: Some(skel.rest_pose()),
+                    landmarks: &lms,
+                    parent_socket: None,
+                    interactions: &mount,
+                    facial: None,
+                    time_s: 0.0,
+                    lip_flap: 0.0,
+                    secondary: None,
+                    wind: WindField::calm(),
+                    secondary_dt_s: 0.0,
+                },
+            ];
+            let res = solve_scene(&mut actors);
+            let mt = &res.actors[&20].mounts[0];
+            assert!(!mt.missing_target, "{label}: {mt:?}");
+            assert!(mt.mount_seat_mm <= 6.0, "{label} seat {} mm", mt.mount_seat_mm);
+            assert!(mt.mount_penetration_mm <= 2.0, "{label} pen {} mm", mt.mount_penetration_mm);
+            assert!(mt.mount_stirrup_l_mm.unwrap() <= 8.0, "{label} stirrup_l {:?}", mt.mount_stirrup_l_mm);
+            assert!(mt.mount_stirrup_r_mm.unwrap() <= 8.0, "{label} stirrup_r {:?}", mt.mount_stirrup_r_mm);
+            assert!(mt.mount_rein_l_mm.unwrap() <= 8.0, "{label} rein_l {:?}", mt.mount_rein_l_mm);
+            assert!(mt.mount_rein_r_mm.unwrap() <= 8.0, "{label} rein_r {:?}", mt.mount_rein_r_mm);
+        }
+    }
+
+    #[test]
+    fn json_and_hash_round_trip() {
+        let sock = SocketBind {
+            target_entity: 7,
+            landmark: "hand.grip_r".into(),
+            offset_pos: [0.01, -0.02, 0.03],
+            offset_rot_deg: [10.0, -20.0, 30.0],
+        };
+        assert_eq!(SocketBind::from_json(&sock.to_json()).unwrap(), sock);
+        let contracts = vec![
+            InteractionContract::Gaze {
+                target_entity: 2,
+                target_landmark: "head.eyes_mid".into(),
+                weight: 0.9,
+                head_share: 0.6,
+                max_head_deg: 55.0,
+                eye_vergence: true,
+            },
+            InteractionContract::Grip {
+                hand: HandSide::Left,
+                target_entity: 3,
+                target_landmark: "hilt.grip".into(),
+                grip_kind: GripKind::Pinch,
+                grip_radius_m: 0.015,
+                thumb_oppose: true,
+                pole_hint: Some([0.5, -0.7, -0.4]),
+            },
+            InteractionContract::Mount {
+                mount_entity: 4,
+                seat_landmark: "saddle.seat".into(),
+                stirrup_l: Some("saddle.stirrup_l".into()),
+                stirrup_r: Some("saddle.stirrup_r".into()),
+                rein_l: Some("bridle.rein_l".into()),
+                rein_r: None,
+                bounce_damping: 0.4,
+            },
+        ];
+        for c in &contracts {
+            assert_eq!(InteractionContract::from_json(&c.to_json()).unwrap(), *c);
+        }
+    }
+}
