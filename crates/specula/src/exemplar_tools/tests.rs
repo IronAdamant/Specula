@@ -574,4 +574,8 @@ fn exemplar_take_create_dna_stamps_valid_character_dna_with_sha256_and_rejects_n
     assert!(non_biped.contains("biped"), "{non_biped}");
     let bad_id = dna_from_exemplar(villager, "../bad", Some(1)).unwrap_err();
     assert!(bad_id.contains("create_dna"), "{bad_id}");
+    for reserved in ["con", "nul", "aux", "prn", "com1", "com9", "lpt1", "lpt9"] {
+        let e = dna_from_exemplar(villager, reserved, Some(1)).unwrap_err();
+        assert!(e.contains("reserved"), "expected refusal for {reserved}: {e}");
+    }
 }

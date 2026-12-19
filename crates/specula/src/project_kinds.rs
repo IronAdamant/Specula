@@ -623,24 +623,49 @@ pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, conte
                         });
                     }
                 }
-                if let Some(expected) = &dna.identity_hash {
-                    if let Ok(actual) = dna_identity_hash(&dna) {
-                        if !expected.eq_ignore_ascii_case(&actual) {
-                            out.push(Problem {
-                                file: path.to_owned(),
-                                severity: "error",
-                                code: "dna_identity_hash_mismatch".into(),
-                                at: "identity_hash".into(),
-                                message: format!("identity_hash \"{expected}\" does not match OS SHA-256 of canonical DNA bytes (\"{actual}\")"),
-                                offset: None,
-                            });
-                        }
-                    }
+                if let Some(problem) = verify_dna_identity_hash(path, &dna, dna_identity_hash(&dna).map_err(|e| e.to_string())) {
+                    out.push(problem);
                 }
             }
         },
     }
     out
+}
+
+/// Verifies `dna.identity_hash` against `digest_res`. Fails closed whenever an `identity_hash`
+/// is present and OS SHA-256 hashing is unavailable or fails.
+fn verify_dna_identity_hash(
+    path: &str,
+    dna: &specula_studio::dna::CharacterDna,
+    digest_res: Result<String, String>,
+) -> Option<Problem> {
+    let expected = dna.identity_hash.as_deref()?;
+    match digest_res {
+        Ok(actual) => {
+            if !expected.eq_ignore_ascii_case(&actual) {
+                Some(Problem {
+                    file: path.to_owned(),
+                    severity: "error",
+                    code: "dna_identity_hash_mismatch".into(),
+                    at: "identity_hash".into(),
+                    message: format!(
+                        "identity_hash \"{expected}\" does not match OS SHA-256 of canonical DNA bytes (\"{actual}\")"
+                    ),
+                    offset: None,
+                })
+            } else {
+                None
+            }
+        }
+        Err(why) => Some(Problem {
+            file: path.to_owned(),
+            severity: "error",
+            code: "dna_identity_hash_unavailable".into(),
+            at: "identity_hash".into(),
+            message: format!("cannot verify identity_hash \"{expected}\": {why}"),
+            offset: None,
+        }),
+    }
 }
 
 /// The style a recipe falls back to without `path` (the nearest other style in `context`).
@@ -954,6 +979,16 @@ mod tests {
             let tampered = parsed.to_json().to_pretty();
             assert!(validate("assets/characters/elena_v1.dna.json", FileKind::CharacterDna, &tampered, None, &[]).iter().any(|p| p.code == "dna_identity_hash_mismatch"));
         }
+        // Fail closed when identity_hash is present and OS SHA-256 is unavailable.
+        parsed.identity_hash = Some("a".repeat(64));
+        let unavail = verify_dna_identity_hash(
+            "assets/characters/elena_v1.dna.json",
+            &parsed,
+            Err("unsupported".into()),
+        )
+        .expect("must fail closed when OS SHA-256 fails");
+        assert!(unavail.is_error());
+        assert_eq!(unavail.code, "dna_identity_hash_unavailable");
 
         // 2. StyleRules: valid [envelope] + [[envelope.override]] passes; invalid envelope fails.
         let good_env = r#"

@@ -956,6 +956,10 @@ impl Engine {
 
     #[allow(clippy::too_many_arguments)]
     fn project_prepare_with(&mut self, path: &str, base: (u64, u64), file: Option<(FileKind, Arc<str>)>, replace_unreadable: bool, by: &str, authority: crate::authority::WriterAuthority, skip_refresh: bool) -> Result<(Option<ProjectFile>, Option<String>), Committed> {
+        // Validate path unconditionally for every commit path (including `ProjectCall::CommitFiles`,
+        // which does not go through `project_snapshot_with`), blocking Windows reserved DOS device
+        // names (`con`/`nul`/`aux`/`prn`/`com1..9`/`lpt1..9`) and invalid segments before write.
+        project::check_path(path).map_err(Committed::Refused)?;
         if let Some(e) = self.project_case_clash(path) {
             return Err(Committed::Refused(e));
         }

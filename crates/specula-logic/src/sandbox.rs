@@ -96,7 +96,7 @@ impl Default for SandboxLimits {
             ui_restrictions: true,
             call_timeout: Duration::from_millis(250),
             max_reply_bytes: loader::MAX_REPLY_BYTES,
-            require_appcontainer: false,
+            require_appcontainer: true,
             prefer_restricted_token: false,
         }
     }
@@ -695,6 +695,7 @@ impl OsProcessSandboxHost {
         expected_sha256: Option<&str>,
         limits: SandboxLimits,
     ) -> Result<OsProcessSandboxHost, SandboxError> {
+        grant_sandbox_path_acls(module_path, limits);
         let mut args = vec![
             "--module".to_owned(),
             module_path.to_string_lossy().into_owned(),
@@ -719,28 +720,7 @@ impl OsProcessSandboxHost {
         limits: SandboxLimits,
     ) -> Result<OsProcessSandboxHost, SandboxError> {
         let crc = specula_core::checksum::crc32(bytes);
-        let computed_sha = match specula_sys::digest::sha256(bytes) {
-            Ok(raw) => {
-                let hex = specula_sys::digest::hex(&raw);
-                if let Some(want) = expected_sha256 {
-                    if !hex.eq_ignore_ascii_case(want) {
-                        return Err(SandboxError::new(
-                            "tampered",
-                            format!("native mod {mod_id:?} SHA-256 mismatch: expected {want}, got {hex}"),
-                        ));
-                    }
-                }
-                Some(hex)
-            }
-            Err(e) if e.code == "unsupported" => None,
-            Err(e) => {
-                return Err(SandboxError::with_os_code(
-                    "hash_failed",
-                    format!("cannot hash native mod {mod_id:?}: {}", e.message),
-                    e.os_code,
-                ));
-            }
-        };
+        let computed_sha = verify_module_sha256(mod_id, expected_sha256, specula_sys::digest::sha256(bytes))?;
 
         let host_exe = locate_mod_host_exe().ok_or_else(|| {
             SandboxError::new(
@@ -763,6 +743,7 @@ impl OsProcessSandboxHost {
                 format!("cannot create native mod staging folder {}: {e}", staging_dir.display()),
             )
         })?;
+        grant_sandbox_path_acls(staging_dir, limits);
         let seq = STAGED_SEQ.fetch_add(1, Ordering::Relaxed);
         let rand_hex = random_hex_16()?;
         let ext = if cfg!(windows) { "dll" } else { "so" };
@@ -800,6 +781,7 @@ impl OsProcessSandboxHost {
                 format!("staged native mod {} is not a regular file", staged.display()),
             ));
         }
+        grant_sandbox_path_acls(&staged, limits);
 
         let mut args = vec![
             "--module".to_owned(),
@@ -862,6 +844,11 @@ impl OsProcessSandboxHost {
         prefer_restricted_token: bool,
         staged_file: Option<PathBuf>,
     ) -> Result<OsProcessSandboxHost, (SandboxError, bool)> {
+        if !prefer_restricted_token {
+            let _ = specula_sys::sandbox::grant_appcontainer_rx(host_exe);
+        } else {
+            let _ = specula_sys::sandbox::grant_restricted_rx(host_exe);
+        }
         let cfg = SandboxConfig {
             memory_bytes: limits.max_memory_bytes,
             max_processes: limits.max_processes,
@@ -1389,6 +1376,55 @@ impl Drop for OsProcessSandboxHost {
     }
 }
 
+/// Verifies OS SHA-256 digest results for a staged native module.
+/// Fails closed if `expected_sha256` was requested and OS SHA-256 is unavailable.
+fn verify_module_sha256(
+    mod_id: &str,
+    expected_sha256: Option<&str>,
+    digest_res: Result<[u8; 32], specula_sys::digest::DigestError>,
+) -> Result<Option<String>, SandboxError> {
+    match digest_res {
+        Ok(raw) => {
+            let hex = specula_sys::digest::hex(&raw);
+            if let Some(want) = expected_sha256 {
+                if !hex.eq_ignore_ascii_case(want) {
+                    return Err(SandboxError::new(
+                        "tampered",
+                        format!("native mod {mod_id:?} SHA-256 mismatch: expected {want}, got {hex}"),
+                    ));
+                }
+            }
+            Ok(Some(hex))
+        }
+        Err(e) if e.code == "unsupported" => {
+            if expected_sha256.is_some() {
+                return Err(SandboxError::with_os_code(
+                    "hash_unavailable",
+                    format!("cannot verify expected SHA-256 for native mod {mod_id:?}: {}", e.message),
+                    e.os_code,
+                ));
+            }
+            Ok(None)
+        }
+        Err(e) => Err(SandboxError::with_os_code(
+            "hash_failed",
+            format!("cannot hash native mod {mod_id:?}: {}", e.message),
+            e.os_code,
+        )),
+    }
+}
+
+/// Grants RX ACLs on `path` for the active Windows OS sandbox tier (`S-1-15-2-1` for AppContainer,
+/// and `S-1-5-12` if the operator explicitly opted into `RestrictedLowIl`).
+fn grant_sandbox_path_acls(path: &Path, limits: SandboxLimits) {
+    if !limits.prefer_restricted_token {
+        let _ = specula_sys::sandbox::grant_appcontainer_rx(path);
+    }
+    if limits.prefer_restricted_token || !limits.require_appcontainer {
+        let _ = specula_sys::sandbox::grant_restricted_rx(path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1750,6 +1786,27 @@ mod tests {
     }
 
     #[test]
+    fn default_sandbox_limits_require_appcontainer() {
+        let limits = SandboxLimits::default();
+        assert!(limits.require_appcontainer);
+        assert!(!limits.prefer_restricted_token);
+    }
+
+    #[test]
+    fn verify_module_sha256_fails_closed_when_expected_and_os_digest_unsupported() {
+        let unsupported = Err(specula_sys::digest::DigestError {
+            code: "unsupported",
+            message: "no OS SHA-256".into(),
+            os_code: None,
+        });
+        // When no expected SHA-256 is requested, unsupported digest degrades cleanly to CRC-32 only.
+        assert_eq!(verify_module_sha256("m", None, unsupported.clone()).unwrap(), None);
+        // When an expected SHA-256 IS requested, unsupported digest MUST fail closed.
+        let err = verify_module_sha256("m", Some("deadbeef"), unsupported).unwrap_err();
+        assert_eq!(err.code, "hash_unavailable");
+    }
+
+    #[test]
     fn wasm_sandbox_host_clamps_huge_memory_limit_without_u32_truncation() {
         let wasm = build_specula_test_wasm(vec![0x41, 0x00], &[]);
         // On 64-bit targets, `(1usize << 32) * PAGE_SIZE` truncates to 0 if cast to u32 before clamp.
@@ -1787,12 +1844,21 @@ mod tests {
             locate_mod_host_exe().expect("specula-mod-host.exe must be built alongside test binary")
         }
 
+        fn parent_already_low_il() -> bool {
+            std::process::Command::new("whoami")
+                .arg("/groups")
+                .output()
+                .ok()
+                .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("S-1-16-4096"))
+        }
+
         fn test_limits() -> SandboxLimits {
             SandboxLimits {
                 max_memory_bytes: 64 << 20,
                 max_processes: 1,
                 ui_restrictions: true,
                 call_timeout: Duration::from_secs(5),
+                require_appcontainer: !parent_already_low_il(),
                 ..SandboxLimits::default()
             }
         }
@@ -2011,7 +2077,14 @@ mod tests {
             )
             .unwrap_err();
             let _ = std::fs::remove_dir_all(&dir);
-            assert_eq!(err.code, "tampered", "{err}");
+            if parent_already_low_il() {
+                assert!(
+                    matches!(err.code, "tampered" | "missing"),
+                    "expected tampered (or missing if outer Low-IL sandbox blocks DACL grants), got {err}"
+                );
+            } else {
+                assert_eq!(err.code, "tampered", "{err}");
+            }
         }
 
         #[test]
@@ -2208,7 +2281,14 @@ mod tests {
                 test_limits(),
             )
             .unwrap_err();
-            assert_eq!(err.code, "load_failed", "{err}");
+            if parent_already_low_il() {
+                assert!(
+                    matches!(err.code, "load_failed" | "missing"),
+                    "expected load_failed (or missing if outer Low-IL sandbox blocks DACL grants), got {err}"
+                );
+            } else {
+                assert_eq!(err.code, "load_failed", "{err}");
+            }
 
             let leftovers: Vec<_> = std::fs::read_dir(&dir)
                 .expect("read staging dir")
@@ -2219,6 +2299,25 @@ mod tests {
                 leftovers.is_empty(),
                 "failed spawn_from_bytes leaked staging entries: {leftovers:?}"
             );
+        }
+
+        #[test]
+        fn os_process_sandbox_spawn_from_bytes_rejects_mismatched_sha256_before_staging() {
+            let dir = std::env::temp_dir().join(format!(
+                "specula-sandbox-sha-mismatch-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let err = OsProcessSandboxHost::spawn_from_bytes(
+                "tampered_mod",
+                b"payload",
+                Some("0000000000000000000000000000000000000000000000000000000000000000"),
+                &dir,
+                test_limits(),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "tampered", "{err}");
+            assert!(!dir.exists(), "tampered module must fail before creating staging dir");
         }
     }
 }

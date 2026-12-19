@@ -64,10 +64,48 @@ impl Default for SandboxConfig {
             memory_bytes: 128 * 1024 * 1024,
             max_processes: 1,
             ui_restrictions: true,
-            require_appcontainer: false,
+            require_appcontainer: true,
             prefer_restricted_token: false,
             profile_name: "Specula.ModHost".into(),
         }
+    }
+}
+
+/// Grants `ALL APPLICATION PACKAGES` (`S-1-15-2-1`) read+execute (`FILE_GENERIC_READ | FILE_GENERIC_EXECUTE`)
+/// on `path` (inheriting to children if `path` is a directory) so a zero-capability Windows AppContainer
+/// worker can load and execute staged binaries/DLLs inside a user-owned folder.
+pub fn grant_appcontainer_rx(path: &Path) -> Result<(), SandboxError> {
+    #[cfg(windows)]
+    {
+        windows::grant_sid_rx(path, "S-1-15-2-1")
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err(SandboxError {
+            code: "unsupported",
+            message: "grant_appcontainer_rx is supported on Windows only".into(),
+            os_code: None,
+        })
+    }
+}
+
+/// Grants `NT AUTHORITY\\RESTRICTED` (`S-1-5-12`) read+execute on `path` (inheriting to children if
+/// `path` is a directory) so an explicitly opted-in `RestrictedLowIl` worker with `SidsToRestrict`
+/// can execute a staged worker/DLL inside a user-owned folder without exposing other user files.
+pub fn grant_restricted_rx(path: &Path) -> Result<(), SandboxError> {
+    #[cfg(windows)]
+    {
+        windows::grant_sid_rx(path, "S-1-5-12")
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err(SandboxError {
+            code: "unsupported",
+            message: "grant_restricted_rx is supported on Windows only".into(),
+            os_code: None,
+        })
     }
 }
 
@@ -264,12 +302,27 @@ mod windows {
     const TOKEN_QUERY: u32 = 0x0008;
     const TOKEN_ADJUST_DEFAULT: u32 = 0x0080;
     const DISABLE_MAX_PRIVILEGE: u32 = 0x0000_0001;
+    const TOKEN_GROUPS: u32 = 2;
+    const TOKEN_DEFAULT_DACL: u32 = 6;
     const TOKEN_INTEGRITY_LEVEL: u32 = 25;
     const TOKEN_MANDATORY_POLICY: u32 = 27;
+    const TOKEN_LOGON_SID: u32 = 28;
     const TOKEN_MANDATORY_POLICY_NO_WRITE_UP: u32 = 0x0000_0001;
     const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
+    const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
+    const GENERIC_ALL: u32 = 0x1000_0000;
     const SECURITY_MANDATORY_LOW_RID: u32 = 0x0000_1000;
     const ERROR_INVALID_PARAMETER: u32 = 87;
+    const SE_FILE_OBJECT: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+    const GRANT_ACCESS: u32 = 1;
+    const NO_INHERITANCE: u32 = 0x0;
+    const SUB_CONTAINERS_AND_OBJECTS_INHERIT: u32 = 0x3;
+    const NO_MULTIPLE_TRUSTEE: u32 = 0;
+    const TRUSTEE_IS_SID: u32 = 0;
+    const TRUSTEE_IS_WELL_KNOWN_GROUP: u32 = 5;
+    /// `FILE_GENERIC_READ | FILE_GENERIC_EXECUTE` (0x0012_00A9).
+    const FILE_GENERIC_READ_EXECUTE: u32 = 0x0012_00A9;
 
     const WAIT_OBJECT_0: u32 = 0;
     const INFINITE: u32 = 0xFFFF_FFFF;
@@ -347,6 +400,28 @@ mod windows {
         label: SidAndAttributes,
     }
 
+    #[repr(C)]
+    struct TokenDefaultDacl {
+        default_dacl: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct TrusteeW {
+        p_multiple_trustee: *mut c_void,
+        multiple_trustee_operation: u32,
+        trustee_form: u32,
+        trustee_type: u32,
+        ptstr_name: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct ExplicitAccessW {
+        grf_access_permissions: u32,
+        grf_access_mode: u32,
+        grf_inheritance: u32,
+        trustee: TrusteeW,
+    }
+
     type OpenProcessToken = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
     type CreateRestrictedToken = unsafe extern "system" fn(
         *mut c_void,
@@ -389,6 +464,31 @@ mod windows {
     ) -> i32;
     type DeriveAppContainerSidFromAppContainerName =
         unsafe extern "system" fn(*const u16, *mut *mut c_void) -> i32;
+    type GetNamedSecurityInfoW = unsafe extern "system" fn(
+        *const u16,
+        u32,
+        u32,
+        *mut *mut c_void,
+        *mut *mut c_void,
+        *mut *mut c_void,
+        *mut *mut c_void,
+        *mut *mut c_void,
+    ) -> u32;
+    type SetEntriesInAclW = unsafe extern "system" fn(
+        u32,
+        *const ExplicitAccessW,
+        *mut c_void,
+        *mut *mut c_void,
+    ) -> u32;
+    type SetNamedSecurityInfoW = unsafe extern "system" fn(
+        *mut u16,
+        u32,
+        u32,
+        *mut c_void,
+        *mut c_void,
+        *mut c_void,
+        *mut c_void,
+    ) -> u32;
 
     struct SandboxApi {
         _advapi32: Library,
@@ -403,6 +503,9 @@ mod windows {
         get_token_info: GetTokenInformation,
         set_token_info: SetTokenInformation,
         create_process_as_user: CreateProcessAsUserW,
+        get_named_security_info: GetNamedSecurityInfoW,
+        set_entries_in_acl: SetEntriesInAclW,
+        set_named_security_info: SetNamedSecurityInfoW,
         create_ac_profile: Option<CreateAppContainerProfile>,
         derive_ac_sid: Option<DeriveAppContainerSidFromAppContainerName>,
     }
@@ -449,6 +552,9 @@ mod windows {
                 get_token_info: sym(&advapi32, "GetTokenInformation")?,
                 set_token_info: sym(&advapi32, "SetTokenInformation")?,
                 create_process_as_user: sym(&advapi32, "CreateProcessAsUserW")?,
+                get_named_security_info: sym(&advapi32, "GetNamedSecurityInfoW")?,
+                set_entries_in_acl: sym(&advapi32, "SetEntriesInAclW")?,
+                set_named_security_info: sym(&advapi32, "SetNamedSecurityInfoW")?,
                 create_ac_profile,
                 derive_ac_sid,
                 _advapi32: advapi32,
@@ -462,6 +568,115 @@ mod windows {
     fn last_err() -> u32 {
         // SAFETY: thread-local Win32 error query; no preconditions.
         unsafe { kernel32::GetLastError() }
+    }
+
+    struct LocalMemGuard(*mut c_void);
+
+    impl Drop for LocalMemGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by a Win32 API via `LocalAlloc`.
+                unsafe { kernel32::LocalFree(self.0) };
+            }
+        }
+    }
+
+    fn string_to_sid(a: &SandboxApi, sid_str: &str) -> Result<LocalMemGuard, SandboxError> {
+        let sid_w = wide(sid_str);
+        let mut sid: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `sid_w` is NUL-terminated UTF-16; returned SID is owned and freed by `LocalMemGuard`.
+        if unsafe { (a.convert_string_sid)(sid_w.as_ptr(), &mut sid) } == 0 || sid.is_null() {
+            return Err(SandboxError {
+                code: "token_failed",
+                message: format!("ConvertStringSidToSidW({sid_str}) failed"),
+                os_code: Some(last_err()),
+            });
+        }
+        Ok(LocalMemGuard(sid))
+    }
+
+    pub(super) fn grant_sid_rx(path: &Path, sid_str: &str) -> Result<(), SandboxError> {
+        let a = api()?;
+        let meta = std::fs::symlink_metadata(path).map_err(|e| SandboxError {
+            code: "acl_failed",
+            message: format!("cannot stat {} before granting {sid_str} RX: {e}", path.display()),
+            os_code: e.raw_os_error().map(|c| c as u32),
+        })?;
+        let sid_guard = string_to_sid(a, sid_str)?;
+        let mut path_w = wide(&path.display().to_string());
+        let mut old_dacl: *mut c_void = std::ptr::null_mut();
+        let mut sd: *mut c_void = std::ptr::null_mut();
+        // SAFETY: queries existing DACL on `path_w`; `sd` is freed by `LocalMemGuard` and `old_dacl`
+        // points inside `sd`.
+        let rc = unsafe {
+            (a.get_named_security_info)(
+                path_w.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut old_dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        if rc != 0 {
+            return Err(SandboxError {
+                code: "acl_failed",
+                message: format!("GetNamedSecurityInfoW({}) failed", path.display()),
+                os_code: Some(rc),
+            });
+        }
+        let _sd_guard = LocalMemGuard(sd);
+
+        let ea = ExplicitAccessW {
+            grf_access_permissions: FILE_GENERIC_READ_EXECUTE,
+            grf_access_mode: GRANT_ACCESS,
+            grf_inheritance: if meta.is_dir() {
+                SUB_CONTAINERS_AND_OBJECTS_INHERIT
+            } else {
+                NO_INHERITANCE
+            },
+            trustee: TrusteeW {
+                p_multiple_trustee: std::ptr::null_mut(),
+                multiple_trustee_operation: NO_MULTIPLE_TRUSTEE,
+                trustee_form: TRUSTEE_IS_SID,
+                trustee_type: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                ptstr_name: sid_guard.0,
+            },
+        };
+        let mut new_dacl: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `ea` holds a valid SID pointer for the call; `new_dacl` is freed by `LocalMemGuard`.
+        let rc = unsafe { (a.set_entries_in_acl)(1, &ea, old_dacl, &mut new_dacl) };
+        if rc != 0 || new_dacl.is_null() {
+            return Err(SandboxError {
+                code: "acl_failed",
+                message: format!("SetEntriesInAclW({sid_str}) failed"),
+                os_code: Some(rc),
+            });
+        }
+        let _new_dacl_guard = LocalMemGuard(new_dacl);
+
+        // SAFETY: applies `new_dacl` to `path_w` while `new_dacl` and `path_w` are live.
+        let rc = unsafe {
+            (a.set_named_security_info)(
+                path_w.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                new_dacl,
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != 0 {
+            return Err(SandboxError {
+                code: "acl_failed",
+                message: format!("SetNamedSecurityInfoW({}) failed", path.display()),
+                os_code: Some(rc),
+            });
+        }
+        Ok(())
     }
 
     /// RAII wrapper for a raw Win32 handle.
@@ -582,6 +797,70 @@ mod windows {
         }
         block.push(0);
         block
+    }
+
+    /// Finds the logon session SID (`S-1-5-5-X-Y`) on `token` so a restricted token can
+    /// initialize Win32 subsystems (`WinSta0` / `BaseNamedObjects`) without inheriting the user SID.
+    /// Queries `TokenLogonSid` (28) first, falling back to `TokenGroups` (`SE_GROUP_LOGON_ID`).
+    /// Returns `(backing_buffer, sid_ptr)` where `sid_ptr` points inside `backing_buffer`.
+    fn token_logon_sid(a: &SandboxApi, token: *mut c_void) -> Option<(Vec<u64>, *mut c_void)> {
+        fn query_groups(a: &SandboxApi, token: *mut c_void, class: u32) -> Option<(Vec<u64>, usize, usize)> {
+            let mut needed: u32 = 0;
+            // SAFETY: two-pass `GetTokenInformation` size query.
+            unsafe {
+                (a.get_token_info)(token, class, std::ptr::null_mut(), 0, &mut needed);
+            }
+            if (needed as usize) < size_of::<u32>() {
+                return None;
+            }
+            let mut buf = vec![0u64; (needed as usize).div_ceil(size_of::<u64>())];
+            let buf_len = (buf.len() * size_of::<u64>()) as u32;
+            let mut returned: u32 = 0;
+            // SAFETY: `buf` is 8-byte aligned and holds at least `needed` writable bytes.
+            let ok = unsafe {
+                (a.get_token_info)(token, class, buf.as_mut_ptr().cast(), buf_len, &mut returned)
+            };
+            if ok == 0 || (returned as usize) < size_of::<u32>() {
+                return None;
+            }
+            let base: *const u8 = buf.as_ptr().cast();
+            // SAFETY: `TOKEN_GROUPS` starts with `DWORD GroupCount`.
+            let count = unsafe { *(base.cast::<u32>()) } as usize;
+            let groups_offset = std::mem::align_of::<SidAndAttributes>();
+            let entries_bytes = count.checked_mul(size_of::<SidAndAttributes>())?;
+            if groups_offset.checked_add(entries_bytes)? > returned as usize {
+                return None;
+            }
+            Some((buf, count, groups_offset))
+        }
+
+        if let Some((buf, count, groups_offset)) = query_groups(a, token, TOKEN_LOGON_SID) {
+            let base: *const u8 = buf.as_ptr().cast();
+            // SAFETY: bounds checked by `query_groups`.
+            let groups_ptr = unsafe { base.add(groups_offset).cast::<SidAndAttributes>() };
+            for i in 0..count {
+                // SAFETY: `i < count`.
+                let entry = unsafe { &*groups_ptr.add(i) };
+                if !entry.sid.is_null() {
+                    let sid = entry.sid;
+                    return Some((buf, sid));
+                }
+            }
+        }
+        if let Some((buf, count, groups_offset)) = query_groups(a, token, TOKEN_GROUPS) {
+            let base: *const u8 = buf.as_ptr().cast();
+            // SAFETY: bounds checked by `query_groups`.
+            let groups_ptr = unsafe { base.add(groups_offset).cast::<SidAndAttributes>() };
+            for i in 0..count {
+                // SAFETY: `i < count`.
+                let entry = unsafe { &*groups_ptr.add(i) };
+                if (entry.attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID && !entry.sid.is_null() {
+                    let sid = entry.sid;
+                    return Some((buf, sid));
+                }
+            }
+        }
+        None
     }
 
     /// Queries the integrity RID of `token` (e.g. `0x1000` Low, `0x2000` Medium, `0x3000` High).
@@ -881,8 +1160,41 @@ mod windows {
         }
         let cur_token = OwnedHandle(cur_token);
 
+        // Populate strict `SidsToRestrict` so the fallback Restricted Token cannot read private
+        // user-owned files (user profile directories, `tokens.json`, `~/.ssh`) even though Low IL
+        // `NO_WRITE_UP` alone does not block reads. We restrict access to the intersection with
+        // `NT AUTHORITY\RESTRICTED` (`S-1-5-12`), `BUILTIN\Users` (`S-1-5-32-545`, required to
+        // load System32 binaries), `Everyone` (`S-1-1-0`), and the session logon SID (`S-1-5-5-X-Y`,
+        // required by Win32 DLL init to attach to `WinSta0` without granting user-file access),
+        // omitting the user's own SID and `BUILTIN\Administrators`.
+        let sid_restricted = string_to_sid(a, "S-1-5-12")?;
+        let sid_users = string_to_sid(a, "S-1-5-32-545")?;
+        let sid_everyone = string_to_sid(a, "S-1-1-0")?;
+        let logon_sid = token_logon_sid(a, cur_token.raw());
+        let mut sids_to_restrict = vec![
+            SidAndAttributes {
+                sid: sid_restricted.0,
+                attributes: 0,
+            },
+            SidAndAttributes {
+                sid: sid_users.0,
+                attributes: 0,
+            },
+            SidAndAttributes {
+                sid: sid_everyone.0,
+                attributes: 0,
+            },
+        ];
+        if let Some((_, sid)) = &logon_sid {
+            sids_to_restrict.push(SidAndAttributes {
+                sid: *sid,
+                attributes: 0,
+            });
+        }
+
         let mut restricted: *mut c_void = std::ptr::null_mut();
-        // SAFETY: strips all privileges (`DISABLE_MAX_PRIVILEGE`) into a new restricted token.
+        // SAFETY: strips all privileges (`DISABLE_MAX_PRIVILEGE`) and applies `sids_to_restrict`
+        // (all SID pointers live across the call) into a new primary restricted token.
         let ok = unsafe {
             (a.create_restricted_token)(
                 cur_token.raw(),
@@ -891,8 +1203,8 @@ mod windows {
                 std::ptr::null(),
                 0,
                 std::ptr::null(),
-                0,
-                std::ptr::null(),
+                sids_to_restrict.len() as u32,
+                sids_to_restrict.as_ptr().cast(),
                 &mut restricted,
             )
         };
@@ -905,29 +1217,70 @@ mod windows {
         }
         let restricted = OwnedHandle(restricted);
 
-        // Lower token integrity level to Low (`S-1-16-4096`) and fail closed on any error.
-        // The only tolerated failure is `ERROR_INVALID_PARAMETER` when the parent process token
-        // is ALREADY at or below Low Integrity (e.g. nested inside an existing sandbox).
-        let low_sid_w = wide("S-1-16-4096");
-        let mut low_sid: *mut c_void = std::ptr::null_mut();
-        // SAFETY: `low_sid_w` is NUL-terminated UTF-16; returned SID is freed with `LocalFree`.
-        if unsafe { (a.convert_string_sid)(low_sid_w.as_ptr(), &mut low_sid) } == 0 || low_sid.is_null() {
-            return Err(SandboxError {
-                code: "token_failed",
-                message: "ConvertStringSidToSidW(S-1-16-4096) failed".into(),
-                os_code: Some(last_err()),
-            });
-        }
-        struct LocalMemGuard(*mut c_void);
-        impl Drop for LocalMemGuard {
-            fn drop(&mut self) {
-                if !self.0.is_null() {
-                    // SAFETY: `self.0` was allocated by `ConvertStringSidToSidW` via `LocalAlloc`.
-                    unsafe { kernel32::LocalFree(self.0) };
+        // Grant `NT AUTHORITY\RESTRICTED` (`S-1-5-12`) `GENERIC_ALL` in the restricted token's
+        // `TokenDefaultDacl` so objects created by the child process itself remain accessible
+        // under `SidsToRestrict` (required for Win32 DLL/process initialization).
+        {
+            let mut needed: u32 = 0;
+            // SAFETY: two-pass `GetTokenInformation(TokenDefaultDacl)` size query.
+            unsafe {
+                (a.get_token_info)(restricted.raw(), TOKEN_DEFAULT_DACL, std::ptr::null_mut(), 0, &mut needed);
+            }
+            if (needed as usize) >= size_of::<TokenDefaultDacl>() {
+                let mut dacl_buf = vec![0u64; (needed as usize).div_ceil(size_of::<u64>())];
+                let dacl_buf_len = (dacl_buf.len() * size_of::<u64>()) as u32;
+                let mut ret_len: u32 = 0;
+                // SAFETY: `dacl_buf` is 8-byte aligned and holds at least `needed` writable bytes.
+                let got = unsafe {
+                    (a.get_token_info)(
+                        restricted.raw(),
+                        TOKEN_DEFAULT_DACL,
+                        dacl_buf.as_mut_ptr().cast(),
+                        dacl_buf_len,
+                        &mut ret_len,
+                    )
+                };
+                if got != 0 && (ret_len as usize) >= size_of::<TokenDefaultDacl>() {
+                    // SAFETY: `dacl_buf` starts with `TokenDefaultDacl`.
+                    let old_dacl = unsafe { (*dacl_buf.as_ptr().cast::<TokenDefaultDacl>()).default_dacl };
+                    let ea = ExplicitAccessW {
+                        grf_access_permissions: GENERIC_ALL,
+                        grf_access_mode: GRANT_ACCESS,
+                        grf_inheritance: NO_INHERITANCE,
+                        trustee: TrusteeW {
+                            p_multiple_trustee: std::ptr::null_mut(),
+                            multiple_trustee_operation: NO_MULTIPLE_TRUSTEE,
+                            trustee_form: TRUSTEE_IS_SID,
+                            trustee_type: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                            ptstr_name: sid_restricted.0,
+                        },
+                    };
+                    let mut new_dacl: *mut c_void = std::ptr::null_mut();
+                    // SAFETY: `ea` holds a valid SID pointer; `new_dacl` is freed by `LocalMemGuard`.
+                    if unsafe { (a.set_entries_in_acl)(1, &ea, old_dacl, &mut new_dacl) } == 0
+                        && !new_dacl.is_null()
+                    {
+                        let _new_dacl_guard = LocalMemGuard(new_dacl);
+                        let tdd = TokenDefaultDacl { default_dacl: new_dacl };
+                        // SAFETY: sets `TokenDefaultDacl` on `restricted` while `new_dacl` is live.
+                        unsafe {
+                            (a.set_token_info)(
+                                restricted.raw(),
+                                TOKEN_DEFAULT_DACL,
+                                (&tdd as *const TokenDefaultDacl).cast(),
+                                size_of::<TokenDefaultDacl>() as u32,
+                            );
+                        }
+                    }
                 }
             }
         }
-        let _low_sid_guard = LocalMemGuard(low_sid);
+
+        // Lower token integrity level to Low (`S-1-16-4096`) and fail closed on any error.
+        // The only tolerated failure is `ERROR_INVALID_PARAMETER` when the parent process token
+        // is ALREADY at or below Low Integrity (e.g. nested inside an existing sandbox).
+        let low_sid_guard = string_to_sid(a, "S-1-16-4096")?;
+        let low_sid = low_sid_guard.0;
 
         // SAFETY: `low_sid` is a valid SID allocated by `ConvertStringSidToSidW`.
         let sid_len = unsafe { (a.get_length_sid)(low_sid) };
@@ -1165,8 +1518,15 @@ mod windows {
         let exe_w = wide(&exe.display().to_string());
         let cmdline_base = build_cmdline(exe, args);
         let env_block = build_minimal_env_block();
-        let cwd_w = cwd.map(|p| wide(&p.display().to_string()));
-        let cwd_ptr = cwd_w.as_ref().map_or(std::ptr::null(), |w| w.as_ptr());
+        let default_cwd = std::env::var("SystemRoot")
+            .ok()
+            .filter(|v| !v.is_empty() && !v.contains('\0'))
+            .unwrap_or_else(|| "C:\\Windows".to_owned());
+        let cwd_w = match cwd {
+            Some(p) => wide(&p.display().to_string()),
+            None => wide(&default_cwd),
+        };
+        let cwd_ptr = cwd_w.as_ptr();
 
         let (pi, isolation) = if cfg.prefer_restricted_token {
             let pi = spawn_restricted_low_il(a, &exe_w, &cmdline_base, &env_block, cwd_ptr, &mut child_handles)?;
@@ -1412,5 +1772,79 @@ mod tests {
             out.contains("S-1-16-4096") || out.contains("S-1-16-0"),
             "expected Low (S-1-16-4096) or Untrusted (S-1-16-0) mandatory integrity label, got:\n{out}"
         );
+    }
+
+    #[test]
+    fn default_config_requires_appcontainer() {
+        let cfg = SandboxConfig::default();
+        assert!(cfg.require_appcontainer);
+        assert!(!cfg.prefer_restricted_token);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restricted_low_il_blocks_user_private_file_reads_until_explicitly_granted() {
+        let dir = std::env::temp_dir().join(format!("specula-sandbox-acl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        let secret_path = dir.join("secret_tokens.json");
+        let secret_body = "spc_restricted_must_not_read_9f8e7d";
+        std::fs::write(&secret_path, secret_body).expect("write secret");
+
+        let cfg = SandboxConfig {
+            memory_bytes: 64 * 1024 * 1024,
+            max_processes: 1,
+            ui_restrictions: true,
+            require_appcontainer: false,
+            prefer_restricted_token: true,
+            profile_name: "Specula.ModHost.Test".into(),
+        };
+
+        // Without explicit grant, SidsToRestrict blocks reading private user-owned files.
+        let mut child = SandboxedChild::spawn(
+            &system_cmd(),
+            &["/C".into(), "type".into(), secret_path.display().to_string()],
+            None,
+            &cfg,
+        )
+        .expect("spawn restricted reader");
+        let mut out = String::new();
+        child.take_stdout().unwrap().read_to_string(&mut out).unwrap();
+        let code = child.wait().expect("wait restricted reader");
+        assert!(
+            !out.contains(secret_body),
+            "RestrictedLowIl must not read private user file (code={code}), got: {out:?}"
+        );
+
+        // Granting `S-1-15-2-1` (AppContainer) and `S-1-5-12` (RESTRICTED) RX succeeds cleanly.
+        grant_appcontainer_rx(&dir).expect("grant_appcontainer_rx on dir");
+        grant_restricted_rx(&dir).expect("grant_restricted_rx on dir");
+        grant_restricted_rx(&secret_path).expect("grant_restricted_rx on file");
+
+        // On a normal Medium+ IL desktop/CI host (not nested inside an outer Low-IL sandbox that
+        // intercepts NTFS DACL writes), the explicitly granted file is now readable by the child.
+        let parent_already_low_il = std::process::Command::new("whoami")
+            .arg("/groups")
+            .output()
+            .ok()
+            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).contains("S-1-16-4096"));
+        if !parent_already_low_il {
+            let mut child2 = SandboxedChild::spawn(
+                &system_cmd(),
+                &["/C".into(), "type".into(), secret_path.display().to_string()],
+                None,
+                &cfg,
+            )
+            .expect("spawn restricted reader after grant");
+            let mut out2 = String::new();
+            let mut err2 = String::new();
+            child2.take_stdout().unwrap().read_to_string(&mut out2).unwrap();
+            child2.take_stderr().unwrap().read_to_string(&mut err2).unwrap();
+            let code2 = child2.wait().expect("wait restricted reader after grant");
+            assert_eq!(code2, 0, "stdout={out2:?} stderr={err2:?} path={}", secret_path.display());
+            assert_eq!(out2.trim(), secret_body);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

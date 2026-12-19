@@ -459,6 +459,7 @@ pub fn is_capture_tool(tool: &str) -> bool {
                 | "gallery_create"
                 | "gallery_round"
                 | "gi_bake"
+                | "asset_sight"
         )
 }
 
@@ -478,6 +479,9 @@ pub fn is_disk_write_tool(tool: &str) -> bool {
                 | "desync_trace"
                 | "lex_export"
                 | "sprite_bake"
+                | "asset_sight"
+                | "asset_export_ir"
+                | "exemplar_take"
         )
 }
 

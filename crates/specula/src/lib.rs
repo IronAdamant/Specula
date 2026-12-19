@@ -919,9 +919,38 @@ fn validate_bind_security(
     Ok((resolved, is_non_loopback))
 }
 
-/// Refuses placing `--tokens FILE` inside the project, assets, working directory, worlds, saves,
-/// or captures roots where agent tools or world/save/capture operations could reach or mirror it.
+/// Resolves host-path overrides (`look_ledger_dir`, `scratch_root`) while ignoring any path
+/// overrides loaded implicitly from `cwd/perf.toml` (only explicit `--perf FILE` or CLI flags
+/// `--look-ledger` are honored so opening an untrusted working directory cannot redirect storage).
 #[cfg(feature = "agent")]
+fn resolve_operator_path_overrides(
+    explicit_perf: bool,
+    cli_look_ledger: Option<&Path>,
+    perf_look_ledger: Option<&Path>,
+    perf_scratch_root: Option<&Path>,
+    default_scratch: PathBuf,
+) -> (Option<PathBuf>, PathBuf) {
+    if !explicit_perf {
+        if perf_look_ledger.is_some() || perf_scratch_root.is_some() {
+            specula_core::trace_event!(
+                &trace_sink::ENGINE,
+                Warn,
+                "perf.ignored_cwd_path_overrides",
+                why = "ignoring look_ledger_dir/scratch_root from auto-loaded cwd/perf.toml (pass --perf or --look-ledger explicitly)"
+            );
+        }
+        return (cli_look_ledger.map(Path::to_path_buf), default_scratch);
+    }
+    let ledger = cli_look_ledger.or(perf_look_ledger).map(Path::to_path_buf);
+    let scratch = perf_scratch_root.map(Path::to_path_buf).unwrap_or(default_scratch);
+    (ledger, scratch)
+}
+
+/// Refuses placing `--tokens FILE` inside the project, assets, working directory, worlds, saves,
+/// captures, scratch, or look-ledger roots where agent tools or storage operations could reach or
+/// mirror it.
+#[cfg(feature = "agent")]
+#[allow(clippy::too_many_arguments)]
 fn check_tokens_outside_roots(
     tokens_path: &Path,
     project_root: Option<&Path>,
@@ -929,13 +958,15 @@ fn check_tokens_outside_roots(
     worlds_dir: &Path,
     saves_dir: &Path,
     captures_root: &Path,
+    scratch_root: &Path,
+    look_ledger_roots: &[&Path],
 ) -> Result<(), String> {
     let tok = disk::canonical(tokens_path);
     let check_root = |root: &Path, label: &str| -> Result<(), String> {
         let root_c = disk::canonical(root);
         if tok.starts_with(&root_c) {
             return Err(format!(
-                "--tokens {} must not live inside the {label} folder {} (store tokens.json in an operator-only directory outside project, cwd, assets, worlds, saves, and captures)",
+                "--tokens {} must not live inside the {label} folder {} (store tokens.json in an operator-only directory outside project, cwd, assets, worlds, saves, captures, scratch, and look_ledger)",
                 tokens_path.display(),
                 root.display()
             ));
@@ -952,6 +983,10 @@ fn check_tokens_outside_roots(
     check_root(worlds_dir, "worlds")?;
     check_root(saves_dir, "saves")?;
     check_root(captures_root, "captures")?;
+    check_root(scratch_root, "scratch")?;
+    for ledger_root in look_ledger_roots {
+        check_root(ledger_root, "look_ledger")?;
+    }
     Ok(())
 }
 
@@ -1588,8 +1623,15 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
     engine.saves_dir = args.saves.unwrap_or_else(|| cwd.join("saves"));
     // The disk footprint budget: every folder the engine writes to, by category, measured and
     // pruned in the background (docs/design/DISK.md). Scratch leases default to the captures
-    // root's `scratch` folder (as `lease_take` makes them).
-    let scratch_root = engine.perf_cfg.swarm.scratch_root.clone().unwrap_or_else(|| captures_root.join("scratch"));
+    // root's `scratch` folder (as `lease_take` makes them). Host-path overrides from auto-loaded
+    // `cwd/perf.toml` are ignored (only explicit `--perf` or `--look-ledger` CLI flags apply).
+    let (ledger_override, scratch_root) = resolve_operator_path_overrides(
+        args.perf.is_some(),
+        args.look_ledger.as_deref(),
+        engine.perf_cfg.disk.look_ledger_dir.as_deref(),
+        engine.perf_cfg.swarm.scratch_root.as_deref(),
+        captures_root.join("scratch"),
+    );
     // The hosted game's player settings (per user with a window; none headless unless --settings).
     if let Some(g) = &game {
         engine.user_settings = user_settings::UserSettings::resolve(args.settings.as_deref(), !args.headless, g.name());
@@ -1621,7 +1663,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
             // count), never pruned by the book (a crash report must survive until it is read).
             (disk::Category::Cache, trace_dir.clone()),
             (disk::Category::Content, cache_dir.join(blobs::CONTENT_DIR)),
-            (disk::Category::Scratch, scratch_root),
+            (disk::Category::Scratch, scratch_root.clone()),
             (disk::Category::Saves, engine.saves_dir.clone()),
             (disk::Category::Worlds, engine.worlds_dir.clone()),
             // Never walked (the project's own folder): only its free space is read.
@@ -1765,8 +1807,29 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         .map(|p| p.path.clone())
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
+    let ledger_cfg = ledger::LedgerConfig {
+        override_dir: ledger_override.clone(),
+        project_root: project_root.clone(),
+        project_name: project.as_ref().map(|p| p.name.clone()),
+    };
+    let ledger_store = match ledger::LedgerStore::open(&ledger_cfg) {
+        Ok(store) => Some(Arc::new(store)),
+        Err(e) => {
+            specula_core::trace_event!(&trace_sink::ENGINE, Warn, "ledger.open_failed", error = e.to_string().as_str());
+            None
+        }
+    };
     let authenticator: Option<Arc<dyn specula_protocol::Authenticator>> = match &args.tokens {
         Some(path) => {
+            let mut ledger_roots: Vec<PathBuf> = Vec::new();
+            if let Some(dir) = ledger_override.as_ref() {
+                ledger_roots.push(dir.clone());
+            }
+            if let Some(store) = ledger_store.as_ref() {
+                ledger_roots.push(store.scrub_root());
+            }
+            ledger_roots.push(project_root.join(".specula").join("look_ledger"));
+            let ledger_root_refs: Vec<&Path> = ledger_roots.iter().map(PathBuf::as_path).collect();
             check_tokens_outside_roots(
                 path,
                 project.as_ref().map(|p| p.path.as_path()),
@@ -1774,6 +1837,8 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
                 &engine.worlds_dir,
                 &engine.saves_dir,
                 &captures_root,
+                &scratch_root,
+                &ledger_root_refs,
             )?;
             let store = tokens::TokenStore::open(path.clone(), remote_mode, args.allow_remote_owner)
                 .map_err(|e| format!("--tokens: {e}"))?;
@@ -1795,19 +1860,6 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         None => None,
     };
     let tls_active = tls_acceptor.is_some();
-    let ledger_override = args.look_ledger.clone().or_else(|| engine.perf_cfg.disk.look_ledger_dir.clone());
-    let ledger_cfg = ledger::LedgerConfig {
-        override_dir: ledger_override.clone(),
-        project_root: project_root.clone(),
-        project_name: project.as_ref().map(|p| p.name.clone()),
-    };
-    let ledger_store = match ledger::LedgerStore::open(&ledger_cfg) {
-        Ok(store) => Some(Arc::new(store)),
-        Err(e) => {
-            specula_core::trace_event!(&trace_sink::ENGINE, Warn, "ledger.open_failed", error = e.to_string().as_str());
-            None
-        }
-    };
     engine.studio.shared.set_ledger(ledger_store.clone());
     engine.ledger = ledger_store.clone();
     let mut scrub_roots: Vec<PathBuf> = vec![
@@ -1815,8 +1867,26 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         captures_root.clone(),
         engine.capture_dir.clone(),
         engine.worlds_dir.clone(),
+        engine.saves_dir.clone(),
+        scratch_root.clone(),
+        cache_dir.clone(),
         std::env::temp_dir(),
     ];
+    if let Some(cache) = args.cache.as_ref() {
+        scrub_roots.push(cache.clone());
+    }
+    if let Some(tok_path) = args.tokens.as_ref() {
+        scrub_roots.push(tok_path.clone());
+        if let Some(parent) = tok_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            scrub_roots.push(parent.to_path_buf());
+        }
+    }
+    if let Some(perf_src) = engine.perf_cfg.source.as_ref() {
+        scrub_roots.push(perf_src.clone());
+        if let Some(parent) = perf_src.parent().filter(|p| !p.as_os_str().is_empty()) {
+            scrub_roots.push(parent.to_path_buf());
+        }
+    }
     if let Some(store) = ledger_store.as_ref() {
         scrub_roots.push(store.scrub_root());
     }
@@ -7437,16 +7507,59 @@ mod tests {
         let worlds = base.join("worlds");
         let saves = base.join("saves");
         let captures = base.join("captures");
+        let scratch = base.join("scratch");
+        let ledger = base.join("look_ledger");
         let outside = base.join("operator-secrets");
-        assert!(check_tokens_outside_roots(&proj.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
-        assert!(check_tokens_outside_roots(&assets.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
-        assert!(check_tokens_outside_roots(&worlds.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
-        assert!(check_tokens_outside_roots(&saves.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
-        assert!(check_tokens_outside_roots(&captures.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
+        let ledgers = [ledger.as_path()];
+        assert!(check_tokens_outside_roots(&proj.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures, &scratch, &ledgers).is_err());
+        assert!(check_tokens_outside_roots(&assets.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures, &scratch, &ledgers).is_err());
+        assert!(check_tokens_outside_roots(&worlds.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures, &scratch, &ledgers).is_err());
+        assert!(check_tokens_outside_roots(&saves.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures, &scratch, &ledgers).is_err());
+        assert!(check_tokens_outside_roots(&captures.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures, &scratch, &ledgers).is_err());
+        assert!(check_tokens_outside_roots(&scratch.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures, &scratch, &ledgers).is_err());
+        assert!(check_tokens_outside_roots(&ledger.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures, &scratch, &ledgers).is_err());
         if let Ok(cwd) = std::env::current_dir() {
-            assert!(check_tokens_outside_roots(&cwd.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_err());
+            assert!(check_tokens_outside_roots(&cwd.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures, &scratch, &ledgers).is_err());
         }
-        assert!(check_tokens_outside_roots(&outside.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures).is_ok());
+        assert!(check_tokens_outside_roots(&outside.join("tokens.json"), Some(&proj), &assets, &worlds, &saves, &captures, &scratch, &ledgers).is_ok());
+    }
+
+    #[test]
+    fn auto_loaded_cwd_perf_toml_cannot_override_storage_paths() {
+        let evil_ledger = PathBuf::from(r"\\attacker\share\ledger"); // private-scan: allow
+        let evil_scratch = PathBuf::from(r"\\attacker\share\scratch"); // private-scan: allow
+        let default_scratch = PathBuf::from("captures/scratch");
+        // Auto-loaded cwd/perf.toml (`explicit_perf = false`) must ignore both path overrides.
+        let (led, scr) = resolve_operator_path_overrides(
+            false,
+            None,
+            Some(&evil_ledger),
+            Some(&evil_scratch),
+            default_scratch.clone(),
+        );
+        assert_eq!(led, None);
+        assert_eq!(scr, default_scratch);
+        // Explicit CLI `--look-ledger` still wins even when `explicit_perf = false`.
+        let cli_led = PathBuf::from("op/ledger");
+        let (led2, scr2) = resolve_operator_path_overrides(
+            false,
+            Some(&cli_led),
+            Some(&evil_ledger),
+            Some(&evil_scratch),
+            default_scratch.clone(),
+        );
+        assert_eq!(led2.as_deref(), Some(cli_led.as_path()));
+        assert_eq!(scr2, default_scratch);
+        // Explicit `--perf FILE` (`explicit_perf = true`) honors operator overrides.
+        let (led3, scr3) = resolve_operator_path_overrides(
+            true,
+            None,
+            Some(&evil_ledger),
+            Some(&evil_scratch),
+            default_scratch,
+        );
+        assert_eq!(led3.as_deref(), Some(evil_ledger.as_path()));
+        assert_eq!(scr3, evil_scratch);
     }
 
     #[test]

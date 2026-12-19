@@ -18,6 +18,8 @@ static PIN_KEYS: AtomicU64 = AtomicU64::new(1 << 62);
 
 /// Maximum entities collected in one connected interaction snapshot for `anim_check { interactions: true }`.
 const MAX_INTERACT_SNAPSHOT: usize = 64;
+/// Frames evaluated per cancellable slice inside `InteractionCheckJob::run_until`.
+const INTERACT_SLICE_FRAMES: usize = 32;
 
 /// Cloned per-entity state for off-engine-thread interaction verification (`AGENTS.md` Rule 15).
 struct InteractSnapshotActor {
@@ -41,18 +43,44 @@ pub(super) struct InteractionCheckJob {
 impl InteractionCheckJob {
     /// Captures a bounded deterministic snapshot of the entity and its connected interaction graph
     /// on the engine thread so the solver runs strictly on a worker thread.
+    ///
+    /// Enforces `world_scopes` on both the subject and every BFS neighbor, and builds reverse
+    /// interaction edges in a single O(N) pass over `e.world.entities()`.
     pub(super) fn new(
         e: &mut Engine,
         key: &EntityKey,
+        world_scopes: &[String],
         sample_hz: f32,
         duration_s: f32,
         max_checks: usize,
     ) -> Result<Self, ToolOutput> {
         let subject_id = e.world.resolve(key).map_err(|err| world_error(&err))?;
         let subject_path = e.world.path_of(subject_id);
+        if !world_scopes.is_empty() {
+            crate::authority::require_world_scope(world_scopes, &subject_path, "anim_check")
+                .map_err(|err| world_error(&err))?;
+        }
         let t0 = e.time_s();
 
-        // Collect connected interaction component deterministically (BFS in ascending id order).
+        // Build reverse interaction edges in a single O(N) pass so BFS never rescans the world.
+        let mut reverse_edges: std::collections::BTreeMap<u64, Vec<u64>> = std::collections::BTreeMap::new();
+        for other in e.world.entities() {
+            if let Some(sock) = &other.parent_socket {
+                reverse_edges.entry(sock.target_entity).or_default().push(other.id);
+            }
+            for c in &other.interactions {
+                reverse_edges.entry(c.target_entity_id()).or_default().push(other.id);
+            }
+        }
+
+        // Collect connected interaction component deterministically (BFS in ascending id order),
+        // strictly filtering every neighbor against `world_scopes`.
+        let in_scope = |world: &crate::world::World, id: u64| -> bool {
+            if world_scopes.is_empty() {
+                return true;
+            }
+            crate::authority::path_in_world_scopes(world_scopes, &world.path_of(id))
+        };
         let mut visited = std::collections::BTreeSet::new();
         let mut queue = VecDeque::new();
         visited.insert(subject_id);
@@ -71,16 +99,17 @@ impl InteractionCheckJob {
             for c in &ent.interactions {
                 neighbors.insert(c.target_entity_id());
             }
-            // Also include any entity whose socket or interaction targets `cur_id` (e.g. mutual gaze).
-            for other in e.world.entities() {
-                if other.parent_socket.as_ref().is_some_and(|s| s.target_entity == cur_id)
-                    || other.interactions.iter().any(|c| c.target_entity_id() == cur_id)
-                {
-                    neighbors.insert(other.id);
+            if let Some(incoming) = reverse_edges.get(&cur_id) {
+                for &oid in incoming {
+                    neighbors.insert(oid);
                 }
             }
             for nid in neighbors {
-                if visited.len() < MAX_INTERACT_SNAPSHOT && e.world.get(nid).is_some() && visited.insert(nid) {
+                if visited.len() < MAX_INTERACT_SNAPSHOT
+                    && e.world.get(nid).is_some()
+                    && in_scope(&e.world, nid)
+                    && visited.insert(nid)
+                {
                     queue.push_back(nid);
                 }
             }
@@ -88,7 +117,7 @@ impl InteractionCheckJob {
 
         let lib = e.library.lock();
         let mut actors = Vec::with_capacity(visited.len());
-        for id in visited {
+        for &id in &visited {
             let Some(ent) = e.world.get(id) else {
                 continue;
             };
@@ -122,6 +151,17 @@ impl InteractionCheckJob {
                 .models
                 .get_facial(id)
                 .map(|p| specula_anim::facial::FacialController::new(p, t0));
+            // Strip references pointing to out-of-scope entities when `world_scopes` is active.
+            let parent_socket = ent
+                .parent_socket
+                .clone()
+                .filter(|s| world_scopes.is_empty() || visited.contains(&s.target_entity));
+            let interactions: Vec<_> = ent
+                .interactions
+                .iter()
+                .filter(|c| world_scopes.is_empty() || visited.contains(&c.target_entity_id()))
+                .cloned()
+                .collect();
             actors.push(InteractSnapshotActor {
                 actor: checks::InteractionCheckActor {
                     entity_id: id,
@@ -129,8 +169,8 @@ impl InteractionCheckJob {
                     world_transform,
                     skeleton,
                     landmarks,
-                    parent_socket: ent.parent_socket.clone(),
-                    interactions: ent.interactions.clone(),
+                    parent_socket,
+                    interactions,
                     facial,
                 },
                 anim: ent.anim.clone(),
@@ -152,7 +192,11 @@ impl InteractionCheckJob {
     }
 
     fn run_until(self, cancel: &crate::workers::Cancel) -> ToolOutput {
-        if cancel.is_set() {
+        self.run_until_with(|| cancel.is_set())
+    }
+
+    fn run_until_with(self, cancelled: impl Fn() -> bool) -> ToolOutput {
+        if cancelled() {
             return error("cancelled", "the session closed; the interaction checks stopped");
         }
         let check_actors: Vec<checks::InteractionCheckActor> =
@@ -161,37 +205,71 @@ impl InteractionCheckJob {
         let by_id: std::collections::BTreeMap<u64, &InteractSnapshotActor> =
             self.actors.iter().map(|s| (s.actor.entity_id, s)).collect();
 
-        let report = checks::check_interactions(
-            self.subject_id,
-            &check_actors,
-            self.sample_hz,
-            self.duration_s,
-            self.t0,
-            |eid, t| {
-                let snap = by_id.get(&eid)?;
-                let sk = snap.actor.skeleton.as_ref()?;
-                let Some(anim) = snap.anim.as_ref() else {
-                    return Some(sk.rest_pose());
-                };
-                let set = snap.anim_set.as_ref()?;
-                if let Some(gp) = anim.graph.as_deref() {
-                    let graph = set.graph(&gp.graph)?;
-                    let g = Graphed { set, graph, scale: snap.scale };
-                    let timing = Timing { anchor: anim.start.unwrap_or(0.0), speed: anim.speed };
-                    let player = players.entry(eid).or_default();
-                    return Some(player.evaluate(g, gp, timing, t, &Surroundings::default()).clone());
-                }
-                let id = set.id(&anim.clip)?;
-                let clip = set.clip(id);
-                let u = anim.clip_time(t);
-                let mut pose = sk.rest_pose();
-                blend::sample(sk, clip, set.track_bones(id), clip.local_time(u), blend::Base::Rest, &mut pose);
-                Some(pose)
-            },
-        );
-        if cancel.is_set() {
-            return error("cancelled", "the session closed; the interaction checks stopped");
+        let hz = if self.sample_hz.is_finite() { self.sample_hz.clamp(1.0, 240.0) } else { 30.0 };
+        let dur = if self.duration_s.is_finite() { self.duration_s.clamp(0.0, 10.0) } else { 1.0 };
+        let total_steps = if dur <= 1e-6 {
+            0usize
+        } else {
+            (specula_core::dmath::ceil(dur * hz) as usize).clamp(1, 2_400)
+        };
+        let total_frames = total_steps + 1;
+
+        let mut merged: Option<checks::InteractionCheckReport> = None;
+        let mut start_frame = 0usize;
+        while start_frame < total_frames {
+            if cancelled() {
+                return error("cancelled", "the session closed; the interaction checks stopped");
+            }
+            let chunk_frames = (total_frames - start_frame).min(INTERACT_SLICE_FRAMES);
+            let slice_steps = chunk_frames.saturating_sub(1);
+            let slice_offset_s = (start_frame as f64) / f64::from(hz);
+            let slice_t0 = self.t0 + slice_offset_s;
+            let slice_dur = if slice_steps == 0 {
+                0.0
+            } else {
+                (slice_steps as f32) / hz
+            };
+            let slice_report = checks::check_interactions(
+                self.subject_id,
+                &check_actors,
+                hz,
+                slice_dur,
+                slice_t0,
+                |eid, t| {
+                    if cancelled() {
+                        return None;
+                    }
+                    let snap = by_id.get(&eid)?;
+                    let sk = snap.actor.skeleton.as_ref()?;
+                    let Some(anim) = snap.anim.as_ref() else {
+                        return Some(sk.rest_pose());
+                    };
+                    let set = snap.anim_set.as_ref()?;
+                    if let Some(gp) = anim.graph.as_deref() {
+                        let graph = set.graph(&gp.graph)?;
+                        let g = Graphed { set, graph, scale: snap.scale };
+                        let timing = Timing { anchor: anim.start.unwrap_or(0.0), speed: anim.speed };
+                        let player = players.entry(eid).or_default();
+                        return Some(player.evaluate(g, gp, timing, t, &Surroundings::default()).clone());
+                    }
+                    let id = set.id(&anim.clip)?;
+                    let clip = set.clip(id);
+                    let u = anim.clip_time(t);
+                    let mut pose = sk.rest_pose();
+                    blend::sample(sk, clip, set.track_bones(id), clip.local_time(u), blend::Base::Rest, &mut pose);
+                    Some(pose)
+                },
+            );
+            if cancelled() {
+                return error("cancelled", "the session closed; the interaction checks stopped");
+            }
+            merge_interaction_slice(&mut merged, slice_report, slice_offset_s as f32);
+            start_frame += chunk_frames;
         }
+        let mut report = merged.unwrap_or_default();
+        report.sample_hz = hz;
+        report.duration_s = dur;
+
         let mut out = report.to_json(self.max_checks);
         out.set("entity", Json::from(self.subject_path.as_str()));
         out.set("mode", Json::from("interactions"));
@@ -203,6 +281,78 @@ impl InteractionCheckJob {
             ]),
         );
         ToolOutput::text(out.to_string())
+    }
+}
+
+fn is_lower_bound_metric(name: &str) -> bool {
+    matches!(name, "eyelid_clearance_mm" | "thumb_oppose_dot")
+}
+
+fn merge_interaction_slice(
+    acc: &mut Option<checks::InteractionCheckReport>,
+    mut slice: checks::InteractionCheckReport,
+    offset_s: f32,
+) {
+    for c in &mut slice.report.checks {
+        if let Some(at) = &mut c.at_s {
+            *at += offset_s;
+        }
+    }
+    let Some(base) = acc.as_mut() else {
+        *acc = Some(slice);
+        return;
+    };
+    base.frames_sampled = base.frames_sampled.saturating_add(slice.frames_sampled);
+    for note in slice.report.notes {
+        if !base.report.notes.contains(&note) {
+            base.report.notes.push(note);
+        }
+    }
+    for sc in slice.report.checks {
+        if let Some(existing) = base
+            .report
+            .checks
+            .iter_mut()
+            .find(|c| c.check == sc.check && c.subject == sc.subject)
+        {
+            let worse = if is_lower_bound_metric(sc.check) {
+                sc.value < existing.value
+            } else {
+                sc.value > existing.value
+            };
+            if worse {
+                existing.value = sc.value;
+                existing.at_s = sc.at_s;
+                existing.detail = sc.detail;
+            }
+            existing.passed &= sc.passed;
+        } else {
+            base.report.checks.push(sc);
+        }
+    }
+    for ss in slice.summaries {
+        if let Some(existing) = base.summaries.iter_mut().find(|s| {
+            s.kind == ss.kind
+                && s.target_entity == ss.target_entity
+                && s.target_landmark == ss.target_landmark
+        }) {
+            existing.out_of_cone |= ss.out_of_cone;
+            for (k, v) in ss.metrics {
+                if let Some((_, ev)) = existing.metrics.iter_mut().find(|(ek, _)| *ek == k) {
+                    if is_lower_bound_metric(k) {
+                        if v < *ev {
+                            *ev = v;
+                        }
+                    } else if v > *ev {
+                        *ev = v;
+                    }
+                } else {
+                    existing.metrics.push((k, v));
+                }
+            }
+        } else {
+            base.summaries.push(ss);
+        }
     }
 }
 
@@ -1117,12 +1267,20 @@ impl Engine {
         let start = |class| StepStart { owner: owner.clone(), session: session.id.clone(), call: call_id, reply: reply.clone(), deadline, class };
         let job: Result<(Box<dyn StepJob>, schedule::Class), ToolOutput> = match call {
             AnimCall::Check { source, seed, key, graph, clips, states, transitions, scale, max_checks, interactions, sample_hz, duration_s } => {
+                if !session.auth.world_scopes.is_empty() {
+                    if let Some(ref k) = key {
+                        if let Err(e) = self.check_entity_key_scope(&session.auth.world_scopes, k, "anim_check") {
+                            let _ = reply.send(world_error(&e));
+                            return;
+                        }
+                    }
+                }
                 if interactions {
                     let Some(k) = key else {
                         let _ = reply.send(error("invalid_argument", "'interactions': true requires an entity"));
                         return;
                     };
-                    let job = match InteractionCheckJob::new(self, &k, sample_hz, duration_s, max_checks) {
+                    let job = match InteractionCheckJob::new(self, &k, &session.auth.world_scopes, sample_hz, duration_s, max_checks) {
                         Ok(job) => job,
                         Err(out) => {
                             let _ = reply.send(out);
@@ -1453,5 +1611,25 @@ mod tests {
         for k in ["resolution_cm_s", "player_rotation_cm_s", "player_translation_cm_s"] {
             assert!(rolling.get(k).and_then(Json::as_f64).is_some(), "missing {k}: {rolling}");
         }
+    }
+
+    #[test]
+    fn interaction_check_job_honors_cancel_and_merges_slices() {
+        let job = InteractionCheckJob {
+            subject_id: 1,
+            subject_path: "/zone_a/hero".into(),
+            actors: Vec::new(),
+            sample_hz: 240.0,
+            duration_s: 10.0,
+            t0: 0.0,
+            max_checks: 40,
+        };
+        let out = job.run_until_with(|| true);
+        assert!(out.is_error);
+        let text = out.content.iter().find_map(|c| match c {
+            Content::Text(t) => Some(t.as_str()),
+            Content::Image { .. } => None,
+        }).unwrap();
+        assert!(text.contains("cancelled"), "{text}");
     }
 }

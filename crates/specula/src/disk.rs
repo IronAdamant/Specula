@@ -291,6 +291,8 @@ struct Usage {
     /// Written (positive) and removed (negative) through the book since that walk began.
     delta: i64,
     delta_files: i64,
+    /// Bytes currently reserved by in-flight admitted writes (prevents concurrent cap races).
+    in_flight: u64,
     walked: Option<Instant>,
     /// The last walk ran out of entries: the numbers are a lower bound.
     truncated: bool,
@@ -531,29 +533,43 @@ impl DiskBook {
     /// write would leave less than the floor free on its volume. Never blocks on the disk: free
     /// space is cached for a moment and lowered by what was admitted since.
     pub fn admit(&self, cat: Category, bytes: u64, need: Need) -> Result<(), DiskError> {
+        let _ = self.admit_inner(cat, bytes, need, false)?;
+        Ok(())
+    }
+
+    fn admit_reserved(&self, cat: Category, bytes: u64, need: Need) -> Result<InFlightGuard<'_>, DiskError> {
+        self.admit_inner(cat, bytes, need, true)
+    }
+
+    fn admit_inner(&self, cat: Category, bytes: u64, need: Need, reserve: bool) -> Result<InFlightGuard<'_>, DiskError> {
+        let mut reserved = 0u64;
         let root = {
             let mut st = self.lock();
             if !st.configured {
-                return Ok(());
+                return Ok(InFlightGuard { book: self, cat, bytes: 0 });
             }
-            // LookLedger has a hard non-prunable cap (default 2048 MiB): refuse writes with a
-            // structured `limit` error suggesting `ledger_purge` rather than ever auto-pruning.
-            if cat == Category::LookLedger && need == Need::Agent {
+            // LookLedger has a hard non-prunable cap (default 2048 MiB): refuse growing writes
+            // (`bytes > 0`) with a structured `limit` error suggesting `ledger_purge` rather than
+            // ever auto-pruning. Zero-byte / shrinking overwrites (`bytes == 0`) are permitted so
+            // index updates after a purge or cap reduction never wedge the store.
+            if cat == Category::LookLedger && need == Need::Agent && bytes > 0 {
                 if let Some(&cap_mb) = st.config.caps_mb.get(&Category::LookLedger) {
                     let used = st.used(Category::LookLedger).0;
+                    let in_flight = st.usage.get(&Category::LookLedger).map_or(0, |u| u.in_flight);
+                    let effective_used = used.saturating_add(in_flight);
                     let cap_bytes = cap_mb.saturating_mul(MB);
-                    if used.saturating_add(bytes) > cap_bytes {
+                    if effective_used.saturating_add(bytes) > cap_bytes {
                         st.refused += 1;
                         return Err(DiskError {
                             code: "limit",
                             message: format!(
                                 "refused: look_ledger cap exceeded ({:.1} MB used + {:.1} MB needed > {cap_mb} MB cap); look_ledger is never auto-pruned. Call ledger_purge {{dry_run: true}} to review old unpinned entries, then purge and retry",
-                                used as f64 / MB as f64,
+                                effective_used as f64 / MB as f64,
                                 bytes as f64 / MB as f64,
                             ),
                             detail: vec![
                                 ("category", Json::from(cat.name())),
-                                ("used_bytes", Json::from(used)),
+                                ("used_bytes", Json::from(effective_used)),
                                 ("needed_bytes", Json::from(bytes)),
                                 ("cap_mb", Json::from(cap_mb)),
                                 ("suggestion", Json::from("ledger_purge")),
@@ -562,9 +578,17 @@ impl DiskBook {
                     }
                 }
             }
-            let Some(root) = st.roots.get(&cat).and_then(|r| r.first().cloned()) else { return Ok(()) };
+            if reserve && bytes > 0 {
+                let u = st.usage.entry(cat).or_default();
+                u.in_flight = u.in_flight.saturating_add(bytes);
+                reserved = bytes;
+            }
+            let Some(root) = st.roots.get(&cat).and_then(|r| r.first().cloned()) else {
+                return Ok(InFlightGuard { book: self, cat, bytes: reserved });
+            };
             root
         };
+        let guard = InFlightGuard { book: self, cat, bytes: reserved };
         // A large write reads free space again; otherwise a reading under two seconds old will do.
         self.refresh_space(Some(&root), bytes >= 64 * MB);
         let mut st = self.lock();
@@ -594,7 +618,7 @@ impl DiskBook {
         if prune {
             self.wake.notify_all();
         }
-        Ok(())
+        Ok(guard)
     }
 
     /// Records bytes written (or, negative, removed) for `cat` by `source`.
@@ -635,22 +659,24 @@ impl DiskBook {
     pub fn write_atomic(&self, cat: Category, source: &'static str, path: &Path, data: &[u8], need: Need) -> Result<(), DiskError> {
         use std::io::Write as _;
         let roots = self.lock().roots.get(&cat).cloned().unwrap_or_default();
-        if !roots.is_empty() {
-            check_target_inside_roots(&roots, path)?;
-        }
-        let old = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len());
-        self.admit(cat, (data.len() as u64).saturating_sub(old.unwrap_or(0)), need)?;
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).ok_or_else(|| DiskError {
+        let target_path = if !roots.is_empty() {
+            check_target_inside_roots(&roots, path)?
+        } else {
+            path.to_path_buf()
+        };
+        let old = std::fs::symlink_metadata(&target_path).ok().filter(|m| m.is_file()).map(|m| m.len());
+        let reservation = self.admit_reserved(cat, (data.len() as u64).saturating_sub(old.unwrap_or(0)), need)?;
+        let parent = target_path.parent().filter(|p| !p.as_os_str().is_empty()).ok_or_else(|| DiskError {
             code: "io",
-            message: format!("atomic write target {} has no parent folder", path.display()),
-            detail: vec![("path", Json::from(path.display().to_string()))],
+            message: format!("atomic write target {} has no parent folder", target_path.display()),
+            detail: vec![("path", Json::from(target_path.display().to_string()))],
         })?;
         std::fs::create_dir_all(parent).map_err(|e| DiskError::io(parent, &e))?;
-        let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        let fname = target_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
         let seq = ATOMIC_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = parent.join(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
         let write_res = (|| -> std::io::Result<()> {
-            let mut f = std::fs::File::create(&tmp)?;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             f.write_all(data)?;
             f.flush()?;
             f.sync_all()?;
@@ -660,24 +686,28 @@ impl DiskBook {
             let _ = std::fs::remove_file(&tmp);
             return Err(DiskError::io(&tmp, &e));
         }
-        if let Err(e) = std::fs::rename(&tmp, path) {
+        if let Err(e) = std::fs::rename(&tmp, &target_path) {
             let _ = std::fs::remove_file(&tmp);
-            return Err(DiskError::io(path, &e));
+            return Err(DiskError::io(&target_path, &e));
         }
+        // Account written bytes before releasing `in_flight` so concurrent `admit` calls never see
+        // an uncounted gap between reservation drop and `delta` update.
         self.wrote(cat, source, data.len() as i64 - old.unwrap_or(0) as i64, i64::from(old.is_none()));
+        drop(reservation);
         Ok(())
     }
 
     fn write_file(&self, cat: Category, source: &'static str, path: &Path, data: &[u8], need: Need, sync: bool) -> Result<(), DiskError> {
         use std::io::Write as _;
         let old = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len());
-        self.admit(cat, (data.len() as u64).saturating_sub(old.unwrap_or(0)), need)?;
+        let reservation = self.admit_reserved(cat, (data.len() as u64).saturating_sub(old.unwrap_or(0)), need)?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| DiskError::io(parent, &e))?;
         }
         let mut f = std::fs::File::create(path).map_err(|e| DiskError::io(path, &e))?;
         f.write_all(data).and_then(|()| if sync { f.sync_all() } else { Ok(()) }).map_err(|e| DiskError::io(path, &e))?;
         self.wrote(cat, source, data.len() as i64 - old.unwrap_or(0) as i64, i64::from(old.is_none()));
+        drop(reservation);
         Ok(())
     }
 
@@ -1754,13 +1784,74 @@ pub const TRASH_MARK: &str = ".trash.";
 static TRASHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ATOMIC_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// RAII reservation of in-flight admitted bytes for a category.
+struct InFlightGuard<'a> {
+    book: &'a DiskBook,
+    cat: Category,
+    bytes: u64,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.bytes > 0 {
+            let mut st = self.book.lock();
+            if let Some(u) = st.usage.get_mut(&self.cat) {
+                u.in_flight = u.in_flight.saturating_sub(self.bytes);
+            }
+        }
+    }
+}
+
+/// Strips a lexical `root` prefix from `abs` without calling `canonicalize` on the leaf,
+/// returning the uncanonicalized relative path components below `root`.
+fn strip_lexical_prefix(abs: &Path, root: &Path) -> Option<PathBuf> {
+    let norm = |p: &Path| -> String {
+        let s = p.to_string_lossy();
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        let s = s.replace('\\', "/");
+        s.trim_end_matches('/').to_owned()
+    };
+    let a = norm(abs);
+    let r = norm(root);
+    if r.is_empty() {
+        return None;
+    }
+    let eq = |x: &str, y: &str| if cfg!(windows) { x.eq_ignore_ascii_case(y) } else { x == y };
+    if eq(&a, &r) {
+        return Some(PathBuf::new());
+    }
+    let prefix = format!("{r}/");
+    if a.len() > prefix.len() && eq(&a[..prefix.len()], &prefix) {
+        return Some(PathBuf::from(&a[prefix.len()..]));
+    }
+    None
+}
+
 /// Verifies that an atomic write target `path` lies strictly inside one of `roots` and that no
 /// existing path component below the root is a symlink, junction, or reparse point.
-fn check_target_inside_roots(roots: &[PathBuf], path: &Path) -> Result<(), DiskError> {
-    let target = canonical(path);
+/// Walks lexical components below `root_c` checking `symlink_metadata` BEFORE canonicalizing the
+/// leaf, and returns the verified `root_c`-anchored target path for `write_atomic` to use directly.
+fn check_target_inside_roots(roots: &[PathBuf], path: &Path) -> Result<PathBuf, DiskError> {
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(DiskError {
+            code: "path_not_allowed",
+            message: format!("atomic write path {} has invalid traversal component", path.display()),
+            detail: vec![("path", Json::from(path.display().to_string()))],
+        });
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
     for root in roots {
         let root_c = canonical(root);
-        let Ok(rel) = target.strip_prefix(&root_c) else { continue };
+        let rel = match strip_lexical_prefix(&abs, &root_c).or_else(|| strip_lexical_prefix(&abs, root)) {
+            Some(r) => r,
+            None => continue,
+        };
         if rel.as_os_str().is_empty() {
             return Err(DiskError {
                 code: "path_not_allowed",
@@ -1788,7 +1879,7 @@ fn check_target_inside_roots(roots: &[PathBuf], path: &Path) -> Result<(), DiskE
                 }
             }
         }
-        return Ok(());
+        return Ok(at);
     }
     Err(DiskError {
         code: "path_not_allowed",
@@ -2504,6 +2595,28 @@ mod tests {
         // Background / agent prune NEVER deletes LookLedger files.
         let pruned = book.prune(false, "test", 64 << 20);
         assert!(p.is_file(), "look_ledger must never be silently auto-pruned: {pruned}");
+
+        // Over-cap zero-byte / shrinking overwrites (`bytes == 0`) remain admitted so index
+        // rewrites after a purge or cap reduction never wedge the ledger.
+        book.wrote(Category::LookLedger, "ledger", 500 << 10, 1); // simulate over-cap state
+        book.admit(Category::LookLedger, 0, Need::Agent).expect("zero-byte admit must succeed even over cap");
+        book.write_atomic(Category::LookLedger, "ledger", &p, b"smaller", Need::Agent).expect("shrinking overwrite succeeds");
+
+        // In-flight reservation prevents concurrent writers from racing past the cap.
+        let book2 = DiskBook::default();
+        let mut cfg2 = DiskConfig { free_floor_mb: 0, total_mb: 100, ..DiskConfig::default() };
+        cfg2.caps_mb.insert(Category::LookLedger, 1);
+        book2.configure_local(cfg2, vec![(Category::LookLedger, root.clone())], None);
+        let guard = book2.admit_reserved(Category::LookLedger, 700 << 10, Need::Agent).expect("first 700 KiB reserved");
+        let race = book2.admit_reserved(Category::LookLedger, 500 << 10, Need::Agent).err().expect("concurrent 500 KiB must be refused while first is in-flight");
+        assert_eq!(race.code, "limit");
+        drop(guard);
+        let _guard2 = book2.admit_reserved(Category::LookLedger, 500 << 10, Need::Agent).expect("succeeds once reservation drops");
+
+        // Lexical `..` traversal is rejected before canonicalization.
+        let trav = root.join("entries").join("..").join("..").join("escape.json");
+        let terr = book.write_atomic(Category::LookLedger, "ledger", &trav, b"{}", Need::Agent).unwrap_err();
+        assert_eq!(terr.code, "path_not_allowed");
 
         let _ = std::fs::remove_dir_all(&base);
     }

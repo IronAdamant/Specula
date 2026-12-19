@@ -529,6 +529,36 @@ impl Tools {
         }
     }
 
+    /// Charges `bytes` against `session.auth.rate.disk_quota_mb`, returning a structured
+    /// `rate_limited` error if the quota would be exceeded.
+    pub(crate) fn charge_disk_bytes(&self, session: &SessionInfo, bytes: u64) -> Result<(), ToolOutput> {
+        if session.auth.rate.is_unlimited() || session.auth.rate.disk_quota_mb == 0 || bytes == 0 {
+            return Ok(());
+        }
+        let rl_key = session.auth.token_id.as_deref().unwrap_or(&session.id);
+        match self.ratelimit.charge_disk_bytes(rl_key, &session.auth.rate, bytes) {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                crate::inputguard::record_door_event(&specula_protocol::DoorEvent {
+                    kind: specula_protocol::DoorEventKind::RateLimited,
+                    peer_ip: None,
+                    token_id: session.auth.token_id.clone(),
+                    detail: e.message.clone(),
+                });
+                Err(ToolOutput::error(e.to_json().to_string()))
+            }
+        }
+    }
+
+    /// Records `bytes` written to disk or inserted into `ArtifactRegistry` against `disk_quota_mb`.
+    pub(crate) fn record_disk_bytes(&self, session: &SessionInfo, bytes: u64) {
+        if session.auth.rate.is_unlimited() || session.auth.rate.disk_quota_mb == 0 || bytes == 0 {
+            return;
+        }
+        let rl_key = session.auth.token_id.as_deref().unwrap_or(&session.id);
+        self.ratelimit.record_disk_bytes(rl_key, &session.auth.rate, bytes);
+    }
+
     /// Opaque read-only artifact registry for remote sessions (`artifact_read`).
     pub fn artifacts(&self) -> &crate::remote_hygiene::ArtifactRegistry {
         &self.artifacts
@@ -3252,6 +3282,32 @@ pub fn check_world_scope_args(session: &SessionInfo, tool: &str, args: &Json) ->
                 check(p)?;
             }
             if let Some(p) = args.get("parent").and_then(Json::as_str).filter(|p| p.starts_with('/')) {
+                check(p)?;
+            }
+        }
+        "anim_interact" => {
+            if let Some(p) = args.get("path").and_then(Json::as_str) {
+                check(p)?;
+            }
+            for field in ["entity", "target_entity", "mount_entity"] {
+                if let Some(p) = args.get(field).and_then(Json::as_str).filter(|p| p.starts_with('/')) {
+                    check(p)?;
+                }
+            }
+            if let Some(p) = args
+                .get("parent_socket")
+                .and_then(|ps| ps.get("target_entity"))
+                .and_then(Json::as_str)
+                .filter(|p| p.starts_with('/'))
+            {
+                check(p)?;
+            }
+        }
+        "anim_interact_clear" | "anim_check" => {
+            if let Some(p) = args.get("path").and_then(Json::as_str) {
+                check(p)?;
+            }
+            if let Some(p) = args.get("entity").and_then(Json::as_str).filter(|p| p.starts_with('/')) {
                 check(p)?;
             }
         }

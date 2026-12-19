@@ -90,6 +90,9 @@ fn run_target(dir: &Path) -> Option<(PathBuf, bool)> {
 /// Where module builds' targets go (set once at start; tests leave Cargo's default): the
 /// cache's folder, and the short one ([`short_targets_root`]).
 pub fn set_module_targets(dir: PathBuf, short: Option<PathBuf>) {
+    if let Some(s) = short.as_ref() {
+        specula_logic::build::set_short_target_root(s.clone());
+    }
     let _ = MODULE_TARGETS_DIR.set(dir);
     let _ = SHORT_TARGETS_DIR.set(short);
 }
@@ -866,6 +869,11 @@ fn build_expecting_in(root_dir: &Path, to_engine: &Sender<Request>, session: &Se
             None => module_target(&req.dir).unzip(),
         };
         req.target_dir = target;
+        if let Some(t) = req.target_dir.as_deref() {
+            if !specula_logic::build::no_links_in_path(t) {
+                return Err("module build target contains a symlink, junction, or reparse point".to_owned());
+            }
+        }
         let moved = moved.unwrap_or(false);
         req.check = bool_arg(args, "check")?.unwrap_or(false);
         req.fix = bool_arg(args, "fix")?.unwrap_or(false);
@@ -888,6 +896,7 @@ fn build_expecting_in(root_dir: &Path, to_engine: &Sender<Request>, session: &Se
     // (specula_logic::build::building), and the stamps show any other write, so the sources
     // digested are the sources compiled (a swap put back before the second digest hashes the same).
     let _held = specula_logic::build::hold(&req.dir);
+    let _held_target = req.target_dir.as_deref().map(specula_logic::build::hold);
     let before = specula_logic::digest::module_snapshot(&req.dir);
     let digest = before.as_ref().map(|(d, _)| d.clone()).map_err(Clone::clone);
     // The start-up build (`--run`) builds only what an owner or lead last built: the module's
@@ -956,11 +965,19 @@ fn build_expecting_in(root_dir: &Path, to_engine: &Sender<Request>, session: &Se
             ]),
         );
     } else if let Some(short) = &report.short_target_dir {
+        let _short_pin = crate::disk::book().pin_module_target(short);
+        touch_module_used(short);
+        if report.ok {
+            let (n, b) = drop_stale(short);
+            if n > 0 {
+                out.set("stale_dropped", Json::obj([("entries", Json::from(n)), ("mb", Json::from((b as f64 / 1048576.0 * 10.0).round() / 10.0))]));
+            }
+        }
         out.set(
             "build_dir",
             Json::obj([
                 ("path", Json::from(short.display().to_string())),
-                ("why", Json::from("the module target path would push rustc's linker-arguments file past the 259-character Windows linker limit, so Cargo built into a short deterministic folder under the system temp directory")),
+                ("why", Json::from("the module target path would push rustc's linker-arguments file past the 259-character Windows linker limit, so Cargo built into a short folder under the operator's Category::Modules cache")),
             ]),
         );
     }

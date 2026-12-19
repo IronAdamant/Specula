@@ -223,6 +223,20 @@ impl<S: Read + Write> TlsStream<S> {
         config: &TlsClientConfig,
         deadline: Option<std::time::Instant>,
     ) -> Result<TlsStream<S>, TlsError> {
+        if !config.accept_invalid_certs_for_test {
+            let valid_name = config
+                .server_name
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty() && !s.contains('\0'));
+            if !valid_name {
+                return Err(TlsError {
+                    code: "invalid_config",
+                    message: "TLS client requires a non-empty server_name for hostname verification unless accept_invalid_certs_for_test is true".into(),
+                    os_code: None,
+                });
+            }
+        }
         #[cfg(windows)]
         {
             let inner = windows::SchannelStream::connect_client(stream, config, deadline)?;
@@ -1338,6 +1352,19 @@ mod windows {
             config: &TlsClientConfig,
             deadline: Option<Instant>,
         ) -> Result<SchannelStream<S>, TlsError> {
+            if !config.accept_invalid_certs_for_test
+                && config
+                    .server_name
+                    .as_deref()
+                    .map(str::trim)
+                    .is_none_or(|s| s.is_empty() || s.contains('\0'))
+            {
+                return Err(TlsError {
+                    code: "invalid_config",
+                    message: "SChannel client requires server_name when certificate validation is enabled".into(),
+                    os_code: None,
+                });
+            }
             let a = api()?;
             let creds = ClientCreds::new(config)?;
             let mut ctx_guard = CtxGuard::new(a);
@@ -2121,6 +2148,33 @@ mod tests {
         .expect("untrusted self-signed cert must be rejected when validation is enabled");
         assert_eq!(err.code, "handshake_failed");
         let _ = server.join();
+    }
+
+    #[test]
+    fn connect_client_requires_server_name_unless_invalid_certs_allowed() {
+        let cursor = std::io::Cursor::new(Vec::<u8>::new());
+        let err = TlsStream::connect_client(
+            cursor,
+            &TlsClientConfig {
+                server_name: None,
+                accept_invalid_certs_for_test: false,
+            },
+        )
+        .err()
+        .expect("missing server_name must fail closed");
+        assert_eq!(err.code, "invalid_config");
+
+        let cursor2 = std::io::Cursor::new(Vec::<u8>::new());
+        let err2 = TlsStream::connect_client(
+            cursor2,
+            &TlsClientConfig {
+                server_name: Some("   ".into()),
+                accept_invalid_certs_for_test: false,
+            },
+        )
+        .err()
+        .expect("blank server_name must fail closed");
+        assert_eq!(err2.code, "invalid_config");
     }
 
     #[cfg(windows)]

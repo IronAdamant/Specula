@@ -1029,7 +1029,8 @@ pub fn access(tool: &str) -> Option<Access> {
         "exemplar_take" => World("project"),
         "shader_schema" | "shader_list" | "shader_check" => ReadOnly,
         "shader_reload" => World("project"),
-        "asset_audit" | "asset_sight" => ReadOnly,
+        "asset_audit" => ReadOnly,
+        "asset_sight" => Open("renders multi-view asset images and writes PNG + JSON files into captures; nothing shared in the world changes"),
         "asset_export_ir" => World("project"),
         // Look Ledger (docs/design/LIVING_CHARACTERS_FOUNDATIONS.md §1.2): reads, attributed
         // pin/tag/note, optional atomic Rule::Project recipe commit, and lead-gated purge.

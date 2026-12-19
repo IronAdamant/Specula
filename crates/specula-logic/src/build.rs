@@ -62,7 +62,15 @@ impl BuildRequest {
     pub fn new(dir: impl Into<PathBuf>) -> BuildRequest {
         let dir = dir.into();
         let roots = vec![workspace_root(&dir)];
-        BuildRequest { dir, release: false, check: false, fix: false, timeout: Duration::from_secs(300), roots, target_dir: None }
+        BuildRequest {
+            dir,
+            release: false,
+            check: false,
+            fix: false,
+            timeout: Duration::from_secs(300),
+            roots,
+            target_dir: None,
+        }
     }
 
     fn key(&self) -> (PathBuf, bool, bool, bool) {
@@ -83,7 +91,7 @@ pub struct BuildReport {
     /// With `sdk_differs`: structured version and file mismatch details.
     pub sdk_mismatch: Option<crate::sdk_source::SdkMismatch>,
     /// When the Windows 259-character linker path fallback redirected Cargo's `--target-dir` to a
-    /// short deterministic folder under `std::env::temp_dir()`.
+    /// short deterministic folder under the operator's `Category::Modules` cache root.
     pub short_target_dir: Option<PathBuf>,
     /// The package's library target name.
     pub package: Option<String>,
@@ -760,25 +768,121 @@ pub fn package_name(dir: &Path) -> String {
     dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "module".to_owned())
 }
 
-/// Deterministic short Cargo target root (`<temp_root>/sp/<hash12>`) used on Windows when a
+static SHORT_TARGET_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_SHORT_TARGET_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Registers the engine's operator-owned short `Category::Modules` root for Windows deep-path
+/// Cargo target redirection (set once at startup by `specula::logic::tools::set_module_targets`).
+pub fn set_short_target_root(dir: PathBuf) {
+    let _ = SHORT_TARGET_ROOT.set(dir);
+}
+
+/// Per-user operator root for short Windows module build targets (`Specula\b` under the user's
+/// local application-data folder), matching `specula::logic::tools::operator_targets_root`.
+/// Never falls back to raw shared `%TEMP%\sp\`.
+pub fn default_short_target_root() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(p) = TEST_SHORT_TARGET_ROOT.with(|c| c.borrow().clone()) {
+        return Some(p);
+    }
+    if let Some(p) = SHORT_TARGET_ROOT.get() {
+        return Some(p.clone());
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let local = std::env::var(concat!("LOCAL", "APP", "DATA"))
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())?;
+    Some(PathBuf::from(local).join("Specula").join("b"))
+}
+
+fn is_link_meta(m: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
+
+/// Returns `true` iff every existing path component from `root` down through `rel` (including
+/// `root` itself) is a real directory/file with no symlink, junction, or reparse point.
+pub fn no_links_below(root: &Path, rel: &Path) -> bool {
+    if let Ok(m) = std::fs::symlink_metadata(root) {
+        if is_link_meta(&m) {
+            return false;
+        }
+    }
+    let mut at = root.to_path_buf();
+    for c in rel.components() {
+        match c {
+            std::path::Component::Normal(part) => {
+                at.push(part);
+                match std::fs::symlink_metadata(&at) {
+                    Ok(m) if is_link_meta(&m) => return false,
+                    Ok(_) => {}
+                    Err(_) => return true,
+                }
+            }
+            std::path::Component::ParentDir => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Validates that no existing component of `path` (from its prefix/root down to the leaf) is a
+/// symlink, junction, or reparse point, and that `path` contains no `..` components.
+pub fn no_links_in_path(path: &Path) -> bool {
+    let mut at = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::ParentDir => return false,
+            std::path::Component::Prefix(p) => at.push(p.as_os_str()),
+            std::path::Component::RootDir => at.push(std::path::MAIN_SEPARATOR_STR),
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => {
+                at.push(part);
+                match std::fs::symlink_metadata(&at) {
+                    Ok(m) if is_link_meta(&m) => return false,
+                    Ok(_) => {}
+                    Err(_) => return true,
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Deterministic short Cargo target root (`<short_root>/m-<hash12>`) used on Windows when a
 /// module's target directory would push rustc's `linker-arguments` file past [`LINKER_PATH_MAX`].
-pub fn short_temp_target(temp_root: &Path, canon_dir: &Path, basis: &Path) -> PathBuf {
+/// Placed directly under an operator-owned `Category::Modules` cache root (never shared `%TEMP%\sp\`).
+pub fn short_temp_target(short_root: &Path, canon_dir: &Path, basis: &Path) -> PathBuf {
     let key = format!("{}\0{}", canon_dir.to_string_lossy(), basis.to_string_lossy());
     let hash = specula_core::hash::hash_str(&key) & 0xffff_ffff_ffff;
-    fix::canonical(temp_root).join("sp").join(format!("{hash:012x}"))
+    fix::canonical(short_root).join(format!("m-{hash:012x}"))
 }
 
 /// Picks the effective Cargo `--target-dir` for `req`. When `limited` (Windows) and the effective
 /// target directory would place rustc's `linker-arguments` file past [`LINKER_PATH_MAX`], falls
-/// back to [`short_temp_target`] under `temp_root` if that short root fits within
-/// [`LINKER_PATH_MAX`]. Returns `(effective_target_dir, shortened_from)`. When even the short
-/// root would exceed [`LINKER_PATH_MAX`], leaves the target unchanged so Cargo reports a
-/// structured `build_path_too_long` diagnostic.
+/// back to [`short_temp_target`] under `short_root` if `short_root` is provided and fits within
+/// [`LINKER_PATH_MAX`]. Returns `(effective_target_dir, shortened_from)`. When `short_root` is
+/// `None` or even the short root would exceed [`LINKER_PATH_MAX`], leaves the target unchanged so
+/// Cargo reports a structured `build_path_too_long` diagnostic.
 pub fn resolve_target_dir(
     req: &BuildRequest,
     workspace: &Path,
     package: &str,
-    temp_root: &Path,
+    short_root: Option<&Path>,
     env_target: Option<&Path>,
     limited: bool,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
@@ -790,7 +894,10 @@ pub fn resolve_target_dir(
     if !limited || link_arguments_chars(&effective, package) <= LINKER_PATH_MAX {
         return (req.target_dir.clone(), None);
     }
-    let short = short_temp_target(temp_root, &fix::canonical(&req.dir), &effective);
+    let Some(short_root) = short_root else {
+        return (req.target_dir.clone(), None);
+    };
+    let short = short_temp_target(short_root, &fix::canonical(&req.dir), &effective);
     if link_arguments_chars(&short, package) <= LINKER_PATH_MAX {
         (Some(short), Some(effective))
     } else {
@@ -1014,26 +1121,67 @@ fn cargo_once(req: &BuildRequest) -> BuildReport {
         args.push("--release".into());
     }
     let env_target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
-    let temp_root = std::env::temp_dir();
+    let short_root = default_short_target_root();
     let (effective_target, shortened_from) = resolve_target_dir(
         req,
         &root,
         &package_name(&req.dir),
-        &temp_root,
+        short_root.as_deref(),
         env_target.as_deref(),
         cfg!(windows),
     );
-    let short_target_dir = if let (Some(short), Some(orig)) = (&effective_target, &shortened_from) {
-        let module_s = req.dir.display().to_string();
-        let orig_s = orig.display().to_string();
-        let short_s = short.display().to_string();
+    // Validate that the effective target directory contains no symlinks/junctions/reparse points
+    // before Cargo runs, and when shortened into the operator's `Category::Modules` cache, create
+    // it through the disk budget and hold it under `build::hold` for the duration of Cargo.
+    if let Some(t) = &effective_target {
+        let link_ok = match (&shortened_from, &short_root) {
+            (Some(_), Some(sr)) => {
+                let canon_sr = fix::canonical(sr);
+                let rel = t.strip_prefix(&canon_sr).unwrap_or(t);
+                no_links_in_path(&canon_sr) && no_links_below(&canon_sr, rel)
+            }
+            _ => no_links_in_path(t),
+        };
+        if !link_ok {
+            return BuildReport {
+                error: Some((
+                    "target_symlink",
+                    "refusing to build into a target directory containing a symlink, junction, or reparse point".into(),
+                )),
+                root: root.clone(),
+                ..BuildReport::default()
+            };
+        }
+    }
+    let mut _held_short_target: Option<Building> = None;
+    let short_target_dir = if let (Some(short), Some(_orig)) = (&effective_target, &shortened_from) {
+        if let Err(e) = crate::disk::make_dir(crate::disk::Kind::Modules, short) {
+            return BuildReport {
+                error: Some(("target_dir_failed", format!("cannot prepare short module target dir: {e}"))),
+                root: root.clone(),
+                ..BuildReport::default()
+            };
+        }
+        // Re-verify after creation to narrow TOCTOU races.
+        if !no_links_in_path(short) {
+            return BuildReport {
+                error: Some((
+                    "target_symlink",
+                    "refusing to build into a target directory containing a symlink, junction, or reparse point".into(),
+                )),
+                root: root.clone(),
+                ..BuildReport::default()
+            };
+        }
+        _held_short_target = Some(hold(short));
+        let module_leaf = req.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let target_leaf = short.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         specula_core::trace_event!(
             &TRACE,
             Info,
             "logic.build_target_shortened",
-            module = module_s.as_str(),
-            original_target = orig_s.as_str(),
-            short_target = short_s.as_str(),
+            module = module_leaf.as_str(),
+            target_id = target_leaf.as_str(),
             limit = LINKER_PATH_MAX as u64,
         );
         Some(short.clone())
@@ -1051,9 +1199,26 @@ fn cargo_once(req: &BuildRequest) -> BuildReport {
         args.push(format!("profile.{profile}.panic=\"unwind\""));
     }
     let program = cargo_program();
+    // Avoid leaking raw host temp/operator cache paths in `BuildReport.command`.
+    let display_args: Vec<String> = {
+        let mut out = Vec::with_capacity(args.len());
+        let mut redact_next = false;
+        for a in &args {
+            if redact_next {
+                out.push("<short-target>".to_owned());
+                redact_next = false;
+            } else if a == "--target-dir" && short_target_dir.is_some() {
+                out.push(a.clone());
+                redact_next = true;
+            } else {
+                out.push(a.clone());
+            }
+        }
+        out
+    };
     let mut report = BuildReport {
         short_target_dir,
-        command: format!("{} {}", program.display(), args.join(" ")),
+        command: format!("{} {}", program.display(), display_args.join(" ")),
         root: root.clone(),
         ..BuildReport::default()
     };
@@ -1661,43 +1826,58 @@ extern \"system\" { fn GetAsyncKeyState(k: i32) -> i16; }
 
         // Shallow workspace: no redirection.
         let req_shallow = BuildRequest { target_dir: None, ..BuildRequest::new(&module) };
-        let (target, from) = resolve_target_dir(&req_shallow, &shallow_ws, "gate", &temp, None, true);
+        let (target, from) = resolve_target_dir(&req_shallow, &shallow_ws, "gate", Some(&temp), None, true);
         assert_eq!(target, None);
         assert_eq!(from, None);
 
-        // Deep workspace on Windows (limited = true): redirects to <temp>/sp/<hash12>.
+        // Deep workspace on Windows (limited = true): redirects to <short_root>/m-<hash12>.
         let req_deep = BuildRequest { target_dir: None, ..BuildRequest::new(&module) };
-        let (target, from) = resolve_target_dir(&req_deep, &deep_ws, "gate", &temp, None, true);
+        let (target, from) = resolve_target_dir(&req_deep, &deep_ws, "gate", Some(&temp), None, true);
         let short = target.expect("shortened target");
         assert_eq!(from, Some(deep_ws.join("target")));
-        assert!(short.starts_with(temp.join("sp")), "{}", short.display());
+        assert!(short.starts_with(&temp), "{}", short.display());
         let leaf = short.file_name().unwrap().to_string_lossy();
-        assert_eq!(leaf.len(), 12, "{leaf}");
-        assert!(leaf.bytes().all(|b| b.is_ascii_hexdigit()), "{leaf}");
+        assert!(leaf.starts_with("m-") && leaf.len() == 14, "{leaf}");
+        assert!(leaf[2..].bytes().all(|b| b.is_ascii_hexdigit()), "{leaf}");
         assert!(link_arguments_chars(&short, "gate") <= LINKER_PATH_MAX);
         // Deterministic across repeated calls, distinct for different modules.
-        assert_eq!(resolve_target_dir(&req_deep, &deep_ws, "gate", &temp, None, true).0, Some(short.clone()));
+        assert_eq!(resolve_target_dir(&req_deep, &deep_ws, "gate", Some(&temp), None, true).0, Some(short.clone()));
         let other = BuildRequest { target_dir: None, ..BuildRequest::new(at(&["other", "modules", "gate"])) };
-        assert_ne!(resolve_target_dir(&other, &deep_ws, "gate", &temp, None, true).0, Some(short.clone()));
+        assert_ne!(resolve_target_dir(&other, &deep_ws, "gate", Some(&temp), None, true).0, Some(short.clone()));
 
-        // Deep explicit target_dir on Windows: also redirects to short temp root.
+        // Without an operator short_root, never redirect to raw shared %TEMP%\sp\.
+        let (target_none, from_none) = resolve_target_dir(&req_deep, &deep_ws, "gate", None, None, true);
+        assert_eq!(target_none, None);
+        assert_eq!(from_none, None);
+
+        // Deep explicit target_dir on Windows: also redirects to short operator root.
         let deep_cache = deep_ws.join(".specula-cache").join("modules").join("gate-01234567");
         let req_cache = BuildRequest { target_dir: Some(deep_cache.clone()), ..BuildRequest::new(&module) };
-        let (target, from) = resolve_target_dir(&req_cache, &deep_ws, "gate", &temp, None, true);
-        assert!(target.as_ref().is_some_and(|t| t.starts_with(temp.join("sp")) && link_arguments_chars(t, "gate") <= LINKER_PATH_MAX));
+        let (target, from) = resolve_target_dir(&req_cache, &deep_ws, "gate", Some(&temp), None, true);
+        assert!(target.as_ref().is_some_and(|t| t.starts_with(&temp) && link_arguments_chars(t, "gate") <= LINKER_PATH_MAX));
         assert_eq!(from, Some(deep_cache.clone()));
 
         // Non-Windows parity (limited = false): never redirects.
-        let (target, from) = resolve_target_dir(&req_cache, &deep_ws, "gate", &temp, None, false);
+        let (target, from) = resolve_target_dir(&req_cache, &deep_ws, "gate", Some(&temp), None, false);
         assert_eq!(target, Some(deep_cache.clone()));
         assert_eq!(from, None);
 
-        // If even temp_root is too deep (> 259 chars after /sp/<hash12>), do not redirect so
+        // If even short_root is too deep (> 259 chars after /m-<hash12>), do not redirect so
         // Cargo surfaces `build_path_too_long`.
         let impossible_temp = at(&[&"t".repeat(200)]);
-        let (target, from) = resolve_target_dir(&req_cache, &deep_ws, "gate", &impossible_temp, None, true);
+        let (target, from) = resolve_target_dir(&req_cache, &deep_ws, "gate", Some(&impossible_temp), None, true);
         assert_eq!(target, Some(deep_cache));
         assert_eq!(from, None);
+    }
+
+    #[test]
+    fn no_links_below_rejects_parent_dir_traversal() {
+        let base = fix::canonical(&std::env::temp_dir()).join(format!("sp-nolinks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(no_links_below(&base, Path::new("m-0123456789ab")));
+        assert!(!no_links_below(&base, Path::new("../escape")));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -1737,11 +1917,14 @@ extern \"system\" { fn GetAsyncKeyState(k: i32) -> i16; }
 
         let deep_target = project.join(".specula-cache").join("modules").join("deepmod-01234567");
         assert!(link_arguments_chars(&deep_target, "deepmod") > LINKER_PATH_MAX);
+        let short_root = fix::canonical(&std::env::temp_dir()).join(format!("sp-s-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&short_root);
         let mut req = BuildRequest::new(&mod_dir);
         req.roots = vec![project.clone()];
         req.target_dir = Some(deep_target);
-
+        TEST_SHORT_TARGET_ROOT.with(|c| *c.borrow_mut() = Some(short_root.clone()));
         let report = run_cargo(&req);
+        TEST_SHORT_TARGET_ROOT.with(|c| *c.borrow_mut() = None);
         assert!(report.ok, "deep module build failed: {:?} {:?}", report.error, report.stderr_tail);
         let lib = report.library.as_ref().expect("built cdylib");
         assert!(lib.is_file(), "library missing at {}", lib.display());
@@ -1749,8 +1932,19 @@ extern \"system\" { fn GetAsyncKeyState(k: i32) -> i16; }
             let short = report.short_target_dir.as_ref().expect("Windows deep build must use short_target_dir");
             assert!(link_arguments_chars(short, "deepmod") <= LINKER_PATH_MAX);
             assert!(fix::canonical(lib).starts_with(fix::canonical(short)), "{} not under {}", lib.display(), short.display());
+            assert!(
+                report.command.contains("--target-dir <short-target>"),
+                "BuildReport.command must scrub raw short target path, got: {}",
+                report.command
+            );
+            assert!(
+                !report.command.contains(&short.to_string_lossy().to_string()),
+                "BuildReport.command leaked raw short target path: {}",
+                report.command
+            );
             let _ = std::fs::remove_dir_all(short);
         }
+        let _ = std::fs::remove_dir_all(&short_root);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

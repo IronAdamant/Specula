@@ -698,6 +698,17 @@ fn roles_written(r: &Resolved) -> BTreeMap<String, String> {
     seen.0.into_inner()
 }
 
+fn is_windows_reserved_stem(id: &str) -> bool {
+    let stem = id.split('.').next().unwrap_or(id);
+    let lower = stem.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "con" | "prn" | "aux" | "nul"
+            | "com1" | "com2" | "com3" | "com4" | "com5" | "com6" | "com7" | "com8" | "com9"
+            | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5" | "lpt6" | "lpt7" | "lpt8" | "lpt9"
+    )
+}
+
 /// Builds a starter `assets/characters/<dna_id>.dna.json` from a `biped` exemplar specimen
 /// (at `seed`, or the kind's mean when `None`), stamped with its OS SHA-256 `identity_hash`.
 fn dna_from_exemplar(
@@ -711,6 +722,11 @@ fn dna_from_exemplar(
             specula_studio::dna::MAX_ID_LEN
         ));
     }
+    if is_windows_reserved_stem(dna_id) {
+        return Err(format!("'create_dna' cannot use reserved Windows device name '{dna_id}'"));
+    }
+    let path = format!("assets/characters/{dna_id}.dna.json");
+    crate::project::check_path(&path).map_err(|e| e.message)?;
     let r = entry.resolved().map_err(|e| format!("the library's {} does not resolve: {e}", entry.path))?;
     if r.plan.name() != "biped" {
         return Err(format!(
@@ -726,7 +742,6 @@ fn dna_from_exemplar(
     if let Ok(hash) = crate::project_kinds::dna_identity_hash(&dna) {
         dna.identity_hash = Some(hash);
     }
-    let path = format!("assets/characters/{dna_id}.dna.json");
     let body = dna.to_json().to_pretty() + "\n";
     Ok((path, dna, body))
 }
@@ -762,6 +777,18 @@ fn take_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOu
         if check.is_error {
             let (roles, origin) = entry.resolved().map(|r| (roles_written(&r), r.stream_key().to_string())).unwrap_or_default();
             return Ok(with_roles_fix(tools, session, check, &roles, &as_name, &origin));
+        }
+        // Also dry-run `project_write` on `dna_path` so path checks, claims, and version checks
+        // run consistently on both files before atomic `CommitFiles`.
+        let dna_dry = Json::obj([
+            ("path", Json::from(dna_path.as_str())),
+            ("text", Json::from(dna_body.as_str())),
+            ("expect_version", Json::from(0u64)),
+            ("dry_run", Json::from(true)),
+        ]);
+        let dna_check = crate::project_tools::call(tools, session, "project_write", &dna_dry);
+        if dna_check.is_error {
+            return Ok(dna_check);
         }
         let dna_problems = crate::project_kinds::validate(&dna_path, crate::project::FileKind::CharacterDna, &dna_body, None, &[]);
         if dna_problems.iter().any(crate::project_kinds::Problem::is_error) {

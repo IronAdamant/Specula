@@ -142,16 +142,64 @@ pub fn write_into(project: &Path) -> Result<Vec<&'static str>, WriteRefused> {
     Ok(FILES.iter().map(|f| f.path).collect())
 }
 
+/// Maximum directory nesting depth scanned under an SDK folder (guards against symlink/tree DoS).
+const MAX_SCAN_DEPTH: usize = 16;
+/// Maximum entries scanned under an SDK folder before failing closed with a stray sentinel.
+const MAX_SCAN_ENTRIES: usize = 1024;
+
+fn is_link_meta(m: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
+
 /// Every file under `dir`, below `project`, with `/`; a `target` folder is build output and is
-/// left out.
+/// left out. Symlinks/reparse points are never followed and are recorded as strays (fail-closed);
+/// recursion depth and total entries are strictly bounded.
 fn files_under(project: &Path, dir: &str, out: &mut Vec<String>) {
+    let root_path = project.join(dir);
+    if let Ok(m) = std::fs::symlink_metadata(&root_path) {
+        if is_link_meta(&m) {
+            out.push(format!("{dir} (symlink)"));
+            return;
+        }
+    }
+    let mut visited = 0usize;
+    files_under_bounded(project, dir, 0, &mut visited, out);
+}
+
+fn files_under_bounded(project: &Path, dir: &str, depth: usize, visited: &mut usize, out: &mut Vec<String>) {
+    if depth > MAX_SCAN_DEPTH {
+        out.push(format!("{dir} (exceeds max scan depth {MAX_SCAN_DEPTH})"));
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(project.join(dir)) else { return };
     for entry in entries.flatten() {
+        *visited += 1;
+        if *visited > MAX_SCAN_ENTRIES {
+            out.push(format!("{dir} (exceeds max scan entries {MAX_SCAN_ENTRIES})"));
+            return;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         let below = format!("{dir}/{name}");
-        if entry.path().is_dir() {
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            out.push(below);
+            continue;
+        };
+        if is_link_meta(&meta) {
+            // Never follow symlinks/junctions; report as a stray so write_into / is_the_engines fail closed.
+            out.push(below);
+            continue;
+        }
+        if meta.is_dir() {
             if name != "target" {
-                files_under(project, &below, out);
+                files_under_bounded(project, &below, depth + 1, visited, out);
             }
         } else {
             out.push(below);
@@ -368,6 +416,24 @@ mod tests {
             Err(e) => println!("skipped: no cargo to build with ({e})"),
             Ok(out) => assert!(out.status.success(), "the SDK as written does not build:\n{}", String::from_utf8_lossy(&out.stderr)),
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn files_under_caps_depth_and_fails_closed_on_deep_trees() {
+        let dir = scratch("deep");
+        let mut p = dir.join("crates/specula-sdk");
+        for i in 0..=MAX_SCAN_DEPTH + 2 {
+            p = p.join(format!("d{i}"));
+        }
+        std::fs::create_dir_all(&p).unwrap();
+        let mut found = Vec::new();
+        files_under(&dir, "crates/specula-sdk", &mut found);
+        assert!(
+            found.iter().any(|s| s.contains("exceeds max scan depth")),
+            "expected depth cap sentinel, got: {found:?}"
+        );
+        assert!(matches!(write_into(&dir), Err(WriteRefused::OtherFiles(_))));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

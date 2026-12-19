@@ -93,6 +93,59 @@ fn private_marker(line: &[u8], citations: bool) -> Option<&'static str> {
                 return Some("a session id");
             }
         }
+        // spc_<12-hex-id>_<secret> bearer token
+        if word_at(line, i, "spc_") && (i == 0 || !(line[i - 1].is_ascii_alphanumeric() || line[i - 1] == b'_')) {
+            let after = &line[i + 4..];
+            if after.len() >= 12 + 1 + 16
+                && after[..12].iter().all(|&b| is_hex(b))
+                && after[12] == b'_'
+                && after[13..13 + 16].iter().all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Some("a Specula bearer token (spc_)");
+            }
+        }
+        // Windows UNC path (\\host\share or JSON/Rust-escaped \\\\host\\\\share), excluding \\?\
+        // and \\.\ and generic doc/test placeholders (`\\host\share`, `\\localhost\...`).
+        let unc_boundary = i == 0
+            || matches!(
+                line[i - 1],
+                b' ' | b'\t' | b'"' | b'\'' | b'`' | b'(' | b'[' | b'{' | b'=' | b',' | b';'
+            );
+        if unc_boundary && line[i] == b'\\' && i + 1 < n && line[i + 1] == b'\\' {
+            let in_non_raw_quote = i > 0 && line[i - 1] == b'"' && !(i >= 2 && line[i - 2] == b'r');
+            let four_slashes = i + 3 < n && line[i + 2] == b'\\' && line[i + 3] == b'\\';
+            if !in_non_raw_quote || four_slashes {
+                let mut j = if four_slashes { i + 4 } else { i + 2 };
+                let host_start = j;
+                while j < n && (line[j].is_ascii_alphanumeric() || matches!(line[j], b'.' | b'-' | b'_')) {
+                    j += 1;
+                }
+                let host = &line[host_start..j];
+                if host.len() >= 2 && host[0].is_ascii_alphanumeric() && j < n && line[j] == b'\\' {
+                    let mut k = j + 1;
+                    if k < n && line[k] == b'\\' {
+                        k += 1;
+                    }
+                    let share_start = k;
+                    while k < n && (line[k].is_ascii_alphanumeric() || matches!(line[k], b'$' | b'-' | b'_')) {
+                        k += 1;
+                    }
+                    let share = &line[share_start..k];
+                    let doc_placeholder = host.eq_ignore_ascii_case(b"localhost")
+                        || (share.eq_ignore_ascii_case(b"share")
+                            && (host.eq_ignore_ascii_case(b"host")
+                                || host.eq_ignore_ascii_case(b"server")
+                                || host.eq_ignore_ascii_case(b"evil")
+                                || host.eq_ignore_ascii_case(b"attacker")
+                                || host.eq_ignore_ascii_case(b"attacker-smb")
+                                || host.eq_ignore_ascii_case(b"fileserver")
+                                || host.eq_ignore_ascii_case(b"nohost")));
+                    if share.len() >= 2 && share[0].is_ascii_alphanumeric() && !doc_placeholder {
+                        return Some("a Windows UNC path");
+                    }
+                }
+            }
+        }
         // a UUID (8-4-4-4-12 hex), the shape of session and project folder ids
         if i + 36 <= n && (i == 0 || !is_hex(line[i - 1])) {
             let u = &line[i..i + 36];
@@ -107,7 +160,7 @@ fn private_marker(line: &[u8], citations: bool) -> Option<&'static str> {
 
 #[test]
 fn the_marker_finds_what_it_should() {
-    let bad: [&[u8]; 8] = [
+    let bad: [&[u8]; 10] = [
         br#""file": "C:\\Users\\someone\\x""#,
         br"D:/Users/someone/x",
         br"see /home/someone/project",
@@ -116,6 +169,8 @@ fn the_marker_finds_what_it_should() {
         concat!("Temp\\", "claude\\X--folder").as_bytes(),
         concat!("ses", "sion_0123456789ABCDEFabcd").as_bytes(),
         concat!("12345678-90ab-cdef-1234-", "567890abcdef").as_bytes(),
+        concat!("spc_", "0123456789ab_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcde").as_bytes(),
+        br"\\corp-nas\secrets\tokens.json",
     ];
     for b in bad {
         assert!(private_marker(b, false).is_some(), "missed: {}", String::from_utf8_lossy(b));
@@ -213,4 +268,22 @@ fn taste_history_is_never_tracked() {
     let tracked = String::from_utf8_lossy(&tracked);
     let leaked: Vec<&str> = tracked.lines().filter(|l| l.starts_with("taste/") || l.contains("/assets/taste/") || l.starts_with("assets/taste/")).collect();
     assert!(leaked.is_empty(), "taste history is tracked: {leaked:?}");
+}
+
+#[test]
+fn look_ledger_is_never_tracked() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = match Command::new("git").arg("-C").arg(&root).args(["ls-files"]).output() {
+        Ok(o) if o.status.success() => o.stdout,
+        _ => {
+            println!("skipping: git is not available here");
+            return;
+        }
+    };
+    let tracked = String::from_utf8_lossy(&out).replace('\\', "/");
+    let leaked: Vec<&str> = tracked
+        .lines()
+        .filter(|l| l.starts_with(".specula/look_ledger/") || l.contains("/.specula/look_ledger/"))
+        .collect();
+    assert!(leaked.is_empty(), "look ledger entries must never be tracked: {leaked:?}");
 }

@@ -15,8 +15,23 @@ use specula_core::Json;
 use specula_protocol::{AuthError, Authenticator, Capabilities, RateLimits, SessionAuth};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Safe default per-token rate limits applied when individual fields are omitted inside a
+/// `"rate": { ... }` object (prevents partial overrides from silently granting unlimited quotas).
+pub const DEFAULT_REMOTE_RATE: RateLimits = RateLimits {
+    calls_per_sec: 30,
+    max_in_flight: 8,
+    bytes_per_min: 16 * 1024 * 1024,
+    captures_per_min: 60,
+    write_ops_per_min: 300,
+    disk_quota_mb: 256,
+};
+
+/// Filesystem mtime grace window: if a file was modified within this window, verify bytes
+/// out-of-lock even when `(len, mtime)` matches so same-tick, same-length edits are caught.
+const COARSE_MTIME_WINDOW: Duration = Duration::from_millis(50);
 
 /// On-disk JSON format identifier.
 pub const TOKENS_FORMAT: &str = "specula.tokens.v1";
@@ -312,17 +327,22 @@ pub fn format_tokens_doc(records: &[TokenRecord]) -> String {
     .to_pretty()
 }
 
+type FileStamp = (u64, Option<SystemTime>);
+
 struct StoreInner {
-    path: Option<PathBuf>,
+    last_stamp: Option<FileStamp>,
     last_bytes: Option<Vec<u8>>,
     records: Vec<TokenRecord>,
 }
 
 /// Hot-reloading token store implementing [`specula_protocol::Authenticator`].
 ///
-/// Runs strictly on protocol connection threads (never on the engine thread).
+/// Runs strictly on protocol connection threads (never on the engine thread). Uses a [`RwLock`]
+/// with `(len, mtime)` gating and out-of-lock disk reads so concurrent requests never contend on
+/// a global mutex.
 pub struct TokenStore {
-    inner: Mutex<StoreInner>,
+    path: Option<PathBuf>,
+    inner: RwLock<StoreInner>,
     remote_mode: bool,
     allow_remote_owner: bool,
 }
@@ -330,10 +350,11 @@ pub struct TokenStore {
 impl TokenStore {
     /// Opens and validates a `specula.tokens.v1` JSON file on disk.
     pub fn open(path: PathBuf, remote_mode: bool, allow_remote_owner: bool) -> Result<TokenStore, String> {
-        let (records, bytes) = read_tokens_file(&path)?;
+        let (records, bytes, stamp) = read_tokens_file(&path)?;
         Ok(TokenStore {
-            inner: Mutex::new(StoreInner {
-                path: Some(path),
+            path: Some(path),
+            inner: RwLock::new(StoreInner {
+                last_stamp: Some(stamp),
                 last_bytes: Some(bytes),
                 records,
             }),
@@ -345,95 +366,140 @@ impl TokenStore {
     /// In-memory store for deterministic tests.
     pub fn from_records(records: Vec<TokenRecord>, remote_mode: bool, allow_remote_owner: bool) -> TokenStore {
         TokenStore {
-            inner: Mutex::new(StoreInner { path: None, last_bytes: None, records }),
+            path: None,
+            inner: RwLock::new(StoreInner {
+                last_stamp: None,
+                last_bytes: None,
+                records,
+            }),
             remote_mode,
             allow_remote_owner,
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, StoreInner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    fn read(&self) -> RwLockReadGuard<'_, StoreInner> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Atomically reloads the token file when its content changes on disk.
+    fn write(&self) -> RwLockWriteGuard<'_, StoreInner> {
+        self.inner.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn fail_closed(&self, why: String) {
+        let mut inner = self.write();
+        if !inner.records.is_empty() || inner.last_bytes.is_some() {
+            specula_core::trace_event!(
+                &crate::trace_sink::ENGINE,
+                Warn,
+                "tokens.reload_failed_closed",
+                why = why.as_str()
+            );
+        }
+        inner.records.clear();
+        inner.last_bytes = None;
+        inner.last_stamp = None;
+    }
+
+    /// Atomically reloads the token file when its `(len, mtime)` changes on disk.
     ///
-    /// Runs strictly on protocol connection threads during `authenticate`. Transient Windows
-    /// sharing/access errors (e.g. concurrent atomic rename on NTFS) are retried briefly before
-    /// failing closed so live sessions are never spuriously evicted by a token CLI edit.
-    /// Fails closed (clears the active table and emits a trace warning) if the file disappears,
-    /// remains unreadable, exceeds the size cap, or fails JSON/record validation so revoked tokens
-    /// can never survive a broken or deleted token file.
-    fn reload_if_changed(&self, inner: &mut StoreInner) {
-        let Some(path) = inner.path.as_deref() else { return };
-        let fail_closed = |inner: &mut StoreInner, why: String| {
-            if !inner.records.is_empty() || inner.last_bytes.is_some() {
-                specula_core::trace_event!(
-                    &crate::trace_sink::ENGINE,
-                    Warn,
-                    "tokens.reload_failed_closed",
-                    why = why.as_str()
-                );
-            }
-            inner.records.clear();
-            inner.last_bytes = None;
-        };
+    /// Runs strictly on protocol connection threads during `authenticate`. All disk metadata and
+    /// file reads happen **outside** the `RwLock`, so concurrent authentication calls take only a
+    /// shared read lock on the steady-state fast path. Transient Windows sharing/access errors
+    /// (e.g. concurrent atomic rename on NTFS) are retried briefly before failing closed.
+    fn reload_if_changed(&self) {
+        let Some(path) = self.path.as_deref() else { return };
         const MAX_RETRIES: usize = 5;
-        let mut last_err: Option<String> = None;
-        let mut loaded: Option<Vec<u8>> = None;
+        let mut meta_err: Option<String> = None;
+        let mut meta_ok = None;
         for attempt in 0..MAX_RETRIES {
-            let meta = match std::fs::metadata(path) {
-                Ok(m) => m,
+            match std::fs::metadata(path) {
+                Ok(m) => {
+                    meta_ok = Some(m);
+                    break;
+                }
                 Err(e) if is_transient_sharing_error(&e) && attempt + 1 < MAX_RETRIES => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    std::thread::sleep(Duration::from_millis(5));
                     continue;
                 }
                 Err(e) => {
-                    last_err = Some(format!("cannot stat token file: {e}"));
+                    meta_err = Some(format!("cannot stat token file: {e}"));
                     break;
                 }
-            };
-            if !meta.is_file() || meta.len() > MAX_TOKENS_FILE_BYTES {
-                last_err = Some(format!(
-                    "token file is not a regular file or exceeds {MAX_TOKENS_FILE_BYTES} bytes"
-                ));
-                break;
             }
+        }
+        let Some(meta) = meta_ok else {
+            self.fail_closed(meta_err.unwrap_or_else(|| "cannot stat token file".to_owned()));
+            return;
+        };
+        if !meta.is_file() || meta.len() > MAX_TOKENS_FILE_BYTES {
+            self.fail_closed(format!(
+                "token file is not a regular file or exceeds {MAX_TOKENS_FILE_BYTES} bytes"
+            ));
+            return;
+        }
+        let stamp = (meta.len(), meta.modified().ok());
+        // Fast path under shared read lock: if `(len, mtime)` matches and the mtime is past the
+        // coarse filesystem tick window, skip reading disk entirely.
+        let mtime_settled = stamp
+            .1
+            .and_then(|mt| SystemTime::now().duration_since(mt).ok())
+            .is_some_and(|age| age >= COARSE_MTIME_WINDOW);
+        if mtime_settled {
+            let inner = self.read();
+            if inner.last_stamp == Some(stamp) && inner.last_bytes.is_some() {
+                return;
+            }
+        }
+
+        // Perform full file read and JSON validation completely out-of-lock.
+        let mut read_err: Option<String> = None;
+        let mut loaded: Option<Vec<u8>> = None;
+        for attempt in 0..MAX_RETRIES {
             match std::fs::read(path) {
                 Ok(b) => {
                     loaded = Some(b);
                     break;
                 }
                 Err(e) if is_transient_sharing_error(&e) && attempt + 1 < MAX_RETRIES => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    std::thread::sleep(Duration::from_millis(5));
                     continue;
                 }
                 Err(e) => {
-                    last_err = Some(format!("cannot read token file: {e}"));
+                    read_err = Some(format!("cannot read token file: {e}"));
                     break;
                 }
             }
         }
         let Some(bytes) = loaded else {
-            fail_closed(inner, last_err.unwrap_or_else(|| "cannot read token file".to_owned()));
+            self.fail_closed(read_err.unwrap_or_else(|| "cannot read token file".to_owned()));
             return;
         };
-        if inner.last_bytes.as_deref() == Some(bytes.as_slice()) {
+        if bytes.len() as u64 > MAX_TOKENS_FILE_BYTES {
+            self.fail_closed(format!("token file exceeds {MAX_TOKENS_FILE_BYTES} bytes"));
             return;
+        }
+        {
+            let inner = self.read();
+            if inner.last_bytes.as_deref() == Some(bytes.as_slice()) && inner.last_stamp == Some(stamp) {
+                return;
+            }
         }
         let text = match std::str::from_utf8(&bytes) {
             Ok(t) => t,
             Err(e) => {
-                fail_closed(inner, format!("token file is not valid UTF-8: {e}"));
+                self.fail_closed(format!("token file is not valid UTF-8: {e}"));
                 return;
             }
         };
         match parse_tokens_doc(text) {
             Ok(records) => {
+                let mut inner = self.write();
                 inner.records = records;
                 inner.last_bytes = Some(bytes);
+                inner.last_stamp = Some(stamp);
             }
             Err(e) => {
-                fail_closed(inner, format!("token file failed validation: {e}"));
+                self.fail_closed(format!("token file failed validation: {e}"));
             }
         }
     }
@@ -444,8 +510,8 @@ impl TokenStore {
         let digest = specula_sys::digest::sha256(raw.as_bytes())
             .map_err(|_| AuthError::unauthorized("token verification unavailable on this host"))?;
 
-        let mut inner = self.lock();
-        self.reload_if_changed(&mut inner);
+        self.reload_if_changed();
+        let inner = self.read();
 
         // Compare against every stored digest in constant time without early exit on mismatch.
         let mut matched: Option<TokenRecord> = None;
@@ -477,7 +543,7 @@ impl TokenStore {
     /// never block on filesystem operations. Protocol threads refresh the in-memory table via
     /// [`TokenStore::authenticate_at`].
     pub fn is_token_active_at(&self, token_id: &str, now_s: u64) -> bool {
-        let inner = self.lock();
+        let inner = self.read();
         let Some(rec) = inner.records.iter().find(|r| r.id == token_id) else {
             return false;
         };
@@ -601,7 +667,7 @@ fn validate_token_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_tokens_file(path: &Path) -> Result<(Vec<TokenRecord>, Vec<u8>), String> {
+fn read_tokens_file(path: &Path) -> Result<(Vec<TokenRecord>, Vec<u8>, FileStamp), String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("cannot read token file {}: {e}", path.display()))?;
     if !meta.is_file() {
         return Err(format!("token path {} is not a regular file", path.display()));
@@ -613,16 +679,17 @@ fn read_tokens_file(path: &Path) -> Result<(Vec<TokenRecord>, Vec<u8>), String> 
             meta.len()
         ));
     }
+    let stamp = (meta.len(), meta.modified().ok());
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read token file {}: {e}", path.display()))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|e| format!("token file {} is not valid UTF-8: {e}", path.display()))?;
     let records = parse_tokens_doc(text)?;
-    Ok((records, bytes))
+    Ok((records, bytes, stamp))
 }
 
 fn read_tokens_file_optional(path: &Path) -> Result<Option<Vec<TokenRecord>>, String> {
     match read_tokens_file(path) {
-        Ok((records, _)) => Ok(Some(records)),
+        Ok((records, _, _)) => Ok(Some(records)),
         Err(e) if e.contains("cannot find") || e.contains("No such file") || e.contains("os error 2") => Ok(None),
         Err(e) => Err(e),
     }
@@ -744,9 +811,9 @@ fn rate_to_json(r: RateLimits) -> Json {
     ])
 }
 
-fn rate_u32(v: &Json, field: &str) -> Result<u32, String> {
+fn rate_u32(v: &Json, field: &str, default: u32) -> Result<u32, String> {
     match v.get(field) {
-        None | Some(Json::Null) => Ok(0),
+        None | Some(Json::Null) => Ok(default),
         Some(val) => {
             let raw = val
                 .as_u64()
@@ -756,9 +823,9 @@ fn rate_u32(v: &Json, field: &str) -> Result<u32, String> {
     }
 }
 
-fn rate_u64(v: &Json, field: &str) -> Result<u64, String> {
+fn rate_u64(v: &Json, field: &str, default: u64) -> Result<u64, String> {
     match v.get(field) {
-        None | Some(Json::Null) => Ok(0),
+        None | Some(Json::Null) => Ok(default),
         Some(val) => val
             .as_u64()
             .ok_or_else(|| format!("rate.{field} must be a non-negative integer")),
@@ -770,12 +837,12 @@ fn rate_from_json(v: &Json) -> Result<RateLimits, String> {
         return Err("'rate' must be a JSON object".to_owned());
     }
     Ok(RateLimits {
-        calls_per_sec: rate_u32(v, "calls_per_sec")?,
-        max_in_flight: rate_u32(v, "max_in_flight")?,
-        bytes_per_min: rate_u64(v, "bytes_per_min")?,
-        captures_per_min: rate_u32(v, "captures_per_min")?,
-        write_ops_per_min: rate_u32(v, "write_ops_per_min")?,
-        disk_quota_mb: rate_u64(v, "disk_quota_mb")?,
+        calls_per_sec: rate_u32(v, "calls_per_sec", DEFAULT_REMOTE_RATE.calls_per_sec)?,
+        max_in_flight: rate_u32(v, "max_in_flight", DEFAULT_REMOTE_RATE.max_in_flight)?,
+        bytes_per_min: rate_u64(v, "bytes_per_min", DEFAULT_REMOTE_RATE.bytes_per_min)?,
+        captures_per_min: rate_u32(v, "captures_per_min", DEFAULT_REMOTE_RATE.captures_per_min)?,
+        write_ops_per_min: rate_u32(v, "write_ops_per_min", DEFAULT_REMOTE_RATE.write_ops_per_min)?,
+        disk_quota_mb: rate_u64(v, "disk_quota_mb", DEFAULT_REMOTE_RATE.disk_quota_mb)?,
     })
 }
 
@@ -1002,5 +1069,27 @@ mod tests {
         assert!(!store.is_token_active(&id));
 
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn rate_from_json_defaults_omitted_fields_to_safe_remote_defaults() {
+        let partial = Json::obj([("calls_per_sec", Json::from(10u64))]);
+        let r = rate_from_json(&partial).unwrap();
+        assert_eq!(r.calls_per_sec, 10);
+        assert_eq!(r.max_in_flight, DEFAULT_REMOTE_RATE.max_in_flight);
+        assert_eq!(r.bytes_per_min, DEFAULT_REMOTE_RATE.bytes_per_min);
+        assert_eq!(r.captures_per_min, DEFAULT_REMOTE_RATE.captures_per_min);
+        assert_eq!(r.write_ops_per_min, DEFAULT_REMOTE_RATE.write_ops_per_min);
+        assert_eq!(r.disk_quota_mb, DEFAULT_REMOTE_RATE.disk_quota_mb);
+        assert!(r.max_in_flight > 0 && r.bytes_per_min > 0 && r.disk_quota_mb > 0);
+
+        // Explicit 0 is still honored when the operator deliberately requests unlimited.
+        let explicit_zero = Json::obj([
+            ("calls_per_sec", Json::from(10u64)),
+            ("disk_quota_mb", Json::from(0u64)),
+        ]);
+        let r2 = rate_from_json(&explicit_zero).unwrap();
+        assert_eq!(r2.disk_quota_mb, 0);
+        assert_eq!(r2.write_ops_per_min, DEFAULT_REMOTE_RATE.write_ops_per_min);
     }
 }

@@ -1138,22 +1138,29 @@ impl Engine {
         Ok(Source { built, set, problems })
     }
 
-    /// The motion rules for a source: the first style.toml from its folder up to the assets root.
+    /// The motion rules for a source: the first `style.toml` from its folder up to the assets root,
+    /// read strictly from the in-memory mirrored `World::files` store (never synchronous disk I/O
+    /// on the engine thread; AGENTS rule 15).
     pub(crate) fn motion_rules(&self, source: &str) -> Result<MotionRules, ToolOutput> {
-        let root = self.library.lock().root().to_path_buf();
-        let mut dir = root.join(source);
+        let files = self.world.files();
+        let norm = source.replace('\\', "/");
+        let rel = norm.strip_prefix("assets/").unwrap_or(&norm);
+        let mut dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
         loop {
-            if !dir.pop() || !dir.starts_with(&root) {
+            let candidates = if dir.is_empty() {
+                ["assets/style.toml".to_owned(), "style.toml".to_owned()]
+            } else {
+                [format!("assets/{dir}/style.toml"), format!("{dir}/style.toml")]
+            };
+            for key in candidates {
+                if let Some(f) = files.get(&key) {
+                    return MotionRules::from_toml(&f.text, &key).map_err(|e| anim_error(&e, "style.toml"));
+                }
+            }
+            if dir.is_empty() {
                 return Ok(MotionRules::default());
             }
-            let file = dir.join("style.toml");
-            if let Ok(text) = std::fs::read_to_string(&file) {
-                let shown = file.strip_prefix(&root).map(|p| p.display().to_string()).unwrap_or_else(|_| file.display().to_string());
-                return MotionRules::from_toml(&text, &shown).map_err(|e| anim_error(&e, "style.toml"));
-            }
-            if dir == root {
-                return Ok(MotionRules::default());
-            }
+            dir = dir.rsplit_once('/').map_or("", |(parent, _)| parent);
         }
     }
 
@@ -1664,9 +1671,20 @@ impl Engine {
         };
         let ent = self.world.get(id).expect("resolved").clone();
         let path = self.world.path_of(id);
+        let world_scopes = self.swarm.world_scopes_of_key(w.session.unwrap_or(w.name)).to_vec();
+        if !world_scopes.is_empty() {
+            if let Err(e) = crate::authority::require_world_scope(&world_scopes, &path, "anim_interact") {
+                return world_error(&e);
+            }
+        }
 
         let resolve_other = |target_key: &EntityKey, field: &str| -> Result<u64, ToolOutput> {
             let tid = self.world.resolve(target_key).map_err(|e| world_error(&e))?;
+            if !world_scopes.is_empty() {
+                let tpath = self.world.path_of(tid);
+                crate::authority::require_world_scope(&world_scopes, &tpath, "anim_interact")
+                    .map_err(|e| world_error(&e))?;
+            }
             if tid == id {
                 return Err(error("self_target", format!("{field} cannot target the same entity ({path})")));
             }
@@ -2411,5 +2429,40 @@ mod tests {
             AnimCall::Check { interactions: true, .. }
         ));
         assert!(bad("anim_check", r#"{"recipe":"recipes/woman.json","interactions":true}"#).contains("entity"));
+
+        // Finding #8: check_world_scope_args enforces world_scopes on anim_interact,
+        // anim_interact_clear, and anim_check.
+        let mut scoped_session = specula_protocol::SessionInfo { id: "s_scope".into(), ..Default::default() };
+        scoped_session.auth.world_scopes = vec!["/zone_a".into()];
+        assert!(crate::tools::check_world_scope_args(
+            &scoped_session,
+            "anim_interact",
+            &Json::parse(r#"{"path":"/zone_a/hero","kind":"gaze","target_entity":"/secret/boss","target_landmark":"head.eyes_mid"}"#).unwrap()
+        ).is_err());
+        assert!(crate::tools::check_world_scope_args(
+            &scoped_session,
+            "anim_interact",
+            &Json::parse(r#"{"path":"/zone_a/hero","kind":"mount","mount_entity":"/secret/horse","seat_landmark":"saddle.seat"}"#).unwrap()
+        ).is_err());
+        assert!(crate::tools::check_world_scope_args(
+            &scoped_session,
+            "anim_interact",
+            &Json::parse(r#"{"path":"/zone_a/hero","parent_socket":{"target_entity":"/secret/holder","landmark":"hand.r"}}"#).unwrap()
+        ).is_err());
+        assert!(crate::tools::check_world_scope_args(
+            &scoped_session,
+            "anim_interact_clear",
+            &Json::parse(r#"{"path":"/secret/boss"}"#).unwrap()
+        ).is_err());
+        assert!(crate::tools::check_world_scope_args(
+            &scoped_session,
+            "anim_check",
+            &Json::parse(r#"{"path":"/secret/boss","interactions":true}"#).unwrap()
+        ).is_err());
+        assert!(crate::tools::check_world_scope_args(
+            &scoped_session,
+            "anim_interact",
+            &Json::parse(r#"{"path":"/zone_a/hero","kind":"gaze","target_entity":"/zone_a/npc","target_landmark":"head.eyes_mid"}"#).unwrap()
+        ).is_ok());
     }
 }

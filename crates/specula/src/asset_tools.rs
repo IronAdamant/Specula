@@ -86,6 +86,22 @@ fn captures_root(tools: &Tools) -> PathBuf {
         .unwrap_or_else(|| tools.procgen.captures.clone())
 }
 
+/// Returns `true` if `seg` is a Windows reserved DOS device name (with or without extension)
+/// or ends with a trailing `.` or space (silently stripped by Win32 path normalization).
+fn is_windows_reserved_or_trailing(seg: &str) -> bool {
+    if seg.ends_with('.') || seg.ends_with(' ') {
+        return true;
+    }
+    let stem = seg.split('.').next().unwrap_or(seg);
+    let lower = stem.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "con" | "prn" | "aux" | "nul"
+            | "com1" | "com2" | "com3" | "com4" | "com5" | "com6" | "com7" | "com8" | "com9"
+            | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5" | "lpt6" | "lpt7" | "lpt8" | "lpt9"
+    )
+}
+
 /// Lexically validates a relative `/`-separated path before any filesystem lookup.
 fn validate_rel_path(raw: &str, field: &str) -> Result<String, ToolOutput> {
     if raw.is_empty() || raw.chars().count() > MAX_PATH_CHARS {
@@ -115,6 +131,12 @@ fn validate_rel_path(raw: &str, field: &str) -> Result<String, ToolOutput> {
         return Err(json_err(
             "path_not_allowed",
             format!("'{field}' must stay inside the root with no '..' or '.' segments"),
+        ));
+    }
+    if raw.split('/').any(is_windows_reserved_or_trailing) {
+        return Err(json_err(
+            "path_not_allowed",
+            format!("'{field}' contains a Windows reserved device name or trailing '.'/' ' segment"),
         ));
     }
     Ok(raw.to_owned())
@@ -246,7 +268,7 @@ fn collect_sidecars_confined(
         }
     }
     for rel in refs.into_iter().take(limits.max_sidecars) {
-        if validate_sidecar_path(&rel).is_err() {
+        if validate_sidecar_path(&rel).is_err() || validate_rel_path(&rel, "sidecar").is_err() {
             continue;
         }
         let candidate = parent.join(&rel);
@@ -448,6 +470,10 @@ fn run_sight(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOu
     let png_path = out_dir.join(&png_name);
     let json_path = out_dir.join(&json_name);
     let metrics_text = output.metrics.to_pretty();
+    let total_disk_bytes = (output.png_bytes.len() as u64).saturating_add(metrics_text.len() as u64);
+    if let Err(err_out) = tools.charge_disk_bytes(session, total_disk_bytes) {
+        return Ok(err_out);
+    }
     if let Err(e) = disk::book().write(Category::Captures, "asset_sight_png", &png_path, &output.png_bytes, Need::Agent) {
         return Ok(json_err("write_failed", format!("could not write PNG capture: {}", e.code)));
     }
@@ -472,12 +498,19 @@ fn run_sight(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOu
     ]);
     if session.auth.remote {
         let owner = crate::tools::artifact_owner_key(session);
+        let mut reg_bytes = 0u64;
+        let png_len = output.png_bytes.len() as u64;
         if let Ok(h) = tools.artifacts().put_for(&owner, "image/png", format!("asset_sight.{}", output.pass), output.png_bytes) {
+            reg_bytes = reg_bytes.saturating_add(png_len);
             reply.set("artifact_handle", Json::from(h));
         }
-        if let Ok(h) = tools.artifacts().put_for(&owner, "application/json", format!("asset_sight.{}.metrics", output.pass), metrics_text.into_bytes()) {
+        let metrics_bytes = metrics_text.into_bytes();
+        let metrics_len = metrics_bytes.len() as u64;
+        if let Ok(h) = tools.artifacts().put_for(&owner, "application/json", format!("asset_sight.{}.metrics", output.pass), metrics_bytes) {
+            reg_bytes = reg_bytes.saturating_add(metrics_len);
             reply.set("metrics_artifact_handle", Json::from(h));
         }
+        tools.record_disk_bytes(session, reg_bytes);
     }
     Ok(ToolOutput::text(reply.to_string()))
 }
@@ -534,8 +567,13 @@ fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<To
         Ok(a) => a,
         Err(e) => return Ok(json_err("export_failed", e.to_string())),
     };
-    if artifact.primary_bytes.len() as u64 > MAX_BLOB_BYTES {
-        return Ok(json_err("too_large", format!("exported output exceeds {MAX_BLOB_BYTES} bytes")));
+    let total_bytes: u64 = (artifact.primary_bytes.len() as u64)
+        .saturating_add(artifact.sidecars.values().map(|b| b.len() as u64).sum::<u64>());
+    if total_bytes > MAX_BLOB_BYTES {
+        return Ok(json_err(
+            "too_large",
+            format!("exported output ({total_bytes} bytes including sidecars) exceeds {MAX_BLOB_BYTES} bytes"),
+        ));
     }
 
     // Round-trip audit gate before touching disk.
@@ -576,6 +614,9 @@ fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<To
         if let Err(e) = validate_sidecar_path(rel) {
             return Ok(json_err("invalid_sidecar", e.to_string()));
         }
+        if let Err(out) = validate_rel_path(rel, "sidecar") {
+            return Ok(out);
+        }
         let sc_project = format!("{}/{}", parent_project.to_string_lossy().replace('\\', "/"), rel);
         crate::project::check_path(&sc_project).map_err(|e| e.message)?;
         sidecar_rels.push((rel.clone(), sc_project));
@@ -604,6 +645,20 @@ fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<To
         }
     }
 
+    // Enforce disk quota before committing primary/sidecars/manifest.
+    let manifest_payload = manifest_rel.as_ref().map(|mp| {
+        let mut export_paths = BTreeMap::new();
+        let file_name = Path::new(&project_out).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        export_paths.insert(format.clone(), file_name);
+        let manifest = AssetManifest::from_ir_and_audit(&asset, &audit, export_paths, BTreeMap::new());
+        let mtext = manifest.to_json_pretty();
+        (mp.clone(), manifest, mtext)
+    });
+    let quota_bytes = total_bytes.saturating_add(manifest_payload.as_ref().map_or(0, |(_, _, t)| t.len() as u64));
+    if let Err(err_out) = tools.charge_disk_bytes(session, quota_bytes) {
+        return Ok(err_out);
+    }
+
     let mut out_json = Json::obj([
         ("ok", Json::Bool(true)),
         ("format", Json::from(format.as_str())),
@@ -613,13 +668,15 @@ fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<To
         ("audit_passed", Json::Bool(audit.passed)),
     ]);
 
-    // Single-file `.glb` with a live content store commits through `model_export`'s exact
-    // versioned/journaled/undoable atomic upload path.
-    if format == "glb"
-        && artifact.sidecars.is_empty()
-        && manifest_rel.is_none()
-        && primary_kind == Some(crate::project::FileKind::Glb)
-    {
+    // Route ALL mirrored primary exports (`.glb` and `.gltf`, whether or not sidecars or
+    // `emit_manifest` are present) atomically through `project_binary::commit_upload` under
+    // `write_policy::Rule::Project` (journaled, undoable, claim-checked without TOCTOU).
+    let primary_is_mirrored = matches!(
+        primary_kind,
+        Some(crate::project::FileKind::Glb | crate::project::FileKind::Gltf)
+    );
+    let mut primary_committed_via_policy = false;
+    if primary_is_mirrored {
         if let Some(store) = tools.content.as_ref().map(Arc::clone) {
             let Some(by) = crate::project_binary::owner(tools, session) else {
                 return Ok(json_err("no_answer", "the engine did not confirm the caller identity"));
@@ -648,22 +705,37 @@ fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<To
             let commit = said
                 .and_then(|t| Json::parse(t).ok())
                 .unwrap_or_else(|| Json::obj([("error", Json::from("no_answer")), ("message", Json::from(said.unwrap_or_default()))]));
-            out_json.set("sidecars", Json::arr(Vec::<Json>::new()));
-            return Ok(crate::model_export::finish(out_json, commit, committed.is_error, &project_out));
+            if committed.is_error {
+                return Ok(crate::model_export::finish(out_json, commit, true, &project_out));
+            }
+            if artifact.sidecars.is_empty() && manifest_payload.is_none() {
+                out_json.set("sidecars", Json::arr(Vec::<Json>::new()));
+                return Ok(crate::model_export::finish(out_json, commit, false, &project_out));
+            }
+            if let Some(v) = commit.get("version") {
+                out_json.set("version", v.clone());
+            }
+            if let Some(j) = commit.get("journal") {
+                out_json.set("journal", j.clone());
+            }
+            primary_committed_via_policy = true;
         }
     }
 
-    // Reject symlinks/reparse points along output path before creating folders or writing.
-    if !crate::safe_path::no_links_below(&canon_root, Path::new(&rel_out_under_assets)) {
-        return Ok(json_err("path_not_allowed", "'out' traverses a link or reparse point"));
-    }
-    let dst_primary = canon_root.join(&rel_out_under_assets);
     let dst_parent = canon_root.join(parent_rel);
-    if let Err(e) = disk::book().make_dir(Category::Project, &dst_parent, Need::Agent) {
-        return Ok(json_err("mkdir_failed", format!("could not create export folder: {}", e.code)));
+    if !primary_committed_via_policy || manifest_payload.is_some() {
+        if !crate::safe_path::no_links_below(&canon_root, Path::new(&rel_out_under_assets)) {
+            return Ok(json_err("path_not_allowed", "'out' traverses a link or reparse point"));
+        }
+        if let Err(e) = disk::book().make_dir(Category::Project, &dst_parent, Need::Agent) {
+            return Ok(json_err("mkdir_failed", format!("could not create export folder: {}", e.code)));
+        }
     }
-    if let Err(e) = disk::book().write_synced(Category::Project, "asset_export_ir", &dst_primary, &artifact.primary_bytes, Need::Agent) {
-        return Ok(json_err("write_failed", format!("could not write export file: {}", e.code)));
+    if !primary_committed_via_policy {
+        let dst_primary = canon_root.join(&rel_out_under_assets);
+        if let Err(e) = disk::book().write_synced(Category::Project, "asset_export_ir", &dst_primary, &artifact.primary_bytes, Need::Agent) {
+            return Ok(json_err("write_failed", format!("could not write export file: {}", e.code)));
+        }
     }
 
     let mut sidecar_out = Vec::new();
@@ -686,12 +758,7 @@ fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<To
     }
     out_json.set("sidecars", Json::arr(sidecar_out));
 
-    if let Some(mp) = manifest_rel {
-        let mut export_paths = BTreeMap::new();
-        let file_name = Path::new(&project_out).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        export_paths.insert(format.clone(), file_name);
-        let manifest = AssetManifest::from_ir_and_audit(&asset, &audit, export_paths, BTreeMap::new());
-        let mtext = manifest.to_json_pretty();
+    if let Some((mp, manifest, mtext)) = manifest_payload {
         let m_rel_under_assets = parent_rel.join(Path::new(&mp).file_name().unwrap_or_default());
         if !crate::safe_path::no_links_below(&canon_root, &m_rel_under_assets) {
             return Ok(json_err("path_not_allowed", "manifest output traverses a link or reparse point"));
@@ -885,11 +952,25 @@ mod tests {
             "\\\\host\\share\\a.glb",
             "models\\crate.glb",
             "models/a.glb:stream",
+            "models/con.glb",
+            "models/NUL.obj",
+            "models/aux/box.glb",
+            "models/com1.usda",
+            "models/lpt9.stl",
+            "models/trailing./box.glb",
+            "models/box.glb ",
             "",
         ] {
             let out = call(&tools, &session, "asset_audit", &Json::obj([("path", Json::from(bad))]));
             assert!(out.is_error, "expected refusal for {bad:?}");
         }
+
+        // asset_sight is NOT ReadOnly, IS a capture tool, IS a disk write tool, and enforces disk_quota_mb.
+        assert!(!crate::inputguard::is_read("asset_sight"));
+        assert!(crate::ratelimit::is_capture_tool("asset_sight"));
+        assert!(crate::ratelimit::is_disk_write_tool("asset_sight"));
+        assert!(crate::ratelimit::is_disk_write_tool("asset_export_ir"));
+        assert!(crate::ratelimit::is_disk_write_tool("exemplar_take"));
 
         // asset_export_ir rejects paths outside exports/ and extension mismatches.
         let outside = call(

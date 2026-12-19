@@ -52,6 +52,9 @@ const UNIX_HOST_ROOTS: &[&str] = &[
     "/sys/",
     "/private/",
     "/volumes/",
+    "/app/",
+    "/workspace/",
+    "/data/",
 ];
 
 /// Scrubs configured host roots and any remaining absolute host filesystem paths from `text`,
@@ -156,7 +159,19 @@ fn is_boundary_before(bytes: &[u8], i: usize) -> bool {
     }
     let prev = bytes[i - 1];
     prev.is_ascii_whitespace()
-        || matches!(prev, b'"' | b'\'' | b'(' | b'[' | b'{' | b':' | b'=' | b',' | b';' | b'`')
+        || matches!(
+            prev,
+            b'"' | b'\'' | b'(' | b'[' | b'{' | b':' | b'=' | b',' | b';' | b'`' | b'@' | b'-' | b'<' | b'>'
+        )
+}
+
+/// Returns true when `i` immediately follows a single-letter CLI flag glued to an absolute path
+/// (e.g. `-ID:\work\inc`, `-L/app/lib`), so compiler/linker diagnostics cannot leak paths.
+fn is_flag_path_prefix(bytes: &[u8], i: usize) -> bool {
+    i >= 2
+        && bytes[i - 2] == b'-'
+        && bytes[i - 1].is_ascii_alphabetic()
+        && is_boundary_before(bytes, i - 2)
 }
 
 /// Prose connector words that separate paths or start prose after a path (never treated as a
@@ -237,15 +252,26 @@ fn scan_path_end(bytes: &[u8], start: usize, match_start: usize) -> usize {
         return k;
     }
     // Unquoted path: consume space-separated continuations when lookahead reaches another path
-    // separator (`\` or `/`) or a final filename with extension (without crossing stop-words or
-    // another root).
+    // separator (`\` or `/`) or a final filename with extension. Stopwords inside spaced directory
+    // names (e.g. `C:\Games\Legend of Zelda\shot.png`) are allowed through ONLY when the current
+    // segment does not already end on a file extension and the path's own separator appears later
+    // in the lookahead window without crossing a new path root.
+    let uses_backslash = bytes[match_start..j].contains(&b'\\');
     loop {
         if j >= bytes.len() || bytes[j] != b' ' {
             break;
         }
+        // Check whether the current tail segment already ends with a file extension (e.g. `shot.png`).
+        let tail_start = bytes[match_start..j]
+            .iter()
+            .rposition(|&b| b == b'\\' || b == b'/' || b == b' ')
+            .map_or(match_start, |p| match_start + p + 1);
+        let tail_has_ext = has_file_extension(&bytes[tail_start..j]);
+
         let mut probe = j;
         let mut matched_end: Option<usize> = None;
-        for step in 0..4 {
+        let mut saw_stopword = false;
+        for step in 0..6 {
             while probe < bytes.len() && bytes[probe] == b' ' {
                 probe += 1;
             }
@@ -257,14 +283,30 @@ fn scan_path_end(bytes: &[u8], start: usize, match_start: usize) -> usize {
                 probe += 1;
             }
             let tok = &bytes[tok_start..probe];
-            if starts_new_path_root(tok) || is_prose_stopword(tok) {
+            if starts_new_path_root(tok) {
                 break;
             }
-            if tok.contains(&b'\\') || tok.contains(&b'/') {
+            if is_prose_stopword(tok) {
+                if tail_has_ext {
+                    break;
+                }
+                saw_stopword = true;
+                continue;
+            }
+            let has_matching_sep = if uses_backslash {
+                tok.contains(&b'\\')
+            } else {
+                tok.contains(&b'/') || tok.contains(&b'\\')
+            };
+            if has_matching_sep {
                 matched_end = Some(probe);
                 break;
             }
-            if step == 0 && has_file_extension(tok) {
+            if !saw_stopword && (tok.contains(&b'\\') || tok.contains(&b'/')) {
+                matched_end = Some(probe);
+                break;
+            }
+            if !saw_stopword && step == 0 && has_file_extension(tok) {
                 matched_end = Some(probe);
                 break;
             }
@@ -319,12 +361,12 @@ fn scrub_generic_absolute_paths(input: &str) -> String {
                 continue;
             }
         }
-        // Windows drive letter path: C:\... or D:/...
+        // Windows drive letter path: C:\... or D:/... (including glued CLI flags like -IC:\...).
         if i + 2 < bytes.len()
             && bytes[i].is_ascii_alphabetic()
             && bytes[i + 1] == b':'
             && (bytes[i + 2] == b'\\' || bytes[i + 2] == b'/')
-            && is_boundary_before(bytes, i)
+            && (is_boundary_before(bytes, i) || is_flag_path_prefix(bytes, i))
         {
             let j = scan_path_end(bytes, i + 3, i);
             out.push_str(REDACTED_HOST_PATH);
@@ -333,7 +375,7 @@ fn scrub_generic_absolute_paths(input: &str) -> String {
         }
         // Known Unix host root prefixes (/home/..., /Users/..., /tmp/..., /var/..., /etc/..., etc.),
         // matched case-insensitively.
-        if bytes[i] == b'/' && is_boundary_before(bytes, i) {
+        if bytes[i] == b'/' && (is_boundary_before(bytes, i) || is_flag_path_prefix(bytes, i)) {
             let tail = &bytes[i..];
             if let Some(root) = UNIX_HOST_ROOTS.iter().find(|&&r| starts_with_ascii_ci(tail, r.as_bytes())) {
                 let j = scan_path_end(bytes, i + root.len(), i);
@@ -732,5 +774,30 @@ mod tests {
         let uri_input = "éaéééfile:///C:\\Proj\\a.txt";
         let scrubbed_uri = scrub_host_paths(uri_input, &roots);
         assert_eq!(scrubbed_uri, format!("éaééé{REDACTED_HOST_PATH}"));
+    }
+
+    #[test]
+    fn scrubs_boundary_punctuation_stopwords_in_spaced_paths_and_extra_unix_roots() {
+        let roots = vec![PathBuf::from(r"D:\CustomRoot")];
+        // `@`, `-`, `<`, `>`, `=` and glued `-I` flags before paths must scrub cleanly.
+        let input = r#"@C:\Users\alice\argfile.txt --manifest-path=C:\Users\alice\Cargo.toml <C:\Users\alice\in.txt> -C:\Users\alice\dash.txt -IC:\Users\alice\inc @D:\CustomRoot\x.json"#; // private-scan: allow
+        let scrubbed = scrub_host_paths(input, &roots);
+        assert!(!scrubbed.contains("alice"), "{scrubbed}");
+        assert!(!scrubbed.contains("CustomRoot"), "{scrubbed}");
+        assert!(!scrubbed.contains("argfile"), "{scrubbed}");
+
+        // Stopwords inside spaced directory names must not leak the remainder of the path,
+        // while adjacent prose after a completed file path is preserved.
+        let spaced = r#"Failed reading C:\Games\Legend of Zelda\shot.png and D:\Other\out.png in assets/models/wall.json"#;
+        let scrubbed_spaced = scrub_host_paths(spaced, &[]);
+        assert!(!scrubbed_spaced.contains("Zelda"), "{scrubbed_spaced}");
+        assert!(!scrubbed_spaced.contains("Other"), "{scrubbed_spaced}");
+        assert!(scrubbed_spaced.contains("and <host-path> in assets/models/wall.json"), "{scrubbed_spaced}");
+
+        // Additional Unix host roots (`/app/`, `/workspace/`, `/data/`) are scrubbed.
+        let unix = "err in /app/secret.toml and /workspace/proj/x.rs and /data/db.bin; keep /world/hero";
+        let scrubbed_unix = scrub_host_paths(unix, &[]);
+        assert!(!scrubbed_unix.contains("/app/") && !scrubbed_unix.contains("/workspace/") && !scrubbed_unix.contains("/data/"), "{scrubbed_unix}");
+        assert!(scrubbed_unix.contains("/world/hero"), "{scrubbed_unix}");
     }
 }

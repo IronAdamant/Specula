@@ -47,6 +47,10 @@ pub const MAX_TAG_CHARS: usize = 32;
 pub const MAX_NOTE_CHARS: usize = 512;
 /// Minimum sources required for `ledger_mix` via MCP tool.
 pub const MIN_MIX_SOURCES: usize = 2;
+/// Maximum keys accepted in `ledger_mix` map arguments (`weights`, `slot_weights`, `picks`).
+pub const MAX_MIX_MAP_KEYS: usize = 32;
+/// Maximum pinned entries allowed per non-lead agent (prevents purge-blocking pin floods).
+pub const MAX_PINS_PER_AGENT: usize = 32;
 
 /// MCP tool names owned by the Look Ledger.
 pub const TOOL_NAMES: [&str; 5] = [
@@ -248,6 +252,8 @@ pub struct IndexEntry {
     pub by: String,
     pub dna_id: Option<String>,
     pub pinned: bool,
+    pub pinned_by: Option<String>,
+    pub pinned_authority: Option<Authority>,
     pub tags: Vec<String>,
     pub note: Option<String>,
     pub dedup: DedupKey,
@@ -272,6 +278,12 @@ impl IndexEntry {
             ("png_bytes", Json::from(self.png_bytes)),
             ("json_bytes", Json::from(self.json_bytes)),
         ];
+        if let Some(pb) = &self.pinned_by {
+            f.push(("pinned_by", Json::from(pb.as_str())));
+        }
+        if let Some(pa) = self.pinned_authority {
+            f.push(("pinned_authority", Json::from(pa.name())));
+        }
         if let Some(d) = &self.dna_id {
             f.push(("dna_id", Json::from(d.as_str())));
         }
@@ -296,6 +308,8 @@ impl IndexEntry {
             by: j.get("by")?.as_str()?.to_owned(),
             dna_id: j.get("dna_id").and_then(Json::as_str).map(str::to_owned),
             pinned: j.get("pinned").and_then(Json::as_bool).unwrap_or(false),
+            pinned_by: j.get("pinned_by").and_then(Json::as_str).map(str::to_owned),
+            pinned_authority: j.get("pinned_authority").and_then(Json::as_str).and_then(Authority::parse),
             tags,
             note: j.get("note").and_then(Json::as_str).map(str::to_owned),
             dedup: DedupKey::from_json(j.get("dedup")?)?,
@@ -344,6 +358,8 @@ pub struct LedgerEntry {
     pub updated_by: Option<String>,
     pub dna_id: Option<String>,
     pub pinned: bool,
+    pub pinned_by: Option<String>,
+    pub pinned_authority: Option<Authority>,
     pub tags: Vec<String>,
     pub note: Option<String>,
     pub dedup: DedupKey,
@@ -373,8 +389,20 @@ impl LedgerEntry {
             ("has_png", Json::Bool(self.has_png)),
             ("png_bytes", Json::from(self.png_bytes)),
         ];
+        if let Some(pb) = &self.pinned_by {
+            f.push(("pinned_by", Json::from(pb.as_str())));
+        }
+        if let Some(pa) = self.pinned_authority {
+            f.push(("pinned_authority", Json::from(pa.name())));
+        }
         if let Some(u) = &self.updated_by {
             f.push(("updated_by", Json::from(u.as_str())));
+        }
+        if let Some(pb) = &self.pinned_by {
+            f.push(("pinned_by", Json::from(pb.as_str())));
+        }
+        if let Some(pa) = self.pinned_authority {
+            f.push(("pinned_authority", Json::from(pa.name())));
         }
         if let Some(d) = &self.dna_id {
             f.push(("dna_id", Json::from(d.as_str())));
@@ -402,6 +430,8 @@ impl LedgerEntry {
         let updated_by = j.get("updated_by").and_then(Json::as_str).map(str::to_owned);
         let dna_id = j.get("dna_id").and_then(Json::as_str).map(str::to_owned);
         let pinned = j.get("pinned").and_then(Json::as_bool).unwrap_or(false);
+        let pinned_by = j.get("pinned_by").and_then(Json::as_str).map(str::to_owned);
+        let pinned_authority = j.get("pinned_authority").and_then(Json::as_str).and_then(Authority::parse);
         let tags = j
             .get("tags")
             .and_then(Json::as_array)
@@ -432,6 +462,8 @@ impl LedgerEntry {
             updated_by,
             dna_id,
             pinned,
+            pinned_by,
+            pinned_authority,
             tags,
             note,
             dedup,
@@ -460,8 +492,20 @@ impl LedgerEntry {
             ("has_png", Json::Bool(self.has_png)),
             ("png_bytes", Json::from(self.png_bytes)),
         ];
+        if let Some(pb) = &self.pinned_by {
+            f.push(("pinned_by", Json::from(pb.as_str())));
+        }
+        if let Some(pa) = self.pinned_authority {
+            f.push(("pinned_authority", Json::from(pa.name())));
+        }
         if let Some(u) = &self.updated_by {
             f.push(("updated_by", Json::from(u.as_str())));
+        }
+        if let Some(pb) = &self.pinned_by {
+            f.push(("pinned_by", Json::from(pb.as_str())));
+        }
+        if let Some(pa) = self.pinned_authority {
+            f.push(("pinned_authority", Json::from(pa.name())));
         }
         if let Some(d) = &self.dna_id {
             f.push(("dna_id", Json::from(d.as_str())));
@@ -516,6 +560,8 @@ pub struct LedgerGetOutput {
     pub metadata: Json,
     pub png_bytes: Option<Vec<u8>>,
     pub image_artifact_handle: Option<String>,
+    /// Bytes inserted into `ArtifactRegistry` for remote sessions (charged to `disk_quota_mb`).
+    pub image_artifact_bytes: u64,
 }
 
 impl LedgerGetOutput {
@@ -542,6 +588,7 @@ impl LedgerGetOutput {
 pub struct CommitPayload {
     pub path: String,
     pub content: String,
+    pub expect_version: Option<u64>,
     pub write_policy_rule: &'static str,
 }
 
@@ -665,12 +712,24 @@ impl LedgerStore {
         LedgerIndex::from_json(&j)
     }
 
-    fn save_index(&self, idx: &LedgerIndex) -> Result<(), LedgerError> {
+    fn save_index(&self, idx: &LedgerIndex, need: Need) -> Result<(), LedgerError> {
         let text = idx.to_json().to_pretty() + "\n";
         self.book
             .get()
-            .write_atomic(Category::LookLedger, "ledger", &self.index_path(), text.as_bytes(), Need::Agent)
+            .write_atomic(Category::LookLedger, "ledger", &self.index_path(), text.as_bytes(), need)
             .map_err(LedgerError::from_disk)
+    }
+
+    fn rollback_entry_files(&self, id: &str, remove_json: bool, remove_png: bool) {
+        let candidates = [
+            remove_json.then(|| self.entry_json_path(id)),
+            remove_png.then(|| self.entry_png_path(id)),
+        ];
+        for path in candidates.into_iter().flatten() {
+            if let Ok(n) = disk::remove_file_inside(&self.root, &path) {
+                self.book.get().wrote(Category::LookLedger, "ledger", -(n as i64), -1);
+            }
+        }
     }
 
     fn load_entry(&self, id: &str) -> Result<LedgerEntry, LedgerError> {
@@ -723,6 +782,8 @@ impl LedgerStore {
         let png_bytes_len = req.png_bytes.as_ref().map_or(0u64, |b| b.len() as u64);
         let has_png = png_bytes_len > 0;
 
+        let pinned_by = req.pinned.then(|| req.by.clone());
+        let pinned_authority = req.pinned.then_some(Authority::Agent);
         let entry = LedgerEntry {
             id: id.clone(),
             seq,
@@ -733,6 +794,8 @@ impl LedgerStore {
             updated_by: None,
             dna_id: dna_id.clone(),
             pinned: req.pinned,
+            pinned_by: pinned_by.clone(),
+            pinned_authority,
             tags: tags.clone(),
             note: note.clone(),
             dedup: dedup.clone(),
@@ -767,11 +830,7 @@ impl LedgerStore {
             .write_atomic(Category::LookLedger, "ledger", &self.entry_json_path(&id), entry_text.as_bytes(), Need::Agent)
             .map_err(LedgerError::from_disk)
         {
-            if has_png {
-                if let Ok(n) = disk::remove_file_inside(&self.root, &self.entry_png_path(&id)) {
-                    self.book.get().wrote(Category::LookLedger, "ledger", -(n as i64), -1);
-                }
-            }
+            self.rollback_entry_files(&id, false, has_png);
             return Err(e);
         }
 
@@ -785,6 +844,8 @@ impl LedgerStore {
             by: entry.by,
             dna_id,
             pinned: entry.pinned,
+            pinned_by,
+            pinned_authority,
             tags,
             note,
             dedup,
@@ -792,7 +853,11 @@ impl LedgerStore {
             png_bytes: png_bytes_len,
             json_bytes: entry_len,
         });
-        self.save_index(&idx)?;
+        if let Err(e) = self.save_index(&idx, Need::Agent) {
+            // Roll back both PNG and JSON files on index failure so no unpurgeable orphans remain.
+            self.rollback_entry_files(&id, true, has_png);
+            return Err(e);
+        }
 
         Ok(RecordOutcome::Recorded { id, seq, bytes: png_bytes_len + entry_len })
     }
@@ -877,15 +942,18 @@ impl LedgerStore {
 
         let mut png_bytes = None;
         let mut image_artifact_handle = None;
+        let mut image_artifact_bytes = 0u64;
         if include_image && entry.has_png {
             if let Some(bytes) = read_bounded_bytes(&self.root, &self.entry_png_path(id), MAX_PNG_BYTES)? {
                 if remote {
                     if let Some(reg) = artifacts {
                         let owner_key = owner.unwrap_or("remote:ledger");
+                        let len = bytes.len() as u64;
                         let handle = reg
                             .put_for(owner_key, "image/png", format!("ledger_{id}"), bytes)
                             .map_err(|e| LedgerError::new("artifact_limit", e))?;
                         image_artifact_handle = Some(handle);
+                        image_artifact_bytes = len;
                     } else {
                         png_bytes = Some(bytes);
                     }
@@ -895,11 +963,12 @@ impl LedgerStore {
             }
         }
 
-        Ok(LedgerGetOutput { metadata, png_bytes, image_artifact_handle })
+        Ok(LedgerGetOutput { metadata, png_bytes, image_artifact_handle, image_artifact_bytes })
     }
 
-    /// MCP `ledger_pin`: pins/unpins, tags, and annotates a ledger entry with agent attribution.
-    pub fn ledger_pin(&self, args: &Json, by: &str) -> Result<Json, LedgerError> {
+    /// MCP `ledger_pin`: pins/unpins, tags, and annotates a ledger entry with authority checks
+    /// and per-agent pin limits.
+    pub fn ledger_pin(&self, args: &Json, by: &str, authority: Authority) -> Result<Json, LedgerError> {
         let id = args
             .get("id")
             .and_then(Json::as_str)
@@ -910,8 +979,67 @@ impl LedgerStore {
         let mut idx = self.load_index()?;
         let mut entry = self.load_entry(id)?;
 
-        if let Some(p) = args.get("pinned").and_then(Json::as_bool) {
-            entry.pinned = p;
+        let want_pinned = args.get("pinned").and_then(Json::as_bool);
+        let mutates_meta = args.get("tags").is_some()
+            || args.get("add_tags").is_some()
+            || args.get("remove_tags").is_some()
+            || args.get("note").is_some();
+
+        // Protect pinned entries from being unpinned or tampered with by lower-authority or
+        // unrelated plain agents.
+        if entry.pinned && (want_pinned == Some(false) || mutates_meta) {
+            let pinner = entry.pinned_by.as_deref().unwrap_or(entry.by.as_str());
+            let pinner_auth = entry.pinned_authority.unwrap_or(Authority::Agent);
+            let same_pinner = pinner == by && authority >= pinner_auth;
+            let elevated_override = authority >= Authority::Lead && authority >= pinner_auth;
+            if !same_pinner && !elevated_override {
+                return Err(LedgerError::new(
+                    "authority_required",
+                    format!(
+                        "cannot unpin or modify pinned entry '{id}' (pinned by '{pinner}' with '{}' authority; requires '{}' or higher authority)",
+                        pinner_auth.name(),
+                        pinner_auth.max(Authority::Lead).name()
+                    ),
+                )
+                .with("id", Json::from(id))
+                .with("pinned_by", Json::from(pinner))
+                .with("pinned_authority", Json::from(pinner_auth.name()))
+                .with("actual", Json::from(authority.name())));
+            }
+        }
+
+        if let Some(p) = want_pinned {
+            if p && (!entry.pinned || entry.pinned_by.as_deref() != Some(by)) {
+                // Enforce per-agent pin ceiling for non-lead agents so a single agent cannot pin
+                // unlimited junk entries to block `ledger_purge { keep_pinned: true }`.
+                if authority < Authority::Lead {
+                    let agent_pins = idx
+                        .entries
+                        .iter()
+                        .filter(|e| {
+                            e.pinned
+                                && e.id != id
+                                && e.pinned_by.as_deref().unwrap_or(e.by.as_str()) == by
+                        })
+                        .count();
+                    if agent_pins >= MAX_PINS_PER_AGENT {
+                        return Err(LedgerError::new(
+                            "limit",
+                            format!(
+                                "agent '{by}' already holds {agent_pins} pinned entries (limit {MAX_PINS_PER_AGENT}); unpin an older entry first"
+                            ),
+                        )
+                        .with("limit", Json::from(MAX_PINS_PER_AGENT)));
+                    }
+                }
+                entry.pinned = true;
+                entry.pinned_by = Some(by.to_owned());
+                entry.pinned_authority = Some(authority);
+            } else if !p {
+                entry.pinned = false;
+                entry.pinned_by = None;
+                entry.pinned_authority = None;
+            }
         }
         if let Some(t_arr) = args.get("tags").and_then(Json::as_array) {
             let raw: Vec<String> = t_arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
@@ -948,11 +1076,13 @@ impl LedgerStore {
 
         if let Some(ie) = idx.entries.iter_mut().find(|e| e.id == id) {
             ie.pinned = entry.pinned;
+            ie.pinned_by = entry.pinned_by.clone();
+            ie.pinned_authority = entry.pinned_authority;
             ie.tags = entry.tags.clone();
             ie.note = entry.note.clone();
             ie.json_bytes = json_len;
         }
-        self.save_index(&idx)?;
+        self.save_index(&idx, Need::Agent)?;
 
         Ok(entry.metadata_json(false))
     }
@@ -960,6 +1090,19 @@ impl LedgerStore {
     /// MCP `ledger_mix`: grafts or weighted-blends slots from `2..=8` ledger entries and returns
     /// preview recipe JSON plus an optional atomic `CommitPayload` for `write_policy::Rule::Project`.
     pub fn ledger_mix(&self, args: &Json, by: &str) -> Result<LedgerMixOutput, LedgerError> {
+        let (mut out, pending_record) = self.ledger_mix_prepare(args, by)?;
+        if let Some(req) = pending_record {
+            out.recorded_id = match self.record_entry(req)? {
+                RecordOutcome::Recorded { id, .. } | RecordOutcome::Deduplicated { id, .. } => Some(id),
+                RecordOutcome::Skipped => None,
+            };
+        }
+        Ok(out)
+    }
+
+    /// Computes a `ledger_mix` result and optional deferred `RecordRequest` WITHOUT writing to the
+    /// ledger yet, so `ledger::call` can commit `project_write` FIRST and only record on success.
+    fn ledger_mix_prepare(&self, args: &Json, by: &str) -> Result<(LedgerMixOutput, Option<RecordRequest>), LedgerError> {
         let mut source_ids: Vec<String> = Vec::new();
         let mut weights_from_sources: BTreeMap<String, f64> = BTreeMap::new();
 
@@ -972,6 +1115,12 @@ impl LedgerStore {
                 source_ids.push(s.to_owned());
             }
         } else if let Some(obj) = args.get("sources").and_then(Json::as_object) {
+            if obj.len() > MAX_MIX_SOURCES {
+                return Err(LedgerError::new(
+                    "invalid_argument",
+                    format!("sources object has {} entries (at most {MAX_MIX_SOURCES})", obj.len()),
+                ));
+            }
             for (k, v) in obj {
                 validate_entry_id(k)?;
                 let w = v
@@ -998,6 +1147,12 @@ impl LedgerStore {
                     .get("picks")
                     .and_then(Json::as_object)
                     .ok_or_else(|| LedgerError::new("invalid_argument", "graft mode requires picks: {slot: entry_id}"))?;
+                if obj.len() > MAX_MIX_MAP_KEYS {
+                    return Err(LedgerError::new(
+                        "invalid_argument",
+                        format!("picks may have at most {MAX_MIX_MAP_KEYS} entries (got {})", obj.len()),
+                    ));
+                }
                 for (k, v) in obj {
                     let slot = SlotName::parse(k)
                         .ok_or_else(|| LedgerError::new("invalid_argument", format!("unknown slot '{k}'")))?;
@@ -1012,6 +1167,12 @@ impl LedgerStore {
             "blend" => {
                 let mut weights = weights_from_sources;
                 if let Some(obj) = args.get("weights").and_then(Json::as_object) {
+                    if obj.len() > MAX_MIX_MAP_KEYS {
+                        return Err(LedgerError::new(
+                            "invalid_argument",
+                            format!("weights may have at most {MAX_MIX_MAP_KEYS} entries (got {})", obj.len()),
+                        ));
+                    }
                     weights.clear();
                     for (k, v) in obj {
                         let w = v
@@ -1023,11 +1184,26 @@ impl LedgerStore {
                 }
                 let mut slot_weights = BTreeMap::new();
                 if let Some(sw_obj) = args.get("slot_weights").and_then(Json::as_object) {
+                    if sw_obj.len() > MAX_MIX_MAP_KEYS {
+                        return Err(LedgerError::new(
+                            "invalid_argument",
+                            format!("slot_weights may have at most {MAX_MIX_MAP_KEYS} entries (got {})", sw_obj.len()),
+                        ));
+                    }
                     for (slot_k, map_v) in sw_obj {
                         let slot = SlotName::parse(slot_k)
                             .ok_or_else(|| LedgerError::new("invalid_argument", format!("unknown slot '{slot_k}' in slot_weights")))?;
+                        let inner = map_v
+                            .as_object()
+                            .ok_or_else(|| LedgerError::new("invalid_argument", "slot_weights entries must be {id: weight}"))?;
+                        if inner.len() > MAX_MIX_MAP_KEYS {
+                            return Err(LedgerError::new(
+                                "invalid_argument",
+                                format!("slot_weights['{slot_k}'] may have at most {MAX_MIX_MAP_KEYS} entries (got {})", inner.len()),
+                            ));
+                        }
                         let mut m = BTreeMap::new();
-                        for (id_k, w_v) in map_v.as_object().ok_or_else(|| LedgerError::new("invalid_argument", "slot_weights entries must be {id: weight}"))? {
+                        for (id_k, w_v) in inner {
                             let w = w_v
                                 .as_f64()
                                 .filter(|x| x.is_finite() && *x >= 0.0)
@@ -1053,6 +1229,14 @@ impl LedgerStore {
         let commit_path = match args.get("commit_path").and_then(Json::as_str) {
             Some(p) => Some(validate_project_recipe_path(p)?),
             None => None,
+        };
+        let expect_version = match args.get("expect_version") {
+            None | Some(Json::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .filter(|&n| n <= (u64::MAX >> 11))
+                    .ok_or_else(|| LedgerError::new("invalid_argument", "expect_version must be a non-negative integer"))?,
+            ),
         };
         let record_preview = args.get("record").and_then(Json::as_bool).unwrap_or(false);
 
@@ -1089,44 +1273,41 @@ impl LedgerStore {
         let commit_payload = commit_path.map(|path| CommitPayload {
             path,
             content: recipe_json.to_pretty() + "\n",
+            expect_version,
             write_policy_rule: "project",
         });
 
-        let recorded_id = if record_preview {
-            match self.record_entry(RecordRequest {
-                ledger_mode: None,
-                subject: primary_entry.subject.clone(),
-                source_tool: "ledger_mix".into(),
-                by: by.to_owned(),
-                dna_id: mix.dna_id.clone(),
-                recipe_json: recipe_json.clone(),
-                params_json: None,
-                style_bytes: None,
-                stage_json: None,
-                png_bytes: None,
-                tags: vec!["mixed".into()],
-                note: Some(format!("mixed from {}", source_ids.join(", "))),
-                pinned: false,
-                parent_ids: source_ids,
-            })? {
-                RecordOutcome::Recorded { id, .. } | RecordOutcome::Deduplicated { id, .. } => Some(id),
-                RecordOutcome::Skipped => None,
-            }
-        } else {
-            None
-        };
+        let pending_record = record_preview.then(|| RecordRequest {
+            ledger_mode: None,
+            subject: primary_entry.subject.clone(),
+            source_tool: "ledger_mix".into(),
+            by: by.to_owned(),
+            dna_id: mix.dna_id.clone(),
+            recipe_json: recipe_json.clone(),
+            params_json: None,
+            style_bytes: None,
+            stage_json: None,
+            png_bytes: None,
+            tags: vec!["mixed".into()],
+            note: Some(format!("mixed from {}", source_ids.join(", "))),
+            pinned: false,
+            parent_ids: source_ids,
+        });
 
-        Ok(LedgerMixOutput {
-            recipe_json,
-            slots: mix.slots,
-            normalized_weights: mix.normalized_weights,
-            primary_id: mix.primary_id,
-            dna_id: mix.dna_id,
-            dna_broken: mix.dna_broken,
-            clamps_applied: mix.clamps_applied,
-            commit_payload,
-            recorded_id,
-        })
+        Ok((
+            LedgerMixOutput {
+                recipe_json,
+                slots: mix.slots,
+                normalized_weights: mix.normalized_weights,
+                primary_id: mix.primary_id,
+                dna_id: mix.dna_id,
+                dna_broken: mix.dna_broken,
+                clamps_applied: mix.clamps_applied,
+                commit_payload,
+                recorded_id: None,
+            },
+            pending_record,
+        ))
     }
 
     /// MCP `ledger_purge`: **Lead/Owner-gated**, `dry_run: true` default, `keep_pinned: true` default.
@@ -1227,7 +1408,9 @@ impl LedgerStore {
                 purged_ids.push(v.id.clone());
             }
             idx.entries = survivors;
-            self.save_index(&idx)?;
+            // Use `Need::Essential` for post-purge index rewrite so shrinking/purging succeeds
+            // even if the LookLedger category was previously over cap or below disk floor.
+            self.save_index(&idx, Need::Essential)?;
         }
 
         Ok(Json::obj([
@@ -1466,13 +1649,14 @@ pub fn tool_defs() -> Vec<ToolDef> {
                     Json::obj([
                         ("mode", Json::obj([("type", Json::from("string")), ("enum", Json::arr([Json::from("graft"), Json::from("blend")]))])),
                         ("sources", Json::obj([("type", Json::from("array")), ("minItems", Json::from(MIN_MIX_SOURCES)), ("maxItems", Json::from(MAX_MIX_SOURCES))])),
-                        ("weights", Json::obj([("type", Json::from("object"))])),
-                        ("slot_weights", Json::obj([("type", Json::from("object"))])),
-                        ("picks", Json::obj([("type", Json::from("object"))])),
+                        ("weights", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(MAX_MIX_MAP_KEYS))])),
+                        ("slot_weights", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(MAX_MIX_MAP_KEYS))])),
+                        ("picks", Json::obj([("type", Json::from("object")), ("maxProperties", Json::from(MAX_MIX_MAP_KEYS))])),
                         ("primary", Json::obj([("type", Json::from("string"))])),
                         ("unlock_dna", Json::obj([("type", Json::from("boolean"))])),
                         ("dna_id", Json::obj([("type", Json::from("string"))])),
                         ("commit_path", Json::obj([("type", Json::from("string"))])),
+                        ("expect_version", Json::obj([("type", Json::from("integer")), ("minimum", Json::from(0))])),
                         ("record", Json::obj([("type", Json::from("boolean"))])),
                     ]),
                 ),
@@ -1518,39 +1702,69 @@ pub(crate) fn call(
             Err(e) => e.to_tool_output(),
         },
         "ledger_get" => {
-            let owner = session.auth.token_id.as_deref().or(Some(session.id.as_str()));
-            match store.ledger_get(args, Some(tools.artifacts()), owner, session.auth.remote) {
-                Ok(out) => out.to_tool_output(),
+            let owner = crate::tools::artifact_owner_key(session);
+            match store.ledger_get(args, Some(tools.artifacts()), Some(&owner), session.auth.remote) {
+                Ok(out) => {
+                    tools.record_disk_bytes(session, out.image_artifact_bytes);
+                    out.to_tool_output()
+                }
                 Err(e) => e.to_tool_output(),
             }
         }
-        "ledger_pin" => match store.ledger_pin(args, by) {
-            Ok(j) => ToolOutput::text(j.to_string()),
-            Err(e) => e.to_tool_output(),
-        },
+        "ledger_pin" => {
+            let auth = crate::authority::of_session(&session.id);
+            match store.ledger_pin(args, by, auth) {
+                Ok(j) => ToolOutput::text(j.to_string()),
+                Err(e) => e.to_tool_output(),
+            }
+        }
         "ledger_mix" => {
-            let out = match store.ledger_mix(args, by) {
-                Ok(o) => o,
+            // Enforce `allowed_tools` on `project_write` before preparing/committing/recording.
+            if args.get("commit_path").is_some_and(|v| !v.is_null())
+                && !tools.scopes().allowed_with_auth(session, "project_write")
+            {
+                return LedgerError::new(
+                    "tool_not_allowed",
+                    "ledger_mix with commit_path requires 'project_write' in your allowed tools",
+                )
+                .to_tool_output();
+            }
+            let (mut out, pending_record) = match store.ledger_mix_prepare(args, by) {
+                Ok(pair) => pair,
                 Err(e) => return e.to_tool_output(),
             };
-            let mut j = out.to_json();
+            let mut committed_json = None;
             if let Some(cp) = &out.commit_payload {
                 // Commit atomically through `project_write` (`write_policy::Rule::Project`, claim-checked,
-                // validated, journaled: one tool call = one commit).
+                // validated, journaled: one tool call = one commit) BEFORE recording to the ledger so a
+                // refused write never leaves stray ledger entries. Defaults `expect_version` to 0 to
+                // avoid silent clobber of existing recipes unless the caller supplies `expect_version`.
                 let pw_args = Json::obj([
                     ("path", Json::from(cp.path.as_str())),
                     ("text", Json::from(cp.content.as_str())),
+                    ("expect_version", Json::from(cp.expect_version.unwrap_or(0))),
                 ]);
                 let pw_out = crate::project_tools::call(tools, session, "project_write", &pw_args);
                 if pw_out.is_error {
                     return pw_out;
                 }
-                if let Some(txt) = pw_out.content.iter().find_map(|c| match c {
+                committed_json = pw_out.content.iter().find_map(|c| match c {
                     Content::Text(t) => Json::parse(t).ok(),
                     Content::Image { .. } => None,
-                }) {
-                    j.set("committed", txt);
+                });
+            }
+            if let Some(req) = pending_record {
+                match store.record_entry(req) {
+                    Ok(RecordOutcome::Recorded { id, .. } | RecordOutcome::Deduplicated { id, .. }) => {
+                        out.recorded_id = Some(id);
+                    }
+                    Ok(RecordOutcome::Skipped) => {}
+                    Err(e) => return e.to_tool_output(),
                 }
+            }
+            let mut j = out.to_json();
+            if let Some(txt) = committed_json {
+                j.set("committed", txt);
             }
             ToolOutput::text(j.to_string())
         }
@@ -1901,10 +2115,12 @@ mod tests {
                     ("note", Json::from("final face")),
                 ]),
                 "reviewer_1",
+                Authority::Reviewer,
             )
             .unwrap();
         assert_eq!(pinned.get("pinned").and_then(Json::as_bool), Some(true));
         assert_eq!(pinned.get("updated_by").and_then(Json::as_str), Some("reviewer_1"));
+        assert_eq!(pinned.get("pinned_authority").and_then(Json::as_str), Some("reviewer"));
 
         // 3. ledger_get in remote mode emits opaque art_<16-hex> handle with zero host paths!
         let reg = ArtifactRegistry::new();
@@ -2089,6 +2305,154 @@ mod tests {
             .unwrap();
         assert_eq!(grafted.primary_id, "look_00002");
         assert_eq!(grafted.slots.body.stature, Some(1.66));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ledger_pin_enforces_authority_and_per_agent_cap_and_mix_bounds_maps() {
+        let base = temp_dir("pin_auth_mix_bounds");
+        let (store, _book) = isolated_store(&base, 2048);
+        let r1 = make_recipe(1.65, 58.0, "bob", "II", "#d1a88f", None);
+        let r2 = make_recipe(1.75, 70.0, "ponytail", "III", "#c89678", None);
+        for (i, r) in [r1, r2].into_iter().enumerate() {
+            store
+                .record_entry_at(
+                    RecordRequest {
+                        ledger_mode: None,
+                        subject: "aria".into(),
+                        source_tool: "studio_sheet".into(),
+                        by: "alice".into(),
+                        dna_id: None,
+                        recipe_json: r,
+                        params_json: None,
+                        style_bytes: None,
+                        stage_json: None,
+                        png_bytes: Some(vec![0x89, 0x50, 0x4E, 0x47, i as u8]),
+                        tags: vec![],
+                        note: None,
+                        pinned: false,
+                        parent_ids: vec![],
+                    },
+                    100 + i as u64,
+                )
+                .unwrap();
+        }
+
+        // Owner pins look_00001 -> plain Agent and Lead CANNOT unpin or modify its note/tags.
+        store
+            .ledger_pin(
+                &Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(true)), ("note", Json::from("owner approved"))]),
+                "owner_1",
+                Authority::Owner,
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(false))]), "mallory", Authority::Agent)
+                .unwrap_err()
+                .code,
+            "authority_required"
+        );
+        assert_eq!(
+            store
+                .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("note", Json::from("tampered"))]), "mallory", Authority::Agent)
+                .unwrap_err()
+                .code,
+            "authority_required"
+        );
+        assert_eq!(
+            store
+                .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(false))]), "lead_1", Authority::Lead)
+                .unwrap_err()
+                .code,
+            "authority_required"
+        );
+        // Owner CAN unpin it.
+        store
+            .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(false))]), "owner_2", Authority::Owner)
+            .unwrap();
+
+        // Agent A pins look_00001 -> Agent B cannot unpin, Lead CAN unpin.
+        store
+            .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(true))]), "agent_a", Authority::Agent)
+            .unwrap();
+        assert_eq!(
+            store
+                .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(false))]), "agent_b", Authority::Agent)
+                .unwrap_err()
+                .code,
+            "authority_required"
+        );
+        store
+            .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(false))]), "lead_1", Authority::Lead)
+            .unwrap();
+
+        // Oversized weights / picks maps (> 32 keys) are rejected by ledger_mix.
+        let big_weights = Json::obj((0..=MAX_MIX_MAP_KEYS).map(|i| (format!("look_{i:05}"), Json::from(1.0))));
+        let err = store
+            .ledger_mix(
+                &Json::obj([
+                    ("mode", Json::from("blend")),
+                    ("sources", Json::arr([Json::from("look_00001"), Json::from("look_00002")])),
+                    ("weights", big_weights),
+                ]),
+                "alice",
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+
+        // ledger_mix with expect_version forwards it on CommitPayload.
+        let mixed = store
+            .ledger_mix(
+                &Json::obj([
+                    ("mode", Json::from("blend")),
+                    ("sources", Json::arr([Json::from("look_00001"), Json::from("look_00002")])),
+                    ("commit_path", Json::from("assets/models/aria_mix.json")),
+                    ("expect_version", Json::from(3u64)),
+                ]),
+                "alice",
+            )
+            .unwrap();
+        assert_eq!(mixed.commit_payload.as_ref().and_then(|c| c.expect_version), Some(3));
+
+        // Remote ledger_get uses artifact_owner_key(session) so artifact_read succeeds for the same session.
+        let (tools, _rx) = crate::tools::Tools::new_detached(Vec::new());
+        let tools = tools.with_ledger(Some(Arc::new(store)));
+        let mut session = specula_protocol::SessionInfo { id: "s_led".into(), ..Default::default() };
+        session.auth.remote = true;
+        session.auth.token_id = Some("tok_led_1".into());
+        let out = call(
+            &tools,
+            &session,
+            "ledger_get",
+            &Json::obj([("id", Json::from("look_00001")), ("include_image", Json::Bool(true))]),
+        );
+        assert!(!out.is_error, "{out:?}");
+        let txt = out.content.iter().find_map(|c| match c { Content::Text(t) => Some(t.as_str()), _ => None }).unwrap();
+        let j = Json::parse(txt).unwrap();
+        let handle = j.get("image_artifact_handle").and_then(Json::as_str).expect("artifact handle");
+        let owner = crate::tools::artifact_owner_key(&session);
+        assert!(tools.artifacts().get_for(&owner, handle).is_some(), "artifact must be stored under artifact_owner_key(session)");
+
+        // ledger_mix with commit_path refuses when project_write is not in allowed_tools (and leaves no stray entry).
+        session.auth.allowed_tools = Some(vec!["ledger_mix".into(), "ledger_list".into()]);
+        tools.scopes().sync_token_cap(&session.id, session.auth.allowed_tools.as_deref());
+        let mix_refused = call(
+            &tools,
+            &session,
+            "ledger_mix",
+            &Json::obj([
+                ("mode", Json::from("blend")),
+                ("sources", Json::arr([Json::from("look_00001"), Json::from("look_00002")])),
+                ("commit_path", Json::from("assets/models/forbidden.json")),
+                ("record", Json::Bool(true)),
+            ]),
+        );
+        assert!(mix_refused.is_error);
+        let listed = call(&tools, &session, "ledger_list", &Json::obj(std::iter::empty::<(&str, Json)>()));
+        let lt = listed.content.iter().find_map(|c| match c { Content::Text(t) => Some(t.as_str()), _ => None }).unwrap();
+        assert_eq!(Json::parse(lt).unwrap().get("total").and_then(Json::as_u64), Some(2), "refused ledger_mix must not leave stray entry");
 
         let _ = std::fs::remove_dir_all(&base);
     }
