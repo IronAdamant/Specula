@@ -48,12 +48,14 @@ pub enum Target {
     Recipe(String),
     /// A `$name` colour of a `ui` subject.
     Ui(String),
+    /// A character/creature Look Ledger slot field (`slot.<slot>.<field>`).
+    Slot(String, String),
     /// A base style ([`crate::presets`]).
     Preset,
 }
 
 /// The targets as agents name them (for errors and schemas).
-pub const TARGETS: &str = "light.key_color, light.key_intensity, light.key_elevation_deg, light.key_azimuth_deg, light.ambient_color, light.ambient_intensity, exposure, fog.density, fog.color, backdrop, ground, scale.x|y|z|all, recipe.<param>, ui.<name>, preset";
+pub const TARGETS: &str = "light.key_color, light.key_intensity, light.key_elevation_deg, light.key_azimuth_deg, light.ambient_color, light.ambient_intensity, exposure, fog.density, fog.color, backdrop, ground, scale.x|y|z|all, recipe.<param>, ui.<name>, slot.<slot>.<field>, preset";
 
 impl Target {
     pub fn parse(s: &str) -> Option<Target> {
@@ -77,6 +79,12 @@ impl Target {
             _ => {
                 if let Some(p) = s.strip_prefix("recipe.").filter(|p| ident(p)) {
                     Target::Recipe(p.to_owned())
+                } else if let Some(rest) = s.strip_prefix("slot.") {
+                    let (slot, field) = rest.split_once('.')?;
+                    if crate::ledger::SlotName::parse(slot).is_none() || !slot_field_ident(field) {
+                        return None;
+                    }
+                    Target::Slot(slot.to_owned(), field.to_owned())
                 } else {
                     Target::Ui(s.strip_prefix("ui.").filter(|p| ident(p))?.to_owned())
                 }
@@ -100,17 +108,29 @@ impl Target {
             Target::Scale(a) => format!("scale.{}", ["x", "y", "z", "all"][usize::from(*a).min(3)]),
             Target::Recipe(p) => format!("recipe.{p}"),
             Target::Ui(p) => format!("ui.{p}"),
+            Target::Slot(slot, field) => format!("slot.{slot}.{field}"),
             Target::Preset => "preset".into(),
         }
     }
 
     fn is_colour(&self) -> bool {
-        matches!(self, Target::KeyColor | Target::AmbientColor | Target::FogColor | Target::Backdrop | Target::Ground | Target::Ui(_))
+        match self {
+            Target::KeyColor | Target::AmbientColor | Target::FogColor | Target::Backdrop | Target::Ground | Target::Ui(_) => true,
+            Target::Slot(slot, field) => {
+                (slot == "palette" && !matches!(field.as_str(), "roughness" | "specular" | "metallic") && !field.starts_with("hints."))
+                    || (slot == "hair" && field == "dye")
+            }
+            _ => false,
+        }
     }
 }
 
 fn ident(s: &str) -> bool {
     !s.is_empty() && s.len() <= 48 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn slot_field_ident(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.split('.').all(ident)
 }
 
 /// A parameter's kind and range.
@@ -308,6 +328,7 @@ impl Param {
         }
         let name = match &self.target {
             Target::Recipe(n) => n.to_ascii_lowercase(),
+            Target::Slot(_, f) => f.to_ascii_lowercase(),
             _ => String::new(),
         };
         let sizey = matches!(self.target, Target::Scale(_)) || SIZE_WORDS.iter().any(|w| name.contains(w));
@@ -423,11 +444,11 @@ impl Param {
                 Kind::Colour { base, spread }
             }
             "choice" => {
-                // Only the preset target takes a named option: anywhere else (recipe.<param>, a
-                // scale, a light) it rendered as 0 (the M4 final audit: a choice on recipe.tilt
-                // drew every variant upright).
-                if target != Target::Preset {
-                    return Err(bad("bad_kind", format!("{} takes a {} parameter: a choice works on the preset target only", target.name(), if target.is_colour() { "colour" } else { "number" }), "kind"));
+                // Only `preset` and non-colour `slot.<slot>.<field>` targets take named options:
+                // anywhere else (recipe.<param>, a scale, a light) it rendered as 0 (the M4 final
+                // audit: a choice on recipe.tilt drew every variant upright).
+                if target != Target::Preset && !matches!(target, Target::Slot(_, _) if !target.is_colour()) {
+                    return Err(bad("bad_kind", format!("{} takes a {} parameter: a choice works on the preset or slot targets only", target.name(), if target.is_colour() { "colour" } else { "number" }), "kind"));
                 }
                 let options: Vec<String> = j
                     .get("options")
@@ -747,5 +768,29 @@ mod tests {
         assert_eq!(s.values(&picked[0]), s.values(&[0.9]), "right, the unused option");
         let two = s.prefer_unshown(vec![vec![0.05], vec![0.9], vec![0.95]], &shown, 2);
         assert_eq!(two, vec![vec![0.9], vec![0.05]], "then repeats fill up, in order");
+    }
+
+    #[test]
+    fn slot_targets_parse_format_and_support_number_colour_and_choice() {
+        let s = Space::parse(
+            &Json::parse(
+                r##"[
+                    {"name":"stature","target":"slot.body.stature","min":1.5,"max":1.9,"default":1.7},
+                    {"name":"mouth_w","target":"slot.head.mouth.breadth","min":0.03,"max":0.06,"default":0.048},
+                    {"name":"skin","target":"slot.palette.skin","base":"#d1a88f"},
+                    {"name":"hair_curl","target":"slot.hair.curl","kind":"choice","options":["I","II","IV","VI"],"default":"II"}
+                ]"##,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(s.params[0].target, Target::Slot("body".into(), "stature".into()));
+        assert_eq!(s.params[0].target.name(), "slot.body.stature");
+        assert_eq!(s.params[1].target, Target::Slot("head".into(), "mouth.breadth".into()));
+        assert_eq!(s.params[2].target, Target::Slot("palette".into(), "skin".into()));
+        assert_eq!(s.params[3].target, Target::Slot("hair".into(), "curl".into()));
+        // Unknown slot name is rejected.
+        assert!(Target::parse("slot.unknown.foo").is_none());
+        assert!(Target::parse("slot.body.").is_none());
     }
 }

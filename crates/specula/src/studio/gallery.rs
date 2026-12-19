@@ -169,8 +169,8 @@ pub(crate) fn parse_subject(j: &Json) -> Result<Subject, String> {
 pub(crate) fn check_targets(subject: &Subject, space: &specula_gustus::space::Space) -> Result<(), String> {
     for p in &space.params {
         let ok = match (&p.target, subject) {
-            (Target::Recipe(_) | Target::Scale(_), Subject::Recipe { .. }) => true,
-            (Target::Recipe(_) | Target::Scale(_), _) => false,
+            (Target::Recipe(_) | Target::Scale(_) | Target::Slot(_, _), Subject::Recipe { .. }) => true,
+            (Target::Recipe(_) | Target::Scale(_) | Target::Slot(_, _), _) => false,
             (Target::Ui(name), Subject::Ui { lines, .. }) => lines.iter().any(|(_, c)| *c == LineColour::Param(name.clone())),
             (Target::Ui(_), _) => false,
             (Target::Ground, Subject::Scene { .. }) => false,
@@ -218,6 +218,11 @@ fn variant_look(space: &specula_gustus::space::Space, values: &[Value]) -> Look 
                 }
             }
             Target::Recipe(name) => params.push((name.clone(), v.as_num().unwrap_or(0.0))),
+            Target::Slot(slot, field) => {
+                if let Some(x) = v.as_num() {
+                    params.push((format!("slot.{slot}.{field}"), x));
+                }
+            }
             Target::Ui(name) => {
                 if let Some(c) = c {
                     ui.insert(name.clone(), c);

@@ -75,6 +75,8 @@ mod inputguard_engine;
 #[cfg(feature = "agent")]
 mod inputguard_tools;
 pub mod journal;
+#[cfg(feature = "editor")]
+pub mod ledger;
 #[cfg(feature = "agent")]
 pub mod leases;
 pub mod logic;

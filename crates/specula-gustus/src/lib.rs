@@ -25,6 +25,7 @@ pub mod board;
 pub mod colour;
 pub mod gallery;
 pub mod gp;
+pub mod ledger;
 pub mod prefs;
 /// The approved priors (`assets/style/priors.json`), for validating that file.
 pub use prefs::Priors;

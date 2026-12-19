@@ -91,10 +91,14 @@ pub enum Category {
     /// The hosted game's player settings (`--settings`, by default the per-user settings folder
     /// with a window): one small file, never pruned.
     Settings,
+    /// Compaction-proof Look Ledger (`--look-ledger` or `<project>/.specula/look_ledger`):
+    /// character/creature look snapshots & metadata, capped at 2048 MiB by default, never
+    /// silently auto-pruned (refuses writes with structured `limit` error suggesting `ledger_purge`).
+    LookLedger,
 }
 
 impl Category {
-    pub const ALL: [Category; 10] = [
+    pub const ALL: [Category; 11] = [
         Category::Captures,
         Category::Cache,
         Category::Content,
@@ -105,6 +109,7 @@ impl Category {
         Category::Project,
         Category::Recordings,
         Category::Settings,
+        Category::LookLedger,
     ];
 
     pub fn name(self) -> &'static str {
@@ -119,6 +124,7 @@ impl Category {
             Category::Project => "project",
             Category::Recordings => "recordings",
             Category::Settings => "settings",
+            Category::LookLedger => "look_ledger",
         }
     }
 
@@ -144,6 +150,7 @@ impl Category {
             Category::Project => "project files are never pruned: project_delete removes files you no longer need",
             Category::Recordings => "playtest replays and game recordings are evidence, never pruned: delete ones you no longer need from playtests/ and recordings/ by hand",
             Category::Settings => "the player's settings file is the player's: never pruned (a few KiB)",
+            Category::LookLedger => "look_ledger is never auto-pruned: call ledger_purge {dry_run: true} to review old unpinned entries, then purge",
         }
     }
 }
@@ -184,7 +191,15 @@ impl Default for DiskConfig {
             total_mb: 16 * 1024,
             free_floor_mb: 2 * 1024,
             warn_percent: 90,
-            caps_mb: [(Category::Captures, 4 * 1024), (Category::Cache, 1024), (Category::Content, 2 * 1024), (Category::Modules, 8 * 1024), (Category::Scratch, 8 * 1024)].into(),
+            caps_mb: [
+                (Category::Captures, 4 * 1024),
+                (Category::Cache, 1024),
+                (Category::Content, 2 * 1024),
+                (Category::Modules, 8 * 1024),
+                (Category::Scratch, 8 * 1024),
+                (Category::LookLedger, 2 * 1024),
+            ]
+            .into(),
             scratch_grace_s: 3600,
             capture_min_age_s: 300,
             module_min_age_s: 300,
@@ -440,6 +455,16 @@ impl DiskBook {
         self.lock().roots.get(&cat).and_then(|r| r.first().cloned())
     }
 
+    /// Registers an additional root folder for `cat` without resetting existing usage or roots.
+    pub fn add_root(&self, cat: Category, root: PathBuf) {
+        let r = canonical(&root);
+        let mut st = self.lock();
+        let list = st.roots.entry(cat).or_default();
+        if !list.contains(&r) {
+            list.push(r);
+        }
+    }
+
     /// Adds a pruner for a cache category (the content store).
     pub fn add_pruner(&self, cat: Category, pruner: Pruner) {
         self.lock().pruners.push((cat, pruner));
@@ -499,9 +524,35 @@ impl DiskBook {
     /// space is cached for a moment and lowered by what was admitted since.
     pub fn admit(&self, cat: Category, bytes: u64, need: Need) -> Result<(), DiskError> {
         let root = {
-            let st = self.lock();
+            let mut st = self.lock();
             if !st.configured {
                 return Ok(());
+            }
+            // LookLedger has a hard non-prunable cap (default 2048 MiB): refuse writes with a
+            // structured `limit` error suggesting `ledger_purge` rather than ever auto-pruning.
+            if cat == Category::LookLedger && need == Need::Agent {
+                if let Some(&cap_mb) = st.config.caps_mb.get(&Category::LookLedger) {
+                    let used = st.used(Category::LookLedger).0;
+                    let cap_bytes = cap_mb.saturating_mul(MB);
+                    if used.saturating_add(bytes) > cap_bytes {
+                        st.refused += 1;
+                        return Err(DiskError {
+                            code: "limit",
+                            message: format!(
+                                "refused: look_ledger cap exceeded ({:.1} MB used + {:.1} MB needed > {cap_mb} MB cap); look_ledger is never auto-pruned. Call ledger_purge {{dry_run: true}} to review old unpinned entries, then purge and retry",
+                                used as f64 / MB as f64,
+                                bytes as f64 / MB as f64,
+                            ),
+                            detail: vec![
+                                ("category", Json::from(cat.name())),
+                                ("used_bytes", Json::from(used)),
+                                ("needed_bytes", Json::from(bytes)),
+                                ("cap_mb", Json::from(cap_mb)),
+                                ("suggestion", Json::from("ledger_purge")),
+                            ],
+                        });
+                    }
+                }
             }
             let Some(root) = st.roots.get(&cat).and_then(|r| r.first().cloned()) else { return Ok(()) };
             root
@@ -568,6 +619,45 @@ impl DiskBook {
     /// over another, so a power cut never leaves the new name with nothing in it.
     pub fn write_synced(&self, cat: Category, source: &'static str, path: &Path, data: &[u8], need: Need) -> Result<(), DiskError> {
         self.write_file(cat, source, path, data, need, true)
+    }
+
+    /// Crash-safe atomic write inside a registered root of `cat`: writes a sibling temporary file,
+    /// flushes and fsyncs it, closes the handle, and atomically renames it over `path`. Refuses
+    /// paths outside `cat`'s registered roots (when configured) or traversing symlinks/junctions.
+    pub fn write_atomic(&self, cat: Category, source: &'static str, path: &Path, data: &[u8], need: Need) -> Result<(), DiskError> {
+        use std::io::Write as _;
+        let roots = self.lock().roots.get(&cat).cloned().unwrap_or_default();
+        if !roots.is_empty() {
+            check_target_inside_roots(&roots, path)?;
+        }
+        let old = std::fs::symlink_metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len());
+        self.admit(cat, (data.len() as u64).saturating_sub(old.unwrap_or(0)), need)?;
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).ok_or_else(|| DiskError {
+            code: "io",
+            message: format!("atomic write target {} has no parent folder", path.display()),
+            detail: vec![("path", Json::from(path.display().to_string()))],
+        })?;
+        std::fs::create_dir_all(parent).map_err(|e| DiskError::io(parent, &e))?;
+        let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        let seq = ATOMIC_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = parent.join(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
+        let write_res = (|| -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(data)?;
+            f.flush()?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(DiskError::io(&tmp, &e));
+        }
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(DiskError::io(path, &e));
+        }
+        self.wrote(cat, source, data.len() as i64 - old.unwrap_or(0) as i64, i64::from(old.is_none()));
+        Ok(())
     }
 
     fn write_file(&self, cat: Category, source: &'static str, path: &Path, data: &[u8], need: Need, sync: bool) -> Result<(), DiskError> {
@@ -1654,6 +1744,50 @@ pub fn remove_tree_inside(root: &Path, dir: &Path) -> Result<(u64, u64), String>
 pub const TRASH_MARK: &str = ".trash.";
 
 static TRASHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ATOMIC_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Verifies that an atomic write target `path` lies strictly inside one of `roots` and that no
+/// existing path component below the root is a symlink, junction, or reparse point.
+fn check_target_inside_roots(roots: &[PathBuf], path: &Path) -> Result<(), DiskError> {
+    let target = canonical(path);
+    for root in roots {
+        let root_c = canonical(root);
+        let Ok(rel) = target.strip_prefix(&root_c) else { continue };
+        if rel.as_os_str().is_empty() {
+            return Err(DiskError {
+                code: "path_not_allowed",
+                message: format!("refused atomic write to root directory {}", path.display()),
+                detail: vec![("path", Json::from(path.display().to_string()))],
+            });
+        }
+        let mut at = root_c.clone();
+        for c in rel.components() {
+            let Component::Normal(part) = c else {
+                return Err(DiskError {
+                    code: "path_not_allowed",
+                    message: format!("atomic write path {} has invalid traversal component", path.display()),
+                    detail: vec![("path", Json::from(path.display().to_string()))],
+                });
+            };
+            at.push(part);
+            if let Ok(m) = std::fs::symlink_metadata(&at) {
+                if is_link(&m) {
+                    return Err(DiskError {
+                        code: "path_not_allowed",
+                        message: format!("atomic write refused through link {}", at.display()),
+                        detail: vec![("path", Json::from(at.display().to_string()))],
+                    });
+                }
+            }
+        }
+        return Ok(());
+    }
+    Err(DiskError {
+        code: "path_not_allowed",
+        message: format!("atomic write path {} is outside registered category roots", path.display()),
+        detail: vec![("path", Json::from(path.display().to_string()))],
+    })
+}
 
 /// Moves `dir` (a folder inside `root`, never through a link) aside in one rename: it is gone
 /// from its path at once, its bytes still counted where they were (same root, same category)
@@ -2321,6 +2455,47 @@ mod tests {
         let r2 = book.prune(false, "test-after-unload", 0);
         assert!(!loaded.exists() && !building.exists(), "unloaded/unpinned old targets are now reclaimed: {r2}");
         assert!(fresh.exists() && unrelated.exists(), "fresh and unrelated folders still stay");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn look_ledger_cap_refuses_with_limit_and_is_never_auto_pruned() {
+        let base = scratch("lookledger");
+        let root = base.join("look_ledger");
+        let book = DiskBook::default();
+        assert_eq!(DiskConfig::default().caps_mb.get(&Category::LookLedger), Some(&2048));
+        assert!(!Category::LookLedger.prunable());
+        assert_eq!(Category::parse("look_ledger"), Some(Category::LookLedger));
+
+        let mut cfg = DiskConfig { free_floor_mb: 0, total_mb: 100, ..DiskConfig::default() };
+        cfg.caps_mb.insert(Category::LookLedger, 1); // 1 MiB cap for fast test
+        book.configure_local(cfg, vec![(Category::LookLedger, root.clone())], None);
+
+        // Atomic write under 1 MiB succeeds and replaces cleanly with zero temp files left behind.
+        let p = root.join("entries").join("look_00001.json");
+        book.write_atomic(Category::LookLedger, "ledger", &p, &vec![b'a'; 700 << 10], Need::Agent).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap().len(), 700 << 10);
+        book.write_atomic(Category::LookLedger, "ledger", &p, &vec![b'b'; 800 << 10], Need::Agent).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap().len(), 800 << 10);
+
+        // Next write pushing past 1 MiB is refused with structured `limit` suggesting `ledger_purge`.
+        let p2 = root.join("entries").join("look_00002.json");
+        let err = book.write_atomic(Category::LookLedger, "ledger", &p2, &vec![b'c'; 400 << 10], Need::Agent).unwrap_err();
+        assert_eq!(err.code, "limit", "{err}");
+        let j = err.to_json();
+        assert_eq!(j.get("suggestion").and_then(Json::as_str), Some("ledger_purge"), "{j}");
+        assert!(!p2.exists(), "refused write must not create target file");
+
+        // Writing outside registered root is refused with `path_not_allowed`.
+        let outside = base.join("escape.json");
+        let esc = book.write_atomic(Category::LookLedger, "ledger", &outside, b"{}", Need::Agent).unwrap_err();
+        assert_eq!(esc.code, "path_not_allowed", "{esc}");
+        assert!(!outside.exists());
+
+        // Background / agent prune NEVER deletes LookLedger files.
+        let pruned = book.prune(false, "test", 64 << 20);
+        assert!(p.is_file(), "look_ledger must never be silently auto-pruned: {pruned}");
 
         let _ = std::fs::remove_dir_all(&base);
     }
