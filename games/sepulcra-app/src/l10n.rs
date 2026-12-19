@@ -536,20 +536,25 @@ pub const CODE_KEYS: &[&str] = &[
     "stone.role.splash",
     "stone.role.anti_air",
     "stone.role.frost",
+    "stone.role.frost_wet_both",
     "stone.role.lightning",
     "stone.role.wind",
+    "stone.role.wind_both",
     "stone.role.fire",
     "stone.role.earth",
     "stone.role.ward",
+    "stone.role.ward_aura",
     "stone.detail.bolt",
     "stone.detail.lob",
     "stone.detail.pulse",
     "stone.detail.frost",
+    "stone.detail.frost_wet",
     "stone.detail.strike",
     "stone.detail.gust",
     "stone.detail.fire_lob",
     "stone.detail.heave",
     "stone.detail.ward",
+    "stone.detail.ward_aura",
     "stone.tip",
     "stone.gust_ready",
     "stone.gust_recharging",
@@ -807,5 +812,21 @@ mod tests {
         assert!(own.locale().as_str() == "de-AT" && own.pseudo_ready());
         assert!(l.set_locale(&Locale::parse("tlh").unwrap()).is_err());
         assert_eq!(l.locale().as_str(), "de-AT", "a refused choice changes nothing");
+    }
+
+    #[test]
+    fn de_src_hashes_match_en_source_hashes() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sepulcra/assets/strings");
+        let en = Table::parse(&std::fs::read_to_string(dir.join("en.json")).unwrap()).unwrap();
+        let de = Table::parse(&std::fs::read_to_string(dir.join("de.json")).unwrap()).unwrap();
+        let mut mismatches = Vec::new();
+        for (k, se) in &en.entries {
+            let want = specula_lingua::table::hex(specula_lingua::table::source_hash(&se.text));
+            let got = de.entries.get(k).and_then(|e| e.src).map(specula_lingua::table::hex);
+            if got.as_deref() != Some(want.as_str()) {
+                mismatches.push(format!("{k}: got={got:?} want={want}"));
+            }
+        }
+        assert!(mismatches.is_empty(), "de.json src hash mismatches:\n{}", mismatches.join("\n"));
     }
 }

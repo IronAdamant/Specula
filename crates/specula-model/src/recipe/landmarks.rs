@@ -71,6 +71,8 @@ pub struct AnatomyFacts {
     /// Stature in metres (morphed mesh height for `homo_body`, corpus stature for `homo_head`,
     /// withers height for `body_plan`).
     pub stature_m: Option<f32>,
+    /// Weight ratio relative to stature-expected ANSUR II mean (`1.0` = average; `None` for `body_plan`).
+    pub build_factor: Option<f32>,
     /// Head height (`vertex.y - menton.y`) in metres for human kinds.
     pub head_height_m: Option<f32>,
     /// `stature_m / head_height_m` for human kinds.
@@ -663,12 +665,17 @@ fn human_anatomy_facts(
     let head_w = (2.0 * lm.head_half[0]).max(0.05);
     let default_iris = if style_name == "anime" { 0.50 } else { 0.41 };
     let iris = head_style.iris_ratio.unwrap_or(default_iris);
+    let expected_w = specula_corpus::Body::with_build(body.sex(), body.stature(), 0.0)
+        .map_or(body.weight(), |b| b.weight());
+    let build_factor = (expected_w > 1e-4 && body.weight().is_finite())
+        .then(|| canon_f32((body.weight() / expected_w) as f32));
     AnatomyFacts {
         kind: kind.to_owned(),
         sex: Some(body.sex().name().to_owned()),
         age_years: Some(canon_f32(body.age() as f32)),
         style_mode: Some(style_name.to_owned()),
         stature_m: Some(canon_f32(stature_m as f32)),
+        build_factor,
         head_height_m: Some(canon_f32(head_h as f32)),
         heads_in_stature: Some(canon_f32((stature_m / head_h) as f32)),
         eye_radius_m: Some(canon_f32(lm.eye_radius as f32)),
@@ -909,6 +916,7 @@ pub(super) fn emit_body_plan(data: &BodyPlanData, built: &mut BuiltPlanBody) -> 
         age_years: None,
         style_mode: Some(data.name.clone()),
         stature_m,
+        build_factor: None,
         head_height_m: None,
         heads_in_stature: None,
         eye_radius_m: None,

@@ -181,7 +181,7 @@ fn map4_live_world_waveb_entities_save_load_and_hash_determinism() {
         blade_spec.position = Vec3::new(3.35, 1.05, 3.15);
         blade_spec.parent_socket = Some(SocketBind {
             target_entity: sent_id,
-            landmark: "hand_r.palm".into(),
+            landmark: "hand.palm_r".into(),
             offset_pos: [0.0, 0.0, 0.0],
             offset_rot_deg: [0.0, 0.0, 0.0],
         });
@@ -330,6 +330,11 @@ fn map4_waveb_interactions_check_and_secondary_chains() {
     assert!(mount_report.summaries.iter().any(|s| s.kind == "mount"));
     assert!(mount_report.summaries.iter().any(|s| s.kind == "grip"));
     assert!(mount_report.cycle_nodes.is_empty(), "DAG dependency order has no cycles");
+    assert!(
+        mount_report.report.passed(),
+        "dread_cavalier Mount + Grip failed checks: {:?}",
+        mount_report.report.failures().collect::<Vec<_>>()
+    );
     let mount_json = mount_report.to_json(32);
     assert!(mount_json.get("interactions").and_then(Json::as_array).is_some_and(|a| a.len() >= 2));
 
@@ -398,13 +403,12 @@ fn map4_waveb_interactions_check_and_secondary_chains() {
     assert!(sent_report.frames_sampled >= 1);
     assert!(sent_report.summaries.iter().any(|s| s.kind == "grip"));
     assert!(sent_report.summaries.iter().any(|s| s.kind == "gaze"));
-    // Verify gaze angle & arm IK reach tolerances pass cleanly on the 71-bone Form-Mend rig.
-    for c in sent_report.report.failures() {
-        assert!(
-            !matches!(c.check, "gaze_angle_deg" | "arm_ik_miss_mm" | "grip_palm_mm" | "grip_penetration_mm"),
-            "oathbreaker_sentinel failed core Grip/Gaze check: {c:?}"
-        );
-    }
+    // ALL interaction checks must pass without allow-list filtering!
+    assert!(
+        sent_report.report.passed(),
+        "oathbreaker_sentinel failed interaction checks: {:?}",
+        sent_report.report.failures().collect::<Vec<_>>()
+    );
 
     // (c) SecondaryChainSolver: 2-point reins on Dread Steed + wind ribbons on Hollow Seraph + Archon cloak.
     let wind = WindField::steady([6.0, 0.2, -3.0], 2.5, 404);

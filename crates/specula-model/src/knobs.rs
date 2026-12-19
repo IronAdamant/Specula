@@ -304,7 +304,7 @@ pub fn corpus_knobs(sex: Sex, stature_m: Option<f64>) -> Vec<KnobSpec> {
     let mut out = Vec::with_capacity(4 + ansur::traits().len());
     out.push(mk_num("homo.stature".into(), "stature".into(), "m", s_lo, s_hi, typical.stature(), &["weight"]));
     out.push(mk_num("homo.weight".into(), "weight".into(), "kg", w_lo, w_hi, w_at_s.clamp(w_lo, w_hi), &["stature"]));
-    out.push(mk_num("homo.build".into(), "build".into(), "sd", (w_lo - w_at_s) / w_row.see, (w_hi - w_at_s) / w_row.see, 0.0, &["stature", "weight"]));
+    out.push(mk_num("homo.build".into(), "build".into(), "sd", (w_lo - w_at_s) / w_row.see, (w_hi - w_at_s) / w_row.see, specula_corpus::DEFAULT_HUMAN_BUILD, &["stature", "weight"]));
     out.push(mk_num("homo.age".into(), "age".into(), "yr", AGES[0], AGES[1], age_default.clamp(AGES[0], AGES[1]), &["traits.age"]));
     for &(tname, _) in ansur::traits() {
         let (min, max, coupled): (f64, f64, &'static [&'static str]) = if tname == "age" {
@@ -575,4 +575,22 @@ pub fn surface_spec_from(tier: Option<&str>, size: Option<i64>) -> Result<Surfac
         },
     };
     Ok(SurfaceSpec { tier, atlas_size })
+}
+
+#[cfg(test)]
+mod default_build_tests {
+    use super::*;
+
+    #[test]
+    fn corpus_knobs_homo_build_uses_default_human_build() {
+        for sex in Sex::BOTH {
+            let k = find_homo("homo_body", sex, None, "build").expect("homo.build knob");
+            assert!(
+                (k.default - specula_corpus::DEFAULT_HUMAN_BUILD).abs() < 1e-9,
+                "homo.build default {} must equal DEFAULT_HUMAN_BUILD {}",
+                k.default,
+                specula_corpus::DEFAULT_HUMAN_BUILD
+            );
+        }
+    }
 }

@@ -54,12 +54,12 @@
     },
     {
       "id": "astral_mortar", "name": "Astral Mortar", "glyph": "A",
-      "notes": "Long-range cross-face arc artillery: heavy kinetic astral shockwave shells that shatter frozen packs.",
+      "notes": "Long-range cross-face arc artillery: incendiary astral shells that ignite bone-marrow fuel & un-warded roots and shatter frozen packs.",
       "targets": "ground", "policy": "strongest", "attack": "lob",
       "tiers": [
-        { "cost": 85, "range_m": 9.5, "cooldown_s": 1.65, "damage": 30, "projectile_mps": 13, "splash_m": 2.4 },
-        { "cost": 90, "range_m": 10.5, "cooldown_s": 1.5, "damage": 52, "projectile_mps": 14, "splash_m": 2.7 },
-        { "cost": 120, "range_m": 11.5, "cooldown_s": 1.35, "damage": 84, "projectile_mps": 15, "splash_m": 3.0 }
+        { "cost": 85, "range_m": 9.5, "cooldown_s": 1.65, "damage": 30, "projectile_mps": 13, "splash_m": 2.4, "burn_dps": 4, "burn_s": 3.0 },
+        { "cost": 90, "range_m": 10.5, "cooldown_s": 1.5, "damage": 52, "projectile_mps": 14, "splash_m": 2.7, "burn_dps": 6, "burn_s": 3.5 },
+        { "cost": 120, "range_m": 11.5, "cooldown_s": 1.35, "damage": 84, "projectile_mps": 15, "splash_m": 3.0, "burn_dps": 9, "burn_s": 4.0 }
       ]
     },
     {

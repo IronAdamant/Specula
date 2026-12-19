@@ -34,7 +34,7 @@ use sepulcra::map::{CellKind, Face};
 use sepulcra::sim::{EnemyId, ProjectileId, RootVisual};
 use sepulcra::{CellId, Enemy, Event, Motion, Projectile, State};
 use specula::game::GameWorld;
-use specula::world::{AnimSpec, EntityKey, Layer, LookPatch, SpawnSpec, UpdateSpec, World};
+use specula::world::{AnimSpec, EntityKey, GripKind, HandSide, InteractionContract, Layer, LookPatch, SpawnSpec, UpdateSpec, World};
 use specula_anim::graph::Value;
 use specula_anim::play::GraphPlay;
 use specula_core::math::Vec3;
@@ -77,12 +77,17 @@ struct Mob {
     speed: f32,
     /// A one-shot clip (a summon) plays until this presentation time.
     busy_until: f32,
+    /// Optional paired mount entity (e.g. `dread_steed` ridden by `dread_cavalier`).
+    mount_id: Option<u64>,
+    /// Optional translucent elemental shield shell child entity (e.g. `ossuary_archon` shield phase).
+    shield_id: Option<u64>,
 }
 
 /// A body playing its death clip until `until` (presentation seconds).
 #[derive(Clone, Copy)]
 struct Corpse {
     id: u64,
+    mount_id: Option<u64>,
     until: f32,
 }
 
@@ -812,7 +817,13 @@ impl Scene {
         self.seen.extend(self.enemies.keys().copied().filter(|id| state.enemy(*id).is_none()));
         for k in 0..self.seen.len() {
             if let Some(m) = self.enemies.remove(&self.seen[k]) {
+                if let Some(sid) = m.shield_id {
+                    ents::delete(world, sid);
+                }
                 ents::delete(world, m.id);
+                if let Some(mid) = m.mount_id {
+                    ents::delete(world, mid);
+                }
             }
         }
         // Bosses raise minions: play their summon clip while minions climb out.
@@ -843,7 +854,61 @@ impl Scene {
                 let props = Json::obj([("enemy", Json::from(e.id)), ("kind", Json::from(def.id.as_str()))]);
                 let model = specula::world::ModelSpec::new(creature.recipe.as_str());
                 let rot = Vec3::new(if on_bottom && !def.flies() { 180.0 } else { 0.0 }, yaw, 0.0);
+                // Paired steed mount for mounted riders (`dread_cavalier` rides `dread_steed`).
+                let mount_id = if def.id == "dread_cavalier" {
+                    let steed_props = Json::obj([("enemy", Json::from(e.id)), ("kind", Json::from("dread_steed"))]);
+                    let steed_model = specula::world::ModelSpec::new("recipes/dread_steed.json");
+                    let mut steed_spec = ents::model_spec(
+                        self.enemies_g,
+                        &format!("dread_steed_{}", e.id),
+                        steed_model,
+                        pos,
+                        rot,
+                        creature.scale,
+                        &["enemy", "mount", "dread_steed"],
+                        steed_props,
+                    );
+                    let mut steed_play = graph_params(act, speed, false);
+                    steed_play.set_param("look_at", Value::Vec3(looks::LOOK_TARGET));
+                    steed_play.set_param("look", Value::Num(creature.look));
+                    steed_spec.anim = Some(AnimSpec { speed: self.pace, start: Some(world_now - phase as f64), ..AnimSpec::graph(steed_play) });
+                    let mid = ents::spawn(world, &self.agent, steed_spec);
+                    (mid != 0).then_some(mid)
+                } else {
+                    None
+                };
                 let mut spec = ents::model_spec(self.enemies_g, &format!("{}_{}", def.id, e.id), model, pos, rot, creature.scale, &["enemy", &def.id], props);
+                if let Some(mid) = mount_id {
+                    spec.interactions = vec![
+                        InteractionContract::Mount {
+                            mount_entity: mid,
+                            seat_landmark: "saddle.seat".into(),
+                            stirrup_l: Some("saddle.stirrup_l".into()),
+                            stirrup_r: Some("saddle.stirrup_r".into()),
+                            rein_l: Some("bridle.rein_l".into()),
+                            rein_r: Some("bridle.rein_r".into()),
+                            bounce_damping: 0.35,
+                        },
+                        InteractionContract::Grip {
+                            hand: HandSide::Left,
+                            target_entity: mid,
+                            target_landmark: "bridle.rein_l".into(),
+                            grip_kind: GripKind::Pinch,
+                            grip_radius_m: 0.012,
+                            thumb_oppose: true,
+                            pole_hint: None,
+                        },
+                        InteractionContract::Grip {
+                            hand: HandSide::Right,
+                            target_entity: mid,
+                            target_landmark: "bridle.rein_r".into(),
+                            grip_kind: GripKind::Pinch,
+                            grip_radius_m: 0.012,
+                            thumb_oppose: true,
+                            pole_hint: None,
+                        },
+                    ];
+                }
                 // Anchored `phase` seconds back, so a pack doesn't walk in step.
                 let mut play = graph_params(act, speed, false);
                 play.set_param("look_at", Value::Vec3(looks::LOOK_TARGET));
@@ -855,7 +920,9 @@ impl Scene {
                 if flies && id != 0 {
                     self.vfx.trail(world, &self.agent, id);
                 }
-                self.enemies.insert(e.id, Mob { id, creature, prev: pos, cur: pos, prev_rot: rot, rot, written: Some((pos, rot)), flies, summoner, act, speed, busy_until: 0.0 });
+                let mut shield_id = None;
+                sync_enemy_shield(world, &self.agent, id, e.el.shield_hp, &mut shield_id);
+                self.enemies.insert(e.id, Mob { id, creature, prev: pos, cur: pos, prev_rot: rot, rot, written: Some((pos, rot)), flies, summoner, act, speed, busy_until: 0.0, mount_id, shield_id });
                 continue;
             }
             let busy = self.enemies.get(&e.id).is_some_and(|m| m.busy_until > now);
@@ -878,8 +945,12 @@ impl Scene {
                 yaw = facing(inward, yaw);
             }
             m.rot = Vec3::new(if on_bottom && !m.flies { 180.0 } else { 0.0 }, yaw, 0.0);
+            sync_enemy_shield(world, &self.agent, m.id, e.el.shield_hp, &mut m.shield_id);
             if act != m.act || (speed - m.speed).abs() > SPEED_STEP {
                 tell(world, &self.agent, m, act, speed, false, pace);
+                if let Some(mid) = m.mount_id {
+                    tell_id(world, &self.agent, mid, graph_params(act, speed, false), pace);
+                }
             }
         }
     }
@@ -906,10 +977,16 @@ impl Scene {
         for m in self.enemies.values_mut() {
             let (act, speed) = (m.act, m.speed);
             tell(world, &self.agent, m, act, speed, false, pace);
+            if let Some(mid) = m.mount_id {
+                tell_id(world, &self.agent, mid, graph_params(act, speed, false), pace);
+            }
         }
         // The dying play on at the new pace too.
         for c in &self.corpses {
             tell_id(world, &self.agent, c.id, graph_params(Act::Death, 0.0, false), pace);
+            if let Some(mid) = c.mount_id {
+                tell_id(world, &self.agent, mid, graph_params(Act::Death, 0.0, false), pace);
+            }
         }
     }
 
@@ -992,15 +1069,32 @@ impl Scene {
                     if let Some(mut m) = self.enemies.remove(&enemy) {
                         let pace = self.pace.max(1.0);
                         let use_ragdoll = m.creature.ragdoll && !on_bottom;
+                        if let Some(sid) = m.shield_id.take() {
+                            ents::delete(world, sid);
+                        }
                         if !use_ragdoll {
                             tell(world, &self.agent, &mut m, Act::Death, 0.0, false, pace);
                         }
                         ents::place(world, &self.agent, m.id, Some(m.cur), Some(m.rot), None);
-                        ents::update(world, &self.agent, m.id, UpdateSpec { add_tags: vec!["dead".into()], ..UpdateSpec::default() });
+                        ents::update(
+                            world,
+                            &self.agent,
+                            m.id,
+                            UpdateSpec {
+                                add_tags: vec!["dead".into()],
+                                interactions: m.mount_id.map(|_| Vec::new()),
+                                ..UpdateSpec::default()
+                            },
+                        );
+                        if let Some(mid) = m.mount_id {
+                            tell_id(world, &self.agent, mid, graph_params(Act::Death, 0.0, false), pace);
+                            ents::place(world, &self.agent, mid, Some(m.cur), Some(m.rot), None);
+                            ents::update(world, &self.agent, mid, UpdateSpec { add_tags: vec!["dead".into()], ..UpdateSpec::default() });
+                        }
                         if use_ragdoll {
                             ragdoll_death(world, &self.agent, &m, pace);
                         }
-                        self.corpses.push(Corpse { id: m.id, until: now + m.creature.death_s / pace + LINGER_S });
+                        self.corpses.push(Corpse { id: m.id, mount_id: m.mount_id, until: now + m.creature.death_s / pace + LINGER_S });
                     }
                 }
                 Event::Hit { enemy, .. } => {
@@ -1281,6 +1375,9 @@ impl Scene {
             }
             m.written = Some((p, r));
             ents::place(world, &self.agent, m.id, Some(p), Some(r), None);
+            if let Some(mid) = m.mount_id {
+                ents::place(world, &self.agent, mid, Some(p), Some(r), None);
+            }
         }
         for b in self.bolts.values() {
             let p = lerp(b.prev, b.cur, a);
@@ -1303,6 +1400,9 @@ impl Scene {
         self.corpses.retain(|c| {
             if now >= c.until {
                 ents::delete(world, c.id);
+                if let Some(mid) = c.mount_id {
+                    ents::delete(world, mid);
+                }
                 return false;
             }
             true
@@ -1444,6 +1544,32 @@ fn ragdoll_death(world: &mut GameWorld<'_>, agent: &str, m: &Mob, pace: f32) {
 fn tell_id(world: &mut GameWorld<'_>, agent: &str, id: u64, play: GraphPlay, pace: f32) {
     let anim = AnimSpec { speed: pace.clamp(0.0, 8.0), ..AnimSpec::graph(play) };
     ents::update(world, agent, id, UpdateSpec { anim: Some(Some(anim)), ..UpdateSpec::default() });
+}
+
+/// Spawns or removes the translucent elemental shield shell VFX child on an enemy (`shield_hp > 0`).
+fn sync_enemy_shield(world: &mut GameWorld<'_>, agent: &str, parent_id: u64, shield_hp: i32, shield_id: &mut Option<u64>) {
+    if parent_id == 0 {
+        return;
+    }
+    if shield_hp > 0 {
+        if shield_id.is_none() {
+            let part = Part::sphere("shield_shell", Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.3, 1.9, 1.3), RUNE_PALE).glow(1.5).glass(0.28);
+            let mut spec = SpawnSpec::new(part.shape);
+            spec.name = Some("shield_shell".into());
+            spec.parent = Some(EntityKey::Id(parent_id));
+            spec.position = part.pos;
+            spec.scale = part.scale;
+            spec.color = part.color;
+            spec.look = part.look;
+            spec.tags = ["vfx", "shield"].into_iter().map(str::to_owned).collect();
+            let sid = ents::spawn(world, agent, spec);
+            if sid != 0 {
+                *shield_id = Some(sid);
+            }
+        }
+    } else if let Some(sid) = shield_id.take() {
+        ents::delete(world, sid);
+    }
 }
 
 /// Yaw (degrees about +Y) that turns +Z towards `d`; `keep` when `d` has no horizontal part.
@@ -1749,5 +1875,63 @@ mod tests {
         for &d in &scene.ring {
             assert_eq!(glow_of(&world, d), (highlight::RANGE_DOT.color, highlight::RANGE_DOT.emissive, true));
         }
+    }
+
+    #[test]
+    fn dread_cavalier_spawns_paired_steed_with_mount_and_grip_and_archon_renders_shield_vfx() {
+        use sepulcra::content::{MapCatalog, MAP_4};
+        let content = Arc::new(MapCatalog::load_builtin(MAP_4).unwrap());
+        let mut state = State::new(Arc::clone(&content), 19);
+        let mut world = World::default();
+        let mut scene = Scene::build(&mut GameWorld::new(&mut world), "test", &state);
+
+        // Advance into Wave 3 (where dread_cavalier spawns at start_s = 0).
+        let mut cav_eid = None;
+        for _ in 0..4000 {
+            let cmds = if state.wave() < 3 && state.next_wave_tick().is_some() {
+                vec![sepulcra::Command::CallWave]
+            } else {
+                vec![]
+            };
+            let ev = state.step(&cmds);
+            scene.sync(&mut GameWorld::new(&mut world), &state, &ev, state.tick() as f32 / 30.0);
+            if let Some(e) = state.enemies().iter().find(|e| content.enemy(e.kind).id == "dread_cavalier") {
+                cav_eid = Some(e.id);
+                break;
+            }
+        }
+        let cav_eid = cav_eid.expect("dread_cavalier spawned");
+        let mob = scene.enemies.get(&cav_eid).expect("cavalier mob tracked in scene");
+        let mid = mob.mount_id.expect("dread_cavalier must spawn paired dread_steed mount");
+        let steed = world.get(mid).expect("dread_steed entity exists in world");
+        assert_eq!(steed.model.as_ref().map(|m| m.recipe.as_str()), Some("recipes/dread_steed.json"));
+        let rider = world.get(mob.id).expect("dread_cavalier entity exists in world");
+        assert!(
+            rider.interactions.iter().any(|c| matches!(c, InteractionContract::Mount { mount_entity, .. } if *mount_entity == mid)),
+            "dread_cavalier must carry Mount contract targeting dread_steed"
+        );
+        assert!(
+            rider.interactions.iter().any(|c| matches!(c, InteractionContract::Grip { target_entity, .. } if *target_entity == mid)),
+            "dread_cavalier must carry Grip contract targeting dread_steed reins"
+        );
+
+        // Simulate death & corpse expiry: both rider and paired steed are cleaned up.
+        let kind = state.enemy(cav_eid).unwrap().kind;
+        let pos = state.enemy(cav_eid).unwrap().pos;
+        let death_t = 100.0;
+        let rider_id = mob.id;
+        scene.flourishes(&mut GameWorld::new(&mut world), &state, &[Event::Died { enemy: cav_eid, kind, pos }], death_t);
+        scene.animate(&mut GameWorld::new(&mut world), 1.0, death_t + 10.0);
+        assert!(world.get(rider_id).is_none(), "cavalier cleaned up after death");
+        assert!(world.get(mid).is_none(), "paired dread_steed cleaned up on cavalier death");
+
+        // Verify shield_shell VFX spawns when shield_hp > 0 and deletes when shield breaks (0).
+        let mut shield_id = None;
+        let host = ents::group(&mut GameWorld::new(&mut world), "test", Some(scene.enemies_g), "archon_probe", Vec3::ZERO, Vec3::ZERO, &[], Json::Null);
+        sync_enemy_shield(&mut GameWorld::new(&mut world), "test", host, 250_000, &mut shield_id);
+        let sid = shield_id.expect("shield_shell VFX spawned when shield_hp > 0");
+        assert!(world.get(sid).is_some_and(|e| e.tags.contains("shield")));
+        sync_enemy_shield(&mut GameWorld::new(&mut world), "test", host, 0, &mut shield_id);
+        assert!(shield_id.is_none() && world.get(sid).is_none(), "shield_shell VFX removed when shield breaks");
     }
 }

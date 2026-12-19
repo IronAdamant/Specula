@@ -325,20 +325,56 @@ impl GarmentParams {
         }
     }
 
+    pub fn validate(&self) -> Result<(), VestisError> {
+        for (name, opt) in [
+            ("ease_m", self.ease_m),
+            ("thickness_m", self.thickness_m),
+            ("hem", self.hem),
+            ("sleeve_len", self.sleeve_len),
+        ] {
+            if let Some(v) = opt {
+                if !v.is_finite() {
+                    return Err(VestisError::new(format!("garment parameter '{name}' must be finite")));
+                }
+            }
+        }
+        if !self.color.iter().all(|c| c.is_finite()) {
+            return Err(VestisError::new("garment parameter 'color' must be finite"));
+        }
+        if let Some(tc) = self.trim_color {
+            if !tc.iter().all(|c| c.is_finite()) {
+                return Err(VestisError::new("garment parameter 'trim_color' must be finite"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn ease(&self) -> f32 {
-        self.ease_m.unwrap_or_else(|| self.preset.default_ease_m()).clamp(0.001, 0.12)
+        self.ease_m
+            .filter(|v| v.is_finite())
+            .unwrap_or_else(|| self.preset.default_ease_m())
+            .clamp(0.001, 0.12)
     }
 
     pub fn thickness(&self) -> f32 {
-        self.thickness_m.unwrap_or_else(|| self.preset.default_thickness_m()).clamp(0.001, 0.05)
+        self.thickness_m
+            .filter(|v| v.is_finite())
+            .unwrap_or_else(|| self.preset.default_thickness_m())
+            .clamp(0.001, 0.05)
     }
 
     pub fn hem_val(&self) -> f32 {
-        self.hem.unwrap_or_else(|| self.preset.default_hem()).clamp(0.0, 1.0)
+        self.hem
+            .filter(|v| v.is_finite())
+            .unwrap_or_else(|| self.preset.default_hem())
+            .clamp(0.0, 1.0)
     }
 
     pub fn sleeve_val(&self) -> f32 {
-        self.sleeve_len.unwrap_or_else(|| self.preset.default_sleeve_len()).clamp(0.0, 1.0)
+        self.sleeve_len
+            .filter(|v| v.is_finite())
+            .unwrap_or_else(|| self.preset.default_sleeve_len())
+            .clamp(0.0, 1.0)
     }
 
     pub fn fabric_val(&self) -> FabricPreset {
@@ -438,6 +474,7 @@ pub struct BuiltGarment {
 
 /// Builds a human garment, armor, or accessory fitted directly to `host` (`homo_body`).
 pub fn build_human(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment, VestisError> {
+    params.validate()?;
     if params.preset.is_creature() {
         return Err(VestisError::new(format!(
             "garment preset '{}' requires a creature body_plan host, not homo_body",
@@ -466,6 +503,7 @@ pub fn build_creature(
     host: &BuiltPlanBody,
     params: &GarmentParams,
 ) -> Result<BuiltGarment, VestisError> {
+    params.validate()?;
     if !params.preset.is_creature() {
         return Err(VestisError::new(format!(
             "garment preset '{}' requires a homo_body human host, not body_plan",
@@ -1967,7 +2005,8 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
     // Measure back clearance and shoulder span from host body
     let y_sh = hm.neck_y - 0.03;
     let sh_half = (hm.shoulder_l[0].abs() + 0.055).clamp(0.18, 0.34);
-    let y_hem = (hm.ground_y + 0.14 + (hm.knee_y - hm.ground_y) * (1.0 - hem)).clamp(hm.ground_y + 0.10, hm.hips_y);
+    let lo = (hm.ground_y + 0.10).min(hm.hips_y);
+    let y_hem = (hm.ground_y + 0.14 + (hm.knee_y - hm.ground_y) * (1.0 - hem)).clamp(lo, hm.hips_y);
     let mut z_back_max = -0.10f32;
     for &p in &host.body.positions {
         if p[1] >= y_hem && p[1] <= hm.neck_y && p[2] < z_back_max {
@@ -2813,5 +2852,57 @@ mod tests {
                 assert!(m.signed_volume() > 0.0);
             }
         }
+    }
+
+    #[test]
+    fn non_finite_garment_params_rejected_and_miniature_cloak_safe() {
+        let body = specula_corpus::Body::with_build(
+            specula_corpus::Sex::Female,
+            1.65,
+            specula_corpus::DEFAULT_HUMAN_BUILD,
+        )
+        .unwrap();
+        let man = crate::homo::Homo::new(&body, &crate::homo::SHAPING);
+        let host = crate::homo::forma::build(&man, 0).unwrap();
+
+        let mut bad = GarmentParams::new(GarmentPreset::Tunic);
+        bad.ease_m = Some(f32::NAN);
+        assert!(build_human(&host, &bad).is_err());
+
+        let mut bad_hem = GarmentParams::new(GarmentPreset::Cloak);
+        bad_hem.hem = Some(f32::INFINITY);
+        assert!(build_human(&host, &bad_hem).is_err());
+
+        // Miniature host where hips_y < ground_y + 0.10 must not panic in build_cloak.
+        let mut mini = host.clone();
+        for p in &mut mini.body.positions {
+            p[0] *= 0.10;
+            p[1] *= 0.10;
+            p[2] *= 0.10;
+        }
+        for b in &mut mini.rig.bones {
+            for k in 0..3 {
+                b.head[k] *= 0.10;
+                b.tail[k] *= 0.10;
+            }
+        }
+        let cloak = build_human(&mini, &GarmentParams::new(GarmentPreset::Cloak))
+            .expect("miniature cloak must not panic on clamp");
+        assert!(cloak.shape.triangle_count() > 0);
+
+        // Standalone garment without explicit "sex" must match DEFAULT_HUMAN_BUILD (not soldier 0.0).
+        let style = crate::Style::parse(r##"{"materials":{"cloth":{"color":"#445566"}}}"##).unwrap();
+        let g_no_sex = crate::build(
+            r#"{"recipe":1,"name":"t","parts":[{"name":"g","material":"cloth","shape":{"op":"garment","preset":"tunic"}}]}"#,
+            &crate::BuildParams::new(&style),
+        )
+        .unwrap();
+        let g_explicit = crate::build(
+            r#"{"recipe":1,"name":"t","parts":[{"name":"g","material":"cloth","shape":{"op":"garment","preset":"tunic","sex":"female","build":-1.2}}]}"#,
+            &crate::BuildParams::new(&style),
+        )
+        .unwrap();
+        assert_eq!(g_no_sex.bounds.min, g_explicit.bounds.min);
+        assert_eq!(g_no_sex.bounds.max, g_explicit.bounds.max);
     }
 }

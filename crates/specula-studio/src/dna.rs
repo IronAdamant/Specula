@@ -73,17 +73,29 @@ pub const DEFAULT_RATIO_ABS: f64 = 0.02;
 /// Default Oklab ΔE tolerance for locked skin/iris pigments.
 pub const DEFAULT_COLOR_DELTA_E: f64 = 0.03;
 
+/// Windows reserved DOS device names (case-insensitive) that cannot be used as file stems.
+const WINDOWS_RESERVED_STEMS: [&str; 22] = [
+    "con", "prn", "aux", "nul",
+    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
 /// Returns `true` iff `id` is a valid character DNA identifier:
-/// 1..=64 ASCII chars, starting with a lowercase letter, using lowercase letters, digits, `_` or `-`.
+/// 1..=64 ASCII chars, starting with a lowercase letter, using lowercase letters, digits, `_` or `-`,
+/// and not a Windows reserved DOS device stem.
 pub fn valid_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     if bytes.is_empty() || bytes.len() > MAX_ID_LEN {
         return false;
     }
-    bytes[0].is_ascii_lowercase()
-        && bytes
+    if !bytes[0].is_ascii_lowercase()
+        || !bytes
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    {
+        return false;
+    }
+    !WINDOWS_RESERVED_STEMS.contains(&id)
 }
 
 /// Structured parse/validation error for a `.dna.json` file.
@@ -328,7 +340,11 @@ pub fn age_band(age_years: f64) -> AgeBand {
 /// Deterministic `(AgeBand, stature_ratio, head_scale_mult)` relative to the ANSUR II adult band
 /// (`17..=58` y returns `(AgeBand::Adult, 1.0, 1.0)`).
 pub fn age_proportion_factors(sex: &str, age_years: f64) -> (AgeBand, f64, f64) {
-    let clamped = age_years.clamp(MIN_AGE_YEARS, MAX_AGE_YEARS);
+    let clamped = if age_years.is_finite() {
+        age_years.clamp(MIN_AGE_YEARS, MAX_AGE_YEARS)
+    } else {
+        30.0
+    };
     let band = age_band(clamped);
     let stature_table = if sex == "male" { STATURE_CURVE_MALE } else { STATURE_CURVE_FEMALE };
     let stature_ratio = piecewise_linear(stature_table, clamped);
@@ -449,8 +465,12 @@ fn face_override_bounds(sex: Sex, style: &str) -> BTreeMap<String, (f64, f64, f6
     out
 }
 
-/// Fixed-precision rounding to 6 decimal places via `specula_core::dmath` (normalizing `-0.0`).
+/// Fixed-precision rounding to 6 decimal places via `specula_core::dmath` (normalizing `-0.0`
+/// and mapping non-finite values to `0.0` so canonical JSON never emits `NaN`/`inf`).
 fn quantize6(x: f64) -> f64 {
+    if !x.is_finite() {
+        return 0.0;
+    }
     let q = dmath::round_f64(x * 1_000_000.0) / 1_000_000.0;
     if q == 0.0 { 0.0 } else { q }
 }
@@ -902,28 +922,42 @@ impl CharacterDna {
 
     /// Projects this DNA's locked stature and `head_scale` to `target_age_years`.
     pub fn project_age(&self, target_age_years: f64) -> AgeProjection {
-        let clamped_target = target_age_years.clamp(MIN_AGE_YEARS, MAX_AGE_YEARS);
+        let anchor = if self.anchor_age_years.is_finite() {
+            self.anchor_age_years.clamp(MIN_AGE_YEARS, MAX_AGE_YEARS)
+        } else {
+            30.0
+        };
+        let clamped_target = if target_age_years.is_finite() {
+            target_age_years.clamp(MIN_AGE_YEARS, MAX_AGE_YEARS)
+        } else {
+            anchor
+        };
+        let base_stature = if self.locked.stature_m.is_finite() {
+            self.locked.stature_m
+        } else {
+            1.65
+        };
         let (target_band, t_stat, t_head) = age_proportion_factors(&self.sex, clamped_target);
         if self.age_curve == AgeCurve::Fixed {
             return AgeProjection {
                 band: target_band,
-                anchor_age_years: self.anchor_age_years,
+                anchor_age_years: anchor,
                 target_age_years: clamped_target,
                 stature_scale: 1.0,
                 head_scale: 1.0,
-                expected_stature_m: self.locked.stature_m,
+                expected_stature_m: base_stature,
             };
         }
-        let (_, a_stat, a_head) = age_proportion_factors(&self.sex, self.anchor_age_years);
+        let (_, a_stat, a_head) = age_proportion_factors(&self.sex, anchor);
         let stature_scale = if a_stat > 1e-6 { t_stat / a_stat } else { 1.0 };
         let head_scale = if a_head > 1e-6 { t_head / a_head } else { 1.0 };
         AgeProjection {
             band: target_band,
-            anchor_age_years: self.anchor_age_years,
+            anchor_age_years: anchor,
             target_age_years: clamped_target,
             stature_scale,
             head_scale,
-            expected_stature_m: self.locked.stature_m * stature_scale,
+            expected_stature_m: base_stature * stature_scale,
         }
     }
 
@@ -964,14 +998,27 @@ impl CharacterDna {
         let anchor_age_years = shape
             .get("age")
             .and_then(Json::as_f64)
+            .filter(|x| x.is_finite())
             .unwrap_or(30.0)
             .clamp(MIN_AGE_YEARS, MAX_AGE_YEARS);
         let default_stature = if sex_enum == Sex::Male { 1.756 } else { 1.628 };
         let stature_m = shape
             .get("stature")
             .and_then(Json::as_f64)
+            .filter(|x| x.is_finite())
             .unwrap_or(default_stature)
             .clamp(MIN_STATURE_M, MAX_STATURE_M);
+        let checked_build_factor = match build_factor {
+            Some(b) if !b.is_finite() => {
+                return Err(DnaError::new(
+                    "locked.build_factor",
+                    "out_of_range",
+                    format!("'locked.build_factor' value {b} must be finite"),
+                ));
+            }
+            Some(b) => Some(quantize6(b.clamp(MIN_BUILD_FACTOR, MAX_BUILD_FACTOR))),
+            None => None,
+        };
 
         let trait_bounds = known_trait_bounds(sex_enum);
         let mut traits = BTreeMap::new();
@@ -1023,7 +1070,7 @@ impl CharacterDna {
             style,
             locked: DnaLocked {
                 stature_m: quantize6(stature_m),
-                build_factor: build_factor.map(|b| quantize6(b.clamp(MIN_BUILD_FACTOR, MAX_BUILD_FACTOR))),
+                build_factor: checked_build_factor,
                 traits,
                 body_overrides,
                 face_overrides,
@@ -1151,7 +1198,10 @@ pub fn check(
         .with_detail(Json::obj(hash_detail)),
     );
 
-    let tol = dna.tolerances.ratio_abs;
+    let raw_tol = dna.tolerances.ratio_abs;
+    let tol_valid = raw_tol.is_finite() && raw_tol >= 0.0;
+    let tol = if tol_valid { raw_tol } else { 0.0 };
+    let fail_drift = tol + 1.0;
     let Some(anatomy) = &facts.anatomy else {
         out.push(Finding::flag(
             "dna_body_proportions",
@@ -1180,41 +1230,138 @@ pub fn check(
     let mut worst_body_drift = 0.0f64;
     let mut mismatch_notes: Vec<String> = Vec::new();
 
+    if !tol_valid {
+        mismatch_notes.push("DNA tolerances.ratio_abs is non-finite or negative".to_owned());
+        worst_body_drift = worst_body_drift.max(fail_drift);
+    }
+    if !dna.anchor_age_years.is_finite() || !target_age.is_finite() {
+        mismatch_notes.push("age_years is non-finite".to_owned());
+        worst_body_drift = worst_body_drift.max(fail_drift);
+    }
+    if !dna.locked.stature_m.is_finite() {
+        mismatch_notes.push("DNA locked.stature_m is non-finite".to_owned());
+        worst_body_drift = worst_body_drift.max(fail_drift);
+    }
+
     if let Some(sex) = &anatomy.sex {
         if sex != &dna.sex {
             mismatch_notes.push(format!("sex '{sex}' != DNA '{}'", dna.sex));
-            worst_body_drift = worst_body_drift.max(1.0);
+            worst_body_drift = worst_body_drift.max(fail_drift);
         }
     }
     if let Some(st) = &anatomy.style_mode {
         if st != &dna.style {
             mismatch_notes.push(format!("style '{st}' != DNA '{}'", dna.style));
-            worst_body_drift = worst_body_drift.max(1.0);
+            worst_body_drift = worst_body_drift.max(fail_drift);
         }
     }
     if let Some(actual_stature) = anatomy.stature_m.map(f64::from) {
         let exp = proj.expected_stature_m.max(1e-4);
-        let rel_drift = (actual_stature - exp).abs() / exp;
-        worst_body_drift = worst_body_drift.max(rel_drift);
-        if rel_drift > tol + 1e-9 {
-            body_drifts.push(("stature_m".to_owned(), actual_stature, exp, rel_drift));
+        if !actual_stature.is_finite() || !exp.is_finite() {
+            worst_body_drift = worst_body_drift.max(fail_drift);
+            body_drifts.push(("stature_m".to_owned(), actual_stature, exp, fail_drift));
+        } else {
+            let rel_drift = (actual_stature - exp).abs() / exp;
+            worst_body_drift = worst_body_drift.max(rel_drift);
+            if rel_drift > tol + 1e-9 {
+                body_drifts.push(("stature_m".to_owned(), actual_stature, exp, rel_drift));
+            }
         }
     }
+    if let Some(locked_bf) = dna.locked.build_factor {
+        if !locked_bf.is_finite() {
+            worst_body_drift = worst_body_drift.max(fail_drift);
+            body_drifts.push(("build_factor".to_owned(), locked_bf, locked_bf, fail_drift));
+        } else if let Some(actual_bf) = anatomy.build_factor.map(f64::from) {
+            if !actual_bf.is_finite() {
+                worst_body_drift = worst_body_drift.max(fail_drift);
+                body_drifts.push(("build_factor".to_owned(), actual_bf, locked_bf, fail_drift));
+            } else {
+                let drift = (actual_bf - locked_bf).abs();
+                worst_body_drift = worst_body_drift.max(drift);
+                if drift > tol + 1e-9 {
+                    body_drifts.push(("build_factor".to_owned(), actual_bf, locked_bf, drift));
+                }
+            }
+        }
+    }
+    let body_bounds = body_override_bounds();
     for (k, &locked_v) in &dna.locked.body_overrides {
         let expected = if k == "head_scale" { locked_v * proj.head_scale } else { locked_v };
-        let actual = anatomy.overrides.get(k).map_or(1.0, |v| f64::from(*v));
-        let drift = (actual - expected).abs();
-        worst_body_drift = worst_body_drift.max(drift);
-        if drift > tol + 1e-9 {
-            body_drifts.push((format!("body_overrides.{k}"), actual, expected, drift));
+        let def = body_bounds.get(k).map_or(1.0, |&(_, _, d)| d);
+        let actual = anatomy.overrides.get(k).map_or(def, |v| f64::from(*v));
+        if !actual.is_finite() || !expected.is_finite() {
+            worst_body_drift = worst_body_drift.max(fail_drift);
+            body_drifts.push((format!("body_overrides.{k}"), actual, expected, fail_drift));
+        } else {
+            let drift = (actual - expected).abs();
+            worst_body_drift = worst_body_drift.max(drift);
+            if drift > tol + 1e-9 {
+                body_drifts.push((format!("body_overrides.{k}"), actual, expected, drift));
+            }
+        }
+    }
+    // Check projected `head_scale` even when omitted from `dna.locked.body_overrides`.
+    if !dna.locked.body_overrides.contains_key("head_scale") {
+        let expected = proj.head_scale;
+        let actual = anatomy.overrides.get("head_scale").map_or(1.0, |v| f64::from(*v));
+        if !actual.is_finite() || !expected.is_finite() {
+            worst_body_drift = worst_body_drift.max(fail_drift);
+            body_drifts.push(("body_overrides.head_scale".to_owned(), actual, expected, fail_drift));
+        } else {
+            let drift = (actual - expected).abs();
+            worst_body_drift = worst_body_drift.max(drift);
+            if drift > tol + 1e-9 {
+                body_drifts.push(("body_overrides.head_scale".to_owned(), actual, expected, drift));
+            }
+        }
+    }
+    // Inspect unlisted body overrides present in anatomy against their canonical defaults.
+    for (k, &actual_f32) in &anatomy.overrides {
+        if k == "head_scale" || dna.locked.body_overrides.contains_key(k) {
+            continue;
+        }
+        let Some(&(_, _, default_v)) = body_bounds.get(k) else { continue };
+        let actual = f64::from(actual_f32);
+        if !actual.is_finite() {
+            worst_body_drift = worst_body_drift.max(fail_drift);
+            body_drifts.push((format!("body_overrides.{k}"), actual, default_v, fail_drift));
+        } else {
+            let drift = (actual - default_v).abs();
+            worst_body_drift = worst_body_drift.max(drift);
+            if drift > tol + 1e-9 {
+                body_drifts.push((format!("body_overrides.{k}"), actual, default_v, drift));
+            }
         }
     }
     for (k, &locked_v) in &dna.locked.traits {
         let actual = anatomy.traits.get(k).map_or(0.0, |v| f64::from(*v));
-        let drift = (actual - locked_v).abs();
-        worst_body_drift = worst_body_drift.max(drift);
-        if drift > tol + 1e-9 {
-            body_drifts.push((format!("traits.{k}"), actual, locked_v, drift));
+        if !actual.is_finite() || !locked_v.is_finite() {
+            worst_body_drift = worst_body_drift.max(fail_drift);
+            body_drifts.push((format!("traits.{k}"), actual, locked_v, fail_drift));
+        } else {
+            let drift = (actual - locked_v).abs();
+            worst_body_drift = worst_body_drift.max(drift);
+            if drift > tol + 1e-9 {
+                body_drifts.push((format!("traits.{k}"), actual, locked_v, drift));
+            }
+        }
+    }
+    // Inspect unlisted traits present in anatomy against canonical default 0.0 (excluding mutable `age`).
+    for (k, &actual_f32) in &anatomy.traits {
+        if k == "age" || dna.locked.traits.contains_key(k) {
+            continue;
+        }
+        let actual = f64::from(actual_f32);
+        if !actual.is_finite() {
+            worst_body_drift = worst_body_drift.max(fail_drift);
+            body_drifts.push((format!("traits.{k}"), actual, 0.0, fail_drift));
+        } else {
+            let drift = actual.abs();
+            worst_body_drift = worst_body_drift.max(drift);
+            if drift > tol + 1e-9 {
+                body_drifts.push((format!("traits.{k}"), actual, 0.0, drift));
+            }
         }
     }
     let body_msg = if !mismatch_notes.is_empty() {
@@ -1272,18 +1419,44 @@ pub fn check(
         .with_detail(body_detail),
     );
 
-    // 3. dna_face_proportions (6 head macros + all 36 fine facies knobs)
+    // 3. dna_face_proportions (6 head macros + all 36 fine facies knobs, normalized by knob span)
     let sex_enum = parse_sex(&dna.sex).unwrap_or(Sex::Female);
     let face_bounds = face_override_bounds(sex_enum, &dna.style);
     let mut face_drifts: Vec<(String, f64, f64, f64)> = Vec::new();
-    let mut worst_face_drift = 0.0f64;
+    let mut worst_face_drift = if tol_valid { 0.0f64 } else { fail_drift };
     for (k, &locked_v) in &dna.locked.face_overrides {
-        let default_v = face_bounds.get(k).map_or(1.0, |&(_, _, d)| d);
+        let (span, default_v) = face_bounds
+            .get(k)
+            .map_or((1.0, 1.0), |&(lo, hi, d)| ((hi - lo).max(1e-6), d));
         let actual = anatomy.overrides.get(k).map_or(default_v, |v| f64::from(*v));
-        let drift = (actual - locked_v).abs();
-        worst_face_drift = worst_face_drift.max(drift);
-        if drift > tol + 1e-9 {
-            face_drifts.push((k.clone(), actual, locked_v, drift));
+        if !actual.is_finite() || !locked_v.is_finite() {
+            worst_face_drift = worst_face_drift.max(fail_drift);
+            face_drifts.push((k.clone(), actual, locked_v, fail_drift));
+        } else {
+            let drift = (actual - locked_v).abs() / span;
+            worst_face_drift = worst_face_drift.max(drift);
+            if drift > tol + 1e-9 {
+                face_drifts.push((k.clone(), actual, locked_v, drift));
+            }
+        }
+    }
+    // Inspect unlisted face overrides present in anatomy against their canonical defaults.
+    for (k, &actual_f32) in &anatomy.overrides {
+        if dna.locked.face_overrides.contains_key(k) {
+            continue;
+        }
+        let Some(&(lo, hi, default_v)) = face_bounds.get(k) else { continue };
+        let span = (hi - lo).max(1e-6);
+        let actual = f64::from(actual_f32);
+        if !actual.is_finite() {
+            worst_face_drift = worst_face_drift.max(fail_drift);
+            face_drifts.push((k.clone(), actual, default_v, fail_drift));
+        } else {
+            let drift = (actual - default_v).abs() / span;
+            worst_face_drift = worst_face_drift.max(drift);
+            if drift > tol + 1e-9 {
+                face_drifts.push((k.clone(), actual, default_v, drift));
+            }
         }
     }
     let face_msg = if face_drifts.is_empty() {
@@ -1338,22 +1511,29 @@ fn check_pigment(
     rule: &str,
 ) -> Finding {
     let s = facts.subject.as_str();
-    let tol = dna.tolerances.color_delta_e;
+    let raw_tol = dna.tolerances.color_delta_e;
+    let tol_valid = raw_tol.is_finite() && raw_tol >= 0.0;
+    let tol = if tol_valid { raw_tol } else { 0.0 };
+    let fail_de = tol + 1.0;
     let Some(locked_pigment) = dna.locked.pigment.as_ref().filter(|p| !p.is_empty()) else {
         return Finding::measure(
             "dna_pigment",
             s,
-            0.0,
+            if tol_valid { 0.0 } else { fail_de },
             tol,
             Bound::Max,
             "delta_e",
             rule.to_owned(),
-            "DNA locks no pigment colours".to_owned(),
+            if tol_valid {
+                "DNA locks no pigment colours".to_owned()
+            } else {
+                "DNA tolerances.color_delta_e is non-finite or negative".to_owned()
+            },
             String::new(),
         );
     };
 
-    let mut worst = 0.0f64;
+    let mut worst = if tol_valid { 0.0f64 } else { fail_de };
     let mut rows = Vec::new();
     let mut missing = Vec::new();
     let slots = [
@@ -1366,7 +1546,12 @@ fn check_pigment(
         let got_rgb = got_opt.and_then(|g| parse_hex(g).or_else(|| resolve_color(g)));
         match got_rgb {
             Some(rgb) => {
-                let de = delta_e_dmath(want_rgb, rgb);
+                let raw_de = if rgb.iter().all(|c| c.is_finite()) {
+                    delta_e_dmath(want_rgb, rgb)
+                } else {
+                    fail_de
+                };
+                let de = if raw_de.is_finite() { raw_de } else { fail_de };
                 worst = worst.max(de);
                 rows.push(Json::obj([
                     ("slot", Json::from(slot)),
@@ -1377,12 +1562,12 @@ fn check_pigment(
             }
             None => {
                 missing.push(slot);
-                worst = worst.max(1.0);
+                worst = worst.max(fail_de);
                 rows.push(Json::obj([
                     ("slot", Json::from(slot)),
                     ("expected", Json::from(want_hex)),
                     ("actual", Json::Null),
-                    ("delta_e", Json::from(1.0)),
+                    ("delta_e", Json::from(quantize6(fail_de))),
                 ]));
             }
         }
@@ -1567,6 +1752,7 @@ mod tests {
             age_years: Some(28.0),
             style_mode: Some("realistic".into()),
             stature_m: Some(1.66),
+            build_factor: Some(0.95),
             head_height_m: Some(0.22),
             heads_in_stature: Some(7.55),
             eye_radius_m: Some(0.012),
@@ -1626,6 +1812,7 @@ mod tests {
                     "op": "homo_body",
                     "sex": "female",
                     "stature": 1.68,
+                    "build": 0.0,
                     "age": 26,
                     "traits": { "shoulders": -0.2 },
                     "overrides": { "head_scale": 1.0, "eye_scale": 1.05, "mouth.breadth": 0.05 },
@@ -1644,5 +1831,106 @@ mod tests {
         let facts = AssetFacts::from_model(&model, info.as_ref(), Some("heroine"), &[], 0);
         let findings = check(&facts, &dna, None, &|_| None);
         assert!(findings.iter().all(|f| f.passed), "stamped DNA must pass its own model: {findings:?}");
+    }
+
+    #[test]
+    fn valid_id_rejects_windows_reserved_dos_stems() {
+        for reserved in ["con", "prn", "aux", "nul", "com1", "com9", "lpt1", "lpt9"] {
+            assert!(!valid_id(reserved), "reserved stem '{reserved}' must be rejected");
+        }
+        assert!(valid_id("con_hero"));
+        assert!(valid_id("com10"));
+        assert!(valid_id("aria_v1"));
+    }
+
+    #[test]
+    fn dna_checks_build_factor_normalized_face_span_unlisted_overrides_and_non_finite() {
+        let mut dna = CharacterDna::parse(sample_dna_json()).unwrap();
+        let base_anatomy = AnatomyFacts {
+            kind: "homo_body".into(),
+            sex: Some("female".into()),
+            age_years: Some(28.0),
+            style_mode: Some("realistic".into()),
+            stature_m: Some(1.66),
+            build_factor: Some(0.95),
+            head_height_m: Some(0.22),
+            heads_in_stature: Some(7.55),
+            eye_radius_m: Some(0.012),
+            eye_opening_m: Some(0.029),
+            eye_height_m: Some(0.010),
+            eye_to_head_ratio: Some(0.19),
+            eye_height_ratio: Some(0.35),
+            iris_ratio: Some(0.41),
+            traits: BTreeMap::from([("shoulders".into(), -0.3), ("legs".into(), 0.4)]),
+            overrides: BTreeMap::from([
+                ("head_scale".into(), 1.0),
+                ("leg_scale".into(), 1.02),
+                ("eye_scale".into(), 1.05),
+                ("jaw_narrow".into(), 0.94),
+                ("mouth.breadth".into(), 0.048),
+                ("nose.projection".into(), 0.019),
+            ]),
+            bone_ratios: BTreeMap::new(),
+            dna_id: Some("elena_v1".into()),
+        };
+        let make_facts = |anatomy: AnatomyFacts| AssetFacts {
+            subject: "elena".into(),
+            name: "elena".into(),
+            dna_id: Some("elena_v1".into()),
+            anatomy: Some(anatomy),
+            recipe_pigment: DnaPigment { skin: Some("#d4a484".into()), iris: Some("#4b6982".into()) },
+            ..AssetFacts::default()
+        };
+
+        // 1. Drifted build_factor fails dna_body_proportions.
+        let mut a = base_anatomy.clone();
+        a.build_factor = Some(1.25);
+        let f = check(&make_facts(a), &dna, None, &|_| None);
+        assert!(f.iter().any(|x| x.check == "dna_body_proportions" && x.is_error()));
+
+        // 2. Fine metre-valued face knob drift (mouth.breadth 0.048 -> 0.058, 10mm on 60mm span = 16.7%) is caught!
+        let mut a = base_anatomy.clone();
+        a.overrides.insert("mouth.breadth".into(), 0.058);
+        let f = check(&make_facts(a), &dna, None, &|_| None);
+        assert!(f.iter().any(|x| x.check == "dna_face_proportions" && x.is_error()));
+
+        // 3. Unlisted extreme trait and unlisted body override are caught against defaults.
+        let mut a = base_anatomy.clone();
+        a.traits.insert("hips".into(), 1.5);
+        let f = check(&make_facts(a), &dna, None, &|_| None);
+        assert!(f.iter().any(|x| x.check == "dna_body_proportions" && x.is_error()));
+
+        let mut a = base_anatomy.clone();
+        a.overrides.insert("arm_scale".into(), 1.6);
+        let f = check(&make_facts(a), &dna, None, &|_| None);
+        assert!(f.iter().any(|x| x.check == "dna_body_proportions" && x.is_error()));
+
+        // 4. Child age projection catches omitted head_scale even when not listed in locked.body_overrides.
+        dna.locked.body_overrides.remove("head_scale");
+        let child_proj = dna.project_age(6.0);
+        let mut a = base_anatomy.clone();
+        a.age_years = Some(6.0);
+        a.stature_m = Some(child_proj.expected_stature_m as f32);
+        a.overrides.remove("head_scale");
+        let f = check(&make_facts(a), &dna, None, &|_| None);
+        assert!(f.iter().any(|x| x.check == "dna_body_proportions" && x.is_error()));
+
+        // 5. Non-finite inputs fail cleanly and never emit invalid JSON or Elder age band.
+        assert_eq!(dna.project_age(f64::NAN).band, AgeBand::Adult);
+        let mut nan_dna = dna.clone();
+        nan_dna.locked.stature_m = f64::NAN;
+        let bytes = nan_dna.canonical_bytes();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(Json::parse(text).is_ok(), "canonical_bytes must always be valid JSON: {text}");
+
+        let mut a = base_anatomy.clone();
+        a.stature_m = Some(f32::NAN);
+        a.overrides.insert("eye_scale".into(), f32::NAN);
+        let mut facts = make_facts(a);
+        facts.recipe_pigment.skin = Some("custom_nan".into());
+        let f = check(&facts, &dna, None, &|_| Some([f32::NAN, 0.5, 0.5]));
+        assert!(f.iter().any(|x| x.check == "dna_body_proportions" && x.is_error()));
+        assert!(f.iter().any(|x| x.check == "dna_face_proportions" && x.is_error()));
+        assert!(f.iter().any(|x| x.check == "dna_pigment" && x.is_error()));
     }
 }

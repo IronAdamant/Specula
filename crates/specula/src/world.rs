@@ -3485,7 +3485,7 @@ impl World {
     /// moves the saved id counter.
     pub fn spawn(&mut self, spec: SpawnSpec, by: &str) -> Result<&Entity, WorldError> {
         // Ids are only used up by spawns that succeed.
-        let id = self.insert(spec, None, None, 1, by, by)?;
+        let id = self.insert(spec, None, None, 1, by, by, true)?;
         Ok(&self.entities[&id])
     }
 
@@ -3507,13 +3507,91 @@ impl World {
         if spec.transient {
             return Err(invalid("transient", "transient entities are never saved, so none can be restored".into()));
         }
-        self.insert(spec, Some(id), born, version.max(1), created_by, modified_by)?;
+        self.insert(spec, Some(id), born, version.max(1), created_by, modified_by, false)?;
         self.next_id = self.next_id.max(id);
         Ok(())
     }
 
+    /// Enforces non-self, target existence (when `check_existence` is true), and `skin_host`
+    /// acyclicity for entity cross-references (`skin_host`, `parent_socket`, `interactions`).
+    fn check_entity_refs(
+        &self,
+        self_id: u64,
+        skin_host: Option<u64>,
+        parent_socket: Option<&SocketBind>,
+        interactions: &[InteractionContract],
+        check_existence: bool,
+    ) -> Result<(), WorldError> {
+        if let Some(host_id) = skin_host {
+            if host_id == 0 {
+                return Err(invalid("skin_host", "'skin_host' must be a valid entity id (>= 1)".into()));
+            }
+            if host_id == self_id {
+                return Err(WorldError::new("self_target", format!("entity {self_id} cannot set skin_host to itself"))
+                    .with("field", "skin_host")
+                    .with("id", self_id));
+            }
+            if check_existence {
+                if !self.entities.contains_key(&host_id) {
+                    return Err(WorldError::new("not_found", format!("skin_host entity {host_id} does not exist"))
+                        .with("field", "skin_host")
+                        .with("target_id", host_id));
+                }
+                let mut cur = Some(host_id);
+                let mut steps = 0usize;
+                let max_steps = self.entities.len().saturating_add(1);
+                while let Some(cid) = cur {
+                    if cid == self_id || steps > max_steps {
+                        return Err(WorldError::new("cycle", format!("setting skin_host to {host_id} creates a skin_host cycle"))
+                            .with("field", "skin_host")
+                            .with("id", self_id)
+                            .with("target_id", host_id));
+                    }
+                    steps += 1;
+                    cur = self.entities.get(&cid).and_then(|e| e.skin_host);
+                }
+            }
+        }
+        if let Some(sock) = parent_socket {
+            if sock.target_entity == self_id {
+                return Err(WorldError::new("self_target", format!("entity {self_id} cannot bind parent_socket to itself"))
+                    .with("field", "parent_socket")
+                    .with("id", self_id));
+            }
+            if check_existence && !self.entities.contains_key(&sock.target_entity) {
+                return Err(WorldError::new("not_found", format!("parent_socket target entity {} does not exist", sock.target_entity))
+                    .with("field", "parent_socket")
+                    .with("target_id", sock.target_entity));
+            }
+        }
+        for c in interactions {
+            let target = c.target_entity_id();
+            if target == self_id {
+                return Err(WorldError::new("self_target", format!("entity {self_id} cannot target itself in interactions"))
+                    .with("field", "interactions")
+                    .with("id", self_id));
+            }
+            if check_existence && !self.entities.contains_key(&target) {
+                return Err(WorldError::new("not_found", format!("interaction target entity {target} does not exist"))
+                    .with("field", "interactions")
+                    .with("target_id", target));
+            }
+        }
+        Ok(())
+    }
+
     /// Inserts a checked entity under `id` (`None`: the next free id of its kind). Returns its id.
-    fn insert(&mut self, spec: SpawnSpec, id: Option<u64>, born: Option<u64>, version: u64, created_by: &str, modified_by: &str) -> Result<u64, WorldError> {
+    #[allow(clippy::too_many_arguments)]
+    fn insert(
+        &mut self,
+        spec: SpawnSpec,
+        id: Option<u64>,
+        born: Option<u64>,
+        version: u64,
+        created_by: &str,
+        modified_by: &str,
+        check_refs: bool,
+    ) -> Result<u64, WorldError> {
         check_spawn(&spec)?;
         let now = self.world_time();
         let props = canonical_props(spec.props)?;
@@ -3551,6 +3629,7 @@ impl World {
             }
             None => self.next_id + 1,
         };
+        self.check_entity_refs(id, spec.skin_host, spec.parent_socket.as_ref(), &spec.interactions, check_refs)?;
         let name = match spec.name {
             Some(n) => {
                 validate_name(&n)?;
@@ -3735,6 +3814,12 @@ impl World {
             let collider = change.collider.as_ref().map_or(e.collider.as_ref(), Option::as_ref);
             let body = change.body.as_ref().map_or(e.body.as_ref(), Option::as_ref);
             crate::physics::check_pair(collider, body)?;
+        }
+        if change.skin_host.is_some() || change.parent_socket.is_some() || change.interactions.is_some() {
+            let check_skin_host = change.skin_host.flatten();
+            let check_parent_socket = change.parent_socket.as_ref().and_then(|o| o.as_ref());
+            let check_interactions: &[InteractionContract] = change.interactions.as_deref().unwrap_or(&[]);
+            self.check_entity_refs(id, check_skin_host, check_parent_socket, check_interactions, true)?;
         }
         // A 2D component's new value, worked out before anything changes.
         let mut new_two_d = None;
@@ -4008,8 +4093,19 @@ impl World {
         Ok(&self.entities[&id])
     }
 
-    /// Removes an entity and its whole subtree.
+    /// Removes an entity and its whole subtree, clearing any inbound `skin_host`, `parent_socket`,
+    /// or `interactions` references from surviving entities inside the same journaled transaction.
     pub fn delete(&mut self, key: &EntityKey, expect_version: Option<u64>) -> Result<Deleted, WorldError> {
+        let (deleted, _) = self.delete_with_cleared(key, expect_version, false)?;
+        Ok(deleted)
+    }
+
+    fn delete_with_cleared(
+        &mut self,
+        key: &EntityKey,
+        expect_version: Option<u64>,
+        capture_cleared: bool,
+    ) -> Result<(Deleted, Vec<Entity>), WorldError> {
         let id = self.resolve(key)?;
         self.check_version(id, expect_version)?;
         let path = self.path_of(id);
@@ -4022,6 +4118,57 @@ impl World {
             stack.extend(self.child_range(at).map(|(_, &c)| c));
             stack[first..].reverse();
         }
+        let removed_set: BTreeSet<u64> = order.iter().copied().collect();
+        let dependent_ids: Vec<u64> = self
+            .entities
+            .iter()
+            .filter(|(&eid, e)| {
+                !removed_set.contains(&eid)
+                    && (e.skin_host.is_some_and(|h| removed_set.contains(&h))
+                        || e.parent_socket.as_ref().is_some_and(|s| removed_set.contains(&s.target_entity))
+                        || e.interactions.iter().any(|c| removed_set.contains(&c.target_entity_id())))
+            })
+            .map(|(&eid, _)| eid)
+            .collect();
+        let mut cleared_before = Vec::with_capacity(if capture_cleared { dependent_ids.len() } else { 0 });
+        for dep_id in dependent_ids {
+            let need_before = capture_cleared || self.recording == Recording::Full;
+            let before = need_before.then(|| self.entities[&dep_id].clone());
+            let dep_path = (self.recording == Recording::Full).then(|| self.path_of(dep_id));
+            self.draw_touch(dep_id);
+            let dep = self.entities.get_mut(&dep_id).expect("surviving dependent");
+            if dep.skin_host.is_some_and(|h| removed_set.contains(&h)) {
+                dep.skin_host = None;
+            }
+            if dep.parent_socket.as_ref().is_some_and(|s| removed_set.contains(&s.target_entity)) {
+                dep.parent_socket = None;
+            }
+            dep.interactions.retain(|c| !removed_set.contains(&c.target_entity_id()));
+            dep.version += 1;
+            dep.hash.0.set(None);
+            let dep_transient = dep.transient;
+            self.touch(dep_id);
+            match self.recording {
+                Recording::Off => {}
+                Recording::Snapshot if dep_transient => {}
+                Recording::Snapshot => {
+                    self.dirty.insert(dep_id, Dirty::Changed);
+                }
+                Recording::Full => {
+                    let after = Box::new(self.entities[&dep_id].clone());
+                    let b_for_log = before.clone().map(Box::new);
+                    self.changes.push(Change::Set {
+                        path: dep_path.expect("recorded full"),
+                        prev_path: None,
+                        before: b_for_log,
+                        after,
+                    });
+                }
+            }
+            if let Some(b) = before.filter(|_| capture_cleared) {
+                cleared_before.push(b);
+            }
+        }
         let paths: Vec<String> =
             if self.recording == Recording::Off { Vec::new() } else { order.iter().map(|&i| self.path_of(i)).collect() };
         let removed: Vec<Entity> = order.into_iter().map(|i| self.unlink(i).expect("in the subtree")).collect();
@@ -4033,11 +4180,12 @@ impl World {
         if removed.iter().any(Entity::owns_mesh) {
             self.mesh_epoch += 1;
         }
-        // Children first, so undoing the changes in reverse puts parents back before children.
+        // Children first, so undoing the changes in reverse puts parents back before children,
+        // and both exist before the earlier `Change::Set` entries restore inbound references.
         for (e, p) in removed.iter().zip(paths).rev() {
             self.record_removal(p, e);
         }
-        Ok(Deleted { id, path, removed })
+        Ok((Deleted { id, path, removed }, cleared_before))
     }
 
     /// Applies every op or none: on the first failure everything already applied is rolled back
@@ -4060,8 +4208,11 @@ impl World {
                     undo.push(Undo::Updated(before));
                     Ok(OpResult::Updated { id, path: self.path_of(id), version })
                 }),
-                Op::Delete(key, expect) => self.delete(&key, expect).map(|d| {
+                Op::Delete(key, expect) => self.delete_with_cleared(&key, expect, true).map(|(d, cleared)| {
                     let result = OpResult::Deleted { id: d.id, path: d.path, count: d.removed.len() };
+                    for b in cleared {
+                        undo.push(Undo::Updated(Box::new(b)));
+                    }
                     undo.push(Undo::Deleted(d.removed));
                     result
                 }),
@@ -6570,5 +6721,162 @@ mod tests {
         assert!(w
             .update(&EntityKey::Id(a), UpdateSpec { interactions: Some(too_many), ..Default::default() }, "t")
             .is_err());
+    }
+
+    #[test]
+    fn entity_reference_invariants_reject_self_cycles_dangling_and_clear_on_delete() {
+        let mut w = World::default();
+        w.set_recording(Recording::Full);
+        let a = put(&mut w, Shape::Cube, "host_a", None, Vec3::ZERO);
+        let b = put(&mut w, Shape::Cube, "wearer_b", None, Vec3::new(1.0, 0.0, 0.0));
+        let _ = w.take_changes();
+
+        // 1. Spawn rejects non-existent skin_host, parent_socket, and interactions.
+        assert_eq!(
+            w.spawn(SpawnSpec { skin_host: Some(999), ..SpawnSpec::new(Shape::Cube) }, "t").unwrap_err().code,
+            "not_found"
+        );
+        assert_eq!(
+            w.spawn(
+                SpawnSpec {
+                    parent_socket: Some(SocketBind {
+                        target_entity: 999,
+                        landmark: "hand.grip_r".into(),
+                        offset_pos: [0.0; 3],
+                        offset_rot_deg: [0.0; 3],
+                    }),
+                    ..SpawnSpec::new(Shape::Cube)
+                },
+                "t"
+            )
+            .unwrap_err()
+            .code,
+            "not_found"
+        );
+        assert_eq!(
+            w.spawn(
+                SpawnSpec {
+                    interactions: vec![InteractionContract::Gaze {
+                        target_entity: 999,
+                        target_landmark: "head.eyes_mid".into(),
+                        weight: 1.0,
+                        head_share: 0.5,
+                        max_head_deg: 60.0,
+                        eye_vergence: true,
+                    }],
+                    ..SpawnSpec::new(Shape::Cube)
+                },
+                "t"
+            )
+            .unwrap_err()
+            .code,
+            "not_found"
+        );
+
+        // 2. Update rejects self-loops on skin_host, parent_socket, and interactions.
+        assert_eq!(
+            w.update(&EntityKey::Id(a), UpdateSpec { skin_host: Some(Some(a)), ..Default::default() }, "t")
+                .unwrap_err()
+                .code,
+            "self_target"
+        );
+        assert_eq!(
+            w.update(
+                &EntityKey::Id(a),
+                UpdateSpec {
+                    parent_socket: Some(Some(SocketBind {
+                        target_entity: a,
+                        landmark: "hand.grip_r".into(),
+                        offset_pos: [0.0; 3],
+                        offset_rot_deg: [0.0; 3],
+                    })),
+                    ..Default::default()
+                },
+                "t"
+            )
+            .unwrap_err()
+            .code,
+            "self_target"
+        );
+        assert_eq!(
+            w.update(
+                &EntityKey::Id(a),
+                UpdateSpec {
+                    interactions: Some(vec![InteractionContract::Gaze {
+                        target_entity: a,
+                        target_landmark: "head.eyes_mid".into(),
+                        weight: 1.0,
+                        head_share: 0.5,
+                        max_head_deg: 60.0,
+                        eye_vergence: true,
+                    }]),
+                    ..Default::default()
+                },
+                "t"
+            )
+            .unwrap_err()
+            .code,
+            "self_target"
+        );
+
+        // 3. skin_host cycles (B -> A, then A -> B) are rejected.
+        w.update(&EntityKey::Id(b), UpdateSpec { skin_host: Some(Some(a)), ..Default::default() }, "t").unwrap();
+        assert_eq!(
+            w.update(&EntityKey::Id(a), UpdateSpec { skin_host: Some(Some(b)), ..Default::default() }, "t")
+                .unwrap_err()
+                .code,
+            "cycle"
+        );
+
+        // 4. Bind parent_socket & interactions from B -> A, then delete A: B's inbound refs are cleared
+        //    inside the same journaled transaction, leaving zero dangling IDs!
+        let sock = SocketBind {
+            target_entity: a,
+            landmark: "hand.grip_r".into(),
+            offset_pos: [0.0; 3],
+            offset_rot_deg: [0.0; 3],
+        };
+        let gaze = InteractionContract::Gaze {
+            target_entity: a,
+            target_landmark: "head.eyes_mid".into(),
+            weight: 1.0,
+            head_share: 0.5,
+            max_head_deg: 60.0,
+            eye_vergence: true,
+        };
+        w.update(
+            &EntityKey::Id(b),
+            UpdateSpec {
+                parent_socket: Some(Some(sock.clone())),
+                interactions: Some(vec![gaze.clone()]),
+                ..Default::default()
+            },
+            "t",
+        )
+        .unwrap();
+        let _ = w.take_changes();
+
+        // Batch rollback after delete restores cleared inbound refs on B!
+        let err = w.apply_batch(
+            vec![
+                Op::Delete(EntityKey::Id(a), None),
+                Op::Delete(EntityKey::Id(999_999), None),
+            ],
+            "t",
+        );
+        assert!(err.is_err());
+        assert_eq!(w.get(b).unwrap().skin_host, Some(a));
+        assert_eq!(w.get(b).unwrap().parent_socket.as_ref(), Some(&sock));
+        assert_eq!(w.get(b).unwrap().interactions.len(), 1);
+
+        // Actual delete clears all inbound refs on B and records Change::Set before Change::Delete.
+        w.delete(&EntityKey::Id(a), None).unwrap();
+        let b_after = w.get(b).unwrap();
+        assert_eq!(b_after.skin_host, None);
+        assert_eq!(b_after.parent_socket, None);
+        assert!(b_after.interactions.is_empty());
+        let changes = w.take_changes();
+        assert!(matches!(changes.first(), Some(Change::Set { .. })));
+        assert!(matches!(changes.last(), Some(Change::Delete { .. })));
     }
 }

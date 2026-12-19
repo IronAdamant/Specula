@@ -693,20 +693,41 @@ pub fn weight_band_for(sex: Option<&str>, stature_m: f64) -> [f64; 2] {
         Some("male") => BMI_MALE,
         _ => [BMI_MALE[0].max(BMI_FEMALE[0]), BMI_FEMALE[1].min(BMI_MALE[1])],
     };
-    let s2 = stature_m * stature_m;
-    [bmi[0] * s2 + BOUND_INSET, bmi[1] * s2 - BOUND_INSET]
+    let [s_lo, s_hi] = stature_bounds(sex);
+    let s = if stature_m.is_finite() { stature_m.clamp(s_lo, s_hi) } else { 0.5 * (s_lo + s_hi) };
+    let s2 = s * s;
+    let lo = bmi[0] * s2 + BOUND_INSET;
+    let hi = (bmi[1] * s2 - BOUND_INSET).max(lo);
+    [lo, hi]
 }
 
 /// Blends sRGB colours in Oklab `(L, a, b)` space with normalized weights and maps cleanly back
 /// into sRGB gamut (preserving perceptual lightness and hue).
 pub fn blend_oklab_srgb(samples: &[(Rgb, f64)]) -> Rgb {
-    let total: f64 = samples.iter().map(|(_, w)| (*w).max(0.0)).sum();
-    if total <= 1e-12 || samples.is_empty() {
+    let mut max_w = 0.0_f64;
+    for &(rgb, w) in samples {
+        if w.is_finite() && w > max_w && rgb.iter().all(|c| c.is_finite()) {
+            max_w = w;
+        }
+    }
+    if max_w <= 0.0 || samples.is_empty() {
+        return [0.5, 0.5, 0.5];
+    }
+    let mut total = 0.0_f64;
+    for &(rgb, w) in samples {
+        if w.is_finite() && w > 0.0 && rgb.iter().all(|c| c.is_finite()) {
+            total += w / max_w;
+        }
+    }
+    if !total.is_finite() || total <= 1e-12 {
         return [0.5, 0.5, 0.5];
     }
     let mut lab = [0.0; 3];
     for &(rgb, w) in samples {
-        let wn = w.max(0.0) / total;
+        if !w.is_finite() || w <= 0.0 || !rgb.iter().all(|c| c.is_finite()) {
+            continue;
+        }
+        let wn = (w / max_w) / total;
         let c = colour::srgb_to_oklab(rgb);
         lab[0] += wn * c[0];
         lab[1] += wn * c[1];
@@ -797,6 +818,15 @@ pub fn extract_slots(recipe: &Json) -> Result<LookSlots> {
             if slots.body.weight.is_none() {
                 slots.body.weight = finite_f64(rh.get("weight"));
             }
+            if slots.body.weight.is_none() && slots.body.build_sd.is_none() && slots.body.build_preset.is_none() {
+                if let Some(b) = rh.get("build") {
+                    if let Some(n) = finite_f64(Some(b)) {
+                        slots.body.build_sd = Some(n);
+                    } else if let Some(s) = b.as_str() {
+                        slots.body.build_preset = Some(s.to_owned());
+                    }
+                }
+            }
             if slots.body.age.is_none() {
                 slots.body.age = finite_f64(rh.get("age"));
             }
@@ -805,6 +835,15 @@ pub fn extract_slots(recipe: &Json) -> Result<LookSlots> {
             }
             if slots.head.style.is_none() {
                 slots.head.style = slots.body.style.clone();
+            }
+            if slots.body.traits.is_empty() {
+                slots.body.traits = read_num_map(rh.get("traits"));
+            }
+            if slots.body.overrides.is_empty()
+                && slots.head.overrides.is_empty()
+                && slots.head.face_overrides.is_empty()
+            {
+                extract_homo_overrides(rh.get("overrides"), &mut slots);
             }
         }
         if let Some(rb) = rig.get("body_plan") {
@@ -823,6 +862,23 @@ pub fn extract_slots(recipe: &Json) -> Result<LookSlots> {
     Ok(slots)
 }
 
+fn extract_homo_overrides(ov_json: Option<&Json>, slots: &mut LookSlots) {
+    if let Some(ov) = ov_json.and_then(Json::as_object) {
+        for (k, v) in ov {
+            let Some(n) = finite_f64(Some(v)) else { continue };
+            if is_body_macro_key(k) {
+                slots.body.overrides.insert(k.clone(), n);
+            } else if is_head_macro_key(k) {
+                slots.head.overrides.insert(k.clone(), n);
+            } else if is_face_granular_key(k) || k.contains('.') {
+                slots.head.face_overrides.insert(k.clone(), n);
+            } else {
+                slots.body.overrides.insert(k.clone(), n);
+            }
+        }
+    }
+}
+
 fn extract_homo_shape(shape: &Json, slots: &mut LookSlots) {
     slots.body.sex = shape.get("sex").and_then(Json::as_str).map(str::to_owned);
     slots.body.style = shape.get("style").and_then(Json::as_str).map(str::to_owned);
@@ -838,21 +894,7 @@ fn extract_homo_shape(shape: &Json, slots: &mut LookSlots) {
     }
     slots.body.age = finite_f64(shape.get("age"));
     slots.body.traits = read_num_map(shape.get("traits"));
-
-    if let Some(ov) = shape.get("overrides").and_then(Json::as_object) {
-        for (k, v) in ov {
-            let Some(n) = finite_f64(Some(v)) else { continue };
-            if is_body_macro_key(k) {
-                slots.body.overrides.insert(k.clone(), n);
-            } else if is_head_macro_key(k) {
-                slots.head.overrides.insert(k.clone(), n);
-            } else if is_face_granular_key(k) || k.contains('.') {
-                slots.head.face_overrides.insert(k.clone(), n);
-            } else {
-                slots.body.overrides.insert(k.clone(), n);
-            }
-        }
-    }
+    extract_homo_overrides(shape.get("overrides"), slots);
 
     if let Some(colors) = shape.get("colors").and_then(Json::as_object) {
         for (k, v) in colors {
@@ -964,6 +1006,9 @@ pub fn apply_slots(base_recipe: &Json, slots: &LookSlots) -> Result<Json> {
     // Track whether slots carry explicit replacement garments/props.
     let replace_garments = !slots.garments.is_empty();
     let replace_props = !slots.props.is_empty();
+    let props_has_pilus = slots.props.iter().any(|p| {
+        p.get("shape").and_then(|s| s.get("op")).and_then(Json::as_str) == Some("pilus")
+    });
 
     for mut part in existing_parts.drain(..) {
         let op = part.get("shape").and_then(|s| s.get("op")).and_then(Json::as_str).unwrap_or("").to_owned();
@@ -991,6 +1036,9 @@ pub fn apply_slots(base_recipe: &Json, slots: &LookSlots) -> Result<Json> {
                     part.set("shape", shape);
                 }
                 new_parts.push(part);
+            }
+            "pilus" if replace_props && props_has_pilus => {
+                // Secondary pilus parts carried in `slots.props` are re-emitted once below.
             }
             "pilus" => {
                 // Secondary pilus parts (brows, lashes, beard, fur fringe): keep host/body anchors synced!
@@ -1049,7 +1097,14 @@ pub fn apply_slots(base_recipe: &Json, slots: &LookSlots) -> Result<Json> {
 
     if replace_props {
         for p in &slots.props {
-            new_parts.push(p.clone());
+            let mut part = p.clone();
+            if part.get("shape").and_then(|s| s.get("op")).and_then(Json::as_str) == Some("pilus") {
+                if let Some(mut shape) = part.get("shape").cloned() {
+                    sync_pilus_anchors(&mut shape, &slots.body, body_part_name.as_deref());
+                    part.set("shape", shape);
+                }
+            }
+            new_parts.push(part);
         }
     }
 
@@ -1137,7 +1192,7 @@ fn apply_homo_shape(shape: &mut Json, slots: &LookSlots, head_only: bool) {
         || slots.palette.sclera.is_some()
         || !slots.palette.colors.is_empty();
     if has_colors {
-        let mut cmap = shape.get("colors").cloned().filter(|j| j.as_object().is_some()).unwrap_or_else(|| Json::obj(std::iter::empty::<(&str, Json)>()));
+        let mut cmap = Json::obj(std::iter::empty::<(&str, Json)>());
         if let Some(c) = &slots.palette.skin {
             cmap.set("skin", Json::from(c.as_str()));
         }
@@ -1154,6 +1209,8 @@ fn apply_homo_shape(shape: &mut Json, slots: &LookSlots, head_only: bool) {
             cmap.set(k.as_str(), Json::from(v.as_str()));
         }
         shape.set("colors", cmap);
+    } else {
+        remove_key(shape, "colors");
     }
 }
 
@@ -1226,50 +1283,62 @@ fn sync_rig_body_plan(rb: &mut Json, slots: &LookSlots) {
 }
 
 fn apply_pilus_shape(shape: &mut Json, hair: &HairSlot, body: &BodySlot, body_part_name: Option<&str>) {
-    if let Some(st) = &hair.style {
-        shape.set("style", Json::from(st.as_str()));
-    }
-    if let Some(v) = hair.length {
-        shape.set("length", r4(v));
-    }
-    if let Some(v) = &hair.curl {
-        shape.set("curl", Json::from(v.as_str()));
-    }
-    if let Some(v) = &hair.part {
-        shape.set("part", Json::from(v.as_str()));
-    }
-    if let Some(v) = &hair.whorl {
-        shape.set("whorl", Json::from(v.as_str()));
-    }
-    if let Some(v) = hair.density {
-        shape.set("density", r4(v));
-    }
-    if let Some(v) = hair.volume {
-        shape.set("volume", r4(v));
-    }
-    if let Some(v) = hair.eumelanin {
-        shape.set("eumelanin", r4(v));
-    }
-    if let Some(v) = hair.pheomelanin {
-        shape.set("pheomelanin", r4(v));
-    }
-    if let Some(v) = &hair.dye {
-        shape.set("dye", Json::from(v.as_str()));
-    }
-    if let Some(v) = &hair.morph {
-        shape.set("morph", Json::from(v.as_str()));
-    }
-    if let Some(v) = hair.seed {
-        shape.set("seed", Json::from(v));
-    }
-    if let Some(v) = hair.radius {
-        shape.set("radius", r4(v));
-    }
-    if let Some(v) = hair.cards {
-        shape.set("cards", Json::Bool(v));
-    }
-    if let Some(v) = hair.chains {
-        shape.set("chains", Json::Bool(v));
+    if !hair.is_empty() {
+        if let Some(st) = &hair.style {
+            shape.set("style", Json::from(st.as_str()));
+        }
+        if let Some(v) = hair.length {
+            shape.set("length", r4(v));
+        }
+        if let Some(v) = &hair.curl {
+            shape.set("curl", Json::from(v.as_str()));
+        } else {
+            remove_key(shape, "curl");
+        }
+        if let Some(v) = &hair.part {
+            shape.set("part", Json::from(v.as_str()));
+        } else {
+            remove_key(shape, "part");
+        }
+        if let Some(v) = &hair.whorl {
+            shape.set("whorl", Json::from(v.as_str()));
+        } else {
+            remove_key(shape, "whorl");
+        }
+        if let Some(v) = hair.density {
+            shape.set("density", r4(v));
+        }
+        if let Some(v) = hair.volume {
+            shape.set("volume", r4(v));
+        }
+        if let Some(v) = hair.eumelanin {
+            shape.set("eumelanin", r4(v));
+        }
+        if let Some(v) = hair.pheomelanin {
+            shape.set("pheomelanin", r4(v));
+        }
+        if let Some(v) = &hair.dye {
+            shape.set("dye", Json::from(v.as_str()));
+        } else {
+            remove_key(shape, "dye");
+        }
+        if let Some(v) = &hair.morph {
+            shape.set("morph", Json::from(v.as_str()));
+        } else {
+            remove_key(shape, "morph");
+        }
+        if let Some(v) = hair.seed {
+            shape.set("seed", Json::from(v));
+        }
+        if let Some(v) = hair.radius {
+            shape.set("radius", r4(v));
+        }
+        if let Some(v) = hair.cards {
+            shape.set("cards", Json::Bool(v));
+        }
+        if let Some(v) = hair.chains {
+            shape.set("chains", Json::Bool(v));
+        }
     }
     sync_pilus_anchors(shape, body, body_part_name);
 }
@@ -1310,6 +1379,13 @@ fn sync_pilus_anchors(shape: &mut Json, body: &BodySlot, body_part_name: Option<
 /// Applies one Gustus gallery `slot.<slot>.<field>` target value onto `slots`.
 pub fn apply_slot_target(slots: &mut LookSlots, slot: &str, field: &str, value: &Value) -> Result<()> {
     let bad = |msg: &str| TasteError::new("bad_slot_target", msg).at(format!("slot.{slot}.{field}"));
+    match value {
+        Value::Num(x) if !x.is_finite() => return Err(bad("numeric slot value must be finite")),
+        Value::Colour(c) if !c.iter().all(|v| v.is_finite()) => {
+            return Err(bad("colour slot value must be finite"));
+        }
+        _ => {}
+    }
     match (slot, value) {
         ("body", Value::Num(x)) => {
             if let Some(t) = field.strip_prefix("traits.") {
@@ -1327,8 +1403,12 @@ pub fn apply_slot_target(slots: &mut LookSlots, slot: &str, field: &str, value: 
                         let s = x.clamp(lo, hi);
                         slots.body.stature = Some(s);
                         if let Some(w) = slots.body.weight {
-                            let [wlo, whi] = weight_band_for(slots.body.sex.as_deref(), s);
-                            slots.body.weight = Some(w.clamp(wlo, whi));
+                            if w.is_finite() {
+                                let [wlo, whi] = weight_band_for(slots.body.sex.as_deref(), s);
+                                slots.body.weight = Some(w.clamp(wlo, whi));
+                            } else {
+                                slots.body.weight = None;
+                            }
                         }
                     }
                     "weight" => {
@@ -1647,7 +1727,7 @@ fn normalize_weights(sources: &[LookSource], raw: &BTreeMap<String, f64>, field:
         }
         return Ok(cleaned);
     }
-    let mut sum = 0.0;
+    let mut max_w = 0.0_f64;
     for (id, &w) in raw {
         if !known.contains(id.as_str()) {
             return Err(TasteError::new("unknown_source", format!("weight names unknown source '{id}'")).at(field));
@@ -1657,14 +1737,24 @@ fn normalize_weights(sources: &[LookSource], raw: &BTreeMap<String, f64>, field:
         }
         if w > 0.0 {
             cleaned.insert(id.clone(), w);
-            sum += w;
+            if w > max_w {
+                max_w = w;
+            }
         }
     }
-    if sum <= 1e-12 {
+    if cleaned.is_empty() || max_w <= 0.0 {
+        return Err(TasteError::new("bad_weight", "weights must have a positive sum").at(field));
+    }
+    let mut scaled_sum = 0.0_f64;
+    for &w in cleaned.values() {
+        scaled_sum += w / max_w;
+    }
+    let effective_sum = max_w * scaled_sum;
+    if effective_sum <= 1e-12 || !scaled_sum.is_finite() {
         return Err(TasteError::new("bad_weight", "weights must have a positive sum").at(field));
     }
     for w in cleaned.values_mut() {
-        *w /= sum;
+        *w = (*w / max_w) / scaled_sum;
     }
     Ok(cleaned)
 }
@@ -1827,15 +1917,22 @@ fn blend_map_with_default(
         let mut wsum = 0.0;
         for s in sources {
             let w = weights.get(&s.id).copied().unwrap_or(0.0);
-            if w <= 0.0 {
+            if !w.is_finite() || w <= 0.0 {
                 continue;
             }
-            let v = get(s).get(&k).copied().unwrap_or(default_val);
+            let v = match get(s).get(&k).copied() {
+                Some(x) if !x.is_finite() => continue,
+                Some(x) => x,
+                None => default_val,
+            };
             acc += w * v;
             wsum += w;
         }
         if wsum > 1e-12 {
             let raw = acc / wsum;
+            if !raw.is_finite() {
+                continue;
+            }
             let (lo, hi) = bounds(&k);
             let clamped = raw.clamp(lo, hi);
             if (clamped - raw).abs() > 1e-9 {
@@ -1877,6 +1974,7 @@ fn blend_colour_opt(
 }
 
 fn clamp_traits_l2(traits: &mut BTreeMap<String, f64>) -> bool {
+    traits.retain(|_, v| v.is_finite());
     let mut norm_sq = 0.0;
     for v in traits.values_mut() {
         *v = v.clamp(-TRAIT_ABS_LIMIT, TRAIT_ABS_LIMIT);
@@ -1897,48 +1995,74 @@ fn clamp_traits_l2(traits: &mut BTreeMap<String, f64>) -> bool {
 fn clamp_body_slot(body: &mut BodySlot, clamps: &mut Vec<String>) {
     let [s_lo, s_hi] = stature_bounds(body.sex.as_deref());
     if let Some(s) = body.stature {
-        let cs = s.clamp(s_lo, s_hi);
-        if (cs - s).abs() > 1e-9 {
+        if !s.is_finite() {
+            body.stature = None;
             clamps.push("body.stature".into());
+        } else {
+            let cs = s.clamp(s_lo, s_hi);
+            if (cs - s).abs() > 1e-9 {
+                clamps.push("body.stature".into());
+            }
+            body.stature = Some(cs);
         }
-        body.stature = Some(cs);
     }
     if let Some(w) = body.weight {
-        let active_s = body.stature.unwrap_or(match body.sex.as_deref() {
-            Some("female") => 1.6285,
-            _ => 1.7562,
-        });
-        let [w_lo, w_hi] = weight_band_for(body.sex.as_deref(), active_s);
-        let cw = w.clamp(w_lo, w_hi);
-        if (cw - w).abs() > 1e-9 {
+        if !w.is_finite() {
+            body.weight = None;
             clamps.push("body.weight.bmi_clamped".into());
+        } else {
+            let active_s = body.stature.unwrap_or(match body.sex.as_deref() {
+                Some("female") => 1.6285,
+                _ => 1.7562,
+            });
+            let [w_lo, w_hi] = weight_band_for(body.sex.as_deref(), active_s);
+            let cw = w.clamp(w_lo, w_hi);
+            if (cw - w).abs() > 1e-9 {
+                clamps.push("body.weight.bmi_clamped".into());
+            }
+            body.weight = Some(cw);
         }
-        body.weight = Some(cw);
     }
     if let Some(b) = body.build_sd {
-        let cb = b.clamp(-3.0, 3.0);
-        if (cb - b).abs() > 1e-9 {
+        if !b.is_finite() {
+            body.build_sd = None;
             clamps.push("body.build".into());
+        } else {
+            let cb = b.clamp(-3.0, 3.0);
+            if (cb - b).abs() > 1e-9 {
+                clamps.push("body.build".into());
+            }
+            body.build_sd = Some(cb);
         }
-        body.build_sd = Some(cb);
     }
     if let Some(a) = body.age {
-        let ca = a.clamp(AGE_RANGE[0], AGE_RANGE[1]);
-        if (ca - a).abs() > 1e-9 {
+        if !a.is_finite() {
+            body.age = None;
             clamps.push("body.age".into());
+        } else {
+            let ca = a.clamp(AGE_RANGE[0], AGE_RANGE[1]);
+            if (ca - a).abs() > 1e-9 {
+                clamps.push("body.age".into());
+            }
+            body.age = Some(ca);
         }
-        body.age = Some(ca);
     }
     if clamp_traits_l2(&mut body.traits) {
         clamps.push("body.traits.l2_clamped".into());
     }
     if let Some(sc) = body.plan_scale {
-        let csc = sc.clamp(0.05, 20.0);
-        if (csc - sc).abs() > 1e-9 {
+        if !sc.is_finite() {
+            body.plan_scale = None;
             clamps.push("body.scale".into());
+        } else {
+            let csc = sc.clamp(0.05, 20.0);
+            if (csc - sc).abs() > 1e-9 {
+                clamps.push("body.scale".into());
+            }
+            body.plan_scale = Some(csc);
         }
-        body.plan_scale = Some(csc);
     }
+    body.plan_scales.retain(|_, v| v.is_finite());
     for (k, v) in &mut body.plan_scales {
         let cv = v.clamp(0.05, 20.0);
         if (cv - *v).abs() > 1e-9 {
@@ -1966,6 +2090,8 @@ fn enforce_eye_relations(face_overrides: &mut BTreeMap<String, f64>) {
 }
 
 fn enforce_head_bounds(head: &mut HeadSlot, clamps: &mut Vec<String>) {
+    head.overrides.retain(|_, v| v.is_finite());
+    head.face_overrides.retain(|_, v| v.is_finite());
     for (k, v) in &mut head.overrides {
         if let Some((lo, hi)) = override_bounds(HEAD_MACRO_OVERRIDES, k) {
             let cv = v.clamp(lo, hi);
@@ -2355,7 +2481,7 @@ fn blend_palette(
 fn opt_num_diff(a: Option<f64>, b: Option<f64>) -> bool {
     match (a, b) {
         (None, None) => false,
-        (Some(x), Some(y)) => (x - y).abs() > 1e-6,
+        (Some(x), Some(y)) => !x.is_finite() || !y.is_finite() || (x - y).abs() > 1e-6,
         _ => true,
     }
 }
@@ -2364,7 +2490,9 @@ fn map_num_diff(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>) -> bool {
     if a.len() != b.len() {
         return true;
     }
-    a.iter().any(|(k, v)| b.get(k).is_none_or(|bv| (*v - *bv).abs() > 1e-6))
+    a.iter().any(|(k, v)| {
+        b.get(k).is_none_or(|bv| !v.is_finite() || !bv.is_finite() || (*v - *bv).abs() > 1e-6)
+    })
 }
 
 /// Returns names of DNA-locked identity fields (`body` + `head`, plus `skin`/`iris` pigment)
@@ -2737,5 +2865,115 @@ mod tests {
         let mane = &out.get("parts").and_then(Json::as_array).unwrap()[1].get("shape").unwrap();
         assert_eq!(mane.get("scale").and_then(Json::as_f64), Some(1.25));
         assert_eq!(mane.get("scales").and_then(|s| s.get("snout_length")).and_then(Json::as_f64), Some(1.3));
+    }
+
+    #[test]
+    fn secondary_pilus_roundtrip_does_not_duplicate_parts() {
+        let mut base = human_recipe("female", 1.66, 58.0, 1.0, 0.048, "bob", "II", "#d1a88f", None);
+        let mut parts = base.get("parts").and_then(Json::as_array).unwrap().to_vec();
+        parts.push(Json::parse(r#"{
+            "name": "brows",
+            "material": "hair",
+            "shape": { "op": "pilus", "host": "body", "style": "eyebrows", "length": 0.01 }
+        }"#).unwrap());
+        base.set("parts", Json::Arr(parts));
+        let slots = extract_slots(&base).unwrap();
+        let out = apply_slots(&base, &slots).unwrap();
+        let parts = out.get("parts").and_then(Json::as_array).unwrap();
+        let brow_count = parts.iter().filter(|p| p.get("name").and_then(Json::as_str) == Some("brows")).count();
+        assert_eq!(brow_count, 1, "secondary pilus must not duplicate on extract->apply");
+        assert_eq!(parts.len(), 3);
+    }
+
+    #[test]
+    fn graft_removes_none_hair_and_palette_keys_and_backfills_rig_homo() {
+        let base = human_recipe("female", 1.66, 58.0, 1.0, 0.048, "bob", "II", "#d1a88f", None);
+        let mut slots = extract_slots(&base).unwrap();
+        // Clear optional hair fields and palette lip/sclera.
+        slots.hair.dye = None;
+        slots.hair.morph = None;
+        slots.hair.curl = None;
+        slots.hair.part = None;
+        slots.hair.whorl = None;
+        slots.palette.lip = None;
+        slots.palette.sclera = None;
+
+        let out = apply_slots(&base, &slots).unwrap();
+        let parts = out.get("parts").and_then(Json::as_array).unwrap();
+        let hair_shape = parts[1].get("shape").unwrap();
+        for k in ["dye", "morph", "curl", "part", "whorl"] {
+            assert!(hair_shape.get(k).is_none(), "stale hair key '{k}' should be removed");
+        }
+        let body_colors = parts[0].get("shape").unwrap().get("colors").unwrap();
+        assert!(body_colors.get("skin").is_some());
+        assert!(body_colors.get("lip").is_none(), "stale lip key should be removed");
+        assert!(body_colors.get("sclera").is_none(), "stale sclera key should be removed");
+
+        // rig.homo backfill for build, traits, and overrides when body part omits them.
+        let rig_only = Json::parse(r#"{
+            "name": "rig_backfill",
+            "rig": {
+                "homo": {
+                    "sex": "female",
+                    "stature": 1.65,
+                    "build": -0.8,
+                    "traits": { "shoulders": 0.4 },
+                    "overrides": { "head_scale": 1.08, "eye_scale": 1.1, "mouth.breadth": 0.05 }
+                }
+            },
+            "parts": []
+        }"#).unwrap();
+        let bf = extract_slots(&rig_only).unwrap();
+        assert_eq!(bf.body.build_sd, Some(-0.8));
+        assert_eq!(bf.body.traits.get("shoulders"), Some(&0.4));
+        assert_eq!(bf.body.overrides.get("head_scale"), Some(&1.08));
+        assert_eq!(bf.head.overrides.get("eye_scale"), Some(&1.1));
+        assert_eq!(bf.head.face_overrides.get("mouth.breadth"), Some(&0.05));
+    }
+
+    #[test]
+    fn non_finite_and_extreme_weights_do_not_panic_overflow_or_bypass_locks() {
+        // weight_band_for with tiny or NaN stature never inverts bounds.
+        for s in [0.005, -10.0, 0.0, f64::NAN, f64::INFINITY] {
+            let [lo, hi] = weight_band_for(Some("female"), s);
+            assert!(lo.is_finite() && hi.is_finite() && lo <= hi);
+        }
+        // apply_slot_target rejects NaN/Inf cleanly without panicking.
+        let mut slots = extract_slots(&human_recipe("female", 1.66, 58.0, 1.0, 0.048, "bob", "II", "#d1a88f", None)).unwrap();
+        slots.body.stature = Some(0.005);
+        assert!(apply_slot_target(&mut slots, "body", "weight", &Value::Num(50.0)).is_ok());
+        assert!(apply_slot_target(&mut slots, "body", "weight", &Value::Num(f64::NAN)).is_err());
+        assert!(apply_slot_target(&mut slots, "body", "traits.shoulders", &Value::Num(f64::INFINITY)).is_err());
+
+        // dna_locked_mutations detects NaN rather than letting it bypass.
+        let anchor = extract_slots(&human_recipe("female", 1.66, 58.0, 1.0, 0.048, "bob", "II", "#d1a88f", Some("aria"))).unwrap();
+        let mut cand = anchor.clone();
+        cand.body.stature = Some(f64::NAN);
+        cand.body.traits.insert("shoulders".into(), f64::NAN);
+        let diffs = dna_locked_mutations(&anchor, &cand);
+        assert!(diffs.iter().any(|d| d == "body.stature"));
+        assert!(diffs.iter().any(|d| d == "body.traits"));
+
+        // clamp_body_slot drops non-finite fields instead of panicking or keeping NaN.
+        let mut clamps = Vec::new();
+        clamp_body_slot(&mut cand.body, &mut clamps);
+        assert!(cand.body.stature.is_none());
+        assert!(cand.body.traits.values().all(|v| v.is_finite()));
+
+        // normalize_weights handles 1e308 without overflowing to Inf -> 0.
+        let sources = vec![
+            LookSource { id: "a".into(), slots: anchor.clone(), dna_id: None },
+            LookSource { id: "b".into(), slots: anchor.clone(), dna_id: None },
+        ];
+        let mut raw = BTreeMap::new();
+        raw.insert("a".into(), 1e308);
+        raw.insert("b".into(), 1e308);
+        let norm = normalize_weights(&sources, &raw, "weights").unwrap();
+        assert!((norm["a"] - 0.5).abs() < 1e-12);
+        assert!((norm["b"] - 0.5).abs() < 1e-12);
+
+        // blend_oklab_srgb handles 1e308 & NaN/Inf safely.
+        let c = blend_oklab_srgb(&[([1.0, 0.0, 0.0], 1e308), ([0.0, 0.0, 1.0], 1e308), ([0.0, 1.0, 0.0], f64::NAN)]);
+        assert!(c.iter().all(|v| v.is_finite()));
     }
 }

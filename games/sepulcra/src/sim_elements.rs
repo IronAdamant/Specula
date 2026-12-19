@@ -471,20 +471,6 @@ impl World {
         best
     }
 
-    /// Maximum damage aura bonus (permille) for a projectile fired from `origin` (matches the
-    /// stone cell whose muzzle is at `origin`). Zero on Maps 1–3.
-    pub(super) fn aura_boost_at(&self, content: &Content, origin: Pos) -> i32 {
-        if !content.has_aura() {
-            return 0;
-        }
-        for &cell in self.stones.keys() {
-            if muzzle(content.map.cell(cell)) == origin {
-                return self.aura_boost_for(content, cell);
-            }
-        }
-        0
-    }
-
     /// Scales `dmg` by an aura bonus in permille (`0` leaves `dmg` untouched).
     pub(super) fn apply_aura(dmg: i32, boost: i32) -> i32 {
         if boost <= 0 || dmg <= 0 {

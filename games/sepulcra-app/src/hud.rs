@@ -735,6 +735,11 @@ pub fn stone_detail(content: &Content, kind: u8, tier: u8) -> Said {
     let range = t.range as f64 / 1000.0;
     let dmg = t.damage as f64 / 1000.0;
     let s = match def.attack {
+        Attack::Bolt if t.el.chill > 0 && t.el.wet_ticks > 0 => Said::new("stone.detail.frost_wet")
+            .int("chill", i64::from(t.el.chill / 10))
+            .num("freeze_s", secs(t.el.freeze_ticks))
+            .int("shatter", i64::from(t.el.shatter / 10))
+            .num("wet_s", secs(t.el.wet_ticks)),
         Attack::Bolt if t.el.chill > 0 => Said::new("stone.detail.frost")
             .int("chill", i64::from(t.el.chill / 10))
             .num("freeze_s", secs(t.el.freeze_ticks))
@@ -745,6 +750,10 @@ pub fn stone_detail(content: &Content, kind: u8, tier: u8) -> Said {
             .num("burn_dps", f64::from(t.el.burn) * f64::from(sepulcra::TICK_HZ) / 1000.0)
             .num("burn_s", secs(t.el.burn_ticks)),
         Attack::Lob => Said::new("stone.detail.lob").num("splash", t.splash as f64 / 1000.0),
+        Attack::Pulse if t.el.ward_roots && t.el.aura_boost > 0 => Said::new("stone.detail.ward_aura")
+            .int("slow", i64::from(t.slow / 10))
+            .num("slow_time", secs(t.slow_ticks))
+            .int("aura", i64::from(t.el.aura_boost / 10)),
         Attack::Pulse if t.el.ward_roots => Said::new("stone.detail.ward").int("slow", i64::from(t.slow / 10)).num("slow_time", secs(t.slow_ticks)),
         Attack::Pulse => Said::new("stone.detail.pulse").int("slow", i64::from(t.slow / 10)).num("slow_time", secs(t.slow_ticks)),
         Attack::Strike => Said::new("stone.detail.strike").int("chain", i64::from(t.el.chain)).int("wet_bonus", i64::from(t.el.wet_bonus / 10)),
@@ -760,10 +769,13 @@ fn role(content: &Content, kind: u8) -> Said {
     Said::new(match (def.attack, def.targets) {
         (_, Targets::Air) => "stone.role.anti_air",
         (Attack::Strike, _) => "stone.role.lightning",
+        (Attack::Gust, Targets::Both) => "stone.role.wind_both",
         (Attack::Gust, _) => "stone.role.wind",
         (Attack::Heave, _) => "stone.role.earth",
+        (Attack::Bolt, Targets::Both) if t0.is_some_and(|t| t.el.chill > 0 && t.el.wet_ticks > 0) => "stone.role.frost_wet_both",
         (Attack::Bolt, _) if t0.is_some_and(|t| t.el.chill > 0) => "stone.role.frost",
         (Attack::Lob, _) if t0.is_some_and(|t| t.el.burn > 0) => "stone.role.fire",
+        (Attack::Pulse, _) if t0.is_some_and(|t| t.el.ward_roots && t.el.aura_boost > 0) => "stone.role.ward_aura",
         (Attack::Pulse, _) if t0.is_some_and(|t| t.el.ward_roots) => "stone.role.ward",
         (Attack::Pulse, _) => "stone.role.area_slow",
         (Attack::Lob, _) => "stone.role.splash",
@@ -1223,5 +1235,42 @@ mod tests {
         if let Some(p) = &hud.problem {
             assert!(p.contains("font"), "only a missing font may turn the HUD off: {p}");
         }
+    }
+
+    #[test]
+    fn map4_hud_displays_aura_wet_ground_air_and_mortar_burn() {
+        let content = sepulcra::MapCatalog::load_builtin(sepulcra::content::MAP_4).unwrap();
+        let l10n = crate::l10n::L10n::load(None, None);
+        let render = |said: &Said| -> String {
+            let mut sm = StateMap::new();
+            put(&mut sm, "v", said);
+            let mut out = String::new();
+            specula_ui::state::Template::parse("{v}", "t")
+                .unwrap()
+                .render(&specula_ui::state::Scope::new(&sm).with_strings(Some(&l10n.strings())), &mut out);
+            out
+        };
+        let tempest = content.stone_kind("tempest_spire").unwrap().0;
+        let siphon = content.stone_kind("siphon_monolith").unwrap().0;
+        let mortar = content.stone_kind("astral_mortar").unwrap().0;
+        let beacon = content.stone_kind("reliquary_beacon").unwrap().0;
+
+        let r_tempest = render(&role(&content, tempest));
+        assert!(r_tempest.contains("ground & air"), "tempest_spire role must show ground & air: {r_tempest}");
+
+        let r_siphon = render(&role(&content, siphon));
+        let d_siphon = render(&stone_detail(&content, siphon, 0));
+        assert!(r_siphon.contains("ground & air") && r_siphon.to_ascii_lowercase().contains("wet"), "siphon_monolith role: {r_siphon}");
+        assert!(d_siphon.contains("4.5 s") && d_siphon.to_ascii_lowercase().contains("wet"), "siphon_monolith detail must show wet_s: {d_siphon}");
+
+        let r_mortar = render(&role(&content, mortar));
+        let d_mortar = render(&stone_detail(&content, mortar, 0));
+        assert!(r_mortar.to_ascii_lowercase().contains("fire"), "astral_mortar role must reflect fire burn: {r_mortar}");
+        assert!(d_mortar.contains("burns") && d_mortar.contains("4/s"), "astral_mortar detail must show burn stats: {d_mortar}");
+
+        let r_beacon = render(&role(&content, beacon));
+        let d_beacon = render(&stone_detail(&content, beacon, 0));
+        assert!(r_beacon.to_ascii_lowercase().contains("aura"), "reliquary_beacon role must mention aura: {r_beacon}");
+        assert!(d_beacon.contains("+20 %") && d_beacon.to_ascii_lowercase().contains("aura"), "reliquary_beacon detail must show +20 % aura: {d_beacon}");
     }
 }

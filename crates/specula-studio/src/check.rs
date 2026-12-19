@@ -447,9 +447,15 @@ fn envelope(f: &AssetFacts, rules: &StyleRules, r: &mut Report) {
 
     // 5. Render-tier whitelist.
     if let Some(lim) = &env.render_tier {
+        let any_mat_textured = f.materials.iter().any(|m| m.textured);
         let mut offenders = Vec::new();
         for m in &active_mats {
-            let eff_tier = if f.textured && m.render_tier == "vertex_color" { "gltf_textured" } else { m.render_tier.as_str() };
+            let mat_is_textured = if any_mat_textured { m.textured } else { f.textured };
+            let eff_tier = if mat_is_textured && m.render_tier == "vertex_color" {
+                "gltf_textured"
+            } else {
+                m.render_tier.as_str()
+            };
             if !lim.value.iter().any(|allowed| allowed == eff_tier) {
                 offenders.push((m.name.as_str(), eff_tier));
             }
@@ -1344,6 +1350,7 @@ metallic = [0.6, 1.0]
             age_years: Some(25.0),
             style_mode: Some("anime".into()),
             stature_m: Some(1.60),
+            build_factor: Some(1.0),
             head_height_m: Some(0.32),
             heads_in_stature: Some(5.0),
             eye_radius_m: Some(0.02),
@@ -1380,5 +1387,40 @@ metallic = [0.6, 1.0]
         let rep = check(&armor, &r, &p);
         assert!(rep.findings.iter().any(|f| f.check == "envelope_metallic" && f.passed));
         assert!(rep.findings.iter().any(|f| f.check == "envelope_roughness" && f.exempt && !f.is_error()));
+    }
+
+    #[test]
+    fn envelope_render_tier_tracks_per_material_texture_presence() {
+        let toml = r#"
+[envelope]
+render_tier = ["gltf_textured"]
+"#;
+        let r = StyleRules::parse(toml, "style.toml", &pal).unwrap();
+        let p = Palette::default();
+
+        // Mixed-material model: one textured glTF material + one untextured vertex_color material.
+        let mut mixed = stone(&[("#8c96a3", 10.0)]);
+        mixed.textured = true;
+        mixed.materials = vec![
+            MaterialFact {
+                name: "albedo_mat".into(),
+                area_m2: 5.0,
+                textured: true,
+                render_tier: "vertex_color".into(),
+                ..MaterialFact::default()
+            },
+            MaterialFact {
+                name: "plain_vc".into(),
+                area_m2: 5.0,
+                textured: false,
+                render_tier: "vertex_color".into(),
+                ..MaterialFact::default()
+            },
+        ];
+        let rep = check(&mixed, &r, &p);
+        let tier = rep.findings.iter().find(|f| f.check == "envelope_render_tier").unwrap();
+        assert!(!tier.passed, "untextured vertex_color material must not be misclassified as gltf_textured");
+        assert!(tier.message.contains("plain_vc (vertex_color)"));
+        assert!(!tier.message.contains("albedo_mat"));
     }
 }

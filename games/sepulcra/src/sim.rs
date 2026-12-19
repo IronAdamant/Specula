@@ -362,6 +362,8 @@ pub struct Projectile {
     pub aim: Pos,
     pub target: Option<EnemyId>,
     pub homing: bool,
+    /// Damage aura bonus (permille) snapshotted at fire time (0 on Maps 1–3).
+    pub aura_boost: i32,
     done: bool,
 }
 
@@ -1374,6 +1376,7 @@ impl World {
                         let id = self.next_projectile;
                         self.next_projectile += 1;
                         let origin = muzzle(c);
+                        let aura_boost = self.aura_boost_for(content, cell);
                         self.projectiles.push(Projectile {
                             id,
                             stone: s.kind,
@@ -1383,6 +1386,7 @@ impl World {
                             aim: target.pos,
                             target: Some(target.id),
                             homing: def.attack == Attack::Bolt,
+                            aura_boost,
                             done: false,
                         });
                         ev.push(Event::Shot { stone: cell, projectile: id, target: target.id });
@@ -1425,7 +1429,8 @@ impl World {
         let tick = self.tick;
         let e = &mut self.enemies[i];
         if e.el.shield_hp > 0 {
-            let eff = if before.frozen || e.el.wet(tick) {
+            let bonus = before.frozen || e.el.wet(tick);
+            let eff = if bonus {
                 (i64::from(dmg) * 3 / 2).min(i64::from(i32::MAX)) as i32
             } else {
                 dmg
@@ -1436,7 +1441,7 @@ impl World {
             }
             let leftover = eff - e.el.shield_hp;
             e.el.shield_hp = 0;
-            dmg = leftover.min(dmg);
+            dmg = if bonus { (i64::from(leftover) * 2 / 3) as i32 } else { leftover };
         }
         e.hp -= dmg;
         if e.hp > 0 {
@@ -1495,8 +1500,7 @@ impl World {
     }
 
     fn impact(&mut self, content: &Content, p: &Projectile, def: &StoneDef, t: &Tier, ev: &mut Vec<Event>) {
-        let boost = self.aura_boost_at(content, p.origin);
-        let dmg = Self::apply_aura(t.damage, boost);
+        let dmg = Self::apply_aura(t.damage, p.aura_boost);
         if t.splash > 0 {
             ev.push(Event::Exploded { projectile: p.id, pos: p.aim });
             let r2 = i64::from(t.splash) * i64::from(t.splash);
@@ -1654,6 +1658,9 @@ impl World {
             }
             wopt(&mut h, p.target);
             h.write_bool(p.homing);
+            if content.has_aura() {
+                wi(&mut h, p.aura_boost);
+            }
         }
         for s in &self.wave_stats {
             wopt(&mut h, s.started_at);
@@ -1867,5 +1874,24 @@ mod tests {
         // 3 cells from top:9,14 to the graveyard, plus the 1.5 m left on this edge.
         assert_eq!(e.remaining, 6_000 + 1_500);
         assert_eq!(e.pos, Pos::new(-1_000, 0, 10_500));
+    }
+
+    #[test]
+    fn wet_shield_break_scales_leftover_damage_back_to_unamplified_hp_damage() {
+        let content = Arc::new(Content::builtin());
+        let mut state = State::new(content.clone(), 1);
+        let at = content.map.cell_ref("top:9,15").unwrap();
+        let mut e = enemy(&state, Motion::Ground { from: at, to: at, progress: 0, len: 0, leap: true });
+        e.hp = 1_000;
+        e.max_hp = 1_000;
+        e.el.shield_hp = 40;
+        e.el.wet_until = state.w.tick + 100;
+        state.w.enemies.push(e);
+
+        let mut ev = Vec::new();
+        let _ = state.w.hurt(&content, 0, 100, &mut ev);
+        // Wet gives 1.5x shield damage (150 vs 40 shield -> 110 leftover), scaled back by 2/3 -> 73 HP damage.
+        assert_eq!(state.w.enemies[0].el.shield_hp, 0);
+        assert_eq!(state.w.enemies[0].hp, 1_000 - 73);
     }
 }

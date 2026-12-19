@@ -238,6 +238,8 @@ pub struct MaterialFact {
     pub has_micro_detail: bool,
     pub has_hair_meta: bool,
     pub has_texgraph: bool,
+    /// `true` when this specific material carries a base-colour image texture (e.g. glTF).
+    pub textured: bool,
     pub render_tier: String,
 }
 
@@ -254,6 +256,7 @@ impl Default for MaterialFact {
             has_micro_detail: false,
             has_hair_meta: false,
             has_texgraph: false,
+            textured: false,
             render_tier: "vertex_color".to_owned(),
         }
     }
@@ -393,6 +396,7 @@ impl AssetFacts {
                     has_micro_detail,
                     has_hair_meta,
                     has_texgraph,
+                    textured: false,
                     render_tier: render_tier.to_owned(),
                 }
             })

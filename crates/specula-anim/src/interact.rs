@@ -734,7 +734,7 @@ pub fn resolve_landmark(
         if let (Some(el), Some(er)) = (sk.find("eye_l"), sk.find("eye_r")) {
             if el < model_bones.len() && er < model_bones.len() {
                 let mid_m = math3::scale(math3::add(model_bones[el].t, model_bones[er].t), 0.5);
-                let head_b = sk.find("head").unwrap_or(el);
+                let head_b = sk.find("head").filter(|&h| h < model_bones.len()).unwrap_or(el);
                 let xf = compose(world_transform, &model_bones[head_b]);
                 let frame = ortho_frame(xf.apply_vector([0.0, 0.0, 1.0]), xf.apply_vector([0.0, 1.0, 0.0]));
                 return Some(WorldLandmark { pos: world_transform.apply_point(mid_m), frame, radius_m: 0.0 });
@@ -743,7 +743,7 @@ pub fn resolve_landmark(
         if let Some(h) = sk.find("head") {
             if h < model_bones.len() {
                 let xf = compose(world_transform, &model_bones[h]);
-                let local = math3::scale(math3::sub(sk.tails[h], sk.heads[h]), 0.5);
+                let local = math3::scale(sk.inverse_bind[h].apply_point(sk.tails[h]), 0.5);
                 let pos = xf.apply_point(local);
                 let frame = ortho_frame(xf.apply_vector([0.0, 0.0, 1.0]), xf.apply_vector([0.0, 1.0, 0.0]));
                 return Some(WorldLandmark { pos, frame, radius_m: 0.0 });
@@ -1817,12 +1817,13 @@ fn solve_hand_digits(
         let bones = [b1, b2, b3];
         for (k, &b) in bones.iter().enumerate() {
             let j_pos = model[b].t;
-            let tail_local = math3::sub(skel.tails[b], skel.heads[b]);
-            let seg_len = math3::length(tail_local);
+            let tail_local = skel.inverse_bind[b].apply_point(skel.tails[b]);
+            let cur_vec = math3::sub(model[b].apply_point(tail_local), j_pos);
+            let seg_len = math3::length(cur_vec);
             if seg_len < 1e-5 {
                 continue;
             }
-            let cur_dir = unit_or(qrot(rotation_of(&model[b]), tail_local), distal_now);
+            let cur_dir = math3::scale(cur_vec, 1.0 / seg_len);
             let (lo_deg, hi_deg) = phalanx_limits_deg[k];
             let theta = if grip_kind == GripKind::Flat {
                 (lo_deg + 4.0).to_radians()
@@ -1871,12 +1872,13 @@ fn solve_hand_digits(
             math3::scale(distal_now, -1.0)
         };
 
-        let tail1 = math3::sub(skel.tails[t1], skel.heads[t1]);
-        let tail2 = math3::sub(skel.tails[t2], skel.heads[t2]);
-        let tail3 = math3::sub(skel.tails[t3], skel.heads[t3]);
-        let l1 = math3::length(tail1).max(1e-4);
-        let l2 = math3::length(tail2).max(1e-4);
-        let l3 = math3::length(tail3).max(1e-4);
+        let tail1 = skel.inverse_bind[t1].apply_point(skel.tails[t1]);
+        let tail2 = skel.inverse_bind[t2].apply_point(skel.tails[t2]);
+        let tail3 = skel.inverse_bind[t3].apply_point(skel.tails[t3]);
+        let l1 = math3::length(math3::sub(skel.tails[t1], skel.heads[t1])).max(1e-4);
+        let l2 = math3::length(math3::sub(skel.tails[t2], skel.heads[t2])).max(1e-4);
+        let l3 = math3::length(math3::sub(skel.tails[t3], skel.heads[t3])).max(1e-4);
+        let _ = (tail1, tail2);
 
         if thumb_oppose && grip_kind != GripKind::Flat {
             // Place the thumb tip on the opposite hemisphere (`-f_rad`) of the cylinder at radius
@@ -1918,50 +1920,76 @@ fn solve_hand_digits(
             }
             // Orient distal phalanx `t3` directly toward `target_tip` (re-projecting outside if needed).
             let p_ip = model[t3].t;
-            let cur_t3_dir = unit_or(qrot(rotation_of(&model[t3]), tail3), opp_tan);
+            let cur_t3_dir = unit_or(math3::sub(model[t3].apply_point(tail3), p_ip), opp_tan);
             let want_t3_dir = unit_or(math3::sub(target_tip, p_ip), opp_tan);
             turn_model(pose, model, t3, qarc(cur_t3_dir, want_t3_dir));
             ik::fk_from(skel, pose, model, t3);
 
-            // Check reachability fallback: if `target_tip` was farther than `l1 + l2 + l3`, refine
-            // the azimuth on the `-f_rad` hemisphere (keeping `dot(thumb_rad, f_rad) < -0.25`) so
-            // short-thumbed hands still wrap cleanly onto the cylinder surface within `<= 4.0 mm`!
+            // Check reachability fallback: if `target_tip` missed the cylinder surface by > 3.5 mm
+            // (e.g. `|ip_target - cmc|` fell outside `[|l1 - l2|, l1 + l2]` or clamping `ip_target`
+            // outside the cylinder broke `|target_tip - ip_target| == l3`), search `(cand_tip, ip_cand)`
+            // where `ip_cand = cand_tip + u * l3` lies strictly in the outward hemisphere
+            // (`dot(u, dir_k) >= 0.15`), guaranteeing `|ip_cand - cand_tip| == l3`, zero cylinder
+            // penetration, `dot(thumb_rad, f_rad) < -0.5`, and exact 2-bone reachability!
             let tip_now = model[t3].apply_point(tail3);
             let (d_tip_now, _, _) = point_to_axis(tip_now, cyl_center, cyl_axis);
             if (d_tip_now - handle_r_m).abs() > 0.0035 {
-                let mut best_ang = 0.0f32;
-                let mut best_err = f32::MAX;
+                let min_r = (l1 - l2).abs() + 0.002;
+                let max_r = (l1 + l2) * 0.985;
                 let side_orth = unit_or(math3::cross(cyl_axis, opp_rad), distal_now);
-                for k in -12..=12 {
-                    let ang = (k as f32) * (65.0f32 / 12.0).to_radians();
-                    let (sa, ca) = dmath::sin_cos(ang);
-                    let dir_k = math3::add(math3::scale(opp_rad, ca), math3::scale(side_orth, sa));
-                    let cand_tip = math3::add(cmc_foot, math3::scale(dir_k, r_target));
-                    let reach_need = math3::length(math3::sub(cand_tip, cmc));
-                    let max_r = (l1 + l2 + l3) * 0.985;
-                    let err = (reach_need - max_r).max(0.0) + 0.002 * ang.abs();
-                    if err < best_err {
-                        best_err = err;
-                        best_ang = ang;
+                let mut best_score = f32::MAX;
+                let mut best_tip = target_tip;
+                let mut best_ip = ip_target;
+                let mut best_pole = opp_rad;
+                for dz_i in -2..=2 {
+                    let dz = (dz_i as f32) * 0.010;
+                    let foot_z = math3::add(cmc_foot, math3::scale(cyl_axis, dz));
+                    for k in -10..=10 {
+                        let ang = (k as f32) * (60.0f32 / 10.0).to_radians();
+                        let (sa, ca) = dmath::sin_cos(ang);
+                        let dir_k = math3::add(math3::scale(opp_rad, ca), math3::scale(side_orth, sa));
+                        let tan_k = unit_or(math3::cross(cyl_axis, dir_k), side_orth);
+                        let cand_tip = math3::add(foot_z, math3::scale(dir_k, r_target));
+                        // Outward-hemisphere unit directions `u` from `cand_tip` to `ip_cand` (`|u| == 1`, `dot(u, dir_k) >= 0.15`).
+                        let to_cmc = math3::sub(cmc, cand_tip);
+                        let rad_c = math3::dot(to_cmc, dir_k);
+                        let out_to_cmc = unit_or(
+                            if rad_c < 0.2 * l3 {
+                                math3::add(to_cmc, math3::scale(dir_k, 0.2 * l3 - rad_c))
+                            } else {
+                                to_cmc
+                            },
+                            dir_k,
+                        );
+                        let u_cands = [
+                            out_to_cmc,
+                            dir_k,
+                            unit_or(math3::add(math3::scale(dir_k, 0.45), math3::scale(tan_k, 0.89)), dir_k),
+                            unit_or(math3::add(math3::scale(dir_k, 0.45), math3::scale(tan_k, -0.89)), dir_k),
+                            unit_or(math3::add(math3::scale(dir_k, 0.70), math3::scale(cyl_axis, 0.71)), dir_k),
+                            unit_or(math3::add(math3::scale(dir_k, 0.70), math3::scale(cyl_axis, -0.71)), dir_k),
+                            unit_or(math3::add(math3::scale(dir_k, 0.85), math3::scale(opp_tan, -0.52)), dir_k),
+                        ];
+                        for u in u_cands {
+                            let ip_cand = math3::add(cand_tip, math3::scale(u, l3));
+                            let ip_dist = math3::length(math3::sub(ip_cand, cmc));
+                            let reach_err = (min_r - ip_dist).max(0.0) + (ip_dist - max_r).max(0.0);
+                            let score = reach_err * 100.0 + 0.002 * ang.abs() + 0.004 * dz.abs();
+                            if score < best_score {
+                                best_score = score;
+                                best_tip = cand_tip;
+                                best_ip = ip_cand;
+                                best_pole = unit_or(math3::add(dir_k, math3::scale(u, 0.5)), dir_k);
+                            }
+                        }
                     }
                 }
-                let (sa, ca) = dmath::sin_cos(best_ang);
-                let dir_k = math3::add(math3::scale(opp_rad, ca), math3::scale(side_orth, sa));
-                let cand_tip = math3::add(cmc_foot, math3::scale(dir_k, r_target));
-                let tang_k = unit_or(math3::sub(cand_tip, cmc), opp_tan);
-                let ip_k_raw = math3::sub(cand_tip, math3::scale(tang_k, l3));
-                let (d_ik, ik_foot, ik_rad) = point_to_axis(ip_k_raw, cyl_center, cyl_axis);
-                let ip_k = if d_ik < r_target {
-                    let u_ik = if d_ik > 1e-6 { math3::scale(ik_rad, 1.0 / d_ik) } else { dir_k };
-                    math3::add(ik_foot, math3::scale(u_ik, r_target))
-                } else {
-                    ip_k_raw
-                };
                 if let Some(tc) = thumb_chain {
-                    let _ = two_bone_pole(skel, pose, model, &tc, ip_k, dir_k, 1.0, None);
+                    let _ = two_bone_pole(skel, pose, model, &tc, best_ip, best_pole, 1.0, None);
                 }
-                let cur_t3 = unit_or(qrot(rotation_of(&model[t3]), tail3), tang_k);
-                let want_t3 = unit_or(math3::sub(cand_tip, model[t3].t), tang_k);
+                let p_ip_k = model[t3].t;
+                let cur_t3 = unit_or(math3::sub(model[t3].apply_point(tail3), p_ip_k), opp_tan);
+                let want_t3 = unit_or(math3::sub(best_tip, p_ip_k), opp_tan);
                 turn_model(pose, model, t3, qarc(cur_t3, want_t3));
                 ik::fk_from(skel, pose, model, t3);
             }
@@ -2044,7 +2072,7 @@ where
         match (eye_l, eye_r) {
             (Some(l), Some(r)) => math3::scale(math3::add(model[l].t, model[r].t), 0.5),
             _ => head_idx.map_or([0.0, 1.6, 0.0], |h| {
-                let half = math3::scale(math3::sub(skel.tails[h], skel.heads[h]), 0.5);
+                let half = math3::scale(skel.inverse_bind[h].apply_point(skel.tails[h]), 0.5);
                 model[h].apply_point(half)
             }),
         }
@@ -2165,10 +2193,11 @@ where
         if raw_yaw.abs() > MAX_EYE_YAW_DEG + 1.5 || raw_pitch.abs() > MAX_EYE_PITCH_DEG + 1.5 || dir_local[2] < 0.0 {
             out_of_cone = true;
         }
-        let yaw = (raw_yaw * w).clamp(-MAX_EYE_YAW_DEG, MAX_EYE_YAW_DEG);
-        let pitch = (raw_pitch * w).clamp(-MAX_EYE_PITCH_DEG, MAX_EYE_PITCH_DEG);
-        let eye_q = qeuler([pitch, yaw, 0.0]);
+        let target_yaw = raw_yaw.clamp(-MAX_EYE_YAW_DEG, MAX_EYE_YAW_DEG);
+        let target_pitch = raw_pitch.clamp(-MAX_EYE_PITCH_DEG, MAX_EYE_PITCH_DEG);
+        let eye_q = qeuler([target_pitch, target_yaw, 0.0]);
         pose.local[eb].r = qnlerp(pose.local[eb].r, eye_q, w);
+        let pitch = target_pitch * w;
         ik::fk_from(skel, pose, model, eb);
 
         // Coupled upper & lower eyelid follow (preserves blinks while preventing cornea poke-through).
@@ -2695,5 +2724,84 @@ mod tests {
         for c in &contracts {
             assert_eq!(InteractionContract::from_json(&c.to_json()).unwrap(), *c);
         }
+    }
+
+    #[test]
+    fn resolve_landmark_guards_head_bone_oob() {
+        // Skeleton where eye_l (1) and eye_r (2) precede head (3); pass only 3 model_bones.
+        let rig = Rig {
+            bones: vec![
+                Bone { name: "root".into(), parent: None, head: [0.0, 0.0, 0.0], tail: [0.0, 1.0, 0.0] },
+                Bone { name: "eye_l".into(), parent: Some(0), head: [0.03, 1.6, 0.08], tail: [0.03, 1.6, 0.10] },
+                Bone { name: "eye_r".into(), parent: Some(0), head: [-0.03, 1.6, 0.08], tail: [-0.03, 1.6, 0.10] },
+                Bone { name: "head".into(), parent: Some(0), head: [0.0, 1.5, 0.0], tail: [0.0, 1.72, 0.0] },
+            ],
+        };
+        let skel = Skeleton::from_rig(&rig).unwrap();
+        let mut full = Vec::new();
+        skel.model_space(&skel.rest_pose(), &mut full);
+        let lm = resolve_landmark("head.eyes_mid", &Affine::IDENTITY, Some(&skel), &full[..3], &[])
+            .expect("must resolve without panicking when head index >= model_bones.len()");
+        assert!((lm.pos[1] - 1.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn solve_gaze_blends_linearly_by_weight() {
+        let (skel, lms) = make_human_71_rig();
+        let target_world = [0.6, 1.67, 1.0];
+        let run = |weight: f32| {
+            let contracts = [InteractionContract::Gaze {
+                target_entity: 2,
+                target_landmark: "root".into(),
+                weight,
+                head_share: 0.0,
+                max_head_deg: 0.0,
+                eye_vergence: false,
+            }];
+            let mut actors = vec![
+                InteractActor {
+                    entity_id: 1,
+                    world_transform: Affine::IDENTITY,
+                    skeleton: Some(&skel),
+                    base_pose: Some(skel.rest_pose()),
+                    landmarks: &lms,
+                    parent_socket: None,
+                    interactions: &contracts,
+                    facial: None,
+                    time_s: 0.0,
+                    lip_flap: 0.0,
+                    secondary: None,
+                    wind: WindField::calm(),
+                    secondary_dt_s: 0.0,
+                },
+                InteractActor {
+                    entity_id: 2,
+                    world_transform: Transform { t: target_world, r: [0.0, 0.0, 0.0, 1.0], s: [1.0; 3] }.to_affine(),
+                    skeleton: Some(&skel),
+                    base_pose: Some(skel.rest_pose()),
+                    landmarks: &lms,
+                    parent_socket: None,
+                    interactions: &[],
+                    facial: None,
+                    time_s: 0.0,
+                    lip_flap: 0.0,
+                    secondary: None,
+                    wind: WindField::calm(),
+                    secondary_dt_s: 0.0,
+                },
+            ];
+            let res = solve_scene(&mut actors);
+            let pose = res.actors[&1].pose.as_ref().expect("gaze pose");
+            let eb = skel.find("eye_l").unwrap();
+            euler_of(pose.local[eb].r)[1]
+        };
+        let yaw_full = run(1.0);
+        let yaw_half = run(0.5);
+        // Linear blend: at w = 0.5, yaw is ~0.5 * yaw_full (NOT 0.25 * yaw_full from w^2 double weighting!).
+        assert!(
+            (yaw_half - 0.5 * yaw_full).abs() < 1.5,
+            "gaze yaw at w=0.5 ({yaw_half:.2} deg) must be linear ~0.5 * full ({:.2} deg)",
+            0.5 * yaw_full
+        );
     }
 }

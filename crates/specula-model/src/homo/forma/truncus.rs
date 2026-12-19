@@ -126,6 +126,8 @@ pub enum TruncusError {
     /// No breadth of the chest's box makes the table's loop's hull as long round as the survey's
     /// chest girth (`least`: the tape at no breadth), metres.
     ChestTape { girth_m: f64, least_m: f64 },
+    /// A style scale factor is non-finite or non-positive.
+    InvalidScale { field: &'static str, value: f64 },
 }
 
 impl fmt::Display for TruncusError {
@@ -144,6 +146,7 @@ impl fmt::Display for TruncusError {
             TruncusError::Untraced { table } => write!(f, "the trunk's function: the {table}'s table is not traced (Table::UNTRACED)"),
             TruncusError::NoMap { ours, table } => write!(f, "the trunk's function: no landmark map from crotch, seat, waist, armpit {ours:?} m to the table's seat and waist {table:?}"),
             TruncusError::ChestTape { girth_m, least_m } => write!(f, "the trunk's function: the chest's girth {girth_m:.4} m is under the table loop's tape at no breadth ({least_m:.4} m)"),
+            TruncusError::InvalidScale { field, value } => write!(f, "the trunk's function: {field} must be finite and positive (got {value})"),
         }
     }
 }
@@ -504,9 +507,15 @@ pub(super) fn perimeter(pts: &[[f64; 2]]) -> f64 {
 /// (Gauss and Ivory's series: `P = 2 pi (a^2 - sum 2^(n-1) c_n^2) / AGM(a, b)`), exact to the
 /// last places; `0` for an ellipse of no size.
 pub(super) fn ellipse_perimeter(b: f64, d: f64) -> f64 {
+    if !b.is_finite() || !d.is_finite() {
+        return 0.0;
+    }
     let (mut a, mut g) = (b.max(d), b.min(d));
     if a <= 0.0 {
         return 0.0;
+    }
+    if g <= 0.0 {
+        return 4.0 * a;
     }
     let a0 = a;
     let mut weight = 0.5;
@@ -915,7 +924,11 @@ pub(super) fn body_axis(pos: &[D3], tris: &[[usize; 3]]) -> Result<Axis, Truncus
     let gap = |r: &[f64; 4]| ((r[0] - centre).max(centre - r[1]).max(0.0), (0.5 * (r[0] + r[1]) - centre).abs());
     let head = runs
         .iter()
-        .min_by(|a, b| gap(a).partial_cmp(&gap(b)).unwrap_or(std::cmp::Ordering::Equal))
+        .min_by(|a, b| {
+            let ga = gap(a);
+            let gb = gap(b);
+            ga.0.total_cmp(&gb.0).then_with(|| ga.1.total_cmp(&gb.1))
+        })
         .ok_or(TruncusError::NoAxis { at: "head", y_m: yh })?;
     Ok(Axis { ankles, head: [yh, 0.5 * (head[2] + head[3])], stature, floor: lo[1] })
 }
@@ -926,8 +939,14 @@ pub(super) fn body_axis(pos: &[D3], tris: &[[usize; 3]]) -> Result<Axis, Truncus
 /// Bisects between `no` (where `holds` is false) and `yes` (where it is true) to `tol`; the
 /// tool's `bisect`.
 fn bisect(mut no: f64, mut yes: f64, tol: f64, holds: &dyn Fn(f64) -> bool) -> f64 {
-    while (yes - no).abs() > tol {
+    for _ in 0..64 {
+        if (yes - no).abs() <= tol {
+            break;
+        }
         let mid = (no + yes) * 0.5;
+        if mid == no || mid == yes || !mid.is_finite() {
+            break;
+        }
         if holds(mid) {
             yes = mid;
         } else {
@@ -1769,8 +1788,14 @@ fn fit_fades(
             } else {
                 let tol = BISECT * marks.stature;
                 let (mut ok, mut over) = (marks.chest, top0);
-                while over - ok > tol {
+                for _ in 0..64 {
+                    if over - ok <= tol {
+                        break;
+                    }
                     let mid = 0.5 * (ok + over);
+                    if mid <= ok || mid >= over || !mid.is_finite() {
+                        break;
+                    }
                     if upper_for(mid).kink_deg <= KINK_LIMIT_DEG {
                         ok = mid;
                     } else {

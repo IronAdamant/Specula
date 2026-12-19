@@ -440,6 +440,9 @@ impl State {
             w_pos(&mut w, p.aim);
             w.opt_u32(p.target);
             w.bool(p.homing);
+            if self.content.has_aura() {
+                w.i32(p.aura_boost);
+            }
             w.bool(p.done);
         }
         w.len_u32(w0.wave_stats.len());
@@ -610,8 +613,9 @@ impl State {
             let (origin, pos, aim) = (r_pos(&mut r)?, r_pos(&mut r)?, r_pos(&mut r)?);
             let target = r.opt_u32("target").map_err(d)?;
             let homing = r.bool("homing").map_err(d)?;
+            let aura_boost = if content.has_aura() { amount(&mut r, "projectile.aura_boost", 0)? } else { 0 };
             let done = r.bool("done").map_err(d)?;
-            projectiles.push(Projectile { id, stone, tier, origin, pos, aim, target, homing, done });
+            projectiles.push(Projectile { id, stone, tier, origin, pos, aim, target, homing, aura_boost, done });
         }
         let n = r.count("wave_stats", b.waves, 30).map_err(d)?;
         if n != b.waves {

@@ -247,7 +247,7 @@
             { "var_add": ["warden_resolve", 2] },
             { "emit": "rift_sealed_sanctuary" }
           ],
-          "next": "ending_wardens_triumph"
+          "next": "map4_intro"
         },
         {
           "id": "turn_rift_with_resolve",
@@ -262,7 +262,7 @@
             { "var_add": ["warden_resolve", 3] },
             { "emit": "rift_turned_sanctuary" }
           ],
-          "next": "ending_wardens_triumph"
+          "next": "map4_intro"
         },
         {
           "id": "consume_rift_in_pyre",
@@ -285,6 +285,26 @@
           "next": "ending_ash_and_ember"
         }
       ]
+    },
+    "map4_intro": {
+      "speaker": "warden_elder",
+      "title": { "key": "story.sepulcra_campaign.map4_intro.title", "text": "Slab IV: The Sunken Ossuary" },
+      "on_enter": [
+        { "music_mood": "explore" }
+      ],
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.map4_intro.01",
+          "text": "Beneath the cooled rift lies the Sunken Ossuary, where Dread Cavaliers and the shielded Ossuary Archon stir in the catacombs.",
+          "manner": "urgent"
+        },
+        {
+          "key": "story.sepulcra_campaign.map4_intro.02",
+          "text": "Pair Siphon Monoliths with Astral Mortars to shatter frozen shields, and raise Reliquary Beacons to empower your stones and guard the roots.",
+          "manner": "warm"
+        }
+      ],
+      "next": "ending_wardens_triumph"
     },
     "ending_wardens_triumph": {
       "speaker": "warden_elder",

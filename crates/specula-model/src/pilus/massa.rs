@@ -336,7 +336,12 @@ impl Sheet {
     /// The skinning of the grid point nearest `(u, v)`.
     fn skin_at(&self, u: f64, v: f64) -> Skin {
         let nj = self.cols();
-        let j = if self.ring { (u + 0.5) as usize % nj } else { ((u + 0.5) as usize).min(nj - 1) };
+        let j = if self.ring {
+            let u_wrap = u - nj as f64 * dmath::floor_f64(u / nj as f64);
+            ((u_wrap + 0.5) as usize) % nj
+        } else {
+            ((u.max(0.0) + 0.5) as usize).min(nj - 1)
+        };
         let i = ((v.max(0.0) + 0.5) as usize).min(self.rows() - 1);
         self.skin[j][i]
     }

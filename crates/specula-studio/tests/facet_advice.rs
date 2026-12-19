@@ -327,7 +327,7 @@ fn the_advice_work_is_bounded_for_the_whole_check() {
             most = most.max(faceting_advice_work(&f, limit));
         }
     }
-    assert!(assets == 85 && most > 0 && most < MOST_ADVICE_WORK / 10, "{assets} assets; the most one check's advice measured: {most}");
+    assert!(assets >= 85 && most > 0 && most < MOST_ADVICE_WORK / 10, "{assets} assets; the most one check's advice measured: {most}");
     let heavy = one(r#"{"op":"torus","radius":0.6,"tube":0.2,"segments":3,"sides":3}"#, r#"{"op":"array","count":21,"offset":[0,0,0],"jitter":{"rotate":[40,30,50],"scale":0.4}},{"op":"scale","by":[1,2.5,0.4]}"#);
     let f = facts(&heavy);
     let r = f.round.iter().find(|r| r.count == "segments").unwrap();

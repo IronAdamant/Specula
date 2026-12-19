@@ -824,7 +824,7 @@ fn a_frozen_exploder_struck_and_set_alight_in_one_tick_bursts_only_by_its_fuse()
     let aim = s.enemy(bomb).unwrap().pos;
     let id = s.w.next_projectile;
     s.w.next_projectile += 1;
-    s.w.projectiles.push(Projectile { id, stone: rogus, tier: 0, origin: aim, pos: aim, aim, target: Some(bomb), homing: false, done: false });
+    s.w.projectiles.push(Projectile { id, stone: rogus, tier: 0, origin: aim, pos: aim, aim, target: Some(bomb), homing: false, aura_boost: 0, done: false });
     let ev = steps(&mut s, 1);
     let order: Vec<&str> = ev
         .iter()

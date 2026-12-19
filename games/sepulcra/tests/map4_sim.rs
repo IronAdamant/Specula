@@ -313,3 +313,195 @@ fn map4_ossuary_archon_shield_phase_and_summons() {
     assert!(archon_died, "default layout must defeat the Ossuary Archon");
     assert_eq!(state.outcome(), Outcome::Won);
 }
+
+#[test]
+fn map4_underside_west_jump_is_connected_and_routable() {
+    let c = map4();
+    let lane = c.map.at(Face::Bottom, 6, 10).expect("bottom:6,10 exists");
+    assert!(c.map.cell(lane).kind.walkable(true), "bottom:6,10 must be open walkable lane");
+    let jump_w = c.map.at(Face::Bottom, 7, 10).expect("bottom:7,10 exists");
+    let jump_e = c.map.at(Face::Bottom, 9, 10).expect("bottom:9,10 exists");
+    assert!(
+        c.map.links(jump_w).iter().any(|l| l.to == lane),
+        "bottom:7,10 must link into open west lane bottom:6,10"
+    );
+    assert!(
+        c.map.jump_pairs().iter().any(|&(a, b)| (a == jump_w && b == jump_e) || (a == jump_e && b == jump_w)),
+        "bottom:7,10 <-> bottom:9,10 jump pair must be linked"
+    );
+    // Climber flow field from bottom:7,10 must have a finite route to the graveyard.
+    let blocked = vec![false; c.map.cells().len()];
+    let fields = sepulcra::path::Fields::build(&c.map, &blocked, c.rules.wall.breach_penalty);
+    assert_ne!(
+        fields.open(sepulcra::path::Class::Climber)[jump_w.index()],
+        sepulcra::path::UNREACHABLE,
+        "bottom:7,10 must be routable on the climber flow field"
+    );
+}
+
+#[test]
+fn map4_astral_mortar_ignites_fuel_and_reliquary_beacon_wards_roots() {
+    let c = map4();
+    let mortar = c.stone_kind("astral_mortar").expect("astral_mortar");
+    let beacon = c.stone_kind("reliquary_beacon").expect("reliquary_beacon");
+    // Every tier of astral_mortar must carry real burn_dps/burn_s.
+    assert!(
+        c.stone(mortar).tiers.iter().all(|t| t.el.burn > 0 && t.el.burn_ticks > 0),
+        "astral_mortar tiers must ignite fuel and enemies"
+    );
+
+    // Place an Astral Mortar covering the south-central bone-marrow fuel channel (top:10,14..18)
+    // and verify a mortar blast ignites at least one fuel cell!
+    let mut state = State::new(c.clone(), 42);
+    let m_cell = c.map.at(Face::Top, 11, 14).expect("top:11,14");
+    let r = state.step(&[Command::PlaceStone { cell: m_cell, stone: mortar }, Command::CallWave]);
+    assert!(r.iter().all(|e| !matches!(e, Event::Rejected { .. })), "place mortar: {r:?}");
+    let mut saw_fuel_caught = false;
+    let mut saw_enemy_ignited = false;
+    for _ in 0..3000 {
+        for e in state.step(&[]) {
+            match e {
+                Event::CellCaught { .. } => saw_fuel_caught = true,
+                Event::Ignited { .. } => saw_enemy_ignited = true,
+                _ => {}
+            }
+        }
+        if saw_fuel_caught && saw_enemy_ignited {
+            break;
+        }
+    }
+    assert!(saw_fuel_caught, "astral_mortar must ignite Map 4 bone-marrow fuel channels");
+    assert!(saw_enemy_ignited, "astral_mortar must ignite ground enemies");
+
+    // Verify Reliquary Beacon immunises Wave-4 roots while un-warded roots can ignite.
+    let mut st2 = State::new(c.clone(), 7);
+    let b_cell = c.map.at(Face::Top, 9, 14).expect("top:9,14");
+    let r2 = st2.step(&[Command::PlaceStone { cell: b_cell, stone: beacon }]);
+    assert!(r2.iter().all(|e| !matches!(e, Event::Rejected { .. })));
+    for _ in 0..4 {
+        let _ = st2.step(&[Command::CallWave]);
+        for _ in 0..4 {
+            let _ = st2.step(&[]);
+        }
+    }
+    assert!(st2.wave() >= 4);
+    assert!(
+        c.map.cells().iter().any(|cell| st2.root_visual(cell.id) == sepulcra::sim::RootVisual::Immune),
+        "reliquary_beacon must immunise nearby Wave-4 roots"
+    );
+}
+
+#[test]
+fn map4_wet_shield_break_scales_leftover_damage_back_and_projectiles_snapshot_aura() {
+    let c = map4();
+    let siphon = c.stone_kind("siphon_monolith").expect("siphon_monolith");
+    let beacon = c.stone_kind("reliquary_beacon").expect("reliquary_beacon");
+
+    // 1. Projectile aura snapshot: fire with a Reliquary Beacon adjacent, immediately sell BOTH
+    //    the beacon and the firing stone while the projectile is still in flight, save/load mid-flight,
+    //    and verify the landed hit STILL deals the snapshotted +20% boosted damage!
+    let mut st = State::new(c.clone(), 31);
+    let c_siphon = c.map.at(Face::Top, 9, 14).expect("top:9,14");
+    let c_beacon = c.map.at(Face::Top, 8, 14).expect("top:8,14");
+    let res = st.step(&[
+        Command::PlaceStone { cell: c_siphon, stone: siphon },
+        Command::PlaceStone { cell: c_beacon, stone: beacon },
+        Command::CallWave,
+    ]);
+    assert!(res.iter().all(|e| !matches!(e, Event::Rejected { .. })));
+
+    let mut fired_pid = None;
+    for _ in 0..1800 {
+        let evs = st.step(&[]);
+        if let Some(p) = st.projectiles().first() {
+            fired_pid = Some(p.id);
+            assert_eq!(p.aura_boost, 200, "projectile must snapshot +20% (200 permille) aura boost at fire time");
+            break;
+        }
+        let _ = evs;
+    }
+    let fired_pid = fired_pid.expect("siphon_monolith fired a bolt");
+
+    // Sell both the beacon and the firing stone while the bolt is in flight!
+    let sell = st.step(&[Command::Sell { cell: c_beacon }, Command::Sell { cell: c_siphon }]);
+    assert!(sell.iter().all(|e| !matches!(e, Event::Rejected { .. })), "sell: {sell:?}");
+
+    // Save & load mid-flight to verify `aura_boost` survives serialization bit-for-bit!
+    let bytes = st.to_bytes();
+    let mut restored = State::from_bytes(c.clone(), &bytes).expect("mid-flight save loads");
+    assert_eq!(restored.hash(), st.hash());
+    assert_eq!(
+        restored.projectiles().iter().find(|p| p.id == fired_pid).map(|p| p.aura_boost),
+        Some(200),
+        "restored projectile must retain snapshotted aura_boost"
+    );
+
+    let base_dmg = c.stone(siphon).tiers[0].damage;
+    let boosted_dmg = (i64::from(base_dmg) * 1200 / 1000) as i32;
+    let mut hit_dmg = None;
+    for _ in 0..120 {
+        for e in restored.step(&[]) {
+            if let Event::Hit { projectile, damage, .. } = e {
+                if projectile == fired_pid {
+                    hit_dmg = Some(damage);
+                }
+            }
+        }
+        if hit_dmg.is_some() {
+            break;
+        }
+    }
+    assert_eq!(
+        hit_dmg,
+        Some(boosted_dmg),
+        "in-flight projectile must keep snapshotted aura boost even after beacon & shooter are sold"
+    );
+
+    // 2. Wet/frozen shield break overflow check: when a wet Ossuary Archon has its shield broken
+    //    by a hit, HP must take only the un-amplified leftover `((dmg * 3/2 - shield) * 2/3)`,
+    //    never the full `dmg` on top of breaking the shield!
+    let mut archon_run = State::new(c.clone(), 77);
+    let mut player = Player::new(layout(&c, "default"));
+    let mut ev_buf = Vec::new();
+    let mut checked_shield_break = false;
+    while archon_run.outcome() == Outcome::Running && archon_run.tick() < 35_000 {
+        player.drive(&mut archon_run, &mut ev_buf);
+        let prev_archon = archon_run
+            .enemies()
+            .iter()
+            .find(|e| c.enemy(e.kind).id == "ossuary_archon")
+            .copied();
+        let evs = archon_run.step(&[]);
+        if let Some(before) = prev_archon {
+            if before.el.shield_hp > 0 && before.el.wet(archon_run.tick().saturating_sub(1)) {
+                if let Some(after) = archon_run.enemy(before.id) {
+                    if after.el.shield_hp == 0 && after.hp < before.hp {
+                        let total_hit_dmg: i32 = evs
+                            .iter()
+                            .filter_map(|e| match *e {
+                                Event::Hit { enemy, damage, .. } if enemy == before.id => Some(damage),
+                                _ => None,
+                            })
+                            .sum();
+                        let hp_loss = before.hp - after.hp;
+                        // Because shield absorbed part of the hit, HP loss must be strictly less
+                        // than raw hit damage when a single non-shatter wet hit breaks the shield!
+                        let shattered = evs.iter().any(|e| matches!(e, Event::Shattered { enemy, .. } if *enemy == before.id));
+                        if total_hit_dmg > 0 && !shattered {
+                            assert!(
+                                hp_loss < total_hit_dmg,
+                                "wet shield break must subtract shield absorption from HP loss (shield={}, hit={}, hp_loss={})",
+                                before.el.shield_hp,
+                                total_hit_dmg,
+                                hp_loss
+                            );
+                            checked_shield_break = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked_shield_break || archon_run.outcome() == Outcome::Won);
+}

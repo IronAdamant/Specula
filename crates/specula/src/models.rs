@@ -4316,10 +4316,80 @@ struct EntitySecondary {
     build: u64,
     solver: specula_anim::secondary::SecondaryChainSolver,
     last_time: f64,
+    /// Fixed-timestep residual accumulator (`0 <= acc < SECONDARY_FIXED_DT`) for cadence-independent physics.
+    acc: f64,
+    /// Deterministic digest of `(base_pose, to_world, active_anchors, wind)` for `dt == 0` cache invalidation.
+    state_sig: u64,
     initialized: bool,
     /// Last solved `(bone_idx, local_rotation)` so repeated queries at the same `time_s` stay O(chains).
     last_rots: Vec<(usize, [f32; 4])>,
     used: u64,
+}
+
+/// Per-frame committed skin palette metadata so `skin_host` garments can validate rig compatibility
+/// and simulate their own appended secondary chains driven by the host's posed anchor bones.
+#[derive(Clone)]
+struct FrameSkin {
+    first: u32,
+    skel: Arc<specula_anim::Skeleton>,
+    pose: Pose,
+}
+
+fn secondary_input_sig(
+    pose: &Pose,
+    to_world: &Affine,
+    entity_id: u64,
+    chain_count: usize,
+    manual_anchors: &BTreeMap<(u64, usize), specula_anim::secondary::SecondaryAnchor>,
+    interact_anchors: &BTreeMap<(u64, usize), specula_anim::secondary::SecondaryAnchor>,
+    wind: &specula_anim::secondary::WindField,
+) -> u64 {
+    fn feed_u32(h: &mut u64, v: u32) {
+        *h ^= u64::from(v);
+        *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    fn feed_f32(h: &mut u64, x: f32) {
+        let bits = if x == 0.0 { 0u32 } else { x.to_bits() };
+        feed_u32(h, bits);
+    }
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for tr in &pose.local {
+        for v in tr.t { feed_f32(&mut h, v); }
+        for v in tr.r { feed_f32(&mut h, v); }
+        for v in tr.s { feed_f32(&mut h, v); }
+    }
+    for col in &to_world.cols {
+        for &v in col { feed_f32(&mut h, v); }
+    }
+    for v in to_world.t { feed_f32(&mut h, v); }
+    for ci in 0..chain_count {
+        let anc = manual_anchors
+            .get(&(entity_id, ci))
+            .or_else(|| interact_anchors.get(&(entity_id, ci)))
+            .copied()
+            .unwrap_or(specula_anim::secondary::SecondaryAnchor::RootOnly);
+        match anc {
+            specula_anim::secondary::SecondaryAnchor::RootOnly => feed_u32(&mut h, 0),
+            specula_anim::secondary::SecondaryAnchor::TwoPoint { start_world, end_world, slack_scale } => {
+                feed_u32(&mut h, 1);
+                if let Some(s) = start_world {
+                    feed_u32(&mut h, 1);
+                    for v in s { feed_f32(&mut h, v); }
+                } else {
+                    feed_u32(&mut h, 0);
+                }
+                for v in end_world { feed_f32(&mut h, v); }
+                feed_f32(&mut h, slack_scale);
+            }
+        }
+    }
+    for v in wind.base_ms { feed_f32(&mut h, v); }
+    feed_f32(&mut h, wind.gust_amp_ms);
+    feed_f32(&mut h, wind.gust_freq_hz);
+    feed_f32(&mut h, wind.spatial_freq);
+    feed_u32(&mut h, wind.seed as u32);
+    feed_u32(&mut h, (wind.seed >> 32) as u32);
+    h
 }
 
 /// Builds a [`specula_anim::secondary::SecondaryChainSolver`] from a model's [`SecondaryChainMeta`]
@@ -4391,18 +4461,22 @@ struct AnimFrame {
     facial_pose: Pose,
     /// Scratch pose buffer when applying presentation-only secondary chains.
     secondary_pose: Pose,
+    /// Scratch buffer recording the most recently evaluated pose (for `FrameSkin` host pose handoff).
+    last_pose: Pose,
     /// Fallback skeletons for rigged builds without an `.anims.json` file (so facial
     /// expressions, secondary chains, and live pose inspection still work on standalone rigged bodies/heads).
     rig_skels: BTreeMap<u64, Arc<specula_anim::Skeleton>>,
-    /// Per-frame bone palette offsets (`entity_id -> first_bone_index`), enabling separate equipped
-    /// garment entities (`skin_host`) to share their host character's exact posed bone palette.
-    frame_skins: BTreeMap<u64, u32>,
+    /// Per-frame bone palette metadata (`entity_id -> FrameSkin`), enabling separate equipped
+    /// garment entities (`skin_host`) to validate rig compatibility and share or extend their host's pose.
+    frame_skins: BTreeMap<u64, FrameSkin>,
     /// Presentation-only per-entity secondary hair/cloth/rein solvers (zero World state, zero `world_hash` drift).
     secondary: BTreeMap<u64, EntitySecondary>,
     /// Presentation-only wind field driving [`Self::secondary`] solvers (`effects_wind`).
     wind: specula_anim::secondary::WindField,
-    /// Optional per-(entity, chain_idx) endpoint overrides (e.g. `SecondaryAnchor::TwoPoint` horse reins).
+    /// Explicit per-(entity, chain_idx) endpoint overrides set via `set_secondary_anchor`.
     secondary_anchors: BTreeMap<(u64, usize), specula_anim::secondary::SecondaryAnchor>,
+    /// Fresh per-frame 2-endpoint rein anchors rebuilt by `sync_interactions` (drops dismounted mounts cleanly).
+    interaction_anchors: BTreeMap<(u64, usize), specula_anim::secondary::SecondaryAnchor>,
     /// Optional presentation-side hidden zone overrides per entity id (OR'd with `ModelDraw::hidden_zones`).
     hidden_zones_overrides: BTreeMap<u64, u32>,
     /// Per-frame union of `masks_zones` from visible equipped garment entities (`skin_host -> mask`).
@@ -4465,14 +4539,29 @@ impl AnimFrame {
             }
         }
         ctrl.evaluate(skel, self.time, flap, &mut self.facial_pose);
+        self.last_pose.local.clone_from(&self.facial_pose.local);
         skel.model_space(&self.facial_pose, &mut self.model);
         skel.skin_matrices(&self.model, &mut self.skin);
         true
     }
 
+    /// Commits `self.skin` into `self.bones` and records [`FrameSkin`] for `entity_id`.
+    fn commit_skin(&mut self, entity_id: u64, skel: Arc<specula_anim::Skeleton>) -> u32 {
+        let first = self.bones.len() as u32;
+        self.bones.extend(self.skin.iter().map(Affine::to_cols_array));
+        let pose = if self.last_pose.local.len() == skel.len() {
+            self.last_pose.clone()
+        } else {
+            skel.rest_pose()
+        };
+        self.frame_skins.insert(entity_id, FrameSkin { first, skel, pose });
+        first
+    }
+
     /// Runs the presentation-only deterministic [`specula_anim::secondary::SecondaryChainSolver`]
     /// over `base_pose` (or `skel.rest` when `None`), updating `self.model` and `self.skin`.
-    /// Uses a fixed deterministic `N = 24` (`dt = 1/60 s`) pre-roll on random-access timeline jumps.
+    /// Uses a fixed deterministic `N = 24` (`dt = 1/60 s`) pre-roll on random-access timeline jumps
+    /// and a true fixed-timestep residual accumulator for frame-rate-independent simulation.
     fn apply_secondary_if_present(
         &mut self,
         entity_id: u64,
@@ -4496,6 +4585,8 @@ impl AnimFrame {
                     build: build_id,
                     solver,
                     last_time: f64::NAN,
+                    acc: 0.0,
+                    state_sig: 0,
                     initialized: false,
                     last_rots: Vec::new(),
                     used: self.frame,
@@ -4512,15 +4603,41 @@ impl AnimFrame {
         let now = self.time;
         let frame = self.frame;
         let wind = self.wind;
+        let chain_count = self.secondary.get(&entity_id).expect("inserted").solver.chain_count();
+        let sig = secondary_input_sig(
+            &self.secondary_pose,
+            &to_world,
+            entity_id,
+            chain_count,
+            &self.secondary_anchors,
+            &self.interaction_anchors,
+            &wind,
+        );
         let es = self.secondary.get_mut(&entity_id).expect("inserted");
         es.used = frame;
-        // Apply any per-chain anchor overrides (e.g. live 2-endpoint horse reins).
-        for ci in 0..es.solver.chain_count() {
-            if let Some(&anchor) = self.secondary_anchors.get(&(entity_id, ci)) {
-                es.solver.set_chain_anchor(ci, anchor);
-            }
+        // Apply per-chain anchor overrides and explicitly reset removed chains back to `RootOnly`.
+        for ci in 0..chain_count {
+            let anchor = self
+                .secondary_anchors
+                .get(&(entity_id, ci))
+                .or_else(|| self.interaction_anchors.get(&(entity_id, ci)))
+                .copied()
+                .unwrap_or(specula_anim::secondary::SecondaryAnchor::RootOnly);
+            es.solver.set_chain_anchor(ci, anchor);
         }
+        let capture_rots = |es: &mut EntitySecondary, pose: &Pose| {
+            es.last_rots.clear();
+            for m in chains_meta {
+                for &b in &m.bones {
+                    let bi = usize::from(b);
+                    if let Some(tr) = pose.local.get(bi) {
+                        es.last_rots.push((bi, tr.r));
+                    }
+                }
+            }
+        };
         let dt = now - es.last_time;
+        let fixed = f64::from(SECONDARY_FIXED_DT);
         if !es.initialized || !dt.is_finite() || dt < -1e-6 || dt > 0.1 {
             es.solver.pre_roll(
                 skel,
@@ -4532,30 +4649,42 @@ impl AnimFrame {
             );
             es.initialized = true;
             es.last_time = now;
-            es.last_rots.clear();
-            for m in chains_meta {
-                for &b in &m.bones {
-                    let bi = usize::from(b);
-                    if let Some(tr) = self.secondary_pose.local.get(bi) {
-                        es.last_rots.push((bi, tr.r));
-                    }
-                }
-            }
+            es.acc = 0.0;
+            es.state_sig = sig;
+            capture_rots(es, &self.secondary_pose);
         } else if dt > 1e-6 {
-            let steps = ((dt / f64::from(SECONDARY_FIXED_DT)).round() as usize).clamp(1, 6);
-            for _ in 0..steps {
+            es.acc += dt.min(0.1);
+            let mut steps = 0usize;
+            while es.acc >= fixed - 1e-9 && steps < 6 {
                 es.solver.step(skel, &mut self.secondary_pose, to_world, &wind, SECONDARY_FIXED_DT);
+                es.acc = (es.acc - fixed).max(0.0);
+                steps += 1;
             }
             es.last_time = now;
-            es.last_rots.clear();
-            for m in chains_meta {
-                for &b in &m.bones {
-                    let bi = usize::from(b);
-                    if let Some(tr) = self.secondary_pose.local.get(bi) {
-                        es.last_rots.push((bi, tr.r));
+            if steps > 0 {
+                es.state_sig = sig;
+                capture_rots(es, &self.secondary_pose);
+            } else {
+                for &(bi, rot) in &es.last_rots {
+                    if let Some(tr) = self.secondary_pose.local.get_mut(bi) {
+                        tr.r = rot;
                     }
                 }
             }
+        } else if es.state_sig != sig {
+            // Same timestamp (`dt == 0`), but pose/transform/anchor/wind state changed: invalidate
+            // stale cached rotations and re-solve deterministically.
+            es.solver.pre_roll(
+                skel,
+                &mut self.secondary_pose,
+                to_world,
+                &wind,
+                SECONDARY_PREROLL_STEPS,
+                SECONDARY_FIXED_DT,
+            );
+            es.acc = 0.0;
+            es.state_sig = sig;
+            capture_rots(es, &self.secondary_pose);
         } else {
             for &(bi, rot) in &es.last_rots {
                 if let Some(tr) = self.secondary_pose.local.get_mut(bi) {
@@ -4563,6 +4692,7 @@ impl AnimFrame {
                 }
             }
         }
+        self.last_pose.local.clone_from(&self.secondary_pose.local);
         skel.model_space(&self.secondary_pose, &mut self.model);
         skel.skin_matrices(&self.model, &mut self.skin);
         true
@@ -4616,6 +4746,7 @@ impl AnimFrame {
         }
         set.skeleton.model_space(own_pose, model);
         set.skeleton.skin_matrices(model, skin);
+        self.last_pose.local.clone_from(&self.own_pose.local);
         true
     }
 
@@ -4660,6 +4791,7 @@ impl AnimFrame {
             let plays_it = e.anim.as_ref().and_then(|a| a.graph.as_ref()).and_then(|g| set.graph(&g.graph)).is_some_and(|g| g.nodes.iter().any(|n| matches!(n, specula_anim::graph::Node::External)));
             if x.direct || !plays_it {
                 let p = Arc::clone(&x.pose);
+                self.last_pose.local.clone_from(&p.local);
                 set.skeleton.model_space(&p, &mut self.model);
                 set.skeleton.skin_matrices(&self.model, &mut self.skin);
                 return true;
@@ -4682,7 +4814,7 @@ impl AnimFrame {
             .and_then(|f| playback(set, f, t))
             .map(|p| (p, (t - a.start.unwrap_or(0.0)) as f32, a.crossfade));
         self.entry(e, build, set);
-        let AnimFrame { entities, model, skin, facial, lip_flaps, facial_pose, .. } = self;
+        let AnimFrame { entities, model, skin, facial, lip_flaps, facial_pose, last_pose, .. } = self;
         let entry = entities.get_mut(&e.id).expect("made by entry");
         entry.animator.seek(base, fade);
         let evaluated = entry.animator.evaluate(set);
@@ -4690,9 +4822,11 @@ impl AnimFrame {
             let flap = lip_flaps.get(&e.id).copied().unwrap_or(0.0);
             facial_pose.local.clone_from(&evaluated.local);
             ctrl.evaluate(&set.skeleton, t, flap, facial_pose);
+            last_pose.local.clone_from(&facial_pose.local);
             set.skeleton.model_space(facial_pose, model);
             set.skeleton.skin_matrices(model, skin);
         } else {
+            last_pose.local.clone_from(&evaluated.local);
             entry.animator.skin(set, model, skin);
         }
         true
@@ -4902,6 +5036,7 @@ impl GpuModels {
         a.lip_flaps.clear();
         a.secondary.clear();
         a.secondary_anchors.clear();
+        a.interaction_anchors.clear();
         a.hidden_zones_overrides.clear();
         a.equipped_masks.clear();
         a.interaction_poses.clear();
@@ -5085,6 +5220,9 @@ impl GpuModels {
         if !a.secondary_anchors.is_empty() {
             a.secondary_anchors.retain(|&(eid, _), _| world.get(eid).is_some());
         }
+        if !a.interaction_anchors.is_empty() {
+            a.interaction_anchors.retain(|&(eid, _), _| world.get(eid).is_some());
+        }
         if !a.hidden_zones_overrides.is_empty() {
             a.hidden_zones_overrides.retain(|&eid, _| world.get(eid).is_some());
         }
@@ -5094,9 +5232,11 @@ impl GpuModels {
         for e in world.model_entities() {
             if e.visible {
                 if let Some(host_id) = e.skin_host {
-                    if let Some((_, gm)) = self.model_of(e) {
-                        if gm.masks_zones != 0 {
-                            *a.equipped_masks.entry(host_id).or_default() |= gm.masks_zones;
+                    if world.get(host_id).is_some() {
+                        if let Some((_, gm)) = self.model_of(e) {
+                            if gm.masks_zones != 0 {
+                                *a.equipped_masks.entry(host_id).or_default() |= gm.masks_zones;
+                            }
                         }
                     }
                 }
@@ -5263,6 +5403,7 @@ impl GpuModels {
             }
             None => {
                 a.secondary_anchors.remove(&(entity_id, chain_idx));
+                a.interaction_anchors.remove(&(entity_id, chain_idx));
             }
         }
     }
@@ -5281,7 +5422,7 @@ impl GpuModels {
     /// Returns the bone palette offset written for `entity_id` during the current frame, if any
     /// (used by equipped garment entities sharing a host character's `skin_host` palette).
     pub fn frame_skin_of(&self, entity_id: u64) -> Option<u32> {
-        self.anim.borrow().frame_skins.get(&entity_id).copied()
+        self.anim.borrow().frame_skins.get(&entity_id).map(|fs| fs.first)
     }
 
     /// Solves live landmark-to-landmark IK interaction contracts (`Gaze`, `Grip`, `Mount`,
@@ -5301,6 +5442,9 @@ impl GpuModels {
                 }
             }
         }
+        // Rebuild the active rein-anchor map fresh every pass so dismounted or deleted riders
+        // never leave horse reins pinned in mid-air.
+        self.anim.borrow_mut().interaction_anchors.clear();
         if active_ids.is_empty() {
             return;
         }
@@ -5483,7 +5627,7 @@ impl GpuModels {
             a.interaction_poses.insert(eid, (wm, res.pose));
         }
         for (mid, ci, anc) in rein_updates {
-            a.secondary_anchors.insert((mid, ci), anc);
+            a.interaction_anchors.insert((mid, ci), anc);
         }
     }
 
@@ -5516,26 +5660,19 @@ impl GpuModels {
                 .or_else(|| self.anim.borrow().rig_skels.get(&id).cloned())?;
             let mut a = self.anim.borrow_mut();
             if !a.apply_secondary_if_present(host_id, id, &skel, &model.secondary_chains, to_world, Some(&p)) {
-                let AnimFrame { model: m_buf, skin: s_buf, .. } = &mut *a;
+                let AnimFrame { model: m_buf, skin: s_buf, last_pose, .. } = &mut *a;
+                last_pose.local.clone_from(&p.local);
                 skel.model_space(&p, m_buf);
                 skel.skin_matrices(m_buf, s_buf);
             }
-            let AnimFrame { bones, skin, frame_skins, .. } = &mut *a;
-            let first = bones.len() as u32;
-            bones.extend(skin.iter().map(Affine::to_cols_array));
-            frame_skins.insert(host_id, first);
-            return Some(first);
+            return Some(a.commit_skin(host_id, skel));
         }
         let animated = (host.anim.is_some() || self.has_facial(host_id)).then_some(host);
         match (self.set_of(id, model), animated) {
             (Some(set), Some(e)) => {
                 let mut a = self.anim.borrow_mut();
                 if a.evaluate_with_secondary(e, id, set, &model.secondary_chains) {
-                    let AnimFrame { bones, skin, frame_skins, .. } = &mut *a;
-                    let first = bones.len() as u32;
-                    bones.extend(skin.iter().map(Affine::to_cols_array));
-                    frame_skins.insert(host_id, first);
-                    Some(first)
+                    Some(a.commit_skin(host_id, Arc::new(set.skeleton.clone())))
                 } else {
                     None
                 }
@@ -5546,11 +5683,7 @@ impl GpuModels {
                 let base = facial_ok.then(|| a.facial_pose.clone());
                 let sec_ok = a.apply_secondary_if_present(host_id, id, &set.skeleton, &model.secondary_chains, to_world, base.as_ref());
                 if facial_ok || sec_ok {
-                    let AnimFrame { bones, skin, frame_skins, .. } = &mut *a;
-                    let first = bones.len() as u32;
-                    bones.extend(skin.iter().map(Affine::to_cols_array));
-                    frame_skins.insert(host_id, first);
-                    Some(first)
+                    Some(a.commit_skin(host_id, Arc::new(set.skeleton.clone())))
                 } else {
                     None
                 }
@@ -5562,11 +5695,7 @@ impl GpuModels {
                 let base = facial_ok.then(|| a.facial_pose.clone());
                 let sec_ok = a.apply_secondary_if_present(host_id, id, &skel, &model.secondary_chains, to_world, base.as_ref());
                 if facial_ok || sec_ok {
-                    let AnimFrame { bones, skin, frame_skins, .. } = &mut *a;
-                    let first = bones.len() as u32;
-                    bones.extend(skin.iter().map(Affine::to_cols_array));
-                    frame_skins.insert(host_id, first);
-                    Some(first)
+                    Some(a.commit_skin(host_id, skel))
                 } else {
                     None
                 }
@@ -5857,33 +5986,98 @@ impl GpuModels {
         }
         stats.histogram[level.min(LOD_BUCKETS - 1)] += 1;
         // Resolve shared `skin_host` / explicit `skin_override` (or already-evaluated `frame_skins`
-        // from `ensure_host_skin`) first so equipped garment entities share their host character's
-        // exact posed bone palette with zero rebuild.
-        let shared_skin = skin_override
-            .or_else(|| m.skin_host.and_then(|host_id| self.anim.borrow().frame_skins.get(&host_id).copied()))
-            .or_else(|| self.anim.borrow().frame_skins.get(&m.id).copied());
-        // Every part of the LOD shares the entity's palette; each part is culled by its posed
-        // sphere.
-        let mut posed = None;
+        // from `ensure_host_skin`), validating rig prefix compatibility so a garment never reads OOB
+        // past its host's GPU bone palette and garments with appended secondary chains simulate them.
         let to_world = affine_of(world);
-        let skin = if let Some(first) = shared_skin {
-            Some(first)
-        } else if let Some(ipose) = solved_pose {
-            let skel = self
-                .set_of(id, model)
+        let entity_skel = || -> Option<Arc<specula_anim::Skeleton>> {
+            self.set_of(id, model)
                 .map(|s| Arc::new(s.skeleton.clone()))
-                .or_else(|| self.anim.borrow().rig_skels.get(&id).cloned());
+                .or_else(|| self.anim.borrow().rig_skels.get(&id).cloned())
+        };
+        let existing_skin = self.anim.borrow().frame_skins.get(&m.id).map(|fs| fs.first);
+        let host_fs = m.skin_host.and_then(|host_id| self.anim.borrow().frame_skins.get(&host_id).cloned());
+        let mut posed = None;
+        let skin = if let Some(first) = skin_override {
+            let ok = match entity_skel() {
+                Some(sk) => self.anim.borrow().bones.len() >= (first as usize).saturating_add(sk.len()),
+                None => false,
+            };
+            ok.then_some(first)
+        } else if let Some(first) = existing_skin {
+            Some(first)
+        } else if let Some(host_fs) = host_fs {
+            if let Some(garment_skel) = entity_skel() {
+                let is_chain_bone = |bi: usize| {
+                    model.secondary_chains.iter().any(|c| c.bones.iter().any(|&cb| usize::from(cb) == bi))
+                };
+                let max_common = garment_skel.len().min(host_fs.skel.len());
+                let mut prefix_len = 0usize;
+                while prefix_len < max_common
+                    && !is_chain_bone(prefix_len)
+                    && garment_skel.names[prefix_len] == host_fs.skel.names[prefix_len]
+                    && garment_skel.parents[prefix_len] == host_fs.skel.parents[prefix_len]
+                {
+                    prefix_len += 1;
+                }
+                if model.secondary_chains.is_empty() && prefix_len == garment_skel.len() {
+                    // Exact compatible rig without garment chains: safe zero-copy alias of host palette.
+                    Some(host_fs.first)
+                } else if !model.secondary_chains.is_empty()
+                    && prefix_len > 0
+                    && (prefix_len..garment_skel.len()).all(is_chain_bone)
+                {
+                    // Garment has appended secondary chain bones: build a garment-owned palette
+                    // copying host bones `0..prefix_len` and simulating chains `prefix_len..garment_len`
+                    // driven by the host's posed anchor bones.
+                    let mut base = garment_skel.rest_pose();
+                    for i in 0..prefix_len.min(host_fs.pose.local.len()) {
+                        base.local[i] = host_fs.pose.local[i];
+                    }
+                    let mut a = self.anim.borrow_mut();
+                    if !a.apply_secondary_if_present(m.id, id, &garment_skel, &model.secondary_chains, to_world, Some(&base)) {
+                        let AnimFrame { model: m_buf, skin: s_buf, last_pose, .. } = &mut *a;
+                        last_pose.local.clone_from(&base.local);
+                        garment_skel.model_space(&base, m_buf);
+                        garment_skel.skin_matrices(m_buf, s_buf);
+                    }
+                    let host_start = host_fs.first as usize;
+                    let host_end = host_start.saturating_add(prefix_len);
+                    let first = a.bones.len() as u32;
+                    if host_end <= a.bones.len() && a.skin.len() == garment_skel.len() {
+                        let host_prefix: Vec<[f32; 16]> = a.bones[host_start..host_end].to_vec();
+                        let tail_bones: Vec<[f32; 16]> = a.skin[prefix_len..].iter().map(Affine::to_cols_array).collect();
+                        a.bones.extend(host_prefix);
+                        a.bones.extend(tail_bones);
+                    } else {
+                        let all_bones: Vec<[f32; 16]> = a.skin.iter().map(Affine::to_cols_array).collect();
+                        a.bones.extend(all_bones);
+                    }
+                    let committed_pose = if a.last_pose.local.len() == garment_skel.len() {
+                        a.last_pose.clone()
+                    } else {
+                        base
+                    };
+                    a.frame_skins.insert(m.id, FrameSkin { first, skel: garment_skel, pose: committed_pose });
+                    posed = Some(a);
+                    Some(first)
+                } else {
+                    // Incompatible rig or bone-count mismatch: fall back cleanly (never OOB read!).
+                    None
+                }
+            } else {
+                None
+            }
+        } else if let Some(ipose) = solved_pose {
+            let skel = entity_skel();
             if let Some(skel) = skel {
                 let mut a = self.anim.borrow_mut();
                 if !a.apply_secondary_if_present(m.id, id, &skel, &model.secondary_chains, to_world, Some(&ipose)) {
-                    let AnimFrame { model: m_buf, skin: s_buf, .. } = &mut *a;
+                    let AnimFrame { model: m_buf, skin: s_buf, last_pose, .. } = &mut *a;
+                    last_pose.local.clone_from(&ipose.local);
                     skel.model_space(&ipose, m_buf);
                     skel.skin_matrices(m_buf, s_buf);
                 }
-                let AnimFrame { bones, skin, frame_skins, .. } = &mut *a;
-                let first = bones.len() as u32;
-                bones.extend(skin.iter().map(Affine::to_cols_array));
-                frame_skins.insert(m.id, first);
+                let first = a.commit_skin(m.id, skel);
                 posed = Some(a);
                 Some(first)
             } else {
@@ -5894,10 +6088,7 @@ impl GpuModels {
                 (Some(set), Some(e)) => {
                     let mut a = self.anim.borrow_mut();
                     if a.evaluate_with_secondary(e, id, set, &model.secondary_chains) {
-                        let AnimFrame { bones, skin, frame_skins, .. } = &mut *a;
-                        let first = bones.len() as u32;
-                        bones.extend(skin.iter().map(Affine::to_cols_array));
-                        frame_skins.insert(m.id, first);
+                        let first = a.commit_skin(m.id, Arc::new(set.skeleton.clone()));
                         posed = Some(a);
                         Some(first)
                     } else {
@@ -5910,10 +6101,7 @@ impl GpuModels {
                     let base = facial_ok.then(|| a.facial_pose.clone());
                     let sec_ok = a.apply_secondary_if_present(m.id, id, &set.skeleton, &model.secondary_chains, to_world, base.as_ref());
                     if facial_ok || sec_ok {
-                        let AnimFrame { bones, skin, frame_skins, .. } = &mut *a;
-                        let first = bones.len() as u32;
-                        bones.extend(skin.iter().map(Affine::to_cols_array));
-                        frame_skins.insert(m.id, first);
+                        let first = a.commit_skin(m.id, Arc::new(set.skeleton.clone()));
                         posed = Some(a);
                         Some(first)
                     } else {
@@ -5928,10 +6116,7 @@ impl GpuModels {
                         let base = facial_ok.then(|| a.facial_pose.clone());
                         let sec_ok = a.apply_secondary_if_present(m.id, id, &skel, &model.secondary_chains, to_world, base.as_ref());
                         if facial_ok || sec_ok {
-                            let AnimFrame { bones, skin, frame_skins, .. } = &mut *a;
-                            let first = bones.len() as u32;
-                            bones.extend(skin.iter().map(Affine::to_cols_array));
-                            frame_skins.insert(m.id, first);
+                            let first = a.commit_skin(m.id, skel);
                             posed = Some(a);
                             Some(first)
                         } else {
@@ -9099,6 +9284,7 @@ mod tests {
         let mut gpu = Gpu::new_null(&specula_gpu::GpuOptions::default()).expect("null gpu");
         let bare_skel = Arc::new(Skeleton::from_rig(bare_model.rig.as_ref().unwrap()).unwrap());
         let clothed_skel = Arc::new(Skeleton::from_rig(clothed_model.rig.as_ref().unwrap()).unwrap());
+        let tunic_skel = Arc::new(Skeleton::from_rig(tunic_model.rig.as_ref().unwrap()).unwrap());
 
         let bare_built = Built { id: 10, model: bare_model, content: 10, build_ms: 0.0, style: PathBuf::new(), anims: None, anim_note: None, textures: Vec::new(), materials: BTreeMap::new(), warnings: Vec::new() };
         let clothed_built = Built { id: 11, model: clothed_model, content: 11, build_ms: 0.0, style: PathBuf::new(), anims: None, anim_note: None, textures: Vec::new(), materials: BTreeMap::new(), warnings: Vec::new() };
@@ -9114,6 +9300,7 @@ mod tests {
         gm.by_handle = vec![Some(10), Some(11), Some(12)];
         gm.anim.get_mut().rig_skels.insert(10, bare_skel);
         gm.anim.get_mut().rig_skels.insert(11, clothed_skel);
+        gm.anim.get_mut().rig_skels.insert(12, tunic_skel);
 
         // Verify World hash stays 100% unchanged across presentation secondary passes & hidden_zones overrides.
         let world = World::default();
@@ -9263,5 +9450,194 @@ mod tests {
         let dm_garment = ModelDraw::of(world.get(garment_id).unwrap());
         assert_eq!(dm_garment.hidden_zones, 0);
         assert_eq!(dm_garment.skin_host, Some(host_id));
+    }
+
+    #[test]
+    fn skin_host_garment_with_extra_chains_builds_owned_palette_and_mismatched_rig_falls_back() {
+        use specula_anim::Skeleton;
+        use specula_model::{build, BuildParams, Style};
+
+        let style = Style::parse(r##"{
+            "materials": {
+                "skin": { "color": "#d4a484" },
+                "cloth": { "color": "#283850" }
+            }
+        }"##)
+        .unwrap();
+
+        let host_model = build(
+            r#"{
+                "recipe": 1, "name": "host",
+                "rig": { "homo": { "sex": "female", "stature": 1.65 } },
+                "parts": [
+                    { "name": "body", "material": "skin", "shape": { "op": "homo_body", "sex": "female", "stature": 1.65, "subdiv": 0 } },
+                    { "name": "belt", "material": "cloth", "shape": { "op": "garment", "preset": "belt", "host": "body", "chains": true } }
+                ]
+            }"#,
+            &BuildParams::new(&style),
+        )
+        .unwrap();
+        let cloak_model = build(
+            r#"{
+                "recipe": 1, "name": "cloak",
+                "rig": { "homo": { "sex": "female", "stature": 1.65 } },
+                "parts": [
+                    { "name": "cloak", "material": "cloth", "shape": { "op": "garment", "preset": "cloak", "sex": "female", "stature": 1.65, "chains": true } }
+                ]
+            }"#,
+            &BuildParams::new(&style),
+        )
+        .unwrap();
+        let wolf_model = build(
+            r#"{
+                "recipe": 1, "name": "bad_rig_garment",
+                "rig": {
+                    "bones": [
+                        { "name": "alien_root", "head": [0.0, 0.0, 0.0], "tail": [0.0, 0.5, 0.0] },
+                        { "name": "alien_tip", "parent": "alien_root", "head": [0.0, 0.5, 0.0], "tail": [0.0, 1.0, 0.0] }
+                    ]
+                },
+                "parts": [
+                    { "name": "shell", "material": "cloth", "shape": { "op": "box", "size": [0.4, 0.8, 0.2] }, "bones": ["alien_root"] }
+                ]
+            }"#,
+            &BuildParams::new(&style),
+        )
+        .unwrap();
+
+        let host_skel = Arc::new(Skeleton::from_rig(host_model.rig.as_ref().unwrap()).unwrap());
+        let cloak_skel = Arc::new(Skeleton::from_rig(cloak_model.rig.as_ref().unwrap()).unwrap());
+        let wolf_skel = Arc::new(Skeleton::from_rig(wolf_model.rig.as_ref().unwrap()).unwrap());
+        assert!(!cloak_model.extras.secondary_chains.is_empty());
+
+        let mut gpu = Gpu::new_null(&specula_gpu::GpuOptions::default()).expect("null gpu");
+        let mk_built = |id: u64, model| Built {
+            id,
+            model,
+            content: id,
+            build_ms: 0.0,
+            style: PathBuf::new(),
+            anims: None,
+            anim_note: None,
+            textures: Vec::new(),
+            materials: BTreeMap::new(),
+            warnings: Vec::new(),
+        };
+        let mut gm = GpuModels {
+            ready: PipelineVariants { skinned: true, textured: true, ..PipelineVariants::default() },
+            ..GpuModels::default()
+        };
+        gm.uploaded.insert(20, upload(&mut gpu, &mk_built(20, host_model)).ok().expect("upload host"));
+        gm.uploaded.insert(21, upload(&mut gpu, &mk_built(21, cloak_model)).ok().expect("upload cloak"));
+        gm.uploaded.insert(22, upload(&mut gpu, &mk_built(22, wolf_model)).ok().expect("upload wolf"));
+        gm.by_handle = vec![Some(20), Some(21), Some(22)];
+        gm.anim.get_mut().rig_skels.insert(20, Arc::clone(&host_skel));
+        gm.anim.get_mut().rig_skels.insert(21, Arc::clone(&cloak_skel));
+        gm.anim.get_mut().rig_skels.insert(22, Arc::clone(&wolf_skel));
+        gm.set_secondary_wind(specula_anim::secondary::WindField::steady([6.0, 0.0, 3.0], 1.0, 7));
+
+        let d_host = ModelDraw { id: 100, handle: Some(0), world: Mat4::IDENTITY, cols: Mat4::IDENTITY.to_cols_array(), stretch: 1.0, scale: 1.0, color: [1.0; 3], hidden_zones: 0, skin_host: None };
+        let d_cloak = ModelDraw { id: 101, handle: Some(1), world: Mat4::IDENTITY, cols: Mat4::IDENTITY.to_cols_array(), stretch: 1.0, scale: 1.0, color: [1.0; 3], hidden_zones: 0, skin_host: Some(100) };
+        let d_wolf_bad = ModelDraw { id: 102, handle: Some(2), world: Mat4::IDENTITY, cols: Mat4::IDENTITY.to_cols_array(), stretch: 1.0, scale: 1.0, color: [1.0; 3], hidden_zones: 0, skin_host: Some(100) };
+
+        gm.begin_frame(1.0);
+        gm.draw_model(&d_host, None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut Vec::new());
+        let host_off = gm.frame_skin_of(100).expect("host skin committed");
+
+        let mut cloak_draws = Vec::new();
+        gm.draw_model(&d_cloak, None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut cloak_draws);
+        let cloak_off = gm.frame_skin_of(101).expect("cloak must build its own palette");
+        assert_ne!(cloak_off, host_off, "cloak with appended secondary chains must not alias host palette");
+        assert!(cloak_draws.iter().all(|d| d.skin == Some(cloak_off)));
+
+        // Mismatched quadruped rig on human skin_host must NOT alias host palette (falls back to None).
+        let mut wolf_draws = Vec::new();
+        gm.draw_model(&d_wolf_bad, None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut wolf_draws);
+        assert!(wolf_draws.iter().all(|d| d.skin.is_none()), "mismatched rig must not alias host SSBO palette");
+
+        // Verify cloak's palette fits entirely inside `bones` with zero OOB!
+        let bones = gm.take_bones();
+        assert!(
+            (cloak_off as usize) + cloak_skel.len() <= bones.len(),
+            "cloak bone palette [{cloak_off}..{}] must fit in bones len {}",
+            (cloak_off as usize) + cloak_skel.len(),
+            bones.len()
+        );
+    }
+
+    #[test]
+    fn secondary_physics_residual_accumulator_is_cadence_independent_and_invalidates_at_dt_zero() {
+        use specula_anim::Skeleton;
+        use specula_model::{Bone, Rig, SecondaryChainMeta};
+
+        let rig = Rig {
+            bones: vec![
+                Bone { name: "head".into(), parent: None, head: [0.0, 1.5, 0.0], tail: [0.0, 1.7, 0.0] },
+                Bone { name: "strand_0".into(), parent: Some(0), head: [0.0, 1.6, 0.0], tail: [0.0, 1.4, 0.0] },
+                Bone { name: "strand_1".into(), parent: Some(1), head: [0.0, 1.4, 0.0], tail: [0.0, 1.2, 0.0] },
+            ],
+        };
+        let skel = Skeleton::from_rig(&rig).unwrap();
+        let meta = vec![SecondaryChainMeta {
+            name: "rein_l".into(),
+            part_name: "bridle".into(),
+            bones: vec![1, 2],
+            host_parent: 0,
+            host_parent_name: "head".into(),
+            is_creature_fur: false,
+            youngs_modulus_gpa: 3.85,
+            wetness: 0.0,
+            friction: 0.18,
+            stiffness: 0.24,
+            damping: 0.12,
+            drag: 0.35,
+            parent_inertia: 1.0,
+            max_bend_deg: 45.0,
+            margin_m: 0.008,
+            iterations: 4,
+        }];
+        let wind = specula_anim::secondary::WindField::steady([5.0, 0.0, 1.5], 0.6, 13);
+
+        let run_cadence = |hz: usize| -> Vec<[f32; 16]> {
+            let mut af = AnimFrame { wind, ..AnimFrame::default() };
+            let dt = 1.0 / (hz as f64);
+            for step in 0..=hz {
+                af.time = step as f64 * dt;
+                af.frame = step as u64 + 1;
+                assert!(af.apply_secondary_if_present(1, 1, &skel, &meta, Affine::IDENTITY, None));
+            }
+            af.skin.iter().map(Affine::to_cols_array).collect()
+        };
+        let at_60 = run_cadence(60);
+        let at_120 = run_cadence(120);
+        let at_240 = run_cadence(240);
+        assert_eq!(at_60, at_120, "120 Hz must match 60 Hz bit-for-bit via residual accumulator");
+        assert_eq!(at_60, at_240, "240 Hz must match 60 Hz bit-for-bit via residual accumulator");
+
+        // At dt == 0, setting a TwoPoint anchor then clearing it back to None must invalidate cache
+        // AND reset the solver chain back to RootOnly!
+        let mut af = AnimFrame { wind, time: 1.0, frame: 1, ..AnimFrame::default() };
+        assert!(af.apply_secondary_if_present(1, 1, &skel, &meta, Affine::IDENTITY, None));
+        let root_only_skin: Vec<[f32; 16]> = af.skin.iter().map(Affine::to_cols_array).collect();
+
+        af.secondary_anchors.insert(
+            (1, 0),
+            specula_anim::secondary::SecondaryAnchor::TwoPoint {
+                start_world: None,
+                end_world: [0.4, 1.8, 0.3],
+                slack_scale: 1.0,
+            },
+        );
+        af.frame = 2; // same time = 1.0 (dt == 0), anchor changed -> must invalidate cached last_rots!
+        assert!(af.apply_secondary_if_present(1, 1, &skel, &meta, Affine::IDENTITY, None));
+        let pinned_skin: Vec<[f32; 16]> = af.skin.iter().map(Affine::to_cols_array).collect();
+        assert_ne!(pinned_skin, root_only_skin, "anchor change at dt==0 must invalidate stale cached rotations");
+
+        // Clearing anchor at dt == 0 must reset solver back to RootOnly and match root_only_skin!
+        af.secondary_anchors.remove(&(1, 0));
+        af.frame = 3;
+        assert!(af.apply_secondary_if_present(1, 1, &skel, &meta, Affine::IDENTITY, None));
+        let reset_skin: Vec<[f32; 16]> = af.skin.iter().map(Affine::to_cols_array).collect();
+        assert_eq!(reset_skin, root_only_skin, "removing secondary anchor must reset solver back to RootOnly");
     }
 }

@@ -688,7 +688,7 @@ fn map_2_and_map_3_six_face_cubes_props_and_rosters_hold() {
     for (id, want_stones, want_enemies, want_roots_burn, want_music, want_beat) in [
         (MAP_2, 6usize, 4usize, false, "music/map2_frost_set.json", "map2_intro"),
         (MAP_3, 7usize, 5usize, true, "music/map3_volcano_set.json", "map3_intro"),
-        (MAP_4, 4usize, 5usize, true, "music/map4_ossuary_set.json", "map1_intro"),
+        (MAP_4, 4usize, 5usize, true, "music/map4_ossuary_set.json", "map4_intro"),
     ] {
         let c = MapCatalog::load_builtin(id).unwrap_or_else(|| panic!("{id} registered"));
         assert!(c.map.has_bottom(), "{id} has Face::Bottom");

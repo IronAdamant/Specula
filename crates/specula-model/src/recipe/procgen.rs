@@ -2226,12 +2226,7 @@ impl Ctx<'_> {
             crate::vestis::build_creature(&plan, &host, &gp)
                 .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?
         } else {
-            let (body, shaping) = if n.get("sex").is_some() {
-                self.figure_body_as(n, crate::homo::SHAPING)?
-            } else {
-                let b = specula_corpus::Body::typical(specula_corpus::Sex::Female);
-                (b, crate::homo::SHAPING)
-            };
+            let (body, shaping) = self.figure_body_as(n, crate::homo::SHAPING)?;
             let man = crate::homo::Homo::new(&body, &shaping);
             let style = self.homo_body_style(n, &man)?;
             let subdiv = self.int(n, "subdiv", 0, 0, 1)?;

@@ -2590,3 +2590,29 @@ fn the_traced_trunks_numbers_printed() {
         }
     }
 }
+
+#[test]
+fn truncus_math_guards_ellipse_bisect_and_non_positive_torso_width() {
+    // Degenerate flat ellipse has exact perimeter 4a (never 0 or NaN).
+    assert!((ellipse_perimeter(1.0, 0.0) - 4.0).abs() < 1e-12);
+    assert!((ellipse_perimeter(0.0, 2.5) - 10.0).abs() < 1e-12);
+    assert_eq!(ellipse_perimeter(0.0, 0.0), 0.0);
+    assert_eq!(ellipse_perimeter(f64::NAN, 1.0), 0.0);
+
+    // bisect terminates even with tol == 0.0 or ULP-bound interval.
+    let r0 = bisect(0.0, 1.0, 0.0, &|x| x >= 0.5);
+    assert!((r0 - 0.5).abs() < 1e-12);
+    let big = 1e16_f64;
+    let r1 = bisect(big, big + 16.0, 1e-6, &|x| x >= big + 8.0);
+    assert!(r1.is_finite());
+
+    // TracedTrunk rejects zero/negative/NaN torso_width cleanly.
+    let body = Body::typical(Sex::Female);
+    let man = Homo::new(&body, &homo::SHAPING);
+    let mut bad_style = BodyStyleOverrides { torso_width: [0.0, 1.0, 1.0], ..BodyStyleOverrides::default() };
+    assert!(matches!(TracedTrunk::of_styled(&man, &bad_style), Err(TruncusError::InvalidScale { .. })));
+    bad_style.torso_width = [1.0, -0.5, 1.0];
+    assert!(matches!(TracedTrunk::of_styled(&man, &bad_style), Err(TruncusError::InvalidScale { .. })));
+    bad_style.torso_width = [1.0, 1.0, f64::NAN];
+    assert!(matches!(TracedTrunk::of_styled(&man, &bad_style), Err(TruncusError::InvalidScale { .. })));
+}

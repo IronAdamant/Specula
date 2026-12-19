@@ -2907,6 +2907,12 @@ fn ellipsoid_normal(ha: &HumanAnchors, p: D3) -> D3 {
 /// `n + 1` points along `poly`, the `k`-th at the fraction `at(k / n)` of its arc length (`at`
 /// rising from 0 to 1; the identity for equal arc lengths).
 fn resample_at(poly: &[D3], n: usize, at: impl Fn(f64) -> f64) -> Vec<D3> {
+    if n == 0 {
+        return vec![poly.first().copied().unwrap_or([0.0; 3])];
+    }
+    if poly.len() < 2 {
+        return vec![poly.first().copied().unwrap_or([0.0; 3]); n + 1];
+    }
     let mut acc = Vec::with_capacity(poly.len());
     let mut total = 0.0;
     acc.push(0.0);
@@ -4270,4 +4276,31 @@ pub fn style_summary(built: &BuiltHair) -> BTreeMap<&'static str, usize> {
     m.insert("lod3_tris", built.lod_meshes[3].triangle_count());
     m.insert("chain_bones", built.chain_bones.len());
     m
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn resample_at_guards_short_polylines_and_zero_segments_and_short_bob_builds() {
+        assert_eq!(resample_at(&[[1.0, 2.0, 3.0]], 4, |t| t).len(), 5);
+        assert_eq!(resample_at(&[], 3, |t| t).len(), 4);
+        assert_eq!(resample_at(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], 0, |t| t).len(), 1);
+
+        let body = specula_corpus::Body::with_build(
+            specula_corpus::Sex::Female,
+            1.65,
+            specula_corpus::DEFAULT_HUMAN_BUILD,
+        )
+        .unwrap();
+        let man = crate::homo::Homo::new(&body, &crate::homo::SHAPING);
+        let lm = crate::homo::caput::HeadLandmarks::of_default(&man).unwrap();
+        let anchors = HairAnchorSet::from_head_landmarks(&lm);
+        let mut params = HairParams::for_style(HairStyle::Bob);
+        params.length_m = 0.04;
+        params.validate().unwrap();
+        let hair = build_hair(&params, &anchors).expect("short bob length_m=0.04 must not panic");
+        assert!(hair.lod_meshes[0].triangle_count() > 0);
+    }
 }

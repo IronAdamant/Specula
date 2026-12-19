@@ -266,6 +266,11 @@ impl TracedTrunk {
             }
         };
         let [tw_chest, tw_waist, tw_hip] = style.torso_width;
+        for tw in [tw_chest, tw_waist, tw_hip] {
+            if !tw.is_finite() || tw <= 0.0 {
+                return Err(TruncusError::InvalidScale { field: "torso_width", value: tw });
+            }
+        }
         let seat = scale_row(m("buttock_circumference")?, m("hip_breadth")?, m("buttock_depth")?, tw_hip);
         let navel = scale_row(m("waist_circumference")?, m("waist_breadth")?, m("waist_depth")?, tw_waist);
         let chest = {

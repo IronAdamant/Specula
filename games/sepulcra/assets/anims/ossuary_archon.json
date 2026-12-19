@@ -57,7 +57,7 @@
                 { "thigh": "thigh_r", "shin": "shin_r", "foot": "foot_r" } ],
       "arms": [ { "upper": "upperarm_l", "fore": "forearm_l", "swing": 32, "bend": 20, "roll": 10 },
                 { "upper": "upperarm_r", "fore": "forearm_r", "swing": 32, "bend": 20, "roll": -10 } ],
-      "drop": 0.18, "curl": 4, "fall": 74, "lie": 0.35, "reach": 152 },
+      "drop": 0.18, "curl": 4, "fall": 74, "lie": 0.28, "reach": 152 },
     { "name": "still", "kind": "clip", "duration": 1, "loop": "loop", "note": "Resting state of the flinch layer." },
     { "name": "flinch", "kind": "recoil", "duration": 0.75, "attack": 0.08, "frequency": 2.0, "damping": 0.36,
       "pose": { "chest": { "rot": [-7, 5, 3] }, "spine": { "rot": [-3, 2, 0] }, "head": { "rot": [-8, -6, 0] } } }

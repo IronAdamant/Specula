@@ -89,8 +89,8 @@ impl CapsuleCollider {
         }
         for name in ["upperarm_l", "upperarm_r"] {
             if let Some(ua) = skel.find(name) {
-                let d = math3::sub(skel.tails[ua], skel.heads[ua]);
-                let l = math3::length(d).max(0.05);
+                let d = skel.inverse_bind[ua].apply_point(skel.tails[ua]);
+                let l = math3::length(math3::sub(skel.tails[ua], skel.heads[ua])).max(0.05);
                 let end = math3::scale(d, 0.55);
                 out.push(CapsuleCollider::new(Some(ua), [0.0, 0.0, 0.0], end, (l * 0.22).clamp(0.04, 0.09)));
             }
@@ -110,8 +110,8 @@ impl CapsuleCollider {
             ("pelvis", 0.48, 0.07, 0.38),
         ] {
             if let Some(b) = skel.find(name) {
-                let d = math3::sub(skel.tails[b], skel.heads[b]);
-                let l = math3::length(d).max(0.05);
+                let d = skel.inverse_bind[b].apply_point(skel.tails[b]);
+                let l = math3::length(math3::sub(skel.tails[b], skel.heads[b])).max(0.05);
                 out.push(CapsuleCollider::new(Some(b), [0.0; 3], d, (l * r_mul).clamp(r_lo, r_hi)));
             }
         }
@@ -535,7 +535,7 @@ impl SecondaryChainSolver {
                 }
             }
             let last = *cfg.bones.last().expect("non-empty");
-            let mut end_tail = math3::sub(skel.tails[last], skel.heads[last]);
+            let mut end_tail = skel.inverse_bind[last].apply_point(skel.tails[last]);
             if math3::length(end_tail) < 1e-4 {
                 end_tail = [0.0, -0.08, 0.0];
             }
@@ -1323,5 +1323,33 @@ mod tests {
             let l2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
             assert!(l2.is_finite() && (l2 - 1.0).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn secondary_chain_end_tail_uses_inverse_bind_on_rotated_rest_skeleton() {
+        // Construct a skeleton whose rest bind rotation is 90 deg around Z (non-model-aligned imported rig).
+        let rig = Rig {
+            bones: vec![
+                Bone { name: "head".into(), parent: None, head: [0.0, 1.5, 0.0], tail: [0.0, 1.7, 0.0] },
+                Bone { name: "strand_0".into(), parent: Some(0), head: [0.0, 1.6, 0.0], tail: [0.0, 1.4, 0.0] },
+            ],
+        };
+        let mut skel = Skeleton::from_rig(&rig).unwrap();
+        // Rotate strand_0's rest local frame by 90 deg around Z and update its inverse_bind accordingly.
+        let rot_z90 = [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2];
+        skel.rest[1].r = rot_z90;
+        let mut rest_m = Vec::new();
+        skel.model_space(&skel.rest_pose(), &mut rest_m);
+        skel.inverse_bind[1] = inverse(&rest_m[1]).unwrap();
+
+        let cfg = SecondaryChainConfig::dry_hair(vec![1]);
+        let solver = SecondaryChainSolver::new(&skel, vec![cfg], vec![]).unwrap();
+        // Rest tip in model space must equal skel.tails[1] == [0.0, 1.4, 0.0], NOT double-rotated!
+        let rest_tip_m = rest_m[1].apply_point(solver.chains[0].end_tail);
+        assert!(
+            math3::length(math3::sub(rest_tip_m, skel.tails[1])) < 1e-5,
+            "rest tip {rest_tip_m:?} must match skel.tails[1] {:?} without double rotation",
+            skel.tails[1]
+        );
     }
 }
