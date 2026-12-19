@@ -84,6 +84,18 @@ const NOT_CHECKS: &[&str] = &[
     "inputguard_check.py",
     "review_check.py",
     "world_load_check.py",
+    // Ported (M6 part 12 batch 4, 2026-12-19): native Rust checks run in `tools/examen/src/native/`.
+    // These files stay on disk until the final retirement batch removes all `.py` files and doc refs.
+    "a11y_check.py",
+    "l10n_check.py",
+    "lex_check.py",
+    "nav_check.py",
+    "physics_check.py",
+    "text_check.py",
+    "timeline_check.py",
+    "two_d_check.py",
+    "ui_check.py",
+    "vfx_check.py",
 ];
 
 /// What a check needs beyond its defaults (each list is one run of the script). `{port}` is the
@@ -502,7 +514,7 @@ mod tests {
         let native = crate::native::CHECKS.len();
         let scripted = &all[..all.len() - native];
         // Floor lowered as scripts are ported to native Rust checks in `tools/examen/src/native/`.
-        assert!(scripted.len() >= 55 && scripted.windows(2).skip(1).all(|w| w[0] < w[1]), "{} scripts, sorted", scripted.len());
+        assert!(scripted.len() >= 45 && scripted.windows(2).skip(1).all(|w| w[0] < w[1]), "{} scripts, sorted", scripted.len());
         assert_eq!(all[all.len() - native..], crate::native::CHECKS.iter().map(|c| c.name.to_owned()).collect::<Vec<_>>());
         let own = super::plan(&scripts, &all, &all[all.len() - native..], 7720, Path::new("/a")).unwrap();
         assert!(own.len() == native && own.iter().all(|p| p.args.is_empty() && !p.needs_ports && p.port >= 7720 + SPAN * scripted.len() as u64), "{own:?}");
@@ -519,6 +531,21 @@ mod tests {
         // Every script RUNS and the other lists name is there.
         for name in RUNS.iter().map(|(n, _)| *n).chain(OUT_IS_A_FILE.iter().copied()).chain(NOT_CHECKS.iter().copied()).chain(UNIT.iter().copied()) {
             assert!(scripts.join(name).is_file(), "scripts/{name} is named in live.rs and is not there");
+        }
+        // None of the Batch 4 ported scripts remain in the scripted list.
+        for retired in [
+            "a11y_check.py",
+            "l10n_check.py",
+            "lex_check.py",
+            "nav_check.py",
+            "physics_check.py",
+            "text_check.py",
+            "timeline_check.py",
+            "two_d_check.py",
+            "ui_check.py",
+            "vfx_check.py",
+        ] {
+            assert!(!all.iter().any(|n| n == retired), "{retired} should be in NOT_CHECKS, not scripted");
         }
     }
 }

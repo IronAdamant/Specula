@@ -21,6 +21,7 @@ use specula_core::Json;
 
 use crate::run::{said, stop_tree};
 
+mod a11y;
 mod authority;
 mod determinism;
 mod disk;
@@ -28,16 +29,25 @@ mod entity_refs;
 mod export;
 mod form;
 mod inputguard;
+mod l10n;
 mod launch;
+mod lex;
 mod light;
 mod mcp;
+mod nav;
+mod physics;
 mod review;
 mod roundtrip;
 mod save;
 mod search;
 mod sprite;
+mod text;
+mod timeline;
 mod toolscope;
 mod trace;
+mod two_d;
+mod ui;
+mod vfx;
 mod world_load;
 
 /// One native check.
@@ -140,6 +150,56 @@ pub const CHECKS: &[Check] = &[
         name: "world_load_guard_check",
         about: "world_load and live Lex runs: playtest_running refusal, stopped runs and removed /lex_live entities, restart recovery and lex_live replay checkpoint hashing",
         run: world_load::world_load_check,
+    },
+    Check {
+        name: "accessibility_check",
+        about: "accessibility settings, 100-run colour/text-size/display ui_check matrix, rebind refusals, Handheld/laptop175 scaling, captions, quit persistence and headless off store",
+        run: a11y::a11y_check,
+    },
+    Check {
+        name: "localisation_check",
+        about: "localisation workflow and attacks: de table create/tasks/claims/refusals, bulk l10n_set parity, reviewer review, stale detection, ui_pass matrix, Language switch and 3700-key filler stall check",
+        run: l10n::l10n_check,
+    },
+    Check {
+        name: "lex_rules_check",
+        about: "Lex rules tools: schema, validate, deterministic two-agent simulate & resume, patch/version_conflict/undo, claim blocks, export/import, world_save survival, bounded paging and path_not_allowed probes",
+        run: lex::lex_check,
+    },
+    Check {
+        name: "navigation_check",
+        about: "navigation, Locus placement and AI: courtyard place/refusals/undo, navmesh build/query/blocker rebuild, patrol/chase AI, 8-agent crowd separation, overlays, jump/avoid/collider features and 2-run determinism",
+        run: nav::nav_check,
+    },
+    Check {
+        name: "physics_sim_check",
+        about: "physics simulation and determinism: tower/pyramid/ball/CCD/trigger/stairs/heightfield/hull scene, 2-run world and physics hash parity, additive impulses, overlap queries and reload simulation",
+        run: physics::physics_check,
+    },
+    Check {
+        name: "text_layout_check",
+        about: "font manifest integrity and text layout/edit: OFL & OS SHA-256 checks, Latin/Cyrillic/Greek/rich/CJK captures on discrete & integrated, text_edit editing, perf_memory glyphs and optional Sepulcra HUD check",
+        run: text::text_check,
+    },
+    Check {
+        name: "timeline_seq_check",
+        about: "timelines and camera rails: authoring, validation, clearance checks, previews, claim blocks, windowed playback & scrub parity, undo/resume/deleted target/2-playback cap, and Sepulcra intro/victory rails",
+        run: timeline::timeline_check,
+    },
+    Check {
+        name: "two_d_scene_check",
+        about: "2D sprites, tilemaps and shape2d: stored PNG invariance, 2D pixel/anim/tilemap checks, 3D billboards & ortho cards, save/load parity, live reload probes, 65536-cell tilemap undo and 2M shape2d budget",
+        run: two_d::two_d_check,
+    },
+    Check {
+        name: "ui_toolkit_check",
+        about: "UI toolkit layout and gamepad focus: 10 screen sets across displays/scales, pseudo-locale, ui_act walks and outline parity, latency budgets, session display isolation, claim pause, review screen and strict-budget stalls",
+        run: ui::ui_check,
+    },
+    Check {
+        name: "vfx_particles_check",
+        about: "VFX particles and decals: --vfx on/off parity, budget thinning, edge probes, bounded/concurrent previews, strobe/fill/texture caps, flash watch capture & window tests, and Sepulcra wave 4 parity",
+        run: vfx::vfx_check,
     },
 ];
 
@@ -959,6 +1019,21 @@ mod tests {
             assert!(check.name.ends_with("_check") && !check.about.is_empty() && find(check.name).is_some(), "{}", check.name);
             // (No script of the same name: `--only NAME` means one check.)
             assert!(!crate::run::root().join("scripts").join(format!("{}.py", check.name)).exists(), "{} is a script too", check.name);
+        }
+        // Batch 4 checks are all registered and addressable by `find`.
+        for name in [
+            "accessibility_check",
+            "localisation_check",
+            "lex_rules_check",
+            "navigation_check",
+            "physics_sim_check",
+            "text_layout_check",
+            "timeline_seq_check",
+            "two_d_scene_check",
+            "ui_toolkit_check",
+            "vfx_particles_check",
+        ] {
+            assert!(find(name).is_some(), "missing Batch 4 native check {name}");
         }
     }
 }
