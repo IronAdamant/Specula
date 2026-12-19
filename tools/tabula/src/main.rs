@@ -34,6 +34,10 @@ tabula: the looking board of the form mend
   tabula caput --ref FILE.glb --landmarks FILE.csv --skin-below N --face-below N --out DIR --emit DIR [--inspect FILE]
       The reference face prepared for tracing (FORM_MEND_CAPUT C.2): aids, anatomical points,
       pose, measures and emitted tables.
+
+  tabula crinis --head FILE.obj --points FILE.csv [--roots FILE.csv] [--frame ref|ours] [--credit TEXT] --out DIR
+      Strands on a scalp (FORM_MEND_PILUS_VESTIGIUM P.11): the 9 strand measures (S1-S9) on a
+      head cage and strand polylines, per-strand, per-cell and per-group tables.
 ";
 
 fn main() {
@@ -44,6 +48,7 @@ fn main() {
         "form-board" => forma_board::main(args),
         "articulus" => forma_board::articulus::main(args),
         "caput" => forma_board::caput::main(args),
+        "crinis" => forma_board::crinis::main(args),
         "" | "help" | "--help" | "-h" => {
             print!("{HELP}");
             0

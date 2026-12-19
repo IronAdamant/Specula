@@ -15,11 +15,11 @@
 
 mod aptatio;
 mod mensurae;
-mod propinquus;
+pub(super) mod propinquus;
 mod puncta;
 mod subdivisio;
 mod tabulae;
-mod textura;
+pub(super) mod textura;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

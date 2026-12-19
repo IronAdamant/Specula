@@ -476,10 +476,13 @@ impl BuiltBody {
     }
 }
 
-/// Number of quads on the full mirrored base-style human body control cage (921 per half × 2;
-/// 879 before the leg took a ring at the lower calf, FORM_MEND 2.4, and 891 before the girdle
-/// and the arm took 30 more, FORM_MEND 2.6).
-const FULL_BODY_CAGE_QUADS: usize = 1842;
+/// Quads of the body's own `+X` half cage (torso, arms, legs, hands, feet), without the head
+/// (609 before the leg took a ring at the lower calf, FORM_MEND 2.4 (+12), and the girdle and arm
+/// took 30 more, FORM_MEND 2.6).
+const HALF_BODY_OWN_QUADS: usize = 651;
+/// Number of quads on the full mirrored base-style human body control cage: the body's own half
+/// and the open half-head it welds on, both halves.
+const FULL_BODY_CAGE_QUADS: usize = 2 * (HALF_BODY_OWN_QUADS + caput::OPEN_HALF_HEAD_QUADS);
 
 /// Predicts the exact triangle count of a `"homo_body"` build BEFORE allocating or subdividing
 /// the cage, so callers can enforce triangle and build-work budgets upfront.
@@ -643,9 +646,14 @@ fn subdivided_body(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyS
         let (inc_q, inc_n) = full_cage.one_rings();
         let max_cap = 0.018 * lm.face_scale.max(0.8);
         let step = if subdiv == 1 { 1.15 } else { 1.20 };
-        for _ in 0..12 {
+        // A midline pin's correction is shared with the two rings round it, as the head's own
+        // cage does it (`caput::midline_pin_shares`, FORM_MEND 3.4).
+        let zones = caput::mirrored_zones(&half.zones, &mirror_of, full_cage.verts.len());
+        let on_midline: Vec<bool> = full_cage.verts.iter().map(|v| v.on_midline).collect();
+        let shares = caput::midline_pin_shares(&full_cage.quads, &inc_q, &pins, &on_midline, &zones);
+        for _ in 0..caput::PIN_ROUNDS {
             let trial_multi = if subdiv > 2 { Some(full_cage.subdivide(subdiv)) } else { None };
-            for &(vid, target) in &pins {
+            for (pi, &(vid, target)) in pins.iter().enumerate() {
                 let cur_sub = match subdiv {
                     1 => full_cage.subdiv1_pos_at(vid, &inc_q[vid], &inc_n[vid]),
                     2 => full_cage.subdiv2_pos_at(vid, &inc_q[vid], &inc_n[vid]),
@@ -668,7 +676,17 @@ fn subdivided_body(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyS
                     }
                     let (y_lo, y_hi) = y_bounds[vid];
                     clamped[1] = clamped[1].clamp(y_lo, y_hi);
+                    let moved = sub(clamped, full_cage.verts[vid].pos);
                     full_cage.verts[vid].pos = clamped;
+                    for &(v, w) in &shares[pi] {
+                        let mut p = add(full_cage.verts[v].pos, scale(moved, w));
+                        if full_cage.verts[v].on_midline {
+                            p[0] = 0.0;
+                        }
+                        let (y_lo, y_hi) = y_bounds[v];
+                        p[1] = p[1].clamp(y_lo, y_hi);
+                        full_cage.verts[v].pos = p;
+                    }
                 }
             }
         }
@@ -2628,6 +2646,8 @@ fn chest_ring_points(prev: &[D3; COLS], cur: &[D3; COLS], next: &[D3; COLS], arm
 /// Internal result of [`build_half_body`].
 struct HalfBodyCage {
     mesh: BodyQuadMesh,
+    /// Each vertex's zone: the head's (`caput::cage_zone`), `"off-grid"` for the body's own.
+    zones: Vec<Option<&'static str>>,
     pins: Vec<(usize, D3)>,
     seam_y_bounds: Vec<(usize, f64, f64)>,
     hand_l: HandFrame,
@@ -3812,7 +3832,11 @@ fn build_half_body(
         arm_root: arm_r0,
         heights: truncus::CageHeights { crotch: y_crotch, seat: y_seat, navel: y_waist, chest: y_chest, armpit: y_axilla, s_h: s_h * style.trunk_scale },
     };
-    Ok(HalfBodyCage { mesh, pins, seam_y_bounds, hand_l, places, trunk })
+    let mut zones: Vec<Option<&'static str>> = vec![Some("off-grid"); mesh.verts.len()];
+    for (id, &z) in open_head.zones.iter().enumerate() {
+        zones[head_vmap[id]] = z;
+    }
+    Ok(HalfBodyCage { mesh, zones, pins, seam_y_bounds, hand_l, places, trunk })
 }
 
 /// Emits a quad strip connecting two closed `N`-vertex limb rings with a clean longitudinal UV seam
