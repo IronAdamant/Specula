@@ -244,8 +244,8 @@ pub const CHECKS: &[Check] = &[
         run: gi::gi_check,
     },
     Check {
-        name: "graphics_mods_check",
-        about: "graphics modifiers and post/material options: toggles, visual differences, captures and validation",
+        name: "gameplay_mods_check",
+        about: "gameplay modules end to end: ambulo/inventarium/facultas/colloquium/quaestio/exemplum logic_build, quest playthrough, world_hash verify, mid-quest save/load and cross-run determinism, audio, and native_code/os_crate probe refusals",
         run: gmods::gmods_check,
     },
     Check {
@@ -1115,7 +1115,7 @@ mod tests {
             "balance_sweep_check",
             "foliage_scatter_check",
             "global_illum_check",
-            "graphics_mods_check",
+            "gameplay_mods_check",
             "grass_blades_check",
             "physics_joints_check",
             "procgen_model_check",
