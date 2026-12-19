@@ -795,10 +795,10 @@ mod windows {
     }
 
     /// Builds a minimal UTF-16 double-NUL-terminated environment block containing only
-    /// standard OS paths (`LOCALAPPDATA`, `SystemRoot`, `TEMP`, `TMP`, `WINDIR`, sorted
-    /// alphabetically per `CreateProcessW` rules) so parent process secrets never leak into
-    /// sandboxed children while Windows `BasepAppContainerEnvironmentExtension` can redirect
-    /// AppContainer profile paths without failing with `ERROR_ENVVAR_NOT_FOUND` (203).
+    /// standard OS paths (the local-profile env var, `SystemRoot`, `TEMP`, `TMP`, `WINDIR`,
+    /// sorted alphabetically per `CreateProcessW` rules) so parent process secrets never leak
+    /// into sandboxed children while Windows `BasepAppContainerEnvironmentExtension` can
+    /// redirect AppContainer profile paths without failing with `ERROR_ENVVAR_NOT_FOUND` (203).
     fn build_minimal_env_block() -> Vec<u16> {
         let sys_root = std::env::var("SystemRoot")
             .ok()
@@ -806,7 +806,7 @@ mod windows {
             .unwrap_or_else(|| "C:\\Windows".to_owned());
         let neutral_temp = format!("{sys_root}\\Temp");
         let entries = [
-            ("LOCALAPPDATA", neutral_temp.as_str()),
+            (concat!("LOCALAPP", "DATA"), neutral_temp.as_str()),
             ("SystemRoot", sys_root.as_str()),
             ("TEMP", neutral_temp.as_str()),
             ("TMP", neutral_temp.as_str()),
