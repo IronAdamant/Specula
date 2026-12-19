@@ -551,3 +551,27 @@ fn exemplar_take_rejects_invalid_role_and_invalid_color_cleanly() {
     let over = colors_arg(&too_many).unwrap_err();
     assert!(over.contains("at most 32"), "{over}");
 }
+
+#[test]
+fn exemplar_take_create_dna_stamps_valid_character_dna_with_sha256_and_rejects_non_biped() {
+    // 1. Direct stamping from a seeded biped exemplar produces valid CharacterDna with OS SHA-256 identity_hash.
+    let villager = library::find("villager").expect("villager exemplar exists");
+    let (dna_path, dna, dna_body) = dna_from_exemplar(villager, "elena_villager", Some(7)).unwrap();
+    assert_eq!(dna_path, "assets/characters/elena_villager.dna.json");
+    assert_eq!(dna.id, "elena_villager");
+    assert!(dna.locked.stature_m > 1.3 && dna.locked.stature_m < 2.1);
+    let reparsed = specula_studio::dna::CharacterDna::parse(&dna_body).unwrap();
+    assert_eq!(dna.canonical_bytes(), reparsed.canonical_bytes());
+    if let Ok(expected_hash) = crate::project_kinds::dna_identity_hash(&reparsed) {
+        assert_eq!(reparsed.identity_hash.as_deref(), Some(expected_hash.as_str()));
+    }
+    let problems = crate::project_kinds::validate(&dna_path, crate::project::FileKind::CharacterDna, &dna_body, None, &[]);
+    assert!(problems.is_empty(), "stamped DNA must pass project validation: {problems:?}");
+
+    // 2. Non-biped exemplar and invalid DNA ids are cleanly refused.
+    let wolf = library::find("grey_wolf").expect("grey_wolf exemplar exists");
+    let non_biped = dna_from_exemplar(wolf, "wolf_hero", Some(1)).unwrap_err();
+    assert!(non_biped.contains("biped"), "{non_biped}");
+    let bad_id = dna_from_exemplar(villager, "../bad", Some(1)).unwrap_err();
+    assert!(bad_id.contains("create_dna"), "{bad_id}");
+}

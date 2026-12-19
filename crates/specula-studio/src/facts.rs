@@ -14,6 +14,10 @@ pub const MAX_COLOURS: usize = 4096;
 pub struct RecipeInfo {
     pub name: Option<String>,
     pub category: Option<String>,
+    /// Optional top-level `"dna": "<id>"` binding to `assets/characters/<id>.dna.json`.
+    pub dna: Option<String>,
+    /// Optional `homo_body`/`homo_head` `colors.skin` and `colors.iris` strings (hex or palette name).
+    pub pigment: crate::dna::DnaPigment,
     /// Each top-level part's name (`None`: unnamed).
     pub parts: Vec<Option<String>>,
     pub params: Vec<ParamInfo>,
@@ -170,7 +174,24 @@ impl RecipeInfo {
             .unwrap_or_default();
         let mut colours = std::collections::BTreeSet::new();
         colour_names(&j, &mut colours);
-        Some(RecipeInfo { name: s("name"), category: s("category"), parts, params, colours: colours.into_iter().collect() })
+        let mut pigment = crate::dna::DnaPigment::default();
+        if let Some(ps) = j.get("parts").and_then(Json::as_array) {
+            for p in ps {
+                if let Some(sh) = p.get("shape") {
+                    if matches!(sh.get("op").and_then(Json::as_str), Some("homo_body" | "homo_head")) {
+                        if let Some(c) = sh.get("colors") {
+                            if pigment.skin.is_none() {
+                                pigment.skin = c.get("skin").and_then(Json::as_str).map(str::to_string);
+                            }
+                            if pigment.iris.is_none() {
+                                pigment.iris = c.get("iris").and_then(Json::as_str).map(str::to_string);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(RecipeInfo { name: s("name"), category: s("category"), dna: s("dna"), pigment, parts, params, colours: colours.into_iter().collect() })
     }
 
     /// The parameter sets a style check covers: the defaults, crossed with every value of each
@@ -204,12 +225,38 @@ impl RecipeInfo {
     }
 }
 
-/// A material preset an asset uses.
+/// A material preset an asset uses, with its PBR scalars, covered surface area and render tier.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterialFact {
     pub name: String,
     pub emissive: f32,
     pub glass: bool,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub specular: f32,
+    pub area_m2: f32,
+    pub has_micro_detail: bool,
+    pub has_hair_meta: bool,
+    pub has_texgraph: bool,
+    pub render_tier: String,
+}
+
+impl Default for MaterialFact {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            emissive: 0.0,
+            glass: false,
+            roughness: 0.8,
+            metallic: 0.0,
+            specular: 0.25,
+            area_m2: 0.0,
+            has_micro_detail: false,
+            has_hair_meta: false,
+            has_texgraph: false,
+            render_tier: "vertex_color".to_owned(),
+        }
+    }
 }
 
 /// One distinct surface colour (sRGB) of one material, and the area it covers (m²).
@@ -281,6 +328,12 @@ pub struct AssetFacts {
     /// staging). Bounded by the model (a quarter of a megabyte at the most).
     pub made: Vec<specula_model::Made>,
     pub made_rest_m2: f32,
+    /// Persisted anatomical and proportion summary emitted by `homo_body`, `homo_head`, or `body_plan`.
+    pub anatomy: Option<specula_model::AnatomyFacts>,
+    /// Optional character DNA identifier bound by the recipe (`"dna": "<id>"`).
+    pub dna_id: Option<String>,
+    /// Recipe-level `colors.skin` / `colors.iris` strings (for `dna_pigment`).
+    pub recipe_pigment: crate::dna::DnaPigment,
 }
 
 /// `name k=v k=v` (parameters sorted, whole numbers without a fraction).
@@ -307,7 +360,44 @@ impl AssetFacts {
     /// (the costly part on a large mesh: a call out of time; the facts then say its form was
     /// not measured).
     pub fn from_model_with(model: &Model, info: Option<&RecipeInfo>, file_stem: Option<&str>, shown_params: &[(String, f64)], texture_bytes: u64, stop: &dyn Fn() -> bool) -> AssetFacts {
-        let materials: Vec<MaterialFact> = model.materials.iter().map(|(n, p)| MaterialFact { name: n.clone(), emissive: p.emissive, glass: p.kind == MaterialKind::Glass }).collect();
+        let mut materials: Vec<MaterialFact> = model
+            .materials
+            .iter()
+            .map(|(n, p)| {
+                let base = n.split_once('+').map_or(n.as_str(), |(b, _)| b);
+                let has_hair_meta = model.extras.hair_styles.contains_key(base);
+                let has_tex = model.extras.textures.iter().any(|(k, _)| k == n);
+                let is_atlas = n.contains("+__atlas_");
+                let is_pilus_cards = n.contains("+__pilus_");
+                let has_texgraph = has_tex && n.contains('+') && !is_atlas && !is_pilus_cards;
+                let has_micro_detail = has_tex && !n.contains('+');
+                let render_tier = if has_hair_meta || is_pilus_cards {
+                    "hair_anisotropic"
+                } else if is_atlas {
+                    "procedural_atlas"
+                } else if has_texgraph {
+                    "texgraph"
+                } else if has_micro_detail {
+                    "parts_micro"
+                } else {
+                    "vertex_color"
+                };
+                MaterialFact {
+                    name: n.clone(),
+                    emissive: p.emissive,
+                    glass: p.kind == MaterialKind::Glass,
+                    roughness: p.roughness,
+                    metallic: p.metallic,
+                    specular: p.specular,
+                    area_m2: 0.0,
+                    has_micro_detail,
+                    has_hair_meta,
+                    has_texgraph,
+                    render_tier: render_tier.to_owned(),
+                }
+            })
+            .collect();
+        let mut mat_areas = vec![0.0f64; materials.len()];
         let mut by: BTreeMap<([u8; 3], usize), f64> = BTreeMap::new();
         let mut total = 0.0f64;
         if let Some(m) = model.lods.first() {
@@ -325,12 +415,18 @@ impl AssetFacts {
                         continue;
                     }
                     total += area;
+                    if let Some(slot) = mat_areas.get_mut(mi) {
+                        *slot += area;
+                    }
                     for &vi in &[a, b, c] {
                         let col = m.colors.get(vi).map_or([255, 255, 255], |c| [c[0], c[1], c[2]]);
                         *by.entry((col, mi)).or_insert(0.0) += area / 3.0;
                     }
                 }
             }
+        }
+        for (mat, a) in materials.iter_mut().zip(mat_areas) {
+            mat.area_m2 = a as f32;
         }
         let mut colours: Vec<ColourArea> = by.into_iter().map(|((rgb, material), a)| ColourArea { rgb, material, area: a as f32 }).collect();
         // Largest first; ties in a fixed order (colour, then material).
@@ -367,6 +463,9 @@ impl AssetFacts {
             round_not_recorded: model.extras.round_not_recorded,
             made: model.extras.made.clone(),
             made_rest_m2: model.extras.made_rest_m2,
+            anatomy: model.extras.anatomy.clone(),
+            dna_id: info.and_then(|i| i.dna.clone()).or_else(|| model.extras.anatomy.as_ref().and_then(|a| a.dna_id.clone())),
+            recipe_pigment: info.map(|i| i.pigment.clone()).unwrap_or_default(),
         }
     }
 

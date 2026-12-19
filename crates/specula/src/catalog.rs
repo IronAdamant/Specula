@@ -594,6 +594,7 @@ fn row(store: &Store, label: &str, e: &Entry, styles: &[&str], built: &BTreeMap<
                 FileKind::MusicSet => "a swappable music set (assets/music_sets: music_set_check audits it)".to_owned(),
                 FileKind::VoicePack => "a voice pack manifest (assets/voices: voice_status checks it)".to_owned(),
                 FileKind::Shader => "a custom shader (assets/shaders: shader_check / shader_reload)".to_owned(),
+                FileKind::CharacterDna => "a character DNA lock (assets/characters/<id>.dna.json)".to_owned(),
                 _ if label == "effects" => "a project's own effect (assets/effects: a vfx component names it)".to_owned(),
                 k => format!("a {} file", k.name()),
             };

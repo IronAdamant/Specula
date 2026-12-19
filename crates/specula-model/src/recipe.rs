@@ -148,7 +148,7 @@ const JITTER: &[Field] = &[o("offset", Vec3), o("rotate", Vec3), o("scale", Num)
 
 /// A recipe's own fields (the parser refuses any other; [`schema`] says what each is).
 const TOP_FIELDS: &[&str] =
-    &["recipe", "name", "about", "description", "category", "seed", "params", "let", "budget", "lods", "collider", "smooth_angle", "rig", "parts", "finish", "textures", "wind", "edits"];
+    &["recipe", "name", "about", "description", "category", "dna", "seed", "params", "let", "budget", "lods", "collider", "smooth_angle", "rig", "parts", "finish", "textures", "wind", "edits"];
 /// A part's fields (likewise).
 const PART_FIELDS: &[&str] =
     &["name", "material", "color", "when", "shape", "include", "generate", "params", "ops", "smooth_angle", "lod_detail", "bones", "blend", "texture", "uv_scale", "note"];
@@ -384,6 +384,8 @@ struct RigDef {
 pub struct Recipe {
     pub name: String,
     pub category: Option<String>,
+    /// Optional character DNA identifier (`"dna": "<id>"` -> `assets/characters/<id>.dna.json`).
+    pub dna: Option<String>,
     pub seed: u64,
     pub params: Vec<ParamDef>,
     lets: Vec<(String, Expr)>,
@@ -1063,6 +1065,21 @@ impl Recipe {
             Some(v) => Some(v.as_str().ok_or_else(|| type_err("category", "a string"))?.to_string()),
             None => None,
         };
+        let dna = match get("dna") {
+            Some(v) => {
+                let s = v.as_str().ok_or_else(|| type_err("dna", "a character DNA id string"))?;
+                let bytes = s.as_bytes();
+                let valid = !bytes.is_empty()
+                    && bytes.len() <= 64
+                    && bytes[0].is_ascii_lowercase()
+                    && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
+                if !valid {
+                    return Err(e("dna", ErrorCode::OutOfRange, "dna id must be 1..=64 lowercase ASCII chars starting with a letter (a-z, 0-9, _, -)"));
+                }
+                Some(s.to_string())
+            }
+            None => None,
+        };
         let seed = match get("seed") {
             Some(v) => as_u64_exact(v).ok_or_else(|| e("seed", ErrorCode::OutOfRange, "seed must be an integer 0..2^53"))?,
             None => 0,
@@ -1314,7 +1331,7 @@ impl Recipe {
         let wind = get("wind").map(wind_def).transpose()?;
         let edits = get("edits").map(|v| paint_edits(v, style)).transpose()?.unwrap_or_default();
         let sockets = landmarks::parse_sockets(&p, "", get("sockets"), get("landmarks"), rig.is_some())?;
-        Ok(Recipe { name, category, seed, params, lets, max_triangles, min_triangles, lod_ratios, collider, smooth_angle, parts, finish, rig, textures, wind, edits, sockets })
+        Ok(Recipe { name, category, dna, seed, params, lets, max_triangles, min_triangles, lod_ratios, collider, smooth_angle, parts, finish, rig, textures, wind, edits, sockets })
     }
 }
 
@@ -1984,6 +2001,10 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         (round, total + dropped, not_measured, dropped)
     };
     let (made, made_rest_m2) = tally.made_of(&finished, surface as f32);
+    let mut anatomy = anatomy;
+    if let (Some(a), Some(dna_id)) = (anatomy.as_mut(), &recipe.dna) {
+        a.dna_id = Some(dna_id.clone());
+    }
     Ok(Model {
         name: recipe.name.clone(),
         bounds: lods[0].bounds(),

@@ -2,7 +2,7 @@
 //! saturation, forbidden families, emissive presets and naming. Every rule that applies gives a
 //! [`Finding`] (passed or not), so an agent sees what was checked as well as what failed.
 
-use crate::colour::{chroma, hex};
+use crate::colour::{chroma, hex, saturation};
 use crate::facts::AssetFacts;
 use crate::form::{RAZOR_DEG, SEAM_DEG};
 use crate::palette::Palette;
@@ -196,7 +196,285 @@ pub fn check_with(facts: &AssetFacts, rules: &StyleRules, palette: &Palette, sto
     scale(facts, rules, &mut r);
     form(facts, rules, &mut r);
     colours(facts, rules, palette, &mut r, stop);
+    envelope(facts, rules, &mut r);
     r
+}
+
+/// Area-weighted `(mean, p95)` over `(value, area)` pairs (deterministic sort by value).
+fn weighted_mean_and_p95(samples: &mut [(f64, f64)]) -> (f64, f64) {
+    let total: f64 = samples.iter().map(|(_, a)| *a).sum();
+    if total <= 0.0 || samples.is_empty() {
+        return (0.0, 0.0);
+    }
+    samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mean = samples.iter().map(|(v, a)| v * a).sum::<f64>() / total;
+    let target = 0.95 * total;
+    let mut cum = 0.0;
+    let mut p95 = samples.last().map_or(0.0, |x| x.0);
+    for &(v, a) in samples.iter() {
+        cum += a;
+        if cum >= target - 1e-12 {
+            p95 = v;
+            break;
+        }
+    }
+    (mean, p95)
+}
+
+/// Optional `[envelope]` + `[[envelope.override]]` checks: 0 findings when `[envelope]` is omitted.
+fn envelope(f: &AssetFacts, rules: &StyleRules, r: &mut Report) {
+    let env = rules.envelope_for(&f.name, f.category.as_deref(), &f.params);
+    if env.is_empty() {
+        return;
+    }
+    let s = f.subject.as_str();
+    let push_band = |r: &mut Report, check: &'static str, v: f64, band: [f32; 2], unit: &'static str, rule: String, msg: String, fix: String, detail: Option<Json>| {
+        let [lo, hi] = band;
+        let (bound, limit) = if v < f64::from(lo) { (Bound::Min, f64::from(lo)) } else { (Bound::Max, f64::from(hi)) };
+        let mut fd = Finding::measure(check, s, v, limit, bound, unit, rule, msg, fix);
+        if let Some(d) = detail {
+            fd = fd.with_detail(d);
+        }
+        if !fd.passed && rules.envelope.allows(s, check) {
+            fd.exempt = true;
+        }
+        r.findings.push(fd);
+    };
+
+    // 1. Anatomy proportion envelopes (evaluated on AssetFacts::anatomy; skipped cleanly on non-character props).
+    if let Some(anat) = &f.anatomy {
+        if let (Some(lim), Some(v)) = (&env.heads_in_stature, anat.heads_in_stature) {
+            let [lo, hi] = lim.value;
+            push_band(
+                r,
+                "envelope_heads_in_stature",
+                f64::from(v),
+                lim.value,
+                "heads",
+                at(rules, &lim.rule),
+                format!("heads_in_stature is {v:.2}, style envelope asks for {lo}..{hi}"),
+                format!("adjust head_scale or stature to bring heads_in_stature into {lo}..{hi}"),
+                Some(Json::obj([("range", Json::arr([Json::from(lo), Json::from(hi)]))])),
+            );
+        }
+        if let (Some(lim), Some(v)) = (&env.eye_to_head_ratio, anat.eye_to_head_ratio) {
+            let [lo, hi] = lim.value;
+            push_band(
+                r,
+                "envelope_eye_to_head_ratio",
+                f64::from(v),
+                lim.value,
+                "ratio",
+                at(rules, &lim.rule),
+                format!("eye_to_head_ratio is {v:.3}, style envelope asks for {lo}..{hi}"),
+                format!("adjust eye_scale or overrides.eye.opening into {lo}..{hi}"),
+                Some(Json::obj([("range", Json::arr([Json::from(lo), Json::from(hi)]))])),
+            );
+        }
+        if let (Some(lim), Some(v)) = (&env.eye_height_ratio, anat.eye_height_ratio) {
+            let [lo, hi] = lim.value;
+            push_band(
+                r,
+                "envelope_eye_height_ratio",
+                f64::from(v),
+                lim.value,
+                "ratio",
+                at(rules, &lim.rule),
+                format!("eye_height_ratio is {v:.3}, style envelope asks for {lo}..{hi}"),
+                format!("adjust overrides.eye.height into {lo}..{hi}"),
+                Some(Json::obj([("range", Json::arr([Json::from(lo), Json::from(hi)]))])),
+            );
+        }
+    }
+
+    // 2. Material scalar envelopes: roughness and metallic.
+    let active_mats: Vec<&crate::facts::MaterialFact> = {
+        let with_area: Vec<_> = f.materials.iter().filter(|m| m.area_m2 > 0.0).collect();
+        if with_area.is_empty() { f.materials.iter().collect() } else { with_area }
+    };
+    if !active_mats.is_empty() {
+        let check_scalar = |r: &mut Report, check: &'static str, lim: &crate::rules::Limit<[f32; 2]>, prop: &'static str, get: fn(&crate::facts::MaterialFact) -> f32| {
+            let [lo, hi] = lim.value;
+            let mut min_v = f32::INFINITY;
+            let mut max_v = f32::NEG_INFINITY;
+            let mut area_sum = 0.0f64;
+            let mut weighted = 0.0f64;
+            let mut offenders = Vec::new();
+            for m in &active_mats {
+                let v = get(m);
+                min_v = min_v.min(v);
+                max_v = max_v.max(v);
+                let w = if m.area_m2 > 0.0 { f64::from(m.area_m2) } else { 1.0 };
+                area_sum += w;
+                weighted += f64::from(v) * w;
+                if v < lo - 1e-6 || v > hi + 1e-6 {
+                    offenders.push(Json::obj([("material", Json::from(m.name.as_str())), (prop, Json::from(v))]));
+                }
+            }
+            let mean = if area_sum > 0.0 { weighted / area_sum } else { 0.0 };
+            let low_err = (f64::from(lo) - f64::from(min_v)).max(0.0);
+            let high_err = (f64::from(max_v) - f64::from(hi)).max(0.0);
+            let measured = if low_err > 1e-6 && low_err >= high_err {
+                f64::from(min_v)
+            } else if high_err > 1e-6 {
+                f64::from(max_v)
+            } else {
+                mean
+            };
+            push_band(
+                r,
+                check,
+                measured,
+                lim.value,
+                prop,
+                at(rules, &lim.rule),
+                format!("material {prop} {measured:.3} is outside the style envelope {lo}..{hi}"),
+                format!("adjust the offending material preset's {prop} in style.json into {lo}..{hi}, or add an [[envelope.override]]"),
+                Some(Json::obj([
+                    ("range", Json::arr([Json::from(lo), Json::from(hi)])),
+                    ("min", Json::from(min_v)),
+                    ("max", Json::from(max_v)),
+                    ("mean", Json::from((mean * 10_000.0).round() / 10_000.0)),
+                    ("offenders", Json::Arr(offenders)),
+                ])),
+            );
+        };
+        if let Some(lim) = &env.roughness {
+            check_scalar(r, "envelope_roughness", lim, "roughness", |m| m.roughness);
+        }
+        if let Some(lim) = &env.metallic {
+            check_scalar(r, "envelope_metallic", lim, "metallic", |m| m.metallic);
+        }
+    }
+
+    // 3. Area-weighted colour envelopes: Oklab chroma & HSV saturation (mean >= lo, p95 <= hi).
+    if !f.colours.is_empty() && f.total_area > 0.0 && !f.textured {
+        if let Some(lim) = &env.chroma {
+            let [lo, hi] = lim.value;
+            let mut samples: Vec<(f64, f64)> = f.colours.iter().map(|c| (f64::from(chroma(c.rgb())), f64::from(c.area))).collect();
+            let (mean, p95) = weighted_mean_and_p95(&mut samples);
+            let low_err = (f64::from(lo) - mean).max(0.0);
+            let high_err = (p95 - f64::from(hi)).max(0.0);
+            let (v, bound, limit) = if high_err > 1e-9 && high_err >= low_err {
+                (p95, Bound::Max, f64::from(hi))
+            } else if low_err > 1e-9 {
+                (mean, Bound::Min, f64::from(lo))
+            } else {
+                (p95, Bound::Max, f64::from(hi))
+            };
+            let mut fd = Finding::measure(
+                "envelope_chroma",
+                s,
+                v,
+                limit,
+                bound,
+                "chroma",
+                at(rules, &lim.rule),
+                format!("surface Oklab chroma mean {mean:.3} / p95 {p95:.3} is outside style envelope {lo}..{hi}"),
+                format!("adjust surface colours so area-weighted chroma stays in {lo}..{hi}"),
+            )
+            .with_detail(Json::obj([
+                ("range", Json::arr([Json::from(lo), Json::from(hi)])),
+                ("mean", Json::from((mean * 10_000.0).round() / 10_000.0)),
+                ("p95", Json::from((p95 * 10_000.0).round() / 10_000.0)),
+            ]));
+            if !fd.passed && rules.envelope.allows(s, "envelope_chroma") {
+                fd.exempt = true;
+            }
+            r.findings.push(fd);
+        }
+        if let Some(lim) = &env.saturation {
+            let [lo, hi] = lim.value;
+            let mut samples: Vec<(f64, f64)> = f.colours.iter().map(|c| (f64::from(saturation(c.rgb())), f64::from(c.area))).collect();
+            let (mean, p95) = weighted_mean_and_p95(&mut samples);
+            let low_err = (f64::from(lo) - mean).max(0.0);
+            let high_err = (p95 - f64::from(hi)).max(0.0);
+            let (v, bound, limit) = if high_err > 1e-9 && high_err >= low_err {
+                (p95, Bound::Max, f64::from(hi))
+            } else if low_err > 1e-9 {
+                (mean, Bound::Min, f64::from(lo))
+            } else {
+                (p95, Bound::Max, f64::from(hi))
+            };
+            let mut fd = Finding::measure(
+                "envelope_saturation",
+                s,
+                v,
+                limit,
+                bound,
+                "saturation",
+                at(rules, &lim.rule),
+                format!("surface HSV saturation mean {mean:.3} / p95 {p95:.3} is outside style envelope {lo}..{hi}"),
+                format!("adjust surface colours so area-weighted saturation stays in {lo}..{hi}"),
+            )
+            .with_detail(Json::obj([
+                ("range", Json::arr([Json::from(lo), Json::from(hi)])),
+                ("mean", Json::from((mean * 10_000.0).round() / 10_000.0)),
+                ("p95", Json::from((p95 * 10_000.0).round() / 10_000.0)),
+            ]));
+            if !fd.passed && rules.envelope.allows(s, "envelope_saturation") {
+                fd.exempt = true;
+            }
+            r.findings.push(fd);
+        }
+    }
+
+    // 4. CPU mesh silhouette sharpness (form.rs crease+razor share).
+    if let Some(lim) = &env.silhouette_sharpness {
+        if f.form.triangles > 0 && f.form.skipped.is_none() {
+            let [lo, hi] = lim.value;
+            let sharp = f.form.sharpness_share();
+            let crease_share = if f.form.edge_m > 0.0 { f.form.crease_m / f.form.edge_m } else { 0.0 };
+            let razor_edge_share = if f.form.edge_m > 0.0 { f.form.razor_m / f.form.edge_m } else { 0.0 };
+            push_band(
+                r,
+                "envelope_silhouette_sharpness_mesh",
+                f64::from(sharp),
+                lim.value,
+                "share",
+                at(rules, &lim.rule),
+                format!("mesh edge sharpness (crease+razor share) is {sharp:.3}, style envelope asks for {lo}..{hi}"),
+                format!("bevel or sharpen creases to keep mesh silhouette_sharpness within {lo}..{hi}"),
+                Some(Json::obj([
+                    ("range", Json::arr([Json::from(lo), Json::from(hi)])),
+                    ("sharpness", Json::from((f64::from(sharp) * 10_000.0).round() / 10_000.0)),
+                    ("crease_share", Json::from((f64::from(crease_share) * 10_000.0).round() / 10_000.0)),
+                    ("razor_edge_share", Json::from((f64::from(razor_edge_share) * 10_000.0).round() / 10_000.0)),
+                ])),
+            );
+        }
+    }
+
+    // 5. Render-tier whitelist.
+    if let Some(lim) = &env.render_tier {
+        let mut offenders = Vec::new();
+        for m in &active_mats {
+            let eff_tier = if f.textured && m.render_tier == "vertex_color" { "gltf_textured" } else { m.render_tier.as_str() };
+            if !lim.value.iter().any(|allowed| allowed == eff_tier) {
+                offenders.push((m.name.as_str(), eff_tier));
+            }
+        }
+        let mut fd = Finding::flag(
+            "envelope_render_tier",
+            s,
+            !offenders.is_empty(),
+            at(rules, &lim.rule),
+            format!(
+                "materials use render tiers outside whitelist [{}]: {}",
+                lim.value.join(", "),
+                offenders.iter().map(|(n, t)| format!("{n} ({t})")).collect::<Vec<_>>().join(", ")
+            ),
+            format!("use an allowed render tier ({}), or add an [[envelope.override]]", lim.value.join(", ")),
+        )
+        .with_detail(Json::obj([
+            ("allowed", Json::arr(lim.value.iter().map(|t| Json::from(t.as_str())))),
+            ("offenders", Json::arr(offenders.iter().map(|(n, t)| Json::obj([("material", Json::from(*n)), ("render_tier", Json::from(*t))])))),
+        ]));
+        if !fd.passed && rules.envelope.allows(s, "envelope_render_tier") {
+            fd.exempt = true;
+        }
+        r.findings.push(fd);
+    }
 }
 
 /// The form checks: each measure of [`crate::form`] against the limit `[form]` gives it (none
@@ -715,7 +993,10 @@ categories = ["stone", "enemy"]
             category: Some("stone".into()),
             lod_triangles: vec![1200, 600],
             size_m: [1.0, 2.4, 1.0],
-            materials: vec![MaterialFact { name: "carved_stone".into(), emissive: 0.0, glass: false }, MaterialFact { name: "rune_glow".into(), emissive: 2.5, glass: false }],
+            materials: vec![
+                MaterialFact { name: "carved_stone".into(), emissive: 0.0, glass: false, ..MaterialFact::default() },
+                MaterialFact { name: "rune_glow".into(), emissive: 2.5, glass: false, ..MaterialFact::default() },
+            ],
             colours: colours.iter().map(|(h, a)| ColourArea { rgb: parse_hex(h).unwrap().map(|c| (c * 255.0).round() as u8), material: 0, area: *a }).collect(),
             total_area: colours.iter().map(|c| c.1).sum(),
             ..AssetFacts::default()
@@ -968,7 +1249,7 @@ categories = ["stone", "enemy"]
         f.lod_triangles = vec![2100];
         f.size_m = [1.6, 1.8, 1.6];
         f.name = "WardingStone".into();
-        f.materials.push(MaterialFact { name: "fire".into(), emissive: 3.0, glass: false });
+        f.materials.push(MaterialFact { name: "fire".into(), emissive: 3.0, glass: false, ..MaterialFact::default() });
         let rep = check(&f, &r, &palette(&r));
         let failed: Vec<&str> = rep.errors().map(|e| e.check).collect();
         assert_eq!(failed, vec!["name_case", "name_file", "triangles", "height", "aspect", "emissive_preset", "palette_distance", "family_forbidden"]);
@@ -1010,5 +1291,94 @@ categories = ["stone", "enemy"]
         let rep = check(&stone(&[("#8c96a3", 5.0), ("#4f6b3a", 5.0)]), &r3, &palette(&r3));
         let found = rep.findings.iter().find(|x| x.check == "neutral_saturation").expect("still measured");
         assert!(found.passed && found.value == 0.0, "a style with no families failed a coloured surface: {found:?}");
+    }
+
+    #[test]
+    fn envelope_checks_anatomy_materials_colours_sharpness_and_render_tier() {
+        let toml = r#"
+[envelope]
+heads_in_stature = [6.5, 8.2]
+eye_to_head_ratio = [0.15, 0.24]
+eye_height_ratio = [0.25, 0.50]
+roughness = [0.35, 0.90]
+metallic = [0.0, 0.15]
+chroma = [0.0, 0.12]
+saturation = [0.0, 0.55]
+silhouette_sharpness = [0.0, 0.40]
+render_tier = ["vertex_color", "parts_micro", "procedural_atlas"]
+allow = { "crystal_*" = ["envelope_roughness"] }
+
+[[envelope.override]]
+category = "armor"
+metallic = [0.6, 1.0]
+"#;
+        let r = StyleRules::parse(toml, "style.toml", &pal).unwrap();
+        let p = Palette::default();
+
+        // Non-character prop: anatomy checks are skipped cleanly!
+        let mut prop = stone(&[("#8c96a3", 10.0)]);
+        prop.form = crate::form::FormFacts { triangles: 24, pieces: 1, edge_m: 10.0, crease_m: 2.0, razor_m: 0.0, loose_count: Some(0), ..Default::default() };
+        let rep = check(&prop, &r, &p);
+        assert!(rep.passed(), "clean prop should pass envelope: {:?}", rep.errors().collect::<Vec<_>>());
+        assert!(!rep.findings.iter().any(|f| f.check == "envelope_heads_in_stature"));
+        assert!(rep.findings.iter().any(|f| f.check == "envelope_silhouette_sharpness_mesh" && f.passed));
+        assert!(rep.findings.iter().any(|f| f.check == "envelope_chroma" && f.passed));
+        assert!(rep.findings.iter().any(|f| f.check == "envelope_saturation" && f.passed));
+        assert!(rep.findings.iter().any(|f| f.check == "envelope_render_tier" && f.passed));
+
+        // Character with out-of-envelope anatomy, chrome roughness/metallic, neon colour, sharp mesh, and disallowed tier.
+        let mut bad = stone(&[("#ff00ff", 10.0)]);
+        bad.category = Some("character".into());
+        bad.materials = vec![MaterialFact {
+            name: "neon_tex".into(),
+            roughness: 0.10,
+            metallic: 0.95,
+            area_m2: 2.0,
+            render_tier: "custom_shader".into(),
+            ..MaterialFact::default()
+        }];
+        bad.form = crate::form::FormFacts { triangles: 24, pieces: 1, edge_m: 10.0, crease_m: 8.0, razor_m: 8.0, loose_count: Some(0), ..Default::default() };
+        bad.anatomy = Some(specula_model::AnatomyFacts {
+            kind: "homo_body".into(),
+            sex: Some("female".into()),
+            age_years: Some(25.0),
+            style_mode: Some("anime".into()),
+            stature_m: Some(1.60),
+            head_height_m: Some(0.32),
+            heads_in_stature: Some(5.0),
+            eye_radius_m: Some(0.02),
+            eye_opening_m: Some(0.045),
+            eye_height_m: Some(0.032),
+            eye_to_head_ratio: Some(0.32),
+            eye_height_ratio: Some(0.71),
+            iris_ratio: Some(0.50),
+            traits: Default::default(),
+            overrides: Default::default(),
+            bone_ratios: Default::default(),
+            dna_id: None,
+        });
+        let rep = check(&bad, &r, &p);
+        let failed: Vec<&str> = rep.errors().map(|f| f.check).collect();
+        for expected in [
+            "envelope_heads_in_stature",
+            "envelope_eye_to_head_ratio",
+            "envelope_eye_height_ratio",
+            "envelope_roughness",
+            "envelope_metallic",
+            "envelope_chroma",
+            "envelope_saturation",
+            "envelope_silhouette_sharpness_mesh",
+            "envelope_render_tier",
+        ] {
+            assert!(failed.contains(&expected), "missing {expected} in {failed:?}");
+        }
+
+        // [[envelope.override]] allows high metallic on armor category, and allow exempts crystal_* roughness.
+        let mut armor = bad.clone();
+        armor.subject = "crystal_cuirass".into();
+        armor.category = Some("armor".into());
+        let rep = check(&armor, &r, &p);
+        assert!(rep.findings.iter().any(|f| f.check == "envelope_metallic" && f.passed));
+        assert!(rep.findings.iter().any(|f| f.check == "envelope_roughness" && f.exempt && !f.is_error()));
     }
 }

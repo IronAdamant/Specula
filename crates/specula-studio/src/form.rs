@@ -114,6 +114,17 @@ impl FormFacts {
         }
     }
 
+    /// CPU mesh silhouette/edge sharpness in `0..=1`: average of crease share (`crease_m / edge_m`)
+    /// and razor share (`razor_m / edge_m`). Smooth organic shapes read near `0`, bevelled hard
+    /// shapes sit in the middle, and razor-edged blocks read high.
+    pub fn sharpness_share(&self) -> f32 {
+        if self.edge_m > 0.0 {
+            ((self.crease_m + self.razor_m) / (2.0 * self.edge_m)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
     pub fn to_json(&self) -> Json {
         let r3 = |x: f32| Json::from((f64::from(x) * 1000.0).round() / 1000.0);
         let mut j = Json::obj([("triangles", Json::from(self.triangles))]);

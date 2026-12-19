@@ -276,6 +276,8 @@ pub struct CheckInputs {
     /// `style.json` (palette and material presets) and `style.toml` (the rules), when found.
     pub style_json: Option<String>,
     pub style_toml: Option<String>,
+    /// Referenced character DNA (`assets/characters/<id>.dna.json`), when the recipe binds `"dna"`.
+    pub dna_json: Option<String>,
 }
 
 /// The SHA-256 of everything a check of `spec` judged: tagged, length-prefixed pieces, so no two
@@ -297,6 +299,7 @@ pub fn inputs_digest(spec: &ModelSpec, inputs: &CheckInputs) -> Result<Digest, s
     }
     piece("style.json", inputs.style_json.as_deref().unwrap_or("\u{0}none").as_bytes());
     piece("style.toml", inputs.style_toml.as_deref().unwrap_or("\u{0}defaults").as_bytes());
+    piece("dna.json", inputs.dna_json.as_deref().unwrap_or("\u{0}none").as_bytes());
     specula_sys::digest::sha256(&b)
 }
 
@@ -343,7 +346,7 @@ pub fn prepare(studio: Option<&crate::studio::Shared>, args: &Json) -> Result<(J
             };
             let now = studio.current_inputs(&s.spec).ok().and_then(|inp| inputs_digest(&s.spec, &inp).ok());
             if now != Some(then) {
-                let what = if now.is_some() { "its recipe, an include or its style files (style.json, style.toml) changed since the check" } else { "its inputs can't be read now" };
+                let what = if now.is_some() { "its recipe, an include, its style files (style.json, style.toml), or its character DNA file changed since the check" } else { "its inputs can't be read now" };
                 return Err(refused(
                     WorldError::new("stale_result", format!("results[{i}]: {} #{} checked {} ({}), and {what}: run the check again", rec.tool, rec.id, s.name, spec_label(&s.spec)))
                         .with("result", rec.id)
@@ -506,7 +509,13 @@ mod tests {
     #[test]
     fn the_inputs_digest_covers_every_file_a_check_judged() {
         let spec = ModelSpec::new("recipes/a.json");
-        let base = CheckInputs { recipe: "{r}".into(), library: BTreeMap::from([("inc".to_owned(), "{i}".to_owned())]), style_json: Some("{s}".into()), style_toml: Some("budget = 1".into()) };
+        let base = CheckInputs {
+            recipe: "{r}".into(),
+            library: BTreeMap::from([("inc".to_owned(), "{i}".to_owned())]),
+            style_json: Some("{s}".into()),
+            style_toml: Some("budget = 1".into()),
+            dna_json: Some("{\"id\":\"elena\"}".into()),
+        };
         let Ok(d0) = inputs_digest(&spec, &base) else {
             // No OS digest on this platform yet: nothing to check (the code says so to agents).
             return;
@@ -518,6 +527,8 @@ mod tests {
             CheckInputs { recipe: "{r }".into(), ..base.clone() },
             CheckInputs { library: BTreeMap::from([("inc".to_owned(), "{j}".to_owned())]), ..base.clone() },
             CheckInputs { library: BTreeMap::new(), ..base.clone() },
+            CheckInputs { dna_json: Some("{\"id\":\"elena\",\"stature_m\":1.7}".into()), ..base.clone() },
+            CheckInputs { dna_json: None, ..base.clone() },
             // The same bytes moved from one piece to the next.
             CheckInputs { recipe: "{r}{".into(), style_json: Some("s}".into()), ..base.clone() },
         ];

@@ -22,6 +22,7 @@ pub mod built;
 pub mod check;
 pub mod colour;
 pub mod critique;
+pub mod dna;
 pub mod facts;
 pub mod form;
 pub mod image;

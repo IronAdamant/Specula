@@ -9,16 +9,17 @@ use crate::Finding;
 use specula_core::Json;
 
 /// The passes, in loop order, and the checks each one owns.
-pub const PASSES: [(&str, &[&str]); 7] = [
-    ("silhouette", &["silhouette_distinct", "thumb_solidity", "px_gameplay", "px_phone", "shape_language"]),
+pub const PASSES: [(&str, &[&str]); 8] = [
+    ("silhouette", &["silhouette_distinct", "thumb_solidity", "px_gameplay", "px_phone", "shape_language", "envelope_silhouette_sharpness_outline"]),
     // (The mesh's own form, after the outline and before the light: a piece that floats or
     // an edge that cuts is mended in the shape, not in its colours.)
-    ("form", &["loose_pieces", "razor_edges", "shading_seams", "smeared_creases", "small_relief", "faceting"]),
+    ("form", &["loose_pieces", "razor_edges", "shading_seams", "smeared_creases", "small_relief", "faceting", "envelope_silhouette_sharpness_mesh"]),
     ("value", &["value_contrast", "value_contrast_worst", "flat_lighting"]),
-    ("colour", &["palette_distance", "neutral_saturation", "family_forbidden", "emissive_preset"]),
-    ("scale", &["height", "width", "depth", "aspect"]),
+    ("colour", &["palette_distance", "neutral_saturation", "family_forbidden", "emissive_preset", "envelope_chroma", "envelope_saturation", "envelope_roughness", "envelope_metallic", "envelope_render_tier"]),
+    ("scale", &["height", "width", "depth", "aspect", "envelope_heads_in_stature", "envelope_eye_to_head_ratio", "envelope_eye_height_ratio"]),
     ("budget", &["triangles", "triangles_min", "lod_triangles", "texture_kb", "materials"]),
     ("naming", &["name_case", "name_length", "name_file", "category", "parts_named"]),
+    ("dna", &["dna_identity_hash", "dna_body_proportions", "dna_face_proportions", "dna_pigment"]),
 ];
 
 /// Which pass a bible aspect belongs to (by its key: `shape`, `silhouette`, `colour`, ...).
@@ -30,6 +31,7 @@ fn pass_of_aspect(aspect: &str) -> &'static str {
         "colour" | "color" | "palette" | "emissive" | "material" | "materials" => "colour",
         "proportions" | "size" | "scale" => "scale",
         "budget" | "triangles" => "budget",
+        "dna" | "identity" => "dna",
         _ => "general",
     }
 }

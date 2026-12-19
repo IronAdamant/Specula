@@ -1,9 +1,10 @@
 //! `style.toml`: a game's measurable style rules (docs/design/ASSET_STUDIO.md).
 //!
-//! The studio reads its own tables (`budget`, `scale`, `palette`, `naming`, `taste`, `stage`,
-//! `shots`, `bible`) and rejects unknown keys inside them; other tables (`[motion]`, read by
-//! `specula-anim`) belong to other systems and are left alone. Every limit remembers where it came
-//! from (`budget[2].max_triangles`), so a finding can say which rule it broke.
+//! The studio reads its own tables (`budget`, `scale`, `palette`, `naming`, `taste`, `form`,
+//! `envelope`, `stage`, `shots`, `bible`) and rejects unknown keys inside them; other tables
+//! (`[motion]`, read by `specula-anim`) belong to other systems and are left alone. Every limit
+//! remembers where it came from (`budget[2].max_triangles`), so a finding can say which rule it
+//! broke.
 
 use crate::colour::{parse_hex, Rgb};
 use crate::StyleError;
@@ -255,6 +256,125 @@ impl FormRules {
     }
 }
 
+/// Allowed render-tier whitelist values in `[envelope] render_tier`.
+pub const RENDER_TIERS: [&str; 7] = [
+    "vertex_color",
+    "parts_micro",
+    "procedural_atlas",
+    "texgraph",
+    "hair_anisotropic",
+    "gltf_textured",
+    "custom_shader",
+];
+
+/// Every check name emitted by `[envelope]` (registered in `critique::PASSES` and accepted by `[envelope] allow`).
+pub const ENVELOPE_CHECKS: [&str; 10] = [
+    "envelope_heads_in_stature",
+    "envelope_eye_to_head_ratio",
+    "envelope_eye_height_ratio",
+    "envelope_roughness",
+    "envelope_metallic",
+    "envelope_chroma",
+    "envelope_saturation",
+    "envelope_silhouette_sharpness_mesh",
+    "envelope_silhouette_sharpness_outline",
+    "envelope_render_tier",
+];
+
+/// Shorthand accepted in `[envelope] allow` to exempt both CPU mesh and rendered outline sharpness.
+const ENVELOPE_SHARPNESS_ALIAS: &str = "envelope_silhouette_sharpness";
+
+/// A set of optional `[envelope]` bounds (default: every field `None`, i.e. 0 active checks).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnvelopeBand {
+    pub heads_in_stature: Option<[f32; 2]>,
+    pub eye_to_head_ratio: Option<[f32; 2]>,
+    pub eye_height_ratio: Option<[f32; 2]>,
+    pub roughness: Option<[f32; 2]>,
+    pub metallic: Option<[f32; 2]>,
+    /// Oklab chroma `C` range (`[lo, hi]`, area-weighted mean >= lo, p95 <= hi).
+    pub chroma: Option<[f32; 2]>,
+    /// Perceptual HSV saturation range (`[lo, hi]` in `0..1`, area-weighted mean >= lo, p95 <= hi).
+    pub saturation: Option<[f32; 2]>,
+    /// Silhouette sharpness range (`[lo, hi]` in `0..1`) checked on CPU mesh (`form.rs`) and rendered outline (`shape.rs`).
+    pub silhouette_sharpness: Option<[f32; 2]>,
+    /// Allowed render-tier whitelist (`RENDER_TIERS`).
+    pub render_tier: Option<Vec<String>>,
+}
+
+impl EnvelopeBand {
+    pub fn is_empty(&self) -> bool {
+        self.heads_in_stature.is_none()
+            && self.eye_to_head_ratio.is_none()
+            && self.eye_height_ratio.is_none()
+            && self.roughness.is_none()
+            && self.metallic.is_none()
+            && self.chroma.is_none()
+            && self.saturation.is_none()
+            && self.silhouette_sharpness.is_none()
+            && self.render_tier.is_none()
+    }
+}
+
+/// One `[[envelope.override]]` entry matching a [`Selector`] (`category` / `name` / `when`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnvelopeOverride {
+    pub select: Selector,
+    pub band: EnvelopeBand,
+}
+
+/// `[envelope]` + `[[envelope.override]]`: project-wide style envelope rules.
+/// `EnvelopeRules::default()` leaves every field `None`/empty (`0` active checks when omitted).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnvelopeRules {
+    pub base: EnvelopeBand,
+    pub overrides: Vec<EnvelopeOverride>,
+    /// Deliberate style: subject glob → envelope checks it is exempt from.
+    pub allow: Vec<(String, Vec<String>)>,
+}
+
+impl EnvelopeRules {
+    pub fn is_empty(&self) -> bool {
+        self.base.is_empty() && self.overrides.is_empty() && self.allow.is_empty()
+    }
+
+    pub fn allows(&self, subject: &str, check: &str) -> bool {
+        let is_sharp = matches!(check, "envelope_silhouette_sharpness_mesh" | "envelope_silhouette_sharpness_outline");
+        self.allow.iter().any(|(g, checks)| {
+            glob(g, subject) && checks.iter().any(|c| c == check || (is_sharp && c == ENVELOPE_SHARPNESS_ALIAS))
+        })
+    }
+}
+
+/// The resolved envelope in effect for one asset: `[envelope]` base overridden key-by-key by
+/// matching `[[envelope.override]]` entries.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Envelope {
+    pub heads_in_stature: Option<Limit<[f32; 2]>>,
+    pub eye_to_head_ratio: Option<Limit<[f32; 2]>>,
+    pub eye_height_ratio: Option<Limit<[f32; 2]>>,
+    pub roughness: Option<Limit<[f32; 2]>>,
+    pub metallic: Option<Limit<[f32; 2]>>,
+    pub chroma: Option<Limit<[f32; 2]>>,
+    pub saturation: Option<Limit<[f32; 2]>>,
+    pub silhouette_sharpness: Option<Limit<[f32; 2]>>,
+    pub render_tier: Option<Limit<Vec<String>>>,
+}
+
+impl Envelope {
+    pub fn is_empty(&self) -> bool {
+        self.heads_in_stature.is_none()
+            && self.eye_to_head_ratio.is_none()
+            && self.eye_height_ratio.is_none()
+            && self.roughness.is_none()
+            && self.metallic.is_none()
+            && self.chroma.is_none()
+            && self.saturation.is_none()
+            && self.silhouette_sharpness.is_none()
+            && self.render_tier.is_none()
+    }
+}
+
 /// A light rig: key light relative to the camera, ambient and exposure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rig {
@@ -373,6 +493,7 @@ pub struct StyleRules {
     pub naming: NamingRules,
     pub taste: TasteRules,
     pub form: FormRules,
+    pub envelope: EnvelopeRules,
     pub stage: StageRules,
     pub shots: ShotRules,
     /// Category → the bible's rules as (aspect, text), in file order.
@@ -451,6 +572,122 @@ fn selector(v: &Json, path: &str) -> Result<Selector, StyleError> {
 
 fn entries<'a>(v: &'a Json, path: &str) -> Result<&'a [Json], StyleError> {
     v.as_array().filter(|a| a.len() <= MAX_RULES).ok_or_else(|| err(path, "wrong_type", format!("[[{path}]] is an array of tables (at most {MAX_RULES})")))
+}
+
+fn parse_envelope_band(v: &Json, path: &str) -> Result<EnvelopeBand, StyleError> {
+    let mut b = EnvelopeBand::default();
+    for (key, slot, lo, hi) in [
+        ("heads_in_stature", &mut b.heads_in_stature, 1.0, 20.0),
+        ("eye_to_head_ratio", &mut b.eye_to_head_ratio, 0.0, 1.0),
+        ("eye_height_ratio", &mut b.eye_height_ratio, 0.0, 2.0),
+        ("roughness", &mut b.roughness, 0.0, 1.0),
+        ("metallic", &mut b.metallic, 0.0, 1.0),
+        ("chroma", &mut b.chroma, 0.0, 0.5),
+        ("saturation", &mut b.saturation, 0.0, 1.0),
+        ("silhouette_sharpness", &mut b.silhouette_sharpness, 0.0, 1.0),
+    ] {
+        if let Some(x) = v.get(key) {
+            *slot = Some(range(x, &format!("{path}.{key}"), lo, hi)?);
+        }
+    }
+    if let Some(x) = v.get("render_tier") {
+        let tiers = names(x, &format!("{path}.render_tier"))?;
+        if tiers.is_empty() {
+            return Err(err(&format!("{path}.render_tier"), "out_of_range", "render_tier whitelist must name at least one tier"));
+        }
+        for (j, tier) in tiers.iter().enumerate() {
+            if !RENDER_TIERS.contains(&tier.as_str()) {
+                return Err(err(
+                    &format!("{path}.render_tier[{j}]"),
+                    "unknown_value",
+                    format!("'{tier}' is not a render tier ({})", RENDER_TIERS.join(", ")),
+                ));
+            }
+        }
+        b.render_tier = Some(tiers);
+    }
+    Ok(b)
+}
+
+fn parse_envelope_table(v: &Json) -> Result<EnvelopeRules, StyleError> {
+    keys(
+        v,
+        "envelope",
+        &[
+            "heads_in_stature",
+            "eye_to_head_ratio",
+            "eye_height_ratio",
+            "roughness",
+            "metallic",
+            "chroma",
+            "saturation",
+            "silhouette_sharpness",
+            "render_tier",
+            "allow",
+            "override",
+        ],
+    )?;
+    let mut env = EnvelopeRules { base: parse_envelope_band(v, "envelope")?, overrides: Vec::new(), allow: Vec::new() };
+    if let Some(x) = v.get("allow") {
+        for (subject, list) in x.as_object().ok_or_else(|| err("envelope.allow", "wrong_type", "a table of \"subject glob\" = [checks]"))? {
+            let p = format!("envelope.allow.{subject}");
+            let checks = names(list, &p)?;
+            for (j, c) in checks.iter().enumerate() {
+                if !ENVELOPE_CHECKS.contains(&c.as_str()) && c != ENVELOPE_SHARPNESS_ALIAS {
+                    return Err(err(
+                        &format!("{p}[{j}]"),
+                        "unknown_check",
+                        format!("'{c}' is not an envelope check ({}, {ENVELOPE_SHARPNESS_ALIAS})", ENVELOPE_CHECKS.join(", ")),
+                    ));
+                }
+            }
+            env.allow.push((subject.clone(), checks));
+        }
+    }
+    if let Some(ov) = v.get("override") {
+        for (i, e) in entries(ov, "envelope.override")?.iter().enumerate() {
+            let p = format!("envelope.override[{i}]");
+            keys(
+                e,
+                &p,
+                &[
+                    "category",
+                    "name",
+                    "when",
+                    "heads_in_stature",
+                    "eye_to_head_ratio",
+                    "eye_height_ratio",
+                    "roughness",
+                    "metallic",
+                    "chroma",
+                    "saturation",
+                    "silhouette_sharpness",
+                    "render_tier",
+                ],
+            )?;
+            let select = selector(e, &p)?;
+            let band = parse_envelope_band(e, &p)?;
+            env.overrides.push(EnvelopeOverride { select, band });
+        }
+    }
+    Ok(env)
+}
+
+/// Validates TOML syntax and any `[envelope]` / `[[envelope.override]]` section of a `style.toml`
+/// without needing `style.json`'s palette (used by `project_write` validation).
+pub fn validate_envelope_toml(toml: &str, source: &str) -> Result<EnvelopeRules, StyleError> {
+    let doc = specula_core::toml::parse(toml).map_err(|e| StyleError {
+        code: e.code,
+        path: String::new(),
+        message: format!("{source}: {}", e.message),
+        line: Some(e.line),
+        column: Some(e.column),
+    })?;
+    let top = doc.as_object().ok_or_else(|| err("", "wrong_type", "style.toml must be a table"))?;
+    match top.iter().find(|(k, _)| k == "envelope").map(|(_, v)| v) {
+        Some(v) => parse_envelope_table(v),
+        None => Ok(EnvelopeRules::default()),
+    }
 }
 
 impl StyleRules {
@@ -661,6 +898,9 @@ impl StyleRules {
                         }
                     }
                 }
+                "envelope" => {
+                    r.envelope = parse_envelope_table(v)?;
+                }
                 "stage" => {
                     keys(v, "stage", &["game", "worst_ambient_scale"])?;
                     if let Some(g) = v.get("game") {
@@ -786,6 +1026,47 @@ impl StyleRules {
         s
     }
 
+    /// The style envelope in effect for an asset: `[envelope]` base overridden key-by-key by
+    /// matching `[[envelope.override]]` entries.
+    pub fn envelope_for(&self, name: &str, category: Option<&str>, params: &[(String, f64)]) -> Envelope {
+        let apply = |dst: &mut Envelope, band: &EnvelopeBand, prefix: &str| {
+            let at = |k: &str| format!("{prefix}.{k}");
+            if let Some(v) = band.heads_in_stature {
+                dst.heads_in_stature = Some(Limit { value: v, rule: at("heads_in_stature") });
+            }
+            if let Some(v) = band.eye_to_head_ratio {
+                dst.eye_to_head_ratio = Some(Limit { value: v, rule: at("eye_to_head_ratio") });
+            }
+            if let Some(v) = band.eye_height_ratio {
+                dst.eye_height_ratio = Some(Limit { value: v, rule: at("eye_height_ratio") });
+            }
+            if let Some(v) = band.roughness {
+                dst.roughness = Some(Limit { value: v, rule: at("roughness") });
+            }
+            if let Some(v) = band.metallic {
+                dst.metallic = Some(Limit { value: v, rule: at("metallic") });
+            }
+            if let Some(v) = band.chroma {
+                dst.chroma = Some(Limit { value: v, rule: at("chroma") });
+            }
+            if let Some(v) = band.saturation {
+                dst.saturation = Some(Limit { value: v, rule: at("saturation") });
+            }
+            if let Some(v) = band.silhouette_sharpness {
+                dst.silhouette_sharpness = Some(Limit { value: v, rule: at("silhouette_sharpness") });
+            }
+            if let Some(v) = &band.render_tier {
+                dst.render_tier = Some(Limit { value: v.clone(), rule: at("render_tier") });
+            }
+        };
+        let mut out = Envelope::default();
+        apply(&mut out, &self.envelope.base, "envelope");
+        for (i, ov) in self.envelope.overrides.iter().enumerate().filter(|(_, o)| o.select.matches(name, category, params)) {
+            apply(&mut out, &ov.band, &format!("envelope.override[{i}]"));
+        }
+        out
+    }
+
     /// The bible's rules for a category.
     pub fn bible_for(&self, category: Option<&str>) -> &[(String, String)] {
         category.and_then(|c| self.bible.iter().find(|(k, _)| k == c)).map_or(&[], |(_, v)| v.as_slice())
@@ -843,6 +1124,7 @@ impl StyleRules {
                     .filter_map(|(k, v)| v.map(|v| (k, v))),
                 ),
             ),
+            ("envelope_overrides", Json::from(self.envelope.overrides.len())),
         ])
     }
 
@@ -988,5 +1270,55 @@ allow = { \"x\" = [\"flat_lighting\"] }
         assert_eq!(crate::colour::hex(r.stage.game.key_color), "#c9d6ff");
         assert_eq!(r.stage.worst().key_azimuth_deg, 205.0);
         assert!(StyleRules::parse("[stage.game]\nkey_color = \"sun\"\n", "s", &pal).is_err());
+    }
+
+    #[test]
+    fn envelope_defaults_empty_and_parses_overrides_and_validation() {
+        let d = StyleRules::defaults();
+        assert!(d.envelope.is_empty());
+        assert!(d.envelope_for("anything", Some("character"), &[]).is_empty());
+
+        let toml = r#"
+[envelope]
+heads_in_stature = [6.5, 8.2]
+eye_to_head_ratio = [0.14, 0.24]
+eye_height_ratio = [0.25, 0.55]
+roughness = [0.3, 0.95]
+metallic = [0.0, 0.2]
+chroma = [0.0, 0.18]
+saturation = [0.0, 0.7]
+silhouette_sharpness = [0.0, 0.65]
+render_tier = ["vertex_color", "parts_micro", "procedural_atlas"]
+allow = { "crystal_*" = ["envelope_roughness", "envelope_silhouette_sharpness"] }
+
+[[envelope.override]]
+category = "armor"
+metallic = [0.5, 1.0]
+roughness = [0.15, 0.5]
+"#;
+        let r = StyleRules::parse(toml, "style.toml", &pal).unwrap();
+        let base = r.envelope_for("hero", Some("character"), &[]);
+        assert_eq!(base.heads_in_stature.as_ref().map(|l| l.value), Some([6.5, 8.2]));
+        assert_eq!(base.metallic.as_ref().map(|l| (l.value, l.rule.as_str())), Some(([0.0, 0.2], "envelope.metallic")));
+        let armor = r.envelope_for("cuirass", Some("armor"), &[]);
+        assert_eq!(armor.metallic.as_ref().map(|l| (l.value, l.rule.as_str())), Some(([0.5, 1.0], "envelope.override[0].metallic")));
+        assert_eq!(armor.chroma.as_ref().map(|l| l.value), Some([0.0, 0.18]));
+        assert!(r.envelope.allows("crystal_shard", "envelope_roughness"));
+        assert!(r.envelope.allows("crystal_shard", "envelope_silhouette_sharpness_mesh"));
+        assert!(r.envelope.allows("crystal_shard", "envelope_silhouette_sharpness_outline"));
+        assert!(!r.envelope.allows("hero", "envelope_roughness"));
+
+        // Standalone TOML validation without palette.
+        assert!(validate_envelope_toml(toml, "style.toml").is_ok());
+        for (bad, code) in [
+            ("[envelope]\nbogus = [0, 1]\n", "unknown_key"),
+            ("[envelope]\nroughness = [0.8, 0.2]\n", "out_of_range"),
+            ("[envelope]\nrender_tier = [\"raytraced\"]\n", "unknown_value"),
+            ("[envelope]\nrender_tier = []\n", "out_of_range"),
+            ("[envelope]\nallow = { \"x\" = [\"not_a_check\"] }\n", "unknown_check"),
+        ] {
+            let e = validate_envelope_toml(bad, "style.toml").unwrap_err();
+            assert_eq!(e.code, code, "{bad}: {e:?}");
+        }
     }
 }

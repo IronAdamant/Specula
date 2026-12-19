@@ -44,6 +44,16 @@ impl Problem {
     }
 }
 
+/// Computes the lowercase 64-hex OS SHA-256 `identity_hash` of a [`specula_studio::dna::CharacterDna`].
+pub fn dna_identity_hash(dna: &specula_studio::dna::CharacterDna) -> Result<String, specula_sys::digest::DigestError> {
+    let digest = specula_sys::digest::sha256(&dna.canonical_bytes())?;
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    Ok(hex)
+}
+
 fn from_json_error(file: &str, j: &Json) -> Problem {
     let s = |k: &str| j.get(k).and_then(Json::as_str).unwrap_or("").to_owned();
     let code = j.get("code").and_then(Json::as_str).or_else(|| j.get("error").and_then(Json::as_str)).unwrap_or("invalid").to_owned();
@@ -365,6 +375,15 @@ pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, conte
             if let Err(e) = specula_anim::checks::MotionRules::from_toml(text, path) {
                 out.push(from_json_error(path, &e.to_json()));
             }
+            if let Err(e) = specula_studio::rules::validate_envelope_toml(text, path) {
+                let mut p = from_json_error(path, &e.to_json());
+                if p.at.is_empty() {
+                    if let Some(l) = e.line {
+                        p.at = format!("line {l}");
+                    }
+                }
+                out.push(p);
+            }
         }
         FileKind::UiScreen => match context.iter().find(|c| c.1 == FileKind::UiTheme) {
             Some((tp, _, tt)) => match specula_ui::Theme::from_json_str(tt) {
@@ -579,6 +598,47 @@ pub fn validate(path: &str, kind: FileKind, text: &str, old: Option<&str>, conte
                 }
             }
         }
+        FileKind::CharacterDna => match specula_studio::dna::CharacterDna::parse(text) {
+            Err(e) => out.push(Problem {
+                file: path.to_owned(),
+                severity: "error",
+                code: e.code.to_owned(),
+                at: e.path,
+                message: e.message,
+                offset: e.offset,
+            }),
+            Ok(dna) => {
+                if let Some(stem) = path
+                    .strip_prefix("assets/characters/")
+                    .and_then(|r| r.strip_suffix(".dna.json"))
+                {
+                    if !stem.contains('/') && dna.id != stem {
+                        out.push(Problem {
+                            file: path.to_owned(),
+                            severity: "error",
+                            code: "dna_id_mismatch".into(),
+                            at: "id".into(),
+                            message: format!("character DNA id \"{}\" must match its filename \"{stem}.dna.json\"", dna.id),
+                            offset: None,
+                        });
+                    }
+                }
+                if let Some(expected) = &dna.identity_hash {
+                    if let Ok(actual) = dna_identity_hash(&dna) {
+                        if !expected.eq_ignore_ascii_case(&actual) {
+                            out.push(Problem {
+                                file: path.to_owned(),
+                                severity: "error",
+                                code: "dna_identity_hash_mismatch".into(),
+                                at: "identity_hash".into(),
+                                message: format!("identity_hash \"{expected}\" does not match OS SHA-256 of canonical DNA bytes (\"{actual}\")"),
+                                offset: None,
+                            });
+                        }
+                    }
+                }
+            }
+        },
     }
     out
 }
@@ -863,5 +923,66 @@ mod tests {
         assert!(validate("assets/voices/en_studio/pack.json", FileKind::VoicePack, vpack, None, &[]).is_empty());
         assert!(validate("assets/voices/other_pack/pack.json", FileKind::VoicePack, vpack, None, &[]).iter().any(|p| p.code == "pack_id_mismatch"));
         assert!(validate("assets/voices/en_studio/pack.json", FileKind::VoicePack, "{}", None, &[]).iter().any(Problem::is_error));
+    }
+
+    #[test]
+    fn character_dna_envelope_and_recipe_dna_validate() {
+        // 1. CharacterDna: valid, filename mismatch, bad schema, and OS SHA-256 identity_hash check.
+        let dna_raw = r##"{
+            "format": "specula.character_dna.v1",
+            "id": "elena_v1",
+            "anchor_age_years": 28,
+            "sex": "female",
+            "style": "realistic",
+            "locked": {
+                "stature_m": 1.66,
+                "body_overrides": { "head_scale": 1.0 },
+                "face_overrides": { "eye_scale": 1.05, "mouth.breadth": 0.048 },
+                "pigment": { "skin": "#d4a484", "iris": "#4b6982" }
+            }
+        }"##;
+        assert!(validate("assets/characters/elena_v1.dna.json", FileKind::CharacterDna, dna_raw, None, &[]).is_empty());
+        assert!(validate("assets/characters/wrong_id.dna.json", FileKind::CharacterDna, dna_raw, None, &[]).iter().any(|p| p.code == "dna_id_mismatch"));
+        assert!(validate("assets/characters/elena_v1.dna.json", FileKind::CharacterDna, "{}", None, &[]).iter().any(Problem::is_error));
+
+        let mut parsed = specula_studio::dna::CharacterDna::parse(dna_raw).unwrap();
+        if let Ok(hash) = dna_identity_hash(&parsed) {
+            parsed.identity_hash = Some(hash);
+            let stamped = parsed.to_json().to_pretty();
+            assert!(validate("assets/characters/elena_v1.dna.json", FileKind::CharacterDna, &stamped, None, &[]).is_empty());
+            parsed.identity_hash = Some("0".repeat(64));
+            let tampered = parsed.to_json().to_pretty();
+            assert!(validate("assets/characters/elena_v1.dna.json", FileKind::CharacterDna, &tampered, None, &[]).iter().any(|p| p.code == "dna_identity_hash_mismatch"));
+        }
+
+        // 2. StyleRules: valid [envelope] + [[envelope.override]] passes; invalid envelope fails.
+        let good_env = r#"
+[envelope]
+heads_in_stature = [6.5, 8.2]
+roughness = [0.25, 0.95]
+chroma = [0.0, 0.2]
+saturation = [0.0, 0.7]
+silhouette_sharpness = [0.0, 0.6]
+render_tier = ["vertex_color", "parts_micro", "procedural_atlas"]
+allow = { "crystal_*" = ["envelope_roughness"] }
+
+[[envelope.override]]
+category = "armor"
+metallic = [0.5, 1.0]
+"#;
+        assert!(validate("assets/style.toml", FileKind::StyleRules, good_env, None, &[]).is_empty());
+        let bad_env = "[envelope]\nrender_tier = [\"invalid_tier\"]\n";
+        assert!(validate("assets/style.toml", FileKind::StyleRules, bad_env, None, &[]).iter().any(|p| p.is_error() && p.code == "unknown_value"));
+        let bad_range = "[envelope]\nroughness = [0.9, 0.2]\n";
+        assert!(validate("assets/style.toml", FileKind::StyleRules, bad_range, None, &[]).iter().any(|p| p.is_error() && p.code == "out_of_range"));
+
+        // 3. Recipe with optional top-level "dna" validates cleanly against style.json.
+        let style = sepulcra("style.json");
+        let tomb = sepulcra("recipes/tombstone.json");
+        let ctx = vec![("assets/style.json".to_owned(), FileKind::Style, Arc::from(style.as_str()))];
+        let with_dna = tomb.replacen("{", "{\"dna\": \"elena_v1\", ", 1);
+        assert!(validate("assets/recipes/tombstone.json", FileKind::Recipe, &with_dna, None, &ctx).is_empty());
+        let bad_dna = tomb.replacen("{", "{\"dna\": \"../bad\", ", 1);
+        assert!(validate("assets/recipes/tombstone.json", FileKind::Recipe, &bad_dna, None, &ctx).iter().any(Problem::is_error));
     }
 }

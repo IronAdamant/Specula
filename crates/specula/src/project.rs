@@ -144,10 +144,13 @@ pub enum FileKind {
     /// `shaders/<name>.spesh` under the assets root: custom `.spesh` shader source
     /// (`specula_shader`; `shader_check` / `shader_reload`).
     Shader,
+    /// `characters/<id>.dna.json` under the assets root: project-level Character DNA lock
+    /// (`specula.character_dna.v1`; `specula_studio::dna`).
+    CharacterDna,
 }
 
 impl FileKind {
-    pub const ALL: [FileKind; 32] = [
+    pub const ALL: [FileKind; 33] = [
         FileKind::Recipe,
         FileKind::Style,
         FileKind::StyleRules,
@@ -180,6 +183,7 @@ impl FileKind {
         FileKind::MusicSet,
         FileKind::VoicePack,
         FileKind::Shader,
+        FileKind::CharacterDna,
     ];
 
     pub fn name(self) -> &'static str {
@@ -216,6 +220,7 @@ impl FileKind {
             FileKind::MusicSet => "music_set",
             FileKind::VoicePack => "voice_pack",
             FileKind::Shader => "shader",
+            FileKind::CharacterDna => "character_dna",
         }
     }
 
@@ -364,7 +369,19 @@ fn binary_kind(folders: &[&str], ext: Option<&str>) -> Option<FileKind> {
 pub fn is_own(kind: FileKind) -> bool {
     matches!(
         kind,
-        FileKind::Game | FileKind::Cargo | FileKind::Rust | FileKind::Json | FileKind::Note | FileKind::Style | FileKind::StyleRules | FileKind::StyleData | FileKind::StyleNotes | FileKind::UiTheme | FileKind::Strings | FileKind::UiScreen
+        FileKind::Game
+            | FileKind::Cargo
+            | FileKind::Rust
+            | FileKind::Json
+            | FileKind::Note
+            | FileKind::Style
+            | FileKind::StyleRules
+            | FileKind::StyleData
+            | FileKind::StyleNotes
+            | FileKind::CharacterDna
+            | FileKind::UiTheme
+            | FileKind::Strings
+            | FileKind::UiScreen
     )
 }
 
@@ -381,7 +398,7 @@ pub fn rank(kind: FileKind) -> u8 {
         FileKind::UiTheme => 3,
         FileKind::Strings => 4,
         FileKind::UiScreen => 5,
-        FileKind::StyleData | FileKind::StyleNotes => 6,
+        FileKind::StyleData | FileKind::StyleNotes | FileKind::CharacterDna => 6,
         FileKind::Note => 7,
         _ => 8,
     }
@@ -736,6 +753,12 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
                     Some("md") => Some(FileKind::StyleNotes),
                     _ => None,
                 };
+            }
+            if segments.len() == 2 && segments[0] == "characters" {
+                return name
+                    .strip_suffix(".dna.json")
+                    .is_some_and(specula_studio::dna::valid_id)
+                    .then_some(FileKind::CharacterDna);
             }
             if segments.len() == 2 && segments[0] == "shaders" && ext.as_deref() == Some("spesh") {
                 let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or("");
@@ -2742,12 +2765,17 @@ mod tests {
         assert_eq!(kind_for(a, "rpg.json"), Some(FileKind::Rpg));
         assert_eq!(kind_for(a, "recipes/rpg.json"), Some(FileKind::Recipe));
         assert_eq!(kind_for(a, "music_sets/default.json"), Some(FileKind::MusicSet));
+        assert_eq!(kind_for(a, "characters/elena_v1.dna.json"), Some(FileKind::CharacterDna));
+        assert_eq!(kind_for(a, "characters/BadId.dna.json"), None);
+        assert_eq!(kind_for(a, "characters/sub/elena.dna.json"), None);
+        assert_eq!(kind_for(a, "characters/elena.json"), None);
         for (name, expected) in [
             ("story", FileKind::Story),
             ("reputation", FileKind::Reputation),
             ("rpg", FileKind::Rpg),
             ("music_set", FileKind::MusicSet),
             ("voice_pack", FileKind::VoicePack),
+            ("character_dna", FileKind::CharacterDna),
         ] {
             assert_eq!(FileKind::parse(name), Some(expected));
             assert!(expected.is_json());

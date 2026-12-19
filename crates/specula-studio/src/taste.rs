@@ -65,6 +65,12 @@ impl ShotMeasure {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Measured {
     pub subject: String,
+    /// Asset name for `[[envelope.override]]` matching (`None` falls back to `subject`).
+    pub name: Option<String>,
+    /// Asset category for `[[envelope.override]]` matching.
+    pub category: Option<String>,
+    /// Resolved recipe parameter values for `[[envelope.override]]` `when` matching.
+    pub params: Vec<(String, f64)>,
     /// Thumbnail silhouettes, fitted, one per angle (the same angles for every sibling).
     pub silhouettes: Vec<Mask>,
     /// The same silhouettes at [`crate::shape::PIXELS`], for the outline's shape language
@@ -191,6 +197,63 @@ pub fn check_subject(m: &Measured, rules: &StyleRules) -> Vec<Finding> {
     if let Some(l) = &m.lit {
         out.push(finding(rules, "flat_lighting", s, l.spread(), t.flat_min_range, Bound::Min, "lightness", "flat_min_range", format!("lightness spread {:.3} (10th {:.2} to 90th {:.2}): the form doesn't turn in the light", l.spread(), l.p10, l.p90), "bevel the edges, add a gradient (darker at the foot) or break the big flat faces"));
     }
+    // World style envelope: rendered outline silhouette sharpness (shape.rs pointed + square share).
+    let env = rules.envelope_for(m.name.as_deref().unwrap_or(s), m.category.as_deref(), &m.params);
+    if let Some(lim) = &env.silhouette_sharpness {
+        if !m.outlines.is_empty() {
+            let [lo, hi] = lim.value;
+            let rule = format!("{} {}", rules.source, lim.rule);
+            match m.shape() {
+                Some(sh) => {
+                    let sharp = (sh.pointed + sh.square).clamp(0.0, 1.0);
+                    let (bound, limit) = if sharp < lo { (Bound::Min, lo) } else { (Bound::Max, hi) };
+                    let mut f = Finding::measure(
+                        "envelope_silhouette_sharpness_outline",
+                        s,
+                        f64::from(sharp),
+                        f64::from(limit),
+                        bound,
+                        "share",
+                        rule,
+                        format!(
+                            "rendered outline sharpness (pointed {:.0}% + square {:.0}% = {:.0}%, round {:.0}%) is outside style envelope {lo}..{hi}",
+                            sh.pointed * 100.0,
+                            sh.square * 100.0,
+                            sharp * 100.0,
+                            sh.round * 100.0
+                        ),
+                        format!("soften or sharpen silhouette corners so outline sharpness sits in {lo}..{hi}"),
+                    )
+                    .with_margin()
+                    .with_detail(Json::obj([
+                        ("range", Json::arr([Json::from(lo), Json::from(hi)])),
+                        ("sharpness", Json::from((f64::from(sharp) * 10_000.0).round() / 10_000.0)),
+                        ("pointed", Json::from((f64::from(sh.pointed) * 10_000.0).round() / 10_000.0)),
+                        ("square", Json::from((f64::from(sh.square) * 10_000.0).round() / 10_000.0)),
+                        ("round", Json::from((f64::from(sh.round) * 10_000.0).round() / 10_000.0)),
+                    ]));
+                    if !f.passed && rules.envelope.allows(s, "envelope_silhouette_sharpness_outline") {
+                        f.exempt = true;
+                    }
+                    out.push(f);
+                }
+                None => {
+                    let mut f = Finding::flag(
+                        "envelope_silhouette_sharpness_outline",
+                        s,
+                        true,
+                        rule,
+                        "rendered outline sharpness could not be measured from its silhouettes".to_owned(),
+                        "stage the asset so its silhouettes are at least 192 px across, or exempt in [envelope.allow]".to_owned(),
+                    );
+                    if rules.envelope.allows(s, "envelope_silhouette_sharpness_outline") {
+                        f.exempt = true;
+                    }
+                    out.push(f);
+                }
+            }
+        }
+    }
     out
 }
 
@@ -262,6 +325,7 @@ mod tests {
             worst: Some(ShotMeasure { px_height: 30.0, subject: flat, ring, edge }),
             lit: Some(flat),
             built: None,
+            ..Default::default()
         };
         let f = check_subject(&m, &rules());
         let failed: Vec<&str> = f.iter().filter(|x| x.is_error()).map(|x| x.check).collect();
@@ -321,13 +385,62 @@ mod tests {
         assert!(said.contains("shape_language") && said.contains("round each part's corners") && !said.contains("\"verdict\":\"ok\"}],\"next\":[]"), "{said}");
     }
 
-    /// Every taste check and every form check belongs to a pass of the critique: a failure
-    /// no pass owned never reached the critique.
+    /// Every taste check, form check, envelope check and DNA check belongs to a pass of the
+    /// critique: a failure no pass owned never reached the critique.
     #[test]
     fn every_check_has_a_pass() {
-        for check in CHECKS.iter().chain(&crate::form::CHECKS) {
+        for check in CHECKS
+            .iter()
+            .chain(&crate::form::CHECKS)
+            .chain(&crate::rules::ENVELOPE_CHECKS)
+            .chain(&crate::dna::CHECKS)
+        {
             assert!(crate::critique::PASSES.iter().any(|(_, owned)| owned.contains(check)), "{check} is in no pass of the critique");
         }
+    }
+
+    #[test]
+    fn envelope_outline_silhouette_sharpness_measures_pointed_plus_square() {
+        let side = crate::shape::PIXELS;
+        let mut box_mask = Mask::empty(side, side);
+        for y in side / 4..side * 3 / 4 {
+            for x in side / 8..side * 7 / 8 {
+                box_mask.on[(y * side + x) as usize] = true;
+            }
+        }
+        let mut disc = Mask::empty(side, side);
+        for y in 0..side {
+            for x in 0..side {
+                let (dx, dy) = (x as f32 - 255.5, y as f32 - 255.5);
+                disc.on[(y * side + x) as usize] = dx * dx + dy * dy < 220.0 * 220.0;
+            }
+        }
+        let rules = StyleRules::parse(
+            "[envelope]\nsilhouette_sharpness = [0.0, 0.35]\nallow = { \"crate_*\" = [\"envelope_silhouette_sharpness\"] }\n",
+            "style.toml",
+            &|_| None,
+        )
+        .unwrap();
+        let round_m = Measured { subject: "orb".into(), outlines: vec![disc], ..Default::default() };
+        let f_round = check_subject(&round_m, &rules)
+            .into_iter()
+            .find(|f| f.check == "envelope_silhouette_sharpness_outline")
+            .expect("outline sharpness finding");
+        assert!(f_round.passed && f_round.value < 0.1, "{f_round:?}");
+
+        let sharp_m = Measured { subject: "block".into(), outlines: vec![box_mask.clone()], ..Default::default() };
+        let f_sharp = check_subject(&sharp_m, &rules)
+            .into_iter()
+            .find(|f| f.check == "envelope_silhouette_sharpness_outline")
+            .expect("outline sharpness finding");
+        assert!(f_sharp.is_error() && f_sharp.value > 0.9, "{f_sharp:?}");
+
+        let exempt_m = Measured { subject: "crate_a".into(), outlines: vec![box_mask], ..Default::default() };
+        let f_ex = check_subject(&exempt_m, &rules)
+            .into_iter()
+            .find(|f| f.check == "envelope_silhouette_sharpness_outline")
+            .expect("outline sharpness finding");
+        assert!(!f_ex.passed && f_ex.exempt && !f_ex.is_error(), "{f_ex:?}");
     }
 
     /// A style that asks for a shape language is answered by the asset's silhouettes, unless

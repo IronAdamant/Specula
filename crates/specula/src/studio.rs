@@ -410,7 +410,8 @@ impl Shared {
                 Some(p) => std::fs::read_to_string(&p).map(Some).map_err(|e| WorldError::new("style_unreadable", format!("{}: {e}", p.display()))),
             }
         };
-        Ok(crate::records::CheckInputs { recipe: texts.recipe, library: texts.library, style_json: read(style_json)?, style_toml: read(style_toml)? })
+        let dna_json = read_recipe_dna(&root, &texts.recipe)?;
+        Ok(crate::records::CheckInputs { recipe: texts.recipe, library: texts.library, style_json: read(style_json)?, style_toml: read(style_toml)?, dna_json })
     }
 
     /// Records a capture the engine wrote for `session` (`tool`: which one) by the SHA-256 of
@@ -1682,9 +1683,41 @@ impl Ctx<'_> {
     /// search is the costly part: it stops at the deadline and the call answers `timed_out`).
     fn style_report(&self, s: &Staged) -> Result<specula_studio::Report, ToolOutput> {
         let deadline = self.deadline;
-        let r = s.bible.check_with(&s.facts, &|| Instant::now() > deadline);
+        let mut r = s.bible.check_with(&s.facts, &|| Instant::now() > deadline);
         if r.cut_short {
             return Err(error("timed_out", format!("the call ran out of time checking {}'s colours against the palette; check fewer subjects per call", s.name)));
+        }
+        if let Some(dna_id) = &s.facts.dna_id {
+            let root = self.shared.library.lock().root().to_path_buf();
+            let dna_path = root.join("characters").join(format!("{dna_id}.dna.json"));
+            match crate::project::read_text(&dna_path) {
+                Ok((text, _)) => match specula_studio::dna::CharacterDna::parse(&text) {
+                    Ok(dna) => {
+                        let computed = crate::project_kinds::dna_identity_hash(&dna).ok();
+                        r.extend(specula_studio::dna::check(&s.facts, &dna, computed.as_deref(), &|c| specula_studio::colour::parse_hex(c)));
+                    }
+                    Err(e) => {
+                        r.findings.push(Finding::flag(
+                            "dna_identity_hash",
+                            &s.facts.subject,
+                            true,
+                            format!("characters/{dna_id}.dna.json"),
+                            format!("bound character DNA failed to parse: {e}"),
+                            format!("fix assets/characters/{dna_id}.dna.json"),
+                        ));
+                    }
+                },
+                Err(_) => {
+                    r.findings.push(Finding::flag(
+                        "dna_identity_hash",
+                        &s.facts.subject,
+                        true,
+                        format!("characters/{dna_id}.dna.json"),
+                        format!("bound character DNA file assets/characters/{dna_id}.dna.json was not found"),
+                        format!("create assets/characters/{dna_id}.dna.json or update the recipe's \"dna\" field"),
+                    ));
+                }
+            }
         }
         Ok(r)
     }
@@ -1796,7 +1829,19 @@ impl Ctx<'_> {
         // And what its recipe is built of, read as shape language (each shape's own outline,
         // some milliseconds each, on this caller's thread as the silhouettes are).
         let built = specula_studio::built::built_of(&s.facts.made, s.facts.made_rest_m2);
-        let m = Measured { subject: s.name.clone(), silhouettes, outlines, gameplay: get("gameplay"), phone: get("phone"), worst: get("worst_light"), lit: Some(lit.measure.subject), built };
+        let m = Measured {
+            subject: s.name.clone(),
+            name: Some(s.facts.name.clone()),
+            category: s.facts.category.clone(),
+            params: s.facts.params.clone(),
+            silhouettes,
+            outlines,
+            gameplay: get("gameplay"),
+            phone: get("phone"),
+            worst: get("worst_light"),
+            lit: Some(lit.measure.subject),
+            built,
+        };
         shots.push(("game_light".into(), lit));
         Ok((m, shots))
     }
@@ -2584,15 +2629,31 @@ impl Ctx<'_> {
     }
 }
 
+/// Reads the character DNA file referenced by a recipe's optional `"dna": "<id>"` field, if any.
+fn read_recipe_dna(root: &Path, recipe_text: &str) -> Result<Option<String>, WorldError> {
+    let Some(dna_id) = RecipeInfo::parse(recipe_text).and_then(|i| i.dna) else {
+        return Ok(None);
+    };
+    if !specula_studio::dna::valid_id(&dna_id) {
+        return Ok(None);
+    }
+    let path = root.join("characters").join(format!("{dna_id}.dna.json"));
+    Ok(crate::project::read_text(&path).ok().map(|(text, _)| text.to_string()))
+}
+
 /// What a check record keeps of one subject (`crate::records`): its verdict, and the SHA-256 of
 /// exactly the texts it was judged on (the recipe texts of this build, as the library holds
 /// them, and the style files the bible was read from). `inputs` is `None` when those texts
 /// aren't this build's any more, or there is no OS digest.
 fn record_subject(shared: &Shared, s: &Staged, r: &specula_studio::Report, bibles: &Bibles) -> crate::records::Subject {
-    let texts = shared.library.lock().cached_texts(&s.spec, s.built.content);
+    let (texts, root) = {
+        let lib = shared.library.lock();
+        (lib.cached_texts(&s.spec, s.built.content), lib.root().to_path_buf())
+    };
     let inputs = match (texts, bibles.texts(&s.bible)) {
         (Some(t), Some(b)) => {
-            let inp = crate::records::CheckInputs { recipe: t.recipe, library: t.library, style_json: b.style_json.clone(), style_toml: b.style_toml.clone() };
+            let dna_json = read_recipe_dna(&root, &t.recipe).ok().flatten();
+            let inp = crate::records::CheckInputs { recipe: t.recipe, library: t.library, style_json: b.style_json.clone(), style_toml: b.style_toml.clone(), dna_json };
             crate::records::inputs_digest(&s.spec, &inp).ok()
         }
         _ => None,

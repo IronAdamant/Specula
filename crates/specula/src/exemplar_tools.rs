@@ -698,16 +698,146 @@ fn roles_written(r: &Resolved) -> BTreeMap<String, String> {
     seen.0.into_inner()
 }
 
-/// `exemplar_take`: the copy ([`copy_of_with`]) through `project_write`.
+/// Builds a starter `assets/characters/<dna_id>.dna.json` from a `biped` exemplar specimen
+/// (at `seed`, or the kind's mean when `None`), stamped with its OS SHA-256 `identity_hash`.
+fn dna_from_exemplar(
+    entry: &Entry,
+    dna_id: &str,
+    seed: Option<u64>,
+) -> Result<(String, specula_studio::dna::CharacterDna, String), String> {
+    if !specula_studio::dna::valid_id(dna_id) {
+        return Err(format!(
+            "'create_dna' must be 1..={} lowercase ASCII chars starting with a letter (a-z, 0-9, _, -)",
+            specula_studio::dna::MAX_ID_LEN
+        ));
+    }
+    let r = entry.resolved().map_err(|e| format!("the library's {} does not resolve: {e}", entry.path))?;
+    if r.plan.name() != "biped" {
+        return Err(format!(
+            "'create_dna' is supported only for 'biped' exemplars ('{}' uses plan '{}')",
+            r.kind.name,
+            r.plan.name()
+        ));
+    }
+    let x = expand(&r, seed, &AsNamed, &entry.from()).map_err(|e| format!("could not expand '{}': {e}", r.kind.name))?;
+    let build_factor = x.specimen.numbers.iter().find(|v| v.name == "build_factor").map(|v| v.value);
+    let mut dna = specula_studio::dna::CharacterDna::from_recipe_json(dna_id, &x.recipe, build_factor)
+        .map_err(|e| format!("could not stamp character DNA from '{}': {e}", r.kind.name))?;
+    if let Ok(hash) = crate::project_kinds::dna_identity_hash(&dna) {
+        dna.identity_hash = Some(hash);
+    }
+    let path = format!("assets/characters/{dna_id}.dna.json");
+    let body = dna.to_json().to_pretty() + "\n";
+    Ok((path, dna, body))
+}
+
+/// `exemplar_take`: the copy ([`copy_of_with`]) through `project_write` (or one atomic
+/// `ProjectCall::CommitFiles` when `create_dna` also stamps `assets/characters/<id>.dna.json`).
 fn take_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOutput, String> {
-    check_keys(args, "exemplar_take", &[&["name", "as", "expect_version", "colors", "use_kind_colors"]])?;
+    check_keys(args, "exemplar_take", &[&["name", "as", "expect_version", "colors", "use_kind_colors", "create_dna", "seed"]])?;
     let name = text(args, "name", MAX_WORD)?.ok_or("'name' (a kind's name or alias) is required")?;
     let as_name = text(args, "as", specula_exemplaria::words::MAX_NAME)?;
     let expect = int_arg(args, "expect_version", 0, u64::MAX >> 11)?.unwrap_or(0);
     let colors = colors_arg(args)?;
     let use_kind_colors = flag(args, "use_kind_colors")?;
+    let create_dna = text(args, "create_dna", specula_studio::dna::MAX_ID_LEN)?;
+    let seed = seed_arg(args)?;
+    if seed.is_some() && create_dna.is_none() {
+        return Err("'seed' on exemplar_take is used only with 'create_dna' to pick which specimen stamps the DNA".to_owned());
+    }
     let project_style = if colors.values().any(|c| !c.starts_with('#')) { active_style(tools, session) } else { None };
     let Copy { entry, as_name, path, body, based } = copy_of_with(&name, as_name.as_deref(), colors, use_kind_colors, project_style.as_ref())?;
+
+    if let Some(dna_id) = create_dna {
+        let (dna_path, dna, dna_body) = dna_from_exemplar(entry, &dna_id, seed)?;
+        // Validate the kind copy with dry_run first so role-resolution fixes and conflict checks
+        // behave identically to a plain exemplar_take before committing both files atomically.
+        let dry = Json::obj([
+            ("path", Json::from(path.as_str())),
+            ("text", Json::from(body.as_str())),
+            ("expect_version", Json::from(expect)),
+            ("dry_run", Json::from(true)),
+        ]);
+        let check = crate::project_tools::call(tools, session, "project_write", &dry);
+        if check.is_error {
+            let (roles, origin) = entry.resolved().map(|r| (roles_written(&r), r.stream_key().to_string())).unwrap_or_default();
+            return Ok(with_roles_fix(tools, session, check, &roles, &as_name, &origin));
+        }
+        let dna_problems = crate::project_kinds::validate(&dna_path, crate::project::FileKind::CharacterDna, &dna_body, None, &[]);
+        if dna_problems.iter().any(crate::project_kinds::Problem::is_error) {
+            let j = Json::obj([
+                ("error", Json::from("validation_failed")),
+                ("problems", Json::arr(dna_problems.iter().map(crate::project_kinds::Problem::to_json))),
+            ]);
+            return Ok(ToolOutput::error(j.to_string()));
+        }
+        let kind_base = if expect == 0 {
+            (0u64, 0u64)
+        } else {
+            let read = crate::project_tools::call(tools, session, "project_read", &Json::obj([("path", Json::from(path.as_str()))]));
+            if read.is_error {
+                return Ok(read);
+            }
+            let a = answer_json(&read);
+            let ver = a.as_ref().and_then(|j| j.get("version")).and_then(Json::as_u64).unwrap_or(expect);
+            let hash = a
+                .as_ref()
+                .and_then(|j| j.get("text"))
+                .and_then(Json::as_str)
+                .map(crate::project::text_hash)
+                .unwrap_or(0);
+            (ver, hash)
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let files = vec![
+            (path.clone(), kind_base, (crate::project::FileKind::Recipe, std::sync::Arc::from(body.as_str()))),
+            (dna_path.clone(), (0, 0), (crate::project::FileKind::CharacterDna, std::sync::Arc::from(dna_body.as_str()))),
+        ];
+        let sent = tools.send(session, crate::tools::Command::Project(crate::project_tools::ProjectCall::CommitFiles { files, reply: tx }));
+        if sent.is_error {
+            return Ok(sent);
+        }
+        let committed = match rx.recv_timeout(crate::project_tools::DEFERRED_WAIT) {
+            Ok(crate::project_tools::Committed::Done(j)) => j,
+            Ok(crate::project_tools::Committed::Refused(e)) => return Ok(ToolOutput::error(e.to_json().to_string())),
+            Ok(crate::project_tools::Committed::Changed) => {
+                return Ok(ToolOutput::error(
+                    Json::obj([("error", Json::from("stale_version")), ("message", Json::from("file already exists or changed concurrently; retry exemplar_take"))]).to_string(),
+                ));
+            }
+            Err(_) => {
+                return Ok(ToolOutput::error(
+                    Json::obj([("error", Json::from("no_answer")), ("message", Json::from("timed out waiting for project commit"))]).to_string(),
+                ));
+            }
+        };
+        let mut o = vec![("taken", Json::from(path.as_str())), ("from", Json::from(entry.from())), ("bytes", Json::from(body.len()))];
+        if based {
+            o.push(("base", Json::from("its base is written into the copy: one file holds the whole kind")));
+        }
+        if let Some(jseq) = committed.get("journal") {
+            o.push(("journal", jseq.clone()));
+        }
+        let mut dna_obj = vec![
+            ("id", Json::from(dna.id.as_str())),
+            ("path", Json::from(dna_path.as_str())),
+            ("anchor_age_years", Json::from(dna.anchor_age_years)),
+            ("sex", Json::from(dna.sex.as_str())),
+            ("stature_m", Json::from(dna.locked.stature_m)),
+        ];
+        if let Some(h) = &dna.identity_hash {
+            dna_obj.push(("identity_hash", Json::from(h.as_str())));
+        }
+        if let Some(s) = seed {
+            dna_obj.push(("seed", Json::from(s)));
+        }
+        o.push(("dna", Json::obj(dna_obj)));
+        let recipe = format!("models/{as_name}.kind.json");
+        o.push(("build", Json::obj([("recipe", Json::from(recipe.as_str())), ("seed", Json::from(seed.unwrap_or(1)))])));
+        o.push(("next", Json::from(format!("model_build {{\"recipe\": \"{recipe}\", \"seed\": {}}}; add \"dna\": \"{dna_id}\" to character recipes bound to {dna_path}", seed.unwrap_or(1)))));
+        return Ok(ToolOutput::text(Json::obj(o).to_string()));
+    }
+
     let write = Json::obj([("path", Json::from(path.as_str())), ("text", Json::from(body.as_str())), ("expect_version", Json::from(expect))]);
     let out = crate::project_tools::call(tools, session, "project_write", &write);
     if out.is_error {
@@ -801,6 +931,8 @@ pub fn definitions() -> Vec<ToolDef> {
                         ]),
                     ),
                     ("use_kind_colors", boolean("When true, bake each role's natural .kind.json default hex hint into the generated recipe while keeping style.json material finish (default false).")),
+                    ("create_dna", s(specula_studio::dna::MAX_ID_LEN, "Optional character DNA id (biped exemplars only): also stamps assets/characters/<id>.dna.json atomically from the specimen with OS SHA-256 identity_hash.")),
+                    ("seed", int(0, specula_exemplaria::draw::MAX_SEED, "Optional specimen seed used with create_dna (omitted: the kind's mean).")),
                 ],
                 &["name"],
             ),
