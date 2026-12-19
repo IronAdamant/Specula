@@ -738,6 +738,25 @@ fn the_eyes_item_c_defaults_are_b10s_as_typed() {
 /// move (nor any other node: the loop below). Item 2 likewise, the "before" with P11's centre at
 /// the tragion's height and F9's 15°: the ear's five nodes, and only they, move with its centre
 /// (and `top` and `bottom` with the turn as well), the tragion not at all.
+/// The rim's crest (the lead's ruling of 2026-12-17) on the ear tilted `tilt` degrees: its back
+/// reach `along` and its rise `up` in the ear's plane as it lies back by [`ear_lie`] about its
+/// front edge; `(rise above the ear's centre, depth)`.
+fn rim_crest(face: &Face, tilt: f64) -> (f64, f64) {
+    let (sin_a, cos_a) = dmath::sin_cos_f64(tilt.to_radians());
+    let (back, crest) = (face.ear_breadth * cos_a, EAR_CREST * face.ear_thickness);
+    let (st, ct) = dmath::sin_cos_f64(ear_lie(back, crest, face.ear_protrusion));
+    let (along, up) = (back * ct - crest * st, face.ear_breadth * sin_a);
+    (-along * sin_a + up * cos_a, -along * cos_a - up * sin_a)
+}
+
+fn rim_rise(face: &Face, tilt: f64) -> f64 {
+    rim_crest(face, tilt).0
+}
+
+fn rim_back(face: &Face, tilt: f64) -> f64 {
+    rim_crest(face, tilt).1
+}
+
 fn pictures_hold(sex: Sex) -> Result<(), String> {
     let man = person(sex);
     let now = Face::of(&man).map_err(|e| e.to_string())?;
@@ -812,6 +831,9 @@ fn pictures_hold(sex: Sex) -> Result<(), String> {
             let (up, fwd) = match k.rsplit('.').next() {
                 Some("top") => (turn_up - drop, turn_fwd),
                 Some("bottom") => (-turn_up - drop, -turn_fwd),
+                // The rim (the lead's ruling of 2026-12-17) also moves with the tilt: its rise
+                // above the centre and its depth are the crest's on the ear lying back.
+                Some("rim") => (rim_rise(&now, 14.85) - rim_rise(&before, 15.0) - drop, rim_back(&now, 14.85) - rim_back(&before, 15.0)),
                 _ => (-drop, 0.0),
             };
             (q[1] - p[1] - up).abs() > 1e-6 || (q[2] - p[2] - fwd).abs() > 1e-6 || !same(0)
@@ -942,7 +964,7 @@ fn the_brows_ranges_are_the_rules() {
 }
 
 /// (t3) Refused by name (BR5): the median man with the eye's `drop` −10 mm (his upper lid then at
-/// 40.71, the margin at 33.20) by order 1, `head.eye_l.upper` against `head.brow_l.orbit` (R1);
+/// 39.67 since the form mend's `FISSURE_DROP` lowered the upper lid by a tenth of the fissure, 40.71 in FABRICA's text; the margin at 33.20) by order 1, `head.eye_l.upper` against `head.brow_l.orbit` (R1);
 /// the median woman with `orbit_height` 40 mm and `drop` 1 mm (the peak at 39.75) by order 1,
 /// `head.brow_l.orbit` against `head.brow_l.peak` (R4); a face with `drop` 5.1 mm by
 /// [`Face::check`], `brow.drop` out of its range (the range, the engine's own, and no relation).
@@ -954,7 +976,7 @@ fn the_brows_order_refuses_by_name() {
         Err(PlanRefused::Order { order, below, above, below_at, above_at }) => {
             assert_eq!((order, below.as_str(), above.as_str()), (1, "head.eye_l.upper", "head.brow_l.orbit"));
             let t = rel(&man, [0.0; 3])[1];
-            assert_eq!((format!("{:.2}", (below_at + t) * 1000.0), format!("{:.2}", (above_at + t) * 1000.0)), ("40.71".to_owned(), "33.20".to_owned()));
+            assert_eq!((format!("{:.2}", (below_at + t) * 1000.0), format!("{:.2}", (above_at + t) * 1000.0)), ("39.67".to_owned(), "33.20".to_owned()));
         }
         other => panic!("R1: {:?}", other.map(|o| o.2.len())),
     }
@@ -1099,10 +1121,15 @@ fn p11_and_f9_are_re_sourced_as_typed() {
         let tragion = at["head.face.tragion_l"];
         let centre = -4.0 / 66.0 * face.ear_length;
         assert!((centre * 1000.0 + [3.89, 3.60][row]).abs() < 0.005, "{sex:?} centre {centre}");
-        for point in ["front", "back", "rim"] {
+        for point in ["front", "back"] {
             let y = at[&format!("head.ear_l.{point}")][1] - tragion[1];
             assert!((y - centre).abs() < 1e-6, "{sex:?} {point} {y}");
         }
+        // The rim since the lead's ruling of 2026-12-17 (the form mend): the crest of the back rim
+        // on the ear as it lies back about its front edge, level with the ear's centre up its
+        // tilted axis, so it stands `rim_rise` above the centre.
+        let y_rim = at["head.ear_l.rim"][1] - tragion[1];
+        assert!((y_rim - centre - rim_rise(&face, 14.85)).abs() < 1e-6, "{sex:?} rim {y_rim}");
         let (sin, cos) = dmath::sin_cos_f64(14.85f64.to_radians());
         let c_back = 0.5 * face.ear_breadth;
         for (point, sign) in [("top", 1.0), ("bottom", -1.0)] {

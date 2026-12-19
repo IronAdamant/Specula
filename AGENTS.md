@@ -140,6 +140,7 @@ Read [HANDOFF.md](HANDOFF.md) first.
 | `games/sepulcra`, `games/sepulcra-app` | the first game: headless rules, and the app hosted by the engine |
 | `games/ambulo` | example module: a walking, jumping character (the module host's proof) |
 | `tools/examen` (`specula-examen`) | the repository's own tooling, in Rust: the gate, the live checks' runner, what a change needs verified, the document guards, and the tables computed from public data (`examen corpus tables`: the body's) |
+| `tools/tabula` (`specula-tabula`) | the looking board: our body or a reference model in clay at one scale, and exact level cuts of both; compiles the model crates, so it is apart from `examen` |
 | `games/inventarium`, `facultas`, `colloquium`, `quaestio`, `exemplum`, `fama`, `gradus`, `fabula` | gameplay modules as SDK examples: inventory, abilities, dialogue, quests, playable demo, reputation, RPG progression and storyline |
 
 ## Tooling on this machine

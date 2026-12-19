@@ -52,6 +52,53 @@ const UPWARD: [&str; 9] = ["lateral_malleolus_height", "knee_height", "hip_heigh
 /// The ages the people measured had, years.
 pub const AGES: [f64; 2] = [17.0, 58.0];
 
+/// Default leaner human build offset (standard errors of weight at stature in ANSUR II,
+/// owner ruling 2026-12-17): shifts default human figures from the ANSUR II mean soldier
+/// (male BMI 27.7, female BMI 25.6) to a leaner adult build (male ~70.5 kg / BMI 22.8,
+/// female ~56.6 kg / BMI 21.3) that stays strictly inside ANSUR II bounds at every valid
+/// stature for both sexes. The ANSUR II mean soldier stays available via [`BuildPreset::Soldier`]
+/// and [`Body::soldier`].
+pub const DEFAULT_HUMAN_BUILD: f64 = -1.2;
+
+/// Named human build presets grounded in the ANSUR II survey (owner ruling 2026-12-17).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BuildPreset {
+    /// Leaner default adult build ([`DEFAULT_HUMAN_BUILD`] = `-1.2` SD from ANSUR II weight-at-stature).
+    Lean,
+    /// ANSUR II survey mean soldier (`0.0` SD; male BMI 27.7, female BMI 25.6).
+    Soldier,
+}
+
+impl BuildPreset {
+    /// Accepted preset names for recipes and tools.
+    pub const NAMES: [&'static str; 3] = ["default", "lean", "soldier"];
+
+    /// Canonical name of this preset.
+    pub fn name(self) -> &'static str {
+        match self {
+            BuildPreset::Lean => "lean",
+            BuildPreset::Soldier => "soldier",
+        }
+    }
+
+    /// Parses a named build preset (`"default"` / `"lean"` or `"soldier"` / `"mean_soldier"`).
+    pub fn parse(name: &str) -> Option<BuildPreset> {
+        match name {
+            "default" | "lean" => Some(BuildPreset::Lean),
+            "soldier" | "mean_soldier" => Some(BuildPreset::Soldier),
+            _ => None,
+        }
+    }
+
+    /// Standard-error build offset passed to [`Body::with_build`].
+    pub fn build_sd(self) -> f64 {
+        match self {
+            BuildPreset::Lean => DEFAULT_HUMAN_BUILD,
+            BuildPreset::Soldier => 0.0,
+        }
+    }
+}
+
 /// How far along the foot the ankle is, from the back of the heel, as a share of the foot's
 /// length.
 ///
@@ -157,10 +204,27 @@ fn number(what: &'static str, x: f64) -> Result<f64, BodyError> {
 
 impl Body {
     /// The body at the mean stature and weight of its sex, with no trait set: every one of
-    /// its dimensions is the survey's mean.
+    /// its dimensions is the survey's mean (the ANSUR II mean soldier).
     pub fn typical(sex: Sex) -> Body {
         let rows = ansur::rows(sex);
         Body { sex, stature: rows[STATURE].mean, weight: rows[WEIGHT].mean, traits: [0.0; TRAIT_COUNT] }
+    }
+
+    /// Named preset for the ANSUR II survey mean soldier (`build = 0.0`, identical to [`Body::typical`]).
+    pub fn soldier(sex: Sex) -> Body {
+        Body::typical(sex)
+    }
+
+    /// Default leaner human figure from the ANSUR II survey (owner ruling 2026-12-17: mean stature
+    /// with [`DEFAULT_HUMAN_BUILD`] = `-1.2` SD weight-at-stature).
+    pub fn default_human(sex: Sex) -> Body {
+        let stature = Body::typical(sex).stature();
+        Body::with_build(sex, stature, DEFAULT_HUMAN_BUILD).expect("default human build is inside ANSUR II bounds")
+    }
+
+    /// A body of this stature (metres) with a named [`BuildPreset`] (`"lean"` / `"soldier"`).
+    pub fn with_preset(sex: Sex, stature: f64, preset: BuildPreset) -> Result<Body, BodyError> {
+        Body::with_build(sex, stature, preset.build_sd())
     }
 
     /// A body of this stature (metres) and weight (kilograms).
@@ -668,5 +732,34 @@ mod tests {
             one_by_one = one_by_one.and_then(|body| body.with_trait(name, *value));
         }
         assert_eq!(one_by_one.unwrap_err().code(), "folded", "refused on the way, at a body the rest of the traits would have mended");
+    }
+
+    #[test]
+    fn default_human_build_is_leaner_and_valid_across_every_stature() {
+        assert_eq!(BuildPreset::parse("default"), Some(BuildPreset::Lean));
+        assert_eq!(BuildPreset::parse("lean"), Some(BuildPreset::Lean));
+        assert_eq!(BuildPreset::parse("soldier"), Some(BuildPreset::Soldier));
+        assert_eq!(BuildPreset::parse("mean_soldier"), Some(BuildPreset::Soldier));
+        assert_eq!(BuildPreset::parse("unknown"), None);
+        for sex in Sex::BOTH {
+            let soldier = Body::soldier(sex);
+            assert_eq!(soldier, Body::typical(sex));
+            let lean = Body::default_human(sex);
+            assert!((lean.stature() - soldier.stature()).abs() < 1e-12);
+            assert!(lean.weight() < soldier.weight() - 8.0, "{}: lean {} vs soldier {}", sex.name(), lean.weight(), soldier.weight());
+            let bmi = lean.weight() / (lean.stature() * lean.stature());
+            let (lo_bmi, hi_bmi) = match sex {
+                Sex::Male => (21.5, 24.0),
+                Sex::Female => (20.0, 22.5),
+            };
+            assert!((lo_bmi..=hi_bmi).contains(&bmi), "{}: lean BMI {bmi:.2} outside {lo_bmi}..={hi_bmi}", sex.name());
+            let [shortest, tallest] = ansur::statures(sex).map(|mm| mm / 1000.0);
+            for i in 0..=16 {
+                let st = shortest + (tallest - shortest) * i as f64 / 16.0;
+                for preset in [BuildPreset::Lean, BuildPreset::Soldier] {
+                    Body::with_preset(sex, st, preset).unwrap_or_else(|e| panic!("{} {st:.3} {preset:?}: {e}", sex.name()));
+                }
+            }
+        }
     }
 }

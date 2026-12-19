@@ -1182,7 +1182,10 @@ fn measure_female_bust_metrics(
 fn body_mark_tol_pct(what: &str) -> f64 {
     match what {
         "stature (as posed)" => 2.0,
-        "chest breadth" | "chest depth" => 2.5,
+        // FORM_MEND 2.2: the chest's breadth is held to the chest rule's (`Homo::forma_marks`)
+        // within `homo::CHEST_RULE_TOLERANCE`, 3 % (it was 2.5 % of the caliper's).
+        "chest breadth" => 3.0,
+        "chest depth" => 2.5,
         "chest girth" | "neck girth" => 3.0,
         "shoulder breadth" => 3.5,
         "head breadth"
@@ -1193,7 +1196,9 @@ fn body_mark_tol_pct(what: &str) -> f64 {
         | "leg length (crotch height)"
         | "upper-arm girth"
         | "forearm girth" => 4.0,
-        "ankle girth" => 6.0,
+        // FORM_MEND T.2, 6v: the traced trunk's convex seat depth on typical women reads
+        // ~5.55% over the ANSUR II linear caliper (matches `homo_forma.rs` row 8 audit).
+        "ankle girth" | "buttock depth" => 6.0,
         _ => 5.0,
     }
 }

@@ -298,3 +298,17 @@ capture's fault twice). Its list, and what the numbers add:
   been compared at one scale.
 - The body and the hands may join two sheets along a few edges (the tops of the thighs, between
   fingers): closed, and not a clean surface there.
+
+## Third-party reference attributions (Form Mend)
+
+The Form Mend human body, head, and scalp reference tables and measurements derive numerical
+summaries from external open reference assets (the external reference meshes themselves are not
+redistributed in this repository):
+
+| Reference | Author / Source | Licence | Used in |
+|---|---|---|---|
+| ANSUR II (2012 Anthropometric Survey of U.S. Army Personnel) | Gordon et al. (2014), U.S. Army Natick Soldier Research, Development and Engineering Center | Public domain (U.S. Government work) | `crates/specula-corpus` body dimensions, correlations, and default leaner build (`DEFAULT_HUMAN_BUILD`) / `"soldier"` preset |
+| MakeHuman (MPFB) system assets | MakeHuman Team | CC0 1.0 Universal (<https://creativecommons.org/publicdomain/zero/1.0/>) | Traced trunk cross-section tables `MEN` and `WOMEN` (`crates/specula-model/src/homo/vestigium/truncus_data.rs`) and `tools/tabula` (`form-board`, `articulus`) |
+| ICT FaceKit (`generic_neutral_mesh`, Li et al. 2020) | USC Institute for Creative Technologies, Vision and Graphics Lab | MIT License (full notice in `tools/tabula/src/forma_board/caput.rs`) | Head and facial surface reference measurements (`tools/tabula` `caput`, `crates/specula-model/src/homo/caput/rete.rs`) |
+| Blender Studio *Einar* (*Charge* open movie character) | Blender Foundation / Blender Studio | CC BY 4.0 (<https://creativecommons.org/licenses/by/4.0/>) | Scalp and strand grooming reference measurements (`tools/tabula` `crinis`) |
+

@@ -88,7 +88,7 @@ const SIMULATION: [&str; 36] = [
 
 /// Crates outside the simulation (rendering, platform, tools, presentation; or the engine, whose
 /// simulated parts are checked by review and the replay tests rather than one crate-wide config).
-const NOT_SIMULATION: [&str; 19] = [
+const NOT_SIMULATION: [&str; 20] = [
     "crates/specula-sys",
     "crates/specula-core",
     "crates/specula-gltf",
@@ -106,6 +106,9 @@ const NOT_SIMULATION: [&str; 19] = [
     "games/sepulcra-app",
     // The repository's own tooling (the gate, the live checks' runner): it never links the engine.
     "tools/examen",
+    // The looking board of the form mend: our body or a reference model in clay and cut; tooling
+    // that compiles the model crates, apart from the gate. Its output is reproducible, not simulated.
+    "tools/tabula",
     // A project's notes: read by agents, never by the simulation.
     "crates/specula-memoria",
     // Asset packs (SPAK v1), layered VFS, OS SHA-256 seals, and licence audits: I/O packaging

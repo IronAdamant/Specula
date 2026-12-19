@@ -215,6 +215,7 @@ fn takes(kind: Kind) -> String {
     match kind {
         Kind::Num => String::new(),
         Kind::Choice(list) => format!(" ({})", list.join(" | ")),
+        Kind::NumOrChoice(list) => format!(" (number | {})", list.join(" | ")),
         Kind::Obj(fields) | Kind::Objs(fields) => format!(" {{{}}}", fields.iter().map(|f| f.name).collect::<Vec<_>>().join(", ")),
         other => format!(" ({})", other.word()),
     }
@@ -246,6 +247,7 @@ fn one(kind: &str, name: &str, fields: &[Field]) -> Json {
         let what = match f.kind {
             Kind::Num => "number".to_owned(),
             Kind::Choice(list) => format!("one of: {}", list.join(", ")),
+            Kind::NumOrChoice(list) => format!("number or one of: {}", list.join(", ")),
             Kind::Obj(sub) | Kind::Objs(sub) => format!("{} with: {}", f.kind.word(), sub.iter().map(|s| format!("{}{}{}", s.name, takes(s.kind), if s.required { " (required)" } else { "" })).collect::<Vec<_>>().join(", ")),
             other => other.word().to_owned(),
         };
