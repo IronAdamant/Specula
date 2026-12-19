@@ -18,7 +18,7 @@ use specula_core::Json;
 
 use crate::cli::Args;
 use crate::native::mcp::{exe_path, ProcEngine};
-use crate::run::{root, target_dir};
+use crate::run::{absolute_path, root, target_dir};
 
 pub const WORLD: &str = "m4_exit";
 pub const PROPS_ROOT: &str = "/props/graveyard";
@@ -219,7 +219,8 @@ pub fn main(mut args: Args) -> i32 {
         let seed = args.number("--seed", 7)?;
         let adapter = args.value("--adapter")?.unwrap_or_else(|| "integrated".to_owned());
         let size = args.value("--size")?.unwrap_or_else(|| "1600x900".to_owned());
-        let out = args.value("--out")?.map(PathBuf::from).unwrap_or_else(|| target_dir().join("m4-exit"));
+        let raw_out = args.value("--out")?.map(PathBuf::from).unwrap_or_else(|| target_dir().join("m4-exit"));
+        let out = absolute_path(&raw_out);
         let exe = args.value("--exe")?.map(PathBuf::from).unwrap_or_else(|| exe_path("sepulcra", true));
         args.done()?;
         Ok((list, review, after, headless, port, seed, adapter, size, out, exe))

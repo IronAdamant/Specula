@@ -24,16 +24,46 @@ use crate::run::root;
 
 const SAVE_AT: u64 = 600;
 const RUN_TICKS: u64 = 900;
+/// Bounded per-call step batch matching `specula::game::STEPS_AT_MOST` (`8 * 64 = 512`), plus
+/// explicit draining if the engine ever returns `queued > 0`.
+const STEP_BATCH: u64 = 512;
 const CHAIN: usize = 6;
 const STRESS: usize = 10_000;
 
 fn step_ticks(m: &mut Mcp, mut n: u64) -> Result<(), String> {
     while n > 0 {
-        let k = n.min(18_000);
-        m.json("time_control", Json::obj([("action", Json::from("step")), ("ticks", Json::Num(k as f64))]))?;
+        let k = n.min(STEP_BATCH);
+        let ans = m.json("time_control", Json::obj([("action", Json::from("step")), ("ticks", Json::Num(k as f64))]))?;
+        let queued = ans.get("queued").and_then(Json::as_u64).unwrap_or(0);
+        if queued > 0 {
+            let cur = ans.get("tick").and_then(Json::as_u64).unwrap_or(0);
+            let target = cur + queued;
+            let reached = wait_for(Duration::from_secs(120), || {
+                let info = m.json("time_control", Json::obj([("action", Json::from("info"))]))?;
+                let now = info.get("tick").and_then(Json::as_u64).unwrap_or(0);
+                Ok((now >= target).then_some(now))
+            })?;
+            if reached.is_none() {
+                return Err(format!("time_control step did not reach tick {target} within 120 s"));
+            }
+        }
         n -= k;
     }
     Ok(())
+}
+
+fn save_has_subsystem(saved: &Json, name: &str) -> bool {
+    saved
+        .get("subsystems")
+        .and_then(Json::as_object)
+        .is_some_and(|obj| obj.iter().any(|(k, v)| k == name && v.as_str().is_some_and(|s| !s.is_empty())))
+}
+
+fn save_has_section(saved: &Json, name: &str) -> bool {
+    saved
+        .get("sections")
+        .and_then(Json::as_object)
+        .is_some_and(|obj| obj.iter().any(|(k, v)| k == name && v.as_u64().is_some_and(|n| n > 0)))
 }
 
 fn wait_for<T>(timeout: Duration, mut probe: impl FnMut() -> Result<Option<T>, String>) -> Result<Option<T>, String> {
@@ -597,17 +627,9 @@ pub fn save_check(cx: &mut Cx) -> Result<String, String> {
             )?;
             t.check(saved.get("tick").and_then(Json::as_u64) == Some(tick), "save is at the current tick");
             for name in ["sim", "physics", "logic", "nav", "lex_live"] {
-                let has = saved
-                    .get("subsystems")
-                    .and_then(Json::as_array)
-                    .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some(name)));
-                t.check(has, format!("save covers subsystem {name}"));
+                t.check(save_has_subsystem(&saved, name), format!("save covers subsystem {name}"));
             }
-            let has_nav = saved
-                .get("sections")
-                .and_then(Json::as_array)
-                .is_some_and(|arr| arr.iter().any(|x| x.as_str() == Some("nav")));
-            t.check(has_nav, "save has a nav section");
+            t.check(save_has_section(&saved, "nav"), "save has a nav section");
             let live_a = at(&a.json("lex_live", Json::obj([("action", Json::from("status")), ("set", Json::from("save_live"))]))?, "runs.0")
                 .cloned()
                 .unwrap_or(Json::Null);
@@ -915,5 +937,36 @@ mod tests {
         let (_, _, secs2) = sections_of(&rebuilt).unwrap();
         assert_eq!(secs2[0].1.len(), 1 << 20);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_write_checks_parse_subsystems_and_sections_objects() {
+        let saved = Json::obj([
+            (
+                "subsystems",
+                Json::obj([
+                    ("sim", Json::from("0123456789abcdef")),
+                    ("physics", Json::from("fedcba9876543210")),
+                    ("logic", Json::from("0011223344556677")),
+                    ("nav", Json::from("8899aabbccddeeff")),
+                    ("lex_live", Json::from("deadbeefcafebabe")),
+                ]),
+            ),
+            (
+                "sections",
+                Json::obj([
+                    ("world", Json::Num(4096.0)),
+                    ("nav", Json::Num(512.0)),
+                    ("empty", Json::Num(0.0)),
+                ]),
+            ),
+        ]);
+        for name in ["sim", "physics", "logic", "nav", "lex_live"] {
+            assert!(save_has_subsystem(&saved, name), "missing subsystem {name}");
+        }
+        assert!(!save_has_subsystem(&saved, "missing"));
+        assert!(save_has_section(&saved, "nav"));
+        assert!(!save_has_section(&saved, "empty"));
+        assert!(!save_has_section(&saved, "missing"));
     }
 }

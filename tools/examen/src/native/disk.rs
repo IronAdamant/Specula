@@ -3,6 +3,7 @@
 //! `docs/design/PROJECT_DATA.md`), ported from `scripts/disk_check.py`.
 
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;

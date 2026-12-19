@@ -586,6 +586,12 @@ fn str_set(v: Option<&Json>) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+fn obj_keys(v: Option<&Json>) -> BTreeSet<String> {
+    v.and_then(Json::as_object)
+        .map(|pairs| pairs.iter().map(|(k, _)| k.clone()).collect())
+        .unwrap_or_default()
+}
+
 fn json_contains_enabled_true_only(v: &Json) -> bool {
     let mut saw_true = false;
     let mut saw_false = false;
@@ -685,10 +691,10 @@ pub fn studio_check(cx: &mut Cx) -> Result<String, String> {
             .cloned()
             .unwrap_or_else(empty_obj);
 
-        // 1. The stage
+        // 1. The stage (`studio_stage` returns `rigs` and `shots` as keyed JSON objects)
         tally.cx.say("the stage");
         let stage = m.json("studio_stage", empty_obj())?;
-        let rigs = str_set(stage.get("rigs"));
+        let rigs = obj_keys(stage.get("rigs"));
         let expected_rigs: BTreeSet<String> = ["neutral", "game", "worst"]
             .into_iter()
             .map(str::to_owned)
@@ -697,7 +703,7 @@ pub fn studio_check(cx: &mut Cx) -> Result<String, String> {
             rigs == expected_rigs,
             "three light rigs (neutral, game, worst)",
         );
-        let shots = str_set(stage.get("shots"));
+        let shots = obj_keys(stage.get("shots"));
         let expected_shots: BTreeSet<String> = ["close_up", "gameplay", "worst_light", "phone", "igpu"]
             .into_iter()
             .map(str::to_owned)
@@ -1637,5 +1643,34 @@ mod tests {
         assert!(!json_contains_enabled_true_only(&mixed));
         let off = Json::obj([("enabled", Json::Bool(false))]);
         assert!(!json_contains_enabled_true_only(&off));
+    }
+
+    #[test]
+    fn obj_keys_matches_studio_stage_rigs_and_shots_objects() {
+        let stage = Json::obj([
+            (
+                "rigs",
+                Json::obj([
+                    ("neutral", empty_obj()),
+                    ("game", empty_obj()),
+                    ("worst", empty_obj()),
+                ]),
+            ),
+            (
+                "shots",
+                Json::obj([
+                    ("close_up", Json::from("desc")),
+                    ("gameplay", Json::from("desc")),
+                    ("worst_light", Json::from("desc")),
+                    ("phone", Json::from("desc")),
+                    ("igpu", Json::from("desc")),
+                ]),
+            ),
+        ]);
+        let expected_rigs: BTreeSet<String> = ["neutral", "game", "worst"].into_iter().map(str::to_owned).collect();
+        let expected_shots: BTreeSet<String> = ["close_up", "gameplay", "worst_light", "phone", "igpu"].into_iter().map(str::to_owned).collect();
+        assert_eq!(obj_keys(stage.get("rigs")), expected_rigs);
+        assert_eq!(obj_keys(stage.get("shots")), expected_shots);
+        assert!(obj_keys(Some(&Json::arr([Json::from("neutral")]))).is_empty());
     }
 }

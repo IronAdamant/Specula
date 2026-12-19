@@ -21,7 +21,23 @@ use specula_sys::job::{JobLimits, JobObject};
 
 use crate::cli::Args;
 use crate::native::at;
-use crate::run::{root, said, stop_tree, target_dir};
+use crate::run::{absolute_path, root, said, stop_with_job, target_dir};
+
+const USAGE: &str = "\
+usage: examen release-check [--out DIR] [--port 7790] [--gpu] [--no-build] [--release] [--help]
+
+Release pre-flight: runs Sepulcra controller-only and 800p Steam Deck checks; with --gpu, also
+validates perf.example.toml budgets under live Map 2 combat, sustained >= 30 fps pacing,
+1280x800 captures, and explicit hardware-adapter honesty in release-check.json.
+
+Flags:
+  --out DIR     Output directory for captures, logs, settings, and release-check.json.
+  --port P      Loopback port for the Sepulcra window in --gpu mode (default: 7790).
+  --gpu         Launch a 1280x800 Sepulcra window and measure live pacing, UI checks, and budgets.
+  --no-build    Use already-built specula and sepulcra binaries without invoking cargo build.
+  --release     Run release-profile binaries instead of debug-profile binaries.
+  -h, --help    Show this usage text and exit 0.
+";
 
 const COMMAND_LIMIT: Duration = Duration::from_secs(300);
 const START_LIMIT: Duration = Duration::from_secs(90);
@@ -120,14 +136,18 @@ pub fn evaluate_release(inp: &ReleaseInputs) -> ReleaseVerdict {
     }
 }
 
-pub fn parse_args(mut args: Args) -> Result<ShipConfig, String> {
-    let out = args.value("--out")?.map(PathBuf::from).unwrap_or_else(|| target_dir().join("release-check"));
+pub fn parse_args(mut args: Args) -> Result<Option<ShipConfig>, String> {
+    if args.flag("--help") || args.flag("-h") {
+        return Ok(None);
+    }
+    let raw_out = args.value("--out")?.map(PathBuf::from).unwrap_or_else(|| target_dir().join("release-check"));
+    let out = absolute_path(&raw_out);
     let port = args.number("--port", 7790)?;
     let gpu = args.flag("--gpu");
     let no_build = args.flag("--no-build");
     let release = args.flag("--release");
     args.done()?;
-    Ok(ShipConfig { out, port, gpu, no_build, release })
+    Ok(Some(ShipConfig { out, port, gpu, no_build, release }))
 }
 
 /// Computes the smallest physical font size in Sepulcra's `theme.json` at Steam Deck 1280x800 (1.15x).
@@ -151,14 +171,14 @@ fn sepulcra_min_deck_font_px() -> Result<f64, String> {
 
 struct ManagedWindow {
     child: Child,
-    _job: Option<JobObject>,
+    job: Option<JobObject>,
     port: u64,
     log: PathBuf,
 }
 
 impl Drop for ManagedWindow {
     fn drop(&mut self) {
-        stop_tree(&mut self.child);
+        stop_with_job(&mut self.child, self.job.as_ref());
     }
 }
 
@@ -186,7 +206,7 @@ fn stop_window(specula_exe: &Path, cwd: &Path, settings: &str, mut win: ManagedW
         match win.child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if began.elapsed() > STOP_LIMIT => {
-                stop_tree(&mut win.child);
+                stop_with_job(&mut win.child, win.job.as_ref());
                 return Err("sepulcra window hung on shutdown".to_owned());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
@@ -265,12 +285,12 @@ fn run_gpu_preflight(cfg: &ShipConfig) -> Result<(ReleaseInputs, Vec<String>, Js
             return Err(format!("sepulcra exited before listening ({st})"));
         }
         if began.elapsed() > START_LIMIT {
-            stop_tree(&mut child);
+            stop_with_job(&mut child, job.as_ref());
             return Err("sepulcra did not listen within 90 s".to_owned());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let win = ManagedWindow { child, _job: job, port: cfg.port, log };
+    let win = ManagedWindow { child, job, port: cfg.port, log };
 
     struct GpuSample {
         adapter_name: Option<String>,
@@ -353,8 +373,12 @@ fn run_gpu_preflight(cfg: &ShipConfig) -> Result<(ReleaseInputs, Vec<String>, Js
 }
 
 pub fn main(args: Args) -> i32 {
-    let cfg = match parse_args(args) {
-        Ok(c) => c,
+    let mut cfg = match parse_args(args) {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            print!("{USAGE}");
+            return 0;
+        }
         Err(e) => {
             println!("release-check: {e}");
             return 2;
@@ -364,6 +388,7 @@ pub fn main(args: Args) -> i32 {
         println!("release-check: cannot create {}: {e}", cfg.out.display());
         return 1;
     }
+    cfg.out = absolute_path(&cfg.out);
 
     // 1. Build binaries if requested & GPU mode is enabled.
     if cfg.gpu && !cfg.no_build {
@@ -517,5 +542,23 @@ mod tests {
         inp.adapter_kind = Some("Integrated".into());
         let v = evaluate_release(&inp);
         assert!(v.pass && v.reference_igpu_verified && v.hardware_caveat.is_none());
+    }
+
+    #[test]
+    fn parse_args_handles_help_and_absolutizes_relative_out() {
+        assert_eq!(parse_args(Args::new(vec!["--help".into()])), Ok(None));
+        assert_eq!(parse_args(Args::new(vec!["-h".into()])), Ok(None));
+        let cfg = parse_args(Args::new(vec![
+            "--gpu".into(),
+            "--no-build".into(),
+            "--release".into(),
+            "--out".into(),
+            "target/ship-rel-test".into(),
+        ]))
+        .unwrap()
+        .expect("not help");
+        assert!(cfg.gpu && cfg.no_build && cfg.release);
+        assert!(cfg.out.is_absolute(), "relative --out must be absolutized: {}", cfg.out.display());
+        assert!(cfg.out.ends_with(Path::new("target").join("ship-rel-test")));
     }
 }

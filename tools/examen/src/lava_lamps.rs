@@ -9,7 +9,7 @@
 //! cargo run -p specula-examen -- lava-lamps [--port 7471] [--out DIR] [--no-build] [--plain]
 //! ```
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use specula_core::Json;
 
@@ -364,7 +364,7 @@ pub fn build(m: &mut Mcp, plain: bool) -> Result<(), String> {
 pub fn main(mut args: Args) -> i32 {
     let parsed = (|| -> Result<_, String> {
         let port = args.number("--port", 7471)?;
-        let out = args.value("--out")?.map(PathBuf::from);
+        let out = args.value("--out")?.map(|p| crate::run::absolute_path(Path::new(&p)));
         let no_build = args.flag("--no-build");
         let plain = args.flag("--plain");
         args.done()?;

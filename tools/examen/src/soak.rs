@@ -17,7 +17,26 @@ use specula_sys::job::{JobLimits, JobObject};
 
 use crate::cli::Args;
 use crate::native::at;
-use crate::run::{root, said, stop_tree, target_dir};
+use crate::run::{absolute_path, root, said, stop_with_job, target_dir};
+
+const USAGE: &str = "\
+usage: examen soak [--tier short|long] [--ticks 3000] [--minutes 60] [--out DIR] [--port 7780]
+                   [--no-build] [--release] [--help]
+
+Automated stability and leak soak: drives headless Sepulcra across all three campaign maps
+(build/upgrade/sell churn, waves, Save v4 deterministic reload checks, and restarts) plus a
+module-backed project soak, measuring post-warmup heap slope and writing soak-report.json.
+
+Flags:
+  --tier short|long  Soak tier (default: short).
+  --ticks N          Ticks per campaign map, minimum 300 (default: 3000).
+  --minutes N        Duration budget in minutes for --tier long (default: 60 for long, 0 for short).
+  --out DIR          Output directory for logs, settings, saves, and soak-report.json.
+  --port P           Base loopback port for Sepulcra; module soak uses P+1 (default: 7780).
+  --no-build         Use already-built specula and sepulcra binaries without invoking cargo build.
+  --release          Run release-profile binaries instead of debug-profile binaries.
+  -h, --help         Show this usage text and exit 0.
+";
 
 const COMMAND_LIMIT: Duration = Duration::from_secs(300);
 const START_LIMIT: Duration = Duration::from_secs(90);
@@ -113,7 +132,10 @@ fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
-pub fn parse_args(mut args: Args) -> Result<SoakConfig, String> {
+pub fn parse_args(mut args: Args) -> Result<Option<SoakConfig>, String> {
+    if args.flag("--help") || args.flag("-h") {
+        return Ok(None);
+    }
     let tier = match args.value("--tier")?.as_deref().unwrap_or("short") {
         "short" => Tier::Short,
         "long" => Tier::Long,
@@ -124,24 +146,25 @@ pub fn parse_args(mut args: Args) -> Result<SoakConfig, String> {
         return Err("--ticks must be at least 300".to_owned());
     }
     let minutes = args.number("--minutes", if tier == Tier::Long { 60 } else { 0 })?;
-    let out = args.value("--out")?.map(PathBuf::from).unwrap_or_else(|| target_dir().join("soak"));
+    let raw_out = args.value("--out")?.map(PathBuf::from).unwrap_or_else(|| target_dir().join("soak"));
+    let out = absolute_path(&raw_out);
     let port = args.number("--port", 7780)?;
     let no_build = args.flag("--no-build");
     let release = args.flag("--release");
     args.done()?;
-    Ok(SoakConfig { tier, ticks_per_map, minutes, out, port, no_build, release })
+    Ok(Some(SoakConfig { tier, ticks_per_map, minutes, out, port, no_build, release }))
 }
 
 struct ManagedProc {
     child: Child,
-    _job: Option<JobObject>,
+    job: Option<JobObject>,
     port: u64,
     log: PathBuf,
 }
 
 impl Drop for ManagedProc {
     fn drop(&mut self) {
-        stop_tree(&mut self.child);
+        stop_with_job(&mut self.child, self.job.as_ref());
     }
 }
 
@@ -225,14 +248,14 @@ impl Harness {
         let began = Instant::now();
         loop {
             if TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
-                return Ok(ManagedProc { child, _job: job, port, log });
+                return Ok(ManagedProc { child, job, port, log });
             }
             if let Ok(Some(status)) = child.try_wait() {
                 let tail = std::fs::read_to_string(&log).unwrap_or_default();
                 return Err(format!("{} exited before listening ({status}): {}", exe.display(), tail.chars().rev().take(400).collect::<String>().chars().rev().collect::<String>()));
             }
             if began.elapsed() > START_LIMIT {
-                stop_tree(&mut child);
+                stop_with_job(&mut child, job.as_ref());
                 return Err(format!("{} did not listen on port {port} within {} s ({})", exe.display(), START_LIMIT.as_secs(), log.display()));
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -251,7 +274,7 @@ impl Harness {
                 Ok(Some(st)) if st.success() => return Ok(()),
                 Ok(Some(st)) => return Err(format!("process on port {} exited with {st} ({})", proc.port, proc.log.display())),
                 Ok(None) if began.elapsed() > STOP_LIMIT => {
-                    stop_tree(&mut proc.child);
+                    stop_with_job(&mut proc.child, proc.job.as_ref());
                     return Err(format!("process on port {} hung on shutdown ({})", proc.port, proc.log.display()));
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(50)),
@@ -517,7 +540,11 @@ fn ensure_binaries(release: bool) -> Result<(), String> {
 
 pub fn main(args: Args) -> i32 {
     let cfg = match parse_args(args) {
-        Ok(c) => c,
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            print!("{USAGE}");
+            return 0;
+        }
         Err(e) => {
             println!("soak: {e}");
             return 2;
@@ -527,13 +554,14 @@ pub fn main(args: Args) -> i32 {
         println!("soak: cannot create {}: {e}", cfg.out.display());
         return 1;
     }
+    let out = absolute_path(&cfg.out);
     if !cfg.no_build {
         if let Err(e) = ensure_binaries(cfg.release) {
             println!("soak: {e}");
             return 1;
         }
     }
-    let h = Harness::new(&cfg.out, cfg.release);
+    let h = Harness::new(&out, cfg.release);
     if !h.specula_exe.is_file() || !h.sepulcra_exe.is_file() {
         println!("soak: missing binaries ({} or {}); build them or omit --no-build", h.specula_exe.display(), h.sepulcra_exe.display());
         return 1;
@@ -664,12 +692,25 @@ mod tests {
     }
 
     #[test]
-    fn parse_args_checks_tiers_and_bounds() {
-        let a = Args::new(vec!["--tier".into(), "short".into(), "--ticks".into(), "3000".into(), "--no-build".into()]);
-        let cfg = parse_args(a).unwrap();
+    fn parse_args_checks_tiers_bounds_help_and_absolutizes_out() {
+        assert_eq!(parse_args(Args::new(vec!["--help".into()])), Ok(None));
+        assert_eq!(parse_args(Args::new(vec!["-h".into()])), Ok(None));
+
+        let a = Args::new(vec![
+            "--tier".into(),
+            "short".into(),
+            "--ticks".into(),
+            "3000".into(),
+            "--no-build".into(),
+            "--out".into(),
+            "target/soak-rel-test".into(),
+        ]);
+        let cfg = parse_args(a).unwrap().expect("not help");
         assert_eq!(cfg.tier, Tier::Short);
         assert_eq!(cfg.ticks_per_map, 3000);
         assert!(cfg.no_build);
+        assert!(cfg.out.is_absolute(), "relative --out must be absolutized: {}", cfg.out.display());
+        assert!(cfg.out.ends_with(Path::new("target").join("soak-rel-test")));
 
         let bad_tier = Args::new(vec!["--tier".into(), "forever".into()]);
         assert!(parse_args(bad_tier).is_err());

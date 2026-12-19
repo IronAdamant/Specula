@@ -577,7 +577,7 @@ pub fn main(mut args: Args) -> i32 {
             slow_workers_ms: args.number("--slow-workers-ms", 30)?,
             package: args.value("--package")?.unwrap_or_else(|| "specula".to_owned()),
             no_gpu: args.flag("--no-gpu"),
-            out: args.value("--out")?.map_or_else(|| target_dir().join("gate"), PathBuf::from),
+            out: crate::run::absolute_path(&args.value("--out")?.map_or_else(|| target_dir().join("gate"), PathBuf::from)),
         };
         let only = args.list("--only")?;
         let all = args.flag("--all");

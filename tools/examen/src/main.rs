@@ -107,7 +107,7 @@ examen: the repository's own tooling
       pacing, 1280x800 captures, and explicit hardware-adapter honesty in release-check.json.
 
   examen shaders [--check] [--dry-run] [--msl-check] [--external-val] [--out DIR]
-      Compiles all 58 .vert.spesh/.frag.spesh stages under crates/specula-gpu/shaders/ to SPIR-V
+      Compiles all 60 .vert.spesh/.frag.spesh stages under crates/specula-gpu/shaders/ to SPIR-V
       1.6 + MSL 3.x, runs structural SPIR-V and Intel RaptorLake guards, and writes .spv outputs
       when changed. --check verifies bit-for-bit .spv sync and no legacy GLSL/.sh files remain;
       --dry-run validates without modifying committed .spv files; --external-val runs spirv-val.

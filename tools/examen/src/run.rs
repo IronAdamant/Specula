@@ -24,6 +24,17 @@ pub fn target_dir() -> PathBuf {
     }
 }
 
+/// Resolves `path` against the current working directory when it is relative, without requiring
+/// it to exist yet or introducing Windows `\\?\` verbatim prefixes.
+pub fn absolute_path(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::path::absolute(path)
+        .or_else(|_| std::env::current_dir().map(|cwd| cwd.join(path)))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
 fn command(cmd: &[String], cwd: &Path, env: &[(&str, String)]) -> Command {
     let mut c = Command::new(&cmd[0]);
     c.args(&cmd[1..]).current_dir(cwd).stdin(Stdio::null());
@@ -40,14 +51,54 @@ fn command(cmd: &[String], cwd: &Path, env: &[(&str, String)]) -> Command {
 }
 
 /// Stops a process that outlived its limit, with what it started (by its own process id:
-/// nothing else on the machine is touched).
+/// nothing else on the machine is touched). Returns immediately when `child` has already exited,
+/// and bounds the OS killer helper so a stalled `taskkill` can never hang shutdown.
 pub fn stop_tree(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
     let pid = child.id().to_string();
     #[cfg(windows)]
-    let stopped = Command::new("taskkill").args(["/T", "/F", "/PID", &pid]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let killer = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
     #[cfg(not(windows))]
-    let stopped = Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    if !stopped.is_ok_and(|s| s.success()) {
+    let killer = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut stopped = false;
+    if let Ok(mut k) = killer {
+        let killer_until = Instant::now() + Duration::from_secs(5);
+        loop {
+            match k.try_wait() {
+                Ok(Some(s)) => {
+                    stopped = s.success();
+                    break;
+                }
+                Ok(None) if Instant::now() >= killer_until => {
+                    let _ = k.kill();
+                    let _ = k.wait();
+                    break;
+                }
+                Ok(None) => {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        let _ = k.kill();
+                        let _ = k.wait();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    if !stopped {
         let _ = child.kill();
     }
     let until = Instant::now() + Duration::from_secs(30);
@@ -60,9 +111,13 @@ pub fn stop_tree(child: &mut Child) {
     let _ = child.kill();
 }
 
-/// Terminates a timed-out process tree via its [`JobObject`] when attached, falling back to
-/// [`stop_tree`] if no job was attached or the child did not exit promptly.
-fn stop_with_job(child: &mut Child, job: Option<&JobObject>) {
+/// Terminates a child process tree via its [`JobObject`] when attached, falling back to
+/// [`stop_tree`] if no job was attached or the child did not exit promptly. Returns immediately
+/// when `child` has already exited.
+pub fn stop_with_job(child: &mut Child, job: Option<&JobObject>) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
     if let Some(j) = job {
         if j.terminate(1).is_ok() {
             let until = Instant::now() + Duration::from_secs(5);
@@ -239,5 +294,30 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(45), "stopped, not waited for: {:?}", started.elapsed());
         assert!(said(&wait, &root(), Duration::from_secs(1)).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn absolute_path_resolves_relative_paths_and_keeps_absolute() {
+        let rel = Path::new("target/examen-rel-check");
+        let abs = absolute_path(rel);
+        assert!(abs.is_absolute(), "expected absolute path, got {}", abs.display());
+        assert!(abs.ends_with(Path::new("target").join("examen-rel-check")), "got {}", abs.display());
+        assert_eq!(absolute_path(&abs), abs);
+    }
+
+    #[test]
+    fn stop_tree_returns_immediately_for_exited_child() {
+        let exe = std::env::current_exe().expect("test binary path");
+        let mut child = Command::new(exe)
+            .args(["run::tests::the_waiter_waits_when_asked", "--exact"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn test binary");
+        let _ = child.wait();
+        let started = Instant::now();
+        stop_tree(&mut child);
+        assert!(started.elapsed() < Duration::from_secs(2), "stop_tree on exited child took {:?}", started.elapsed());
     }
 }

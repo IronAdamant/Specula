@@ -28,8 +28,71 @@ use std::time::Duration;
 use specula_core::Json;
 
 use crate::cli::Args;
-use crate::run::{root, said, target_dir};
+use crate::run::{absolute_path, root, said, target_dir};
 use crate::testlog::Exit;
+
+const USAGE: &str = "\
+usage: examen live [--out DIR] [--port 7720] [--only NAME,NAME] [--skip NAME,NAME]
+                   [--list] [--plan] [--no-build] [--help]
+
+Runs every native live check, one after the other, each on its own ports, writing per-check
+logs and report.json into --out.
+
+Flags:
+  --out DIR          Output directory for logs, check scratch data, and report.json.
+  --port P           Base loopback port; each check reserves 8 ports (default: 7720).
+  --only NAME,NAME   Run only the named check(s); unknown names fail immediately.
+  --skip NAME,NAME   Skip the named check(s).
+  --list             Print the selected check names and exit 0.
+  --plan             Print the port assignments and check names without running them.
+  --no-build         Use already-built binaries without invoking cargo build.
+  -h, --help         Show this usage text and exit 0.
+";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveConfig {
+    pub out: PathBuf,
+    pub port: u64,
+    pub only: Vec<String>,
+    pub skip: Vec<String>,
+    pub list: bool,
+    pub show_plan: bool,
+    pub no_build: bool,
+}
+
+pub fn parse_args(mut args: Args) -> Result<Option<LiveConfig>, String> {
+    if args.flag("--help") || args.flag("-h") {
+        return Ok(None);
+    }
+    let raw_out = args.value("--out")?.map_or_else(|| target_dir().join("live-checks"), PathBuf::from);
+    let out = absolute_path(&raw_out);
+    let port = args.number("--port", 7720)?;
+    let (only, skip) = (args.list("--only")?, args.list("--skip")?);
+    let (list, show_plan, no_build) = (args.flag("--list"), args.flag("--plan"), args.flag("--no-build"));
+    args.done()?;
+    Ok(Some(LiveConfig { out, port, only, skip, list, show_plan, no_build }))
+}
+
+/// Validates `--only` names against `all` (rejecting unknown names/typos) and applies `--skip`.
+fn select_checks(all: &[String], only: &[String], skip: &[String]) -> Result<Vec<String>, String> {
+    let unknown: Vec<&str> = only
+        .iter()
+        .filter(|name| !all.iter().any(|known| known == *name))
+        .map(String::as_str)
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown check name(s) in --only: {} (run `examen live --list` to see valid names)",
+            unknown.join(", ")
+        ));
+    }
+    let chosen = |n: &String, list: &[String]| list.iter().any(|x| x == n);
+    Ok(all
+        .iter()
+        .filter(|n| (only.is_empty() || chosen(n, only)) && !chosen(n, skip))
+        .cloned()
+        .collect())
+}
 
 /// What is built before anything runs (debug and release of the first; the example is a
 /// check's own engine, `model_stress`).
@@ -124,31 +187,33 @@ fn plan(all: &[String], names: &[String], first_port: u64) -> Vec<Planned> {
 }
 
 /// The runner. Returns the process's exit code: 0 when every check that ran passed.
-pub fn main(mut args: Args) -> i32 {
-    let parsed = (|| -> Result<_, String> {
-        let out = args.value("--out")?.map_or_else(|| target_dir().join("live-checks"), PathBuf::from);
-        let port = args.number("--port", 7720)?;
-        let (only, skip) = (args.list("--only")?, args.list("--skip")?);
-        let (list, show_plan, no_build) = (args.flag("--list"), args.flag("--plan"), args.flag("--no-build"));
-        args.done()?;
-        Ok((out, port, only, skip, list, show_plan, no_build))
-    })();
-    let (out, port, only, skip, list, show_plan, no_build) = match parsed {
-        Ok(p) => p,
+pub fn main(args: Args) -> i32 {
+    let cfg = match parse_args(args) {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            print!("{USAGE}");
+            return 0;
+        }
         Err(e) => {
             println!("{e}");
             return 2;
         }
     };
+    let LiveConfig { out, port, only, skip, list, show_plan, no_build } = cfg;
     let root = root();
     let all = everything();
-    let chosen = |n: &String, list: &[String]| list.iter().any(|x| x == n);
-    let names: Vec<String> = all.iter().filter(|n| (only.is_empty() || chosen(n, &only)) && !chosen(n, &skip)).cloned().collect();
+    let names = match select_checks(&all, &only, &skip) {
+        Ok(n) => n,
+        Err(e) => {
+            println!("{e}");
+            return 2;
+        }
+    };
     if list {
         println!("{}", names.join("\n"));
         return 0;
     }
-    let out = std::path::absolute(&out).unwrap_or(out);
+    let out = absolute_path(&out);
     let over = too_deep(&out.to_string_lossy(), cfg!(windows));
     if over > 0 {
         println!(
@@ -290,5 +355,38 @@ mod tests {
         let one = &all[all.len() / 2];
         let alone = plan(&all, std::slice::from_ref(one), 7720);
         assert_eq!(alone, p.iter().filter(|r| r.name == *one).cloned().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn parse_args_supports_help_and_absolutizes_out() {
+        assert_eq!(parse_args(Args::new(vec!["--help".into()])), Ok(None));
+        assert_eq!(parse_args(Args::new(vec!["-h".into()])), Ok(None));
+        let cfg = parse_args(Args::new(vec![
+            "--out".into(),
+            "target/live-rel-test".into(),
+            "--only".into(),
+            "save_roundtrip_check".into(),
+            "--no-build".into(),
+        ]))
+        .unwrap()
+        .expect("not help");
+        assert!(cfg.out.is_absolute(), "relative --out must be absolutized: {}", cfg.out.display());
+        assert!(cfg.out.ends_with(Path::new("target").join("live-rel-test")));
+        assert_eq!(cfg.only, vec!["save_roundtrip_check"]);
+        assert!(cfg.no_build);
+    }
+
+    #[test]
+    fn select_checks_rejects_unknown_only_names() {
+        let all = everything();
+        let valid = all[0].clone();
+        assert_eq!(select_checks(&all, std::slice::from_ref(&valid), &[]).unwrap(), vec![valid.clone()]);
+
+        let err = select_checks(&all, &["no_such_check_typo".to_owned()], &[]).unwrap_err();
+        assert!(err.contains("no_such_check_typo"), "{err}");
+        assert!(err.contains("--only"), "{err}");
+
+        let mixed_err = select_checks(&all, &[valid, "bad_one".to_owned()], &[]).unwrap_err();
+        assert!(mixed_err.contains("bad_one"), "{mixed_err}");
     }
 }
