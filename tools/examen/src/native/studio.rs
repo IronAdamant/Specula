@@ -549,6 +549,10 @@ fn copy_assets(dest: &Path) -> Result<(), String> {
     for name in ["recipes", "anims"] {
         copy_tree(&src.join(name), &dest.join(name))?;
     }
+    let characters = src.join("characters");
+    if characters.is_dir() {
+        copy_tree(&characters, &dest.join("characters"))?;
+    }
     let models = dest.join("models");
     std::fs::create_dir_all(&models).map_err(|e| format!("{}: {e}", models.display()))?;
     for name in ["style.json", "style.toml"] {
@@ -1672,5 +1676,21 @@ mod tests {
         assert_eq!(obj_keys(stage.get("rigs")), expected_rigs);
         assert_eq!(obj_keys(stage.get("shots")), expected_shots);
         assert!(obj_keys(Some(&Json::arr([Json::from("neutral")]))).is_empty());
+    }
+
+    #[test]
+    fn copy_assets_copies_characters_dna_when_present() {
+        let dest = std::env::temp_dir().join(format!("specula-studio-copy-{}", std::process::id()));
+        copy_assets(&dest).unwrap();
+        assert!(dest.join("recipes").is_dir());
+        assert!(dest.join("anims").is_dir());
+        if sepulcra_assets().join("characters").is_dir() {
+            assert!(dest.join("characters").is_dir(), "characters/ must be copied alongside recipes/ and anims/");
+            assert!(
+                dest.join("characters").join("oathbreaker.dna.json").is_file(),
+                "oathbreaker.dna.json must be copied for style_check DNA lock"
+            );
+        }
+        let _ = remove_tree(&dest);
     }
 }
