@@ -29,21 +29,33 @@ mod authority;
 mod balance;
 mod determinism;
 mod disk;
+mod eddraw;
+mod editor;
+mod edswarm;
 mod entity_refs;
 mod export;
+mod fidelity_t3;
 mod foliage;
 mod form;
+mod gallery_check;
 mod gi;
 mod gmods;
+mod gpuwork;
 mod grass;
+mod hash_fuzz;
 mod inputguard;
 mod joints;
 mod l10n;
 mod launch;
 mod lex;
 mod light;
+mod map1;
 mod mcp;
+mod model_gallery;
+mod model_stress;
+mod module_reload;
 mod nav;
+mod nav_sepulcra;
 mod physics;
 mod procgen;
 mod review;
@@ -272,6 +284,66 @@ pub const CHECKS: &[Check] = &[
         name: "terrain_height_check",
         about: "terrain heightfields: sculpting/layers, splatting, colliders, LOD seams, captures and determinism",
         run: terrain::terrain_check,
+    },
+    Check {
+        name: "editor_draw_check",
+        about: "editor drawing and terrain tools: sculpt/splat/paint/path drags, focus loss, human-vs-agent holds, stroke caps and undo",
+        run: eddraw::eddraw_check,
+    },
+    Check {
+        name: "editor_ui_check",
+        about: "editor UI end to end: F7 open/pause, gizmo drag/snap/undo, inspector redaction, F9 isolation, claims, perf captures and 100k-entity world",
+        run: editor::editor_check,
+    },
+    Check {
+        name: "editor_swarm_check",
+        about: "editor swarm workflow: Ask box task creation, sculptor rework/review, Swarm panel filters, claim map, paired perf captures and cleanup",
+        run: edswarm::edswarm_check,
+    },
+    Check {
+        name: "fidelity_tier3_check",
+        about: "fidelity tier 3 benchmark: procedural FX textures, studio framing, contact sheet and summary JSON under check output",
+        run: fidelity_t3::fidelity_t3_check,
+    },
+    Check {
+        name: "taste_gallery_check",
+        about: "taste gallery screen end to end: Oklab/contrast gaps, tile selection, right-click dislike, restart persistence and UI checks",
+        run: gallery_check::gallery_check,
+    },
+    Check {
+        name: "gpu_work_check",
+        about: "GPU culling/overdraw and streaming: cover pixel counts, see-through glass, 5k-cube world_load stall check and zero validation errors",
+        run: gpuwork::gpuwork_check,
+    },
+    Check {
+        name: "world_hash_fuzz_check",
+        about: "world_hash fuzz parity: cold 1-thread vs warm 4-thread jittered engines over generated and eval corpora with refusal and hash parity",
+        run: hash_fuzz::hash_fuzz_check,
+    },
+    Check {
+        name: "sepulcra_map1_check",
+        about: "Sepulcra map 1 layout and metrics: 33 props, gorge/cliff clearance, eye captures, frame metrics and Lex play run",
+        run: map1::map1_check,
+    },
+    Check {
+        name: "model_gallery_check",
+        about: "procedural model gallery: Sepulcra recipe tiers, twin/hidden/LOD checks, upload sharing and concurrent parked-capture shutdown",
+        run: model_gallery::model_gallery_check,
+    },
+    Check {
+        name: "model_stress_check",
+        about: "model_stress example engine: 500 spawns, perf_frame series, steady world_hash, quiet journal and clean shutdown",
+        run: model_stress::model_stress_check,
+    },
+    Check {
+        name: "module_reload_check",
+        about: "ambulo hot reload: builder proposal, prober unload freeze, generation 2 state retention, swap-during-build, concurrent rebuilds and restore",
+        run: module_reload::module_reload_check,
+    },
+    Check {
+        name: "nav_sepulcra_check",
+        about: "Sepulcra navigation mesh: play_map parsing, gorge fissure lane paths, pilgrim arrival, inline captures and clean shutdown",
+        run: nav_sepulcra::nav_sepulcra_check,
     },
 ];
 
@@ -1123,6 +1195,23 @@ mod tests {
             "terrain_height_check",
         ] {
             assert!(find(name).is_some(), "missing Batch 5 native check {name}");
+        }
+        // Batch 6 checks are all registered and addressable by `find`.
+        for name in [
+            "editor_draw_check",
+            "editor_ui_check",
+            "editor_swarm_check",
+            "fidelity_tier3_check",
+            "taste_gallery_check",
+            "gpu_work_check",
+            "world_hash_fuzz_check",
+            "sepulcra_map1_check",
+            "model_gallery_check",
+            "model_stress_check",
+            "module_reload_check",
+            "nav_sepulcra_check",
+        ] {
+            assert!(find(name).is_some(), "missing Batch 6 native check {name}");
         }
     }
 }

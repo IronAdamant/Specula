@@ -68,6 +68,11 @@ pub fn pointer_button(window: Outside, x: i32, y: i32, down: bool) -> bool {
     imp::pointer_button(window, x, y, down)
 }
 
+/// Queues a right mouse button press (`down`) or release at client pixel `(x, y)` in `window`.
+pub fn pointer_button_right(window: Outside, x: i32, y: i32, down: bool) -> bool {
+    imp::pointer_button_right(window, x, y, down)
+}
+
 /// Posts a complete left click (move, press, release) at client pixel `(x, y)` in `window`.
 /// Never moves the real pointer or takes focus.
 pub fn click(window: Outside, x: i32, y: i32) -> bool {
@@ -82,9 +87,29 @@ pub fn click(window: Outside, x: i32, y: i32) -> bool {
     pointer_button(window, x, y, false)
 }
 
+/// Posts a complete right click (move, press, release) at client pixel `(x, y)` in `window`.
+/// Never moves the real pointer or takes focus.
+pub fn right_click(window: Outside, x: i32, y: i32) -> bool {
+    if !pointer_move(window, x, y, false) {
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    if !pointer_button_right(window, x, y, true) {
+        return false;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    pointer_button_right(window, x, y, false)
+}
+
 /// Reads `window`'s title text (read-only; never focuses or raises the window).
 pub fn title(window: Outside) -> Result<String, String> {
     imp::title(window)
+}
+
+/// Posts a `WM_SETFOCUS` (`gained = true`) or `WM_KILLFOCUS` (`gained = false`) message directly
+/// to `window` without changing OS focus or taking the keyboard from the person at the machine.
+pub fn focus(window: Outside, gained: bool) -> bool {
+    imp::focus(window, gained)
 }
 
 /// The process whose window is in front and has the keyboard (`None`: no window has).
@@ -117,8 +142,14 @@ mod imp {
     pub fn pointer_button(_window: Outside, _x: i32, _y: i32, _down: bool) -> bool {
         false
     }
+    pub fn pointer_button_right(_window: Outside, _x: i32, _y: i32, _down: bool) -> bool {
+        false
+    }
     pub fn title(_window: Outside) -> Result<String, String> {
         Err("another process's window title cannot be read on this platform".to_owned())
+    }
+    pub fn focus(_window: Outside, _gained: bool) -> bool {
+        false
     }
     pub fn foreground_pid() -> Option<u32> {
         None
@@ -184,12 +215,16 @@ mod imp {
         fn DeleteDC(dc: Handle) -> i32;
     }
 
+    const WM_SETFOCUS: u32 = 0x0007;
+    const WM_KILLFOCUS: u32 = 0x0008;
     const WM_KEYDOWN: u32 = 0x0100;
     const WM_KEYUP: u32 = 0x0101;
     const WM_CHAR: u32 = 0x0102;
     const WM_MOUSEMOVE: u32 = 0x0200;
     const WM_LBUTTONDOWN: u32 = 0x0201;
     const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_RBUTTONDOWN: u32 = 0x0204;
+    const WM_RBUTTONUP: u32 = 0x0205;
     /// `PW_CLIENTONLY | PW_RENDERFULLCONTENT`: the client area, as a window that draws with the
     /// GPU presents it.
     const PRINT_CLIENT_AS_RENDERED: u32 = 3;
@@ -367,6 +402,15 @@ mod imp {
         unsafe { PostMessageW(window.0 as Hwnd, msg, wparam, point_lparam(x, y)) != 0 }
     }
 
+    pub fn pointer_button_right(window: Outside, x: i32, y: i32, down: bool) -> bool {
+        if window.0 == 0 {
+            return false;
+        }
+        let (msg, wparam) = if down { (WM_RBUTTONDOWN, 2usize) } else { (WM_RBUTTONUP, 0usize) };
+        // SAFETY: PostMessageW validates the handle and only queues the message on `window`.
+        unsafe { PostMessageW(window.0 as Hwnd, msg, wparam, point_lparam(x, y)) != 0 }
+    }
+
     pub fn title(window: Outside) -> Result<String, String> {
         if window.0 == 0 {
             return Err("the window is gone".to_owned());
@@ -379,6 +423,15 @@ mod imp {
             return Err("the window title could not be read".to_owned());
         }
         Ok(String::from_utf16_lossy(&buf[..n as usize]))
+    }
+
+    pub fn focus(window: Outside, gained: bool) -> bool {
+        if window.0 == 0 {
+            return false;
+        }
+        let msg = if gained { WM_SETFOCUS } else { WM_KILLFOCUS };
+        // SAFETY: PostMessageW validates the handle and only queues the message on `window`.
+        unsafe { PostMessageW(window.0 as Hwnd, msg, 0, 0) != 0 }
     }
 
     pub fn foreground_pid() -> Option<u32> {
@@ -406,7 +459,7 @@ mod tests {
         assert_eq!(window_of(u32::MAX), None);
         let gone = Outside(0);
         assert!(!key(gone, ENTER, true) && !key(gone, ESCAPE, false) && !character(gone, 'a'));
-        assert!(!pointer_move(gone, 1, 2, false) && !pointer_button(gone, 1, 2, true) && !click(gone, 1, 2));
+        assert!(!pointer_move(gone, 1, 2, false) && !pointer_button(gone, 1, 2, true) && !pointer_button_right(gone, 1, 2, true) && !click(gone, 1, 2) && !right_click(gone, 1, 2) && !focus(gone, false) && !focus(gone, true));
         assert!(shot(gone).is_err() && client_size(gone).is_err() && title(gone).is_err());
     }
 }
