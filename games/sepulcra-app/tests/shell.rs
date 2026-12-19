@@ -651,3 +651,45 @@ fn presses_refused_as_the_players_alone_are_counted_for_the_engine() {
     assert!(h.game.take_refused_presses() > 0, "an agent's press of a rebind button is counted");
     assert_eq!(h.ctx_call("play_settings", "{}").1.get("rebinding").and_then(Json::as_bool), Some(false), "and nothing listens");
 }
+
+#[test]
+fn map4_victory_resolves_to_map4_victory_beat_and_never_occludes_behind_modal() {
+    let Some(mut h) = Host::new(false, None, per_user()) else { return };
+    // Map 1..3 still resolve to ending_wardens_triumph; Map 4 resolves to dedicated map4_victory.
+    assert_eq!(h.game.victory_story_beat(), "ending_wardens_triumph");
+    let (err, j) = h.ctx_call("play_new", r#"{"seed": 42, "map": "map_4"}"#);
+    assert!(!err, "switch to map_4 failed: {j:?}");
+    assert_eq!(h.game.victory_story_beat(), "map4_victory", "Map 4 victory beat must resolve to map4_victory, not Map 3's Volcanic Rift beat");
+
+    // Triggering Map 4's resolved victory beat queues Sunken Ossuary lines (not Volcanic Rift).
+    let beat = h.game.victory_story_beat().to_owned();
+    assert!(h.game.trigger_story_beat(&beat), "map4_victory story beat must load and trigger");
+    h.frame(&[], None, false);
+    let sub = h.state_str("subtitle_text").expect("map4_victory subtitle populated");
+    assert!(sub.contains("Sunken Ossuary") || sub.contains("Ossuary Archon"), "expected Map 4 Ossuary text, got: {sub}");
+    assert!(!sub.contains("Volcanic Rift") && !sub.contains("basalt"), "must not play Map 3 Volcanic Rift text on Map 4: {sub}");
+
+    // While the victory modal is visible, subtitles must NOT render trapped/occluded behind it.
+    {
+        let g = h.game.ui(UiPick::Live).unwrap();
+        assert!(g.ui.is_visible("subtitles"), "subtitles visible when no result modal covers them");
+        g.ui.show("victory").unwrap();
+    }
+    h.frame(&[], None, false);
+    {
+        let g = h.game.ui(UiPick::Live).unwrap();
+        assert!(g.ui.is_visible("victory"), "victory modal visible");
+        assert!(!g.ui.is_visible("subtitles"), "subtitles must be suppressed while victory modal is open so text is never occluded behind it");
+    }
+    // Dismissing the victory modal ("Look at the slab") reveals the unobstructed epilogue subtitle.
+    {
+        let g = h.game.ui(UiPick::Live).unwrap();
+        g.ui.hide("victory").unwrap();
+    }
+    h.frame(&[], None, false);
+    {
+        let g = h.game.ui(UiPick::Live).unwrap();
+        assert!(!g.ui.is_visible("victory"));
+        assert!(g.ui.is_visible("subtitles"), "dismissing victory modal reveals unobstructed epilogue subtitle");
+    }
+}

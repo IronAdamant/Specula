@@ -1687,7 +1687,8 @@ impl Game for SepulcraGame {
         if events.iter().any(|e| matches!(e, Event::Won)) {
             self.cutscene.victory(ctx.windowed);
             if ctx.windowed {
-                self.trigger_story_beat("ending_wardens_triumph");
+                let beat = self.victory_story_beat().to_owned();
+                self.trigger_story_beat(&beat);
             }
         }
         // The rotating autosave as a wave starts (the save holds this tick, wave and all).

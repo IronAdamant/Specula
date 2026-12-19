@@ -304,6 +304,31 @@
           "manner": "warm"
         }
       ],
+      "next": "map4_victory"
+    },
+    "map4_victory": {
+      "speaker": "warden_elder",
+      "title": { "key": "story.sepulcra_campaign.map4_victory.title", "text": "The Ossuary Quiets" },
+      "on_enter": [
+        { "music_mood": "victory" }
+      ],
+      "lines": [
+        {
+          "key": "story.sepulcra_campaign.map4_victory.01",
+          "text": "The Ossuary Archon's frozen ward shatters, and the Sunken Ossuary falls silent beneath the carved stones.",
+          "manner": "happy"
+        },
+        {
+          "key": "story.sepulcra_campaign.map4_victory.02",
+          "text": "The Dread Cavaliers are laid back to rest, and the Reliquary Beacons keep watch over the deep catacombs.",
+          "manner": "warm"
+        },
+        {
+          "key": "story.sepulcra_campaign.map4_victory.03",
+          "text": "Dawn reaches even the lowest slab of Sepulcra. Every grave holds, and your oath endures.",
+          "manner": "warm"
+        }
+      ],
       "next": "ending_wardens_triumph"
     },
     "ending_wardens_triumph": {

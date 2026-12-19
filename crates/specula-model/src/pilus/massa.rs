@@ -592,7 +592,7 @@ const KEEP_UNDER_REACH: f64 = 0.003;
 /// to either side, the lowest that meets it: a point on a part lies in the hair's breadth between
 /// the curtain's two sides, where its own ray meets nothing (left there at its full thickness, the
 /// dome came out on both sides of the part's front).
-fn keep_under(c: D3, out: &mut [Vec<D3>], inn: &[Vec<D3>], cover: &Sheet) {
+fn keep_under(c: D3, out: &mut [Vec<D3>], inn: &[Vec<D3>], cover: &Sheet, min_lift: f64) {
     let (cj, ci) = (cover.cols(), cover.rows());
     // The curtain's outer triangles as it emits them (see [`Sheet::split`]).
     let tris: Vec<[D3; 3]> = (0..cj - 1)
@@ -629,7 +629,7 @@ fn keep_under(c: D3, out: &mut [Vec<D3>], inn: &[Vec<D3>], cover: &Sheet) {
                 .filter_map(|dd| far_along(unit(dd)).map(|h| h * dot(unit(dd), d)))
                 .fold(None, |m: Option<f64>, h| Some(m.map_or(h, |x| x.min(h))));
             if let Some(h) = far {
-                let floor = norm(sub(*q, c)) + 0.0005;
+                let floor = norm(sub(*q, c)) + min_lift.max(0.0005);
                 let want = (h - UNDER_CURTAIN).max(floor);
                 if r > want {
                     *p = add(c, scale(d, want));
@@ -643,7 +643,7 @@ fn keep_under(c: D3, out: &mut [Vec<D3>], inn: &[Vec<D3>], cover: &Sheet) {
 /// most of it and thinning to `edge` over the last `taper` metres before the hairline (`drop` as
 /// [`hairline_theta`] reads it). The last rows lie in the taper, so it is drawn smooth.
 #[allow(clippy::too_many_arguments)]
-fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f64, taper: f64, drop: f64, head: Skin, part: Option<Part>, crown: f64, curl: (f64, f64), cover: Option<&Sheet>) -> Sheet {
+fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f64, taper: f64, drop: f64, head: Skin, part: Option<Part>, crown: f64, curl: (f64, f64), cover: Option<&Sheet>, keep_floor: f64) -> Sheet {
     // With a part, a column runs along it (column 0), and the dome lies there under the curtain's
     // groove (the two sides of the curtain meet on the part).
     let a0 = part.map_or(0.0, |p| p.a);
@@ -699,7 +699,7 @@ fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f
         inn.push(ci);
     }
     if let Some(cover) = cover {
-        keep_under(ha.skull_center, &mut out, &inn, cover);
+        keep_under(ha.skull_center, &mut out, &inn, cover, keep_floor);
     }
     let an = ha.mass_normal(ha.scalp_point(wh.w, 0.0));
     let apex = (ha.scalp_point(wh.w, thick * shell(wh.w[1])), ha.scalp_point(wh.w, inner_off), an);
@@ -759,6 +759,8 @@ struct CurtainSpec<'a> {
     /// Loussouarn curl parameters `(curl_strength, curve_diameter_m)` for hanging surface waves
     /// and radial curl loft below the brows.
     curl: (f64, f64),
+    /// Extra radial chord-sagitta clearance for coarse LOD grids (`0.0` at LOD 0).
+    lod_sag: f64,
     /// Segments of the half round that closes the hem (below 2: one flat strip).
     lip_segments: usize,
     drop: f64,
@@ -1060,33 +1062,41 @@ fn curtain(ha: &HumanAnchors, wh: &Whorl, cs: &CurtainSpec<'_>) -> Sheet {
         let total = poly_length(&poly);
         let at = move |u: f64| if w > 0.0 { (1.0 - w) * graded(u) + w * front_rows(u, total, ha.face_scale) } else { graded(u) };
         let mut pts = resample_at(&poly, cs.ni - 1, at);
-        // Over the curved cranium (above the ears), chords between consecutive rows of a long
-        // curtain sag inward by `c^2 / (8 R)`. Lift interior crown points radially by that sagitta
-        // (fading to zero at the part root and hairline taper) so flat triangles never clip into
-        // the skull on tall figures or coarse control cages.
+        // Over the curved cranium (above the ears, or down to the earlobes on coarse LODs), chords
+        // between consecutive rows of a curtain sag inward by `c^2 / (8 R)`. Lift interior crown
+        // points radially by that sagitta so flat triangles never clip into the skull on tall
+        // figures, subdiv=0 control cages, or coarse LOD1/LOD2 grids.
         {
             let r_mean = (ha.skull_radii[0] + ha.skull_radii[1] + ha.skull_radii[2]) / 3.0;
             let n = pts.len();
             let orig = pts.clone();
+            let y_floor = if cs.lod_sag > 0.0 { ha.ear_bottom_l[1] } else { ha.ear_top_l[1] };
+            let sag_cap = (0.0028 + cs.lod_sag) * ha.face_scale;
             for i in 1..(n - 1) {
-                if orig[i][1] <= ha.ear_top_l[1] {
+                if orig[i][1] <= y_floor {
                     continue;
                 }
                 let (_, _, _, thin) = side_at(orig[i]);
-                let fade = (1.0 - thin) * smoothstep(0.0, 0.08, i as f64 / (n - 1) as f64);
+                let fade = if cs.lod_sag > 0.0 {
+                    // On coarse LODs (1..3), keep sagitta lift active near the forehead hairline
+                    // and part root too so long chords over the brow never dip into the cranium.
+                    (1.0 - 0.35 * thin) * smoothstep(0.0, 0.04, i as f64 / (n - 1) as f64)
+                } else {
+                    (1.0 - thin) * smoothstep(0.0, 0.08, i as f64 / (n - 1) as f64)
+                };
                 if fade <= 0.0 {
                     continue;
                 }
                 let c_prev = norm(sub(orig[i], orig[i - 1]));
                 let c_next = norm(sub(orig[i + 1], orig[i]));
                 let chord = c_prev.max(c_next);
-                let sag = (0.125 * chord * chord / r_mean.max(0.05)).min(0.0028 * ha.face_scale) * fade;
+                let sag = (0.125 * chord * chord / r_mean.max(0.05)).min(sag_cap) * fade;
                 if sag > 1e-5 {
                     let (u, _) = ha.q_dir(orig[i]);
                     let d = unit(sub(orig[i], ha.skull_center));
                     let lifted = add(orig[i], scale(d, sag));
                     // Only lift over the scalp; never push past a reasonable crown clearance.
-                    let cap_p = cs.outer.scalp_point(u, cs.thick_dome + 0.004 * ha.face_scale);
+                    let cap_p = cs.outer.scalp_point(u, cs.thick_dome + (0.004 + cs.lod_sag) * ha.face_scale);
                     if norm(sub(lifted, ha.skull_center)) <= norm(sub(cap_p, ha.skull_center)) {
                         pts[i] = lifted;
                     }
@@ -1447,8 +1457,8 @@ fn grid(style: HairStyle, lod: usize) -> ((usize, usize), (usize, usize)) {
     let l = lod.min(3);
     match style {
         HairStyle::ShortCrop => ([(80, 12), (30, 6), (18, 4), (12, 4)][l], (0, 0)),
-        HairStyle::Bob => ([(40, 8), (20, 5), (12, 3), (8, 2)][l], [(44, 16), (20, 9), (12, 6), (8, 4)][l]),
-        _ => ([(32, 8), (18, 5), (12, 3), (8, 2)][l], [(44, 17), (20, 10), (12, 6), (8, 4)][l]),
+        HairStyle::Bob => ([(40, 8), (20, 5), (14, 4), (8, 2)][l], [(44, 16), (20, 9), (14, 7), (8, 4)][l]),
+        _ => ([(32, 8), (18, 5), (14, 4), (8, 2)][l], [(44, 17), (20, 10), (14, 7), (8, 4)][l]),
     }
 }
 
@@ -1499,6 +1509,27 @@ pub(super) fn build(
     // The dome thins to almost nothing at the hairline (1.2 mm: under that the skin, read from a
     // field of the head, came through the taper behind a crop's ear): no step there.
     let edge_thick = 0.0012 * s;
+    // Coarse LOD meshes (LOD 1..3) span wider angular quads over the curved skull; their flat
+    // chords sag inward by `R * (1 - cos(d_phi/2) * cos(d_th/2))`. Add exact 2D sagitta clearance
+    // so LOD 1 and LOD 2 never clip pale cranium/forehead/side polygons on subdiv=0 or subdiv=1
+    // heads, while leaving LOD 0 bit-identical.
+    let r_mean = (ha.skull_radii[0] + ha.skull_radii[1] + ha.skull_radii[2]) / 3.0;
+    let grid_sag = |nj: usize, ni: usize, span_deg: f64| -> f64 {
+        if lod == 0 || nj == 0 || ni == 0 {
+            return 0.0;
+        }
+        let d_phi = 360.0 / nj.max(4) as f64;
+        let d_th = span_deg / ni.max(2) as f64;
+        let (_, cp) = dmath::sin_cos_deg(0.5 * d_phi);
+        let (_, ct) = dmath::sin_cos_deg(0.5 * d_th);
+        let s2d = r_mean * (1.0 - cp * ct).max(0.0);
+        (s2d * 1.55 + 0.0022 * s).min(0.014 * s)
+    };
+    let dome_sag = grid_sag(dj, di, 115.0);
+    let curtain_sag = if crop { 0.0 } else { grid_sag(cj, ci, 130.0) };
+    let lod_sag = dome_sag.max(curtain_sag);
+    let thick_dome_eff = thick_dome + lod_sag;
+    let edge_thick_eff = edge_thick + 0.85 * lod_sag;
     // A parted style's part, as a whorl azimuth (the front is 180; larger azimuths lie to the
     // figure's left): in the middle, or a fifth of the way round to one side. Crop has none.
     let part = match params.part {
@@ -1586,10 +1617,10 @@ pub(super) fn build(
             // the head (a fifth of a metre), so they come down its sides, not out past them; a bob's
             // shorter strands keep the combed line out to the side.
             bend: if part.is_some() && style != HairStyle::Bob { 0.2 } else { 1.0 },
-            thick_dome,
-            edge: edge_thick,
+            thick_dome: thick_dome_eff,
+            edge: edge_thick_eff,
             taper,
-            thick: 0.011 * vol * (1.0 + 0.20 * curl_str),
+            thick: 0.011 * vol * (1.0 + 0.20 * curl_str) + 0.5 * lod_sag,
             fill: 0.045 * s,
             hug_floor: ha.gonion_l[1],
             // The hem's waves where the curtain has at least four columns a lock to draw them
@@ -1601,7 +1632,8 @@ pub(super) fn build(
                 if cj as f64 >= 4.0 * locks { (locks, depth * s) } else { (locks, 0.0) }
             },
             curl: (curl_str, curl_diam),
-            lip_segments: [4usize, 4, 3, 2][lod.min(3)],
+            lod_sag,
+            lip_segments: [4usize, 4, 1, 1][lod.min(3)],
             drop,
             head_b,
             bone_names,
@@ -1612,7 +1644,7 @@ pub(super) fn build(
     // The dome first (it is the volume's first shell), kept under the curtain where the curtain
     // covers it; then the curtain.
     let crown_loft = (if crop { 0.5 } else { 0.0 }) + if stylised { 0.08 } else { 0.0 };
-    let dome = dome(ha, &wh, dj, di, thick_dome, edge_thick, taper, drop, head, part.map(|a| Part::of(ha, &wh, a, drop)), crown_loft, (curl_str, curl_diam), curtain.as_ref());
+    let dome = dome(ha, &wh, dj, di, thick_dome_eff, edge_thick_eff, taper, drop, head, part.map(|a| Part::of(ha, &wh, a, drop)), crown_loft, (curl_str, curl_diam), curtain.as_ref(), if lod == 0 { 0.0005 } else { 0.0005 + dome_sag });
     dome.emit(b, base_col, inner_col);
     if let Some(c) = curtain.as_ref() {
         c.emit(b, base_col, inner_col);

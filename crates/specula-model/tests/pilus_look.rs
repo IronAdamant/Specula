@@ -1377,43 +1377,96 @@ fn long_layered_on_tall_female_homo_body_has_zero_scalp_clip_and_no_back_fin() {
         let head = built_body.finalize(75.0);
         let ha = human(lm);
 
-        // 1. Zero cranium vertices poking through the hair volume over the dome/crown/forehead/nape.
-        let m = hair.lod(0);
-        let cap_tris: Vec<[[f64; 3]; 3]> = part_tris(m, PART_CAP)
-            .iter()
-            .map(|t| t.map(|i| m.positions[i].map(f64::from)))
-            .collect();
+        // 1. Zero cranium vertices poking through the hair volume over the dome/crown/forehead/nape
+        // across LOD 0, LOD 1, AND LOD 2 (Blind E2E #2 regression: lod=2 on subdiv=0 female 1.78 m).
         let c = ha.skull_center;
-        let mut worst_clip_mm = 0.0f64;
-        let mut clipped_verts = 0usize;
-        for &p in &built_body.body.positions {
-            let pd = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])];
-            if pd[1] < lm.neck_bottom_y || in_ears(lm, pd) || !on_scalp(lm, &ha, pd) {
-                continue;
-            }
-            let d = [pd[0] - c[0], pd[1] - c[1], pd[2] - c[2]];
-            let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-            if r < 1e-6 {
-                continue;
-            }
-            let dir = [d[0] / r, d[1] / r, d[2] / r];
-            let mut far = None::<f64>;
-            for t in &cap_tris {
-                if let Some(h) = ray_tri(c, dir, t[0], t[1], t[2]) {
-                    far = Some(far.map_or(h, |f| f.max(h)));
+        for lod in [0usize, 1, 2] {
+            let m_lod = hair.lod(lod);
+            let cap_tris: Vec<[[f64; 3]; 3]> = part_tris(m_lod, PART_CAP)
+                .iter()
+                .map(|t| t.map(|i| m_lod.positions[i].map(f64::from)))
+                .collect();
+            let mut worst_clip_mm = 0.0f64;
+            let mut clipped_verts = 0usize;
+            for &p in &built_body.body.positions {
+                let pd = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])];
+                if pd[1] < lm.neck_bottom_y || in_ears(lm, pd) || !on_scalp(lm, &ha, pd) {
+                    continue;
+                }
+                let d = [pd[0] - c[0], pd[1] - c[1], pd[2] - c[2]];
+                let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if r < 1e-6 {
+                    continue;
+                }
+                let dir = [d[0] / r, d[1] / r, d[2] / r];
+                let mut far = None::<f64>;
+                for t in &cap_tris {
+                    if let Some(h) = ray_tri(c, dir, t[0], t[1], t[2]) {
+                        far = Some(far.map_or(h, |f| f.max(h)));
+                    }
+                }
+                if let Some(h) = far {
+                    if r > h + 0.0002 {
+                        clipped_verts += 1;
+                        worst_clip_mm = worst_clip_mm.max((r - h) * 1000.0);
+                    }
                 }
             }
-            if let Some(h) = far {
-                if r > h + 0.0002 {
-                    clipped_verts += 1;
-                    worst_clip_mm = worst_clip_mm.max((r - h) * 1000.0);
-                }
-            }
-        }
         assert_eq!(
             clipped_verts, 0,
-            "subdiv={subdiv}: {clipped_verts} cranium vertices poke through long_layered hair (worst {worst_clip_mm:.2} mm)"
+            "subdiv={subdiv} lod={lod}: {clipped_verts} cranium vertices poke through long_layered hair (worst {worst_clip_mm:.2} mm)"
         );
+        }
+        // Also verify standalone anchors (without explicit `with_head_mesh`) at lod=2 on subdiv=0
+        // female 1.78 m with dark dye `#222026` (exact Blind E2E #2 recipe parameters).
+        if subdiv == 0 {
+            let mut dark_params = HairParams::for_style(HairStyle::LongLayered);
+            dark_params.dye_tint = Some([0x22 as f32 / 255.0, 0x20 as f32 / 255.0, 0x26 as f32 / 255.0]);
+            let standalone = HairAnchorSet::from_head_landmarks(lm);
+            let dark_hair = pilus::build_hair(&dark_params, &standalone).expect("standalone dark long_layered builds");
+            let m2 = dark_hair.lod(2);
+            assert!(
+                m2.triangle_count() <= pilus::HUMAN_LOD_TRIS[2],
+                "lod=2 triangles {} exceed budget {}",
+                m2.triangle_count(),
+                pilus::HUMAN_LOD_TRIS[2]
+            );
+            let cap_tris: Vec<[[f64; 3]; 3]> = part_tris(m2, PART_CAP)
+                .iter()
+                .map(|t| t.map(|i| m2.positions[i].map(f64::from)))
+                .collect();
+            let mut clipped = 0usize;
+            let mut worst_mm = 0.0f64;
+            for &p in &built_body.body.positions {
+                let pd = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])];
+                if pd[1] < lm.neck_bottom_y || in_ears(lm, pd) || !on_scalp(lm, &ha, pd) {
+                    continue;
+                }
+                let d = [pd[0] - c[0], pd[1] - c[1], pd[2] - c[2]];
+                let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if r < 1e-6 {
+                    continue;
+                }
+                let dir = [d[0] / r, d[1] / r, d[2] / r];
+                let mut far = None::<f64>;
+                for t in &cap_tris {
+                    if let Some(h) = ray_tri(c, dir, t[0], t[1], t[2]) {
+                        far = Some(far.map_or(h, |f| f.max(h)));
+                    }
+                }
+                if let Some(h) = far {
+                    if r > h + 0.0002 {
+                        clipped += 1;
+                        worst_mm = worst_mm.max((r - h) * 1000.0);
+                    }
+                }
+            }
+            assert_eq!(
+                clipped, 0,
+                "standalone subdiv=0 lod=2 dark long_layered: {clipped} cranium vertices poke through (worst {worst_mm:.2} mm)"
+            );
+        }
+        let m = hair.lod(0);
 
         // 2. Smooth bounded back silhouette (no protruding horizontal back-fin spike behind upper back).
         let occ_z = ha.skull_center[2] - ha.skull_radii[2];
@@ -1435,7 +1488,8 @@ fn long_layered_on_tall_female_homo_body_has_zero_scalp_clip_and_no_back_fin() {
             55.0 * ha.face_scale
         );
 
-        // Also check rendered front/3/4/side/back views have zero scalp holes inside the hair volume.
+        // Also check rendered front/3/4/side/back views have zero scalp holes inside the hair volume
+        // across LOD 0, LOD 1, AND LOD 2!
         let s = Subject {
             lm: lm.clone(),
             head,
@@ -1443,10 +1497,12 @@ fn long_layered_on_tall_female_homo_body_has_zero_scalp_clip_and_no_back_fin() {
             tex: None,
             mass: None,
         };
-        for (vi, (eye, target)) in views(&s).into_iter().enumerate() {
-            let (_, mask, _) = hole_mask(&s, eye, target, false);
-            let holes = mask.iter().filter(|&&h| h).count();
-            assert_eq!(holes, 0, "subdiv={subdiv} view {vi}: {holes} scalp holes inside long_layered volume");
+        for lod in [0usize, 1, 2] {
+            for (vi, (eye, target)) in views(&s).into_iter().enumerate() {
+                let (_, mask, _) = hole_mask_lod(&s, eye, target, false, lod);
+                let holes = mask.iter().filter(|&&h| h).count();
+                assert_eq!(holes, 0, "subdiv={subdiv} lod={lod} view {vi}: {holes} scalp holes inside long_layered volume");
+            }
         }
     }
 }
@@ -1696,8 +1752,12 @@ fn holes_from(s: &Subject, eye: V3, target: V3, cards: bool) -> usize {
 /// The picture from `eye` (as drawn) and which of its pixels are holes in the hair, with the
 /// cards or with the volume alone (the whole of it).
 fn hole_mask(s: &Subject, eye: V3, target: V3, cards: bool) -> (Vec<u8>, Vec<bool>, Vec<V3>) {
+    hole_mask_lod(s, eye, target, cards, 0)
+}
+
+fn hole_mask_lod(s: &Subject, eye: V3, target: V3, cards: bool, lod: usize) -> (Vec<u8>, Vec<bool>, Vec<V3>) {
     let ha = human(&s.lm);
-    let (px, ids, pos) = render_with(s, eye, target, VIEW, cards);
+    let (px, ids, pos) = render_as_lod(s, eye, target, VIEW, cards, Paint::Shaded, lod);
     let scalp: Vec<bool> = ids.iter().zip(&pos).map(|(&id, p)| id == Px::Skin && on_scalp(&s.lm, &ha, p.map(f64::from))).collect();
     let mask = holes(&ids, &scalp, VIEW as usize);
     (px, mask, pos)
@@ -1758,6 +1818,10 @@ fn volume_parts(s: &Subject) -> Vec<[f32; 3]> {
 }
 
 fn render_as(s: &Subject, eye: V3, target: V3, size: u32, cards: bool, paint: Paint<'_>) -> (Vec<u8>, Vec<Px>, Vec<V3>) {
+    render_as_lod(s, eye, target, size, cards, paint, 0)
+}
+
+fn render_as_lod(s: &Subject, eye: V3, target: V3, size: u32, cards: bool, paint: Paint<'_>, lod: usize) -> (Vec<u8>, Vec<Px>, Vec<V3>) {
     let (sx, ux, fx) = look_at(eye, target);
     let fov = 30.0f32.to_radians();
     let fl = 1.0 / (fov * 0.5).tan();
@@ -1774,7 +1838,7 @@ fn render_as(s: &Subject, eye: V3, target: V3, size: u32, cards: bool, paint: Pa
     let key = math3::normalize([0.45, 0.70, 0.55]);
     let fill = math3::normalize([-0.6, 0.15, 0.35]);
     let rim = math3::normalize([0.0, 0.4, -1.0]);
-    let hair = s.hair.lod(0);
+    let hair = s.hair.lod(lod);
     let layers = [
         Layer { mesh: &s.head, tris: part_tris(&s.head, "skin"), kind: 0 },
         Layer { mesh: &s.head, tris: part_tris(&s.head, "eyes"), kind: 0 },

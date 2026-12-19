@@ -121,6 +121,7 @@ pub struct BiomeTheme {
     pub name: String,
     pub subtitle: String,
     pub story_beat: String,
+    pub victory_story_beat: Option<String>,
     pub music_set: String,
     pub sky: SkyTheme,
     pub ambient: LightTheme,
@@ -252,6 +253,7 @@ impl BiomeTheme {
             name: "The Graveyard".to_owned(),
             subtitle: "I · The Graveyard".to_owned(),
             story_beat: "map_1_intro".to_owned(),
+            victory_story_beat: None,
             music_set: "music/map1_set.json".to_owned(),
             sky: SkyTheme {
                 top: hex(0x0b1020),
@@ -309,6 +311,7 @@ impl BiomeTheme {
             "name",
             "subtitle",
             "story_beat",
+            "victory_story_beat",
             "music_set",
             "sky",
             "ambient",
@@ -336,6 +339,13 @@ impl BiomeTheme {
             name: non_empty(&root, "name")?,
             subtitle: non_empty(&root, "subtitle")?,
             story_beat: root.str("story_beat")?.to_owned(),
+            victory_story_beat: match root.get("victory_story_beat") {
+                None | Some(Json::Null) => None,
+                Some(_) => {
+                    let s = root.str("victory_story_beat")?.trim();
+                    (!s.is_empty()).then(|| s.to_owned())
+                }
+            },
             music_set: non_empty(&root, "music_set")?,
             sky,
             ambient,

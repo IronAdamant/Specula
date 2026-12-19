@@ -1546,14 +1546,31 @@ fn tell_id(world: &mut GameWorld<'_>, agent: &str, id: u64, play: GraphPlay, pac
     ents::update(world, agent, id, UpdateSpec { anim: Some(Some(anim)), ..UpdateSpec::default() });
 }
 
-/// Spawns or removes the translucent elemental shield shell VFX child on an enemy (`shield_hp > 0`).
+/// Spawns or removes the translucent arcane ward halo VFX child on an enemy (`shield_hp > 0`).
+/// Built as a sleek low-opacity ground-ring ward collar around the boss's base (`y = 0.02..0.22`)
+/// so the boss's face, crown horns, armor, and limbs stay crisp and unobstructed.
 fn sync_enemy_shield(world: &mut GameWorld<'_>, agent: &str, parent_id: u64, shield_hp: i32, shield_id: &mut Option<u64>) {
     if parent_id == 0 {
         return;
     }
     if shield_hp > 0 {
         if shield_id.is_none() {
-            let part = Part::sphere("shield_shell", Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.3, 1.9, 1.3), RUNE_PALE).glow(1.5).glass(0.28);
+            let profile = specula::world::Profile {
+                points: vec![
+                    [0.0, 0.02],
+                    [0.86, 0.02],
+                    [0.95, 0.08],
+                    [0.95, 0.18],
+                    [0.84, 0.22],
+                    [0.74, 0.14],
+                    [0.68, 0.05],
+                    [0.0, 0.04],
+                ],
+                segments: 32,
+            };
+            let part = Part::new("shield_shell", specula::world::Shape::Lathe, Vec3::new(0.0, 0.02, 0.0), Vec3::ONE, RUNE_GLOW)
+                .glow(0.9)
+                .glass(0.18);
             let mut spec = SpawnSpec::new(part.shape);
             spec.name = Some("shield_shell".into());
             spec.parent = Some(EntityKey::Id(parent_id));
@@ -1561,6 +1578,7 @@ fn sync_enemy_shield(world: &mut GameWorld<'_>, agent: &str, parent_id: u64, shi
             spec.scale = part.scale;
             spec.color = part.color;
             spec.look = part.look;
+            spec.profile = Some(profile);
             spec.tags = ["vfx", "shield"].into_iter().map(str::to_owned).collect();
             let sid = ents::spawn(world, agent, spec);
             if sid != 0 {
@@ -1930,7 +1948,12 @@ mod tests {
         let host = ents::group(&mut GameWorld::new(&mut world), "test", Some(scene.enemies_g), "archon_probe", Vec3::ZERO, Vec3::ZERO, &[], Json::Null);
         sync_enemy_shield(&mut GameWorld::new(&mut world), "test", host, 250_000, &mut shield_id);
         let sid = shield_id.expect("shield_shell VFX spawned when shield_hp > 0");
-        assert!(world.get(sid).is_some_and(|e| e.tags.contains("shield")));
+        let shield_ent = world.get(sid).expect("shield entity exists");
+        assert!(shield_ent.tags.contains("shield"));
+        assert!(shield_ent.look.opacity <= 0.22, "shield ward must stay low-opacity translucent (<= 0.22), got {}", shield_ent.look.opacity);
+        assert_eq!(shield_ent.shape, specula::world::Shape::Lathe, "shield ward must be a sleek base ward ring, not an engulfing ovoid");
+        let (_, max_b) = shield_ent.local_bounds().expect("lathe shield has local bounds");
+        assert!(max_b.y < 0.5, "shield ward ring must stay around the boss base (max y {:.2} < 0.5) without occluding torso/head/horns", max_b.y);
         sync_enemy_shield(&mut GameWorld::new(&mut world), "test", host, 0, &mut shield_id);
         assert!(shield_id.is_none() && world.get(sid).is_none(), "shield_shell VFX removed when shield breaks");
     }

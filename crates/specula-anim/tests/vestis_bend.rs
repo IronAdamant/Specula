@@ -107,7 +107,7 @@ fn human_garments_preserve_watertight_bend_volume_and_zero_masked_skin_pokethrou
                 metrics.global_volume_ratio
             );
 
-            // Verify boot toe enclosure and pauldron shoulder proximity on full recipe builds too.
+            // Verify boot toe enclosure, L/R pauldron symmetry, and cloak dorsal sweep on full recipe builds too.
             if preset == "boots" {
                 assert_ne!(
                     mask & AnatomicalZone::FootL.bit(),
@@ -122,6 +122,10 @@ fn human_garments_preserve_watertight_bend_volume_and_zero_masked_skin_pokethrou
             } else if preset == "pauldron" {
                 let sh_l = skel.find("upperarm_l").map(|i| skel.heads[i]).unwrap();
                 let mut max_r = 0.0f32;
+                let mut lx_max = 0.0f32;
+                let mut rx_max = 0.0f32;
+                let mut ly_max = f32::NEG_INFINITY;
+                let mut ry_max = f32::NEG_INFINITY;
                 for p in model.lods[0].parts.iter().filter(|p| p.material == "metal") {
                     for &vi in &model.lods[0].indices[p.first_index as usize..(p.first_index + p.index_count) as usize] {
                         let v = model.lods[0].positions[vi as usize];
@@ -130,12 +134,41 @@ fn human_garments_preserve_watertight_bend_volume_and_zero_masked_skin_pokethrou
                             let dz = v[2] - sh_l[2];
                             let d = (dx * dx + dz * dz).sqrt();
                             max_r = max_r.max(d);
+                            lx_max = lx_max.max(v[0]);
+                            ly_max = ly_max.max(v[1]);
+                        } else if v[0] < 0.0 {
+                            rx_max = rx_max.max(-v[0]);
+                            ry_max = ry_max.max(v[1]);
                         }
                     }
                 }
                 assert!(
                     max_r < 0.14,
                     "{label}/pauldron radial reach {max_r:.3} m too wide (hovering gap regression)"
+                );
+                assert!(
+                    (lx_max - rx_max).abs() < 1e-3 && (ly_max - ry_max).abs() < 1e-3,
+                    "{label}/pauldron L/R symmetry drifted (lx={lx_max:.4} rx={rx_max:.4}, ly={ly_max:.4} ry={ry_max:.4})"
+                );
+            } else if preset == "cloak" {
+                let mut min_z = f32::INFINITY;
+                let mut upper_z = f32::INFINITY;
+                let sh_y = skel.find("chest").map(|i| skel.tails[i][1]).unwrap_or(1.3);
+                for p in model.lods[0].parts.iter().filter(|p| p.material == "cloth") {
+                    for &vi in &model.lods[0].indices[p.first_index as usize..(p.first_index + p.index_count) as usize] {
+                        let v = model.lods[0].positions[vi as usize];
+                        if v[0].abs() < 0.06 {
+                            min_z = min_z.min(v[2]);
+                            if v[1] >= sh_y - 0.05 {
+                                upper_z = upper_z.min(v[2]);
+                            }
+                        }
+                    }
+                }
+                assert!(
+                    upper_z - min_z >= 0.16,
+                    "{label}/cloak dorsal sweep {:.3} m < 0.16 m behind upper back",
+                    upper_z - min_z
                 );
             }
         }

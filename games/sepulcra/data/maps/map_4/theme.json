@@ -3,6 +3,7 @@
   "name": "The Sunken Ossuary",
   "subtitle": "IV · The Sunken Ossuary",
   "story_beat": "map4_intro",
+  "victory_story_beat": "map4_victory",
   "music_set": "music/map4_ossuary_set.json",
   "sky": {
     "top": "#0a0e18",

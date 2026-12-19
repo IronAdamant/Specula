@@ -741,7 +741,8 @@ impl SepulcraGame {
         let norm = beat_id
             .replace("map_1_", "map1_")
             .replace("map_2_", "map2_")
-            .replace("map_3_", "map3_");
+            .replace("map_3_", "map3_")
+            .replace("map_4_", "map4_");
         let Some(beat) = story
             .beats
             .get(beat_id)
@@ -807,6 +808,19 @@ impl SepulcraGame {
             self.shell.narrator_active = false;
             self.shell.subtitle = None;
         }
+    }
+
+    /// Resolves the active map's victory story beat (`theme.victory_story_beat` when set,
+    /// `"map4_victory"` on Map 4, otherwise `"ending_wardens_triumph"`).
+    pub fn victory_story_beat(&self) -> &str {
+        let theme = &self.state.content().theme;
+        if let Some(beat) = theme.victory_story_beat.as_deref().filter(|s| !s.is_empty()) {
+            return beat;
+        }
+        if theme.id == "map_4" {
+            return "map4_victory";
+        }
+        "ending_wardens_triumph"
     }
 
     /// Whether `campaign.story.json` parsed cleanly via `specula-fabula`.
@@ -954,7 +968,15 @@ impl SepulcraGame {
         }
         // Subtitles, campaign narrator lines and sound captions.
         let now = self.now;
-        if self.shell.subtitle.as_ref().is_some_and(|x| x.2 < now) {
+        // Never render subtitles/captions trapped behind modal victory/defeat overlays: keep the
+        // active narrator line paused until the player dismisses the result modal ("Look at the
+        // slab"), revealing the epilogue cleanly unobstructed over the victory flyover.
+        let modal_result_open = self.hud.visible("victory") || self.hud.visible("defeat");
+        if modal_result_open {
+            if let Some(sub) = &mut self.shell.subtitle {
+                sub.2 = sub.2.max(now + 4.0);
+            }
+        } else if self.shell.subtitle.as_ref().is_some_and(|x| x.2 < now) {
             self.shell.subtitle = None;
             if self.shell.narrator_active {
                 self.advance_narrator();
@@ -991,8 +1013,8 @@ impl SepulcraGame {
         }
         self.hud.state.set_bool("has_captions", any);
         // The subtitles screen shows only while it has a line or a caption (it never sits over
-        // the HUD empty, and menus stay the top screen).
-        let want = any || (show_sub && self.shell.subtitle.is_some());
+        // the HUD empty, and never renders trapped behind modal victory/defeat overlays).
+        let want = !modal_result_open && (any || (show_sub && self.shell.subtitle.is_some()));
         if self.hud.visible("subtitles") != want {
             self.hud.show("subtitles", want);
         }

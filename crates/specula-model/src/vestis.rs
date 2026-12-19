@@ -1691,7 +1691,7 @@ fn build_boots(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
         let foot_len = (fz_hi - fz_lo).max(0.14);
         let foot_w = (fx_hi - fx_lo).max(0.05);
         let pad_side = (ease + thick * 0.70).max(0.009);
-        let pad_top = (ease + thick * 0.85).max(0.011);
+        let pad_top = (ease + thick * 1.15 + 0.004).max(0.017);
         let pad_heel = (ease + thick + 0.003).max(0.012);
         let pad_toe = (ease + thick + 0.003).max(0.014);
         let y_sole_bot = (fy_lo - 0.002).min(hm.ground_y - 0.001);
@@ -1723,11 +1723,19 @@ fn build_boots(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
                 xh = fx_hi;
                 yh = (y_sole_bot + 0.04).max(fy_hi * 0.5);
             }
-            // Enforce comfortable minimum boot vamp/toe-box height and width.
+            // Enforce comfortable minimum boot vamp/toe-box height and width, with extra dorsal
+            // instep clearance over the midfoot/ankle crease so posed stirrup/ankle flexion never
+            // pushes a pale instep triangle through the boot vamp.
             let min_hw = (foot_w * 0.42).max(0.028);
             let cx = 0.5 * (xl + xh);
             let hw = (0.5 * (xh - xl)).max(min_hw) + pad_side;
-            let y_top = (yh + pad_top).max(y_sole_bot + sole_h + 0.026);
+            let instep_lift = if u > 0.10 && u < 0.72 {
+                let s_in = dmath::sin(((u - 0.10) / 0.62) * std::f32::consts::PI);
+                0.010 * s_in * s_in
+            } else {
+                0.0
+            };
+            let y_top = (yh + pad_top + instep_lift).max(y_sole_bot + sole_h + 0.030);
             z_st.push(z);
             xl_st.push(cx - hw);
             xh_st.push(cx + hw);
@@ -1743,8 +1751,10 @@ fn build_boots(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
             }
         }
         // Exact per-vertex containment guarantee: every single foot & toe vertex must lie strictly
-        // inside the interpolated superellipse cross-section with >= `ease` outward clearance!
+        // inside the interpolated superellipse cross-section with >= `ease` outward clearance and
+        // generous dorsal instep clearance (`min_clear_y`) for posed ankle/stirrup flexion!
         let min_clear = ease.max(0.006);
+        let min_clear_y = (ease + thick * 0.75 + 0.004).max(0.014);
         for &p in &foot_pts {
             let u = ((p[2] - fz_lo) / foot_len).clamp(0.0, 1.0);
             let sf = u * (body_stations - 1) as f32;
@@ -1775,8 +1785,8 @@ fn build_boots(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
                     yh_st[s] += need_x * 0.45;
                 }
             }
-            if p[1] + min_clear > yh {
-                let need_y = p[1] + min_clear - yh;
+            if p[1] + min_clear_y > yh {
+                let need_y = p[1] + min_clear_y - yh;
                 for s in [s0, s1] {
                     yh_st[s] += need_y;
                 }
@@ -2196,202 +2206,249 @@ fn build_pauldron(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarme
     let b_ua_l = mesh.bone_index(&["upperarm_l", "chest"]);
     let b_ua_r = mesh.bone_index(&["upperarm_r", "chest"]);
 
-    let build_one = |mesh: &mut GarmentMesh, left: bool| {
-        let sign = if left { 1.0f32 } else { -1.0 };
-        let sh = if left { hm.shoulder_l } else { hm.shoulder_r };
-        let el = if left { hm.elbow_l } else { hm.elbow_r };
-        let down = unit_or(math3::sub(el, sh), [sign * 0.25, -0.96, 0.0]);
-        let fwd = [0.0f32, 0.0, 1.0];
-        let out_lat = unit_or(math3::cross(fwd, down), [sign, 0.0, 0.0]);
-        let out_lat = if out_lat[0] * sign < 0.0 { math3::scale(out_lat, -1.0) } else { out_lat };
-        let fwd_o = unit_or(math3::cross(down, out_lat), fwd);
+    // Compute one exact canonical left-side shoulder frame and deltoid profile pooled from BOTH
+    // UpperArmL and X-mirrored UpperArmR vertices, then mirror cleanly to the right side so L/R
+    // pauldrons achieve exact mirror symmetry (`x_r == -x_l`, `y_r == y_l`, `z_r == z_l`) with no
+    // cross-product basis flip between left and right arms.
+    let sh_sym: V3 = [
+        0.5 * (hm.shoulder_l[0].abs() + hm.shoulder_r[0].abs()),
+        0.5 * (hm.shoulder_l[1] + hm.shoulder_r[1]),
+        0.5 * (hm.shoulder_l[2] + hm.shoulder_r[2]),
+    ];
+    let el_sym: V3 = [
+        0.5 * (hm.elbow_l[0].abs() + hm.elbow_r[0].abs()),
+        0.5 * (hm.elbow_l[1] + hm.elbow_r[1]),
+        0.5 * (hm.elbow_l[2] + hm.elbow_r[2]),
+    ];
+    let down = unit_or(math3::sub(el_sym, sh_sym), [0.25, -0.96, 0.0]);
+    let fwd = [0.0f32, 0.0, 1.0];
+    let out_lat = unit_or(math3::cross(fwd, down), [1.0, 0.0, 0.0]);
+    let out_lat = if out_lat[0] < 0.0 { math3::scale(out_lat, -1.0) } else { out_lat };
+    let fwd_raw = unit_or(math3::cross(down, out_lat), fwd);
+    let fwd_o = if fwd_raw[2] < 0.0 { math3::scale(fwd_raw, -1.0) } else { fwd_raw };
 
-        // Collect strictly UpperArm vertices on this side so central chest/torso geometry never
-        // inflates the shoulder radius into a hovering boxy plate gap.
-        let ua_zone = if left { AnatomicalZone::UpperArmL } else { AnatomicalZone::UpperArmR };
-        let mut arm_vids: BTreeSet<usize> = BTreeSet::new();
-        for (ti, &t) in welded.tris.iter().enumerate() {
-            if AnatomicalZone::from_id(welded.zones[ti]) == Some(ua_zone) {
+    // Pool UpperArmL + X-mirrored UpperArmR vertices so central chest/torso geometry never
+    // inflates the shoulder radius and both sides share identical deltoid measurements.
+    let mut arm_vids_l: BTreeSet<usize> = BTreeSet::new();
+    let mut arm_vids_r: BTreeSet<usize> = BTreeSet::new();
+    for (ti, &t) in welded.tris.iter().enumerate() {
+        match AnatomicalZone::from_id(welded.zones[ti]) {
+            Some(AnatomicalZone::UpperArmL) => {
                 for &v in &t {
-                    arm_vids.insert(v as usize);
+                    arm_vids_l.insert(v as usize);
                 }
             }
+            Some(AnatomicalZone::UpperArmR) => {
+                for &v in &t {
+                    arm_vids_r.insert(v as usize);
+                }
+            }
+            _ => {}
         }
-        let arm_pts: Vec<V3> = arm_vids.iter().map(|&v| welded.positions[v]).collect();
-        let skin = rigid_skin(if left { b_ua_l } else { b_ua_r });
-        let arm_len = math3::length(math3::sub(el, sh)).max(0.16);
+    }
+    let mut arm_pts: Vec<V3> = Vec::with_capacity(arm_vids_l.len() + arm_vids_r.len());
+    for &v in &arm_vids_l {
+        arm_pts.push(welded.positions[v]);
+    }
+    for &v in &arm_vids_r {
+        let p = welded.positions[v];
+        arm_pts.push([-p[0], p[1], p[2]]);
+    }
+    let arm_len = math3::length(math3::sub(el_sym, sh_sym)).max(0.16);
 
-        // Compute the actual upper-arm flesh center offset relative to the shoulder bone axis so
-        // the pauldron centers on the deltoid/bicep flesh (not off-center on the bone joint).
-        let mut c_out_sum = 0.0f32;
-        let mut c_fwd_sum = 0.0f32;
-        let mut c_cnt = 0u32;
+    // Compute the actual upper-arm flesh center offset relative to the shoulder bone axis so
+    // the pauldron centers on the deltoid/bicep flesh (not off-center on the bone joint).
+    let mut c_out_sum = 0.0f32;
+    let mut c_fwd_sum = 0.0f32;
+    let mut c_cnt = 0u32;
+    for &p in &arm_pts {
+        let d = math3::sub(p, sh_sym);
+        let al = math3::dot(d, down);
+        if al >= 0.0 && al <= arm_len * 0.38 {
+            let perp = math3::sub(d, math3::scale(down, al));
+            c_out_sum += math3::dot(perp, out_lat);
+            c_fwd_sum += math3::dot(perp, fwd_o);
+            c_cnt += 1;
+        }
+    }
+    let sh_c = if c_cnt > 0 {
+        let mo = (c_out_sum / c_cnt as f32).clamp(-0.03, 0.03);
+        let mf = (c_fwd_sum / c_cnt as f32).clamp(-0.03, 0.03);
+        math3::add(sh_sym, math3::add(math3::scale(out_lat, mo), math3::scale(fwd_o, mf)))
+    } else {
+        sh_sym
+    };
+
+    // Measure the true elliptical upper-arm / deltoid half-extents `(r_out, r_fb)` at `along`.
+    let radii_at = |along: f32| -> (f32, f32) {
+        let mut out_s = Vec::new();
+        let mut fb_s = Vec::new();
+        let band = (arm_len * 0.22).max(0.05);
         for &p in &arm_pts {
-            let d = math3::sub(p, sh);
+            let d = math3::sub(p, sh_c);
             let al = math3::dot(d, down);
-            if al >= 0.0 && al <= arm_len * 0.38 {
+            if (al - along).abs() <= band {
                 let perp = math3::sub(d, math3::scale(down, al));
-                c_out_sum += math3::dot(perp, out_lat);
-                c_fwd_sum += math3::dot(perp, fwd_o);
-                c_cnt += 1;
+                let po = math3::dot(perp, out_lat);
+                let pf = math3::dot(perp, fwd_o).abs();
+                if po > 0.01 && po < 0.095 {
+                    out_s.push(po);
+                }
+                if pf > 0.01 && pf < 0.095 {
+                    fb_s.push(pf);
+                }
             }
         }
-        let sh_c = if c_cnt > 0 {
-            let mo = (c_out_sum / c_cnt as f32).clamp(-0.03, 0.03);
-            let mf = (c_fwd_sum / c_cnt as f32).clamp(-0.03, 0.03);
-            math3::add(sh, math3::add(math3::scale(out_lat, mo), math3::scale(fwd_o, mf)))
-        } else {
-            sh
-        };
-
-        // Measure the true elliptical upper-arm / deltoid half-extents `(r_out, r_fb)` at `along`
-        // from UpperArm vertices only (never torso/chest!).
-        let radii_at = |along: f32| -> (f32, f32) {
-            let mut out_s = Vec::new();
-            let mut fb_s = Vec::new();
-            let band = (arm_len * 0.22).max(0.05);
-            for &p in &arm_pts {
-                let d = math3::sub(p, sh_c);
-                let al = math3::dot(d, down);
-                if (al - along).abs() <= band {
-                    let perp = math3::sub(d, math3::scale(down, al));
-                    let po = math3::dot(perp, out_lat);
-                    let pf = math3::dot(perp, fwd_o).abs();
-                    if po > 0.01 && po < 0.095 {
-                        out_s.push(po);
-                    }
-                    if pf > 0.01 && pf < 0.095 {
-                        fb_s.push(pf);
-                    }
-                }
+        let pick = |v: &mut Vec<f32>, def: f32| -> f32 {
+            if v.is_empty() {
+                return def;
             }
-            let pick = |v: &mut Vec<f32>, def: f32| -> f32 {
-                if v.is_empty() {
-                    return def;
-                }
-                v.sort_by(f32::total_cmp);
-                let idx = ((v.len() - 1) * 85) / 100;
-                v[idx].clamp(0.026, 0.082)
-            };
-            let ro = pick(&mut out_s, 0.048);
-            let rf = pick(&mut fb_s, ro);
-            (ro, rf)
+            v.sort_by(f32::total_cmp);
+            let idx = ((v.len() - 1) * 85) / 100;
+            v[idx].clamp(0.026, 0.082)
         };
+        let ro = pick(&mut out_s, 0.048);
+        let rf = pick(&mut fb_s, ro);
+        (ro, rf)
+    };
 
-        let (ro_delt, rf_delt) = radii_at(arm_len * 0.08);
-        let (ro_mid, rf_mid) = radii_at(arm_len * 0.22);
-        let (ro_low, rf_low) = radii_at(arm_len * 0.38);
+    let (ro_delt, rf_delt) = radii_at(arm_len * 0.08);
+    let (ro_mid, rf_mid) = radii_at(arm_len * 0.22);
+    let (ro_low, rf_low) = radii_at(arm_len * 0.38);
 
-        // Lame 0: curved elliptical-dome deltoid cop hugging over the top of the shoulder ball down
-        // onto the upper arm (eliminates boxy hovering gap above the deltoids).
-        {
-            let rows = 8usize;
-            let cols = 12usize;
-            let dome_rows = 4usize; // rows 0..=dome_rows form the curved superior shoulder cap
-            let mut og = Vec::with_capacity(rows);
-            let mut ig = Vec::with_capacity(rows);
-            for r in 0..rows {
-                let col = if r == 0 || r + 1 == rows { trim_col } else { base_col };
-                let in_col = [col[0] * 0.65, col[1] * 0.65, col[2] * 0.65, 1.0];
-                let mut orow = Vec::with_capacity(cols);
-                let mut irow = Vec::with_capacity(cols);
-                for c in 0..cols {
-                    let v = (c as f32 / (cols - 1) as f32) * 2.0 - 1.0; // -1..1 wrap back..front
-                    let theta = v * 1.38; // ~158 deg wrap around outer deltoid
-                    let (ct, st) = (dmath::cos(theta), dmath::sin(theta));
-                    let radial = unit_or(
-                        math3::add(math3::scale(out_lat, ct), math3::scale(fwd_o, st)),
-                        out_lat,
+    // Build canonical left-side outer & inner grid patches `(og, ig)` for Lame 0 (full curved
+    // deltoid dome cop) + Lames 1 & 2 (stepped articulated lower lames), then emit left and/or
+    // exact X-mirrored right patches.
+    type PauldronGrid = Vec<Vec<(V3, Rgba)>>;
+    let mut patches: Vec<(PauldronGrid, PauldronGrid)> = Vec::with_capacity(3);
+    let cap_thick = (thick * 1.28).min(0.012);
+
+    // Lame 0: fuller curved elliptical-dome deltoid cop arching cleanly over the acromion crest
+    // down onto the upper arm so it reads unmistakably as armored pauldrons.
+    {
+        let rows = 9usize;
+        let cols = 12usize;
+        let dome_rows = 5usize; // rows 0..=dome_rows form the curved superior shoulder cap
+        let mut og = Vec::with_capacity(rows);
+        let mut ig = Vec::with_capacity(rows);
+        for r in 0..rows {
+            let col = if r == 0 || r + 1 == rows { trim_col } else { base_col };
+            let in_col = [col[0] * 0.65, col[1] * 0.65, col[2] * 0.65, 1.0];
+            let mut orow = Vec::with_capacity(cols);
+            let mut irow = Vec::with_capacity(cols);
+            for c in 0..cols {
+                let v = (c as f32 / (cols - 1) as f32) * 2.0 - 1.0; // -1..1 wrap back..front
+                let theta = v * 1.44; // ~165 deg armored wrap around outer deltoid
+                let (ct, st) = (dmath::cos(theta), dmath::sin(theta));
+                let radial = unit_or(
+                    math3::add(math3::scale(out_lat, ct), math3::scale(fwd_o, st)),
+                    out_lat,
+                );
+                let r_ell = (ro_delt * ct * ct + rf_delt * st * st).max(0.026);
+                let (pi, po) = if r <= dome_rows {
+                    // Fuller spherical shoulder dome arching from superior acromion (alpha=0.46 rad)
+                    // down to the deltoid equator (alpha=PI/2).
+                    let f = r as f32 / dome_rows as f32;
+                    let alpha = 0.46 + (0.5 * std::f32::consts::PI - 0.46) * f;
+                    let (sa, ca) = (dmath::sin(alpha), dmath::cos(alpha));
+                    let dir = unit_or(
+                        math3::add(math3::scale(radial, sa), math3::scale(down, -ca)),
+                        radial,
                     );
-                    let r_ell = (ro_delt * ct * ct + rf_delt * st * st).max(0.026);
-                    let (pi, po) = if r <= dome_rows {
-                        // Smooth spherical shoulder dome from superior acromion (alpha=0.70 rad)
-                        // down to the deltoid equator (alpha=PI/2).
-                        let f = r as f32 / dome_rows as f32;
-                        let alpha = 0.70 + (0.5 * std::f32::consts::PI - 0.70) * f;
-                        let (sa, ca) = (dmath::sin(alpha), dmath::cos(alpha));
-                        let dir = unit_or(
-                            math3::add(math3::scale(radial, sa), math3::scale(down, -ca)),
-                            radial,
-                        );
-                        let r_cap = r_ell + ease * 0.65 + 0.004 * f;
-                        let cap_center = math3::add(sh_c, math3::scale(down, ro_delt * 0.30));
-                        (
-                            math3::add(cap_center, math3::scale(dir, r_cap)),
-                            math3::add(cap_center, math3::scale(dir, r_cap + thick)),
-                        )
-                    } else {
-                        let f = (r - dome_rows) as f32 / (rows - 1 - dome_rows) as f32;
-                        let along = ro_delt * 0.30 + f * arm_len * 0.22;
-                        let ro_u = ro_delt + (ro_mid - ro_delt) * f;
-                        let rf_u = rf_delt + (rf_mid - rf_delt) * f;
-                        let r_u = (ro_u * ct * ct + rf_u * st * st) + ease * 0.65 + 0.004 + 0.003 * f;
-                        let axis_p = math3::add(sh_c, math3::scale(down, along));
-                        (
-                            math3::add(axis_p, math3::scale(radial, r_u)),
-                            math3::add(axis_p, math3::scale(radial, r_u + thick)),
-                        )
-                    };
-                    orow.push((po, col, skin.0, skin.1));
-                    irow.push((pi, in_col, skin.0, skin.1));
-                }
-                og.push(orow);
-                ig.push(irow);
-            }
-            mesh.add_solidified_grid_patch(&og, &ig);
-        }
-
-        // Lames 1 & 2: 2 snug articulated stepped lower lames hugging the upper arm profile.
-        for lame in 1..3usize {
-            let lf = (lame - 1) as f32;
-            let a0 = ro_delt * 0.30 + arm_len * (0.14 + lf * 0.13);
-            let a1 = a0 + arm_len * 0.14;
-            let (ro_s, rf_s) = if lame == 1 {
-                (ro_mid, rf_mid)
-            } else {
-                (0.5 * (ro_mid + ro_low), 0.5 * (rf_mid + rf_low))
-            };
-            let step_off = (2 - lame) as f32 * 0.003;
-            let rows = 5usize;
-            let cols = 12usize;
-            let mut og = Vec::with_capacity(rows);
-            let mut ig = Vec::with_capacity(rows);
-            for r in 0..rows {
-                let u = r as f32 / (rows - 1) as f32;
-                let along = a0 + (a1 - a0) * u;
-                let ro_u = ro_s + (ro_low - ro_s) * u;
-                let rf_u = rf_s + (rf_low - rf_s) * u;
-                let col = if r + 1 == rows { trim_col } else { base_col };
-                let in_col = [col[0] * 0.65, col[1] * 0.65, col[2] * 0.65, 1.0];
-                let mut orow = Vec::with_capacity(cols);
-                let mut irow = Vec::with_capacity(cols);
-                for c in 0..cols {
-                    let v = (c as f32 / (cols - 1) as f32) * 2.0 - 1.0;
-                    let theta = v * 1.32;
-                    let (ct, st) = (dmath::cos(theta), dmath::sin(theta));
-                    let radial = unit_or(
-                        math3::add(math3::scale(out_lat, ct), math3::scale(fwd_o, st)),
-                        out_lat,
-                    );
-                    let r_row = (ro_u * ct * ct + rf_u * st * st) + ease * 0.60 + step_off + 0.0025 * u;
+                    let dome_loft = 0.0055 * sa;
+                    let r_cap = r_ell + ease * 0.72 + 0.004 * f + dome_loft;
+                    let cap_center = math3::add(sh_c, math3::scale(down, ro_delt * 0.24));
+                    (
+                        math3::add(cap_center, math3::scale(dir, r_cap)),
+                        math3::add(cap_center, math3::scale(dir, r_cap + cap_thick)),
+                    )
+                } else {
+                    let f = (r - dome_rows) as f32 / (rows - 1 - dome_rows) as f32;
+                    let along = ro_delt * 0.24 + f * arm_len * 0.22;
+                    let ro_u = ro_delt + (ro_mid - ro_delt) * f;
+                    let rf_u = rf_delt + (rf_mid - rf_delt) * f;
+                    let r_u = (ro_u * ct * ct + rf_u * st * st) + ease * 0.72 + 0.0095 + 0.003 * f;
                     let axis_p = math3::add(sh_c, math3::scale(down, along));
-                    let pi = math3::add(axis_p, math3::scale(radial, r_row));
-                    let po = math3::add(axis_p, math3::scale(radial, r_row + thick));
-                    orow.push((po, col, skin.0, skin.1));
-                    irow.push((pi, in_col, skin.0, skin.1));
-                }
-                og.push(orow);
-                ig.push(irow);
+                    (
+                        math3::add(axis_p, math3::scale(radial, r_u)),
+                        math3::add(axis_p, math3::scale(radial, r_u + cap_thick)),
+                    )
+                };
+                orow.push((po, col));
+                irow.push((pi, in_col));
             }
-            mesh.add_solidified_grid_patch(&og, &ig);
+            og.push(orow);
+            ig.push(irow);
+        }
+        patches.push((og, ig));
+    }
+
+    // Lames 1 & 2: 2 snug articulated stepped lower lames hugging the upper arm profile.
+    for lame in 1..3usize {
+        let lf = (lame - 1) as f32;
+        let a0 = ro_delt * 0.24 + arm_len * (0.14 + lf * 0.13);
+        let a1 = a0 + arm_len * 0.14;
+        let (ro_s, rf_s) = if lame == 1 {
+            (ro_mid, rf_mid)
+        } else {
+            (0.5 * (ro_mid + ro_low), 0.5 * (rf_mid + rf_low))
+        };
+        let step_off = (2 - lame) as f32 * 0.0035 + 0.002;
+        let rows = 5usize;
+        let cols = 12usize;
+        let mut og = Vec::with_capacity(rows);
+        let mut ig = Vec::with_capacity(rows);
+        for r in 0..rows {
+            let u = r as f32 / (rows - 1) as f32;
+            let along = a0 + (a1 - a0) * u;
+            let ro_u = ro_s + (ro_low - ro_s) * u;
+            let rf_u = rf_s + (rf_low - rf_s) * u;
+            let col = if r + 1 == rows { trim_col } else { base_col };
+            let in_col = [col[0] * 0.65, col[1] * 0.65, col[2] * 0.65, 1.0];
+            let mut orow = Vec::with_capacity(cols);
+            let mut irow = Vec::with_capacity(cols);
+            for c in 0..cols {
+                let v = (c as f32 / (cols - 1) as f32) * 2.0 - 1.0;
+                let theta = v * 1.36;
+                let (ct, st) = (dmath::cos(theta), dmath::sin(theta));
+                let radial = unit_or(
+                    math3::add(math3::scale(out_lat, ct), math3::scale(fwd_o, st)),
+                    out_lat,
+                );
+                let r_row = (ro_u * ct * ct + rf_u * st * st) + ease * 0.65 + step_off + 0.0025 * u;
+                let axis_p = math3::add(sh_c, math3::scale(down, along));
+                let pi = math3::add(axis_p, math3::scale(radial, r_row));
+                let po = math3::add(axis_p, math3::scale(radial, r_row + thick));
+                orow.push((po, col));
+                irow.push((pi, in_col));
+            }
+            og.push(orow);
+            ig.push(irow);
+        }
+        patches.push((og, ig));
+    }
+
+    let emit_side = |mesh: &mut GarmentMesh, left: bool| {
+        let skin = rigid_skin(if left { b_ua_l } else { b_ua_r });
+        let map_p = |p: V3| -> V3 { if left { p } else { [-p[0], p[1], p[2]] } };
+        for (og, ig) in &patches {
+            let og_s: Vec<Vec<RingVert>> = og
+                .iter()
+                .map(|row| row.iter().map(|&(p, c)| (map_p(p), c, skin.0, skin.1)).collect())
+                .collect();
+            let ig_s: Vec<Vec<RingVert>> = ig
+                .iter()
+                .map(|row| row.iter().map(|&(p, c)| (map_p(p), c, skin.0, skin.1)).collect())
+                .collect();
+            mesh.add_solidified_grid_patch(&og_s, &ig_s);
         }
     };
 
     if params.side.include_left() {
-        build_one(&mut mesh, true);
+        emit_side(&mut mesh, true);
     }
     if params.side.include_right() {
-        build_one(&mut mesh, false);
+        emit_side(&mut mesh, false);
     }
     Ok(mesh.finish(0, Vec::new(), Vec::new()))
 }
@@ -2541,15 +2598,26 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
         }
     }
 
+    // Gentle backward dorsal sweep (-Z) below the shoulder blades so mounted riders' cloaks
+    // drape cleanly behind the saddle cantle instead of slicing vertically straight through the
+    // steed's hindquarters, while keeping the upper-back shoulder mantle snug.
+    let cloak_len = (y_sh - y_hem).clamp(0.08, 1.35);
+    let dorsal_sweep_at = |u: f32| -> f32 {
+        let su = ((u - 0.16) / 0.84).clamp(0.0, 1.0);
+        cloak_len * (0.11 * su + 0.13 * su * su)
+    };
+
     // Evaluates a point `(pos_in, outward_nrm)` on the curved cloak surface at `(row_idx, v in -1..1)`.
     let eval_cloak = |r: usize, v: f32| -> (V3, V3) {
         let u = r as f32 / (rows - 1) as f32; // 0 = shoulder collar, 1 = hem
         let y_base = y_sh - (y_sh - y_hem) * u;
-        // Shoulder mantle arch rises gently toward the back of the neck at `u -> 0`, and the
-        // hem curves gracefully lower at center back than at the outer corners.
+        let sweep = dorsal_sweep_at(u);
+        // Shoulder mantle arch rises gently toward the back of the neck at `u -> 0`, the hem curves
+        // slightly lower at center back, and sweeping backward lifts the hem slightly by arc-length
+        // conservation so deep back leans (e.g. boss summon poses) never drag `cloak_c_3` into ground.
         let yoke_lift = (1.0 - u) * (1.0 - u) * (1.0 - v * v) * 0.022;
-        let hem_arch = u * u * (1.0 - v * v) * 0.032;
-        let y = y_base + yoke_lift - hem_arch;
+        let hem_arch = u * u * (1.0 - v * v) * 0.018;
+        let y = y_base + yoke_lift - hem_arch + 0.26 * sweep;
 
         // Cylindrical wrap around shoulders at top (`~162 deg`), relaxing into a curved draped
         // cape sweep (`~104 deg`) toward the hem so the cloak reads as 3D cloth, never a flat board.
@@ -2582,9 +2650,10 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
                 + 0.008 * dmath::cos(v * 5.0 * std::f32::consts::PI));
 
         let x = (rx + fold * 0.45) * st;
-        let z = cz - rz_curve * ct - fold * ct;
-        // Local outward surface normal points radially away from the curved back cylinder.
-        let nrm = unit_or([st * 0.85, 0.08 * (1.0 - u), -ct], [0.0, 0.0, -1.0]);
+        let z = cz - rz_curve * ct - fold * ct - sweep * (0.75 + 0.25 * ct);
+        // Local outward surface normal points radially away from the curved swept back surface.
+        let su = ((u - 0.16) / 0.84).clamp(0.0, 1.0);
+        let nrm = unit_or([st * 0.85, 0.08 * (1.0 - u) + 0.22 * su, -ct], [0.0, 0.0, -1.0]);
         ([x, y, z], nrm)
     };
 
@@ -3478,7 +3547,8 @@ mod tests {
             let hm = HumanMetrics::from_host(host);
 
             // 1. Boots: every single FootL/FootR vertex (including all 5 bare toes) must sit
-            // strictly inside that foot's boot AABB + closed mesh hull with positive outward clearance!
+            // strictly inside that foot's boot AABB + closed mesh hull with positive outward clearance
+            // AND generous dorsal instep clearance (>= 14 mm) for posed ankle/stirrup flexion!
             let boots = build_human(host, &GarmentParams::new(GarmentPreset::Boots)).unwrap();
             let boot_mesh = boots.shape.finalize(45.0, "leather");
             assert_eq!(boot_mesh.open_edge_count(), 0, "{hname} boots watertight");
@@ -3491,6 +3561,7 @@ mod tests {
                 let mut by_hi = f32::NEG_INFINITY;
                 let mut bz_lo = f32::INFINITY;
                 let mut bz_hi = f32::NEG_INFINITY;
+                let mut side_boot_pts: Vec<V3> = Vec::new();
                 for &p in &boots.shape.positions {
                     if (left && p[0] > 0.0) || (!left && p[0] < 0.0) {
                         bx_lo = bx_lo.min(p[0]);
@@ -3499,14 +3570,17 @@ mod tests {
                         by_hi = by_hi.max(p[1]);
                         bz_lo = bz_lo.min(p[2]);
                         bz_hi = bz_hi.max(p[2]);
+                        side_boot_pts.push(p);
                     }
                 }
+                let mut foot_pts_side: Vec<V3> = Vec::new();
                 for (ti, &t) in welded.tris.iter().enumerate() {
                     if AnatomicalZone::from_id(welded.zones[ti]) != Some(z) {
                         continue;
                     }
                     for &vi in &t {
                         let p = welded.positions[vi as usize];
+                        foot_pts_side.push(p);
                         assert!(
                             p[0] > bx_lo + 0.004 && p[0] < bx_hi - 0.004,
                             "{hname} foot {z:?} v{vi} x={:.4} not enclosed in boot [{bx_lo:.4}, {bx_hi:.4}]",
@@ -3524,12 +3598,52 @@ mod tests {
                         );
                     }
                 }
+                // Dorsal instep clearance check over midfoot Z band (25%..65% of foot length):
+                let fz_min = foot_pts_side.iter().map(|p| p[2]).fold(f32::INFINITY, f32::min);
+                let fz_max = foot_pts_side.iter().map(|p| p[2]).fold(f32::NEG_INFINITY, f32::max);
+                let flen = (fz_max - fz_min).max(0.10);
+                let z_instep_lo = fz_min + 0.25 * flen;
+                let z_instep_hi = fz_min + 0.65 * flen;
+                let foot_instep_y = foot_pts_side
+                    .iter()
+                    .filter(|p| p[2] >= z_instep_lo && p[2] <= z_instep_hi)
+                    .map(|p| p[1])
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let boot_instep_y = side_boot_pts
+                    .iter()
+                    .filter(|p| p[2] >= z_instep_lo && p[2] <= z_instep_hi && p[1] < hm.ankle_y + 0.03)
+                    .map(|p| p[1])
+                    .fold(f32::NEG_INFINITY, f32::max);
+                assert!(
+                    boot_instep_y - foot_instep_y >= 0.014,
+                    "{hname} {z:?} dorsal instep clearance {:.4} m < 0.014 m",
+                    boot_instep_y - foot_instep_y
+                );
             }
 
-            // 2. Pauldron: must conform snugly to the deltoid shoulder surface (no hovering boxy plate gap!).
+            // 2. Pauldron: exact L/R mirror symmetry + fuller deltoid cap dome hugging the shoulder.
             let pauldron = build_human(host, &GarmentParams::new(GarmentPreset::Pauldron)).unwrap();
             let pm = pauldron.shape.finalize(45.0, "iron");
             assert_eq!(pm.open_edge_count(), 0, "{hname} pauldron watertight");
+            let left_p: Vec<V3> = pauldron.shape.positions.iter().copied().filter(|p| p[0] > 0.0).collect();
+            let right_p: Vec<V3> = pauldron.shape.positions.iter().copied().filter(|p| p[0] < 0.0).collect();
+            assert_eq!(
+                left_p.len(),
+                right_p.len(),
+                "{hname} pauldron L/R vertex count mismatch ({} vs {})",
+                left_p.len(),
+                right_p.len()
+            );
+            let mut max_sym_err = 0.0f32;
+            for (&lp, &rp) in left_p.iter().zip(&right_p) {
+                let err = (lp[0] + rp[0]).abs().max((lp[1] - rp[1]).abs()).max((lp[2] - rp[2]).abs());
+                max_sym_err = max_sym_err.max(err);
+            }
+            assert!(
+                max_sym_err < 1e-4,
+                "{hname} pauldron L/R mirror asymmetry {:.6} m >= 1e-4 m",
+                max_sym_err
+            );
             let mut shoulder_tris = Vec::new();
             for (ti, &t) in welded.tris.iter().enumerate() {
                 if matches!(
@@ -3621,6 +3735,21 @@ mod tests {
                 top_z_edge - top_z_center >= 0.08,
                 "{hname} cloak shoulder wrap Z curvature too flat ({:.3} m)",
                 top_z_edge - top_z_center
+            );
+            // Cloak dorsal sweep: lower hem center-back must sweep rearward (-Z) well behind the
+            // upper back so mounted riders' cloaks drape behind the saddle cantle cleanly.
+            let hem_y_max = cloak.shape.positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min) + 0.12;
+            let hem_z_center = cloak
+                .shape
+                .positions
+                .iter()
+                .filter(|p| p[1] <= hem_y_max && p[0].abs() < 0.06)
+                .map(|p| p[2])
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                top_z_center - hem_z_center >= 0.18,
+                "{hname} cloak dorsal backward sweep {:.3} m < 0.18 m (would slice straight through mount hindquarters)",
+                top_z_center - hem_z_center
             );
 
             // 4. Gloves: smooth planar forearm cuff termination ring (no jagged sawtooth spikes).
