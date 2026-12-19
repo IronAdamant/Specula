@@ -1211,7 +1211,7 @@ pub fn l10n_check(cx: &mut Cx) -> Result<String, String> {
     let de_src = assets_src.join("strings/de.json");
     if !de_src.is_file() {
         return Err(format!(
-            "{} is missing: run scripts/l10n_check.py --make-de first",
+            "{} is missing: run `examen live --only localisation_check` after creating the fixture",
             de_src.display()
         ));
     }

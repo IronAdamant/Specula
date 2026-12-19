@@ -87,7 +87,7 @@ pub const READ_BY_TESTS: &[&str] = &[
 
 /// Folders whose every file is read by tests, by the tooling or by the live checks, whatever
 /// its kind (crates/specula/tests/evals_suite.rs reads the Markdown under two of them).
-const READ_WHOLE: &[&str] = &["tools/", "scripts/", "evals/", "perf/"];
+const READ_WHOLE: &[&str] = &["tools/", "evals/", "perf/"];
 
 /// Folders of a package that hold tests and examples only.
 const TEST_FOLDERS: &[&str] = &["/tests/", "/examples/", "/benches/"];
@@ -248,7 +248,7 @@ mod tests {
             "docs/fidelity/assets/notes.md",
             // Data under docs/ that nobody listed is not a document either.
             "docs/some/new/data.json",
-            "scripts/window_check.py",
+            "tools/examen/src/live.rs",
             "tools/examen/src/gate.rs",
             "evals/leverage/settings.json",
             // (The same finding: a test reads the Markdown under evals/ and perf/.)
@@ -267,9 +267,9 @@ mod tests {
         let paths = |list: &[&str]| list.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
         let c = Change::of("x", paths(&["HANDOFF.md", "docs/ROADMAP.md"]));
         assert!(c.tier == Tier::Docs && c.because.as_deref() == Some("HANDOFF.md"), "{c:?}");
-        let c = Change::of("x", paths(&["HANDOFF.md", "crates/specula/tests/zero_dep.rs", "scripts/window_check.py"]));
+        let c = Change::of("x", paths(&["HANDOFF.md", "crates/specula/tests/zero_dep.rs", "tools/examen/src/live.rs"]));
         assert!(c.tier == Tier::Tests && c.because.as_deref() == Some("crates/specula/tests/zero_dep.rs"), "{c:?}");
-        let c = Change::of("x", paths(&["HANDOFF.md", "crates/specula-core/src/json.rs", "scripts/window_check.py"]));
+        let c = Change::of("x", paths(&["HANDOFF.md", "crates/specula-core/src/json.rs", "tools/examen/src/live.rs"]));
         assert_eq!(c.tier, Tier::Engine);
         // (Review R1, finding 2: a moved file is the path it left as well as the one it came to.)
         let c = Change::of("x", paths(&["docs/tower.md", "games/sepulcra/assets/tower.json"]));

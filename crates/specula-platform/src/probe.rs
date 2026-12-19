@@ -37,6 +37,11 @@ pub fn window_of(pid: u32) -> Option<Outside> {
     imp::window_of(pid)
 }
 
+/// Wraps a raw platform window handle (`HWND` on Windows) without claiming focus or ownership.
+pub fn from_raw(hwnd: isize) -> Option<Outside> {
+    (hwnd != 0).then_some(Outside(hwnd))
+}
+
 /// A key pressed (`down`) or let go in `window`, posted as a keyboard's message is. `false`:
 /// the window is gone.
 pub fn key(window: Outside, key: (u32, u32), down: bool) -> bool {

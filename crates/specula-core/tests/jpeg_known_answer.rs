@@ -16,10 +16,10 @@
 //! smooth chroma about 39 dB), so a broken encoder fails even after the fixtures are regenerated; and its
 //! bytes are pinned.
 //!
-//! Regenerate (Windows), from `crates/specula-core`: `python tests/data/kat_make_source.py
-//! tests/data/kat_source.png`, then `cargo test --test jpeg_known_answer -- --ignored
-//! regenerate_kat_specula` (the exact pinned options), then `powershell -File tests/data/kat_gdi.ps1
-//! -dir <absolute path of tests/data>`.
+//! Regenerate (Windows), from the repo root: `cargo run -p specula-examen -- fixtures kat-source
+//! crates/specula-core/tests/data/kat_source.png`, then `cargo test -p specula-core --test
+//! jpeg_known_answer -- --ignored regenerate_kat_specula` (the exact pinned options), then verify
+//! with `cargo run -p specula-examen -- fixtures kat-gdi crates/specula-core/tests/data --check`.
 
 use specula_core::jpeg::{self, ColorModel, EncodeOptions, Subsampling};
 use specula_core::png::{self, Image};
@@ -129,7 +129,7 @@ fn thumbnail_encoding_is_pinned() {
 }
 
 /// Writes `kat_specula.jpg` with the pinned options (run on purpose: `-- --ignored regenerate_kat_specula`),
-/// then re-run `kat_gdi.ps1` so GDI+'s decode matches it.
+/// then regenerate GDI+'s decode on a Windows GDI+ host so it matches.
 #[test]
 #[ignore = "rewrites a committed test file: run on purpose"]
 fn regenerate_kat_specula() {

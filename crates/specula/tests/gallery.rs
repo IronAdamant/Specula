@@ -1,11 +1,11 @@
-//! The visual history gallery (`docs/gallery/`, written by `scripts/gallery.py`) stays small and
+//! The visual history gallery (`docs/gallery/`, written by `examen gallery`) stays small and
 //! consistent: only README.md and entry folders at the top, every folder an entry with a valid
 //! `entry.json` that lists exactly the images beside it, every image decodes fully and is thumbnail
 //! sized, the size budgets hold (the repo is public, so its history must not fill up with full-size
 //! captures), and the generated README links every entry.
 //!
 //! The rules and budgets match `cmd_check` and `IMAGE_BUDGET`, `ENTRY_BUDGET`, `TOTAL_BUDGET`,
-//! `MAX_THUMB_HEIGHT` in `scripts/gallery.py`; every file under docs/gallery counts toward the total.
+//! `MAX_THUMB_HEIGHT` in `tools/examen/src/gallery.rs`; every file under docs/gallery counts toward the total.
 
 use specula_core::json::Json;
 use std::path::{Path, PathBuf};
@@ -92,7 +92,7 @@ fn gallery_entries_are_consistent_and_within_budget() {
             problems.push(format!("{name}: folder must be <date>-<slug> with its own date {date:?}"));
         }
         if !readme.contains(&format!("({name}/entry.json)")) {
-            problems.push(format!("{name}: not in docs/gallery/README.md (run python scripts/gallery.py index)"));
+            problems.push(format!("{name}: not in docs/gallery/README.md (run cargo run -p specula-examen -- gallery index)"));
         }
         let images = entry.get("images").and_then(Json::as_array).unwrap_or_else(|| panic!("{name}: `images` must be an array"));
         if images.is_empty() {

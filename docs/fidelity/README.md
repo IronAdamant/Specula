@@ -7,8 +7,8 @@ warrior) are rebuilt at each fidelity tier, so the engine's visual progress can 
 
 | Sheet | Tiers | Made by |
 |---|---|---|
-| [benchmark_t0_t1_studio.png](benchmark_t0_t1_studio.png) | T0 greybox, T1 stylised flat (M2) | `python scripts/studio_check.py --fidelity --sheets t01` |
-| [benchmark_t3_m4.png](benchmark_t3_m4.png) ([numbers](benchmark_t3_m4.json)) | T0, T1 and T3 detailed stylised (M4) | `python scripts/studio_check.py --fidelity --sheets t3` ([fidelity_t3.py](../../scripts/fidelity_t3.py)) |
+| [benchmark_t0_t1_studio.png](benchmark_t0_t1_studio.png) | T0 greybox, T1 stylised flat (M2) | `cargo run -p specula-examen -- live --only asset_studio_check` |
+| [benchmark_t3_m4.png](benchmark_t3_m4.png) ([numbers](benchmark_t3_m4.json)) | T0, T1 and T3 detailed stylised (M4) | `cargo run -p specula-examen -- live --only fidelity_tier3_check` ([fidelity_t3.rs](../../tools/examen/src/native/fidelity_t3.rs)) |
 
 ## T3 (M4): detailed stylised
 

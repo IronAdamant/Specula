@@ -12,13 +12,17 @@
 //! reaches an engine through the protocol, as an agent does.
 #![forbid(unsafe_code)]
 
+mod bench;
 mod changed;
 mod cli;
 mod corpus;
 mod crash;
+mod dmath_oracle;
+mod fixtures;
 mod gallery;
 mod gate;
 mod kept;
+mod lava_lamps;
 mod leverage;
 mod leverage_arms;
 #[cfg(test)]
@@ -28,6 +32,7 @@ mod leverage_trace;
 #[cfg(test)]
 mod leverage_tests;
 mod live;
+mod m4_exit;
 mod mensura;
 mod native;
 mod parallel;
@@ -38,6 +43,7 @@ mod shaders;
 mod ship;
 mod soak;
 mod testlog;
+mod window_recorder;
 
 const HELP: &str = "\
 examen: the repository's own tooling
@@ -109,6 +115,24 @@ examen: the repository's own tooling
   examen gallery add|drop|dupes|index|check|subjects|list [...]
       Maintains the project's visual history under docs/gallery/ (thumbnails, budgets, duplicate
       detection, metadata validation, and README.md index generation).
+
+  examen bench baseline|call-rate|stall-load|capture-drill [...]
+      Performance baselines, sequential MCP call-rate, heavy-tool stall load, and capture drills.
+
+  examen dmath-oracle [--print] [FILE]
+      High-precision (512/1024-bit) oracle verifying specula_core::dmath f32 hex bit patterns.
+
+  examen lava-lamps [--port 7471] [--out DIR] [--no-build] [--plain]
+      Builds and captures the three-lamp fidelity benchmark scene over MCP.
+
+  examen record (--pid PID | --hwnd HWND) --out CLIP.png [--fps 10] [--max-frames 600] [--seconds 5]
+      Records one window's client area to an APNG via specula_platform::probe (Windows).
+
+  examen m4-exit [--list | --review | --after-approval] [--out DIR] [--exe PATH] [--port 7871]
+      Historical M4 exit replay/review helper and canonical 33-prop reference.
+
+  examen fixtures vorbis|kat-source|kat-gdi [...]
+      Test-fixture generator/verifier for Ogg Vorbis audio and JPEG known-answer PNG/GDI+ assets.
 ";
 
 /// `examen changed`: says the tier; for a workflow, writes it where the next job reads it.
@@ -159,6 +183,12 @@ fn main() {
         "release-check" => ship::main(args),
         "shaders" => shaders::main(args),
         "gallery" => gallery::main(args),
+        "bench" => bench::main(args),
+        "dmath-oracle" => dmath_oracle::main(args),
+        "lava-lamps" => lava_lamps::main(args),
+        "record" => window_recorder::main(args),
+        "m4-exit" => m4_exit::main(args),
+        "fixtures" => fixtures::main(args),
         "" | "help" | "--help" | "-h" => {
             print!("{HELP}");
             0

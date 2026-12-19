@@ -57,7 +57,7 @@ mod m2_exit;
 mod m3_exit;
 mod m5_exit;
 mod map1;
-mod mcp;
+pub(crate) mod mcp;
 mod model_gallery;
 mod model_stress;
 mod module_reload;
