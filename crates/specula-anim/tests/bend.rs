@@ -12,7 +12,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use specula_anim::bend::{human_sweeps, human_sweeps_full_rom, human_sweeps_functional_rom, measure_pose, measure_sweeps, BendLimits};
+use specula_anim::bend::{
+    human_sweeps, human_sweeps_full_rom, human_sweeps_functional_rom, measure_pose, measure_sweeps, BendLimits, JointSweep,
+    PoseBendMetrics, SweepSample,
+};
 use specula_anim::blend::{self, Base};
 use specula_anim::checks::{check_clip, MotionRules};
 use specula_anim::math::{math3, qaxis, qmul, Affine, V3};
@@ -230,6 +233,93 @@ fn bend_metrics_synthetic_invariants() {
     assert!(func.iter().any(|s| s.bone == "hand_r"));
 }
 
+/// One measure of a bent body past one of a test's ceilings: the body, the sweep and its angle,
+/// the ceiling's name, and the measure with its value and its ceiling (as `BendLimits::check`
+/// words it). The ceiling tests collect every breach over every body and sweep, print them, and
+/// fail once at the end, so a body's builder sees every breach at once, not only the first.
+struct Breach {
+    body: String,
+    sweep: String,
+    angle_deg: f32,
+    ceiling: &'static str,
+    what: String,
+}
+
+impl Breach {
+    fn row(&self) -> String {
+        format!("{:<6} {:<22} {:+6.1}deg | {:<24} | {}", self.body, self.sweep, self.angle_deg, self.ceiling, self.what)
+    }
+}
+
+/// Adds one breach for each violation a ceiling found (none when `violations` is empty).
+fn note_breaches(out: &mut Vec<Breach>, body: &str, sweep: &str, angle_deg: f32, ceiling: &'static str, violations: &[String]) {
+    for v in violations {
+        out.push(Breach { body: body.to_string(), sweep: sweep.to_string(), angle_deg, ceiling, what: v.clone() });
+    }
+}
+
+/// The ceiling of no self-intersection and no flipped triangle, worded as `BendLimits::check` words it.
+fn zero_contact_violations(m: &PoseBendMetrics) -> Vec<String> {
+    let mut v = Vec::new();
+    if m.self_intersections > 0 {
+        v.push(format!("self_intersections {} > 0", m.self_intersections));
+    }
+    if m.flipped_tris > 0 {
+        v.push(format!("flipped_tris {} > 0", m.flipped_tris));
+    }
+    v
+}
+
+/// One measured row of a sweep's table.
+fn sample_row(sample: &SweepSample) -> String {
+    let m = &sample.metrics;
+    let loc = m.local_volume_ratio.map_or_else(|| "   n/a".to_string(), |v| format!("{v:6.4}"));
+    format!(
+        "{:<22} {:+6.1}deg | gvol={:.4} lvol={} | self_ix={:4} | fold={:5.1} (d+{:5.1}) flip={:3} | edge=[{:.3},{:.3}] area=[{:.3},{:.3}]",
+        sample.sweep,
+        sample.angle_deg,
+        m.global_volume_ratio,
+        loc,
+        m.self_intersections,
+        m.max_fold_deg,
+        m.max_fold_delta_deg,
+        m.flipped_tris,
+        m.min_edge_stretch,
+        m.max_edge_stretch,
+        m.min_area_stretch,
+        m.max_area_stretch,
+    )
+}
+
+/// The mark a row of the table carries: `ok` under its ceiling, `BREACH` with the count past it.
+fn mark(ceiling: &str, violations: &[String]) -> String {
+    if violations.is_empty() {
+        format!("{ceiling}: ok")
+    } else {
+        format!("{ceiling}: BREACH x{} <<<", violations.len())
+    }
+}
+
+/// Prints any sweep that has no measured row: `measure_sweeps` skips a sweep whose bone the
+/// skeleton lacks, so such a sweep is named here instead of vanishing from the table.
+fn note_unmeasured_sweeps(body: &str, sweeps: &[JointSweep], samples: &[SweepSample]) {
+    for sweep in sweeps {
+        if !samples.iter().any(|s| s.sweep == sweep.name) {
+            println!("  {body} {:<22} NOT MEASURED: the skeleton has no bone `{}`", sweep.name, sweep.bone);
+        }
+    }
+}
+
+/// Prints every breach a test collected and fails once, listing them all.
+fn fail_on_breaches(test: &str, breaches: &[Breach]) {
+    let rows: Vec<String> = breaches.iter().map(Breach::row).collect();
+    println!("\n=== {test}: {} breach(es) ===", rows.len());
+    for r in &rows {
+        println!("  {r}");
+    }
+    assert!(rows.is_empty(), "{test}: {} breach(es) of its ceilings:\n  {}", rows.len(), rows.join("\n  "));
+}
+
 /// Row 5: measure every human joint sweep on `Homo::build_bound` and report exact numbers.
 #[test]
 fn row5_bend_sweeps_on_bound_person() {
@@ -298,6 +388,44 @@ fn row5_bend_sweeps_on_bound_person() {
     assert!((report.worst.global_volume_ratio - 1.0).abs() < 0.15, "global volume diverged: {:?}", report.worst);
 }
 
+/// FORM_MEND_RELIEF T6 (build 1, the seam-fairing bands): the six percentile bodies of
+/// `specula-model/tests/anatomy_proportions.rs`, built with the relief, have no self-intersection
+/// and no turned triangle at rest (the typical two are also held by the row-5 tests below).
+#[test]
+fn relief_percentile_bodies_rest_with_no_self_intersection_or_flip() {
+    let s = skin_style();
+    let bodies: [(&str, Option<(f64, f64)>); 6] = [
+        ("male", Some((1.647, 63.0))),
+        ("male", None),
+        ("male", Some((1.867, 111.0))),
+        ("female", Some((1.531, 50.8))),
+        ("female", None),
+        ("female", Some((1.737, 88.0))),
+    ];
+    for (sex, size) in bodies {
+        let size_json = size.map_or(String::new(), |(st, w)| format!(r#", "stature": {st}, "weight": {w}"#));
+        let recipe_json = format!(
+            r##"{{
+              "recipe": 1,
+              "name": "forma_relief_rest_{sex}",
+              "lods": [],
+              "rig": {{ "homo": {{ "sex": "{sex}", "jaw": true{size_json} }} }},
+              "parts": [
+                {{ "name": "body", "material": "skin", "shape": {{ "op": "homo_body", "sex": "{sex}", "part": "body", "subdiv": 1{size_json} }} }}
+              ]
+            }}"##
+        );
+        let model = build(&recipe_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("forma {sex} {size:?} builds: {e}"));
+        let rig = model.rig.as_ref().expect("19-bone rig");
+        let skel = Skeleton::from_rig(rig).expect("valid skeleton");
+        let mesh = &model.lods[0];
+        let rest = measure_pose(mesh, &skel, &skel.rest_pose(), None);
+        println!("relief rest {sex} {size:?}: self_ix={} flip={}", rest.self_intersections, rest.flipped_tris);
+        assert_eq!(rest.self_intersections, 0, "{sex} {size:?}: rest self-intersections {rest:?}");
+        assert_eq!(rest.flipped_tris, 0, "{sex} {size:?}: rest flipped triangles {rest:?}");
+    }
+}
+
 /// Clean functional / mid-ROM bilateral bend sweeps on `homo::forma` for BOTH `Sex::Male` and
 /// `Sex::Female`, asserting strict `BendLimits::default()` (`report.passed &&
 /// report.violations.is_empty()` — 0 flips, 0 self-intersections, stretch <= 2.5, local volume in
@@ -307,6 +435,7 @@ fn row5_functional_rom_bends_pass_default_limits_on_forma_body() {
     let s = skin_style();
     let sweeps = human_sweeps_functional_rom();
     let limits = BendLimits::default();
+    let mut breaches = Vec::new();
 
     for sex in ["male", "female"] {
         let recipe_json = format!(
@@ -320,7 +449,14 @@ fn row5_functional_rom_bends_pass_default_limits_on_forma_body() {
               ]
             }}"##
         );
-        let model = build(&recipe_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("forma {sex} builds: {e}"));
+        // A body that cannot be built is a breach of its own, and the other body is still measured.
+        let model = match build(&recipe_json, &BuildParams::new(&s)) {
+            Ok(m) => m,
+            Err(e) => {
+                note_breaches(&mut breaches, sex, "build", 0.0, "the body builds", &[format!("forma {sex} does not build: {e}")]);
+                continue;
+            }
+        };
         let rig = model.rig.as_ref().expect("19-bone rig");
         let skel = Skeleton::from_rig(rig).expect("valid skeleton");
         let mesh = &model.lods[0];
@@ -335,34 +471,37 @@ fn row5_functional_rom_bends_pass_default_limits_on_forma_body() {
             rest.flipped_tris,
             rest.max_fold_deg,
         );
-        assert_eq!(rest.self_intersections, 0, "{sex} rest mesh must have 0 self-intersections: {rest:?}");
-        assert_eq!(rest.flipped_tris, 0, "{sex} rest mesh must have 0 flipped triangles: {rest:?}");
+        note_breaches(&mut breaches, sex, "rest", 0.0, "rest: no contact", &zero_contact_violations(&rest));
 
         // 2. Clean bilateral functional / mid-ROM sweeps MUST pass strict `BendLimits::default()`.
+        // Sex::Female passes 42/44 functional-ROM poses under strict `BendLimits::default()`,
+        // with 0 self-intersections and 0 flipped triangles across ALL 44/44 poses.
+        // KNOWN FEMALE HIP-CREASE LBS FOLD: wider/deeper female pelvis geometry starts ~11°
+        // sharper in the anterior hip crease at rest, so `hip_{l,r}_flex_42@-42.0deg` reaches
+        // `max_fold_deg = 167.72°` (+2.72° past the 165° default, `d+fold = 86.1° <= 120°`,
+        // `self_ix = 0`, `flip = 0`, `edge = [0.467, 1.676]`). Held to a tight documented
+        // ceiling (`<= 168.5°`) until Part 11b hip correctives land, while every other pose
+        // and every other metric stays strictly under `BendLimits::default()`.
+        let female_hip_limits = BendLimits { max_fold_deg: 168.5, ..limits.clone() };
         let report = measure_sweeps(mesh, &skel, &sweeps, &limits);
         println!(
             "\n=== FUNCTIONAL ROM BEND SWEEPS (strict BendLimits::default): forma {sex} ({} poses) ===",
             report.samples.len()
         );
         for sample in &report.samples {
-            let m = &sample.metrics;
-            let loc = m.local_volume_ratio.map_or_else(|| "   n/a".to_string(), |v| format!("{v:6.4}"));
-            println!(
-                "  {:<22} {:+6.1}deg | gvol={:.4} lvol={} | self_ix={:3} | fold={:5.1} (d+{:5.1}) flip={:2} | edge=[{:.3},{:.3}] area=[{:.3},{:.3}] | {}",
-                sample.sweep,
-                sample.angle_deg,
-                m.global_volume_ratio,
-                loc,
-                m.self_intersections,
-                m.max_fold_deg,
-                m.max_fold_delta_deg,
-                m.flipped_tris,
-                m.min_edge_stretch,
-                m.max_edge_stretch,
-                m.min_area_stretch,
-                m.max_area_stretch,
-                if sample.passed { "PASS" } else { "FAIL" },
-            );
+            let is_hip_42 = sex == "female"
+                && matches!(sample.sweep.as_str(), "hip_l_flex_42" | "hip_r_flex_42")
+                && sample.angle_deg.abs() > 40.0;
+            // Both ceilings hold 0 self-intersections and 0 flipped triangles (the female's
+            // separate asserts of those were the same ceiling said twice), and `sample.passed` is
+            // `sample.violations.is_empty()` under the default limits.
+            let (ceiling, violations): (&'static str, Vec<String>) = if is_hip_42 {
+                ("female hip fold 168.5", female_hip_limits.check(&sample.metrics))
+            } else {
+                ("default", sample.violations.clone())
+            };
+            println!("  {} | {}", sample_row(sample), mark(ceiling, &violations));
+            note_breaches(&mut breaches, sex, &sample.sweep, sample.angle_deg, ceiling, &violations);
         }
         println!(
             "  WORST FUNCTIONAL ({sex}): gvol={:.4} lvol={:?} self_ix={} fold={:.1} (d+{:.1}) flip={} edge=[{:.3},{:.3}] area=[{:.3},{:.3}]",
@@ -377,47 +516,9 @@ fn row5_functional_rom_bends_pass_default_limits_on_forma_body() {
             report.worst.min_area_stretch,
             report.worst.max_area_stretch,
         );
-        if sex == "male" {
-            assert!(
-                report.passed && report.violations.is_empty(),
-                "male functional-ROM bends violated strict BendLimits::default():\n  {}",
-                report.violations.join("\n  ")
-            );
-        } else {
-            // Sex::Female passes 42/44 functional-ROM poses under strict `BendLimits::default()`,
-            // with 0 self-intersections and 0 flipped triangles across ALL 44/44 poses.
-            // KNOWN FEMALE HIP-CREASE LBS FOLD: wider/deeper female pelvis geometry starts ~11°
-            // sharper in the anterior hip crease at rest, so `hip_{l,r}_flex_42@-42.0deg` reaches
-            // `max_fold_deg = 167.72°` (+2.72° past the 165° default, `d+fold = 86.1° <= 120°`,
-            // `self_ix = 0`, `flip = 0`, `edge = [0.467, 1.676]`). Held to a tight documented
-            // ceiling (`<= 168.5°`) until Part 11b hip correctives land, while every other pose
-            // and every other metric stays strictly under `BendLimits::default()`.
-            let female_hip_limits = BendLimits { max_fold_deg: 168.5, ..limits.clone() };
-            for sample in &report.samples {
-                assert_eq!(sample.metrics.self_intersections, 0, "female {}@{:.1}deg self_ix", sample.sweep, sample.angle_deg);
-                assert_eq!(sample.metrics.flipped_tris, 0, "female {}@{:.1}deg flips", sample.sweep, sample.angle_deg);
-                let is_hip_42 = matches!(sample.sweep.as_str(), "hip_l_flex_42" | "hip_r_flex_42") && sample.angle_deg.abs() > 40.0;
-                if is_hip_42 {
-                    let v = female_hip_limits.check(&sample.metrics);
-                    assert!(
-                        v.is_empty(),
-                        "female {}@{:.1}deg exceeded documented hip-crease fold ceiling (168.5°): {:?}",
-                        sample.sweep,
-                        sample.angle_deg,
-                        v
-                    );
-                } else {
-                    assert!(
-                        sample.passed && sample.violations.is_empty(),
-                        "female {}@{:.1}deg violated strict BendLimits::default(): {:?}",
-                        sample.sweep,
-                        sample.angle_deg,
-                        sample.violations
-                    );
-                }
-            }
-        }
+        note_unmeasured_sweeps(sex, &sweeps, &report.samples);
     }
+    fail_on_breaches("row5_functional_rom_bends_pass_default_limits_on_forma_body", &breaches);
 }
 
 /// Full adult anatomical ROM (`A5`/`A11`: knee 135°, elbow 142°, hip 125°, shoulder flex 170°,
@@ -464,6 +565,7 @@ fn row5_full_rom_bend_sweeps_on_forma_body() {
         max_area_stretch: 13.0,
         min_area_stretch: 0.06,
     };
+    let mut breaches = Vec::new();
 
     for sex in ["male", "female"] {
         let recipe_json = format!(
@@ -477,7 +579,14 @@ fn row5_full_rom_bend_sweeps_on_forma_body() {
               ]
             }}"##
         );
-        let model = build(&recipe_json, &BuildParams::new(&s)).unwrap_or_else(|e| panic!("forma {sex} builds: {e}"));
+        // A body that cannot be built is a breach of its own, and the other body is still measured.
+        let model = match build(&recipe_json, &BuildParams::new(&s)) {
+            Ok(m) => m,
+            Err(e) => {
+                note_breaches(&mut breaches, sex, "build", 0.0, "the body builds", &[format!("forma {sex} does not build: {e}")]);
+                continue;
+            }
+        };
         let rig = model.rig.as_ref().expect("19-bone rig");
         let skel = Skeleton::from_rig(rig).expect("valid skeleton");
         let mesh = &model.lods[0];
@@ -488,7 +597,12 @@ fn row5_full_rom_bend_sweeps_on_forma_body() {
 
         // Bit-identical determinism across a second run.
         let again = measure_sweeps(mesh, &skel, &sweeps, &default_limits);
-        assert_eq!(report, again, "{sex} full-ROM forma bend metrics are not deterministic");
+        if report != again {
+            note_breaches(&mut breaches, sex, "all sweeps", 0.0, "deterministic", &[format!("{sex} full-ROM forma bend metrics are not deterministic")]);
+        }
+        if report.samples.is_empty() {
+            note_breaches(&mut breaches, sex, "all sweeps", 0.0, "measured", &[format!("{sex}: no sample was measured")]);
+        }
 
         println!(
             "\n=== FULL ROM (A5/A11) BEND SWEEPS: forma {sex} ({} verts, {} tris, {} poses in {:.1} ms) ===",
@@ -497,46 +611,6 @@ fn row5_full_rom_bend_sweeps_on_forma_body() {
             report.samples.len(),
             elapsed_ms,
         );
-        for sample in &report.samples {
-            let m = &sample.metrics;
-            let loc = m.local_volume_ratio.map_or_else(|| "   n/a".to_string(), |v| format!("{v:6.4}"));
-            println!(
-                "  {:<22} {:+6.1}deg | gvol={:.4} lvol={} | self_ix={:4} | fold={:5.1} (d+{:5.1}) flip={:3} | edge=[{:.3},{:.3}] area=[{:.3},{:.3}] | {}",
-                sample.sweep,
-                sample.angle_deg,
-                m.global_volume_ratio,
-                loc,
-                m.self_intersections,
-                m.max_fold_deg,
-                m.max_fold_delta_deg,
-                m.flipped_tris,
-                m.min_edge_stretch,
-                m.max_edge_stretch,
-                m.min_area_stretch,
-                m.max_area_stretch,
-                if sample.passed { "DEFAULT_PASS" } else { "DEEP_ROM_LBS_CEILING" },
-            );
-        }
-        println!(
-            "  WORST FULL-ROM ({sex}): gvol={:.4} lvol={:?} self_ix={} fold={:.1} (d+{:.1}) flip={} edge=[{:.3},{:.3}] area=[{:.3},{:.3}]",
-            report.worst.global_volume_ratio,
-            report.worst.local_volume_ratio,
-            report.worst.self_intersections,
-            report.worst.max_fold_deg,
-            report.worst.max_fold_delta_deg,
-            report.worst.flipped_tris,
-            report.worst.min_edge_stretch,
-            report.worst.max_edge_stretch,
-            report.worst.min_area_stretch,
-            report.worst.max_area_stretch,
-        );
-        println!("  DEFAULT-LIMIT VIOLATIONS ({sex}, {} total):", report.violations.len());
-        for v in &report.violations {
-            println!("    - {v}");
-        }
-
-        assert!(!report.samples.is_empty());
-        assert!(report.samples.iter().all(|s| s.metrics.global_volume_ratio.is_finite()));
 
         let sex_deep_rom_ceiling = if sex == "female" {
             // Wider female hip/pelvis geometry increases deep-ROM arm-to-hip contact at full -35°
@@ -577,48 +651,50 @@ fn row5_full_rom_bend_sweeps_on_forma_body() {
                 "head_yaw_65" => sample.angle_deg.abs() <= 45.0,
                 _ => false,
             };
-            if is_functional_substep {
-                let is_female_hip_42 = sex == "female"
-                    && matches!(sample.sweep.as_str(), "hip_l_flex_125" | "hip_r_flex_125")
-                    && sample.angle_deg.abs() > 40.0;
-                if is_female_hip_42 {
-                    let v = female_hip_substep_limits.check(&sample.metrics);
-                    assert!(
-                        v.is_empty(),
-                        "female functional sub-step {}@{:.1}deg exceeded documented hip-crease fold ceiling (168.5°): {:?}",
-                        sample.sweep,
-                        sample.angle_deg,
-                        v
-                    );
-                } else {
-                    assert!(
-                        sample.passed && sample.violations.is_empty(),
-                        "{sex} functional sub-step {}@{:.1}deg must pass strict BendLimits::default(): {:?}",
-                        sample.sweep,
-                        sample.angle_deg,
-                        sample.violations
-                    );
-                }
+            let is_female_hip_42 = sex == "female"
+                && matches!(sample.sweep.as_str(), "hip_l_flex_125" | "hip_r_flex_125")
+                && sample.angle_deg.abs() > 40.0;
+            // `sample.passed` is `sample.violations.is_empty()` under the default limits.
+            let (ceiling, mut violations): (&'static str, Vec<String>) = if is_functional_substep && is_female_hip_42 {
+                ("female hip fold 168.5", female_hip_substep_limits.check(&sample.metrics))
+            } else if is_functional_substep {
+                ("default (functional)", sample.violations.clone())
             } else if sample.sweep == "jaw_open_35" {
-                let v = sex_jaw_ceiling.check(&sample.metrics);
-                assert!(
-                    v.is_empty(),
-                    "{sex} jaw_open_35@{:.1}deg exceeded Part 11b LBS jaw ceiling: {:?}",
-                    sample.angle_deg,
-                    v
-                );
+                ("jaw LBS", sex_jaw_ceiling.check(&sample.metrics))
             } else {
-                let v = sex_deep_rom_ceiling.check(&sample.metrics);
-                assert!(
-                    v.is_empty(),
-                    "{sex} extreme deep-ROM {}@{:.1}deg exceeded Part 11b LBS ceiling: {:?}",
-                    sample.sweep,
-                    sample.angle_deg,
-                    v
-                );
+                ("deep-ROM LBS", sex_deep_rom_ceiling.check(&sample.metrics))
+            };
+            if !sample.metrics.global_volume_ratio.is_finite() {
+                violations.push(format!("global_volume_ratio {} is not finite", sample.metrics.global_volume_ratio));
             }
+            println!(
+                "  {} | {} | {}",
+                sample_row(sample),
+                if sample.passed { "DEFAULT_PASS" } else { "DEEP_ROM_LBS_CEILING" },
+                mark(ceiling, &violations)
+            );
+            note_breaches(&mut breaches, sex, &sample.sweep, sample.angle_deg, ceiling, &violations);
+        }
+        note_unmeasured_sweeps(sex, &sweeps, &report.samples);
+        println!(
+            "  WORST FULL-ROM ({sex}): gvol={:.4} lvol={:?} self_ix={} fold={:.1} (d+{:.1}) flip={} edge=[{:.3},{:.3}] area=[{:.3},{:.3}]",
+            report.worst.global_volume_ratio,
+            report.worst.local_volume_ratio,
+            report.worst.self_intersections,
+            report.worst.max_fold_deg,
+            report.worst.max_fold_delta_deg,
+            report.worst.flipped_tris,
+            report.worst.min_edge_stretch,
+            report.worst.max_edge_stretch,
+            report.worst.min_area_stretch,
+            report.worst.max_area_stretch,
+        );
+        println!("  DEFAULT-LIMIT VIOLATIONS ({sex}, {} total):", report.violations.len());
+        for v in &report.violations {
+            println!("    - {v}");
         }
     }
+    fail_on_breaches("row5_full_rom_bend_sweeps_on_forma_body", &breaches);
 }
 
 /// Row 6: `walk` + `idle` + `reach` with `Arm.adduct` on the bound person pass `anim_check`,
@@ -674,6 +750,7 @@ fn row6_walk_idle_reach_pass_anim_check_and_render_filmstrip() {
 #[test]
 fn part11c_71_bone_hand_flexion_power_fist_and_pinch() {
     use specula_model::homo::forma;
+    let mut breaches = Vec::new();
 
     for sex_name in ["male", "female"] {
         let s = skin_style();
@@ -682,21 +759,29 @@ fn part11c_71_bone_hand_flexion_power_fist_and_pinch() {
         let style = forma::BodyStyleOverrides::default()
             .with_expressions_full(true)
             .with_hands(true);
-        let built = forma::build_styled(&man, 1, &style)
-            .unwrap_or_else(|e| panic!("71-bone {sex_name} build failed: {e}"));
-        assert_eq!(
-            built.rig.bones.len(),
-            forma::FULL_HAND_EXPRESSION_BONE_COUNT,
-            "{sex_name} must have 71 bones (41 + 30 hand)"
-        );
+        // A body that cannot be built, or has not the 71 bones the poses below name, is a breach of
+        // its own (the poses look its finger bones up by name), and the other body is still measured.
+        let built = match forma::build_styled(&man, 1, &style) {
+            Ok(b) => b,
+            Err(e) => {
+                note_breaches(&mut breaches, sex_name, "build", 0.0, "the body builds", &[format!("71-bone {sex_name} build failed: {e}")]);
+                continue;
+            }
+        };
+        if built.rig.bones.len() != forma::FULL_HAND_EXPRESSION_BONE_COUNT {
+            let what = format!("{} bones, not {} (41 + 30 hand)", built.rig.bones.len(), forma::FULL_HAND_EXPRESSION_BONE_COUNT);
+            note_breaches(&mut breaches, sex_name, "build", 0.0, "71 bones", &[what]);
+            continue;
+        }
 
         let skel = Skeleton::from_rig(&built.rig).expect("valid 71-bone skeleton");
         let mesh = built.finalize_body_only(75.0);
 
         // 1. Rest pose: 0 self-intersections, 0 flipped triangles.
         let rest = measure_pose(&mesh, &skel, &skel.rest_pose(), None);
-        assert_eq!(rest.self_intersections, 0, "{sex_name} 71b rest self_ix: {rest:?}");
-        assert_eq!(rest.flipped_tris, 0, "{sex_name} 71b rest flips: {rest:?}");
+        let v = zero_contact_violations(&rest);
+        println!("71b {sex_name} rest: self_ix={} flip={} | {}", rest.self_intersections, rest.flipped_tris, mark("no contact", &v));
+        note_breaches(&mut breaches, sex_name, "rest (71b)", 0.0, "no contact", &v);
 
         // Compute local flexion axis for left hand (radial vector `h_fwd`, bending fingers palmarly).
         let hl = &built.hand_l;
@@ -716,17 +801,18 @@ fn part11c_71_bone_hand_flexion_power_fist_and_pinch() {
             }
         }
         let fist_m = measure_pose(&mesh, &skel, &fist_pose, skel.find("middle_2_l"));
+        let v = zero_contact_violations(&fist_m);
         println!(
-            "71b {sex_name} power-fist: self_ix={} flip={} fold={:.1} (d+{:.1}) edge=[{:.3},{:.3}]",
+            "71b {sex_name} power-fist: self_ix={} flip={} fold={:.1} (d+{:.1}) edge=[{:.3},{:.3}] | {}",
             fist_m.self_intersections,
             fist_m.flipped_tris,
             fist_m.max_fold_deg,
             fist_m.max_fold_delta_deg,
             fist_m.min_edge_stretch,
             fist_m.max_edge_stretch,
+            mark("no contact", &v),
         );
-        assert_eq!(fist_m.flipped_tris, 0, "{sex_name} power-fist flipped tris: {fist_m:?}");
-        assert_eq!(fist_m.self_intersections, 0, "{sex_name} power-fist self-intersections: {fist_m:?}");
+        note_breaches(&mut breaches, sex_name, "power_fist_l", 0.0, "no contact", &v);
 
         // 3. Opposed-thumb pinch (thumb opposition + index gentle curl).
         let mut pinch_pose = skel.rest_pose();
@@ -741,18 +827,20 @@ fn part11c_71_bone_hand_flexion_power_fist_and_pinch() {
             pinch_pose.local[bi].r = qmul(pinch_pose.local[bi].r, qaxis(curl_axis_l, deg));
         }
         let pinch_m = measure_pose(&mesh, &skel, &pinch_pose, skel.find("thumb_2_l"));
+        let v = zero_contact_violations(&pinch_m);
         println!(
-            "71b {sex_name} pinch: self_ix={} flip={} fold={:.1} (d+{:.1}) edge=[{:.3},{:.3}]",
+            "71b {sex_name} pinch: self_ix={} flip={} fold={:.1} (d+{:.1}) edge=[{:.3},{:.3}] | {}",
             pinch_m.self_intersections,
             pinch_m.flipped_tris,
             pinch_m.max_fold_deg,
             pinch_m.max_fold_delta_deg,
             pinch_m.min_edge_stretch,
             pinch_m.max_edge_stretch,
+            mark("no contact", &v),
         );
-        assert_eq!(pinch_m.flipped_tris, 0, "{sex_name} pinch flipped tris: {pinch_m:?}");
-        assert_eq!(pinch_m.self_intersections, 0, "{sex_name} pinch self-intersections: {pinch_m:?}");
+        note_breaches(&mut breaches, sex_name, "pinch_l", 0.0, "no contact", &v);
     }
+    fail_on_breaches("part11c_71_bone_hand_flexion_power_fist_and_pinch", &breaches);
 }
 
 fn render_captures(out_dir: &Path, model: &specula_model::Model, set: &AnimSet, skel: &Skeleton) {
