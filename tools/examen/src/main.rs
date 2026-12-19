@@ -16,6 +16,7 @@ mod changed;
 mod cli;
 mod corpus;
 mod crash;
+mod gallery;
 mod gate;
 mod kept;
 mod leverage;
@@ -104,6 +105,10 @@ examen: the repository's own tooling
       1.6 + MSL 3.x, runs structural SPIR-V and Intel RaptorLake guards, and writes .spv outputs
       when changed. --check verifies bit-for-bit .spv sync and no legacy GLSL/.sh files remain;
       --dry-run validates without modifying committed .spv files; --external-val runs spirv-val.
+
+  examen gallery add|drop|dupes|index|check|subjects|list [...]
+      Maintains the project's visual history under docs/gallery/ (thumbnails, budgets, duplicate
+      detection, metadata validation, and README.md index generation).
 ";
 
 /// `examen changed`: says the tier; for a workflow, writes it where the next job reads it.
@@ -153,6 +158,7 @@ fn main() {
         "soak" => soak::main(args),
         "release-check" => ship::main(args),
         "shaders" => shaders::main(args),
+        "gallery" => gallery::main(args),
         "" | "help" | "--help" | "-h" => {
             print!("{HELP}");
             0

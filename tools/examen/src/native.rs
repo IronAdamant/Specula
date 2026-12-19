@@ -27,6 +27,7 @@ mod anim_graph;
 mod audio;
 mod authority;
 mod balance;
+mod balance_playtests;
 mod budget;
 mod desync;
 mod determinism;
@@ -35,6 +36,7 @@ mod eddraw;
 mod editor;
 mod edswarm;
 mod entity_refs;
+mod evals;
 mod export;
 mod fidelity_t3;
 mod foliage;
@@ -51,6 +53,9 @@ mod l10n;
 mod launch;
 mod lex;
 mod light;
+mod m2_exit;
+mod m3_exit;
+mod m5_exit;
 mod map1;
 mod mcp;
 mod model_gallery;
@@ -60,6 +65,7 @@ mod nav;
 mod nav_sepulcra;
 mod perf_profile;
 mod physics;
+mod playtest_suite;
 mod procgen;
 mod project;
 mod recipe_stall;
@@ -76,6 +82,7 @@ mod size_prewarm;
 mod sprite;
 mod stream;
 mod studio;
+mod swarm_drill;
 mod terrain;
 mod text;
 mod timeline;
@@ -84,6 +91,7 @@ mod trace;
 mod two_d;
 mod ui;
 mod vfx;
+mod window_check;
 mod world_load;
 
 /// One native check.
@@ -416,6 +424,46 @@ pub const CHECKS: &[Check] = &[
         name: "asset_studio_check",
         about: "asset studio live: Sepulcra style_check/studio_check over props and creatures, exemptions, contact sheets, line-ups and distinctness matrix (docs/design/ASSET_STUDIO.md)",
         run: studio::studio_check,
+    },
+    Check {
+        name: "balance_playtests_check",
+        about: "Sepulcra balance playtests: deterministic multi-worker Lex playtest runs across holdout seeds with isolated extra_data under check output",
+        run: balance_playtests::balance_playtests_check,
+    },
+    Check {
+        name: "evals_check",
+        about: "agent eval suite: strict JSON/task validation (--check) and 3-worker live reference pass (--reference) across public and heldout eval tasks",
+        run: evals::evals_check,
+    },
+    Check {
+        name: "m2_exit_check",
+        about: "M2 exit criteria on integrated and discrete adapters: perf.toml budgets, visibility/shadow probes, scene batching and frame metrics",
+        run: m2_exit::m2_exit_check,
+    },
+    Check {
+        name: "m3_exit_check",
+        about: "M3 exit criteria on windowed Sepulcra: Lex play run, frame metrics, GPU-user sampling and perf.toml budgets",
+        run: m3_exit::m3_exit_check,
+    },
+    Check {
+        name: "m5_exit_check",
+        about: "M5 exit criteria on integrated and discrete adapters: 3D/anim/2D/audio workflows, journal attribution, save/restart parity, disk watch and GLB round-trip",
+        run: m5_exit::m5_exit_check,
+    },
+    Check {
+        name: "playtest_suite_check",
+        about: "Sepulcra playtest suite: 26 deterministic specs plus tampered-seed negative control across a 3-worker engine swarm under check output",
+        run: playtest_suite::playtest_suite_check,
+    },
+    Check {
+        name: "swarm_drill_check",
+        about: "16-agent swarm stress and security drill: concurrent workers, comms checks, 23 review bypass repros, world verification and 256-connection overload test",
+        run: swarm_drill::swarm_drill_check,
+    },
+    Check {
+        name: "window_adapter_check",
+        about: "windowed adapter sweep: spawns a 404-entity scene per adapter, checks validation errors, non-blank probe screenshots, stable client size and clean shutdown",
+        run: window_check::window_check,
     },
 ];
 
@@ -1301,6 +1349,19 @@ mod tests {
             "asset_studio_check",
         ] {
             assert!(find(name).is_some(), "missing Batch 7 native check {name}");
+        }
+        // Batch 8 checks are all registered and addressable by `find`.
+        for name in [
+            "balance_playtests_check",
+            "evals_check",
+            "m2_exit_check",
+            "m3_exit_check",
+            "m5_exit_check",
+            "playtest_suite_check",
+            "swarm_drill_check",
+            "window_adapter_check",
+        ] {
+            assert!(find(name).is_some(), "missing Batch 8 native check {name}");
         }
     }
 }

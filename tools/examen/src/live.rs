@@ -138,26 +138,30 @@ const NOT_CHECKS: &[&str] = &[
     "size_prewarm_check.py",
     "stream_check.py",
     "studio_check.py",
+    // Ported (M6 part 12 batch 8, 2026-12-19): native Rust checks run in `tools/examen/src/native/`.
+    // Zero scripted `.py` live checks remain; files stay on disk for the final retirement commit.
+    "balance_playtests.py",
+    "evals.py",
+    "evals_test.py",
+    "m2_exit.py",
+    "m3_exit.py",
+    "m5_exit.py",
+    "playtest_suite.py",
+    "swarm_drill.py",
+    "window_check.py",
 ];
 
 /// What a check needs beyond its defaults (each list is one run of the script). `{port}` is the
 /// check's first port, `{port1}` and `{port3}` the next and the third after it, `{out}` its
 /// output folder, `{perf}` a perf.toml this runner writes whose lease pool is the check's other
-/// ports.
-const RUNS: &[(&str, &[&[&str]])] = &[
-    ("evals.py", &[&["--check"], &["--reference", "--workers", "3", "--lead-port", "{port}", "--pool", "{port1}-{port3}"]]),
-    // (Three workers, not its eight: each leases two ports, one to record and one to verify,
-    // and the check's own eight are its lead's and seven for the pool. Its dated results go to
-    // the audit's folder, not into perf/playtests.)
-    ("playtest_suite.py", &[&["--lead-port", "{port}", "--workers", "3", "--perf", "{perf}", "--results", "{out}"]]),
-    ("balance_playtests.py", &[&["--lead-port", "{port}", "--pool", "{port1}-{port3}"]]),
-];
+/// ports. Empty now that all live checks are native Rust.
+const RUNS: &[(&str, &[&[&str]])] = &[];
 /// Checks whose `--out` is one JSON file, not a folder.
 const OUT_IS_A_FILE: &[&str] = &["balance_check.py"];
 /// The flags a check names its ports with.
 const PORT_FLAGS: &[&str] = &["--port", "--ports", "--lead-port"];
-/// Unit tests of the scripts themselves, run first.
-const UNIT: &[&str] = &["evals_test.py"];
+/// Unit tests of the scripts themselves, run first. Empty now that `evals_test.py` is in `evals.rs`.
+const UNIT: &[&str] = &[];
 /// What is built before anything runs (debug and release of the first; the example is a
 /// check's own engine, scripts/model_stress.py).
 const BUILDS: &[&[&str]] = &[
@@ -526,32 +530,17 @@ mod tests {
         let file = runs_of("balance_check.py", "\"--port\" \"--out\"", 7736, Path::new("/audit/balance_check"));
         assert_eq!(file[0].args[..2], ["--port", "7736"]);
         assert!(file[0].args[3].ends_with("balance_check.json"), "{:?}", file[0].args);
-        // Two runs: the first is offline and is told nothing; the second names its own ports.
-        let evals = runs_of("evals.py", "\"--port\" \"--out\"", 7744, Path::new("/audit/evals"));
-        assert_eq!(evals[0].args, ["--check"]);
-        assert!(!evals[0].needs_ports && evals[0].label() == "evals (--check)");
-        assert_eq!(evals[1].args[..7], ["--reference", "--workers", "3", "--lead-port", "7744", "--pool", "7745-7747"]);
-        assert!(evals[1].log_name() == "evals-1.txt" && evals[1].label() == "evals (--reference --workers)");
-        // The perf.toml this runner writes for a check is beside the check's folder.
-        let suite = runs_of("playtest_suite.py", "", 7752, Path::new("/audit/playtest_suite"));
-        let perf = &suite[0].args[5];
-        assert!(perf.ends_with("playtest_suite.perf.toml") && !perf.contains("playtest_suite/playtest_suite") && !perf.contains("playtest_suite\\playtest_suite"), "{perf}");
-        // A unit test of the scripts is told nothing.
-        assert!(runs_of("evals_test.py", "\"--port\" \"--out\"", 7720, out)[0].args.is_empty());
     }
 
     #[test]
     fn every_check_of_the_folder_has_a_plan_on_its_own_ports() {
         let scripts = root().join("scripts");
         let all = everything(&scripts).expect("scripts/");
-        assert_eq!(all[..1], ["evals_test.py"], "the scripts' own tests run first");
-        // The scripts, sorted; then the checks written in Rust, in their own order, so that a
-        // script keeps the ports it had before any check was ported.
+        // Every scripted `.py` live check has been ported to native Rust in `tools/examen/src/native/`.
         let native = crate::native::CHECKS.len();
         let scripted = &all[..all.len() - native];
-        // Floor lowered as scripts are ported to native Rust checks in `tools/examen/src/native/`.
-        assert!(scripted.len() >= 9 && scripted.windows(2).skip(1).all(|w| w[0] < w[1]), "{} scripts, sorted", scripted.len());
-        assert_eq!(all[all.len() - native..], crate::native::CHECKS.iter().map(|c| c.name.to_owned()).collect::<Vec<_>>());
+        assert!(scripted.is_empty(), "expected 0 remaining scripted .py live checks, found: {scripted:?}");
+        assert_eq!(all, crate::native::CHECKS.iter().map(|c| c.name.to_owned()).collect::<Vec<_>>());
         let own = super::plan(&scripts, &all, &all[all.len() - native..], 7720, Path::new("/a")).unwrap();
         assert!(own.len() == native && own.iter().all(|p| p.args.is_empty() && !p.needs_ports && p.port >= 7720 + SPAN * scripted.len() as u64), "{own:?}");
         let plan = plan(&scripts, &all, &all, 7720, Path::new("/a")).expect("every check names its ports");
@@ -631,6 +620,20 @@ mod tests {
             "size_prewarm_check.py",
             "stream_check.py",
             "studio_check.py",
+        ] {
+            assert!(!all.iter().any(|n| n == retired), "{retired} should be in NOT_CHECKS, not scripted");
+        }
+        // None of the Batch 8 ported scripts remain in the scripted list.
+        for retired in [
+            "balance_playtests.py",
+            "evals.py",
+            "evals_test.py",
+            "m2_exit.py",
+            "m3_exit.py",
+            "m5_exit.py",
+            "playtest_suite.py",
+            "swarm_drill.py",
+            "window_check.py",
         ] {
             assert!(!all.iter().any(|n| n == retired), "{retired} should be in NOT_CHECKS, not scripted");
         }
