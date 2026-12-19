@@ -382,6 +382,8 @@ pub struct Tools {
     project_root: Option<std::path::PathBuf>,
     /// Safe-mode flag (`--no-mods`): disables opt-in mod mounting in `mod_list` / `mod_conflicts`.
     no_mods: bool,
+    /// Compaction-proof Look Ledger store (`--look-ledger DIR` or `<project>/.specula/look_ledger`).
+    ledger: Option<std::sync::Arc<crate::ledger::LedgerStore>>,
 }
 
 /// Opaque receiver returned by [`Tools::new_detached`] so integration tests can drive the real
@@ -449,6 +451,7 @@ impl Tools {
             captures_run_dir: None,
             project_root: None,
             no_mods: false,
+            ledger: None,
         }
     }
 
@@ -478,6 +481,16 @@ impl Tools {
     pub fn with_no_mods(mut self, no_mods: bool) -> Tools {
         self.no_mods = no_mods;
         self
+    }
+
+    /// Configures the compaction-proof Look Ledger store (`ledger_*` tools & `agent_hello` summary).
+    pub fn with_ledger(mut self, ledger: Option<std::sync::Arc<crate::ledger::LedgerStore>>) -> Tools {
+        self.ledger = ledger;
+        self
+    }
+
+    pub(crate) fn ledger(&self) -> Option<&std::sync::Arc<crate::ledger::LedgerStore>> {
+        self.ledger.as_ref()
     }
 
     pub(crate) fn captures_run_dir_or_default(&self) -> Option<std::path::PathBuf> {
@@ -1125,6 +1138,8 @@ pub enum CallerThread {
     /// `asset_audit`, `asset_sight`, and `asset_export_ir`: AssetIR audit, CPU diagnostics and
     /// verified format export on the caller thread.
     Asset,
+    /// `ledger_*`: compaction-proof Look Ledger store and mathematical slot mixing on the caller thread.
+    Ledger,
 }
 
 impl CallerThread {
@@ -1163,6 +1178,7 @@ impl CallerThread {
             "artifact_read" => CallerThread::Artifact,
             "mod_list" | "mod_conflicts" => CallerThread::Mods,
             "asset_audit" | "asset_sight" | "asset_export_ir" => CallerThread::Asset,
+            n if n.starts_with("ledger_") => CallerThread::Ledger,
             n if n.starts_with("exemplar_") => CallerThread::Exemplar,
             _ => return None,
         })
@@ -1199,6 +1215,7 @@ impl CallerThread {
             CallerThread::Artifact => "artifact_read reads an opaque remote artifact handle on your connection: read artifacts before or after the playtest",
             CallerThread::Mods => "mod_list and mod_conflicts inspect opt-in mod packs on your connection: check mods before or after the playtest",
             CallerThread::Asset => "asset_* tools audit, render CPU diagnostics and convert assets outside the engine thread: run them before or after the playtest",
+            CallerThread::Ledger => "ledger_* tools read, mix and manage the Look Ledger outside the engine thread: browse or mix looks before or after the playtest",
         }
     }
 }
@@ -1315,6 +1332,8 @@ impl Tools {
                 Some(CallerThread::Mods) => return self.mods_tool(name, arguments),
                 // AssetIR audit, CPU sight passes and verified export run on the caller thread.
                 Some(CallerThread::Asset) => return crate::asset_tools::call(self, session, name, arguments),
+                // Compaction-proof Look Ledger tools run on the caller thread (zero engine-thread I/O).
+                Some(CallerThread::Ledger) => return crate::ledger::call(self, session, name, arguments),
                 // (Answered above.)
                 // tools_* reach here only from a caller that skipped `ToolHandler::call` (tests).
                 Some(CallerThread::LogicBuild | CallerThread::LogicReload | CallerThread::MergeSuggest | CallerThread::Scope) | None => parse(name, arguments),
@@ -1386,6 +1405,9 @@ impl Tools {
                     reply.set("orientation", Json::from(hello_orientation(&self.orient, &session.id, memory.as_ref())));
                     if let Some(memory) = memory {
                         reply.set("project_memory", memory);
+                    }
+                    if let Some(store) = &self.ledger {
+                        reply.set("look_ledger", store.hello_summary());
                     }
                     out = ToolOutput::text(reply.to_pretty());
                 }
@@ -3076,6 +3098,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .chain(crate::elementa_tools::definitions())
     .chain(crate::shader_tools::definitions())
     .chain(crate::asset_tools::definitions())
+    .chain(crate::ledger::tool_defs())
     .chain(std::iter::once(artifact_read_def()))
     .chain(mod_tool_defs())
     .collect()
@@ -3170,7 +3193,8 @@ pub fn check_token_capability(
             | "desync_trace"
             | "perf_capture"
             | "lex_export"
-    ) || playtest_touches_disk
+    ) || crate::ledger::is_disk_write_tool(tool)
+        || playtest_touches_disk
         || (tool == "lease_take"
             && arguments.get("want").and_then(Json::as_str) == Some("scratch"));
     if needs_disk {

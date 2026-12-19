@@ -1526,19 +1526,52 @@ fn build_human_fitted_shell(host: &BuiltBody, params: &GarmentParams) -> Result<
 /// Samples the outer radial cross-section envelope of `host.body` around `(cx, cz)` within
 /// `[y - half_band, y + half_band]` across `cols` azimuth angles `0..TAU`, returning smoothed
 /// radii (guaranteed bridged cleanly across both legs / torso with zero crotch shrink-wrap).
+fn is_arm_or_hand_bone_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("upper_arm")
+        || n.contains("forearm")
+        || n.contains("arm_")
+        || n.contains("hand")
+        || n.contains("wrist")
+        || n.contains("elbow")
+        || n.contains("thumb")
+        || n.contains("index")
+        || n.contains("middle")
+        || n.contains("ring")
+        || n.contains("pinky")
+        || n.contains("finger")
+}
+
 fn sample_bridged_envelope(host: &BuiltBody, y: f32, half_band: f32, cols: usize, min_r: f32) -> (f32, Vec<f32>) {
+    // Exclude arm/hand vertices so waist belts, cuirasses, and skirts hug the torso/hips/legs
+    // cleanly rather than sweeping across hanging arms and hands.
+    let arm_bone: Vec<bool> = host.rig.bones.iter().map(|b| is_arm_or_hand_bone_name(&b.name)).collect();
+    let is_arm_vert = |idx: usize| -> bool {
+        let Some(js) = host.body_joints.get(idx) else { return false };
+        let Some(ws) = host.body_weights.get(idx) else { return false };
+        let mut arm_w = 0u32;
+        let mut tot_w = 0u32;
+        for (&j, &w) in js.iter().zip(ws.iter()) {
+            let wu = u32::from(w);
+            tot_w += wu;
+            if arm_bone.get(usize::from(j)).copied().unwrap_or(false) {
+                arm_w += wu;
+            }
+        }
+        tot_w > 0 && arm_w * 2 >= tot_w
+    };
     let mut z_sum = 0.0f32;
     let mut z_cnt = 0u32;
-    for &p in &host.body.positions {
-        if (p[1] - y).abs() <= half_band {
+    for (i, &p) in host.body.positions.iter().enumerate() {
+        if (p[1] - y).abs() <= half_band && !is_arm_vert(i) {
             z_sum += p[2];
             z_cnt += 1;
         }
     }
     let cz = if z_cnt > 0 { z_sum / z_cnt as f32 } else { 0.0 };
     let mut radii = vec![min_r; cols];
-    for &p in &host.body.positions {
-        if (p[1] - y).abs() <= half_band {
+    for (i, &p) in host.body.positions.iter().enumerate() {
+        if (p[1] - y).abs() <= half_band && !is_arm_vert(i) {
             let dx = p[0];
             let dz = p[2] - cz;
             let r = (dx * dx + dz * dz).sqrt();

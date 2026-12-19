@@ -524,7 +524,7 @@ const MAX_BATCH_RESULT_BYTES: usize = 32 * 1024;
 
 #[cfg(feature = "agent")]
 const USAGE: &str = "usage: specula [--bind ADDR] [--port N] [--headless] [--adapter discrete|integrated|<index>] [--size WxH] \
-[--captures DIR] [--worlds DIR] [--world NAME] [--saves DIR] [--cache DIR] [--assets DIR] [--pack FILE] [--no-mods] [--style FILE] [--perf FILE] \
+[--captures DIR] [--worlds DIR] [--world NAME] [--saves DIR] [--cache DIR] [--assets DIR] [--pack FILE] [--no-mods] [--style FILE] [--perf FILE] [--look-ledger DIR] \
 [--paused] [--max-fps N] [--audio device|null|off] [--response-format concise|detailed] [--tools-default core|all] [--physics-threads N] [--vfx on|off] [--terrain on|off] \n[--trace DIR] [--trace-file on|off] [--crash-dir DIR] [--strict-budget] \
 [--owner NAME] [--lead NAME] [--reviewer NAME] [--tokens FILE] [--require-tokens] [--allow-remote-owner] [--tls-cert-thumbprint HEX] [--tls-store user|machine] [--allowed-host HOST] [--remote-pause-threshold N] \
 [--settings DIR|off] [--no-activate] [--project DIR] [--run | --run-as-is] [--script FILE] [--launcher] [-- GAME ARGS...]\n\
@@ -652,6 +652,8 @@ struct Args {
     packs: Vec<PathBuf>,
     /// Safe mode (`--no-mods`): disables opt-in mod mounting for this run.
     no_mods: bool,
+    /// Launch-only Look Ledger external root (`--look-ledger DIR`; namespaced per project).
+    look_ledger: Option<PathBuf>,
 }
 
 #[cfg(feature = "agent")]
@@ -705,6 +707,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
         audio: None,
         packs: Vec::new(),
         no_mods: false,
+        look_ledger: None,
     };
     let mut it = argv;
     while let Some(flag) = it.next() {
@@ -826,6 +829,7 @@ fn parse_args_from(argv: impl Iterator<Item = String>) -> Result<Args, String> {
 {USAGE}"))?;
             }
             "--captures" => args.captures = Some(PathBuf::from(value()?)),
+            "--look-ledger" => args.look_ledger = Some(PathBuf::from(value()?)),
             "--cache" => args.cache = Some(PathBuf::from(value()?)),
             "--perf" => args.perf = Some(PathBuf::from(value()?)),
             "--worlds" => args.worlds = Some(PathBuf::from(value()?)),
@@ -1791,6 +1795,21 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         None => None,
     };
     let tls_active = tls_acceptor.is_some();
+    let ledger_override = args.look_ledger.clone().or_else(|| engine.perf_cfg.disk.look_ledger_dir.clone());
+    let ledger_cfg = ledger::LedgerConfig {
+        override_dir: ledger_override.clone(),
+        project_root: project_root.clone(),
+        project_name: project.as_ref().map(|p| p.name.clone()),
+    };
+    let ledger_store = match ledger::LedgerStore::open(&ledger_cfg) {
+        Ok(store) => Some(Arc::new(store)),
+        Err(e) => {
+            specula_core::trace_event!(&trace_sink::ENGINE, Warn, "ledger.open_failed", error = e.to_string().as_str());
+            None
+        }
+    };
+    engine.studio.shared.set_ledger(ledger_store.clone());
+    engine.ledger = ledger_store.clone();
     let mut scrub_roots: Vec<PathBuf> = vec![
         assets.clone(),
         captures_root.clone(),
@@ -1798,6 +1817,12 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         engine.worlds_dir.clone(),
         std::env::temp_dir(),
     ];
+    if let Some(store) = ledger_store.as_ref() {
+        scrub_roots.push(store.scrub_root());
+    }
+    if let Some(dir) = ledger_override.as_ref() {
+        scrub_roots.push(dir.clone());
+    }
     if let Some(p) = project.as_ref() {
         scrub_roots.push(p.path.clone());
     }
@@ -1835,7 +1860,8 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
                 .with_start_gate(Arc::clone(&start_gate))
                 .with_scrub_roots(scrub_roots)
                 .with_project_root(project_root)
-                .with_no_mods(args.no_mods);
+                .with_no_mods(args.no_mods)
+                .with_ledger(ledger_store);
             engine.scopes = Some(tools.shared_scopes());
             // Where everything is, made before the first handshake can ask for it.
             engine.orient = tools.shared_orient();
@@ -2456,6 +2482,9 @@ struct Engine {
     /// Galleries, the preference store, boards and the style configurator (see `taste`).
     #[cfg(feature = "editor")]
     taste: taste::Taste,
+    /// Compaction-proof Look Ledger store (for offloaded gallery pick recording).
+    #[cfg(feature = "agent")]
+    ledger: Option<Arc<ledger::LedgerStore>>,
     /// An engine screen (review, gallery) held the window's input at the last frame.
     modal_open: bool,
     /// The gamepads handed to the hosted game each window frame (reused), and the gate that
@@ -2783,6 +2812,8 @@ impl Engine {
             ui_state: ui_engine::UiState::default(),
             #[cfg(feature = "editor")]
             taste: taste::Taste::default(),
+            #[cfg(feature = "agent")]
+            ledger: None,
             modal_open: false,
             game_pads: Vec::new(),
             pad_gate: game::PadGate::default(),
@@ -4300,6 +4331,14 @@ impl Engine {
         let errors = self.sync_meshes();
         self.models.upload_slice = None;
         self.models.begin_frame(time_s);
+        {
+            let w = &self.world.env().light.wind;
+            self.models.set_secondary_wind(specula_anim::secondary::WindField::steady(
+                [w.direction[0] * w.strength, w.direction[1] * w.strength, w.direction[2] * w.strength],
+                w.gust,
+                0,
+            ));
+        }
         self.models.set_externals(&self.world);
         if let Some(audio) = &self.audio {
             let speakers = self.models.facial_speakers();
@@ -4317,6 +4356,7 @@ impl Engine {
                 self.models.set_lip_flaps(flaps);
             }
         }
+        self.models.sync_interactions(&self.world, &self.library);
         // HLOD (see `hlod`): the view's proxies first (the window switches cells in and out),
         // then every entity except those a proxy draws (the view's cover bits), then the proxies.
         let mut proxies = std::mem::take(&mut self.stream.scratch);

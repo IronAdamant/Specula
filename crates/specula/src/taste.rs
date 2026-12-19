@@ -147,7 +147,7 @@ pub enum TasteCall {
     List { status: Option<String>, after: Option<String>, limit: usize },
     Open { id: String, user: String },
     Close,
-    Decide { id: String, round: usize, decision: Decision, user: String },
+    Decide { id: String, round: usize, decision: Decision, user: String, ledger: Option<String> },
     Round { id: String, after: usize, points: Vec<Vec<f64>> },
     /// Snapshots target files and validation contexts for `gallery_apply` without validating on
     /// the engine thread (`taste_tools` runs edits + `project_kinds::validate` on the caller thread).
@@ -884,7 +884,7 @@ impl Engine {
     /// Records a decision (the window's, or an agent's with role `owner`) and starts the next
     /// round. "This one" on an onboarding step starts the next step; with `apply_on_accept` it
     /// writes the values too.
-    pub(crate) fn taste_decide(&mut self, id: &str, round: usize, d: Decision, w: Writer, user: &str) -> Result<Json, WorldError> {
+    pub(crate) fn taste_decide(&mut self, id: &str, round: usize, d: Decision, w: Writer, user: &str, ledger_mode: Option<String>) -> Result<Json, WorldError> {
         self.taste_refresh();
         let mut g = self.taste.get(id).cloned().ok_or_else(|| WorldError::new("gallery_not_found", format!("there is no gallery '{id}' (gallery_list)")).with("id", id))?;
         let seq = match d {
@@ -932,8 +932,68 @@ impl Engine {
         if status == Status::Rendering {
             self.taste_enqueue(&g, None);
         }
+        if status == Status::Accepted && !ledger_mode.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("off")) {
+            self.taste_offload_ledger_pick(&g, round, w.name, ledger_mode);
+        }
         self.taste.screen.changed();
         Ok(j)
+    }
+
+    /// Offloads an accepted gallery pick to the Look Ledger on a worker thread (zero engine-thread I/O).
+    fn taste_offload_ledger_pick(&mut self, g: &Gallery, round: usize, by: &str, ledger_mode: Option<String>) {
+        let Some(store) = self.ledger.clone() else { return };
+        let Some(r) = g.rounds.get(round.saturating_sub(1)) else { return };
+        let accepted_var = match r.decision.as_ref().map(|d| &d.kind) {
+            Some(Kind::Accept { variant }) => *variant,
+            _ => return,
+        };
+        let Some(var) = r.variants.get(accepted_var) else { return };
+        let recipe_rel = g.subject.get("recipe").and_then(Json::as_str);
+        let recipe_json = recipe_rel
+            .and_then(|rel| {
+                let files = self.world.files();
+                let clean = rel.trim_start_matches('/');
+                files
+                    .get(clean)
+                    .or_else(|| files.get(&format!("assets/{clean}")))
+                    .and_then(|pf| Json::parse(&pf.text).ok())
+            })
+            .filter(|j| j.as_object().is_some())
+            .unwrap_or_else(|| Json::obj([("gallery_subject", g.subject.clone())]));
+        let params_json = g.space.values_json(&var.values);
+        let subject = recipe_rel
+            .and_then(|r| std::path::Path::new(r).file_stem().and_then(|s| s.to_str()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&g.title)
+            .to_owned();
+        let req = crate::ledger::RecordRequest {
+            ledger_mode,
+            subject,
+            source_tool: "gallery_decide".into(),
+            by: by.to_owned(),
+            dna_id: recipe_json.get("dna").and_then(Json::as_str).map(str::to_owned),
+            recipe_json,
+            params_json: Some(params_json),
+            style_bytes: None,
+            stage_json: Some(Json::obj([
+                ("gallery", Json::from(g.id.as_str())),
+                ("round", Json::from(round)),
+                ("variant", Json::from(accepted_var)),
+            ])),
+            png_bytes: None,
+            tags: vec!["gallery_pick".into()],
+            note: Some(format!("accepted gallery '{}' round {round} variant {accepted_var}", g.id)),
+            pinned: false,
+            parent_ids: Vec::new(),
+        };
+        let captures_root = self.capture_dir.clone();
+        let sheet_png = r.sheet.as_ref().map(|s| captures_root.join(s));
+        let job = crate::workers::Offload::engine(crate::workers::JobKind::LedgerRecord);
+        let _ = self.offload(
+            job,
+            move |_| crate::ledger::record_gallery_pick(&store, &captures_root, sheet_png.as_deref(), req),
+            |_, _| {},
+        );
     }
 
     /// Snapshots target files and validation contexts for `gallery_apply` without running edits
@@ -1037,7 +1097,7 @@ impl Engine {
             // attribution (input sweep R1).
             let maker = self.taste.get(&gallery).map(|g| g.by.clone()).filter(|m| !m.is_empty() && m != WINDOW_OWNER);
             let w = Writer::new(WINDOW_OWNER, Some(WINDOW_OWNER)).via(maker.as_deref());
-            let result = self.taste_decide(&gallery, round, decision, w, &user);
+            let result = self.taste_decide(&gallery, round, decision, w, &user, None);
             self.taste.screen.report(&result);
         }
         if modal {
@@ -1232,7 +1292,7 @@ impl Engine {
                 Ok(j) => ToolOutput::text(j.to_string()),
                 Err(e) => fail(&e),
             },
-            TasteCall::Decide { id, round, decision, user } => match self.taste_decide(&id, round, decision, w, &user) {
+            TasteCall::Decide { id, round, decision, user, ledger } => match self.taste_decide(&id, round, decision, w, &user, ledger) {
                 Ok(j) => ToolOutput::text(j.to_string()),
                 Err(e) => fail(&e),
             },

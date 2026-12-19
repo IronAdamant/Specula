@@ -183,6 +183,9 @@ pub struct DiskConfig {
     /// `module_min_age_s`: module build folders used more recently than this are never pruned
     /// (default 5 minutes: another engine process or build may still be using them).
     pub module_min_age_s: u64,
+    /// `look_ledger_dir`: optional operator-configured root for the Look Ledger (overridden by
+    /// `--look-ledger DIR`; never accepted from MCP tool arguments).
+    pub look_ledger_dir: Option<PathBuf>,
 }
 
 impl Default for DiskConfig {
@@ -203,6 +206,7 @@ impl Default for DiskConfig {
             scratch_grace_s: 3600,
             capture_min_age_s: 300,
             module_min_age_s: 300,
+            look_ledger_dir: None,
         }
     }
 }
@@ -219,13 +223,17 @@ impl DiskConfig {
                 "scratch_grace_s" => cfg.scratch_grace_s = x.as_u64().filter(|n| *n <= 7 * 86_400).ok_or("[disk] scratch_grace_s must be 0..604800 seconds")?,
                 "capture_min_age_s" => cfg.capture_min_age_s = x.as_u64().filter(|n| *n <= 86_400).ok_or("[disk] capture_min_age_s must be 0..86400 seconds")?,
                 "module_min_age_s" => cfg.module_min_age_s = x.as_u64().filter(|n| *n <= 86_400).ok_or("[disk] module_min_age_s must be 0..86400 seconds")?,
+                "look_ledger_dir" => {
+                    let s = x.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("[disk] look_ledger_dir must be a non-empty directory path string")?;
+                    cfg.look_ledger_dir = Some(PathBuf::from(s));
+                }
                 other => match other.strip_suffix("_mb").and_then(Category::parse) {
                     Some(c) => {
                         cfg.caps_mb.insert(c, mb(k, x)?);
                     }
                     None => {
                         return Err(format!(
-                            "unknown key '{other}' in [disk] (known: total_mb, free_floor_mb, warn_percent, scratch_grace_s, capture_min_age_s, module_min_age_s, and a cap per category: {})",
+                            "unknown key '{other}' in [disk] (known: total_mb, free_floor_mb, warn_percent, scratch_grace_s, capture_min_age_s, module_min_age_s, look_ledger_dir, and a cap per category: {})",
                             Category::ALL.map(|c| format!("{}_mb", c.name())).join(", ")
                         ))
                     }

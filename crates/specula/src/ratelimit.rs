@@ -465,6 +465,7 @@ pub fn is_capture_tool(tool: &str) -> bool {
 /// Whether `tool` writes persistent/capture/export files on disk for `disk_quota_mb`.
 pub fn is_disk_write_tool(tool: &str) -> bool {
     tool.starts_with("procgen_")
+        || crate::ledger::is_disk_write_tool(tool)
         || matches!(
             tool,
             "world_save"

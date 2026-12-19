@@ -590,6 +590,9 @@ fn draw_cached(c: &mut Cached, world: &World, meshes: &Meshes, view: &View, fres
             if !*drawn {
                 return;
             }
+            if let Some(host_id) = m.skin_host {
+                let _ = meshes.models.ensure_host_skin(world, host_id);
+            }
             let entity = if *animated { world.get(m.id) } else { None };
             let mut choice = match view.lod {
                 LodChoice::Fixed(l) => LodChoice::Fixed(l),

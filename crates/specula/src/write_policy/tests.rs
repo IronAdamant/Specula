@@ -889,6 +889,29 @@ const ROWS: &[(&str, Write, Expect)] = &[
             .map(|_| ())
         })
     }, Expect::Allowed),
+    // Pillar 4 (ledger_mix commit_path): Rule::Project recipe writes hold /project/<path> claims.
+    ("ledger_mix committing a mixed recipe to another agent's claimed /project path (Pillar 4)", |f| {
+        let s1 = session("aaaaaa11");
+        f.sw.take_claim(&f.live, &s1, ClaimSpec { scope: Scope::path("/project/assets/recipes/mixed.json").unwrap(), lease: DEFAULT_LEASE, note: String::new() }).unwrap();
+        agent(f, MALLORY, Kind::File, Rule::Project, |wd| {
+            wd.put_file(
+                "assets/recipes/mixed.json",
+                Some(crate::project::ProjectFile::new(crate::project::FileKind::Recipe, Arc::from(r#"{"recipe":1,"name":"mixed","parts":[]}"#), 1, Arc::from("mallory"))),
+                false,
+            );
+            Ok(())
+        })
+    }, Expect::Refused("claimed")),
+    ("ledger_mix committing a mixed recipe to an unclaimed /project path (Pillar 4)", |f| {
+        agent(f, MALLORY, Kind::File, Rule::Project, |wd| {
+            wd.put_file(
+                "assets/recipes/mixed_ok.json",
+                Some(crate::project::ProjectFile::new(crate::project::FileKind::Recipe, Arc::from(r#"{"recipe":1,"name":"mixed_ok","parts":[]}"#), 1, Arc::from("mallory"))),
+                false,
+            );
+            Ok(())
+        })
+    }, Expect::Allowed),
     ("a module's tick (exempt)", |f| {
         let id = f.abox;
         f.live.session(&mut f.sw, 1, Opener::Modules, |wd, sw| {

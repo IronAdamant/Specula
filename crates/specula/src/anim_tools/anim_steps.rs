@@ -103,7 +103,7 @@ impl InteractionCheckJob {
                 ],
                 t: [c[3][0], c[3][1], c[3][2]],
             };
-            let anim_set = crate::anim::anim_set_of(&e.world, ent);
+            let anim_set = ent.resolved_model().and_then(|rm| lib.anim_set(rm.handle));
             let mut skeleton = anim_set.as_ref().map(|s| s.skeleton.clone());
             let mut landmarks = Vec::new();
             if let Some(rm) = ent.resolved_model() {

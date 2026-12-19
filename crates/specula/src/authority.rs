@@ -231,6 +231,8 @@ pub enum Site {
     WorldScope,
     /// shader_reload targeting a built-in engine shader stage (lead only).
     ShaderReloadBuiltin,
+    /// ledger_purge: deleting Look Ledger entries requires lead or owner authority.
+    LedgerPurge,
 }
 
 impl Site {
@@ -241,7 +243,7 @@ impl Site {
             Site::HelloGrantBound => "grant_bound",
             Site::HelloReservedName => "name_reserved",
             Site::HelloTokenName => "token_name_mismatch",
-            Site::FrameFloor | Site::StreamSettings | Site::ToolsScope | Site::DiskPrune | Site::WorldSave | Site::GiSettings | Site::GiThreads | Site::AudioSettings | Site::MusicSetPlay | Site::WindowFocus | Site::Security | Site::NativeCode | Site::ShaderReloadBuiltin => "lead_only",
+            Site::FrameFloor | Site::StreamSettings | Site::ToolsScope | Site::DiskPrune | Site::WorldSave | Site::GiSettings | Site::GiThreads | Site::AudioSettings | Site::MusicSetPlay | Site::WindowFocus | Site::Security | Site::NativeCode | Site::ShaderReloadBuiltin | Site::LedgerPurge => "lead_only",
             Site::SecurityKept => "owner_kept",
             Site::WindowScreen => "not_allowed",
             Site::HumanInput => "human_input",
@@ -298,6 +300,7 @@ impl Site {
             Site::Capability => "token.capability",
             Site::WorldScope => "token.world_scope",
             Site::ShaderReloadBuiltin => "shader_reload.builtin",
+            Site::LedgerPurge => "ledger_purge",
         }
     }
 }
@@ -1028,6 +1031,12 @@ pub fn access(tool: &str) -> Option<Access> {
         "shader_reload" => World("project"),
         "asset_audit" | "asset_sight" => ReadOnly,
         "asset_export_ir" => World("project"),
+        // Look Ledger (docs/design/LIVING_CHARACTERS_FOUNDATIONS.md §1.2): reads, attributed
+        // pin/tag/note, optional atomic Rule::Project recipe commit, and lead-gated purge.
+        "ledger_list" | "ledger_get" => ReadOnly,
+        "ledger_pin" => Open("pins/unpins, tags, or annotates a Look Ledger entry with attribution; never mutates the simulation World or project files"),
+        "ledger_mix" => World("project"),
+        "ledger_purge" => Lead,
         _ => return None,
     })
 }

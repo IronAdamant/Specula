@@ -149,12 +149,12 @@ pub enum CompareFrom {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StudioCall {
     /// No subjects: the stage's description.
-    Stage { subjects: Vec<SubjectSpec>, view: View, rig: Option<RigName>, size: [u32; 2], references: bool, format: Format },
-    Sheet { sheet: SheetSpec, mark: Option<String>, format: Format },
+    Stage { subjects: Vec<SubjectSpec>, view: View, rig: Option<RigName>, size: [u32; 2], references: bool, format: Format, ledger: Option<String> },
+    Sheet { sheet: SheetSpec, mark: Option<String>, format: Format, ledger: Option<String> },
     /// (`form`: the line-up as shape alone, in one of the form views; none is the lit line-up.)
     Lineup { subjects: Vec<SubjectSpec>, rig: RigName, width: u32, form: Option<specula_gpu::FormView>, format: Format },
     Compare { from: CompareFrom, sheet: SheetSpec, format: Format },
-    Check { subject: SubjectSpec, siblings: Option<Vec<SubjectSpec>>, tile: u32, image: bool, format: Format },
+    Check { subject: SubjectSpec, siblings: Option<Vec<SubjectSpec>>, tile: u32, image: bool, format: Format, ledger: Option<String> },
     Style { subjects: Vec<SubjectSpec>, folder: Option<String>, variants: bool, format: Format },
     /// `model_build_all`: every recipe of a folder built, a line each (a refused one says why
     /// and the rest are still built).
@@ -328,12 +328,21 @@ fn sheet_arg(args: &Json, subjects: Vec<SubjectSpec>) -> Result<SheetSpec, Strin
     Ok(sheet)
 }
 
+fn ledger_arg(args: &Json) -> Result<Option<String>, String> {
+    match string_arg(args, "ledger")? {
+        None => Ok(None),
+        Some("on") => Ok(Some("on".to_string())),
+        Some("off") => Ok(Some("off".to_string())),
+        Some(other) => Err(format!("'ledger' must be \"on\" or \"off\", not '{other}'")),
+    }
+}
+
 /// The studio call `name` names, if it is one of these tools.
 pub fn parse(name: &str, args: &Json) -> Option<Result<StudioCall, String>> {
     let format = |args: &Json| Format::arg(args, Format::Concise);
     let r = match name {
         "studio_stage" => (|| {
-            check_keys(args, name, &[&["subjects", "recipe", "params", "seed", "label", "view", "rig", "width", "height", "references", "response_format"]])?;
+            check_keys(args, name, &[&["subjects", "recipe", "params", "seed", "label", "view", "rig", "width", "height", "references", "ledger", "response_format"]])?;
             let subjects = subjects_arg(args, MAX_STAGE_SUBJECTS, false)?;
             let view = match args.get("view").filter(|v| !v.is_null()) {
                 Some(v) => view_of(v, "view")?,
@@ -342,12 +351,12 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<StudioCall, String>> {
             // Rounded up to whole 64s, so the studio reuses a few offscreen targets.
             let round = |v: u64, max: u32| (v as u32).div_ceil(64).saturating_mul(64).min(max);
             let size = [round(int_arg(args, "width", 64, 1920)?.unwrap_or(640), 1920), round(int_arg(args, "height", 64, 1080)?.unwrap_or(480), 1080)];
-            Ok(StudioCall::Stage { subjects, view, rig: rig_arg(args)?, size, references: bool_arg(args, "references")?.unwrap_or(true), format: format(args)? })
+            Ok(StudioCall::Stage { subjects, view, rig: rig_arg(args)?, size, references: bool_arg(args, "references")?.unwrap_or(true), format: format(args)?, ledger: ledger_arg(args)? })
         })(),
         "studio_sheet" => (|| {
-            check_keys(args, name, &[&["subjects", "recipe", "params", "seed", "label", "views", "passes", "rig", "tile", "references", "mark", "response_format"]])?;
+            check_keys(args, name, &[&["subjects", "recipe", "params", "seed", "label", "views", "passes", "rig", "tile", "references", "mark", "ledger", "response_format"]])?;
             let subjects = subjects_arg(args, MAX_SHEET_SUBJECTS, true)?;
-            Ok(StudioCall::Sheet { sheet: sheet_arg(args, subjects)?, mark: mark_arg(args, "mark")?, format: format(args)? })
+            Ok(StudioCall::Sheet { sheet: sheet_arg(args, subjects)?, mark: mark_arg(args, "mark")?, format: format(args)?, ledger: ledger_arg(args)? })
         })(),
         "studio_lineup" => (|| {
             check_keys(args, name, &[&["subjects", "rig", "width", "form", "response_format"]])?;
@@ -390,7 +399,7 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<StudioCall, String>> {
             Ok(StudioCall::Compare { from, sheet: sheet_arg(args, Vec::new())?, format: format(args)? })
         })(),
         "studio_check" => (|| {
-            check_keys(args, name, &[&["subject", "recipe", "params", "seed", "label", "siblings", "tile", "image", "response_format"]])?;
+            check_keys(args, name, &[&["subject", "recipe", "params", "seed", "label", "siblings", "tile", "image", "ledger", "response_format"]])?;
             let subject = match args.get("subject").filter(|v| !v.is_null()) {
                 Some(s) if args.get("recipe").is_none_or(Json::is_null) => subject_of(s, "subject")?,
                 Some(_) => return Err("give 'subject' or 'recipe', not both".into()),
@@ -401,7 +410,7 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<StudioCall, String>> {
                 Some(Json::Arr(items)) if items.len() < MAX_SUBJECTS => Some(items.iter().enumerate().map(|(i, s)| subject_of(s, &format!("siblings[{i}]"))).collect::<Result<Vec<_>, _>>()?),
                 Some(_) => return Err(format!("'siblings' is a list of at most {} subjects ([] for none; default: the other recipes of its category in its folder)", MAX_SUBJECTS - 1)),
             };
-            Ok(StudioCall::Check { subject, siblings, tile: int_arg(args, "tile", 64, 256)?.unwrap_or(128) as u32, image: bool_arg(args, "image")?.unwrap_or(true), format: format(args)? })
+            Ok(StudioCall::Check { subject, siblings, tile: int_arg(args, "tile", 64, 256)?.unwrap_or(128) as u32, image: bool_arg(args, "image")?.unwrap_or(true), format: format(args)?, ledger: ledger_arg(args)? })
         })(),
         "style_check" => (|| {
             check_keys(args, name, &[&["subjects", "recipe", "params", "seed", "label", "folder", "variants", "response_format"]])?;
@@ -485,6 +494,7 @@ pub fn definitions() -> Vec<ToolDef> {
                         ("width", t("integer", "Image width, 64..1920, rounded up to a multiple of 64 (default 640)")),
                         ("height", t("integer", "Image height, 64..1080, rounded up to a multiple of 64 (default 480)")),
                         ("references", t("boolean", "Show the 1.8 m figure and the 1 m cube (default true)")),
+                        ("ledger", Json::obj([("type", Json::from("string")), ("enum", Json::arr([Json::from("on"), Json::from("off")])), ("description", Json::from("Look Ledger auto-save mode (default \"on\"; pass \"off\" to opt out)"))])),
                         fmt(),
                     ]);
                     p
@@ -511,6 +521,7 @@ pub fn definitions() -> Vec<ToolDef> {
                         ("tile", t("integer", "Tile side, 64..512 (default 192)")),
                         ("references", t("boolean", "Draw the 1.8 m figure and 1 m cube in angle tiles (default false)")),
                         ("mark", t("string", "Keep this sheet under this name for studio_compare (8 per session)")),
+                        ("ledger", Json::obj([("type", Json::from("string")), ("enum", Json::arr([Json::from("on"), Json::from("off")])), ("description", Json::from("Look Ledger auto-save mode (default \"on\"; pass \"off\" to opt out)"))])),
                         fmt(),
                     ]);
                     p
@@ -586,6 +597,7 @@ pub fn definitions() -> Vec<ToolDef> {
                         ("siblings", t("array", "Siblings to compare silhouettes with (default: same category, same folder; [] for none)")),
                         ("tile", t("integer", "Sheet tile side, 64..256 (default 128)")),
                         ("image", t("boolean", "Return the sheet image (default true; the packet is saved either way)")),
+                        ("ledger", Json::obj([("type", Json::from("string")), ("enum", Json::arr([Json::from("on"), Json::from("off")])), ("description", Json::from("Look Ledger auto-save mode (default \"on\"; pass \"off\" to opt out)"))])),
                         fmt(),
                     ]);
                     p

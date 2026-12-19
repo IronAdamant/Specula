@@ -245,9 +245,14 @@ fn run(tools: &Tools, session: &SessionInfo, name: &str, args: &Json) -> Result<
             }
         }
         "gallery_decide" => {
-            keys(&["id", "round", "decision", "variant", "note", "chips", "to", "at", "user"])?;
+            keys(&["id", "round", "decision", "variant", "note", "chips", "to", "at", "user", "ledger"])?;
             let variant = uint(args, "variant", 0, MAX_VARIANTS as u64 - 1)?.map(|v| v as usize);
             let note = s(args, "note")?.unwrap_or_default();
+            let ledger = match s(args, "ledger")? {
+                None => None,
+                Some(ref m) if m == "on" || m == "off" => Some(m.clone()),
+                Some(other) => return Err(bad(format!("'ledger' must be \"on\" or \"off\", not '{other}'"))),
+            };
             let need_variant = || variant.ok_or_else(|| bad("this decision needs 'variant' (0-based, as gallery_get lists them)"));
             let decision = match need(args, "decision")?.as_str() {
                 "accept" => Decision::Kind(Kind::Accept { variant: need_variant()? }),
@@ -264,7 +269,7 @@ fn run(tools: &Tools, session: &SessionInfo, name: &str, args: &Json) -> Result<
                 other => return Err(bad(format!("decision '{other}': accept, edit, none, back or dislike"))),
             };
             let round = uint(args, "round", 1, 32)?.ok_or_else(|| bad("'round' is required: the round you decide (gallery_get says which is open)"))? as usize;
-            send(tools, session, TasteCall::Decide { id: need(args, "id")?, round, decision, user: user_of(args)? })
+            send(tools, session, TasteCall::Decide { id: need(args, "id")?, round, decision, user: user_of(args)?, ledger })
         }
         "gallery_round" => {
             keys(&["id", "variants", "centre", "spread"])?;
@@ -594,6 +599,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     ("to", t("integer", "back: the round to show again")),
                     ("at", t("array", "dislike: [u, v] 0..1 on the tile")),
                     ("user", t("string", "Who decided (a label, default \"owner\")")),
+                    ("ledger", Json::obj([("type", Json::from("string")), ("enum", Json::arr([Json::from("on"), Json::from("off")])), ("description", Json::from("Look Ledger auto-save mode (default \"on\"; pass \"off\" to opt out)"))])),
                 ],
                 &["id", "round", "decision"],
             ),

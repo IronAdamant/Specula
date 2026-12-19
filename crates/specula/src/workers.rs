@@ -102,6 +102,8 @@ pub enum JobKind {
     ShaderCheck,
     /// Off-thread `.spesh` shader compilation for live hot-reload (`shader_reload`).
     ShaderReload,
+    /// Off-thread Look Ledger auto-save triggered by `taste_decide` (zero engine-thread I/O).
+    LedgerRecord,
 }
 
 impl JobKind {
@@ -137,6 +139,7 @@ impl JobKind {
             JobKind::ElementaCheck => "elementa_check",
             JobKind::ShaderCheck => "shader_check",
             JobKind::ShaderReload => "shader_reload",
+            JobKind::LedgerRecord => "ledger_record",
         }
     }
 }

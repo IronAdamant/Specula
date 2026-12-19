@@ -324,6 +324,8 @@ pub struct Shared {
     calls: Mutex<Calls>,
     /// Results the engine recorded (checks, captures) for review submissions (`crate::records`).
     records: Mutex<crate::records::Records>,
+    /// Optional compaction-proof Look Ledger store for caller-thread auto-save hooks.
+    ledger: Mutex<Option<Arc<crate::ledger::LedgerStore>>>,
 }
 
 /// The calls running, for admission.
@@ -384,7 +386,17 @@ impl Shared {
             marks: Mutex::default(),
             calls: Mutex::new(Calls { render_ms: 20.0, share: HEADLESS_SHARE, ..Calls::default() }),
             records: Mutex::default(),
+            ledger: Mutex::default(),
         }
+    }
+
+    /// Attaches the compaction-proof Look Ledger store for `studio_stage`/`studio_sheet`/`studio_check`.
+    pub(crate) fn set_ledger(&self, store: Option<Arc<crate::ledger::LedgerStore>>) {
+        *locked(&self.ledger) = store;
+    }
+
+    pub(crate) fn ledger(&self) -> Option<Arc<crate::ledger::LedgerStore>> {
+        locked(&self.ledger).clone()
     }
 
     /// The engine's shared model library (for caller-thread preparation and studio builds).
@@ -1519,16 +1531,16 @@ impl Ctx<'_> {
         let agent = self.session.id.clone();
         let mut bibles = Bibles::default();
         match call {
-            StudioCall::Stage { subjects, view, rig, size, references, format } => {
+            StudioCall::Stage { subjects, view, rig, size, references, format, ledger } => {
                 if subjects.is_empty() {
                     return self.studio_describe();
                 }
                 match self.studio_staged(&subjects, &mut bibles) {
-                    Ok(staged) => self.studio_stage(&staged, &view, rig, size, references, format),
+                    Ok(staged) => self.studio_stage(&staged, &view, rig, size, references, format, ledger, &bibles),
                     Err(e) => e,
                 }
             }
-            StudioCall::Sheet { sheet, mark, format } => {
+            StudioCall::Sheet { sheet, mark, format, ledger } => {
                 let staged = match self.studio_staged(&sheet.subjects, &mut bibles) {
                     Ok(s) => s,
                     Err(e) => return e,
@@ -1542,14 +1554,16 @@ impl Ctx<'_> {
                 if let Some(m) = &mark {
                     self.shared.marks().put(&agent, m, sheet.clone(), out.clone());
                 }
-                self.studio_output(out.w, out.h, &out.rgba, packet, answer, true)
+                let stage_json = Json::obj([("tool", Json::from("studio_sheet")), ("rig", Json::from(sheet.rig.name())), ("tile", Json::from(sheet.tile))]);
+                let ledger_req = staged.first().and_then(|s| self.build_ledger_req("studio_sheet", s, &bibles, ledger, Some(stage_json)));
+                self.studio_output(out.w, out.h, &out.rgba, packet, answer, true, ledger_req)
             }
             StudioCall::Lineup { subjects, rig, width, form, format } => match self.studio_staged(&subjects, &mut bibles) {
                 Ok(staged) => self.studio_lineup(&staged, rig, width, form, format),
                 Err(e) => e,
             },
             StudioCall::Compare { from, sheet, format } => self.studio_compare(&agent, from, sheet, format, &mut bibles),
-            StudioCall::Check { subject, siblings, tile, image, format } => self.studio_check(subject, siblings, tile, image, format, &mut bibles),
+            StudioCall::Check { subject, siblings, tile, image, format, ledger } => self.studio_check(subject, siblings, tile, image, format, ledger, &mut bibles),
             StudioCall::Style { subjects, folder, variants, format } => self.studio_style(subjects, folder, variants, format, &mut bibles),
             StudioCall::BuildAll { folder } => self.build_all(&folder),
         }
@@ -1848,8 +1862,75 @@ impl Ctx<'_> {
 
     // -- output -----------------------------------------------------------------------------
 
+    /// Builds a Look Ledger auto-save request from a staged JSON recipe subject (pure in-memory
+    /// lookup via `library.cached_texts` + `bibles.texts`; returns `None` for non-JSON assets or
+    /// when `ledger: "off"`).
+    fn build_ledger_req(
+        &self,
+        source_tool: &str,
+        s: &Staged,
+        bibles: &Bibles,
+        ledger_mode: Option<String>,
+        stage_json: Option<Json>,
+    ) -> Option<crate::ledger::RecordRequest> {
+        if ledger_mode.as_deref().is_some_and(|m| m.eq_ignore_ascii_case("off")) {
+            return None;
+        }
+        let texts = self.shared.library.lock().cached_texts(&s.spec, s.built.content)?;
+        let recipe_json = Json::parse(&texts.recipe).ok()?;
+        recipe_json.as_object()?;
+        let style_bytes = bibles.texts(&s.bible).map(|b| {
+            let mut v = Vec::new();
+            if let Some(sj) = &b.style_json {
+                v.extend_from_slice(sj.as_bytes());
+            }
+            if let Some(st) = &b.style_toml {
+                v.extend_from_slice(st.as_bytes());
+            }
+            v
+        });
+        let params_json = (!s.spec.params.is_empty() || s.spec.seed.is_some()).then(|| {
+            let mut o = Json::obj::<&str>([]);
+            if !s.spec.params.is_empty() {
+                o.set("params", Json::obj(s.spec.params.iter().map(|(k, v)| (k.clone(), Json::from(*v)))));
+            }
+            if let Some(seed) = s.spec.seed {
+                o.set("seed", Json::from(seed));
+            }
+            o
+        });
+        let by = crate::trace_sink::name_of(&self.session.id)
+            .map_or_else(|| crate::swarm::default_name(self.session), |(n, _)| n);
+        Some(crate::ledger::RecordRequest {
+            ledger_mode,
+            subject: s.name.clone(),
+            source_tool: source_tool.to_owned(),
+            by,
+            dna_id: s.facts.dna_id.clone(),
+            recipe_json,
+            params_json,
+            style_bytes,
+            stage_json,
+            png_bytes: None,
+            tags: Vec::new(),
+            note: None,
+            pinned: false,
+            parent_ids: Vec::new(),
+        })
+    }
+
     /// Saves an image and its packet in the captures folder; answers `answer` (plus the image).
-    fn studio_output(&mut self, w: u32, h: u32, rgba: &[u8], mut packet: Json, answer: Json, with_image: bool) -> ToolOutput {
+    #[allow(clippy::too_many_arguments)]
+    fn studio_output(
+        &mut self,
+        w: u32,
+        h: u32,
+        rgba: &[u8],
+        mut packet: Json,
+        answer: Json,
+        with_image: bool,
+        ledger_req: Option<crate::ledger::RecordRequest>,
+    ) -> ToolOutput {
         // On the caller's thread: encoding and writing take nothing from the engine.
         let (n, c) = self.timing;
         if n > 0 {
@@ -1866,7 +1947,9 @@ impl Ctx<'_> {
             );
         }
         let frame = self.shared.next_frame();
-        let (mut out, saved) = encode_and_save(&self.shared.capture_dir, frame, w, h, rgba, packet, answer, with_image);
+        let ledger_store = self.shared.ledger();
+        let ledger_hook = ledger_store.as_deref().zip(ledger_req);
+        let (mut out, saved) = encode_and_save(&self.shared.capture_dir, frame, w, h, rgba, packet, answer, with_image, ledger_hook);
         // The engine wrote it for this agent: recorded, so a review can reference it by id.
         if let Some(s) = saved {
             self.shared.record_capture(&self.session.id, "studio", &s.png, specula_sys::digest::sha256(&s.png_bytes), s.packet_bytes.as_deref(), &mut out);
@@ -1912,7 +1995,8 @@ impl Ctx<'_> {
         )
     }
 
-    fn studio_stage(&mut self, staged: &[Staged], view: &View, rig: Option<RigName>, size: [u32; 2], references: bool, format: Format) -> ToolOutput {
+    #[allow(clippy::too_many_arguments)]
+    fn studio_stage(&mut self, staged: &[Staged], view: &View, rig: Option<RigName>, size: [u32; 2], references: bool, format: Format, ledger: Option<String>, bibles: &Bibles) -> ToolOutput {
         let [w, h] = size;
         let rules = staged[0].rules().clone();
         let rig_of = |n: RigName| match n {
@@ -1991,7 +2075,9 @@ impl Ctx<'_> {
         if fig.is_some() {
             packet.set("figure_m", Json::from(FIGURE_M));
         }
-        self.studio_output(w, h, &rgba, packet, answer, true)
+        let stage_json = Json::obj([("tool", Json::from("studio_stage")), ("view", Json::from(view.label()))]);
+        let ledger_req = staged.first().and_then(|s| self.build_ledger_req("studio_stage", s, bibles, ledger, Some(stage_json)));
+        self.studio_output(w, h, &rgba, packet, answer, true, ledger_req)
     }
 
     /// Renders a sheet (`title` in its header).
@@ -2179,7 +2265,7 @@ impl Ctx<'_> {
             Format::Detailed => packet.clone(),
             Format::Concise => Json::obj([("subjects", Json::Arr(subjects)), ("silhouette_iou", packet.get("silhouette_iou").cloned().unwrap_or(Json::Null)), ("alike", Json::Arr(alike))]),
         };
-        self.studio_output(w, h, &rgba, packet, answer, true)
+        self.studio_output(w, h, &rgba, packet, answer, true, None)
     }
 
     fn studio_compare(&mut self, agent: &str, from: CompareFrom, sheet: SheetSpec, format: Format, bibles: &mut Bibles) -> ToolOutput {
@@ -2307,7 +2393,7 @@ impl Ctx<'_> {
             Format::Detailed => packet.clone(),
             Format::Concise => Json::obj([("mode", Json::from(mode.as_str())), ("tiles_changed", Json::from(changed_tiles)), ("tiles", Json::Arr(tiles)), ("subjects", Json::Arr(subjects))]),
         };
-        self.studio_output(w, h, &rgba, packet, answer, true)
+        self.studio_output(w, h, &rgba, packet, answer, true, None)
     }
 
     /// The default siblings of a subject: the other recipes of its category in its folder.
@@ -2336,7 +2422,7 @@ impl Ctx<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn studio_check(&mut self, subject: SubjectSpec, siblings: Option<Vec<SubjectSpec>>, tile: u32, image: bool, format: Format, bibles: &mut Bibles) -> ToolOutput {
+    fn studio_check(&mut self, subject: SubjectSpec, siblings: Option<Vec<SubjectSpec>>, tile: u32, image: bool, format: Format, ledger: Option<String>, bibles: &mut Bibles) -> ToolOutput {
         let first = match self.studio_staged(std::slice::from_ref(&subject), bibles) {
             Ok(mut s) => s.remove(0),
             Err(e) => return e,
@@ -2497,7 +2583,9 @@ impl Ctx<'_> {
         let id = records.add(crate::records::Kind::StudioCheck, "studio_check", &self.session.id, vec![subject], None);
         answer.set("recorded", crate::records::answer_json(id, records.epoch()));
         drop(records);
-        self.studio_output(w, h, &rgba, packet, answer, image)
+        let stage_json = Json::obj([("tool", Json::from("studio_check")), ("tile", Json::from(tile))]);
+        let ledger_req = self.build_ledger_req("studio_check", &first, bibles, ledger, Some(stage_json));
+        self.studio_output(w, h, &rgba, packet, answer, image, ledger_req)
     }
 
     /// `model_build_all`: every recipe of `folder` built as `model_build` builds one (the same
@@ -2669,11 +2757,21 @@ fn record_subject(shared: &Shared, s: &Staged, r: &specula_studio::Report, bible
 }
 
 
-/// Encodes a studio image, saves it and its packet as capture `frame` in `dir`, and makes the
-/// answer (on a worker thread for queued calls), with what was saved: the PNG's path and bytes,
-/// and the packet's bytes when it was saved too (`None`: the PNG wasn't saved).
+/// Encodes a studio image, saves it and its packet as capture `frame` in `dir`, optionally
+/// auto-saves a deduplicated Look Ledger entry on the caller/worker thread, and makes the
+/// answer, with what was saved: the PNG's path and bytes, and the packet's bytes when saved.
 #[allow(clippy::too_many_arguments)]
-fn encode_and_save(dir: &Path, frame: u64, w: u32, h: u32, rgba: &[u8], mut packet: Json, mut answer: Json, with_image: bool) -> (ToolOutput, Option<Saved>) {
+fn encode_and_save(
+    dir: &Path,
+    frame: u64,
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+    mut packet: Json,
+    mut answer: Json,
+    with_image: bool,
+    ledger_hook: Option<(&crate::ledger::LedgerStore, crate::ledger::RecordRequest)>,
+) -> (ToolOutput, Option<Saved>) {
     let png_bytes = png::encode_rgba8(w, h, rgba, Level::Fastest);
     let png_path = {
         let p = dir.join(format!("studio_{frame:05}.png"));
@@ -2682,6 +2780,20 @@ fn encode_and_save(dir: &Path, frame: u64, w: u32, h: u32, rgba: &[u8], mut pack
     let mut warnings = Vec::new();
     if let Err(e) = &png_path {
         warnings.push(Json::from(format!("capture not saved to disk: {e}")));
+    }
+    if let Some((store, mut req)) = ledger_hook {
+        req.png_bytes = Some(png_bytes.clone());
+        match store.record_entry(req) {
+            Ok(crate::ledger::RecordOutcome::Recorded { id, .. })
+            | Ok(crate::ledger::RecordOutcome::Deduplicated { id, .. }) => {
+                packet.set("look_ledger_id", Json::from(id.as_str()));
+                answer.set("look_ledger_id", Json::from(id.as_str()));
+            }
+            Ok(crate::ledger::RecordOutcome::Skipped) => {}
+            Err(e) => {
+                warnings.push(Json::from(format!("look_ledger auto-save skipped: {e}")));
+            }
+        }
     }
     let png_file = png_path.as_ref().ok();
     let packet_path = png_file.map(|p| p.with_extension("json"));

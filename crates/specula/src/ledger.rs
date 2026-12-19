@@ -1499,6 +1499,93 @@ pub fn tool_defs() -> Vec<ToolDef> {
     ]
 }
 
+/// Caller-thread MCP dispatcher for all five Look Ledger tools (`CallerThread::Ledger`).
+pub(crate) fn call(
+    tools: &crate::tools::Tools,
+    session: &specula_protocol::SessionInfo,
+    name: &str,
+    args: &Json,
+) -> ToolOutput {
+    let Some(store) = tools.ledger() else {
+        return LedgerError::new("ledger_unavailable", "Look Ledger is not configured on this server").to_tool_output();
+    };
+    let by = crate::trace_sink::name_of(&session.id)
+        .map_or_else(|| crate::swarm::default_name(session), |(n, _)| n);
+    let by = by.as_str();
+    match name {
+        "ledger_list" => match store.ledger_list(args) {
+            Ok(j) => ToolOutput::text(j.to_string()),
+            Err(e) => e.to_tool_output(),
+        },
+        "ledger_get" => {
+            let owner = session.auth.token_id.as_deref().or(Some(session.id.as_str()));
+            match store.ledger_get(args, Some(tools.artifacts()), owner, session.auth.remote) {
+                Ok(out) => out.to_tool_output(),
+                Err(e) => e.to_tool_output(),
+            }
+        }
+        "ledger_pin" => match store.ledger_pin(args, by) {
+            Ok(j) => ToolOutput::text(j.to_string()),
+            Err(e) => e.to_tool_output(),
+        },
+        "ledger_mix" => {
+            let out = match store.ledger_mix(args, by) {
+                Ok(o) => o,
+                Err(e) => return e.to_tool_output(),
+            };
+            let mut j = out.to_json();
+            if let Some(cp) = &out.commit_payload {
+                // Commit atomically through `project_write` (`write_policy::Rule::Project`, claim-checked,
+                // validated, journaled: one tool call = one commit).
+                let pw_args = Json::obj([
+                    ("path", Json::from(cp.path.as_str())),
+                    ("text", Json::from(cp.content.as_str())),
+                ]);
+                let pw_out = crate::project_tools::call(tools, session, "project_write", &pw_args);
+                if pw_out.is_error {
+                    return pw_out;
+                }
+                if let Some(txt) = pw_out.content.iter().find_map(|c| match c {
+                    Content::Text(t) => Json::parse(t).ok(),
+                    Content::Image { .. } => None,
+                }) {
+                    j.set("committed", txt);
+                }
+            }
+            ToolOutput::text(j.to_string())
+        }
+        "ledger_purge" => {
+            let auth = crate::authority::of_session(&session.id);
+            if let Err(e) = crate::authority::require(auth, Authority::Lead, crate::authority::Site::LedgerPurge, "ledger_purge") {
+                return ToolOutput::error(e.to_json().to_string());
+            }
+            match store.ledger_purge(args, auth) {
+                Ok(j) => ToolOutput::text(j.to_string()),
+                Err(e) => e.to_tool_output(),
+            }
+        }
+        _ => LedgerError::new("unknown_tool", format!("unknown ledger tool '{name}'")).to_tool_output(),
+    }
+}
+
+/// Off-engine-thread helper called inside `Engine::offload(JobKind::LedgerRecord)` from
+/// `taste.rs::taste_decide` so zero disk I/O ever touches the engine thread.
+pub(crate) fn record_gallery_pick(
+    store: &LedgerStore,
+    captures_root: &Path,
+    sheet_png: Option<&Path>,
+    mut req: RecordRequest,
+) -> Result<RecordOutcome, LedgerError> {
+    if req.png_bytes.is_none() {
+        if let Some(p) = sheet_png {
+            if let Ok(Some(bytes)) = read_bounded_bytes(captures_root, p, MAX_PNG_BYTES) {
+                req.png_bytes = Some(bytes);
+            }
+        }
+    }
+    store.record_entry(req)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

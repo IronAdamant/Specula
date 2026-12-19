@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-19",
+  "time": "",
+  "date_source": "",
+  "approximate": false,
+  "milestone": "M6",
+  "commit": "",
+  "subject": "assets",
+  "topic": "3D asset",
+  "title": "M6 Part 11c Wave B: Parametric garments, horse tack & riders, mutual gaze/grip, Look Ledger",
+  "note": "M6 Part 11c Wave B showcase captured on RTX 4090 with Vulkan validation enabled (0 errors, 20 frames). Shows parametric garments/armor with live skin_host runtime swap, interior zone skin masking, and SecondaryChainSolver wind (0 world_hash drift); horse saddle/bridle with 2-point catenary reins and P5/P95 mounted riders across trot frames; mutual eye contact (0.0 deg gaze error, 6/6 interaction checks pass) with truthful/deceptive FACS and 15-bone opposed-thumb sword grip (0.6 mm contact, 1.06 mm thumb wrap); and Look Ledger auto-save plus mathematical A+B+C+D slot mixing.",
+  "source": "crates/specula/tests/part11c_wave_b_captures",
+  "adapter": "discrete",
+  "images": [
+    {
+      "file": "01-wave-b-01-garments-armor-wind-swap.jpg",
+      "caption": "Parametric garments/armor on P5/P50/P95/anime humans, live skin_host armor swap, and wind-blown cloak",
+      "original": "wave_b_01_garments_armor_wind_swap.png",
+      "width": 640,
+      "height": 518,
+      "bytes": 40793
+    },
+    {
+      "file": "02-wave-b-02-horse-tack-p5-p95-riders.jpg",
+      "caption": "Horse with parametric saddle, bridle, 2-point catenary reins, and P5/P95 mounted riders across trot frames",
+      "original": "wave_b_02_horse_tack_p5_p95_riders.png",
+      "width": 640,
+      "height": 597,
+      "bytes": 47348
+    },
+    {
+      "file": "03-wave-b-03-mutual-gaze-facs-sword-grip.jpg",
+      "caption": "Mutual eye contact (0.0 deg), sincere vs deceptive FACS tells, and 15-bone opposed-thumb sword grip (6/6 checks pass)",
+      "original": "wave_b_03_mutual_gaze_facs_sword_grip.png",
+      "width": 640,
+      "height": 595,
+      "bytes": 48508
+    },
+    {
+      "file": "04-wave-b-04-look-ledger-slot-mixing.jpg",
+      "caption": "Look Ledger auto-save and slot-mixed graft (body A + head B + hair C + palette D)",
+      "original": "wave_b_04_look_ledger_slot_mixing.png",
+      "width": 640,
+      "height": 507,
+      "bytes": 42020
+    }
+  ]
+}
