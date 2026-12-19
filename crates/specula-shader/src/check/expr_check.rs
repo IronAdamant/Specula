@@ -438,7 +438,16 @@ impl<'a, 'e> FnChecker<'a, 'e> {
         let mut total_leaves = 0usize;
         for e in elems {
             let ir = self.check_expr(e)?;
-            total_leaves = total_leaves.saturating_add(expr_node_leaves(&ir));
+            let elem_leaves = ty_leaf_elems(&self.env.env().structs, &ir.ty, 0)
+                .map(|t| t.max(expr_node_leaves(&ir)));
+            let Some(next_total) = elem_leaves.and_then(|l| total_leaves.checked_add(l)) else {
+                return Err(err(
+                    ErrorCode::LimitExceeded,
+                    span,
+                    format!("nested array literal exceeds element limit ({MAX_ARRAY_LEAF_ELEMS})"),
+                ));
+            };
+            total_leaves = next_total;
             if total_leaves > MAX_ARRAY_LEAF_ELEMS {
                 return Err(err(
                     ErrorCode::LimitExceeded,
@@ -503,8 +512,9 @@ impl<'a, 'e> FnChecker<'a, 'e> {
                 format!("invalid array element type `{}`", elem_ir.ty),
             ));
         }
-        let elem_leaves = expr_node_leaves(&elem_ir);
-        if elem_leaves.checked_mul(n as usize).is_none_or(|t| t > MAX_ARRAY_LEAF_ELEMS) {
+        let elem_leaves = ty_leaf_elems(&self.env.env().structs, &elem_ir.ty, 0)
+            .map(|t| t.max(expr_node_leaves(&elem_ir)));
+        if elem_leaves.and_then(|l| l.checked_mul(n as usize)).is_none_or(|t| t > MAX_ARRAY_LEAF_ELEMS) {
             return Err(err(
                 ErrorCode::LimitExceeded,
                 span,
@@ -674,6 +684,24 @@ impl<'a, 'e> FnChecker<'a, 'e> {
             _ => IrAtomicOp::CompareExchange,
         };
         Ok(IrExpr { ty: target.ty.clone(), kind: IrExprKind::Atomic { op, target: Box::new(target), args: val_args } })
+    }
+}
+
+fn ty_leaf_elems(structs: &[IrStruct], ty: &Ty, depth: usize) -> Option<usize> {
+    if depth > 64 {
+        return None;
+    }
+    match ty {
+        Ty::Array { elem, len } => ty_leaf_elems(structs, elem, depth + 1)?.checked_mul(*len as usize),
+        Ty::Struct(sid) => {
+            let st = structs.get(*sid as usize)?;
+            let mut total = 0usize;
+            for f in &st.fields {
+                total = total.checked_add(ty_leaf_elems(structs, &f.ty, depth + 1)?)?;
+            }
+            Some(total.max(1))
+        }
+        _ => Some(1),
     }
 }
 

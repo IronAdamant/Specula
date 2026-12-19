@@ -67,7 +67,10 @@ pub fn detect_stl_format(bytes: &[u8]) -> Result<StlFormat, CodecError> {
 
     let looks_like_ascii = std::str::from_utf8(bytes).ok().is_some_and(|text| {
         let trimmed = text.trim_start();
-        let starts_solid = trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("solid");
+        let starts_solid = trimmed
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"solid"));
         if !starts_solid {
             return false;
         }

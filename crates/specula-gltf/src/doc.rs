@@ -175,6 +175,8 @@ pub struct Primitive {
     pub material: Option<usize>,
     pub mode: u32,
     pub has_targets: bool,
+    /// `extras.specula.zone_bit` (`0..32`, written by our exporter for anatomical zone masking).
+    pub zone_bit: Option<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -877,12 +879,17 @@ pub fn parse(json: &Json, limits: &Limits, warnings: &mut Vec<Warning>) -> Resul
                 Some(m) if m <= 6 => m as u32,
                 Some(m) => return Err(gerr(C::OutOfRange, &field(&pp, "mode"), format!("{m} (0..=6)"))),
             };
+            let zone_bit = specula_extras(pr)
+                .and_then(|s| s.get("zone_bit").and_then(Json::as_u64))
+                .filter(|&b| b < 32)
+                .map(|b| b as u8);
             primitives.push(Primitive {
                 attributes,
                 indices: idx(pr, "indices", &pp, d.accessors.len(), "accessor")?,
                 material: idx(pr, "material", &pp, d.materials.len(), "material")?,
                 mode,
                 has_targets: pr.get("targets").and_then(Json::as_array).is_some_and(|t| !t.is_empty()),
+                zone_bit,
             });
         }
         d.meshes.push(Mesh { name: name(m, &p)?, primitives, specula: specula_extras(m) });

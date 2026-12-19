@@ -654,3 +654,43 @@ endsolid huge
         CodecErrorCode::InvalidData
     );
 }
+
+#[test]
+fn stl_utf8_multibyte_header_never_panics_and_obj_reserved_stem_exports_safely() {
+    let opts = ImportOptions::default();
+
+    // Pass 4 #10: Valid UTF-8 whose 5th byte splits a multibyte char ("€€" is 6 bytes: 3+3) must
+    // return InvalidData instead of panicking on a non-char-boundary slice.
+    for hostile in ["€€", "  €€", "s€€", "sol€"] {
+        let err = detect_stl_format(hostile.as_bytes()).unwrap_err();
+        assert_eq!(err.code, CodecErrorCode::InvalidData, "{hostile:?}: {err}");
+        let imp_err = StlCodec.import(hostile.as_bytes(), &BTreeMap::new(), &opts).unwrap_err();
+        assert_eq!(imp_err.code, CodecErrorCode::InvalidData, "{hostile:?}: {imp_err}");
+    }
+
+    // Pass 4 #18: Exporting AssetIR with Windows reserved DOS device stems to OBJ produces valid
+    // `_<stem>.mtl` sidecars accepted by CodecRegistry::export_checked / validate_sidecar_path.
+    let reg = full_registry();
+    for reserved in ["con", "NUL", "aux", "prn", "com1", "LPT9"] {
+        let mut ir = AssetIR::new(reserved);
+        ir.geometry.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        ir.geometry.indices = vec![0, 1, 2];
+        ir.materials.push(MaterialSlotIR {
+            name: "mat0".to_owned(),
+            ..MaterialSlotIR::default()
+        });
+        let art = reg
+            .export_checked("obj", &ir, &ExportOptions::default())
+            .unwrap_or_else(|e| panic!("reserved OBJ id '{reserved}' must export cleanly: {e}"));
+        let expected_mtl = format!("_{reserved}.mtl");
+        assert!(
+            art.sidecars.contains_key(&expected_mtl),
+            "expected sidecar '{expected_mtl}', got {:?}",
+            art.sidecars.keys().collect::<Vec<_>>()
+        );
+        let imp = reg
+            .import_checked("obj", &art.primary_bytes, &art.sidecars, &opts)
+            .unwrap_or_else(|e| panic!("reserved OBJ id '{reserved}' must roundtrip: {e}"));
+        assert_eq!(imp.asset.id, reserved);
+    }
+}

@@ -587,6 +587,7 @@ fn read_mesh(g: &GeoCtx, mats: &mut Materials, node: usize, mi: usize, skin: Opt
             None => None,
         };
         // A tangent per vertex (unit xyz, w ±1); zero marks "none" (the renderer generates them).
+        // Already-unit tangents keep their exact bits, matching normals.
         let tangent_of = |i: usize| -> [f32; 4] {
             let Some(t) = &tangent else { return [0.0; 4] };
             let v = [t[4 * i], t[4 * i + 1], t[4 * i + 2]];
@@ -594,7 +595,8 @@ fn read_mesh(g: &GeoCtx, mats: &mut Materials, node: usize, mi: usize, skin: Opt
             if !(l.is_finite() && l > 1e-6) {
                 return [0.0; 4];
             }
-            [v[0] / l, v[1] / l, v[2] / l, if t[4 * i + 3] < 0.0 { -1.0 } else { 1.0 }]
+            let u = if (l - 1.0).abs() <= 1e-5 { v } else { [v[0] / l, v[1] / l, v[2] / l] };
+            [u[0], u[1], u[2], if t[4 * i + 3] < 0.0 { -1.0 } else { 1.0 }]
         };
         let uv = match attr("TEXCOORD_0") {
             Some(a) => {
@@ -787,7 +789,7 @@ fn read_mesh(g: &GeoCtx, mats: &mut Materials, node: usize, mi: usize, skin: Opt
         has_tangent |= tangent.is_some() && normals.is_some();
         let count = indices.len() as u32 - first_index;
         if count > 0 {
-            parts.push(Part { material: mats.list[mat].name.clone(), first_index, index_count: count, zone_bit: None });
+            parts.push(Part { material: mats.list[mat].name.clone(), first_index, index_count: count, zone_bit: prim.zone_bit });
         }
         if inst.mesh.positions.len() > g.opts.limits.max_vertices {
             return Err(gerr(C::Limit, &path, format!("more than {} vertices", g.opts.limits.max_vertices)).with_numbers(inst.mesh.positions.len() as f64, g.opts.limits.max_vertices as f64));

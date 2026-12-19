@@ -440,7 +440,7 @@ fn main() -> ExitCode {
 
     match mode {
         Mode::Module { path, crc32, sha256 } => {
-            match ModuleCode::open_verified(&path, crc32, sha256.as_deref()) {
+            match ModuleCode::open_verified_pre_staged(&path, crc32, sha256.as_deref()) {
                 Ok(code) => serve_module(&code, &mut reader, &mut writer),
                 Err(e) => {
                     let _ = write_frame(

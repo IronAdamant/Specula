@@ -1,5 +1,6 @@
 //! Direct glTF 2.0 (`.glb` / `.gltf` + sidecar `.bin`) → `AssetIR` importer.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use specula_asset_ir::codec::{CodecError, CodecWarning, ImportOptions, ImportOutcome};
@@ -13,11 +14,13 @@ use specula_core::{base64, png, Json};
 
 use crate::doc::{CHUNK_BIN, CHUNK_JSON, GLB_MAGIC};
 
-fn parse_container(
-    primary_bytes: &[u8],
-    sidecars: &BTreeMap<String, Vec<u8>>,
+type BufferData<'a> = Cow<'a, [u8]>;
+
+fn parse_container<'a>(
+    primary_bytes: &'a [u8],
+    sidecars: &'a BTreeMap<String, Vec<u8>>,
     max_input_bytes: u64,
-) -> Result<(Json, Vec<Vec<u8>>), CodecError> {
+) -> Result<(Json, Vec<BufferData<'a>>), CodecError> {
     if primary_bytes.len() >= 12
         && u32::from_le_bytes([primary_bytes[0], primary_bytes[1], primary_bytes[2], primary_bytes[3]]) == GLB_MAGIC
     {
@@ -27,7 +30,7 @@ fn parse_container(
         }
         let mut off = 12usize;
         let mut json_bytes: Option<&[u8]> = None;
-        let mut bin_bytes: Vec<u8> = Vec::new();
+        let mut bin_bytes: &[u8] = &[];
         while off + 8 <= primary_bytes.len() {
             let clen = u32::from_le_bytes([
                 primary_bytes[off],
@@ -51,7 +54,7 @@ fn parse_container(
             if ctype == CHUNK_JSON && json_bytes.is_none() {
                 json_bytes = Some(&primary_bytes[off..end]);
             } else if ctype == CHUNK_BIN && bin_bytes.is_empty() {
-                bin_bytes = primary_bytes[off..end].to_vec();
+                bin_bytes = &primary_bytes[off..end];
             }
             off = end;
         }
@@ -60,7 +63,7 @@ fn parse_container(
             .map_err(|e| CodecError::invalid_data("glb.json", format!("invalid UTF-8: {e}")))?;
         let root = Json::parse(text)
             .map_err(|e| CodecError::invalid_data("glb.json", format!("JSON parse error: {e}")))?;
-        return Ok((root, vec![bin_bytes]));
+        return Ok((root, vec![Cow::Borrowed(bin_bytes)]));
     }
 
     let text = std::str::from_utf8(primary_bytes)
@@ -85,9 +88,16 @@ fn parse_container(
                         format!("decoded buffer bytes {decoded_bytes} exceed limit {max_input_bytes}"),
                     ));
                 }
-                buffers.push(bytes);
+                buffers.push(Cow::Owned(bytes));
             } else if let Some(bytes) = sidecars.get(uri) {
-                buffers.push(bytes.clone());
+                decoded_bytes = decoded_bytes.saturating_add(bytes.len() as u64);
+                if decoded_bytes > max_input_bytes {
+                    return Err(CodecError::limit_exceeded(
+                        format!("buffers[{bi}].uri"),
+                        format!("decoded buffer bytes {decoded_bytes} exceed limit {max_input_bytes}"),
+                    ));
+                }
+                buffers.push(Cow::Borrowed(bytes.as_slice()));
             } else {
                 return Err(CodecError::new(
                     specula_asset_ir::codec::CodecErrorCode::MissingSidecar,
@@ -100,7 +110,7 @@ fn parse_container(
     Ok((root, buffers))
 }
 
-fn view_slice<'a>(root: &Json, buffers: &'a [Vec<u8>], view_idx: usize) -> Result<&'a [u8], CodecError> {
+fn view_slice<'a>(root: &Json, buffers: &'a [BufferData<'_>], view_idx: usize) -> Result<&'a [u8], CodecError> {
     let v = root
         .get("bufferViews")
         .and_then(Json::as_array)
@@ -164,7 +174,7 @@ fn validate_accessor_span(
 
 fn read_accessor_f32(
     root: &Json,
-    buffers: &[Vec<u8>],
+    buffers: &[BufferData<'_>],
     acc_idx: usize,
     dims: usize,
     max_count: usize,
@@ -227,7 +237,7 @@ fn read_accessor_f32(
 
 fn read_accessor_u32(
     root: &Json,
-    buffers: &[Vec<u8>],
+    buffers: &[BufferData<'_>],
     acc_idx: usize,
     dims: usize,
     max_count: usize,

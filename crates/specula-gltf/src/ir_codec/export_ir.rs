@@ -103,12 +103,46 @@ impl BinOut {
     }
 }
 
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    matches!(
+        stem.to_ascii_lowercase().as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
 fn safe_stem(id: &str) -> String {
     let clean: String = id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
         .collect();
-    if clean.is_empty() { "asset".to_owned() } else { clean }
+    if clean.is_empty() {
+        "asset".to_owned()
+    } else if is_windows_reserved_stem(&clean) {
+        format!("_{clean}")
+    } else {
+        clean
+    }
 }
 
 fn collider_to_json(c: &ColliderIR) -> Json {

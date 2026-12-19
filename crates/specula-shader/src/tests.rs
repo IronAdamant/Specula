@@ -843,3 +843,60 @@ fn spirv_val_contains_int_type_deep_struct_chain_never_overflows_stack() {
     let err = crate::spirv_validate(&bytes).unwrap_err();
     assert!(err.to_string().contains("Flat"), "{err}");
 }
+
+#[test]
+fn non_const_nested_array_repeat_and_lit_enforce_max_array_leaf_elems() {
+    let opts = CompileOptions { emit_msl: false, ..Default::default() };
+
+    // 1. Non-const nested repeat chain: `let a = [x; 4096]; let b = [a; 4096];`
+    let repeat_chain = r#"
+        #[in(0)] v_x: f32;
+        #[out(0)] out_color: vec4;
+        #[stage(fragment)]
+        fn main() {
+            let a = [v_x; 4096];
+            let b = [a; 4096];
+            out_color = vec4(b[0][0], 0.0, 0.0, 1.0);
+        }
+    "#;
+    let err = compile_source("nested_repeat.frag.spesh", repeat_chain, &opts, &EmptyLoader).unwrap_err();
+    assert!(
+        err.diagnostics.iter().any(|d| d.code == ErrorCode::LimitExceeded),
+        "expected LimitExceeded for nested non-const array repeat, got {err}"
+    );
+
+    // 2. Non-const array literal repeating a local array variable beyond MAX_ARRAY_LEAF_ELEMS (5 * 4096 > 16384).
+    let array_lit = r#"
+        #[in(0)] v_x: f32;
+        #[out(0)] out_color: vec4;
+        #[stage(fragment)]
+        fn main() {
+            let a = [v_x; 4096];
+            let b = [a, a, a, a, a];
+            out_color = vec4(b[0][0], 0.0, 0.0, 1.0);
+        }
+    "#;
+    let err = compile_source("nested_lit.frag.spesh", array_lit, &opts, &EmptyLoader).unwrap_err();
+    assert!(
+        err.diagnostics.iter().any(|d| d.code == ErrorCode::LimitExceeded),
+        "expected LimitExceeded for nested non-const array literal, got {err}"
+    );
+
+    // 3. Struct containing a large array repeated beyond MAX_ARRAY_LEAF_ELEMS.
+    let struct_repeat = r#"
+        struct Big { data: [f32; 4096] }
+        #[in(0)] v_x: f32;
+        #[out(0)] out_color: vec4;
+        #[stage(fragment)]
+        fn main() {
+            let s = Big { data: [v_x; 4096] };
+            let arr = [s; 8];
+            out_color = vec4(arr[0].data[0], 0.0, 0.0, 1.0);
+        }
+    "#;
+    let err = compile_source("struct_repeat.frag.spesh", struct_repeat, &opts, &EmptyLoader).unwrap_err();
+    assert!(
+        err.diagnostics.iter().any(|d| d.code == ErrorCode::LimitExceeded),
+        "expected LimitExceeded for struct-array repeat, got {err}"
+    );
+}

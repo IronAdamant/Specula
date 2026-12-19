@@ -79,4 +79,6 @@ worlds/.review-unsaved-*/
 /taste/
 **/assets/taste/
 /games/sepulcra/assets/taste/
+# Look Ledger (private project studio renders/ratings, crates/specula/src/ledger.rs)
+.specula/look_ledger/
 /target-tools

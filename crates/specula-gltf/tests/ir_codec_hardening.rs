@@ -385,3 +385,50 @@ fn ir_codec_bounds_finite_caching_limits_attr_padding_and_skeleton_checks() {
         CodecErrorCode::InvalidData
     );
 }
+
+#[test]
+fn gltf_sidecar_amplification_capped_by_max_input_bytes_and_reserved_stem_prefixed() {
+    use specula_asset_ir::codec::{AssetImporter, ExportOptions};
+    use specula_asset_ir::ir::AssetIR;
+    use specula_gltf::GltfCodec;
+
+    // 1. Pass 4 #11: A tiny .gltf referencing one sidecar buffer many times must be charged
+    //    against max_input_bytes so it cannot OOM-amplify.
+    let sidecar_bytes = vec![0u8; 4096];
+    let mut sidecars = BTreeMap::new();
+    sidecars.insert("shared.bin".to_owned(), sidecar_bytes);
+    let repeated_bufs = vec![r#"{"uri":"shared.bin","byteLength":4096}"#; 32].join(",");
+    let gltf_json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{repeated_bufs}],"bufferViews":[],"accessors":[],"meshes":[]}}"#
+    );
+    let mut opts = ImportOptions::default();
+    opts.limits.max_input_bytes = 32 * 1024; // 32 * 4096 = 128 KiB > 32 KiB
+    let err = GltfCodec
+        .import(gltf_json.as_bytes(), &sidecars, &opts)
+        .unwrap_err();
+    assert_eq!(err.code, CodecErrorCode::LimitExceeded, "{err}");
+
+    // 2. Pass 4 #18: Exporting AssetIR with Windows reserved DOS device stems produces safe
+    //    sidecar filenames accepted by CodecRegistry::export_checked / validate_sidecar_path.
+    let mut reg = CodecRegistry::new();
+    reg.register_exporter(Box::new(GltfCodec)).unwrap();
+    reg.register_importer(Box::new(GltfCodec)).unwrap();
+    for reserved in ["con", "NUL", "aux", "prn", "com1", "LPT9"] {
+        let mut ir = AssetIR::new(reserved);
+        ir.geometry.positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        ir.geometry.indices = vec![0, 1, 2];
+        let art = reg
+            .export_checked("gltf", &ir, &ExportOptions::default())
+            .unwrap_or_else(|e| panic!("reserved id '{reserved}' must export cleanly: {e}"));
+        let expected_bin = format!("_{reserved}.bin");
+        assert!(
+            art.sidecars.contains_key(&expected_bin),
+            "expected sidecar '{expected_bin}', got {:?}",
+            art.sidecars.keys().collect::<Vec<_>>()
+        );
+        let imp = reg
+            .import_checked("gltf", &art.primary_bytes, &art.sidecars, &ImportOptions::default())
+            .unwrap_or_else(|e| panic!("reserved id '{reserved}' must roundtrip: {e}"));
+        assert_eq!(imp.asset.id, reserved);
+    }
+}

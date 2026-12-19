@@ -657,6 +657,7 @@ fn map_init_code(raw: &str) -> &'static str {
     match raw {
         "missing" => "missing",
         "tampered" => "tampered",
+        "hash_unavailable" => "hash_unavailable",
         "hash_failed" => "hash_failed",
         "load_failed" => "load_failed",
         "no_entry" => "no_entry",

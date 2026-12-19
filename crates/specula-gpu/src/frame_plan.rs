@@ -948,7 +948,10 @@ pub fn draw_record_with(
     let c = linear([draw.color[0], draw.color[1], draw.color[2]]);
     let mut c2 = linear(s.color2);
     let mut color2_a = s.seed;
-    let emissive = s.emissive.max(0.0);
+    let emissive = if s.emissive.is_finite() { s.emissive.max(0.0) } else { 0.0 };
+    let metallic = if s.metallic.is_finite() { s.metallic.clamp(0.0, 1.0) } else { 0.0 };
+    let roughness = if s.roughness.is_finite() { s.roughness.clamp(0.0, 1.0) } else { 0.5 };
+    let specular = if s.specular.is_finite() { s.specular.max(0.0) } else { 0.0 };
     let mut ext = [0, 0, draw.skin.unwrap_or(0), wind_bits(draw)];
     let t = &s.textures;
     if draw.material == Material::Lit && *t != crate::MaterialTextures::NONE {
@@ -989,7 +992,7 @@ pub fn draw_record_with(
         model: draw.model,
         color: [c[0], c[1], c[2], draw.color[3]],
         color2: [c2[0], c2[1], c2[2], color2_a],
-        params: [emissive, s.metallic.clamp(0.0, 1.0), s.roughness.clamp(0.0, 1.0), s.specular.max(0.0)],
+        params: [emissive, metallic, roughness, specular],
         ext,
     }
 }
@@ -1009,7 +1012,12 @@ pub fn build_records(
     for &(i, _) in &plan.entries {
         let d = &frame.draws[i];
         let record = match last {
-            Some((prev, r)) if prev.color == d.color && prev.surface == d.surface && prev.material == d.material => {
+            Some((prev, r))
+                if prev.color == d.color
+                    && prev.surface == d.surface
+                    && prev.material == d.material
+                    && prev.skin.is_some() == d.skin.is_some() =>
+            {
                 DrawRecord { model: d.model, ext: [r.ext[0], r.ext[1], d.skin.unwrap_or(0), r.ext[3]], ..r }
             }
             _ => draw_record_with(d, &mut |rgb| cache.get(rgb), &slot),
@@ -2018,5 +2026,69 @@ mod tests {
         assert_eq!(frame_pass_formats(win_fmt, direct, false), (win_fmt, win_fmt, win_fmt));
         let hdr_no_fxaa = PostMode { grading: true, ..Default::default() };
         assert_eq!(frame_pass_formats(win_fmt, hdr_no_fxaa, false), (HDR_FORMAT, win_fmt, win_fmt));
+    }
+
+    #[test]
+    fn build_records_cache_preserves_ext_wind_across_skinned_unskinned_boundary() {
+        let mut model = [0.0; 16];
+        model[0] = 1.0;
+        model[5] = 1.0;
+        model[10] = 1.0;
+        model[15] = 1.0;
+
+        let mut unskinned = DrawItem::new(MeshId(1), model, [0.4, 0.7, 0.3, 1.0]);
+        unskinned.surface = Surface {
+            wind: crate::Wind { amount: 0.2, height: 1.5, painted: false },
+            ..Surface::default()
+        };
+        let mut skinned = unskinned;
+        skinned.skin = Some(12);
+
+        let draws = [unskinned, skinned];
+        let frame = FrameDesc { draws: &draws, ..Default::default() };
+        let textures: HashMap<u32, TextureMeta> = HashMap::new();
+
+        // Both orders: unskinned -> skinned AND skinned -> unskinned.
+        let mut plan = Plan::default();
+        plan.entries = vec![(0, 0), (1, 0), (0, 0)];
+        let mut out = Vec::new();
+        build_records(&frame, &plan, &textures, &mut LinearCache::default(), &mut out);
+
+        assert_eq!(out.len(), 3);
+        assert_ne!(out[0].ext[3] & EXT_WIND, 0, "unskinned draw must keep EXT_WIND");
+        assert_eq!(out[1].ext[3] & EXT_WIND, 0, "skinned draw must clear EXT_WIND even after matching unskinned draw");
+        assert_ne!(out[2].ext[3] & EXT_WIND, 0, "unskinned draw after skinned draw must restore EXT_WIND");
+        assert_eq!(out[0], draw_record(&unskinned));
+        assert_eq!(out[1], draw_record(&skinned));
+        assert_eq!(out[2], draw_record(&unskinned));
+    }
+
+    #[test]
+    fn lit_draw_record_sanitizes_non_finite_material_params() {
+        let mut model = [0.0; 16];
+        model[0] = 1.0;
+        model[5] = 1.0;
+        model[10] = 1.0;
+        model[15] = 1.0;
+
+        for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            let mut d = DrawItem::new(MeshId(1), model, [1.0, 1.0, 1.0, 1.0]);
+            d.surface = Surface {
+                emissive: bad,
+                metallic: bad,
+                roughness: bad,
+                specular: bad,
+                textures: crate::MaterialTextures {
+                    emissive_color: Some([1.0, 0.5, 0.25]),
+                    ..crate::MaterialTextures::NONE
+                },
+                ..Surface::default()
+            };
+            let r = draw_record(&d);
+            assert!(r.params.iter().all(|v| v.is_finite()), "params not finite for {bad}: {:?}", r.params);
+            assert_eq!(r.params, [0.0, 0.0, 0.5, 0.0], "unexpected fallback params for {bad}");
+            assert!(r.color2.iter().all(|v| v.is_finite()), "color2 not finite for {bad}: {:?}", r.color2);
+            assert_eq!([r.color2[0], r.color2[1], r.color2[2]], [0.0, 0.0, 0.0]);
+        }
     }
 }

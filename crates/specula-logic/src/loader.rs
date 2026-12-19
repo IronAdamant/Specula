@@ -26,8 +26,8 @@ pub const MAX_REPLY_BYTES: usize = 256 << 10;
 /// Why a library couldn't become a module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadError {
-    /// `missing`, `tampered`, `hash_failed`, `copy_failed`, `load_failed`, `no_entry`,
-    /// `bad_table`, `abi_mismatch`, `unsupported`.
+    /// `missing`, `tampered`, `hash_unavailable`, `hash_failed`, `copy_failed`, `load_failed`,
+    /// `no_entry`, `bad_table`, `abi_mismatch`, `unsupported`.
     pub code: &'static str,
     pub message: String,
     pub path: PathBuf,
@@ -132,40 +132,37 @@ impl ModuleCode {
         Self::open_loaded(path, &copy, &bytes, build_hash, Some(copy.clone())).map_err(fail)
     }
 
-    /// Loads a pre-compiled shipped module library directly from `path` (no temp copy, no Cargo)
-    /// after verifying its IEEE CRC-32 and, when `expected_sha256` is given and the OS provides
-    /// SHA-256 (Windows CNG), its SHA-256 digest. Refuses tampered libraries before loading.
+    /// Loads a pre-compiled shipped module library from `path` after verifying its IEEE CRC-32 and
+    /// (when `expected_sha256` is given) its OS SHA-256 digest (failing closed if SHA-256 is
+    /// unavailable). To eliminate TOCTOU between verification and OS loading, the verified bytes
+    /// are staged into a private temporary file before calling `Library::open_path`, and removed
+    /// automatically on load failure or drop.
     pub fn open_verified(path: &Path, expected_crc32: u32, expected_sha256: Option<&str>) -> Result<ModuleCode, LoadError> {
         let bytes = std::fs::read(path).map_err(|e| LoadError::new("missing", path, format!("cannot read the library: {e}")))?;
-        let got_crc = specula_core::checksum::crc32(&bytes);
-        if got_crc != expected_crc32 {
-            return Err(LoadError::new(
-                "tampered",
-                path,
-                format!("module CRC-32 mismatch: expected {expected_crc32:#010x}, got {got_crc:#010x}"),
-            ));
+        verify_module_bytes(path, &bytes, expected_crc32, expected_sha256)?;
+        if !cfg!(windows) {
+            return Err(LoadError::new("unsupported", path, "loading module libraries is not implemented on this platform yet"));
         }
-        if let Some(want_sha) = expected_sha256 {
-            match specula_sys::digest::sha256(&bytes) {
-                Ok(digest) => {
-                    let got_sha = specula_sys::digest::hex(&digest);
-                    if !got_sha.eq_ignore_ascii_case(want_sha) {
-                        return Err(LoadError::new(
-                            "tampered",
-                            path,
-                            format!("module SHA-256 mismatch: expected {want_sha}, got {got_sha}"),
-                        ));
-                    }
-                }
-                Err(e) if e.code == "unsupported" => {}
-                Err(e) => {
-                    return Err(LoadError {
-                        os_code: e.os_code,
-                        ..LoadError::new("hash_failed", path, format!("cannot verify module SHA-256: {}", e.message))
-                    });
-                }
-            }
+        let copy = stage_verified_copy(path, &bytes)?;
+        let build_hash = build_hash_of(&bytes);
+        let fail = |e: LoadError| {
+            let _ = crate::disk::remove_file(crate::disk::Kind::Modules, &copy);
+            e
+        };
+        if copy.to_str().is_none() {
+            return Err(fail(LoadError::new("copy_failed", &copy, "the staged copy's path is not UTF-8")));
         }
+        Self::open_loaded(path, &copy, &bytes, build_hash, Some(copy.clone())).map_err(fail)
+    }
+
+    /// Loads a pre-staged module library directly inside a read-only OS-sandboxed worker
+    /// (`specula-mod-host`), where the trusted host already staged the file with RX-only ACLs and
+    /// AppContainer / Low-IL forbids writing temporary files. Still verifies CRC-32 and fails
+    /// closed on SHA-256 mismatch or unavailable OS SHA-256.
+    #[doc(hidden)]
+    pub fn open_verified_pre_staged(path: &Path, expected_crc32: u32, expected_sha256: Option<&str>) -> Result<ModuleCode, LoadError> {
+        let bytes = std::fs::read(path).map_err(|e| LoadError::new("missing", path, format!("cannot read the library: {e}")))?;
+        verify_module_bytes(path, &bytes, expected_crc32, expected_sha256)?;
         if !cfg!(windows) {
             return Err(LoadError::new("unsupported", path, "loading module libraries is not implemented on this platform yet"));
         }
@@ -382,6 +379,162 @@ fn pe_stamp_offsets(b: &[u8]) -> Option<Vec<(usize, usize)>> {
     }
     out.retain(|(at, len)| at + len <= b.len());
     Some(out)
+}
+
+fn verify_sha256_result(
+    path: &Path,
+    expected_sha256: Option<&str>,
+    digest_res: Result<[u8; 32], specula_sys::digest::DigestError>,
+) -> Result<(), LoadError> {
+    let Some(want_sha) = expected_sha256 else {
+        return Ok(());
+    };
+    match digest_res {
+        Ok(digest) => {
+            let got_sha = specula_sys::digest::hex(&digest);
+            if !got_sha.eq_ignore_ascii_case(want_sha) {
+                return Err(LoadError::new(
+                    "tampered",
+                    path,
+                    format!("module SHA-256 mismatch: expected {want_sha}, got {got_sha}"),
+                ));
+            }
+            Ok(())
+        }
+        Err(e) if e.code == "unsupported" => Err(LoadError {
+            os_code: e.os_code,
+            ..LoadError::new(
+                "hash_unavailable",
+                path,
+                format!("cannot verify expected module SHA-256: {}", e.message),
+            )
+        }),
+        Err(e) => Err(LoadError {
+            os_code: e.os_code,
+            ..LoadError::new("hash_failed", path, format!("cannot verify module SHA-256: {}", e.message))
+        }),
+    }
+}
+
+fn verify_module_bytes(
+    path: &Path,
+    bytes: &[u8],
+    expected_crc32: u32,
+    expected_sha256: Option<&str>,
+) -> Result<(), LoadError> {
+    let got_crc = specula_core::checksum::crc32(bytes);
+    if got_crc != expected_crc32 {
+        return Err(LoadError::new(
+            "tampered",
+            path,
+            format!("module CRC-32 mismatch: expected {expected_crc32:#010x}, got {got_crc:#010x}"),
+        ));
+    }
+    if expected_sha256.is_some() {
+        verify_sha256_result(path, expected_sha256, specula_sys::digest::sha256(bytes))?;
+    }
+    Ok(())
+}
+
+fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+fn random_hex_16(path: &Path) -> Result<String, LoadError> {
+    let bytes = match specula_sys::random::bytes::<16>() {
+        Ok(b) => b,
+        Err(e) if e.code == "unsupported" => {
+            let seq = COPIES.fetch_add(1, Ordering::Relaxed);
+            let mut out = [0u8; 16];
+            out[..4].copy_from_slice(&std::process::id().to_le_bytes());
+            out[4..12].copy_from_slice(&seq.to_le_bytes());
+            out
+        }
+        Err(e) => {
+            return Err(LoadError {
+                os_code: e.os_code,
+                ..LoadError::new(
+                    "copy_failed",
+                    path,
+                    format!("OS CSPRNG unavailable for verified module staging: {}", e.message),
+                )
+            });
+        }
+    };
+    let mut s = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    Ok(s)
+}
+
+fn verified_staging_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("specula-verified-{}", std::process::id()))
+}
+
+fn sanitize_copy_stem(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .take(48)
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    if clean.is_empty() { "module".to_owned() } else { clean }
+}
+
+/// Stages verified `bytes` into a private per-process temporary file via `crate::disk` so the OS
+/// loader never re-reads the caller's original path (closing the TOCTOU window).
+fn stage_verified_copy(path: &Path, bytes: &[u8]) -> Result<PathBuf, LoadError> {
+    let dir = verified_staging_dir();
+    if let Ok(meta) = std::fs::symlink_metadata(&dir) {
+        if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+            return Err(LoadError::new(
+                "copy_failed",
+                &dir,
+                "verified module staging folder must be a real directory (not a symlink/reparse point)",
+            ));
+        }
+    }
+    crate::disk::make_dir(crate::disk::Kind::Modules, &dir)
+        .map_err(|e| LoadError::new("copy_failed", &dir, format!("cannot create verified module staging folder: {e}")))?;
+    let stem = sanitize_copy_stem(path.file_stem().and_then(|s| s.to_str()).unwrap_or("module"));
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .unwrap_or("dll");
+    let n = COPIES.fetch_add(1, Ordering::Relaxed);
+    let rand = random_hex_16(path)?;
+    let copy = dir.join(format!("{stem}-{}-{n}-{rand}.{ext}", std::process::id()));
+    match std::fs::symlink_metadata(&copy) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => {
+            return Err(LoadError::new(
+                "copy_failed",
+                &copy,
+                "refusing to overwrite existing verified staging file",
+            ));
+        }
+    }
+    crate::disk::write(crate::disk::Kind::Modules, &copy, bytes, false)
+        .map_err(|e| LoadError::new("copy_failed", &copy, format!("cannot stage verified module copy: {e}")))?;
+    let meta = std::fs::symlink_metadata(&copy).map_err(|e| {
+        let _ = crate::disk::remove_file(crate::disk::Kind::Modules, &copy);
+        LoadError::new("copy_failed", &copy, format!("cannot stat staged module copy: {e}"))
+    })?;
+    if is_reparse_or_symlink(&meta) || !meta.is_file() {
+        let _ = crate::disk::remove_file(crate::disk::Kind::Modules, &copy);
+        return Err(LoadError::new("copy_failed", &copy, "staged module copy is not a regular file"));
+    }
+    Ok(copy)
 }
 
 /// An error map `{code, message}`.
@@ -707,6 +860,58 @@ mod tests {
             let good_sha = specula_sys::digest::hex(&specula_sys::digest::sha256(payload).unwrap());
             let err = ModuleCode::open_verified(&fake, crc, Some(&good_sha)).unwrap_err();
             assert_eq!(err.code, "load_failed", "{err}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_verified_fails_closed_when_sha256_is_unsupported() {
+        let path = Path::new("mod.dll");
+        let unsupported = Err(specula_sys::digest::DigestError {
+            code: "unsupported",
+            message: "no OS SHA-256 on this platform".into(),
+            os_code: None,
+        });
+        let err = verify_sha256_result(path, Some(&"a".repeat(64)), unsupported).unwrap_err();
+        assert_eq!(err.code, "hash_unavailable", "{err}");
+        // When no SHA-256 is requested, unsupported digest is not an error.
+        let unsupported2 = Err(specula_sys::digest::DigestError {
+            code: "unsupported",
+            message: "no OS SHA-256".into(),
+            os_code: None,
+        });
+        assert!(verify_sha256_result(path, None, unsupported2).is_ok());
+    }
+
+    #[test]
+    fn open_verified_stages_private_copy_and_cleans_up_on_load_failure() {
+        let dir = std::env::temp_dir().join(format!("specula-logic-stage-toctou-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("orig.dll");
+        let payload = b"verified-bytes-not-a-real-dll";
+        std::fs::write(&src, payload).unwrap();
+
+        // Staging writes verified bytes to a private file distinct from `src`; mutating `src`
+        // afterward cannot alter the staged copy.
+        let staged = stage_verified_copy(&src, payload).expect("stage copy");
+        assert_ne!(staged, src);
+        std::fs::write(&src, b"attacker-swapped-bytes").unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), payload);
+        let _ = crate::disk::remove_file(crate::disk::Kind::Modules, &staged);
+
+        // Full open_verified path cleans up its staged copy when OS loading fails.
+        std::fs::write(&src, payload).unwrap();
+        let crc = specula_core::checksum::crc32(payload);
+        if cfg!(windows) {
+            let sha = specula_sys::digest::hex(&specula_sys::digest::sha256(payload).unwrap());
+            let err = ModuleCode::open_verified(&src, crc, Some(&sha)).unwrap_err();
+            assert_eq!(err.code, "load_failed", "{err}");
+            let staging_dir = verified_staging_dir();
+            let leftover: Vec<_> = std::fs::read_dir(&staging_dir)
+                .map(|rd| rd.flatten().map(|e| e.path()).collect())
+                .unwrap_or_default();
+            assert!(leftover.is_empty(), "open_verified leaked staged files: {leftover:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

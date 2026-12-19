@@ -304,7 +304,11 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
             }
         };
         let acc = out.accessor(iview, p.first_index as usize * isz, if wide { 5125 } else { 5123 }, p.index_count as usize, "SCALAR", false, None);
-        primitives.push(Json::obj([("attributes", attributes.clone()), ("indices", Json::from(acc)), ("material", Json::from(mi)), ("mode", Json::from(4u32))]));
+        let mut prim = vec![("attributes", attributes.clone()), ("indices", Json::from(acc)), ("material", Json::from(mi)), ("mode", Json::from(4u32))];
+        if let Some(bit) = p.zone_bit.filter(|&b| b < 32) {
+            prim.push(("extras", Json::obj([("specula", Json::obj([("zone_bit", Json::from(u32::from(bit)))]))])));
+        }
+        primitives.push(Json::obj(prim));
     }
 
     // Nodes: the mesh node, then one node per bone.

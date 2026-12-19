@@ -645,3 +645,79 @@ fn tangents_are_kept_and_follow_the_node_transform() {
     g.scene(&[node]);
     assert!(import(&g).model.lods[0].tangents.is_empty());
 }
+
+#[test]
+fn primitive_zone_bit_roundtrips_and_preserves_parts() {
+    use specula_gltf::{export_glb, ExportInput};
+    use specula_model::{Collider, MaterialKind, MaterialPreset, MeshData, Model, Part};
+
+    let mut mesh = MeshData {
+        positions: vec![
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0],
+            [0.0, 0.0, 2.0], [1.0, 0.0, 2.0], [0.0, 1.0, 2.0],
+            [0.0, 0.0, 3.0], [1.0, 0.0, 3.0], [0.0, 1.0, 3.0],
+        ],
+        normals: vec![[0.0, 0.0, 1.0]; 12],
+        colors: vec![[200, 180, 160, 255]; 12],
+        indices: (0..12).collect(),
+        parts: vec![
+            Part { material: "skin".into(), first_index: 0, index_count: 3, zone_bit: Some(0) },
+            Part { material: "skin".into(), first_index: 3, index_count: 3, zone_bit: Some(5) },
+            Part { material: "skin".into(), first_index: 6, index_count: 3, zone_bit: Some(31) },
+            Part { material: "skin".into(), first_index: 9, index_count: 3, zone_bit: None },
+        ],
+        ..MeshData::default()
+    };
+    mesh.group_by_material();
+    let expected_hash = mesh.content_hash();
+    let model = Model {
+        name: "zoned".into(),
+        bounds: mesh.bounds(),
+        open_edges: mesh.open_edge_count(),
+        lods: vec![mesh],
+        lod_ratios: vec![1.0],
+        collider: Collider::None,
+        materials: vec![(
+            "skin".into(),
+            MaterialPreset {
+                kind: MaterialKind::Standard,
+                color: [0.8, 0.7, 0.6, 1.0],
+                roughness: 0.6,
+                metallic: 0.0,
+                emissive: 0.0,
+                specular: 0.2,
+                opacity: 1.0,
+            },
+        )],
+        hash: expected_hash,
+        params: Vec::new(),
+        seed: 0,
+        budget: (None, None),
+        notes: Vec::new(),
+        rig: None,
+        extras: Default::default(),
+        wind: None,
+    };
+
+    let glb = export_glb(&ExportInput { model: &model, lod: 0, skeleton: None, clips: &[] }).unwrap();
+    let imp = import_bytes(&glb, None, &ImportOptions { name: Some("zoned".into()), ..ImportOptions::default() }).unwrap();
+    let m = &imp.model.lods[0];
+    assert_eq!(m.parts.len(), 4, "same-material zone parts must stay separated: {:?}", m.parts);
+    let zones: Vec<Option<u8>> = m.parts.iter().map(|p| p.zone_bit).collect();
+    assert_eq!(zones, vec![Some(0), Some(5), Some(31), None]);
+    assert_eq!(m.content_hash(), expected_hash);
+
+    // Out-of-range zone_bit (>= 32) in untrusted glTF JSON safely decodes as None.
+    let mut g = Gltf::new();
+    let (p, n, i) = quad(&mut g);
+    let prim = Json::obj([
+        ("attributes", Json::obj([("POSITION", Json::from(p)), ("NORMAL", Json::from(n))])),
+        ("indices", Json::from(i)),
+        ("extras", Json::obj([("specula", Json::obj([("zone_bit", Json::from(32u32))]))])),
+    ]);
+    let mi = g.push("meshes", Json::obj([("primitives", Json::arr([prim]))]));
+    let node = g.node(vec![("mesh", Json::from(mi))]);
+    g.scene(&[node]);
+    assert_eq!(import(&g).model.lods[0].parts[0].zone_bit, None);
+}

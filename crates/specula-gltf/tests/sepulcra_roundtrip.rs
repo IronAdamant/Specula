@@ -81,7 +81,13 @@ fn diff(a: &specula_model::MeshData, b: &specula_model::MeshData) -> String {
         .or_else(|| first("joints", &a.joints, &b.joints))
         .or_else(|| first("weights", &a.weights, &b.weights))
         .or_else(|| first("uvs", &a.uvs, &b.uvs))
-        .unwrap_or_else(|| "no difference".into())
+        .or_else(|| first("tangents", &a.tangents, &b.tangents))
+        .unwrap_or_else(|| {
+            let pos_bits = a.positions.iter().zip(&b.positions).position(|(p, q)| p.map(f32::to_bits) != q.map(f32::to_bits));
+            let nrm_bits = a.normals.iter().zip(&b.normals).position(|(p, q)| p.map(f32::to_bits) != q.map(f32::to_bits));
+            let uv_bits = a.uvs.iter().zip(&b.uvs).position(|(p, q)| p.map(f32::to_bits) != q.map(f32::to_bits));
+            format!("no value difference (bit diffs: pos={pos_bits:?}, nrm={nrm_bits:?}, uv={uv_bits:?})")
+        })
 }
 
 /// The mesh of `lod` as the file carries it: the vertices of parts drawn from a baked texture
@@ -200,7 +206,7 @@ fn every_sepulcra_asset_round_trips_through_glb() {
             assert_eq!(imp.model.lods[0].content_hash(), carried(model, lod).content_hash(), "{label} lod {lod}");
         }
     }
-    assert_eq!(rigged, 14, "rigged creatures with anim sets");
+    assert_eq!(rigged, 20, "rigged creatures with anim sets");
 }
 
 #[test]
