@@ -1,0 +1,50 @@
+{
+  "recipe": 1,
+  "name": "ossuary_runeblade",
+  "category": "prop",
+  "description": "Oathbreaker Sentinel runeblade weapon prop: bevelled iron pommel, grip, crossguard and bone-edged dark-steel blade with explicit hilt.grip socket for Wave B InteractionContract::Grip.",
+  "seed": 4204,
+  "budget": { "max_triangles": 1500 },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 28,
+  "sockets": {
+    "hilt.grip": {
+      "at": [0, 0.16, 0],
+      "forward": [0, 0, 1],
+      "up": [0, 1, 0],
+      "radius": 0.018
+    },
+    "blade.tip": {
+      "at": [0, 1.18, 0],
+      "forward": [0, 0, 1],
+      "up": [0, 1, 0],
+      "radius": 0.010
+    }
+  },
+  "parts": [
+    { "name": "pommel", "material": "bone",
+      "shape": { "op": "sphere", "radius": 0.038, "subdivisions": 1 },
+      "ops": [
+        { "op": "move", "by": [0, 0.038, 0] },
+        { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] }
+      ] },
+    { "name": "hilt", "material": "iron",
+      "shape": { "op": "cylinder", "radius": 0.020, "radius_top": 0.020, "height": 0.24, "sides": 8, "bevel": 0.004 },
+      "ops": [ { "op": "move", "by": [0, 0.04, 0] } ] },
+    { "name": "crossguard", "material": "iron",
+      "shape": { "op": "box", "size": [0.28, 0.044, 0.052], "bevel": 0.006 },
+      "ops": [ { "op": "move", "by": [0, 0.29, 0] } ] },
+    { "name": "blade", "material": "obsidian",
+      "shape": { "op": "loft", "outline": { "sides": 4, "radius": 0.055 }, "corner_bevel": 0.005,
+                 "stations": [[1.0, 0], [0.88, 0.56], [0.64, 0.78], [0.06, 0.90]] },
+      "ops": [
+        { "op": "scale", "by": [1.0, 1.0, 0.38] },
+        { "op": "move", "by": [0, 0.30, 0] },
+        { "op": "gradient", "from": "obsidian", "to": "obsidian_edge", "range": [0, 1] }
+      ] },
+    { "name": "fuller_glow", "material": "grave_glow", "lod_detail": 0,
+      "shape": { "op": "box", "size": [0.016, 0.52, 0.026], "bevel": 0.003 },
+      "ops": [ { "op": "move", "by": [0, 0.62, 0] } ] }
+  ]
+}

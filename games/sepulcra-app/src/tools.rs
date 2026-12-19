@@ -48,7 +48,7 @@ fn command_props() -> Vec<(&'static str, Json)> {
     vec![
         ("action", obj([("type", Json::from("string")), ("enum", Json::arr(ACTIONS.map(Json::from)))])),
         ("cell", prop("string", "Cell as \"face:col,row\", e.g. \"top:12,9\", \"north:7,2\" or \"bottom:10,5\" (see play_map)")),
-        ("stone", prop("string", "For place: active map's stone id (e.g. warding, gelu, fulmen, ventus, rogus, saxum, sylva)")),
+        ("stone", prop("string", "For place: active map's stone id (e.g. warding, gelu, fulmen, ventus, rogus, saxum, sylva, tempest_spire, siphon_monolith, astral_mortar, reliquary_beacon)")),
     ]
 }
 
@@ -108,14 +108,14 @@ pub fn defs() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "play_new".into(),
-            description: "Start a new run: seed (integer or decimal string), optional map (map_1, map_2 or map_3), \
+            description: "Start a new run: seed (integer or decimal string), optional map (map_1, map_2, map_3 or map_4), \
                           optional layout (a built-in build order or a JSON file path under the working directory) \
                           and optional data (a directory with modified map/stones/enemies/waves.json)."
                 .into(),
             input_schema: schema(
                 vec![
                     ("seed", prop("string", "u64 seed (a number or a decimal string)")),
-                    ("map", prop("string", "Built-in map id: map_1, map_2 or map_3")),
+                    ("map", prop("string", "Built-in map id: map_1, map_2, map_3 or map_4")),
                     ("layout", prop("string", "Built-in layout name or a JSON file path")),
                     ("data", prop("string", "Content directory (mutually exclusive with map)")),
                 ],

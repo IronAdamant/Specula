@@ -1,0 +1,98 @@
+{
+  "recipe": 1,
+  "name": "hollow_seraph",
+  "category": "enemy",
+  "description": "Map 4 Hollow Seraph: hovering winged ossuary flyer (~2.1 m tall, hovers 0.25 m clear of slab) with 3-segment articulated bone-and-shroud wings and twin wind-driven tattered cloth ribbon chains for SecondaryChainSolver. Faces +Z; grave-green eyes and spectral shroud.",
+  "seed": 4305,
+  "budget": { "min_triangles": 300, "max_triangles": 1200 },
+  "lods": [0.5, 0.25],
+  "collider": "capsule",
+  "smooth_angle": 36,
+  "rig": {
+    "blend": 0.10,
+    "bones": [
+      { "name": "root", "head": [0, 0, 0] },
+      { "name": "hips", "parent": "root", "head": [0, 1.02, 0], "tail": [0, 1.24, 0] },
+      { "name": "spine", "parent": "hips", "head": [0, 1.24, 0], "tail": [0, 1.50, 0.04] },
+      { "name": "chest", "parent": "spine", "head": [0, 1.50, 0.04], "tail": [0, 1.76, 0.08] },
+      { "name": "neck", "parent": "chest", "head": [0, 1.76, 0.08], "tail": [0, 1.88, 0.10] },
+      { "name": "head", "parent": "neck", "head": [0, 1.88, 0.10], "tail": [0, 2.12, 0.14] },
+      { "name": "wing_0_l", "parent": "chest", "head": [0.22, 1.66, -0.06], "tail": [0.68, 1.82, -0.18], "mirror": true },
+      { "name": "wing_1_l", "parent": "wing_0_l", "head": [0.68, 1.82, -0.18], "tail": [1.18, 1.92, -0.26], "mirror": true },
+      { "name": "wing_2_l", "parent": "wing_1_l", "head": [1.18, 1.92, -0.26], "tail": [1.62, 1.78, -0.34], "mirror": true },
+      { "name": "ribbon_0_l", "parent": "hips", "head": [0.18, 1.02, -0.14], "tail": [0.22, 0.74, -0.24], "mirror": true },
+      { "name": "ribbon_1_l", "parent": "ribbon_0_l", "head": [0.22, 0.74, -0.24], "tail": [0.26, 0.48, -0.34], "mirror": true },
+      { "name": "ribbon_2_l", "parent": "ribbon_1_l", "head": [0.26, 0.48, -0.34], "tail": [0.28, 0.28, -0.44], "mirror": true }
+    ]
+  },
+  "parts": [
+    { "name": "shroud_body", "material": "wraith", "bones": ["hips", "spine", "chest"], "blend": 0.18,
+      "shape": { "op": "lathe", "segments": 10,
+                 "profile": [[0, 0.34], [0.16, 0.48], [0.24, 0.96], [0.28, 1.48], [0.30, 1.72], [0.16, 1.82], [0, 1.84]] },
+      "ops": [ { "op": "gradient", "from": "grave_deep", "to": "grave_sickly", "range": [0.1, 0.9] } ] },
+    { "name": "ribcage", "material": "bone", "bones": ["spine", "chest"],
+      "shape": { "op": "box", "size": [0.34, 0.38, 0.24], "bevel": 0.04 },
+      "ops": [
+        { "op": "move", "by": [0, 1.54, 0.04] },
+        { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] }
+      ] },
+    { "name": "neck_collar", "material": "bone", "bones": "neck",
+      "shape": { "op": "cylinder", "radius": 0.10, "radius_top": 0.08, "height": 0.16, "sides": 8, "bevel": 0.015 },
+      "ops": [ { "op": "move", "by": [0, 1.74, 0.08] } ] },
+    { "name": "skull", "material": "bone", "bones": "head",
+      "shape": { "op": "sphere", "radius": 0.14, "subdivisions": 1 },
+      "ops": [
+        { "op": "scale", "by": [0.92, 1.12, 1.04] },
+        { "op": "move", "by": [0, 1.98, 0.12] },
+        { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] }
+      ] },
+    { "name": "eyes", "material": "grave_glow", "lod_detail": 0, "bones": "head",
+      "shape": { "op": "sphere", "radius": 0.032, "subdivisions": 0 },
+      "ops": [ { "op": "move", "by": [0.056, 1.99, 0.24] }, { "op": "mirror", "axis": "x" } ] },
+    { "name": "wing_inner", "material": "bone", "bones": ["wing_0_l", "wing_0_r"],
+      "shape": { "op": "box", "size": [0.54, 0.14, 0.34], "bevel": 0.02 },
+      "ops": [
+        { "op": "rotate", "deg": [14, -12, 16] },
+        { "op": "move", "by": [0.46, 1.74, -0.12] },
+        { "op": "mirror", "axis": "x" },
+        { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] }
+      ] },
+    { "name": "wing_mid", "material": "basalt", "bones": ["wing_1_l", "wing_1_r"],
+      "shape": { "op": "box", "size": [0.56, 0.11, 0.42], "bevel": 0.018 },
+      "ops": [
+        { "op": "rotate", "deg": [10, -10, 10] },
+        { "op": "move", "by": [0.94, 1.87, -0.22] },
+        { "op": "mirror", "axis": "x" },
+        { "op": "gradient", "from": "basalt_dark", "to": "bone_shadow", "range": [0, 1] }
+      ] },
+    { "name": "wing_tip", "material": "obsidian", "bones": ["wing_2_l", "wing_2_r"],
+      "shape": { "op": "box", "size": [0.52, 0.08, 0.32], "bevel": 0.014 },
+      "ops": [
+        { "op": "rotate", "deg": [6, -12, -16] },
+        { "op": "move", "by": [1.40, 1.85, -0.30] },
+        { "op": "mirror", "axis": "x" },
+        { "op": "gradient", "from": "obsidian", "to": "obsidian_edge", "range": [0, 1] }
+      ] },
+    { "name": "ribbon_upper", "material": "basalt", "bones": ["ribbon_0_l", "ribbon_0_r"],
+      "shape": { "op": "box", "size": [0.12, 0.32, 0.06], "bevel": 0.01 },
+      "ops": [
+        { "op": "rotate", "deg": [18, 0, -6] },
+        { "op": "move", "by": [0.20, 0.88, -0.19] },
+        { "op": "mirror", "axis": "x" }
+      ] },
+    { "name": "ribbon_mid", "material": "basalt", "bones": ["ribbon_1_l", "ribbon_1_r"],
+      "shape": { "op": "box", "size": [0.11, 0.30, 0.055], "bevel": 0.01 },
+      "ops": [
+        { "op": "rotate", "deg": [20, 0, -6] },
+        { "op": "move", "by": [0.24, 0.61, -0.29] },
+        { "op": "mirror", "axis": "x" }
+      ] },
+    { "name": "ribbon_tail", "material": "obsidian", "bones": ["ribbon_2_l", "ribbon_2_r"],
+      "shape": { "op": "box", "size": [0.09, 0.24, 0.05], "bevel": 0.008 },
+      "ops": [
+        { "op": "rotate", "deg": [22, 0, -4] },
+        { "op": "move", "by": [0.27, 0.38, -0.39] },
+        { "op": "mirror", "axis": "x" }
+      ] }
+  ]
+}

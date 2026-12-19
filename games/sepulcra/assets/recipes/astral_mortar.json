@@ -1,0 +1,78 @@
+{
+  "recipe": 1,
+  "name": "astral_mortar",
+  "category": "stone",
+  "description": "Map 4 Astral Mortar: broad buttressed ossuary-stone siege pedestal cradling an elevated iron-banded mortar cannon and glowing cyan astral charge orb. Tier I: heavy plinth, twin cheeks, mortar barrel and front runes; II: recoil buttresses, elevation arc and back runes; III: four-face runes and braced aiming halo.",
+  "seed": 4103,
+  "params": { "tier": { "default": 1, "min": 1, "max": 3, "integer": true } },
+  "let": {
+    "plinth": "0.28",
+    "h": "tier >= 3 ? 3.15 : (tier >= 2 ? 2.75 : 2.38)",
+    "face": "0.49"
+  },
+  "budget": { "max_triangles": "tier >= 3 ? 3000 : 1500" },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 28,
+  "parts": [
+    { "name": "plinth", "material": "basalt", "color": "basalt_dark",
+      "shape": { "op": "cylinder", "radius": 0.76, "radius_top": 0.66, "height": "plinth", "sides": 8, "bevel": 0.045 },
+      "ops": [ { "op": "bevel_tint", "color": "carved_stone", "amount": 0.55 } ] },
+    { "name": "bastion_base", "material": "carved_stone",
+      "shape": { "op": "loft", "outline": { "sides": 8, "radius": 0.52 }, "corner_bevel": 0.045,
+                 "stations": [[1.0, 0], [0.96, 0.35], [0.88, 1.05], [0.80, 1.38]] },
+      "ops": [
+        { "op": "move", "by": [0, "plinth", 0] },
+        { "op": "gradient", "from": "carved_shadow", "to": "carved_highlight", "range": [0, 0.9] }
+      ] },
+    { "name": "trunnion_cheeks", "material": "carved_stone",
+      "shape": { "op": "box", "size": [0.18, 0.72, 0.54], "bevel": 0.025 },
+      "ops": [
+        { "op": "move", "by": [0.36, "plinth + 1.54", 0] },
+        { "op": "mirror", "axis": "x" },
+        { "op": "bevel_tint", "color": "carved_highlight", "amount": 0.65 }
+      ] },
+    { "name": "mortar_barrel", "material": "iron",
+      "shape": { "op": "cylinder", "radius": 0.34, "radius_top": 0.28, "height": 1.18, "sides": 10, "bevel": 0.03 },
+      "ops": [
+        { "op": "rotate", "deg": [22, 0, 0] },
+        { "op": "move", "by": [0, "plinth + 1.34", -0.10] },
+        { "op": "gradient", "from": "iron_dark", "to": "iron", "range": [0, 1] }
+      ] },
+    { "name": "astral_orb", "material": "rune_glow",
+      "shape": { "op": "sphere", "radius": 0.22, "subdivisions": 1 },
+      "ops": [ { "op": "move", "by": [0, "h - 0.14", 0.18] } ] },
+    { "name": "recoil_buttresses", "material": "basalt", "when": "tier >= 2",
+      "shape": { "op": "box", "size": [0.18, 0.84, 0.34], "bevel": 0.025 },
+      "ops": [
+        { "op": "rotate", "deg": [0, 0, -14] },
+        { "op": "move", "by": [0.54, "plinth + 0.42", 0] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "basalt_dark", "to": "carved_stone", "range": [0, 1] }
+      ] },
+    { "name": "barrel_band", "material": "carved_stone", "when": "tier >= 2",
+      "shape": { "op": "cylinder", "radius": 0.38, "radius_top": 0.36, "height": 0.18, "sides": 10, "bevel": 0.02 },
+      "ops": [
+        { "op": "rotate", "deg": [22, 0, 0] },
+        { "op": "move", "by": [0, "plinth + 1.72", 0.04] }
+      ] },
+    { "name": "sight_struts", "material": "carved_stone", "when": "tier >= 3",
+      "shape": { "op": "box", "size": [0.46, 0.09, 0.09], "bevel": 0.012 },
+      "ops": [
+        { "op": "move", "by": [0.28, "h - 0.16", 0.18] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] }
+      ] },
+    { "name": "astral_ring", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.56, "tube": 0.044, "segments": 22, "sides": 6 },
+      "ops": [ { "op": "move", "by": [0, "h - 0.16", 0.18] } ] },
+    { "name": "runes_front", "include": "rune_column", "params": { "count": 2, "first": 2, "size": 0.28 },
+      "ops": [ { "op": "move", "by": [0, "plinth + 0.68", "face"] } ] },
+    { "name": "runes_back", "include": "rune_column", "when": "tier >= 2", "params": { "count": 2, "first": 0, "size": 0.28 },
+      "ops": [ { "op": "rotate", "deg": [0, 180, 0] }, { "op": "move", "by": [0, "plinth + 0.68", "-face"] } ] },
+    { "name": "runes_right", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 3, "size": 0.28 },
+      "ops": [ { "op": "rotate", "deg": [0, 90, 0] }, { "op": "move", "by": ["face", "plinth + 0.68", 0] } ] },
+    { "name": "runes_left", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 1, "size": 0.28 },
+      "ops": [ { "op": "rotate", "deg": [0, -90, 0] }, { "op": "move", "by": ["-face", "plinth + 0.68", 0] } ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.28, "height": 0.45 } ]
+}

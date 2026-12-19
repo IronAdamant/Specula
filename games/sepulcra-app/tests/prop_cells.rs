@@ -147,7 +147,7 @@ fn declared_cells_are_the_fragments_a_stone_would_meet() {
 
 #[test]
 fn declared_cells_are_the_fragments_a_stone_would_meet_on_maps_2_and_3() {
-    for map_id in ["map_2", "map_3"] {
+    for map_id in ["map_2", "map_3", "map_4"] {
         let content = sepulcra::MapCatalog::load_builtin(map_id).unwrap();
         assert!(!content.map.props.is_empty(), "{map_id} has biome props");
         check_map_props(map_id, &content);

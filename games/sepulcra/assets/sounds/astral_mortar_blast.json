@@ -1,0 +1,45 @@
+{
+  "sound": 1,
+  "name": "astral_mortar_blast",
+  "notes": "Astral Mortar shell detonation: deep sub-bass ossuary shockwave, resonant bronze toll, and sparkling spectral debris.",
+  "bus": "sfx",
+  "seed": 401,
+  "duration": 1.35,
+  "loudness": -21,
+  "vary": { "pitch": [-1.5, 1.5], "gain_db": [-1.5, 0] },
+  "layers": [
+    {
+      "name": "sub_impact",
+      "gain_db": -2,
+      "source": { "wave": "sine", "freq": { "points": [[0, 96], [0.42, 38]], "curve": "exp" } },
+      "env": { "attack": 0.004, "decay": 0.72, "sustain": 0 },
+      "fx": [ { "type": "distort", "drive": 2.0, "mix": 0.6 } ]
+    },
+    {
+      "name": "shock_noise",
+      "gain_db": -2,
+      "source": { "wave": "noise", "color": "brown" },
+      "env": { "attack": 0.008, "decay": 0.85, "sustain": 0 },
+      "filters": [
+        { "type": "highpass", "cutoff": 40, "q": 0.7 },
+        { "type": "lowpass", "cutoff": { "points": [[0, 1800], [0.75, 180]], "curve": "exp" }, "q": 0.85 }
+      ]
+    },
+    {
+      "name": "astral_toll",
+      "at": 0.01,
+      "gain_db": -5,
+      "source": { "wave": "sine", "freq": 293.66, "partials": [[1, 1, 0.75], [2.01, 0.45, 0.42], [2.98, 0.25, 0.28], [4.52, 0.14, 0.18]] },
+      "env": { "attack": 0.003, "decay": 0.95, "sustain": 0 }
+    },
+    {
+      "name": "debris_spark",
+      "at": 0.04,
+      "gain_db": -8,
+      "source": { "wave": "sine", "freq": { "rand": [1320, 2640] }, "partials": [[1, 1, 0.2], [2.71, 0.4, 0.12]] },
+      "env": { "attack": 0.002, "decay": 0.24, "sustain": 0 },
+      "repeat": { "count": 7, "interval": 0.048, "jitter": 0.02, "gain_db_step": -1.1, "pitch_jitter": 3.5 }
+    }
+  ],
+  "fx": [ { "type": "reverb", "room": 0.6, "damp": 0.4, "mix": 0.26 } ]
+}

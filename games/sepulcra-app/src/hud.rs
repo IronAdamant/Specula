@@ -708,12 +708,12 @@ pub fn icon_of(stone_id: &str) -> &'static str {
         "rune_pillar" | "frost_pillar" => "pillar",
         "brazier" | "volcanic_brazier" => "brazier",
         "sky_obelisk" | "frost_obelisk" | "volcanic_obelisk" => "obelisk",
-        "gelu" => "diamond",
+        "gelu" | "siphon_monolith" => "diamond",
         "fulmen" => "chevron",
-        "ventus" => "gust",
-        "rogus" => "ring",
+        "ventus" | "tempest_spire" => "gust",
+        "rogus" | "astral_mortar" => "ring",
         "saxum" => "triangle",
-        "sylva" => "rune",
+        "sylva" | "reliquary_beacon" => "rune",
         _ => "warding",
     }
 }

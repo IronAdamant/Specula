@@ -1,0 +1,39 @@
+{
+  "format": "specula.character_dna.v1",
+  "id": "oathbreaker",
+  "anchor_age_years": 38,
+  "sex": "male",
+  "style": "realistic",
+  "locked": {
+    "stature_m": 1.88,
+    "build_factor": 1.0,
+    "traits": {
+      "shoulders": 0.85,
+      "chest": 0.65,
+      "legs": 0.35
+    },
+    "body_overrides": {
+      "head_scale": 1.0,
+      "trunk_scale": 1.04,
+      "leg_scale": 1.02,
+      "arm_scale": 1.05,
+      "torso_chest": 1.08
+    },
+    "face_overrides": {
+      "brow_ridge": 1.35,
+      "jaw_narrow": 0.92,
+      "eye_scale": 0.96,
+      "nose_scale": 1.06
+    },
+    "pigment": {
+      "skin": "#9c937e",
+      "iris": "#9cff4f"
+    }
+  },
+  "tolerances": {
+    "ratio_abs": 0.025,
+    "color_delta_e": 0.03
+  },
+  "age_curve": "ansur_canonical",
+  "mutable_slots": ["outfit", "age", "hair", "expression", "garments", "props"]
+}

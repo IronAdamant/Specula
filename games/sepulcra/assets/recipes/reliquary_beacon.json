@@ -1,0 +1,82 @@
+{
+  "recipe": 1,
+  "name": "reliquary_beacon",
+  "category": "stone",
+  "description": "Map 4 Reliquary Beacon: carved ossuary sanctuary stone crowned by a glowing cyan reliquary lantern and wrapped in luminous spectral roots. Tier I: octagonal plinth, sanctuary column, spectral roots, lantern core and front runes; II: ossuary rib arches, lantern cap and back runes; III: four-face runes and braced beacon halo.",
+  "seed": 4104,
+  "params": { "tier": { "default": 1, "min": 1, "max": 3, "integer": true } },
+  "let": {
+    "plinth": "0.24",
+    "h": "tier >= 3 ? 3.40 : (tier >= 2 ? 3.00 : 2.60)",
+    "face": "0.44"
+  },
+  "budget": { "max_triangles": "tier >= 3 ? 3000 : 1500" },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 28,
+  "parts": [
+    { "name": "plinth", "material": "carved_stone", "color": "carved_shadow",
+      "shape": { "op": "cylinder", "radius": 0.74, "radius_top": 0.64, "height": "plinth", "sides": 8, "bevel": 0.04 },
+      "ops": [ { "op": "bevel_tint", "color": "bone", "amount": 0.45 } ] },
+    { "name": "beacon_shaft", "material": "carved_stone",
+      "shape": { "op": "loft", "outline": { "sides": 8, "radius": 0.45 }, "corner_bevel": 0.04,
+                 "stations": [[0.98, 0], [0.92, 0.55], [0.80, "h - plinth - 0.80"], [0.64, "h - plinth - 0.55"]] },
+      "ops": [
+        { "op": "move", "by": [0, "plinth", 0] },
+        { "op": "gradient", "from": "carved_shadow", "to": "carved_highlight", "range": [0, 0.85] }
+      ] },
+    { "name": "spectral_roots", "material": "wood",
+      "shape": { "op": "sweep", "profile": { "sides": 5, "radius": 0.085 },
+                 "path": [[0.64, 0.04, 0], [0.50, 0.48, 0.24], [0.22, 1.05, 0.42], [-0.22, 1.55, 0.28]],
+                 "scales": [1.15, 0.95, 0.85, 0.55], "smooth": 2 },
+      "ops": [ { "op": "radial", "count": 3, "axis": [0, 1, 0] } ] },
+    { "name": "spectral_veins", "material": "rune_glow", "lod_detail": 0,
+      "shape": { "op": "sweep", "profile": { "sides": 4, "radius": 0.034 },
+                 "path": [[0.56, 0.14, 0.12], [0.42, 0.70, 0.30], [0.10, 1.25, 0.40], [-0.18, 1.72, 0.24]],
+                 "scales": [1.0, 0.9, 0.8, 0.5], "smooth": 2 },
+      "ops": [ { "op": "radial", "count": 2, "axis": [0, 1, 0] } ] },
+    { "name": "lantern_core", "material": "rune_glow",
+      "shape": { "op": "sphere", "radius": 0.24, "subdivisions": 1 },
+      "ops": [ { "op": "move", "by": [0, "h - 0.46", 0] } ] },
+    { "name": "reliquary_bars", "material": "bone",
+      "shape": { "op": "box", "size": [0.09, 0.68, 0.09], "bevel": 0.012 },
+      "ops": [
+        { "op": "move", "by": [0.30, "h - 0.46", 0] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] }
+      ] },
+    { "name": "reliquary_cap", "material": "carved_stone",
+      "shape": { "op": "loft", "outline": { "sides": 8, "radius": 0.40 }, "corner_bevel": 0.03,
+                 "stations": [[1.0, 0], [0.68, 0.16], [0.12, 0.38]] },
+      "ops": [
+        { "op": "move", "by": [0, "h - 0.22", 0] },
+        { "op": "gradient", "from": "carved_shadow", "to": "carved_highlight", "range": [0, 1] }
+      ] },
+    { "name": "ossuary_arches", "material": "bone", "when": "tier >= 2",
+      "shape": { "op": "sweep", "profile": { "sides": 5, "radius": 0.07 },
+                 "path": [[0.44, "h - 1.15", 0], [0.56, "h - 0.52", 0], [0.24, "h - 0.10", 0]],
+                 "scales": [1.0, 0.9, 0.6], "smooth": 2 },
+      "ops": [
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] }
+      ] },
+    { "name": "halo_struts", "material": "carved_stone", "when": "tier >= 3",
+      "shape": { "op": "box", "size": [0.46, 0.09, 0.09], "bevel": 0.012 },
+      "ops": [
+        { "op": "move", "by": [0.28, "h - 0.04", 0] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] }
+      ] },
+    { "name": "beacon_halo", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.56, "tube": 0.044, "segments": 22, "sides": 6 },
+      "ops": [ { "op": "move", "by": [0, "h - 0.04", 0] } ] },
+    { "name": "runes_front", "include": "rune_column", "params": { "count": 2, "first": 0, "size": 0.30 },
+      "ops": [ { "op": "move", "by": [0, "plinth + 0.95", "face"] } ] },
+    { "name": "runes_back", "include": "rune_column", "when": "tier >= 2", "params": { "count": 2, "first": 2, "size": 0.30 },
+      "ops": [ { "op": "rotate", "deg": [0, 180, 0] }, { "op": "move", "by": [0, "plinth + 0.95", "-face"] } ] },
+    { "name": "runes_right", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 1, "size": 0.30 },
+      "ops": [ { "op": "rotate", "deg": [0, 90, 0] }, { "op": "move", "by": ["face", "plinth + 0.95", 0] } ] },
+    { "name": "runes_left", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 3, "size": 0.30 },
+      "ops": [ { "op": "rotate", "deg": [0, -90, 0] }, { "op": "move", "by": ["-face", "plinth + 0.95", 0] } ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.28, "height": 0.45 } ]
+}

@@ -1,0 +1,63 @@
+{
+  "notes": "Map 4 The Sunken Ossuary: 10 escalating waves across Bottom, Cliffs, Gorges, and Air (~11-12 min run), introducing Blight Hounds, Dread Cavaliers, Oathbreaker Sentinels, Hollow Seraph flyers, and culminating in the Wave-10 Ossuary Archon boss.",
+  "start_dust": 250,
+  "tombstones": 10,
+  "build_time_s": 30,
+  "early_call_dust_per_s": 0.5,
+  "waves": [
+    { "duration_s": 55, "income": 0, "groups": [
+      { "enemy": "blight_hound", "count": 6, "from": "ground", "start_s": 0, "every_s": 2.8 }
+    ]},
+    { "duration_s": 60, "income": 55, "groups": [
+      { "enemy": "oathbreaker_sentinel", "count": 5, "from": "bottom", "start_s": 0, "every_s": 3.0 },
+      { "enemy": "blight_hound", "count": 6, "from": "gorges", "start_s": 10, "every_s": 2.2 }
+    ]},
+    { "duration_s": 65, "income": 65, "hp": 1.1, "groups": [
+      { "enemy": "dread_cavalier", "count": 5, "from": "gorges", "start_s": 0, "every_s": 3.2 },
+      { "enemy": "oathbreaker_sentinel", "count": 6, "from": "cliffs", "start_s": 6, "every_s": 2.6 },
+      { "enemy": "blight_hound", "count": 8, "from": "bottom", "start_s": 12, "every_s": 1.9 }
+    ]},
+    { "duration_s": 65, "income": 75, "hp": 1.2, "groups": [
+      { "enemy": "hollow_seraph", "count": 6, "from": "air", "start_s": 4, "every_s": 3.2 },
+      { "enemy": "dread_cavalier", "count": 6, "from": "gorges", "start_s": 6, "every_s": 2.8 },
+      { "enemy": "oathbreaker_sentinel", "count": 6, "from": "bottom", "start_s": 10, "every_s": 2.6 },
+      { "enemy": "blight_hound", "count": 8, "from": "gorges", "start_s": 16, "every_s": 1.8 }
+    ]},
+    { "duration_s": 70, "income": 85, "hp": 1.4, "groups": [
+      { "enemy": "oathbreaker_sentinel", "count": 10, "from": "bottom", "start_s": 0, "every_s": 2.2 },
+      { "enemy": "dread_cavalier", "count": 9, "from": "gorges", "start_s": 4, "every_s": 2.4 },
+      { "enemy": "blight_hound", "count": 16, "from": "gorges", "start_s": 8, "every_s": 1.1 }
+    ]},
+    { "duration_s": 70, "income": 95, "hp": 1.65, "groups": [
+      { "enemy": "hollow_seraph", "count": 10, "from": "air", "start_s": 0, "every_s": 2.4 },
+      { "enemy": "blight_hound", "count": 16, "from": "bottom", "start_s": 4, "every_s": 1.2 },
+      { "enemy": "dread_cavalier", "count": 10, "from": "gorges", "start_s": 8, "every_s": 2.2 },
+      { "enemy": "oathbreaker_sentinel", "count": 10, "from": "cliffs", "start_s": 12, "every_s": 2.0 }
+    ]},
+    { "duration_s": 75, "income": 105, "hp": 1.9, "groups": [
+      { "enemy": "oathbreaker_sentinel", "count": 12, "from": "bottom", "start_s": 0, "every_s": 1.9 },
+      { "enemy": "dread_cavalier", "count": 12, "from": "gorges", "start_s": 5, "every_s": 2.0 },
+      { "enemy": "blight_hound", "count": 20, "from": "gorges", "start_s": 8, "every_s": 0.95 },
+      { "enemy": "hollow_seraph", "count": 9, "from": "air", "start_s": 16, "every_s": 2.4 }
+    ]},
+    { "duration_s": 75, "income": 115, "hp": 2.15, "groups": [
+      { "enemy": "oathbreaker_sentinel", "count": 12, "from": "ground", "start_s": 0, "every_s": 1.8 },
+      { "enemy": "dread_cavalier", "count": 12, "from": "gorges", "start_s": 6, "every_s": 1.9 },
+      { "enemy": "hollow_seraph", "count": 11, "from": "air", "start_s": 10, "every_s": 2.1 },
+      { "enemy": "blight_hound", "count": 18, "from": "bottom", "start_s": 16, "every_s": 1.0 }
+    ]},
+    { "duration_s": 80, "income": 125, "hp": 2.4, "groups": [
+      { "enemy": "blight_hound", "count": 24, "from": "gorges", "start_s": 0, "every_s": 0.8 },
+      { "enemy": "dread_cavalier", "count": 14, "from": "gorges", "start_s": 4, "every_s": 1.8 },
+      { "enemy": "oathbreaker_sentinel", "count": 14, "from": "bottom", "start_s": 8, "every_s": 1.8 },
+      { "enemy": "hollow_seraph", "count": 12, "from": "air", "start_s": 15, "every_s": 2.0 }
+    ]},
+    { "duration_s": 120, "income": 140, "hp": 2.55, "groups": [
+      { "enemy": "ossuary_archon", "count": 1, "from": "gorge_ossuary", "start_s": 0 },
+      { "enemy": "dread_cavalier", "count": 10, "from": "gorges", "start_s": 4, "every_s": 2.2 },
+      { "enemy": "blight_hound", "count": 16, "from": "gorges", "start_s": 8, "every_s": 1.1 },
+      { "enemy": "oathbreaker_sentinel", "count": 12, "from": "bottom", "start_s": 10, "every_s": 1.9 },
+      { "enemy": "hollow_seraph", "count": 10, "from": "air", "start_s": 22, "every_s": 2.2 }
+    ]}
+  ]
+}

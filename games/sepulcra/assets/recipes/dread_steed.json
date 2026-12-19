@@ -1,0 +1,47 @@
+{
+  "recipe": 1,
+  "name": "dread_steed",
+  "category": "enemy",
+  "description": "Map 4 Dread Steed: skeletal ossuary warhorse mount built from body_plan with Wave B vestis saddle (saddle.seat, saddle.pommel, saddle.stirrup_l/r) and bridle (bridle.bit_l/r, bridle.rein_l/r + 2 TwoPoint rein secondary chains) for Dread Cavalier Mount + Grip.",
+  "seed": 4303,
+  "lods": [0.5, 0.25],
+  "collider": "capsule",
+  "smooth_angle": 38,
+  "rig": {
+    "body_plan": {
+      "file": "plans/wolf.plan.json",
+      "scales": { "overall": 1.85, "height": 1.25, "length": 1.15 }
+    }
+  },
+  "parts": [
+    {
+      "name": "steed",
+      "material": "bone",
+      "shape": {
+        "op": "body_plan",
+        "file": "plans/wolf.plan.json",
+        "subdiv": 0,
+        "scales": { "overall": 1.85, "height": 1.25, "length": 1.15 },
+        "palette": {
+          "body": "bone_shadow",
+          "belly": "bone",
+          "nose": "obsidian",
+          "mouth": "basalt_dark",
+          "claw": "obsidian",
+          "sclera": "bone",
+          "eye": "grave_glow"
+        }
+      }
+    },
+    {
+      "name": "saddle",
+      "material": "iron",
+      "shape": { "op": "garment", "preset": "saddle", "host": "steed", "color": "iron_dark", "trim_color": "bone" }
+    },
+    {
+      "name": "bridle",
+      "material": "iron",
+      "shape": { "op": "garment", "preset": "bridle", "host": "steed", "color": "iron_dark", "trim_color": "bone_shadow" }
+    }
+  ]
+}

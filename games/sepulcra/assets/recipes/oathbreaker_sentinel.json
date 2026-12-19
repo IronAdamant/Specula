@@ -1,0 +1,100 @@
+{
+  "recipe": 1,
+  "name": "oathbreaker_sentinel",
+  "category": "enemy",
+  "dna": "oathbreaker",
+  "description": "Map 4 Oathbreaker Sentinel: Form-Mend human champion locked to characters/oathbreaker.dna.json, 71-bone articulated rig (full facial expressions + 15-bone/hand articulated fingers for runeblade Grip + Gaze tracking), dressed in Wave B parametric vestis cuirass, pauldrons, draped cloak, trousers, boots and gloves.",
+  "seed": 4301,
+  "lods": [0.5, 0.25],
+  "collider": "capsule",
+  "smooth_angle": 38,
+  "rig": {
+    "homo": {
+      "sex": "male",
+      "stature": 1.88,
+      "build": 0.0,
+      "age": 38,
+      "style": "realistic",
+      "expressions_full": true,
+      "hands": true,
+      "traits": { "shoulders": 0.85, "chest": 0.65, "legs": 0.35 },
+      "overrides": {
+        "head_scale": 1.0,
+        "trunk_scale": 1.04,
+        "leg_scale": 1.02,
+        "arm_scale": 1.05,
+        "torso_chest": 1.08,
+        "brow_ridge": 1.35,
+        "jaw_narrow": 0.92,
+        "eye_scale": 0.96,
+        "nose_scale": 1.06
+      }
+    }
+  },
+  "parts": [
+    {
+      "name": "body",
+      "material": "bone",
+      "shape": {
+        "op": "homo_body",
+        "sex": "male",
+        "stature": 1.88,
+        "build": 0.0,
+        "age": 38,
+        "style": "realistic",
+        "subdiv": 0,
+        "expressions_full": true,
+        "hands": true,
+        "traits": { "shoulders": 0.85, "chest": 0.65, "legs": 0.35 },
+        "overrides": {
+          "head_scale": 1.0,
+          "trunk_scale": 1.04,
+          "leg_scale": 1.02,
+          "arm_scale": 1.05,
+          "torso_chest": 1.08,
+          "brow_ridge": 1.35,
+          "jaw_narrow": 0.92,
+          "eye_scale": 0.96,
+          "nose_scale": 1.06
+        },
+        "colors": {
+          "skin": "bone_shadow",
+          "lip": "slag_crust",
+          "iris": "grave_glow",
+          "sclera": "bone"
+        }
+      },
+      "ops": [ { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] } ]
+    },
+    {
+      "name": "cuirass",
+      "material": "iron",
+      "shape": { "op": "garment", "preset": "cuirass", "host": "body", "color": "iron_dark", "trim_color": "bone" }
+    },
+    {
+      "name": "pauldrons",
+      "material": "iron",
+      "shape": { "op": "garment", "preset": "pauldron", "host": "body", "color": "iron", "trim_color": "bone_shadow" }
+    },
+    {
+      "name": "cloak",
+      "material": "basalt",
+      "shape": { "op": "garment", "preset": "cloak", "host": "body", "chains": true, "color": "basalt_dark", "trim_color": "grave_deep" }
+    },
+    {
+      "name": "trousers",
+      "material": "obsidian",
+      "shape": { "op": "garment", "preset": "trousers", "host": "body", "color": "obsidian" }
+    },
+    {
+      "name": "boots",
+      "material": "iron",
+      "shape": { "op": "garment", "preset": "boots", "host": "body", "color": "iron_dark" }
+    },
+    {
+      "name": "gloves",
+      "material": "iron",
+      "shape": { "op": "garment", "preset": "gloves", "host": "body", "color": "iron_dark" }
+    }
+  ]
+}

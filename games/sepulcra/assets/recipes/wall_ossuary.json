@@ -1,0 +1,32 @@
+{
+  "recipe": 1,
+  "name": "wall_ossuary",
+  "category": "wall",
+  "description": "Map 4 low ossuary parapet wall: chamfered catacomb ashlar courses topped with carved bone rib bracing (2.0 m long, 0.6 m deep, 0.88 m high).",
+  "seed": 4105,
+  "budget": { "max_triangles": 1000 },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 28,
+  "parts": [
+    { "name": "base_course", "material": "carved_stone",
+      "shape": { "op": "box", "size": [1.96, 0.42, 0.58], "bevel": 0.04 },
+      "ops": [
+        { "op": "gradient", "from": "carved_shadow", "to": "carved_stone", "range": [0, 1] }
+      ] },
+    { "name": "upper_course", "material": "carved_stone",
+      "shape": { "op": "box", "size": [1.88, 0.34, 0.50], "bevel": 0.035 },
+      "ops": [
+        { "op": "move", "by": [0, 0.36, 0] },
+        { "op": "gradient", "from": "carved_stone", "to": "carved_highlight", "range": [0, 1] }
+      ] },
+    { "name": "bone_coping", "material": "bone",
+      "shape": { "op": "box", "size": [0.42, 0.20, 0.54], "bevel": 0.025 },
+      "ops": [
+        { "op": "move", "by": [-0.68, 0.68, 0] },
+        { "op": "array", "count": 4, "offset": [0.45, 0, 0] },
+        { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] }
+      ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.25, "height": 0.3 } ]
+}

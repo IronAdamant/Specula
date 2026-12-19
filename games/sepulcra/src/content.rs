@@ -35,6 +35,12 @@ pub const MAP_3_STONES_JSON: &str = include_str!("../data/maps/map_3/stones.json
 pub const MAP_3_ENEMIES_JSON: &str = include_str!("../data/maps/map_3/enemies.json");
 pub const MAP_3_WAVES_JSON: &str = include_str!("../data/maps/map_3/waves.json");
 pub const MAP_3_THEME_JSON: &str = include_str!("../data/maps/map_3/theme.json");
+/// Built-in Map 4 (The Sunken Ossuary) data bundle (`data/maps/map_4/`).
+pub const MAP_4_MAP_JSON: &str = include_str!("../data/maps/map_4/map.json");
+pub const MAP_4_STONES_JSON: &str = include_str!("../data/maps/map_4/stones.json");
+pub const MAP_4_ENEMIES_JSON: &str = include_str!("../data/maps/map_4/enemies.json");
+pub const MAP_4_WAVES_JSON: &str = include_str!("../data/maps/map_4/waves.json");
+pub const MAP_4_THEME_JSON: &str = include_str!("../data/maps/map_4/theme.json");
 
 const MAP_1_LAYOUTS: [(&str, &str); 4] = [
     ("centre", include_str!("../data/layouts/centre.json")),
@@ -56,6 +62,13 @@ const MAP_3_LAYOUTS: [(&str, &str); 5] = [
     ("full_block", include_str!("../data/maps/map_3/layouts/full_block.json")),
     ("none", include_str!("../data/maps/map_3/layouts/none.json")),
     ("no_sylva", include_str!("../data/maps/map_3/layouts/no_sylva.json")),
+];
+
+const MAP_4_LAYOUTS: [(&str, &str); 4] = [
+    ("default", include_str!("../data/maps/map_4/layouts/default.json")),
+    ("no_air", include_str!("../data/maps/map_4/layouts/no_air.json")),
+    ("full_block", include_str!("../data/maps/map_4/layouts/full_block.json")),
+    ("none", include_str!("../data/maps/map_4/layouts/none.json")),
 ];
 
 /// Index into [`Content::stones`].
@@ -151,10 +164,15 @@ pub struct TierEl {
     pub stagger_ticks: u32,
     pub rubble_hp: i32,
     pub rubble_ticks: u32,
-    /// Sanctuary ward (Sylva): immunizes rooted cells within this tier's range (and
-    /// `edge_reach_m` across shared rims) against fire ignition, extinguishing burning roots
+    /// Sanctuary ward (Sylva / Reliquary Beacon): immunizes rooted cells within this tier's range
+    /// (and `edge_reach_m` across shared rims) against fire ignition, extinguishing burning roots
     /// immediately on placement or upgrade.
     pub ward_roots: bool,
+    /// Direct wetness applied on hit (ticks; `0` unless set, e.g. Map 4 `siphon_monolith`).
+    pub wet_ticks: u32,
+    /// Damage aura bonus (permille, `0..=1000`) granted to adjacent stones within range
+    /// (e.g. Map 4 `reliquary_beacon`; `0` on Maps 1–3).
+    pub aura_boost: i32,
 }
 
 impl TierEl {
@@ -245,6 +263,18 @@ pub struct EnemyDef {
     /// It bursts: on reaching a wall it is breaking, when killed (unless frozen), when struck
     /// by lightning, and when its fuse burns down after it catches fire.
     pub burst: Option<Burst>,
+    /// Periodic elemental shield buffer (`None` on Maps 1–3; used by Map 4 `ossuary_archon`).
+    pub shield: Option<Shield>,
+}
+
+/// A boss's periodic elemental barrier: absorbs incoming damage before HP, taking +50% bonus from
+/// wet/frozen-shatter hits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shield {
+    /// Base milli-HP (scaled by the wave's `hp_scale`).
+    pub hp: i32,
+    /// Ticks between shield recharges.
+    pub every: u32,
 }
 
 /// An exploding enemy's blast.
@@ -456,7 +486,7 @@ pub struct MapEntry {
     pub subtitle: &'static str,
 }
 
-/// Registry of built-in Sepulcra maps (`map_1`, `map_2`, and `map_3`).
+/// Registry of built-in Sepulcra maps (`map_1`, `map_2`, `map_3`, and `map_4`).
 pub struct MapCatalog;
 
 impl MapCatalog {
@@ -464,10 +494,11 @@ impl MapCatalog {
         MapEntry { id: MAP_1, name: "The Graveyard", subtitle: "I · The Graveyard" },
         MapEntry { id: MAP_2, name: "Frozen Wasteland", subtitle: "II · Frozen Wasteland" },
         MapEntry { id: MAP_3, name: "Volcanic Rift", subtitle: "III · Volcanic Rift" },
+        MapEntry { id: MAP_4, name: "The Sunken Ossuary", subtitle: "IV · The Sunken Ossuary" },
     ];
 
     pub fn map_ids() -> &'static [&'static str] {
-        &[MAP_1, MAP_2, MAP_3]
+        &[MAP_1, MAP_2, MAP_3, MAP_4]
     }
 
     pub fn entries() -> &'static [MapEntry] {
@@ -485,6 +516,10 @@ impl MapCatalog {
                 Content::from_texts_with_theme(MAP_3_MAP_JSON, MAP_3_STONES_JSON, MAP_3_ENEMIES_JSON, MAP_3_WAVES_JSON, "map.json", Some(MAP_3_THEME_JSON))
                     .expect("built-in map_3 content is valid"),
             ),
+            MAP_4 => Some(
+                Content::from_texts_with_theme(MAP_4_MAP_JSON, MAP_4_STONES_JSON, MAP_4_ENEMIES_JSON, MAP_4_WAVES_JSON, "map.json", Some(MAP_4_THEME_JSON))
+                    .expect("built-in map_4 content is valid"),
+            ),
             _ => None,
         }
     }
@@ -495,15 +530,16 @@ impl MapCatalog {
             MAP_1 => Some(&MAP_1_LAYOUTS),
             MAP_2 => Some(&MAP_2_LAYOUTS),
             MAP_3 => Some(&MAP_3_LAYOUTS),
+            MAP_4 => Some(&MAP_4_LAYOUTS),
             _ => None,
         }
     }
 
-    /// Default layout name for a registered built-in map (`"centre"` on `map_1`, `"default"` on `map_2`/`map_3`).
+    /// Default layout name for a registered built-in map (`"centre"` on `map_1`, `"default"` on `map_2`/`map_3`/`map_4`).
     pub fn default_layout(id: &str) -> Option<&'static str> {
         match id {
             MAP_1 => Some("centre"),
-            MAP_2 | MAP_3 => Some("default"),
+            MAP_2 | MAP_3 | MAP_4 => Some("default"),
             _ => None,
         }
     }
@@ -554,7 +590,17 @@ impl Content {
     fn compute_elemental(&self) -> bool {
         self.rules.elements.on
             || self.stones.iter().any(|s| s.attack.is_elemental() || s.tiers.iter().any(|t| !t.el.is_zero()))
-            || self.enemies.iter().any(|e| e.mass != 1000 || e.sapper || e.burst.is_some())
+            || self.enemies.iter().any(|e| e.mass != 1000 || e.sapper || e.burst.is_some() || e.shield.is_some())
+    }
+
+    /// True when any enemy defines an elemental shield phase (false on Maps 1–3 & proving ground).
+    pub fn has_shields(&self) -> bool {
+        self.enemies.iter().any(|e| e.shield.is_some())
+    }
+
+    /// True when any stone tier grants a damage aura boost (false on Maps 1–3 & proving ground).
+    pub fn has_aura(&self) -> bool {
+        self.stones.iter().any(|s| s.tiers.iter().any(|t| t.el.aura_boost > 0))
     }
 
     /// **A run's length, as a sum the rules state** (DESIGN.md, "Furor"): no run of this content
@@ -690,6 +736,8 @@ pub const MAP_1: &str = "map_1";
 pub const MAP_2: &str = "map_2";
 /// Built-in Map 3 id (Volcanic Rift).
 pub const MAP_3: &str = "map_3";
+/// Built-in Map 4 id (The Sunken Ossuary).
+pub const MAP_4: &str = "map_4";
 
 /// Does this `stones.json` say it plays on map 1's built-in slab?
 fn names_map_1(stones: &str) -> Result<bool, DataError> {
@@ -798,7 +846,7 @@ fn parse_stones(text: &str, map: &Map) -> Result<(Vec<StoneDef>, Rules, Vec<Cell
         }
         for (t, tj) in tiers_json.iter().enumerate() {
             let to = Obj::new(tj, F, o.path(&format!("tiers[{t}]")))?;
-            const EL_KEYS: [&str; 15] = [
+            const EL_KEYS: [&str; 17] = [
                 "burn_dps",
                 "burn_s",
                 "chain",
@@ -814,6 +862,8 @@ fn parse_stones(text: &str, map: &Map) -> Result<(Vec<StoneDef>, Rules, Vec<Cell
                 "stagger_s",
                 "rubble",
                 "ward_roots",
+                "wet_s",
+                "aura_boost",
             ];
             let mut keys = vec!["cost", "range_m", "cooldown_s", "damage", "projectile_mps", "splash_m", "slow", "slow_s"];
             if elements.on {
@@ -852,7 +902,7 @@ pub const MIN_STRIKE_TICKS: u32 = TICK_HZ / 3;
 
 /// The keys of a tier that only some attacks read: a key given to an attack that never reads
 /// it is refused (it would be silently ignored), naming the key and the attack.
-const READ_BY: [(&str, &[Attack]); 18] = {
+const READ_BY: [(&str, &[Attack]); 20] = {
     use Attack::*;
     [
         ("projectile_mps", &[Bolt, Lob]),
@@ -864,6 +914,8 @@ const READ_BY: [(&str, &[Attack]); 18] = {
         ("chill", &[Bolt, Lob]),
         ("freeze_s", &[Bolt, Lob]),
         ("shatter", &[Bolt, Lob]),
+        ("wet_s", &[Bolt, Lob, Pulse]),
+        ("aura_boost", &[Pulse]),
         ("chain", &[Strike]),
         ("chain_m", &[Strike]),
         ("chain_keep", &[Strike]),
@@ -979,6 +1031,8 @@ fn parse_tier_el(to: &Obj) -> Result<TierEl, DataError> {
         rubble_hp: rubble.0,
         rubble_ticks: rubble.1,
         ward_roots: to.bool_or("ward_roots", false)?,
+        wet_ticks: ticks(to.num_or("wet_s", 0.0, 0.0, 60.0)?),
+        aura_boost: permille(to.num_or("aura_boost", 0.0, 0.0, 1.0)?),
     })
 }
 
@@ -1085,8 +1139,19 @@ fn parse_enemies(text: &str) -> Result<Vec<EnemyDef>, DataError> {
         let o = Obj::new(e, F, format!("enemies[{i}]"))?;
         o.only(&[
             "id", "name", "glyph", "hp", "speed_mps", "movement", "climb_speed", "jump", "circle_points", "dust", "tombstones", "wall_dps",
-            "summon", "notes", "mass", "sapper", "explode",
+            "summon", "notes", "mass", "sapper", "explode", "shield",
         ])?;
+        let shield = match o.get("shield") {
+            None => None,
+            Some(_) => {
+                let sh = o.obj("shield")?;
+                sh.only(&["hp", "every_s"])?;
+                Some(Shield {
+                    hp: milli(sh.num("hp", 1.0, 100_000.0)?),
+                    every: ticks(sh.num("every_s", 0.5, 600.0)?).max(1),
+                })
+            }
+        };
         let burst = match o.get("explode") {
             None => None,
             Some(_) => {
@@ -1186,6 +1251,7 @@ fn parse_enemies(text: &str) -> Result<Vec<EnemyDef>, DataError> {
                 Some(v) => v.as_bool().ok_or_else(|| o.err("sapper", ErrorCode::BadType, "expected true or false"))?,
             },
             burst,
+            shield,
         });
     }
     // Summons appear on the summoner's cell, so they must be able to stand and route there: a
@@ -1467,6 +1533,25 @@ fn hash_of(c: &Content, props: bool) -> u64 {
                 }
             }
         }
+        if c.stones.iter().any(|s| s.tiers.iter().any(|t| t.el.wet_ticks > 0 || t.el.aura_boost > 0)) {
+            h.write_str("wet_aura");
+            for s in &c.stones {
+                for t in &s.tiers {
+                    h.write_u32(t.el.wet_ticks);
+                    i(&mut h, i64::from(t.el.aura_boost));
+                }
+            }
+        }
+        if c.has_shields() {
+            h.write_str("shields");
+            for e in &c.enemies {
+                h.write_bool(e.shield.is_some());
+                if let Some(sh) = e.shield {
+                    i(&mut h, i64::from(sh.hp));
+                    h.write_u32(sh.every);
+                }
+            }
+        }
     }
     h.finish()
 }
@@ -1684,8 +1769,8 @@ mod tests {
 
     #[test]
     fn map_catalog_and_load_dir_support_map_json_and_theme_without_moving_hash() {
-        assert_eq!(MapCatalog::map_ids(), &[MAP_1, MAP_2, MAP_3]);
-        assert_eq!(MapCatalog::entries().len(), 3);
+        assert_eq!(MapCatalog::map_ids(), &[MAP_1, MAP_2, MAP_3, MAP_4]);
+        assert_eq!(MapCatalog::entries().len(), 4);
         let m1 = MapCatalog::load_builtin("map_1").expect("map_1 registered");
         assert_eq!(m1.hash, Content::builtin().hash);
         assert_eq!(m1.theme.id, "map_1");

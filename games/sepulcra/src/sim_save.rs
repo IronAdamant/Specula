@@ -111,7 +111,7 @@ fn r_rng(r: &mut ByteReader<'_>) -> Result<Rng, StateError> {
     Ok(Rng::from_parts(r.u64("rng").map_err(decode)?, r.u64("rng").map_err(decode)?))
 }
 
-fn w_enemy_el(w: &mut ByteWriter, x: &EnemyEl) {
+fn w_enemy_el(w: &mut ByteWriter, x: &EnemyEl, has_shields: bool) {
     for v in [x.burn, x.chill, x.shatter, x.shove, x.shove_rate] {
         w.i32(v);
     }
@@ -119,10 +119,14 @@ fn w_enemy_el(w: &mut ByteWriter, x: &EnemyEl) {
         w.u32(v);
     }
     w.u16(x.shoves);
+    if has_shields {
+        w.i32(x.shield_hp);
+        w.u32(x.next_shield);
+    }
 }
 
-fn r_enemy_el(r: &mut ByteReader<'_>) -> Result<EnemyEl, StateError> {
-    let el = EnemyEl {
+fn r_enemy_el(r: &mut ByteReader<'_>, has_shields: bool) -> Result<EnemyEl, StateError> {
+    let mut el = EnemyEl {
         burn: amount(r, "burn", 0)?,
         chill: amount(r, "chill", 0)?,
         shatter: amount(r, "shatter", 0)?,
@@ -134,7 +138,13 @@ fn r_enemy_el(r: &mut ByteReader<'_>) -> Result<EnemyEl, StateError> {
         stagger_until: counter(r, "stagger_until")?,
         fuse_at: counter(r, "fuse_at")?,
         shoves: r.u16("shoves").map_err(decode)?,
+        shield_hp: 0,
+        next_shield: 0,
     };
+    if has_shields {
+        el.shield_hp = amount(r, "shield_hp", 0)?;
+        el.next_shield = counter(r, "next_shield")?;
+    }
     // The rules set a burn and its end together and clear them together (catching, burning out,
     // put out), so a save holding one without the other was not written by them.
     if (el.burn == 0) != (el.burn_until == 0) {
@@ -402,7 +412,7 @@ impl State {
             w.u32(e.next_summon);
             w.u32(e.stuck);
             if el {
-                w_enemy_el(&mut w, &e.el);
+                w_enemy_el(&mut w, &e.el, self.content.has_shields());
             }
         }
         w.len_u32(w0.stones.len());
@@ -571,7 +581,7 @@ impl State {
             }
             let next_summon = counter(&mut r, "next_summon")?;
             let stuck = counter(&mut r, "stuck")?;
-            let enemy_el = if el { r_enemy_el(&mut r)? } else { EnemyEl::default() };
+            let enemy_el = if el { r_enemy_el(&mut r, content.has_shields())? } else { EnemyEl::default() };
             if enemies.last().is_some_and(|e: &Enemy| e.id >= id) {
                 return Err(invalid(&r, "enemy ids must increase".into()));
             }

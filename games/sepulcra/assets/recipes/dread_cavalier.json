@@ -1,0 +1,71 @@
+{
+  "recipe": 1,
+  "name": "dread_cavalier",
+  "category": "enemy",
+  "description": "Map 4 Dread Cavalier: armored ossuary knight with Wave B parametric vestis cuirass, pauldrons, cloak (secondary chains), trousers, boots, and articulated gloves (hands=true for InteractionContract::Mount + Grip onto dread_steed saddle & reins + hidden_zones skin masking).",
+  "seed": 4302,
+  "lods": [0.5, 0.25],
+  "collider": "capsule",
+  "smooth_angle": 38,
+  "rig": {
+    "homo": {
+      "sex": "male",
+      "stature": 1.84,
+      "build": 0.4,
+      "style": "realistic",
+      "hands": true
+    }
+  },
+  "parts": [
+    {
+      "name": "body",
+      "material": "bone",
+      "shape": {
+        "op": "homo_body",
+        "sex": "male",
+        "stature": 1.84,
+        "build": 0.4,
+        "style": "realistic",
+        "subdiv": 0,
+        "hands": true,
+        "colors": {
+          "skin": "bone",
+          "lip": "bone_shadow",
+          "iris": "grave_glow",
+          "sclera": "bone"
+        }
+      },
+      "ops": [ { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] } ]
+    },
+    {
+      "name": "cuirass",
+      "material": "obsidian",
+      "shape": { "op": "garment", "preset": "cuirass", "host": "body", "color": "obsidian", "trim_color": "bone" }
+    },
+    {
+      "name": "pauldrons",
+      "material": "iron",
+      "shape": { "op": "garment", "preset": "pauldron", "host": "body", "color": "iron_dark", "trim_color": "bone" }
+    },
+    {
+      "name": "cloak",
+      "material": "basalt",
+      "shape": { "op": "garment", "preset": "cloak", "host": "body", "chains": true, "color": "basalt_dark", "trim_color": "grave_deep" }
+    },
+    {
+      "name": "trousers",
+      "material": "basalt",
+      "shape": { "op": "garment", "preset": "trousers", "host": "body", "color": "basalt_dark" }
+    },
+    {
+      "name": "boots",
+      "material": "iron",
+      "shape": { "op": "garment", "preset": "boots", "host": "body", "color": "iron_dark" }
+    },
+    {
+      "name": "gloves",
+      "material": "iron",
+      "shape": { "op": "garment", "preset": "gloves", "host": "body", "color": "iron_dark" }
+    }
+  ]
+}

@@ -540,7 +540,7 @@ impl SepulcraGame {
         let on_title = pressing.is_some_and(|id| {
             [
                 "start", "title_continue", "title_settings", "title_controls", "quit_game",
-                "title_map_1", "title_map_1_on", "title_map_2", "title_map_2_on", "title_map_3", "title_map_3_on",
+                "title_map_1", "title_map_1_on", "title_map_2", "title_map_2_on", "title_map_3", "title_map_3_on", "title_map_4", "title_map_4_on",
             ]
             .contains(&id)
         })
@@ -926,7 +926,7 @@ impl SepulcraGame {
         }
         flags.push(("subtitle_band".into(), s.subtitle_background));
         let cur_map = self.state.content().theme.id.as_str();
-        for (id, flag_key) in [("map_1", "title_map_1_on"), ("map_2", "title_map_2_on"), ("map_3", "title_map_3_on")] {
+        for (id, flag_key) in [("map_1", "title_map_1_on"), ("map_2", "title_map_2_on"), ("map_3", "title_map_3_on"), ("map_4", "title_map_4_on")] {
             flags.push((flag_key.into(), cur_map == id));
         }
         self.shell.texts = texts;

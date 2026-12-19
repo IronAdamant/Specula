@@ -1,0 +1,47 @@
+{
+  "recipe": 1,
+  "name": "blight_hound",
+  "category": "enemy",
+  "description": "Map 4 Blight Hound: Form-Mend canine quadruped (body_plan wolf rig) wearing a Wave B vestis spiked iron collar and pilus dorsal fur tufts; fast cliff-climber and chasm lane-jumper.",
+  "seed": 4304,
+  "lods": [0.5, 0.25],
+  "collider": "capsule",
+  "smooth_angle": 38,
+  "rig": {
+    "body_plan": {
+      "file": "plans/wolf.plan.json",
+      "scales": { "overall": 1.10, "height": 0.96, "length": 1.06 }
+    }
+  },
+  "parts": [
+    {
+      "name": "body",
+      "material": "basalt",
+      "shape": {
+        "op": "body_plan",
+        "file": "plans/wolf.plan.json",
+        "subdiv": 0,
+        "scales": { "overall": 1.10, "height": 0.96, "length": 1.06 },
+        "palette": {
+          "body": "basalt_mid",
+          "belly": "bone_shadow",
+          "nose": "obsidian",
+          "mouth": "basalt_dark",
+          "claw": "obsidian",
+          "sclera": "bone",
+          "eye": "grave_glow"
+        }
+      }
+    },
+    {
+      "name": "collar",
+      "material": "iron",
+      "shape": { "op": "garment", "preset": "collar", "host": "body", "color": "iron_dark", "trim_color": "bone" }
+    },
+    {
+      "name": "fur_tufts",
+      "material": "basalt",
+      "shape": { "op": "pilus", "style": "dorsal_tuft", "host": "body", "lod": 3, "dye": "#3e4248" }
+    }
+  ]
+}

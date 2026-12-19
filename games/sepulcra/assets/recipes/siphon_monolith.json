@@ -1,0 +1,76 @@
+{
+  "recipe": 1,
+  "name": "siphon_monolith",
+  "category": "stone",
+  "description": "Map 4 Siphon Monolith: wet/cryo resonator monolith housing a glacial-ice conduit core cradled by carved stone ribs and cyan runes. Tier I: hexagonal plinth, twin cradle pillars, cryo crystal core and front runes; II: frost conduit arches, crystal shards and back runes; III: four-face runes and braced resonance halo.",
+  "seed": 4102,
+  "params": { "tier": { "default": 1, "min": 1, "max": 3, "integer": true } },
+  "let": {
+    "plinth": "0.24",
+    "h": "tier >= 3 ? 3.35 : (tier >= 2 ? 2.95 : 2.55)",
+    "face": "0.42"
+  },
+  "budget": { "max_triangles": "tier >= 3 ? 3000 : 1500" },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 28,
+  "parts": [
+    { "name": "plinth", "material": "frost_stone", "color": "frost_shadow",
+      "shape": { "op": "cylinder", "radius": 0.74, "radius_top": 0.64, "height": "plinth", "sides": 6, "bevel": 0.04 },
+      "ops": [ { "op": "bevel_tint", "color": "frost_snow", "amount": 0.6 } ] },
+    { "name": "monolith_core", "material": "carved_stone",
+      "shape": { "op": "loft", "outline": { "sides": 6, "radius": 0.45 }, "corner_bevel": 0.04,
+                 "stations": [[1.0, 0], [0.94, 0.35], [0.84, "h - plinth - 0.65"], [0.62, "h - plinth - 0.20"], [0.30, "h - plinth"]] },
+      "ops": [
+        { "op": "move", "by": [0, "plinth", 0] },
+        { "op": "gradient", "from": "carved_shadow", "to": "frost_stone", "range": [0, 0.9] },
+        { "op": "bevel_tint", "color": "frost_ice_edge", "amount": 0.65 }
+      ] },
+    { "name": "cryo_crystal", "material": "glacial_ice",
+      "shape": { "op": "loft", "outline": { "sides": 6, "radius": 0.28 }, "corner_bevel": 0.025,
+                 "stations": [[0.5, 0], [1.0, 0.36], [0.75, 0.72], [0.05, 0.96]] },
+      "ops": [
+        { "op": "move", "by": [0, "h - 0.62", 0] },
+        { "op": "gradient", "from": "frost_ice_deep", "to": "frost_snow", "range": [0, 1] }
+      ] },
+    { "name": "siphon_ribs", "material": "frost_stone",
+      "shape": { "op": "box", "size": [0.14, 1.55, 0.22], "bevel": 0.02 },
+      "ops": [
+        { "op": "move", "by": [0.40, "plinth + 0.78", 0] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "frost_shadow", "to": "frost_ice_edge", "range": [0, 1] }
+      ] },
+    { "name": "cryo_conduits", "material": "rune_glow", "lod_detail": 0,
+      "shape": { "op": "box", "size": [0.045, 1.15, 0.045] },
+      "ops": [
+        { "op": "move", "by": [0.45, "plinth + 0.85", 0] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] }
+      ] },
+    { "name": "frost_fins", "material": "glacial_ice", "when": "tier >= 2",
+      "shape": { "op": "box", "size": [0.12, 0.68, 0.28], "bevel": 0.018 },
+      "ops": [
+        { "op": "rotate", "deg": [0, 0, -16] },
+        { "op": "move", "by": [0.42, "h - 0.92", 0] },
+        { "op": "radial", "count": 6, "axis": [0, 1, 0] },
+        { "op": "gradient", "from": "frost_ice", "to": "frost_snow", "range": [0, 1] }
+      ] },
+    { "name": "crown_braces", "material": "frost_stone", "when": "tier >= 3",
+      "shape": { "op": "box", "size": [0.48, 0.09, 0.09], "bevel": 0.012 },
+      "ops": [
+        { "op": "move", "by": [0.28, "h - 0.18", 0] },
+        { "op": "radial", "count": 3, "axis": [0, 1, 0] }
+      ] },
+    { "name": "resonance_ring", "material": "rune_glow", "when": "tier >= 3",
+      "shape": { "op": "torus", "radius": 0.54, "tube": 0.042, "segments": 22, "sides": 6 },
+      "ops": [ { "op": "move", "by": [0, "h - 0.18", 0] } ] },
+    { "name": "runes_front", "include": "rune_column", "params": { "count": 2, "first": 1, "size": 0.30 },
+      "ops": [ { "op": "move", "by": [0, "plinth + 0.98", "face"] } ] },
+    { "name": "runes_back", "include": "rune_column", "when": "tier >= 2", "params": { "count": 2, "first": 3, "size": 0.30 },
+      "ops": [ { "op": "rotate", "deg": [0, 180, 0] }, { "op": "move", "by": [0, "plinth + 0.98", "-face"] } ] },
+    { "name": "runes_right", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 0, "size": 0.30 },
+      "ops": [ { "op": "rotate", "deg": [0, 90, 0] }, { "op": "move", "by": ["face", "plinth + 0.98", 0] } ] },
+    { "name": "runes_left", "include": "rune_column", "when": "tier >= 3", "params": { "count": 2, "first": 2, "size": 0.30 },
+      "ops": [ { "op": "rotate", "deg": [0, -90, 0] }, { "op": "move", "by": ["-face", "plinth + 0.98", 0] } ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.26, "height": 0.45 } ]
+}

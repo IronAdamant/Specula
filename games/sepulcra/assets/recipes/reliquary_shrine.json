@@ -1,0 +1,40 @@
+{
+  "recipe": 1,
+  "name": "reliquary_shrine",
+  "category": "prop",
+  "description": "Map 4 bone reliquary shrine: octagonal carved plinth and iron-ribbed bone reliquary pavilion (~1.05 m footprint, 2.2 m tall).",
+  "seed": 4202,
+  "budget": { "max_triangles": 1500 },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 28,
+  "parts": [
+    { "name": "plinth", "material": "carved_stone", "color": "carved_shadow",
+      "shape": { "op": "cylinder", "radius": 0.50, "radius_top": 0.44, "height": 0.30, "sides": 8, "bevel": 0.03 },
+      "ops": [ { "op": "bevel_tint", "color": "carved_highlight", "amount": 0.55 } ] },
+    { "name": "pedestal", "material": "carved_stone",
+      "shape": { "op": "cylinder", "radius": 0.36, "radius_top": 0.32, "height": 0.92, "sides": 8, "bevel": 0.03 },
+      "ops": [
+        { "op": "move", "by": [0, 0.30, 0] },
+        { "op": "gradient", "from": "carved_shadow", "to": "carved_highlight", "range": [0, 1] }
+      ] },
+    { "name": "relic_urn", "material": "bone",
+      "shape": { "op": "lathe", "segments": 10,
+                 "profile": [[0, 1.20], [0.16, 1.24], [0.22, 1.48], [0.18, 1.72], [0.11, 1.84], [0, 1.88]] },
+      "ops": [ { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] } ] },
+    { "name": "cage_bars", "material": "iron",
+      "shape": { "op": "box", "size": [0.06, 0.72, 0.06] },
+      "ops": [
+        { "op": "move", "by": [0.28, 1.54, 0] },
+        { "op": "radial", "count": 4, "axis": [0, 1, 0] }
+      ] },
+    { "name": "roof_cap", "material": "carved_stone",
+      "shape": { "op": "loft", "outline": { "sides": 8, "radius": 0.42 }, "corner_bevel": 0.03,
+                 "stations": [[1.0, 0], [0.58, 0.18], [0.10, 0.38]] },
+      "ops": [
+        { "op": "move", "by": [0, 1.86, 0] },
+        { "op": "gradient", "from": "carved_shadow", "to": "carved_highlight", "range": [0, 1] }
+      ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.25, "height": 0.35 } ]
+}

@@ -1,0 +1,23 @@
+{
+  "recipe": 1,
+  "name": "bone_obelisk",
+  "category": "prop",
+  "description": "Map 4 slender ossuary marker obelisk: stepped dark-stone base supporting a bevelled bone spire (~0.72 m footprint, 1.88 m tall).",
+  "seed": 4203,
+  "budget": { "max_triangles": 1500 },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 28,
+  "parts": [
+    { "name": "footing", "material": "basalt", "color": "basalt_dark",
+      "shape": { "op": "box", "size": [0.64, 0.24, 0.64], "bevel": 0.035 } },
+    { "name": "spire", "material": "bone",
+      "shape": { "op": "loft", "outline": { "sides": 4, "radius": 0.28 }, "corner_bevel": 0.03,
+                 "stations": [[1.0, 0], [0.84, 0.65], [0.62, 1.32], [0.06, 1.66]] },
+      "ops": [
+        { "op": "move", "by": [0, 0.20, 0] },
+        { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] }
+      ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.25, "height": 0.3 } ]
+}

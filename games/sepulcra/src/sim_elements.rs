@@ -60,6 +60,10 @@ pub struct EnemyEl {
     pub stagger_until: u32,
     /// An exploding enemy alight: it bursts at this tick (0: no fuse burning).
     pub fuse_at: u32,
+    /// Periodic elemental shield HP (milli-HP; 0 on Maps 1–3).
+    pub shield_hp: i32,
+    /// Tick when the enemy's elemental shield recharges (0 when unused).
+    pub next_shield: u32,
 }
 
 impl EnemyEl {
@@ -202,7 +206,12 @@ impl World {
             if mid_leap(e) {
                 return;
             }
-            let Motion::Ground { from, to, progress, len, leap } = e.motion else { return };
+            let Motion::Ground { from, to, progress, len, leap } = e.motion else {
+                if let Motion::Air { from, to, progress, len, ring, dir, hops_left, diving } = e.motion {
+                    e.motion = Motion::Air { from, to, progress: progress.saturating_sub(d), len, ring, dir, hops_left, diving };
+                }
+                return;
+            };
             if progress >= d {
                 e.motion = Motion::Ground { from, to, progress: progress - d, len, leap };
                 return;
@@ -354,6 +363,12 @@ impl World {
         if el.burn > 0 {
             self.ignite_as(content, i, el.burn, el.burn_ticks, before, ev);
         }
+        if el.wet_ticks > 0 {
+            if self.enemies[i].el.burning(self.tick) {
+                self.extinguish(i, ev);
+            }
+            self.enemies[i].el.wet_until = self.enemies[i].el.wet_until.max(self.tick.saturating_add(el.wet_ticks));
+        }
         if el.chill > 0 {
             self.chill_as(content, i, el, before, ev);
             if let Some(cell) = self.enemies[i].cell() {
@@ -436,6 +451,56 @@ impl World {
         self.ignite_roots_in(content, at, radius, ev);
     }
 
+    /// Maximum damage aura bonus (permille) granted to a stone at `cell` by neighbouring aura stones
+    /// (e.g. Map 4 `reliquary_beacon`). Zero on Maps 1–3 (`!content.has_aura()`).
+    pub(super) fn aura_boost_for(&self, content: &Content, cell: CellId) -> i32 {
+        if !content.has_aura() {
+            return 0;
+        }
+        let target = content.map.cell(cell);
+        let mut best = 0i32;
+        for (&bc, s) in &self.stones {
+            if bc == cell {
+                continue;
+            }
+            let bt = &content.stone(s.kind).tiers[usize::from(s.tier)];
+            if bt.el.aura_boost > best && cell_in_range(content, content.map.cell(bc), bt.range, target) {
+                best = bt.el.aura_boost;
+            }
+        }
+        best
+    }
+
+    /// Maximum damage aura bonus (permille) for a projectile fired from `origin` (matches the
+    /// stone cell whose muzzle is at `origin`). Zero on Maps 1–3.
+    pub(super) fn aura_boost_at(&self, content: &Content, origin: Pos) -> i32 {
+        if !content.has_aura() {
+            return 0;
+        }
+        for &cell in self.stones.keys() {
+            if muzzle(content.map.cell(cell)) == origin {
+                return self.aura_boost_for(content, cell);
+            }
+        }
+        0
+    }
+
+    /// Scales `dmg` by an aura bonus in permille (`0` leaves `dmg` untouched).
+    pub(super) fn apply_aura(dmg: i32, boost: i32) -> i32 {
+        if boost <= 0 || dmg <= 0 {
+            dmg
+        } else {
+            (i64::from(dmg) * (1000 + i64::from(boost)) / 1000).min(i64::from(i32::MAX)) as i32
+        }
+    }
+
+    /// Computes wave-scaled elemental shield HP for `def` on `wave` (1-based).
+    pub(super) fn scaled_shield_hp(content: &Content, def: &EnemyDef, wave: u16) -> i32 {
+        let Some(sh) = def.shield else { return 0 };
+        let scale = content.waves.get(usize::from(wave).saturating_sub(1)).map_or(1000, |w| w.hp_scale);
+        (i64::from(sh.hp) * i64::from(scale) / 1000).clamp(1, i64::from(i32::MAX)) as i32
+    }
+
     /// Lightning: the target, then up to `chain` jumps to the nearest others not yet struck
     /// within `chain_m` of the last, each keeping `chain_keep` of the damage; the wet take
     /// `wet_bonus` more; a staggered (grounded) enemy ends the chain; an exploder struck bursts.
@@ -444,7 +509,8 @@ impl World {
         let (el, tick) = (t.el, self.tick);
         let r2 = i64::from(el.chain_range) * i64::from(el.chain_range);
         let mut struck: Vec<usize> = Vec::with_capacity(usize::from(el.chain) + 1);
-        let (mut idx, mut from, mut dmg) = (first, muzzle(c), t.damage);
+        let boost = self.aura_boost_for(content, cell);
+        let (mut idx, mut from, mut dmg) = (first, muzzle(c), Self::apply_aura(t.damage, boost));
         for link in 0..=el.chain {
             let e = self.enemies[idx];
             let d = if e.el.wet(tick) { (i64::from(dmg) * (1000 + i64::from(el.wet_bonus)) / 1000).min(i64::from(i32::MAX)) as i32 } else { dmg };
@@ -529,6 +595,8 @@ impl World {
                 _ => break,
             }
         }
+        let boost = self.aura_boost_for(content, cell);
+        let dmg = Self::apply_aura(t.damage, boost);
         let mut n = 0u16;
         for i in 0..self.enemies.len() {
             let o = self.enemies[i];
@@ -540,7 +608,7 @@ impl World {
             if self.can_hold(content, &self.enemies[i]) {
                 self.enemies[i].el.stagger_until = self.enemies[i].el.stagger_until.max(tick.saturating_add(el.stagger_ticks));
             }
-            self.hurt(content, i, t.damage, ev);
+            self.hurt(content, i, dmg, ev);
         }
         let until = tick.saturating_add(content.rules.elements.wet_ticks);
         for &l in &line {
@@ -679,6 +747,22 @@ impl World {
                 self.kill(content, i, true, ev);
             }
         }
+        // Periodic elemental shield recharge (Map 4 Ossuary Archon; skipped on Maps 1–3).
+        if content.has_shields() {
+            for i in 0..self.enemies.len() {
+                let e = self.enemies[i];
+                if !e.alive || e.el.frozen(tick) || self.in_furor(content, &e) {
+                    continue;
+                }
+                let def = content.enemy(e.kind);
+                if let Some(sh) = def.shield {
+                    if tick >= e.el.next_shield {
+                        self.enemies[i].el.shield_hp = Self::scaled_shield_hp(content, def, e.wave);
+                        self.enemies[i].el.next_shield = tick.saturating_add(sh.every);
+                    }
+                }
+            }
+        }
         // Rubble crumbles at the end of its life, and all of it while any of the dead is in furor.
         let all = !self.rubble.is_empty() && self.furor_anywhere(content);
         let crumbled: Vec<CellId> = self.rubble.iter().filter(|(_, &(_, until))| all || tick >= until).map(|(c, _)| *c).collect();
@@ -759,6 +843,10 @@ impl World {
                 h.write_u32(v);
             }
             h.write_u32(u32::from(x.shoves));
+            if content.has_shields() {
+                h.write_i64(i64::from(x.shield_hp));
+                h.write_u32(x.next_shield);
+            }
         }
         h.write_u64(self.rubble.len() as u64);
         for (c, &(raised, until)) in &self.rubble {

@@ -76,6 +76,7 @@ fn all_three_music_sets_parse_and_pass_loudness_audit() {
         ("music/map1_set.json", &["explore", "combat", "victory", "defeat"][..]),
         ("music/map2_frost_set.json", &["explore", "combat", "boss", "victory", "defeat"][..]),
         ("music/map3_volcano_set.json", &["explore", "combat", "boss", "victory", "defeat"][..]),
+        ("music/map4_ossuary_set.json", &["explore", "combat", "boss", "victory", "defeat"][..]),
     ] {
         let text = std::fs::read_to_string(assets.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         let set = MusicSet::parse(&text).unwrap_or_else(|e| panic!("{file}: {e}"));

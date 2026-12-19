@@ -28,7 +28,8 @@ use std::sync::Arc;
 const BY: &str = "sepulcra";
 
 /// Every sound the game plays: (name, recipe).
-const RECIPES: [(&str, &str); 34] = [
+const RECIPES: [(&str, &str); 37] = [
+    ("astral_mortar_blast", include_str!("../../sepulcra/assets/sounds/astral_mortar_blast.json")),
     ("bolt_fire", include_str!("../../sepulcra/assets/sounds/bolt_fire.json")),
     ("bolt_hit", include_str!("../../sepulcra/assets/sounds/bolt_hit.json")),
     ("boss_call", include_str!("../../sepulcra/assets/sounds/boss_call.json")),
@@ -42,11 +43,13 @@ const RECIPES: [(&str, &str); 34] = [
     ("night_ambience", include_str!("../../sepulcra/assets/sounds/night_ambience.json")),
     ("obelisk_zap", include_str!("../../sepulcra/assets/sounds/obelisk_zap.json")),
     ("pillar_pulse", include_str!("../../sepulcra/assets/sounds/pillar_pulse.json")),
+    ("reliquary_chime", include_str!("../../sepulcra/assets/sounds/reliquary_chime.json")),
     ("root_ignite", include_str!("../../sepulcra/assets/sounds/root_ignite.json")),
     ("runner_death", include_str!("../../sepulcra/assets/sounds/runner_death.json")),
     ("saxum_heave", include_str!("../../sepulcra/assets/sounds/saxum_heave.json")),
     ("sell", include_str!("../../sepulcra/assets/sounds/sell.json")),
     ("shambler_death", include_str!("../../sepulcra/assets/sounds/shambler_death.json")),
+    ("siphon_cryo", include_str!("../../sepulcra/assets/sounds/siphon_cryo.json")),
     ("stone_place", include_str!("../../sepulcra/assets/sounds/stone_place.json")),
     ("sylva_ward", include_str!("../../sepulcra/assets/sounds/sylva_ward.json")),
     ("tombstone_lost", include_str!("../../sepulcra/assets/sounds/tombstone_lost.json")),
@@ -82,16 +85,20 @@ const PIECES: [(&str, &str); 13] = [
     ("map3_defeat", include_str!("../../sepulcra/assets/music/map3_defeat.json")),
 ];
 
-/// Swappable `specula.music_set.v1` manifests for the three slabs.
-const MUSIC_SETS: [(&str, &str); 3] = [
+/// Swappable `specula.music_set.v1` manifests for the four slabs.
+const MUSIC_SETS: [(&str, &str); 4] = [
     ("music/map1_set.json", include_str!("../../sepulcra/assets/music/map1_set.json")),
     ("music/map2_frost_set.json", include_str!("../../sepulcra/assets/music/map2_frost_set.json")),
     ("music/map3_volcano_set.json", include_str!("../../sepulcra/assets/music/map3_volcano_set.json")),
+    ("music/map4_ossuary_set.json", include_str!("../../sepulcra/assets/music/map4_ossuary_set.json")),
 ];
 
 /// Variations rendered of the sounds that repeat a lot (so a volley isn't one sample, F3: a
 /// few renders, not one per shot).
-const VARIED: [&str; 9] = ["bolt_fire", "bolt_hit", "obelisk_zap", "brazier_whoosh", "shambler_death", "runner_death", "wall_hit", "fulmen_strike", "gelu_freeze"];
+const VARIED: [&str; 11] = [
+    "bolt_fire", "bolt_hit", "obelisk_zap", "brazier_whoosh", "shambler_death", "runner_death",
+    "wall_hit", "fulmen_strike", "gelu_freeze", "astral_mortar_blast", "siphon_cryo",
+];
 const VARIATIONS: u32 = 3;
 /// Music fades in at the start and crossfades between pieces over these times (seconds).
 const MUSIC_FADE_IN: f32 = 4.0;
@@ -105,9 +112,10 @@ fn min_gap(name: &str) -> f32 {
         "bolt_hit" | "wall_hit" => 0.07,
         "bolt_fire" | "obelisk_zap" | "brazier_whoosh" => 0.05,
         "fulmen_strike" => 0.12,
-        "gelu_freeze" | "gelu_shatter" => 0.08,
+        "gelu_freeze" | "gelu_shatter" | "siphon_cryo" => 0.08,
+        "astral_mortar_blast" => 0.10,
         "pillar_pulse" | "root_ignite" => 0.25,
-        "sylva_ward" => 0.30,
+        "sylva_ward" | "reliquary_chime" => 0.30,
         _ => 0.03,
     }
 }
@@ -658,15 +666,19 @@ impl Sfx {
                     let name = match stone_at(stone).map(|k| content.stones[usize::from(k)].id.as_str()) {
                         Some("sky_obelisk" | "frost_obelisk" | "volcanic_obelisk") => "obelisk_zap",
                         Some("brazier" | "volcanic_brazier" | "rogus") => "brazier_whoosh",
+                        Some("siphon_monolith") => "siphon_cryo",
+                        Some("astral_mortar") => "astral_mortar_blast",
                         _ => "bolt_fire",
                     };
                     self.play(name, now, Some(anchor(stone)), 0.6, Bus::Sfx);
                 }
                 Event::Pulsed { stone, affected } => {
-                    let is_sylva = stone_at(stone)
-                        .and_then(|k| content.stones.get(usize::from(k)))
-                        .is_some_and(|d| d.tiers.iter().any(|t| t.el.ward_roots));
-                    if is_sylva {
+                    let stone_def = stone_at(stone).and_then(|k| content.stones.get(usize::from(k)));
+                    let is_reliquary = stone_def.is_some_and(|d| d.id == "reliquary_beacon");
+                    let is_sylva = stone_def.is_some_and(|d| d.tiers.iter().any(|t| t.el.ward_roots));
+                    if is_reliquary {
+                        self.play("reliquary_chime", now, Some(anchor(stone)), 0.7, Bus::Sfx);
+                    } else if is_sylva {
                         self.play("sylva_ward", now, Some(anchor(stone)), 0.7, Bus::Sfx);
                     } else if affected > 0 {
                         self.play("pillar_pulse", now, Some(anchor(stone)), 0.6, Bus::Sfx);
@@ -676,9 +688,9 @@ impl Sfx {
                 Event::Hit { .. } => {}
                 Event::Died { kind, pos: p, .. } => {
                     let name = match content.enemy(kind).id.as_str() {
-                        "runner" | "frost_stalker" | "cinder_hound" => "runner_death",
-                        "wraith" | "glacial_wyvern" | "ember_wyvern" => "wraith_death",
-                        "colossus" | "frost_titan" | "obsidian_colossus" => "colossus_collapse",
+                        "runner" | "frost_stalker" | "cinder_hound" | "blight_hound" => "runner_death",
+                        "wraith" | "glacial_wyvern" | "ember_wyvern" | "hollow_seraph" => "wraith_death",
+                        "colossus" | "frost_titan" | "obsidian_colossus" | "ossuary_archon" => "colossus_collapse",
                         _ => "shambler_death",
                     };
                     self.play(name, now, Some(pos(p)), 0.8, Bus::Sfx);
@@ -807,7 +819,7 @@ mod tests {
 
     #[test]
     fn the_boss_wave_is_the_colossus_wave() {
-        for map_id in ["map_1", "map_2", "map_3"] {
+        for map_id in ["map_1", "map_2", "map_3", "map_4"] {
             let c = sepulcra::MapCatalog::load_builtin(map_id).unwrap();
             let boss: Vec<u16> = (1..=c.waves.len() as u16).filter(|&w| is_boss_wave(&c, w)).collect();
             assert_eq!(boss, vec![c.waves.len() as u16], "{map_id}: last wave is the boss wave");

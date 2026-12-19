@@ -681,13 +681,14 @@ fn bottom_stones_shoot_bottom_and_rim_cliffs_never_through_cube_core() {
 
 #[test]
 fn map_2_and_map_3_six_face_cubes_props_and_rosters_hold() {
-    use sepulcra::content::{MapCatalog, MAP_2, MAP_3};
+    use sepulcra::content::{MapCatalog, MAP_2, MAP_3, MAP_4};
     use sepulcra::CellKind;
 
-    assert_eq!(MapCatalog::map_ids(), &["map_1", MAP_2, MAP_3]);
+    assert_eq!(MapCatalog::map_ids(), &["map_1", MAP_2, MAP_3, MAP_4]);
     for (id, want_stones, want_enemies, want_roots_burn, want_music, want_beat) in [
         (MAP_2, 6usize, 4usize, false, "music/map2_frost_set.json", "map2_intro"),
         (MAP_3, 7usize, 5usize, true, "music/map3_volcano_set.json", "map3_intro"),
+        (MAP_4, 4usize, 5usize, true, "music/map4_ossuary_set.json", "map1_intro"),
     ] {
         let c = MapCatalog::load_builtin(id).unwrap_or_else(|| panic!("{id} registered"));
         assert!(c.map.has_bottom(), "{id} has Face::Bottom");

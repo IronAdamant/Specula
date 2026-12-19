@@ -1,0 +1,76 @@
+{
+  "notes": "Map 4 The Sunken Ossuary stones: Tempest Spire (wind obelisk pushing ground & flyers + fanning flames), Siphon Monolith (wet/cryo resonator chilling, wetting, freezing & amplifying shatter vs ground & air), Astral Mortar (long-range cross-face splash artillery igniting bone-marrow fuel & shattering frozen foes), and Reliquary Beacon (support aura stone boosting adjacent towers + growing & immunising luminous spectral roots).",
+  "edge_reach_m": 4.5,
+  "sell_refund": 0.7,
+  "wall": { "cost": 15, "hp": 320, "breach_penalty_m": 8.0 },
+  "nature": { "from_wave": 4, "min_tier": 1, "radius_m": 3.0, "slow": 0.16 },
+  "elements": {
+    "notes": "Sunken Ossuary elemental rules: dry marrow-dust fuel channels cross the catacomb lanes and roots burn unless shielded by Reliquary Beacon (ward_roots). Tempest Spire gusts lean flames 1.65x downwind and shove both ground packs and Hollow Seraph flyers; Siphon Monolith wets & chills foes for amplified shatter from Astral Mortar.",
+    "spread_s": 0.5,
+    "mob_reach_m": 1.2,
+    "cell_reach_m": 2.9,
+    "cell_heat": 0.36,
+    "cell_burn_s": 7.5,
+    "catch_dps": 3.5,
+    "catch_s": 2.5,
+    "wet_s": 5.0,
+    "lean": 0.65,
+    "gust_s": 4.5,
+    "chill_fade_s": 4.5,
+    "shove_fade": 0.25,
+    "roots_burn": true,
+    "root_burn_s": 6.0,
+    "root_regrow_s": 14.0,
+    "fuel": [
+      "top:10,14..top:10,18",
+      "top:5,14..top:5,17",
+      "top:14,14..top:14,17",
+      "top:5,1..top:5,3",
+      "top:14,1..top:14,3",
+      "top:6,6..top:13,6",
+      "top:6,13..top:13,13"
+    ]
+  },
+  "stones": [
+    {
+      "id": "tempest_spire", "name": "Tempest Spire", "glyph": "T",
+      "notes": "Wind-channeling obelisk: pushes ground packs and Hollow Seraph flyers back along their paths and fans flames downwind.",
+      "targets": "both", "policy": "first", "attack": "gust",
+      "tiers": [
+        { "cost": 65, "range_m": 7.0, "cooldown_s": 4.8, "push_m": 3.2, "push_s": 0.5 },
+        { "cost": 70, "range_m": 8.0, "cooldown_s": 4.2, "push_m": 4.2, "push_s": 0.5 },
+        { "cost": 95, "range_m": 9.0, "cooldown_s": 3.5, "push_m": 5.4, "push_s": 0.6 }
+      ]
+    },
+    {
+      "id": "siphon_monolith", "name": "Siphon Monolith", "glyph": "C",
+      "notes": "Wet/cryo resonator: fires chilled bolts against ground & air that soak targets wet, build frost chill into freezes, and massively amplify shatter.",
+      "targets": "both", "policy": "first", "attack": "bolt",
+      "tiers": [
+        { "cost": 60, "range_m": 8.5, "cooldown_s": 0.72, "damage": 16, "projectile_mps": 26, "chill": 0.50, "freeze_s": 1.8, "shatter": 1.0, "wet_s": 4.5 },
+        { "cost": 70, "range_m": 9.2, "cooldown_s": 0.64, "damage": 29, "projectile_mps": 28, "chill": 0.62, "freeze_s": 2.2, "shatter": 1.2, "wet_s": 5.0 },
+        { "cost": 100, "range_m": 10.0, "cooldown_s": 0.56, "damage": 48, "projectile_mps": 32, "chill": 0.75, "freeze_s": 2.6, "shatter": 1.4, "wet_s": 6.0 }
+      ]
+    },
+    {
+      "id": "astral_mortar", "name": "Astral Mortar", "glyph": "A",
+      "notes": "Long-range cross-face arc artillery: heavy kinetic astral shockwave shells that shatter frozen packs.",
+      "targets": "ground", "policy": "strongest", "attack": "lob",
+      "tiers": [
+        { "cost": 85, "range_m": 9.5, "cooldown_s": 1.65, "damage": 30, "projectile_mps": 13, "splash_m": 2.4 },
+        { "cost": 90, "range_m": 10.5, "cooldown_s": 1.5, "damage": 52, "projectile_mps": 14, "splash_m": 2.7 },
+        { "cost": 120, "range_m": 11.5, "cooldown_s": 1.35, "damage": 84, "projectile_mps": 15, "splash_m": 3.0 }
+      ]
+    },
+    {
+      "id": "reliquary_beacon", "name": "Reliquary Beacon", "glyph": "R",
+      "notes": "Support aura stone: empowers adjacent stones with a damage aura, pulses spectral slow, and shields luminous spectral roots from mortar fire.",
+      "targets": "ground", "policy": "first", "attack": "pulse",
+      "tiers": [
+        { "cost": 70, "range_m": 6.0, "cooldown_s": 1.1, "damage": 6, "slow": 0.30, "slow_s": 1.6, "ward_roots": true, "aura_boost": 0.20 },
+        { "cost": 75, "range_m": 6.8, "cooldown_s": 1.0, "damage": 10, "slow": 0.40, "slow_s": 1.8, "ward_roots": true, "aura_boost": 0.30 },
+        { "cost": 105, "range_m": 7.6, "cooldown_s": 0.9, "damage": 16, "slow": 0.50, "slow_s": 2.0, "ward_roots": true, "aura_boost": 0.40 }
+      ]
+    }
+  ]
+}

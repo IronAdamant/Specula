@@ -1,4 +1,4 @@
-//! Integration tests dogfooding `specula-pack` against all 181 assets of Sepulcra.
+//! Integration tests dogfooding `specula-pack` against all 207 assets of Sepulcra.
 
 use specula_pack::{
     diff_to_delta, pack_dir, render_notices, seal_pack, verify_licenses, verify_seal, AssetSource,
@@ -63,8 +63,8 @@ fn sepulcra_licenses_manifest_passes_with_zero_missing_and_zero_invalid() {
     let manifest = LicenseManifest::load(&manifest_path).expect("parse games/sepulcra/licenses.json");
     let audit = verify_licenses(&assets_dir, &manifest).expect("Sepulcra licences must verify cleanly");
 
-    assert_eq!(audit.total_files, 181, "expected all 181 Sepulcra assets");
-    assert_eq!(audit.covered.len(), 181);
+    assert_eq!(audit.total_files, 207, "expected all 207 Sepulcra assets");
+    assert_eq!(audit.covered.len(), 207);
     assert!(audit.missing.is_empty(), "missing: {:?}", audit.missing);
     assert!(audit.invalid.is_empty(), "invalid: {:?}", audit.invalid);
     assert!(audit.is_clean());
@@ -74,7 +74,7 @@ fn sepulcra_licenses_manifest_passes_with_zero_missing_and_zero_invalid() {
     assert_eq!(notices_a, notices_b, "LICENSES.txt rendering must be deterministic");
     assert!(notices_a.contains("MIT OR Apache-2.0"));
     assert!(notices_a.contains("Specula contributors"));
-    assert!(notices_a.contains("Covered assets: 181 / 181"));
+    assert!(notices_a.contains("Covered assets: 207 / 207"));
     assert!(notices_a.contains("Alegreya"));
     assert!(notices_a.contains("recipes/tombstone.json"));
 }
@@ -97,8 +97,8 @@ fn omitting_even_one_sepulcra_asset_hard_fails_verification() {
     let audit = err.license_audit().expect("structured LicenseAudit attached");
     assert_eq!(audit.missing, vec!["recipes/tombstone.json".to_owned()]);
     assert!(audit.invalid.is_empty());
-    assert_eq!(audit.covered.len(), 180);
-    assert_eq!(audit.total_files, 181);
+    assert_eq!(audit.covered.len(), 206);
+    assert_eq!(audit.total_files, 207);
 }
 
 #[test]
@@ -111,8 +111,8 @@ fn packing_sepulcra_is_reproducible_roundtrips_every_byte_and_seals() {
     let stats_a = pack_dir(&assets_dir, &pack_a).expect("pack Sepulcra pass 1");
     let stats_b = pack_dir(&assets_dir, &pack_b).expect("pack Sepulcra pass 2");
     assert_eq!(stats_a, stats_b);
-    assert_eq!(stats_a.entry_count, 181);
-    assert_eq!(stats_a.put_count, 181);
+    assert_eq!(stats_a.entry_count, 207);
+    assert_eq!(stats_a.put_count, 207);
     assert_eq!(stats_a.tombstone_count, 0);
     assert!(stats_a.deflated_count > 170, "text assets should deflate well");
     assert!(
@@ -138,8 +138,8 @@ fn packing_sepulcra_is_reproducible_roundtrips_every_byte_and_seals() {
 
     let reader = PackReader::open(&pack_a).expect("open base_a.spak");
     assert!(!reader.is_delta());
-    assert_eq!(reader.len(), 181);
-    reader.verify_all().expect("verify all 181 CRCs");
+    assert_eq!(reader.len(), 207);
+    reader.verify_all().expect("verify all 207 CRCs");
 
     let loose = LooseDir::open(&assets_dir).expect("open loose Sepulcra assets");
     let stack = PackStack::open(&[(PackOrigin::Base, pack_a.as_path())]).expect("mount base.spak");
@@ -147,7 +147,7 @@ fn packing_sepulcra_is_reproducible_roundtrips_every_byte_and_seals() {
     let loose_list = loose.list_prefix("").expect("list loose");
     let pack_list = stack.list_prefix("").expect("list stack");
     assert_eq!(loose_list, pack_list);
-    assert_eq!(pack_list.len(), 181);
+    assert_eq!(pack_list.len(), 207);
 
     for rel in &pack_list {
         assert!(stack.exists(rel));
@@ -159,7 +159,7 @@ fn packing_sepulcra_is_reproducible_roundtrips_every_byte_and_seals() {
     }
 
     let recipes = stack.list_prefix("recipes/").expect("list recipes");
-    assert_eq!(recipes.len(), 87);
+    assert_eq!(recipes.len(), 102);
     assert!(recipes.iter().all(|p| p.starts_with("recipes/")));
 
     // OS SHA-256 seal check (CNG bcrypt on Windows, honest UnsupportedPlatform elsewhere).
@@ -167,7 +167,7 @@ fn packing_sepulcra_is_reproducible_roundtrips_every_byte_and_seals() {
         SealStatus::Verified(seal) => {
             assert_eq!(seal.sha256_hex.len(), 64);
             assert_eq!(seal.byte_len, stats_a.total_bytes);
-            assert_eq!(seal.entry_count, 181);
+            assert_eq!(seal.entry_count, 207);
             assert_eq!(seal.toc_crc32, stats_a.toc_crc32);
 
             let roundtrip = PackSeal::from_json(&seal.to_json()).expect("PackSeal JSON roundtrip");
@@ -219,7 +219,7 @@ fn sepulcra_delta_patch_add_modify_delete_and_mod_stack() {
     assert_eq!(delta.added, 1);
     assert_eq!(delta.modified, 1);
     assert_eq!(delta.deleted, 2);
-    assert_eq!(delta.unchanged, 178);
+    assert_eq!(delta.unchanged, 204);
     assert_eq!(delta.pack.entry_count, 4);
     assert_eq!(delta.pack.put_count, 2);
     assert_eq!(delta.pack.tombstone_count, 2);
@@ -239,7 +239,7 @@ fn sepulcra_delta_patch_add_modify_delete_and_mod_stack() {
     ])
     .expect("mount base + patch 1");
 
-    assert_eq!(stack.len(), 180);
+    assert_eq!(stack.len(), 206);
     assert!(!stack.exists("recipes/tombstone.json"));
     assert_eq!(stack.origin_of("recipes/tombstone.json"), None);
     assert_eq!(

@@ -1,0 +1,33 @@
+{
+  "notes": "Map 4 The Sunken Ossuary enemies: Blight Hound (fast Form-Mend canine cliff-climber & lane-jumper), Dread Cavalier (armored knight & skeletal steed), Oathbreaker Sentinel (DNA-locked armored champion), Hollow Seraph (winged flyer with tattered cloth ribbons), and Ossuary Archon (Wave-10 colossal boss with ceremonial robes, elemental shield phase, and Blight Hound summons).",
+  "enemies": [
+    {
+      "id": "blight_hound", "name": "Blight hound", "glyph": "h",
+      "hp": 40, "speed_mps": 2.15, "movement": "climber", "climb_speed": 0.76, "mass": 0.7,
+      "jump": { "chance": 0.5, "max_detour_m": 4.0 },
+      "dust": [4, 5], "tombstones": 1, "wall_dps": 10
+    },
+    {
+      "id": "dread_cavalier", "name": "Dread cavalier", "glyph": "k",
+      "hp": 96, "speed_mps": 1.35, "movement": "walker", "mass": 1.6,
+      "dust": [6, 8], "tombstones": 1, "wall_dps": 18
+    },
+    {
+      "id": "oathbreaker_sentinel", "name": "Oathbreaker sentinel", "glyph": "o",
+      "hp": 118, "speed_mps": 0.95, "movement": "climber", "climb_speed": 0.72, "mass": 1.8,
+      "dust": [7, 9], "tombstones": 2, "wall_dps": 22
+    },
+    {
+      "id": "hollow_seraph", "name": "Hollow seraph", "glyph": "s",
+      "hp": 58, "speed_mps": 2.25, "movement": "flyer", "circle_points": [6, 14],
+      "dust": [6, 8], "tombstones": 1
+    },
+    {
+      "id": "ossuary_archon", "name": "Ossuary archon", "glyph": "A",
+      "hp": 1950, "speed_mps": 0.46, "movement": "walker", "mass": 7.5,
+      "dust": [180, 180], "tombstones": 5, "wall_dps": 165,
+      "summon": { "enemy": "blight_hound", "every_s": 8.0, "count": 2 },
+      "shield": { "hp": 260, "every_s": 14.0 }
+    }
+  ]
+}

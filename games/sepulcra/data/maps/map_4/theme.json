@@ -1,0 +1,147 @@
+{
+  "id": "map_4",
+  "name": "The Sunken Ossuary",
+  "subtitle": "IV · The Sunken Ossuary",
+  "story_beat": "map1_intro",
+  "music_set": "music/map4_ossuary_set.json",
+  "sky": {
+    "top": "#0a0e18",
+    "horizon": "#262d3c",
+    "void": "#05070c",
+    "light_color": "#d6d9e8",
+    "disc_color": "#dce4ff",
+    "light_dir": [0.68, 0.52, 0.516],
+    "light_intensity": 0.6
+  },
+  "ambient": { "color": "#343b4d", "intensity": 1.55 },
+  "fill": { "color": "#45536b", "intensity": 0.42 },
+  "fog": {
+    "color": "#262d3c",
+    "start_y": -115.0,
+    "end_y": -175.0,
+    "density": 0.007,
+    "falloff": 0.025,
+    "sun_scatter": 0.16
+  },
+  "grade": {
+    "exposure": 1.03,
+    "saturation": 0.84,
+    "vibrance": -0.65,
+    "bloom": 0.48,
+    "bloom_threshold": 1.15,
+    "lift": [-0.006, -0.004, 0.010],
+    "gain": [1.02, 1.01, 0.98],
+    "vignette": 0.26
+  },
+  "slab": {
+    "top": "#66625c",
+    "cliff_a": "#393736",
+    "cliff_b": "#474440",
+    "fissure": "#1e1d1e",
+    "bottom": "#4e4a44",
+    "graveyard": "#b5ad9e",
+    "chalk": "#dfd7c6",
+    "root_normal": "#5a4632",
+    "root_immune": "#3fe0d0",
+    "root_burn": "#ff7a1f",
+    "root_charred": "#1e1c1b",
+    "has_grass": false
+  },
+  "wall_recipe": "recipes/wall_ossuary.json",
+  "tombstone_recipe": "recipes/tombstone.json",
+  "fence_recipe": "recipes/graveyard_fence.json",
+  "props_style": "ossuary",
+  "stones": {
+    "tempest_spire": {
+      "recipe": "recipes/tempest_spire.json",
+      "light_color": "#3fe0d0",
+      "light_y": 3.4,
+      "light_intensity": 1.3,
+      "light_range": 3.8,
+      "light_min_tier": 3,
+      "projectile_color": "#b8fff6",
+      "projectile_shape": "none",
+      "icon_id": "tempest_spire"
+    },
+    "siphon_monolith": {
+      "recipe": "recipes/siphon_monolith.json",
+      "light_color": "#3fe0d0",
+      "light_y": 2.9,
+      "light_intensity": 1.5,
+      "light_range": 3.8,
+      "light_min_tier": 2,
+      "projectile_color": "#b8fff6",
+      "projectile_shape": "needle",
+      "icon_id": "siphon_monolith"
+    },
+    "astral_mortar": {
+      "recipe": "recipes/astral_mortar.json",
+      "light_color": "#3fe0d0",
+      "light_y": 2.6,
+      "light_intensity": 1.8,
+      "light_range": 4.2,
+      "light_min_tier": 1,
+      "projectile_color": "#3fe0d0",
+      "projectile_shape": "orb",
+      "icon_id": "astral_mortar"
+    },
+    "reliquary_beacon": {
+      "recipe": "recipes/reliquary_beacon.json",
+      "light_color": "#3fe0d0",
+      "light_y": 3.0,
+      "light_intensity": 1.9,
+      "light_range": 4.5,
+      "light_min_tier": 1,
+      "projectile_color": "#3fe0d0",
+      "projectile_shape": "none",
+      "icon_id": "reliquary_beacon"
+    }
+  },
+  "creatures": {
+    "blight_hound": {
+      "recipe": "recipes/blight_hound.json",
+      "anim_set": "anims/blight_hound.json",
+      "scale": 1.25,
+      "special_s": 1.0,
+      "death_s": 1.55,
+      "look": 0.45,
+      "ragdoll": false
+    },
+    "dread_cavalier": {
+      "recipe": "recipes/dread_cavalier.json",
+      "anim_set": "anims/dread_cavalier.json",
+      "scale": 1.15,
+      "special_s": 1.0,
+      "death_s": 1.8,
+      "look": 0.5,
+      "ragdoll": false
+    },
+    "oathbreaker_sentinel": {
+      "recipe": "recipes/oathbreaker_sentinel.json",
+      "anim_set": "anims/oathbreaker_sentinel.json",
+      "scale": 1.15,
+      "special_s": 1.2,
+      "death_s": 1.8,
+      "look": 0.55,
+      "ragdoll": false
+    },
+    "hollow_seraph": {
+      "recipe": "recipes/hollow_seraph.json",
+      "anim_set": "anims/hollow_seraph.json",
+      "scale": 1.2,
+      "special_s": 1.65,
+      "death_s": 1.75,
+      "look": 0.65,
+      "ragdoll": false
+    },
+    "ossuary_archon": {
+      "recipe": "recipes/ossuary_archon.json",
+      "anim_set": "anims/ossuary_archon.json",
+      "scale": 3.4,
+      "special_s": 2.4,
+      "death_s": 2.8,
+      "look": 0.5,
+      "ragdoll": false
+    }
+  }
+}

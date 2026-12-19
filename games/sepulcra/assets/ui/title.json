@@ -14,10 +14,10 @@
         "anchor": "center",
         "layout": "column",
         "align": "center",
-        "gap": 4,
+        "gap": 2,
         "children": [
           {
-            "type": "panel", "style": "veil", "padding": [10, 28], "layout": "column", "align": "center", "gap": 4,
+            "type": "panel", "style": "veil", "padding": [5, 24], "layout": "column", "align": "center", "gap": 2,
             "notes": "A veil behind the title keeps it readable over a bright sky (ui_check contrast, blended in linear light).",
             "children": [
               { "type": "icon", "shape": "warding", "size": "2.8em", "color": "rune", "visible": "!ui.short" },
@@ -26,18 +26,30 @@
             ]
           },
           {
-            "type": "panel", "style": "menu", "width": "22em", "max_width": "94%", "padding": [12, 18], "layout": "column", "align": "stretch", "gap": 5, "margin": [2, 0, 0, 0],
-            "notes": "Map select row plus five buttons and the title above them must fit a display 520 text units high (down to 480 min_logical at text_size 1.5; ui.short hides the icon and subtitle).",
+            "type": "panel", "style": "menu", "width": "22em", "max_width": "94%", "padding": [7, 16], "layout": "column", "align": "stretch", "gap": 3, "margin": [0, 0, 0, 0],
+            "notes": "Two 2-button map rows plus five buttons and the title above them fit a display 520 text units high (down to 480 min_logical at text_size 1.5; ui.short hides the icon and subtitle).",
             "children": [
               {
-                "type": "box", "id": "title_maps", "layout": "row", "gap": 4,
+                "type": "box", "id": "title_maps", "layout": "column", "align": "stretch", "gap": 3,
                 "children": [
-                  { "type": "button", "id": "title_map_1_on", "style": "primary", "width": "fill", "min_height": 44, "text": "@title.map_1", "action": "select_map:map_1", "visible": "title_map_1_on", "tooltip": "@map.map_1.name" },
-                  { "type": "button", "id": "title_map_1", "style": "compact", "width": "fill", "min_height": 44, "text": "@title.map_1", "action": "select_map:map_1", "visible": "!title_map_1_on", "tooltip": "@map.map_1.name" },
-                  { "type": "button", "id": "title_map_2_on", "style": "primary", "width": "fill", "min_height": 44, "text": "@title.map_2", "action": "select_map:map_2", "visible": "title_map_2_on", "tooltip": "@map.map_2.name" },
-                  { "type": "button", "id": "title_map_2", "style": "compact", "width": "fill", "min_height": 44, "text": "@title.map_2", "action": "select_map:map_2", "visible": "!title_map_2_on", "tooltip": "@map.map_2.name" },
-                  { "type": "button", "id": "title_map_3_on", "style": "primary", "width": "fill", "min_height": 44, "text": "@title.map_3", "action": "select_map:map_3", "visible": "title_map_3_on", "tooltip": "@map.map_3.name" },
-                  { "type": "button", "id": "title_map_3", "style": "compact", "width": "fill", "min_height": 44, "text": "@title.map_3", "action": "select_map:map_3", "visible": "!title_map_3_on", "tooltip": "@map.map_3.name" }
+                  {
+                    "type": "box", "id": "title_maps_r1", "layout": "row", "gap": 4,
+                    "children": [
+                      { "type": "button", "id": "title_map_1_on", "style": "primary", "width": "fill", "min_height": 44, "text": "@title.map_1", "action": "select_map:map_1", "visible": "title_map_1_on", "tooltip": "@map.map_1.name" },
+                      { "type": "button", "id": "title_map_1", "style": "compact", "width": "fill", "min_height": 44, "text": "@title.map_1", "action": "select_map:map_1", "visible": "!title_map_1_on", "tooltip": "@map.map_1.name" },
+                      { "type": "button", "id": "title_map_2_on", "style": "primary", "width": "fill", "min_height": 44, "text": "@title.map_2", "action": "select_map:map_2", "visible": "title_map_2_on", "tooltip": "@map.map_2.name" },
+                      { "type": "button", "id": "title_map_2", "style": "compact", "width": "fill", "min_height": 44, "text": "@title.map_2", "action": "select_map:map_2", "visible": "!title_map_2_on", "tooltip": "@map.map_2.name" }
+                    ]
+                  },
+                  {
+                    "type": "box", "id": "title_maps_r2", "layout": "row", "gap": 4,
+                    "children": [
+                      { "type": "button", "id": "title_map_3_on", "style": "primary", "width": "fill", "min_height": 44, "text": "@title.map_3", "action": "select_map:map_3", "visible": "title_map_3_on", "tooltip": "@map.map_3.name" },
+                      { "type": "button", "id": "title_map_3", "style": "compact", "width": "fill", "min_height": 44, "text": "@title.map_3", "action": "select_map:map_3", "visible": "!title_map_3_on", "tooltip": "@map.map_3.name" },
+                      { "type": "button", "id": "title_map_4_on", "style": "primary", "width": "fill", "min_height": 44, "text": "@title.map_4", "action": "select_map:map_4", "visible": "title_map_4_on", "tooltip": "@map.map_4.name" },
+                      { "type": "button", "id": "title_map_4", "style": "compact", "width": "fill", "min_height": 44, "text": "@title.map_4", "action": "select_map:map_4", "visible": "!title_map_4_on", "tooltip": "@map.map_4.name" }
+                    ]
+                  }
                 ]
               },
               { "type": "button", "id": "start", "style": "primary", "text": "@title.new_run", "action": "title_start" },

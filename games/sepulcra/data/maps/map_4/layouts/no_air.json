@@ -1,0 +1,16 @@
+{
+  "name": "no anti-air",
+  "notes": "Ground-only ossuary build (Astral Mortars + Reliquary Beacons only, omitting Siphon Monolith and Tempest Spire). Expected: holds ground lanes well but loses 100% to Hollow Seraph flyers.",
+  "commands": [
+    { "wave": 0, "place": "astral_mortar", "at": "top:9,7" },
+    { "wave": 0, "place": "astral_mortar", "at": "top:10,12" },
+    { "wave": 0, "place": "reliquary_beacon", "at": "top:9,12" },
+    { "wave": 1, "place": "astral_mortar", "at": "top:7,10" },
+    { "wave": 2, "place": "astral_mortar", "at": "top:12,9" },
+    { "wave": 3, "place": "reliquary_beacon", "at": "top:10,7" },
+    { "wave": 4, "upgrade": "top:9,7" },
+    { "wave": 4, "upgrade": "top:10,12" },
+    { "wave": 5, "upgrade": "top:7,10" },
+    { "wave": 5, "upgrade": "top:12,9" }
+  ]
+}

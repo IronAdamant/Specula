@@ -1,0 +1,120 @@
+{
+  "name": "The Sunken Ossuary",
+  "notes": "Map 4: 6-face shattered ossuary slab (20x20 top, 4x6-row carved catacomb cliffs of 2.5 m = 15 m deep, 20x20 sunken bone-vault underside bottom face). Four underside spawns climb all four cliffs onto Top; three south gorges admit walkers, dread cavaliers, oathbreaker sentinels, and the Wave-10 Ossuary Archon. Cracked ledge jump pairs: top:5,3<->top:5,5, top:14,3<->top:14,5, top:2,10<->top:4,10, top:15,9<->top:17,9, and underside bottom:7,10<->bottom:9,10. Ossuary props stand strictly on Top fragments (#) clear of every lane.",
+  "cell_m": 2.0,
+  "cliff_row_m": 2.5,
+  "top": [
+    "xx###.########.###xx",
+    "x####.########.####x",
+    "#####.########.#####",
+    "###..j########j..###",
+    "###.############.###",
+    "###..j########j..###",
+    "#####..........#####",
+    "#####.##.####..#####",
+    "#####.##GGGG#.....##",
+    "##....##GGGG#..j#j..",
+    "..j#j..#GGGG##....##",
+    "##....##GGGG##.#####",
+    "#####..####.##.#####",
+    "#####..........#####",
+    "#####.####.###.#####",
+    "#####.####.###.#####",
+    "#####.####.###.#####",
+    "##................##",
+    "x#.##.####.###.##.#x",
+    "xxS##.####S###.##Sxx"
+  ],
+  "cliffs": {
+    "north": [
+      "-----|--------|-----",
+      "-----|#------#|-----",
+      "-----|--------|-----",
+      "-----|--------|-----",
+      "----#|--------|#----",
+      "-----B--------B-----"
+    ],
+    "east": [
+      "---------|----------",
+      "--------#|----------",
+      "---------|----------",
+      "---------|----------",
+      "---------|#---------",
+      "---------B----------"
+    ],
+    "south": [
+      "-----|--------|-----",
+      "-----|#------#|-----",
+      "-----|--------|-----",
+      "-----|--------|-----",
+      "----#|--------|#----",
+      "-----B--------B-----"
+    ],
+    "west": [
+      "----------|---------",
+      "---------#|---------",
+      "----------|---------",
+      "----------|---------",
+      "----------|#--------",
+      "----------B---------"
+    ]
+  },
+  "bottom": [
+    "xx###.########.###xx",
+    "x####.########.####x",
+    "#####.########.#####",
+    "#####..........#####",
+    "#####.####.###.#####",
+    "#####.####B###.#####",
+    "#####.####.###.#####",
+    "#####.####.###.#####",
+    "#####.####.###.#####",
+    "#####.####.###......",
+    "......#j#jB###.#####",
+    "#####B####.###.#####",
+    "#####.####.###.#####",
+    "#####.####.###.#####",
+    "#####.####B###.#####",
+    "#####.####.###.#####",
+    "#####..........#####",
+    "#####.########.#####",
+    "x####.########.####x",
+    "xx###.########.###xx"
+  ],
+  "spawns": {
+    "gorge_west": "top:2,19",
+    "gorge_ossuary": "top:10,19",
+    "gorge_east": "top:17,19",
+    "cliff_north_west": "north:5,5",
+    "cliff_north_east": "north:14,5",
+    "cliff_east": "east:9,5",
+    "cliff_south_west": "south:5,5",
+    "cliff_south_east": "south:14,5",
+    "cliff_west": "west:10,5",
+    "bottom_vault_north": "bottom:10,5",
+    "bottom_ossuary": "bottom:10,10",
+    "bottom_vault_west": "bottom:5,11",
+    "bottom_vault_south": "bottom:10,14"
+  },
+  "air": {
+    "altitude_m": 4.2,
+    "margin_m": 3.0,
+    "points": 32,
+    "entries": [4, 12, 20, 28],
+    "dive_height_m": 1.5
+  },
+  "props": [
+    { "name": "ossuary_arch_n", "recipe": "ossuary_arch", "what": "a carved ossuary arch", "at": [0.0, -17.0], "yaw": 0, "blocks_build": true, "cells": ["top:9,1", "top:10,1"] },
+    { "name": "reliquary_shrine_nw", "recipe": "reliquary_shrine", "what": "a bone reliquary shrine", "at": [-5.0, -13.0], "yaw": 0, "blocks_build": true, "cells": ["top:7,3"] },
+    { "name": "reliquary_shrine_ne", "recipe": "reliquary_shrine", "what": "a bone reliquary shrine", "at": [5.0, -13.0], "yaw": 0, "blocks_build": true, "cells": ["top:12,3"] },
+    { "name": "bone_obelisk_nw", "recipe": "bone_obelisk", "what": "a carved bone obelisk", "at": [-17.0, -11.0], "yaw": 0, "blocks_build": false, "cells": ["top:1,4"] },
+    { "name": "bone_obelisk_ne", "recipe": "bone_obelisk", "what": "a carved bone obelisk", "at": [17.0, -11.0], "yaw": 0, "blocks_build": false, "cells": ["top:18,4"] },
+    { "name": "reliquary_shrine_w", "recipe": "reliquary_shrine", "what": "a bone reliquary shrine", "at": [-17.0, -7.0], "yaw": 0, "blocks_build": false, "cells": ["top:1,6"] },
+    { "name": "reliquary_shrine_e", "recipe": "reliquary_shrine", "what": "a bone reliquary shrine", "at": [17.0, -7.0], "yaw": 0, "blocks_build": false, "cells": ["top:18,6"] },
+    { "name": "ossuary_arch_sw", "recipe": "ossuary_arch", "what": "a carved ossuary arch", "at": [-16.0, 7.0], "yaw": 0, "blocks_build": true, "cells": ["top:1,13", "top:2,13"] },
+    { "name": "ossuary_arch_se", "recipe": "ossuary_arch", "what": "a carved ossuary arch", "at": [16.0, 7.0], "yaw": 0, "blocks_build": true, "cells": ["top:17,13", "top:18,13"] },
+    { "name": "bone_obelisk_sw", "recipe": "bone_obelisk", "what": "a carved bone obelisk", "at": [-13.0, 11.0], "yaw": 0, "blocks_build": false, "cells": ["top:3,15"] },
+    { "name": "bone_obelisk_se", "recipe": "bone_obelisk", "what": "a carved bone obelisk", "at": [13.0, 11.0], "yaw": 0, "blocks_build": false, "cells": ["top:16,15"] },
+    { "name": "reliquary_shrine_s", "recipe": "reliquary_shrine", "what": "a bone reliquary shrine", "at": [-5.0, 11.0], "yaw": 0, "blocks_build": false, "cells": ["top:7,15"] }
+  ]
+}

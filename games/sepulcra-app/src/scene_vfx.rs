@@ -122,8 +122,8 @@ impl Effects {
                     add(world, format!("embers_{n}"), anchor + up * (BOWL + 0.1), VfxSpec::new("embers"));
                     self.next += 1;
                 }
-                "sylva" => {
-                    // Sylva sanctuary stone emits living cyan ward motes from tier I onward.
+                "sylva" | "reliquary_beacon" => {
+                    // Sanctuary/reliquary stones emit living cyan ward motes from tier I onward.
                     let n = self.next + 1;
                     let motes = VfxSpec { params: Params { tint: RUNE_GLOW, rate: 0.75 + 0.25 * f32::from(v.tier), ..Params::default() }, ..VfxSpec::new("motes") };
                     add(world, format!("ward_motes_{n}"), anchor + up * 1.4, motes);

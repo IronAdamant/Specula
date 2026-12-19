@@ -987,6 +987,11 @@ impl World {
         };
         let id = self.next_enemy;
         self.next_enemy += 1;
+        let mut el = EnemyEl::default();
+        if let Some(sh) = def.shield {
+            el.shield_hp = Self::scaled_shield_hp(content, def, wave);
+            el.next_shield = self.tick.saturating_add(sh.every);
+        }
         let mut e = Enemy {
             id,
             kind,
@@ -1003,7 +1008,7 @@ impl World {
             carry: 0,
             next_summon: self.tick + def.summon.map_or(0, |s| s.every),
             stuck: 0,
-            el: EnemyEl::default(),
+            el,
         };
         self.place(content, &mut e);
         ev.push(Event::Spawned { enemy: id, kind, pos: e.pos });
@@ -1226,6 +1231,9 @@ impl World {
     }
 
     fn move_air(&mut self, content: &Content, e: &mut Enemy, def: &EnemyDef, ev: &mut Vec<Event>) {
+        if e.el != EnemyEl::default() && self.held_by_elements(content, e, def) {
+            return;
+        }
         let mut left = World::budget(e, def.speed, self.speed_permille(content, e, false));
         for _ in 0..8 {
             let Motion::Air { from, to, progress, len, ring, dir, hops_left, diving } = e.motion else { return };
@@ -1342,12 +1350,17 @@ impl World {
             let c = content.map.cell(cell);
             let fired = match def.attack {
                 Attack::Pulse => {
+                    let boost = self.aura_boost_for(content, cell);
+                    let dmg = Self::apply_aura(t.damage, boost);
                     let mut n = 0u16;
                     for i in 0..self.enemies.len() {
                         if self.eligible(content, c, def, &t, &self.enemies[i]) {
                             n = n.saturating_add(1);
                             self.slow_enemy(content, i, t.slow, t.slow_ticks);
-                            self.hurt(content, i, t.damage, ev);
+                            let before = self.hurt(content, i, dmg, ev);
+                            if t.el.wet_ticks > 0 {
+                                self.hit_elements(content, i, &t.el, before, ev);
+                            }
                         }
                     }
                     if n > 0 {
@@ -1408,8 +1421,23 @@ impl World {
             return before;
         }
         // A frozen enemy shatters on the next hit, with the frost's bonus (elements only).
-        let dmg = if before.frozen { self.shatter(i, dmg, ev) } else { dmg };
+        let mut dmg = if before.frozen { self.shatter(i, dmg, ev) } else { dmg };
+        let tick = self.tick;
         let e = &mut self.enemies[i];
+        if e.el.shield_hp > 0 {
+            let eff = if before.frozen || e.el.wet(tick) {
+                (i64::from(dmg) * 3 / 2).min(i64::from(i32::MAX)) as i32
+            } else {
+                dmg
+            };
+            if eff <= e.el.shield_hp {
+                e.el.shield_hp -= eff;
+                return before;
+            }
+            let leftover = eff - e.el.shield_hp;
+            e.el.shield_hp = 0;
+            dmg = leftover.min(dmg);
+        }
         e.hp -= dmg;
         if e.hp > 0 {
             return before;
@@ -1467,13 +1495,15 @@ impl World {
     }
 
     fn impact(&mut self, content: &Content, p: &Projectile, def: &StoneDef, t: &Tier, ev: &mut Vec<Event>) {
+        let boost = self.aura_boost_at(content, p.origin);
+        let dmg = Self::apply_aura(t.damage, boost);
         if t.splash > 0 {
             ev.push(Event::Exploded { projectile: p.id, pos: p.aim });
             let r2 = i64::from(t.splash) * i64::from(t.splash);
             for i in 0..self.enemies.len() {
                 let e = &self.enemies[i];
                 if e.alive && def.targets.hits(content.enemy(e.kind).flies()) && e.pos.dist2(p.aim) <= r2 {
-                    self.hit(content, i, p.id, t, ev);
+                    self.hit(content, i, p.id, t, dmg, ev);
                 }
             }
             if t.el.burn > 0 {
@@ -1482,15 +1512,15 @@ impl World {
             return;
         }
         match p.target.and_then(|id| self.enemy_index(id)) {
-            Some(i) if self.enemies[i].alive => self.hit(content, i, p.id, t, ev),
+            Some(i) if self.enemies[i].alive => self.hit(content, i, p.id, t, dmg, ev),
             _ => ev.push(Event::Missed { projectile: p.id }),
         }
     }
 
-    fn hit(&mut self, content: &Content, i: usize, projectile: ProjectileId, t: &Tier, ev: &mut Vec<Event>) {
-        ev.push(Event::Hit { projectile, enemy: self.enemies[i].id, damage: t.damage });
+    fn hit(&mut self, content: &Content, i: usize, projectile: ProjectileId, t: &Tier, dmg: i32, ev: &mut Vec<Event>) {
+        ev.push(Event::Hit { projectile, enemy: self.enemies[i].id, damage: dmg });
         self.slow_enemy(content, i, t.slow, t.slow_ticks);
-        let before = self.hurt(content, i, t.damage, ev);
+        let before = self.hurt(content, i, dmg, ev);
         if !t.el.is_zero() {
             self.hit_elements(content, i, &t.el, before, ev);
         }

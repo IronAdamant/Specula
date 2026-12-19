@@ -40,6 +40,10 @@ sample_hz = 60
 # Tumidus bursts apart when it detonates (scatter death, like skeleton_runner).
 "tumidus/*death" = ["joint_limits"]
 
+# Map 4 cliff climbers & winged flyers.
+"oathbreaker_sentinel/climb" = ["foot_sliding"]
+"hollow_seraph/*death" = ["hover"]
+
 [motion.hover]
 # Flyers have no feet on the ground: instead of foot sliding and floating, their lowest point
 # (the shroud's hem) keeps to a band above the ground, in cm (STYLE.md: the shroud floats a hand
@@ -47,6 +51,7 @@ sample_hz = 60
 "wraith/*" = [3, 90]
 "glacial_wyvern/*" = [3, 90]
 "ember_wyvern/*" = [3, 90]
+"hollow_seraph/*" = [3, 90]
 
 # ---------------------------------------------------------------------------------------------
 # The asset studio's rules (docs/design/ASSET_STUDIO.md), from STYLE.md. Read by specula-studio:
@@ -154,6 +159,31 @@ max_texture_kb = 256
 name = "grave_rock"
 max_triangles = 800
 
+# Map 4 (The Sunken Ossuary) Form-Mend + Wave B garment/fur rigs.
+[[budget]]
+name = "blight_hound"
+max_triangles = 3000
+
+[[budget]]
+name = "dread_steed"
+max_triangles = 4500
+
+[[budget]]
+name = "hollow_seraph"
+max_triangles = 1200
+
+[[budget]]
+name = "dread_cavalier"
+max_triangles = 15000
+
+[[budget]]
+name = "oathbreaker_sentinel"
+max_triangles = 15000
+
+[[budget]]
+name = "ossuary_archon"
+max_triangles = 13000
+
 # Proportions (STYLE.md, 1 lane cell = 2 m; gameplay pieces are slightly oversized on purpose).
 # Heights are extents (lowest to highest point); float_m is how high the lowest point may be
 # above the ground (default 0..0.05 m: things stand on the slab). aspect = height over the larger
@@ -219,8 +249,17 @@ name = "ember_wyvern"
 float_m = [0.1, 0.5]
 
 [[scale]]
+name = "hollow_seraph"
+float_m = [0.1, 0.5]
+
+[[scale]]
 category = "boss"
 height_m = [6.5, 9.5]
+
+[[scale]]
+# Form-Mend homo_body base stature (1.98 m + crown horns = 2.22 m); scaled 3.4x in-game to ~7.5 m.
+name = "ossuary_archon"
+height_m = [1.9, 2.5]
 
 [[scale]]
 # "Cliffs about 15 m high."

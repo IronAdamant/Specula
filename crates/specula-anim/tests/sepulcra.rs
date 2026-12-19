@@ -25,6 +25,15 @@ const MAP23_CREATURES: [(&str, f32, f32); 9] = [
     ("ember_wyvern", 1.2, 1.5),
     ("obsidian_colossus", 1.0, 0.35),
 ];
+/// Map 4 (The Sunken Ossuary) creatures + warhorse mount: `(name, entity scale, lane speed m/s)`.
+const MAP4_CREATURES: [(&str, f32, f32); 6] = [
+    ("blight_hound", 1.25, 2.2),
+    ("dread_cavalier", 1.15, 1.6),
+    ("dread_steed", 1.0, 2.0),
+    ("oathbreaker_sentinel", 1.15, 0.9),
+    ("hollow_seraph", 1.2, 1.5),
+    ("ossuary_archon", 3.4, 0.4),
+];
 
 fn assets() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../games/sepulcra/assets")
@@ -49,7 +58,9 @@ fn creature(name: &str) -> (Model, AnimSet) {
 fn every_anim_file_has_a_creature() {
     for e in std::fs::read_dir(assets().join("anims")).unwrap() {
         let stem = e.unwrap().path().file_stem().unwrap().to_string_lossy().to_string();
-        let known = CREATURES.contains(&stem.as_str()) || MAP23_CREATURES.iter().any(|(n, _, _)| *n == stem);
+        let known = CREATURES.contains(&stem.as_str())
+            || MAP23_CREATURES.iter().any(|(n, _, _)| *n == stem)
+            || MAP4_CREATURES.iter().any(|(n, _, _)| *n == stem);
         assert!(known, "anims/{stem}.json is not tested");
     }
 }
@@ -299,4 +310,66 @@ fn map23_creatures_share_interface_skin_and_pass_motion_rules() {
     }
     let failures: Vec<String> = all.failures().map(|c| format!("{} {} {:.2} {} (limit {}) {:?}", c.subject, c.check, c.value, c.unit, c.limit, c.bone)).collect();
     assert!(failures.is_empty(), "Map 2/3 creature motion checks failed:\n{}", failures.join("\n"));
+}
+
+/// Every Map 4 creature & mount shares the `creature` graph interface, skins cleanly in bind pose,
+/// has valid clips & deterministic sampled poses, fits the generation budget, and passes motion rules.
+#[test]
+fn map4_creatures_share_interface_skin_and_pass_motion_rules() {
+    let rules = rules();
+    let mut all = Report::default();
+    for (name, scale, speed) in MAP4_CREATURES {
+        let (model, set) = creature(name);
+        let (_, again) = creature(name);
+        assert_eq!(set.rig.as_deref(), Some(name));
+        let work = set.generation_work();
+        assert!(work <= specula_anim::gen::MAX_SET_WORK / 4, "{name}: generation work {work}");
+        let g = set.graph("creature").unwrap_or_else(|| panic!("{name}: no 'creature' graph"));
+        let kind = |p: &str| g.params[g.param(p).unwrap_or_else(|| panic!("{name}: no param {p}")) as usize].kind.clone();
+        assert_eq!(kind("act"), ParamKind::Enum(["idle", "move", "attack", "special", "death"].map(String::from).to_vec()), "{name}");
+        assert!(matches!(kind("speed"), ParamKind::Float { .. }) && matches!(kind("look"), ParamKind::Float { .. }));
+        assert_eq!((kind("hit"), kind("look_at")), (ParamKind::Trigger, ParamKind::Vec3));
+        for act in ["idle", "move", "attack", "special", "death"] {
+            assert!(g.layers[0].state(act).is_some(), "{name}: no state '{act}'");
+        }
+        assert!(g.layers.iter().any(|l| l.name == "flinch"), "{name}: hits flinch");
+        let s = &set.skeleton;
+        let (mut m, mut sk) = (Vec::new(), Vec::new());
+        s.model_space(&s.rest_pose(), &mut m);
+        s.skin_matrices(&m, &mut sk);
+        for (i, lod) in model.lods.iter().enumerate() {
+            let out = skin_mesh(lod, &sk);
+            let worst = out.positions.iter().zip(&lod.positions).map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0f32, f32::max)).fold(0.0, f32::max);
+            assert!(worst < 1e-5, "{name} LOD{i}: bind pose moves vertices by {worst} m");
+        }
+        let h = model.bounds.size()[1];
+        let mesh = &model.lods[0];
+        for (id, c) in set.clips() {
+            c.validate().unwrap_or_else(|e| panic!("{name}/{}: {e}", c.name));
+            if let Some(seam) = measure::loop_seam(&set, id) {
+                assert!(seam < 1e-5, "{name}/{}: loop seam {seam} m", c.name);
+            }
+            let a = measure::pose_hash(&set, id, 0.01).unwrap();
+            assert_eq!(a, measure::pose_hash(&again, id, 0.01).unwrap(), "{name}/{}: pose sampling not deterministic", c.name);
+            for k in 0..=10 {
+                let t = c.duration * k as f32 / 10.0;
+                for p in &measure::joints_at(&set, id, t) {
+                    assert!(p.iter().all(|v| v.is_finite() && v.abs() < 4.0 * h + 4.0), "{name}/{} at {t}: joint {p:?}", c.name);
+                }
+            }
+            all.checks.extend(checks::check_clip(&set, name, id, &rules, Some(mesh)).checks);
+        }
+        let gr = Graphed { set: &set, graph: g, scale };
+        let act = |a: &str, v: f32| vec![("act".to_string(), Value::Name(a.into())), ("speed".to_string(), Value::Num(v))];
+        for state in ["idle", "move", "attack", "special", "death"] {
+            let r = checks::check_state(gr, name, "creature", state, &act(state, speed), 3.0, &rules, Some(mesh)).unwrap();
+            assert!(r.notes.is_empty(), "{name}.{state}: {:?}", r.notes);
+            all.checks.extend(r.checks);
+        }
+        for (a, b) in [("idle", "move"), ("move", "attack"), ("move", "special"), ("move", "death")] {
+            all.checks.extend(checks::check_transition(gr, name, "creature", &act(a, speed), &act(b, speed), 1.37, &rules, Some(mesh)).checks);
+        }
+    }
+    let failures: Vec<String> = all.failures().map(|c| format!("{} {} {:.2} {} (limit {}) {:?}", c.subject, c.check, c.value, c.unit, c.limit, c.bone)).collect();
+    assert!(failures.is_empty(), "Map 4 creature motion checks failed:\n{}", failures.join("\n"));
 }

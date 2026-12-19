@@ -1,0 +1,37 @@
+{
+  "sound": 1,
+  "name": "siphon_cryo",
+  "notes": "Siphon Monolith hydro-cryo surge: drenched water-siphon sweep condensing into sharp frost harmonic chimes.",
+  "bus": "sfx",
+  "seed": 402,
+  "duration": 0.95,
+  "loudness": -21,
+  "vary": { "pitch": [-1.5, 1.5], "gain_db": [-1.5, 0] },
+  "layers": [
+    {
+      "name": "siphon_surge",
+      "source": { "wave": "noise", "color": "pink" },
+      "env": { "attack": 0.035, "decay": 0.6, "sustain": 0 },
+      "filters": [
+        { "type": "bandpass", "cutoff": { "points": [[0, 620], [0.22, 3100], [0.7, 1500]], "curve": "exp" }, "q": 2.4 }
+      ]
+    },
+    {
+      "name": "cryo_harmonics",
+      "at": 0.02,
+      "gain_db": -4,
+      "source": { "wave": "sine", "freq": { "rand": [1480, 2220] }, "partials": [[1, 1, 0.28], [2.32, 0.5, 0.16], [3.65, 0.28, 0.1]] },
+      "env": { "attack": 0.003, "decay": 0.34, "sustain": 0 },
+      "filters": [ { "type": "lowpass", "cutoff": 6200, "q": 0.7 } ],
+      "repeat": { "count": 5, "interval": 0.052, "jitter": 0.018, "gain_db_step": -1.3, "pitch_jitter": 2.5 }
+    },
+    {
+      "name": "cold_tone",
+      "gain_db": -7,
+      "source": { "wave": "triangle", "freq": { "points": [[0, 392.0], [0.55, 311.13]], "curve": "exp" }, "unison": { "voices": 2, "cents": 12 } },
+      "env": { "attack": 0.02, "decay": 0.62, "sustain": 0 },
+      "filters": [ { "type": "lowpass", "cutoff": 1500, "q": 0.8 } ]
+    }
+  ],
+  "fx": [ { "type": "reverb", "room": 0.5, "damp": 0.35, "mix": 0.24 } ]
+}

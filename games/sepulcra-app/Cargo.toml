@@ -44,8 +44,17 @@ specula-lingua = { workspace = true }
 specula-fabula = { workspace = true }
 
 [dev-dependencies]
-# tests/prop_cells.rs builds the props' meshes to check the cells each one covers.
+# tests/prop_cells.rs and tests/map4_dogfood_e2e.rs exercise procedural modelling, DNA, LookSlots,
+# AssetIR auditing, glTF/OBJ/STL/USDA interchange, Sight turnarounds, Elementa and Via navmeshes.
+specula-asset-ir = { workspace = true }
+specula-elementa = { workspace = true }
+specula-gltf = { workspace = true }
+specula-gustus = { workspace = true }
+specula-interchange = { workspace = true }
 specula-model = { workspace = true }
+specula-sight = { workspace = true }
+specula-studio = { workspace = true }
+specula-via = { workspace = true }
 
 [lints]
 workspace = true

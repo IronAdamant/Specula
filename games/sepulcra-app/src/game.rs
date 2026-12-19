@@ -1467,7 +1467,7 @@ impl Game for SepulcraGame {
                 specula_lingua::Locale::parse(l).map_err(|e| format!("--locale: {}", e.message))?;
                 self.locale_arg = Some(l.clone());
             } else if a == "--map" {
-                let id = it.next().ok_or("--map needs a value (map_1, map_2 or map_3)")?;
+                let id = it.next().ok_or("--map needs a value (map_1, map_2, map_3 or map_4)")?;
                 let content = sepulcra::MapCatalog::load_builtin(id)
                     .ok_or_else(|| format!("unknown --map {id:?} (valid: {})", sepulcra::MapCatalog::map_ids().join(", ")))?;
                 let seed = self.seed_arg.unwrap_or_else(|| self.state.seed());

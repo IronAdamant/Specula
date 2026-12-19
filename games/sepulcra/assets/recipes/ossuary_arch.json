@@ -1,0 +1,46 @@
+{
+  "recipe": 1,
+  "name": "ossuary_arch",
+  "category": "prop",
+  "description": "Map 4 carved ossuary catacomb arch: twin chamfered stone piers spanned by a stepped bone-and-stone lintel arch (2.6 m wide, 0.72 m deep, 3.1 m tall).",
+  "seed": 4201,
+  "budget": { "max_triangles": 1500 },
+  "lods": [0.5, 0.25],
+  "collider": "convex_hull",
+  "smooth_angle": 28,
+  "parts": [
+    { "name": "pier_plinths", "material": "carved_stone", "color": "carved_shadow",
+      "shape": { "op": "box", "size": [0.68, 0.34, 0.72], "bevel": 0.045 },
+      "ops": [
+        { "op": "move", "by": [0.96, 0, 0] },
+        { "op": "mirror", "axis": "x" }
+      ] },
+    { "name": "pier_shafts", "material": "carved_stone",
+      "shape": { "op": "box", "size": [0.54, 2.15, 0.58], "bevel": 0.04 },
+      "ops": [
+        { "op": "move", "by": [0.96, 0.30, 0] },
+        { "op": "mirror", "axis": "x" },
+        { "op": "gradient", "from": "carved_shadow", "to": "carved_highlight", "range": [0, 1] }
+      ] },
+    { "name": "lintel_beam", "material": "carved_stone",
+      "shape": { "op": "box", "size": [2.56, 0.44, 0.64], "bevel": 0.045 },
+      "ops": [
+        { "op": "move", "by": [0, 2.38, 0] },
+        { "op": "gradient", "from": "carved_stone", "to": "carved_highlight", "range": [0, 1] }
+      ] },
+    { "name": "bone_keystone", "material": "bone",
+      "shape": { "op": "box", "size": [0.46, 0.56, 0.72], "bevel": 0.04 },
+      "ops": [
+        { "op": "move", "by": [0, 2.34, 0] },
+        { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] }
+      ] },
+    { "name": "bone_ribs", "material": "bone",
+      "shape": { "op": "box", "size": [0.14, 0.52, 0.68], "bevel": 0.014 },
+      "ops": [
+        { "op": "move", "by": [0.48, 2.34, 0] },
+        { "op": "array", "count": 2, "offset": [0.36, 0, 0] },
+        { "op": "mirror", "axis": "x" }
+      ] }
+  ],
+  "finish": [ { "op": "ground_shade", "amount": 0.25, "height": 0.4 } ]
+}
