@@ -356,6 +356,7 @@ mod tests {
             ("crates/specula-effectus/src/fontes.rs", "R8-blocked-downloads-ALTERNATIVES.md", "the same"),
             ("crates/specula-effectus/src/fontes.rs", "X1-grammar-test.md", "the same"),
             ("crates/specula-effectus/src/fontes.rs", "X1-grammar-test.md.verify.md", "the same"),
+            ("tools/tabula/src/forma_board.rs", "LICENSE-MPFB-ASSETS-CC0.md", "an external reference licence filename asserted in generated header text; no file in this repository"),
         ];
         // (source, quoted text, the listed path it is): a file named without its folder.
         const IS: &[(&str, &str, &str)] = &[
