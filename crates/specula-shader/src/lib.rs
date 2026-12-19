@@ -64,9 +64,9 @@ pub fn compile_source(
     let tokens = lex::lex(file, src)?;
     let ast = parse::parse(file, &tokens)?;
     let custom_kind = custom::detect_custom_shader(&ast)?;
-    let expanded = custom::expand_custom_shader(ast)?;
-    let (resolved, active_features) = resolve::resolve_module(expanded, &opts.features, loader)?;
-    let mut ir = check::check_module(resolved, active_features)?;
+    let (resolved, active_features) = resolve::resolve_module(ast, &opts.features, loader)?;
+    let expanded = custom::expand_custom_shader(resolved)?;
+    let mut ir = check::check_module(expanded, active_features)?;
     ir.custom_kind = custom_kind;
     let reflection = ir.reflection();
     let spirv = spirv::emit_spirv(&ir)?;

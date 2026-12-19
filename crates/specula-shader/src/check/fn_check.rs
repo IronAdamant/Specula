@@ -2,7 +2,7 @@
 
 use super::builtins::check_binary;
 use super::lvalue::{assign_to_bin, bin_to_assign};
-use super::{err, CheckEnv};
+use super::{err, CheckEnv, MAX_ARRAY_LEN};
 use crate::ast::*;
 use crate::diag::{ErrorCode, ShaderError};
 use crate::ir::*;
@@ -492,6 +492,16 @@ impl<'a, 'e> FnChecker<'a, 'e> {
             }
             TypeExprKind::Array { elem, len } => {
                 let inner = self.resolve_type_shared(elem)?;
+                if matches!(
+                    inner,
+                    Ty::Void | Ty::Sampler2d | Ty::Sampler2dArrayShadow | Ty::Sampler2dArray | Ty::RuntimeArray { .. }
+                ) {
+                    return Err(err(
+                        ErrorCode::TypeMismatch,
+                        &te.span,
+                        format!("invalid array element type `{inner}`"),
+                    ));
+                }
                 let Some(len_expr) = len else {
                     return Err(err(ErrorCode::TypeMismatch, &te.span, "unsized array `[T]` is not allowed here"));
                 };
@@ -504,6 +514,13 @@ impl<'a, 'e> FnChecker<'a, 'e> {
                     IrExprKind::Const(IrConstVal::U32(v)) if v > 0 => v,
                     _ => return Err(err(ErrorCode::TypeMismatch, &len_expr.span, "array length must be a positive constant integer")),
                 };
+                if n > MAX_ARRAY_LEN {
+                    return Err(err(
+                        ErrorCode::LimitExceeded,
+                        &len_expr.span,
+                        format!("array length {n} exceeds limit ({MAX_ARRAY_LEN})"),
+                    ));
+                }
                 Ok(Ty::Array { elem: Box::new(inner), len: n })
             }
         }

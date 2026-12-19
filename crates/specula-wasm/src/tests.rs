@@ -1261,3 +1261,248 @@ fn wasm_module_call_accounts_for_dealloc_fuel() {
         "dealloc fuel must be accounted in WasmCallOutcome::fuel_used"
     );
 }
+
+#[test]
+fn validate_caps_operand_stack_depth() {
+    let mut b = WasmBuilder::new();
+    let t = b.add_type(&[], &[]);
+    let mut c = Code::new();
+    for _ in 0..70_000 {
+        c = c.i32_const(0);
+    }
+    for _ in 0..70_000 {
+        c = c.op(0x1A); // drop
+    }
+    b.add_func(t, vec![], c.finish());
+    let err = Module::from_bytes(&b.finish()).unwrap_err();
+    assert_eq!(err.code, "limit_exceeded", "{err}");
+    assert!(err.message.contains("operand stack"), "{err}");
+}
+
+#[test]
+fn validate_caps_cumulative_work_budget() {
+    // 500-result block repeated with br_if exercises O(br_if * arity) work budget.
+    let mut b = WasmBuilder::new();
+    let t_void = b.add_type(&[], &[]);
+    let wide = vec![ValType::I32; 500];
+    let t_wide = b.add_type(&[], &wide);
+    let mut c = Code::new().op(0x02).u32(t_wide); // block (type t_wide)
+    for _ in 0..500 {
+        c = c.i32_const(0);
+    }
+    for _ in 0..5_000 {
+        c = c.i32_const(0).op(0x0D).u32(0); // br_if 0 (pops+pushes 500 values each = 1000 steps)
+    }
+    c = c.end();
+    for _ in 0..500 {
+        c = c.op(0x1A); // drop
+    }
+    b.add_func(t_void, vec![], c.finish());
+    let err = Module::from_bytes(&b.finish()).unwrap_err();
+    assert_eq!(err.code, "limit_exceeded", "{err}");
+    assert!(err.message.contains("work budget"), "{err}");
+}
+
+#[test]
+fn validate_br_table_dedup_handles_large_table_fast_and_checks_mismatches() {
+    let mut b = WasmBuilder::new();
+    let t_void = b.add_type(&[], &[]);
+    let wide = vec![ValType::I32; 500];
+    let t_wide = b.add_type(&[], &wide);
+    let mut c = Code::new().op(0x02).u32(t_wide);
+    for _ in 0..500 {
+        c = c.i32_const(1);
+    }
+    c = c.i32_const(0).op(0x0E).u32(8_000); // br_table with 8000 identical targets to depth 0
+    for _ in 0..8_000 {
+        c = c.u32(0);
+    }
+    c = c.u32(0).end();
+    for _ in 0..500 {
+        c = c.op(0x1A);
+    }
+    b.add_func(t_void, vec![], c.finish());
+    Module::from_bytes(&b.finish()).expect("deduplicated br_table must validate quickly within work budget");
+
+    // Mismatched target depth must still be rejected.
+    let mut bad = WasmBuilder::new();
+    let t_v = bad.add_type(&[], &[]);
+    let c2 = Code::new()
+        .op(0x02)
+        .op(0x7F) // block (result i32)
+        .i32_const(1)
+        .i32_const(0)
+        .op(0x0E)
+        .u32(1)
+        .u32(1) // outer function label () != (i32)
+        .u32(0)
+        .end()
+        .op(0x1A);
+    bad.add_func(t_v, vec![], c2.finish());
+    let err = Module::from_bytes(&bad.finish()).unwrap_err();
+    assert_eq!(err.code, "type_mismatch", "{err}");
+}
+
+#[test]
+fn decode_enforces_module_wide_locals_cap() {
+    let mut b = WasmBuilder::new();
+    let t = b.add_type(&[], &[]);
+    // 257 functions * 4096 locals = 1,052,672 > MAX_MODULE_LOCALS (1,048,576).
+    for _ in 0..257 {
+        b.add_func(t, vec![(4096, ValType::I32)], Code::new().finish());
+    }
+    let err = Module::from_bytes(&b.finish()).unwrap_err();
+    assert_eq!(err.code, "limit_exceeded", "{err}");
+    assert!(err.message.contains("module locals"), "{err}");
+}
+
+#[test]
+fn memory_grow_charges_proportional_fuel() {
+    let mut b = WasmBuilder::new();
+    let t = b.add_type(&[ValType::I32], &[ValType::I32]);
+    b.add_memory(1, Some(16));
+    let f = b.add_func(t, vec![], Code::new().op(0x20).u32(0).op(0x40).op(0x00).finish());
+    b.export_func("grow", f);
+    let m = Arc::new(Module::from_bytes(&b.finish()).unwrap());
+    let mut inst = Instance::instantiate(m, ExecConfig::default(), &HostImports::default()).unwrap();
+
+    // Growing by 2 pages must charge 2 * (65536 / 64) = 2048 fuel; 1000 fuel must trap OutOfFuel.
+    let err = inst.call_export("grow", &[Val::I32(2)], 1000, &mut NoHost).unwrap_err();
+    assert_eq!(err, Trap::OutOfFuel);
+
+    // With sufficient fuel, growth succeeds and fuel_used >= 2048.
+    let res = inst.call_export("grow", &[Val::I32(2)], 5000, &mut NoHost).unwrap();
+    assert_eq!(res[0].as_i32(), Some(1));
+    assert!(inst.fuel_used() >= 2 * (crate::PAGE_SIZE / 64) as u64, "used {}", inst.fuel_used());
+}
+
+#[test]
+fn bridge_dealloc_fuel_capped_by_caller_budget() {
+    let mut b = WasmBuilder::new();
+    let t_req = b.add_type(&[ValType::I32, ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]);
+    let t_reply = b.add_type(&[ValType::I32, ValType::I32], &[]);
+    let t_ver = b.add_type(&[], &[ValType::I32]);
+    let t_alloc = b.add_type(&[ValType::I32], &[ValType::I32]);
+    let t_call = b.add_type(&[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]);
+    let _ = b.import_func("specula", "host_request", t_req);
+    let _ = b.import_func("specula", "host_reply", t_reply);
+    b.add_memory(1, Some(2));
+    let f_ver = b.add_func(t_ver, vec![], Code::new().i32_const(specula_sdk::abi::ABI_VERSION as i32).finish());
+    let f_alloc = b.add_func(t_alloc, vec![], Code::new().i32_const(1024).finish());
+    // Hostile dealloc: infinite loop.
+    let f_dealloc = b.add_func(t_reply, vec![], Code::new().op(0x03).op(0x40).op(0x0C).u32(0).end().finish());
+    let f_call = b.add_func(t_call, vec![], Code::new().i32_const(0).finish());
+    b.export_memory("memory", 0);
+    b.export_func("specula_wasm_abi_version", f_ver);
+    b.export_func("specula_wasm_alloc", f_alloc);
+    b.export_func("specula_wasm_dealloc", f_dealloc);
+    b.export_func("specula_wasm_call", f_call);
+
+    let mut wm = WasmModule::from_bytes(&b.finish()).unwrap();
+    let mut engine = MockEngine::new();
+    let input = SdkValue::map().with("k", 1i64);
+    let out = wm.call(entry::TICK, &input, &mut engine, Some(50));
+    assert_eq!(out.trap, Some(Trap::OutOfFuel));
+    assert!(out.fuel_used <= 50, "dealloc exceeded caller fuel budget: {}", out.fuel_used);
+}
+
+#[test]
+fn bridge_host_request_validates_out_ptrs_before_handler() {
+    let mut b = WasmBuilder::new();
+    let t_req = b.add_type(&[ValType::I32, ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]);
+    let t_reply = b.add_type(&[ValType::I32, ValType::I32], &[]);
+    let t_ver = b.add_type(&[], &[ValType::I32]);
+    let t_alloc = b.add_type(&[ValType::I32], &[ValType::I32]);
+    let t_call = b.add_type(&[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]);
+    let imp_req = b.import_func("specula", "host_request", t_req);
+    let _ = b.import_func("specula", "host_reply", t_reply);
+    b.add_memory(1, Some(1));
+    let f_ver = b.add_func(t_ver, vec![], Code::new().i32_const(specula_sdk::abi::ABI_VERSION as i32).finish());
+    let f_alloc = b.add_func(t_alloc, vec![], Code::new().i32_const(1024).finish());
+    let f_dealloc = b.add_func(t_reply, vec![], Code::new().finish());
+    // Call host_request(0, 0, out_ptr=0xFFFF_FFFE, out_len=64) -> OOB out_ptr!
+    let f_call = b.add_func(
+        t_call,
+        vec![],
+        Code::new()
+            .i32_const(0)
+            .i32_const(0)
+            .i32_const(-2)
+            .i32_const(64)
+            .op(0x10)
+            .u32(imp_req)
+            .finish(),
+    );
+    b.export_memory("memory", 0);
+    b.export_func("specula_wasm_abi_version", f_ver);
+    b.export_func("specula_wasm_alloc", f_alloc);
+    b.export_func("specula_wasm_dealloc", f_dealloc);
+    b.export_func("specula_wasm_call", f_call);
+
+    struct CountingHandler(usize);
+    impl WasmHandler for CountingHandler {
+        fn request(&mut self, _req: &SdkValue) -> Result<SdkValue, SdkValue> {
+            self.0 += 1;
+            Ok(SdkValue::Null)
+        }
+    }
+    let mut wm = WasmModule::from_bytes(&b.finish()).unwrap();
+    let mut handler = CountingHandler(0);
+    let out = wm.call(entry::TICK, &SdkValue::Null, &mut handler, None);
+    assert_eq!(out.trap, Some(Trap::MemoryOutOfBounds));
+    assert_eq!(handler.0, 0, "handler must NOT be invoked when out_ptr/out_len is OOB");
+}
+
+#[test]
+fn bridge_reset_matches_load_abi_version_semantics() {
+    // Module whose specula_wasm_abi_version stores a sentinel 0xCAFE_BABE at memory[0]
+    // and specula_wasm_call returns 0 (OK) only if memory[0] == 0xCAFE_BABE.
+    let mut b = WasmBuilder::new();
+    let t_req = b.add_type(&[ValType::I32, ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]);
+    let t_reply = b.add_type(&[ValType::I32, ValType::I32], &[]);
+    let t_ver = b.add_type(&[], &[ValType::I32]);
+    let t_alloc = b.add_type(&[ValType::I32], &[ValType::I32]);
+    let t_call = b.add_type(&[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]);
+    let _ = b.import_func("specula", "host_request", t_req);
+    let _ = b.import_func("specula", "host_reply", t_reply);
+    b.add_memory(1, Some(1));
+    let f_ver = b.add_func(
+        t_ver,
+        vec![],
+        Code::new()
+            .i32_const(0)
+            .i32_const(0x1234_5678)
+            .op(0x36)
+            .memarg(2, 0) // i32.store
+            .i32_const(specula_sdk::abi::ABI_VERSION as i32)
+            .finish(),
+    );
+    let f_alloc = b.add_func(t_alloc, vec![], Code::new().i32_const(1024).finish());
+    let f_dealloc = b.add_func(t_reply, vec![], Code::new().finish());
+    // Returns 0 if mem[0] == 0x1234_5678 else 1.
+    let f_call = b.add_func(
+        t_call,
+        vec![],
+        Code::new()
+            .i32_const(0)
+            .op(0x28)
+            .memarg(2, 0) // i32.load
+            .i32_const(0x1234_5678)
+            .op(0x47) // i32.ne
+            .finish(),
+    );
+    b.export_memory("memory", 0);
+    b.export_func("specula_wasm_abi_version", f_ver);
+    b.export_func("specula_wasm_alloc", f_alloc);
+    b.export_func("specula_wasm_dealloc", f_dealloc);
+    b.export_func("specula_wasm_call", f_call);
+
+    let mut wm = WasmModule::from_bytes(&b.finish()).unwrap();
+    let mut engine = MockEngine::new();
+    assert!(wm.call(entry::TICK, &SdkValue::Null, &mut engine, None).ok());
+    wm.reset().unwrap();
+    assert!(
+        wm.call(entry::TICK, &SdkValue::Null, &mut engine, None).ok(),
+        "reset() must run abi_version just like load()"
+    );
+}

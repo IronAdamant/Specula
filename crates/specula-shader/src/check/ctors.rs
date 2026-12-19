@@ -27,19 +27,19 @@ pub(crate) fn check_vec_ctor(target: Ty, mut args: Vec<IrExpr>, span: &Span) -> 
         return Err(err(ErrorCode::TypeMismatch, span, format!("cannot construct `{target}` from `{}`", a.ty)));
     }
 
-    let mut total = 0u8;
+    let mut total = 0usize;
     let mut all_const = true;
     for a in &args {
         match a.ty {
-            Ty::Scalar(s) if s == scalar => total += 1,
-            Ty::Vec { scalar: s, len: l } if s == scalar => total += l,
+            Ty::Scalar(s) if s == scalar => total = total.saturating_add(1),
+            Ty::Vec { scalar: s, len: l } if s == scalar => total = total.saturating_add(l as usize),
             _ => return Err(err(ErrorCode::TypeMismatch, span, format!("invalid component `{}` for `{target}`", a.ty))),
         }
         if !matches!(a.kind, IrExprKind::Const(_)) {
             all_const = false;
         }
     }
-    if total != len {
+    if total != len as usize {
         return Err(err(ErrorCode::TypeMismatch, span, format!("`{target}` expects {len} components, got {total}")));
     }
     if all_const {

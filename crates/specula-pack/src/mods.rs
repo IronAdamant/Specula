@@ -692,6 +692,13 @@ pub fn inspect_mod_reader(reader: &PackReader) -> Result<ModManifest, PackError>
             max: MAX_MOD_MANIFEST_BYTES as u64,
         });
     }
+    if manifest_entry.packed_len > MAX_MOD_MANIFEST_BYTES as u64 {
+        return Err(PackError::EntryTooLarge {
+            path: MOD_MANIFEST_PATH.to_owned(),
+            raw_len: manifest_entry.packed_len,
+            max: MAX_MOD_MANIFEST_BYTES as u64,
+        });
+    }
     let text = reader.read_text(MOD_MANIFEST_PATH)?;
     let manifest = ModManifest::parse(&text)?;
     if manifest.kind != ModKind::Data {
@@ -709,6 +716,15 @@ pub fn inspect_mod_reader(reader: &PackReader) -> Result<ModManifest, PackError>
 }
 
 fn check_output_pack_path(dir: &Path, out_spak: &Path) -> Result<(), PackError> {
+    if out_spak
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(PackError::InvalidPath {
+            path: out_spak.display().to_string(),
+            reason: "output .spak path must not contain '..' parent directory components".into(),
+        });
+    }
     if let Ok(meta) = fs::symlink_metadata(out_spak) {
         if is_reparse_or_symlink(&meta) {
             return Err(PackError::InvalidPath {
@@ -735,8 +751,9 @@ fn check_output_pack_path(dir: &Path, out_spak: &Path) -> Result<(), PackError> 
                         ),
                     });
                 }
-                first_existing = Some(probe);
-                break;
+                if first_existing.is_none() {
+                    first_existing = Some(probe);
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(PackError::io(Some(probe), e)),

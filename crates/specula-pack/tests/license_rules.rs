@@ -145,3 +145,25 @@ fn rejects_malformed_manifest_schemas() {
     let err = LicenseManifest::parse(traversal).expect_err("traversal in manifest");
     assert!(matches!(err, PackError::InvalidPath { .. }));
 }
+
+#[test]
+fn detects_duplicate_prefix_rules_differing_only_by_trailing_slash() {
+    let dir = TempDir::new("dup_prefix_slash");
+    dir.write("assets/hero.json", b"{}");
+
+    let dup_manifest = r#"{
+      "format": "specula.licenses.v1",
+      "entries": [
+        { "prefix": "assets", "spdx": "MIT", "author": "A", "source": "a", "generated_by_engine": false },
+        { "prefix": "assets/", "spdx": "Apache-2.0", "author": "B", "source": "b", "generated_by_engine": false }
+      ]
+    }"#;
+    let manifest = LicenseManifest::parse(dup_manifest).expect("valid JSON");
+    let err = verify_licenses(dir.path(), &manifest).expect_err("duplicate prefix must fail");
+    let audit = err.license_audit().expect("audit");
+    assert!(
+        audit.invalid.iter().any(|i| i.kind == LicenseIssueKind::DuplicateMatcher),
+        "expected DuplicateMatcher for 'assets' vs 'assets/', got {:?}",
+        audit.invalid
+    );
+}

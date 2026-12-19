@@ -196,11 +196,21 @@ pub struct StructLayout {
     pub has_runtime_array: bool,
 }
 
-pub const fn align_up(offset: u32, align: u32) -> u32 {
+pub const fn checked_align_up(offset: u32, align: u32) -> Option<u32> {
     if align <= 1 {
-        offset
+        Some(offset)
     } else {
-        (offset + align - 1) & !(align - 1)
+        match offset.checked_add(align - 1) {
+            Some(v) => Some(v & !(align - 1)),
+            None => None,
+        }
+    }
+}
+
+pub const fn align_up(offset: u32, align: u32) -> u32 {
+    match checked_align_up(offset, align) {
+        Some(v) => v,
+        None => !(align - 1),
     }
 }
 
@@ -229,15 +239,20 @@ pub fn std430_ty_layout(ty: &Ty, structs: &BTreeMap<u32, StructLayout>) -> Resul
             if inner.size == 0 {
                 return Err("nested runtime array is invalid in std430".into());
             }
-            let stride = align_up(inner.size, inner.align);
-            LayoutInfo { size: stride.saturating_mul(*len), align: inner.align, stride, matrix_stride: 0 }
+            let stride = checked_align_up(inner.size, inner.align)
+                .ok_or_else(|| "std430 array stride overflow".to_owned())?;
+            let size = stride
+                .checked_mul(*len)
+                .ok_or_else(|| "std430 array byte size overflow".to_owned())?;
+            LayoutInfo { size, align: inner.align, stride, matrix_stride: 0 }
         }
         Ty::RuntimeArray { elem } => {
             let inner = std430_ty_layout(elem, structs)?;
             if inner.size == 0 {
                 return Err("runtime array of unsized element is invalid".into());
             }
-            let stride = align_up(inner.size, inner.align);
+            let stride = checked_align_up(inner.size, inner.align)
+                .ok_or_else(|| "std430 runtime array stride overflow".to_owned())?;
             LayoutInfo { size: 0, align: inner.align, stride, matrix_stride: 0 }
         }
         Ty::Struct(id) => {
@@ -269,12 +284,20 @@ pub fn std430_struct_layout(fields: &[Ty], structs: &BTreeMap<u32, StructLayout>
             has_runtime_array = true;
         }
         let info = std430_ty_layout(fty, structs)?;
-        offset = align_up(offset, info.align);
+        offset = checked_align_up(offset, info.align)
+            .ok_or_else(|| "std430 struct field offset overflow".to_owned())?;
         field_offsets.push(offset);
         max_align = max_align.max(info.align);
-        offset = offset.saturating_add(info.size);
+        offset = offset
+            .checked_add(info.size)
+            .ok_or_else(|| "std430 struct byte size overflow".to_owned())?;
     }
-    let size = if has_runtime_array { offset } else { align_up(offset, max_align) };
+    let size = if has_runtime_array {
+        offset
+    } else {
+        checked_align_up(offset, max_align)
+            .ok_or_else(|| "std430 struct aligned size overflow".to_owned())?
+    };
     Ok(StructLayout { size, align: max_align, field_offsets, has_runtime_array })
 }
 

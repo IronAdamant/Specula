@@ -6,7 +6,7 @@ use crate::ir::{
     IrAtomicOp, IrBuiltin, IrConstInit, IrConstVal, IrExpr, IrExprKind, IrField, IrFunction,
     IrModule, IrStmt,
 };
-use crate::types::{Scalar, StructLayout, Ty, align_up};
+use crate::types::{Scalar, StructLayout, Ty, checked_align_up};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -171,11 +171,11 @@ fn metal_ty_metrics(
     ty: &Ty,
     packed_vec3: bool,
     struct_sizes: &std::collections::BTreeMap<u32, (u32, u32)>,
-) -> (u32, u32) {
+) -> Result<(u32, u32), ShaderError> {
     if packed_vec3 {
-        return (12, 16);
+        return Ok((12, 16));
     }
-    match ty {
+    Ok(match ty {
         Ty::Scalar(_) => (4, 4),
         Ty::Vec { len: 2, .. } => (8, 8),
         Ty::Vec { len: 3 | 4, .. } => (16, 16),
@@ -185,17 +185,21 @@ fn metal_ty_metrics(
         }
         Ty::BufferPtr(_) => (8, 8),
         Ty::Array { elem, len } => {
-            let (es, ea) = metal_ty_metrics(elem, false, struct_sizes);
-            let stride = align_up(es, ea);
-            (stride * *len, ea)
+            let (es, ea) = metal_ty_metrics(elem, false, struct_sizes)?;
+            let stride = checked_align_up(es, ea)
+                .ok_or_else(|| msl_err("Metal array element stride overflow"))?;
+            let size = stride
+                .checked_mul(*len)
+                .ok_or_else(|| msl_err("Metal array byte size overflow"))?;
+            (size, ea)
         }
         Ty::RuntimeArray { elem } => {
-            let (_, ea) = metal_ty_metrics(elem, false, struct_sizes);
+            let (_, ea) = metal_ty_metrics(elem, false, struct_sizes)?;
             (0, ea)
         }
         Ty::Struct(sid) => struct_sizes.get(sid).copied().unwrap_or((4, 4)),
         _ => (4, 4),
-    }
+    })
 }
 
 fn emit_laid_out_fields(
@@ -219,8 +223,9 @@ fn emit_laid_out_fields(
                 set.insert(i as u32);
             }
         }
-        let (sz, al) = metal_ty_metrics(&f.ty, packed, struct_sizes);
-        cursor = align_up(cursor, al);
+        let (sz, al) = metal_ty_metrics(&f.ty, packed, struct_sizes)?;
+        cursor = checked_align_up(cursor, al)
+            .ok_or_else(|| msl_err("Metal struct field offset overflow"))?;
         max_align = max_align.max(al);
         if allow_pad && layout.is_some() && f.offset > cursor {
             let gap = f.offset - cursor;
@@ -242,18 +247,58 @@ fn emit_laid_out_fields(
         } else {
             writeln!(out, "    {} {};", msl_ty(ir, &f.ty)?, safe_ident(&f.name)).ok();
         }
-        cursor = cursor.saturating_add(sz);
+        cursor = cursor
+            .checked_add(sz)
+            .ok_or_else(|| msl_err("Metal struct byte size overflow"))?;
     }
     if allow_pad {
         if let Some(sl) = layout {
-            if !sl.has_runtime_array && align_up(cursor, max_align) < sl.size {
+            let aligned = checked_align_up(cursor, max_align)
+                .ok_or_else(|| msl_err("Metal struct tail alignment overflow"))?;
+            if !sl.has_runtime_array && aligned < sl.size {
                 let gap = sl.size - cursor;
                 writeln!(out, "    uchar _pad_tail[{gap}];").ok();
                 cursor = sl.size;
             }
         }
     }
-    Ok((align_up(cursor, max_align), max_align))
+    let total = checked_align_up(cursor, max_align)
+        .ok_or_else(|| msl_err("Metal struct total size overflow"))?;
+    Ok((total, max_align))
+}
+
+fn collect_struct_deps(ty: &Ty, deps: &mut Vec<usize>) {
+    match ty {
+        Ty::Struct(sid) => deps.push(*sid as usize),
+        Ty::Array { elem, .. } | Ty::RuntimeArray { elem } => collect_struct_deps(elem, deps),
+        _ => {}
+    }
+}
+
+fn topo_struct_order(ir: &IrModule) -> Vec<usize> {
+    fn visit(idx: usize, ir: &IrModule, state: &mut [u8], order: &mut Vec<usize>) {
+        if state[idx] != 0 {
+            return;
+        }
+        state[idx] = 1;
+        let mut deps = Vec::new();
+        for f in &ir.structs[idx].fields {
+            collect_struct_deps(&f.ty, &mut deps);
+        }
+        for d in deps {
+            if d < ir.structs.len() {
+                visit(d, ir, state, order);
+            }
+        }
+        state[idx] = 2;
+        order.push(idx);
+    }
+    let mut state = vec![0u8; ir.structs.len()];
+    let mut order = Vec::with_capacity(ir.structs.len());
+    for i in 0..ir.structs.len() {
+        visit(i, ir, &mut state, &mut order);
+    }
+    order
 }
 
 fn collect_const_deps(expr: &IrExpr, deps: &mut Vec<usize>) {
@@ -476,6 +521,7 @@ pub fn emit_msl(ir: &IrModule) -> Result<String, ShaderError> {
     }
     let fn_needs_ctx = compute_fn_needs_ctx(ir);
     let has_ctx = fn_needs_ctx.iter().any(|&b| b)
+        || ir.stage == StageKind::Vertex
         || !ir.inputs.is_empty()
         || !ir.outputs.is_empty()
         || ir.push.is_some()
@@ -486,7 +532,8 @@ pub fn emit_msl(ir: &IrModule) -> Result<String, ShaderError> {
     let mut struct_sizes = std::collections::BTreeMap::new();
     let mut struct_defs_out = String::new();
 
-    for (sid, s) in ir.structs.iter().enumerate() {
+    for sid in topo_struct_order(ir) {
+        let s = &ir.structs[sid];
         writeln!(struct_defs_out, "struct {} {{", safe_ident(&s.name)).ok();
         let mut local_packed = BTreeSet::new();
         let (sz, al) = emit_laid_out_fields(
@@ -567,6 +614,15 @@ pub fn emit_msl(ir: &IrModule) -> Result<String, ShaderError> {
         writeln!(out, "    sampler shadow_sampler [[id(1)]];").ok();
         writeln!(out, "    array<texture2d<float>, 4096> textures [[id(2)]];").ok();
         writeln!(out, "    array<sampler, 4096> samplers [[id(4098)]];").ok();
+        let mut next_desc_id = 8194u32;
+        for b in &ir.bindings {
+            if b.ty == Ty::Sampler2d {
+                let name = safe_ident(&b.name);
+                writeln!(out, "    texture2d<float> {name}_tex [[id({next_desc_id})]];").ok();
+                writeln!(out, "    sampler {name}_samp [[id({})]];", next_desc_id + 1).ok();
+                next_desc_id += 2;
+            }
+        }
         writeln!(out, "}};").ok();
         writeln!(out).ok();
     }
@@ -846,11 +902,19 @@ fn emit_stmts(
                         let rhs = emit_expr_raw(ctx, f, value)?;
                         let vec_ty = msl_ty(ctx.ir, &base.ty)?;
                         let sw = swizzle_str(indices);
-                        writeln!(
-                            out,
-                            "{pad}{{ auto& _pv = {base_lv}; {vec_ty} _tmp = {vec_ty}(_pv); _tmp.{sw} {op_s} {rhs}; _pv = _tmp; }}"
-                        )
-                        .ok();
+                        if *op == AssignOp::Rem && target.ty.is_float_or_fvec() {
+                            writeln!(
+                                out,
+                                "{pad}{{ auto& _pv = {base_lv}; {vec_ty} _tmp = {vec_ty}(_pv); _tmp.{sw} = fmod(_tmp.{sw}, {rhs}); _pv = _tmp; }}"
+                            )
+                            .ok();
+                        } else {
+                            writeln!(
+                                out,
+                                "{pad}{{ auto& _pv = {base_lv}; {vec_ty} _tmp = {vec_ty}(_pv); _tmp.{sw} {op_s} {rhs}; _pv = _tmp; }}"
+                            )
+                            .ok();
+                        }
                         continue;
                     }
                 }
@@ -858,16 +922,28 @@ fn emit_stmts(
                     let lhs = emit_lvalue_raw(ctx, f, target)?;
                     let rhs = emit_expr_raw(ctx, f, value)?;
                     let vec_ty = msl_ty(ctx.ir, &target.ty)?;
-                    writeln!(
-                        out,
-                        "{pad}{{ auto& _pv = {lhs}; {vec_ty} _tmp = {vec_ty}(_pv); _tmp {op_s} {rhs}; _pv = _tmp; }}"
-                    )
-                    .ok();
+                    if *op == AssignOp::Rem && target.ty.is_float_or_fvec() {
+                        writeln!(
+                            out,
+                            "{pad}{{ auto& _pv = {lhs}; {vec_ty} _tmp = {vec_ty}(_pv); _tmp = fmod(_tmp, {rhs}); _pv = _tmp; }}"
+                        )
+                        .ok();
+                    } else {
+                        writeln!(
+                            out,
+                            "{pad}{{ auto& _pv = {lhs}; {vec_ty} _tmp = {vec_ty}(_pv); _tmp {op_s} {rhs}; _pv = _tmp; }}"
+                        )
+                        .ok();
+                    }
                     continue;
                 }
                 let lhs = emit_lvalue_raw(ctx, f, target)?;
                 let rhs = emit_expr_raw(ctx, f, value)?;
-                writeln!(out, "{pad}{lhs} {op_s} {rhs};").ok();
+                if *op == AssignOp::Rem && target.ty.is_float_or_fvec() {
+                    writeln!(out, "{pad}{{ auto& _lv = {lhs}; _lv = fmod(_lv, {rhs}); }}").ok();
+                } else {
+                    writeln!(out, "{pad}{lhs} {op_s} {rhs};").ok();
+                }
             }
             IrStmt::Expr(e) => {
                 let s = emit_expr_raw(ctx, f, e)?;
@@ -1059,6 +1135,10 @@ fn emit_expr_raw(
             let b = &ir.bindings[*bi as usize];
             match b.ty {
                 Ty::Sampler2dArrayShadow => "_SpeculaShadowMap{ _ctx.desc.shadow_map, _ctx.desc.shadow_sampler }".into(),
+                Ty::Sampler2d => {
+                    let name = safe_ident(&b.name);
+                    format!("_SpeculaSampled2D{{ _ctx.desc.{name}_tex, _ctx.desc.{name}_samp }}")
+                }
                 _ => safe_ident(&b.name),
             }
         }
@@ -1078,18 +1158,25 @@ fn emit_expr_raw(
         IrExprKind::Binary { op, lhs, rhs } => {
             let ls = emit_expr_raw(ctx, f, lhs)?;
             let rs = emit_expr_raw(ctx, f, rhs)?;
+            if *op == BinOp::Rem && lhs.ty.is_float_or_fvec() {
+                return Ok(format!("fmod({ls}, {rs})"));
+            }
             if matches!(op, BinOp::Eq | BinOp::Ne) && matches!(lhs.ty, Ty::Vec { .. } | Ty::Mat { .. }) {
                 if let Ty::Mat { cols, .. } = lhs.ty {
+                    let mty = msl_ty(ir, &lhs.ty)?;
                     let mut checks = Vec::with_capacity(cols as usize);
                     for c in 0..cols {
                         if *op == BinOp::Eq {
-                            checks.push(format!("all(({ls})[{c}] == ({rs})[{c}])"));
+                            checks.push(format!("all(_a[{c}] == _b[{c}])"));
                         } else {
-                            checks.push(format!("any(({ls})[{c}] != ({rs})[{c}])"));
+                            checks.push(format!("any(_a[{c}] != _b[{c}])"));
                         }
                     }
                     let joiner = if *op == BinOp::Eq { " && " } else { " || " };
-                    return Ok(format!("({})", checks.join(joiner)));
+                    return Ok(format!(
+                        "([&]() {{ {mty} _a = ({ls}); {mty} _b = ({rs}); return ({}); }}())",
+                        checks.join(joiner)
+                    ));
                 }
                 let red = if *op == BinOp::Eq { "all" } else { "any" };
                 let cmp = if *op == BinOp::Eq { "==" } else { "!=" };
@@ -1129,12 +1216,14 @@ fn emit_expr_raw(
             if matches!(ty, Ty::Mat { .. }) && args.len() == 1 && matches!(args[0].ty, Ty::Mat { .. }) {
                 if let (Ty::Mat { cols: tc, rows: tr }, Ty::Mat { cols: sc, rows: sr }) = (ty, &args[0].ty) {
                     let s = &parts[0];
+                    let src_ty = msl_ty(ir, &args[0].ty)?;
+                    let dst_ty = msl_ty(ir, ty)?;
                     let mut cols_s = Vec::with_capacity(*tc as usize);
                     for c in 0..*tc {
                         let mut rows_s = Vec::with_capacity(*tr as usize);
                         for r in 0..*tr {
                             if c < *sc && r < *sr {
-                                rows_s.push(format!("({s})[{c}][{r}]"));
+                                rows_s.push(format!("_m[{c}][{r}]"));
                             } else if c == r {
                                 rows_s.push("1.0f".to_owned());
                             } else {
@@ -1143,7 +1232,10 @@ fn emit_expr_raw(
                         }
                         cols_s.push(format!("float{tr}({})", rows_s.join(", ")));
                     }
-                    return Ok(format!("{}({})", msl_ty(ir, ty)?, cols_s.join(", ")));
+                    return Ok(format!(
+                        "([&]() {{ {src_ty} _m = ({s}); return {dst_ty}({}); }}())",
+                        cols_s.join(", ")
+                    ));
                 }
             }
             format!("{}({})", msl_ty(ir, ty)?, parts.join(", "))
@@ -1203,7 +1295,7 @@ fn emit_expr_raw(
             let is = emit_expr_raw(ctx, f, index)?;
             if base.ty == Ty::Sampler2dArray {
                 return Ok(format!(
-                    "_SpeculaSampled2D{{ _ctx.desc.textures[{is}], _ctx.desc.samplers[{is}] }}"
+                    "([&]() {{ auto _idx = ({is}); return _SpeculaSampled2D{{ _ctx.desc.textures[_idx], _ctx.desc.samplers[_idx] }}; }}())"
                 ));
             }
             let bs = emit_expr_raw(ctx, f, base)?;
@@ -1330,7 +1422,17 @@ fn emit_msl_builtin(
     }
     Ok(match op {
         IrBuiltin::Abs => format!("abs({})", a[0]),
-        IrBuiltin::Sign => format!("sign({})", a[0]),
+        IrBuiltin::Sign => {
+            if args[0].ty.is_int_scalar_or_vec() {
+                let ty = msl_ty(ctx.ir, &args[0].ty)?;
+                format!(
+                    "([&]() {{ {ty} _a = ({0}); return select(select({ty}(0), {ty}(1), _a > 0), {ty}(-1), _a < 0); }}())",
+                    a[0]
+                )
+            } else {
+                format!("sign({})", a[0])
+            }
+        }
         IrBuiltin::Floor => format!("floor({})", a[0]),
         IrBuiltin::Ceil => format!("ceil({})", a[0]),
         IrBuiltin::Round => format!("round({})", a[0]),
@@ -1362,13 +1464,55 @@ fn emit_msl_builtin(
         IrBuiltin::Acos => format!("acos({})", a[0]),
         IrBuiltin::Atan => format!("atan({})", a[0]),
         IrBuiltin::Atan2 => format!("atan2({}, {})", a[0], a[1]),
-        IrBuiltin::Length => format!("length({})", a[0]),
-        IrBuiltin::Distance => format!("distance({}, {})", a[0], a[1]),
-        IrBuiltin::Dot => format!("dot({}, {})", a[0], a[1]),
+        IrBuiltin::Length => {
+            if args[0].ty == Ty::Scalar(Scalar::F32) {
+                format!("abs({})", a[0])
+            } else {
+                format!("length({})", a[0])
+            }
+        }
+        IrBuiltin::Distance => {
+            if args[0].ty == Ty::Scalar(Scalar::F32) {
+                format!("abs(({}) - ({}))", a[0], a[1])
+            } else {
+                format!("distance({}, {})", a[0], a[1])
+            }
+        }
+        IrBuiltin::Dot => {
+            if args[0].ty == Ty::Scalar(Scalar::F32) {
+                format!("(({}) * ({}))", a[0], a[1])
+            } else {
+                format!("dot({}, {})", a[0], a[1])
+            }
+        }
         IrBuiltin::Cross => format!("cross({}, {})", a[0], a[1]),
-        IrBuiltin::Normalize => format!("normalize({})", a[0]),
-        IrBuiltin::Reflect => format!("reflect({}, {})", a[0], a[1]),
-        IrBuiltin::Refract => format!("refract({}, {}, {})", a[0], a[1], a[2]),
+        IrBuiltin::Normalize => {
+            if args[0].ty == Ty::Scalar(Scalar::F32) {
+                format!("([&]() {{ float _a = ({}); return _a / abs(_a); }}())", a[0])
+            } else {
+                format!("normalize({})", a[0])
+            }
+        }
+        IrBuiltin::Reflect => {
+            if args[0].ty == Ty::Scalar(Scalar::F32) {
+                format!(
+                    "([&]() {{ float _i = ({0}); float _n = ({1}); return _i - 2.0f * (_n * _i) * _n; }}())",
+                    a[0], a[1]
+                )
+            } else {
+                format!("reflect({}, {})", a[0], a[1])
+            }
+        }
+        IrBuiltin::Refract => {
+            if args[0].ty == Ty::Scalar(Scalar::F32) {
+                format!(
+                    "([&]() {{ float _i = ({0}); float _n = ({1}); float _eta = ({2}); float _d = _n * _i; float _k = 1.0f - _eta * _eta * (1.0f - _d * _d); return (_k < 0.0f) ? 0.0f : (_eta * _i - (_eta * _d + sqrt(_k)) * _n); }}())",
+                    a[0], a[1], a[2]
+                )
+            } else {
+                format!("refract({}, {}, {})", a[0], a[1], a[2])
+            }
+        }
         IrBuiltin::Transpose => format!("transpose({})", a[0]),
         IrBuiltin::LessThan => format!("(({}) < ({}))", a[0], a[1]),
         IrBuiltin::LessThanEqual => format!("(({}) <= ({}))", a[0], a[1]),
@@ -1386,25 +1530,37 @@ fn emit_msl_builtin(
         IrBuiltin::BitcastU32 => format!("as_type<uint>({})", a[0]),
         IrBuiltin::BitcastVec4 => format!("as_type<float4>({})", a[0]),
         IrBuiltin::UnpackHalf2x16 => format!("float2(as_type<half2>({}))", a[0]),
-        IrBuiltin::Mod => format!("(({0}) - ({1}) * floor(({0}) / ({1})))", a[0], a[1]),
-        IrBuiltin::Sample => format!("({}).t.sample(({}).s, {})", a[0], a[0], a[1]),
-        IrBuiltin::SampleLod => format!("({}).t.sample(({}).s, {}, level({}))", a[0], a[0], a[1], a[2]),
+        IrBuiltin::Mod => {
+            let ty = msl_ty(ctx.ir, &args[0].ty)?;
+            format!(
+                "([&]() {{ {ty} _a = ({0}); {ty} _b = ({1}); return _a - _b * floor(_a / _b); }}())",
+                a[0], a[1]
+            )
+        }
+        IrBuiltin::Sample => format!(
+            "([&]() {{ _SpeculaSampled2D _s = ({0}); return _s.t.sample(_s.s, {1}); }}())",
+            a[0], a[1]
+        ),
+        IrBuiltin::SampleLod => format!(
+            "([&]() {{ _SpeculaSampled2D _s = ({0}); return _s.t.sample(_s.s, {1}, level({2})); }}())",
+            a[0], a[1], a[2]
+        ),
         IrBuiltin::SampleGrad => format!(
-            "({}).t.sample(({}).s, {}, gradient2d({}, {}))",
-            a[0], a[0], a[1], a[2], a[3]
+            "([&]() {{ _SpeculaSampled2D _s = ({0}); return _s.t.sample(_s.s, {1}, gradient2d({2}, {3})); }}())",
+            a[0], a[1], a[2], a[3]
         ),
         IrBuiltin::SampleShadow => format!(
-            "({0}).t.sample_compare(({0}).s, ({1}).xy, uint(({1}).z), ({1}).w)",
+            "([&]() {{ _SpeculaShadowMap _s = ({0}); float4 _c = ({1}); return _s.t.sample_compare(_s.s, _c.xy, uint(_c.z), _c.w); }}())",
             a[0], a[1]
         ),
         IrBuiltin::Gather => format!(
-            "({0}).t.gather(({0}).s, {1}, int2(0), {2})",
+            "([&]() {{ _SpeculaSampled2D _s = ({0}); return _s.t.gather(_s.s, {1}, int2(0), {2}); }}())",
             a[0],
             a[1],
             msl_component(&args[2])
         ),
         IrBuiltin::GatherOffset => format!(
-            "({0}).t.gather(({0}).s, {1}, {2}, {3})",
+            "([&]() {{ _SpeculaSampled2D _s = ({0}); return _s.t.gather(_s.s, {1}, {2}, {3}); }}())",
             a[0],
             a[1],
             a[2],
@@ -1413,11 +1569,11 @@ fn emit_msl_builtin(
         IrBuiltin::TexelFetch => format!("({}).t.read(uint2({}), uint({}))", a[0], a[1], a[2]),
         IrBuiltin::TextureSize => match args[0].ty {
             Ty::Sampler2d => format!(
-                "int2(({0}).t.get_width(uint({1})), ({0}).t.get_height(uint({1})))",
+                "([&]() {{ _SpeculaSampled2D _s = ({0}); uint _lod = uint({1}); return int2(_s.t.get_width(_lod), _s.t.get_height(_lod)); }}())",
                 a[0], a[1]
             ),
             Ty::Sampler2dArrayShadow => format!(
-                "int3(({0}).t.get_width(uint({1})), ({0}).t.get_height(uint({1})), ({0}).t.get_array_size())",
+                "([&]() {{ _SpeculaShadowMap _s = ({0}); uint _lod = uint({1}); return int3(_s.t.get_width(_lod), _s.t.get_height(_lod), _s.t.get_array_size()); }}())",
                 a[0], a[1]
             ),
             _ => return Err(msl_err(format!("texture_size unsupported on `{}`", args[0].ty))),

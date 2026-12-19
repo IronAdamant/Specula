@@ -1,6 +1,6 @@
 //! Topological type resolution, `std430` layout computation, and `const`/`#[spec]` evaluation.
 
-use super::{err, fn_check, CheckEnv, GlobalVal, TypeSym, MAX_PUSH_BYTES};
+use super::{err, fn_check, CheckEnv, GlobalVal, TypeSym, MAX_ARRAY_LEN, MAX_PUSH_BYTES};
 use crate::ast::*;
 use crate::diag::{ErrorCode, ShaderError, Span};
 use crate::ir::*;
@@ -277,8 +277,11 @@ impl<'a> CheckEnv<'a> {
                         }
                     }
                     Some(len_expr) => {
-                        if inner == Ty::Sampler2d || inner == Ty::Sampler2dArrayShadow {
-                            return Err(err(ErrorCode::TypeMismatch, &te.span, "fixed-size sampler arrays are not supported; use `[sampler2d]`"));
+                        if matches!(
+                            inner,
+                            Ty::Sampler2d | Ty::Sampler2dArrayShadow | Ty::Sampler2dArray | Ty::RuntimeArray { .. }
+                        ) {
+                            return Err(err(ErrorCode::TypeMismatch, &te.span, "fixed-size sampler or runtime arrays are not supported; use `[sampler2d]`"));
                         }
                         let n = self.eval_array_len(len_expr)?;
                         Ok(Ty::Array { elem: Box::new(inner), len: n })
@@ -301,6 +304,13 @@ impl<'a> CheckEnv<'a> {
                 ));
             }
         };
+        if n > MAX_ARRAY_LEN {
+            return Err(err(
+                ErrorCode::LimitExceeded,
+                &expr.span,
+                format!("array length {n} exceeds limit ({MAX_ARRAY_LEN})"),
+            ));
+        }
         Ok(n)
     }
 
@@ -330,12 +340,7 @@ impl<'a> CheckEnv<'a> {
             }
         }
 
-        let cdefs = self.const_defs.clone();
-        self.consts = cdefs
-            .iter()
-            .map(|c| IrConst { name: c.name.clone(), ty: Ty::Void, value: IrConstInit::Literal(IrConstVal::Bool(false)) })
-            .collect();
-        for idx in 0..cdefs.len() {
+        for idx in 0..self.const_defs.len() {
             self.eval_top_const(idx)?;
         }
         Ok(())

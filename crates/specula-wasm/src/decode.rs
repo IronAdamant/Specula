@@ -6,8 +6,8 @@ use crate::module::{
     BlockType, CompiledFunc, DataMode, DataSegment, ElemMode, ElemSegment, Export, ExportKind,
     FuncType, GlobalDef, GlobalType, Import, ImportDesc, InitExpr, Limits, MemArg, Module,
     TableType, ValType, MAX_DATA_SEGMENTS, MAX_ELEM_SEGMENTS, MAX_EXPORTS, MAX_FUNCTIONS,
-    MAX_GLOBALS, MAX_IMPORTS, MAX_LOCALS, MAX_MEMORY_PAGES, MAX_MODULE_BYTES, MAX_NAME_BYTES,
-    MAX_PARAMS, MAX_RESULTS, MAX_TABLE_ELEMS, MAX_TYPES,
+    MAX_GLOBALS, MAX_IMPORTS, MAX_LOCALS, MAX_MEMORY_PAGES, MAX_MODULE_BYTES, MAX_MODULE_LOCALS,
+    MAX_NAME_BYTES, MAX_PARAMS, MAX_RESULTS, MAX_TABLE_ELEMS, MAX_TYPES,
 };
 
 const WASM_MAGIC: [u8; 4] = *b"\0asm";
@@ -668,11 +668,16 @@ fn decode_code_section(
         ));
     }
     module.funcs.reserve(count);
+    let mut module_locals: usize = 0;
     for &type_idx in func_type_indices {
         let body_size = sec.read_u32()? as usize;
         let mut body = sec.sub_reader(body_size)?;
         let param_count = module.types.get(type_idx as usize).map_or(0, |t| t.params.len());
         let group_at = body.pos();
+        module_locals = module_locals
+            .checked_add(param_count)
+            .ok_or_else(|| WasmError::at("limit_exceeded", group_at, "module local count overflow"))?;
+        check_cap(module_locals, MAX_MODULE_LOCALS, "module locals", group_at)?;
         let group_count = body.read_u32()? as usize;
         check_cap(group_count, MAX_LOCALS, "local groups", group_at)?;
         let mut locals = Vec::new();
@@ -685,6 +690,10 @@ fn decode_code_section(
                 .checked_add(n)
                 .ok_or_else(|| WasmError::at("limit_exceeded", loc_at, "local count overflow"))?;
             check_cap(local_total, MAX_LOCALS, "locals", loc_at)?;
+            module_locals = module_locals
+                .checked_add(n)
+                .ok_or_else(|| WasmError::at("limit_exceeded", loc_at, "module local count overflow"))?;
+            check_cap(module_locals, MAX_MODULE_LOCALS, "module locals", loc_at)?;
             locals.reserve(n);
             for _ in 0..n {
                 locals.push(ty);

@@ -410,3 +410,209 @@ fn detects_tampered_stored_and_deflated_payloads_as_corrupt_entry() {
     let err = reader.read_bytes("lie.txt").expect_err("inflate bomb must be capped");
     assert_eq!(err.code(), "corrupt_entry");
 }
+
+#[test]
+fn rejects_deflate_packed_len_abuse_trailing_bytes_case_collision_and_gaps() {
+    // 1. Deflate packed_len > raw_len + 64 rejected in TOC.
+    let bloated_payload = vec![0x03u8; 100];
+    let bloated_toc = encode_raw_toc(&[RawEntry {
+        path: b"tiny.txt",
+        op: 0,
+        compression: Compression::Deflate as u8,
+        reserved_entry: 0,
+        offset: HEADER_LEN as u64,
+        packed_len: bloated_payload.len() as u64,
+        raw_len: 1,
+        raw_crc32: crc32(b"a"),
+    }]);
+    let err = PackReader::from_bytes(craft_pack(0, &bloated_payload, &bloated_toc, 1, 0))
+        .err()
+        .expect("bloated deflate packed_len");
+    assert_eq!(err.code(), "invalid_entry");
+
+    // 2. Trailing bytes after DEFLATE BFINAL rejected on read.
+    let plain = b"hello world from specula pack";
+    let mut deflated_with_junk = compress(plain, Level::Default);
+    deflated_with_junk.push(0xDE);
+    deflated_with_junk.push(0xAD);
+    let junk_toc = encode_raw_toc(&[RawEntry {
+        path: b"trail.txt",
+        op: 0,
+        compression: Compression::Deflate as u8,
+        reserved_entry: 0,
+        offset: HEADER_LEN as u64,
+        packed_len: deflated_with_junk.len() as u64,
+        raw_len: plain.len() as u64,
+        raw_crc32: crc32(plain),
+    }]);
+    let reader = PackReader::from_bytes(craft_pack(0, &deflated_with_junk, &junk_toc, 1, 0)).unwrap();
+    let err = reader.read_bytes("trail.txt").expect_err("trailing deflate bytes must fail");
+    assert_eq!(err.code(), "corrupt_entry");
+
+    // 3. ASCII case-colliding TOC paths ("A.json" vs "a.json") rejected.
+    let case_toc = encode_raw_toc(&[
+        RawEntry {
+            path: b"A.json",
+            op: 0,
+            compression: 0,
+            reserved_entry: 0,
+            offset: HEADER_LEN as u64,
+            packed_len: 2,
+            raw_len: 2,
+            raw_crc32: crc32(b"{}"),
+        },
+        RawEntry {
+            path: b"a.json",
+            op: 0,
+            compression: 0,
+            reserved_entry: 0,
+            offset: HEADER_LEN as u64 + 2,
+            packed_len: 2,
+            raw_len: 2,
+            raw_crc32: crc32(b"{}"),
+        },
+    ]);
+    let err = PackReader::from_bytes(craft_pack(0, b"{}{}", &case_toc, 2, 0))
+        .err()
+        .expect("case collision");
+    assert_eq!(err.code(), "duplicate_path");
+
+    // 4. Pack-wide MAX_TOTAL_RAW_BYTES cap enforced (17 entries * 256 MiB > 4 GiB).
+    let compressed_zero = compress(&[0u8; 4], Level::Default);
+    let mut big_payload = Vec::new();
+    let mut big_entries = Vec::new();
+    let mut names = Vec::new();
+    for i in 0..17u32 {
+        names.push(format!("e{i:02}.bin"));
+    }
+    for (i, name) in names.iter().enumerate() {
+        let off = HEADER_LEN as u64 + (i * compressed_zero.len()) as u64;
+        big_payload.extend_from_slice(&compressed_zero);
+        big_entries.push(RawEntry {
+            path: name.as_bytes(),
+            op: 0,
+            compression: Compression::Deflate as u8,
+            reserved_entry: 0,
+            offset: off,
+            packed_len: compressed_zero.len() as u64,
+            raw_len: MAX_ENTRY_RAW_LEN,
+            raw_crc32: 0,
+        });
+    }
+    let big_toc = encode_raw_toc(&big_entries);
+    let err = PackReader::from_bytes(craft_pack(0, &big_payload, &big_toc, 17, 0))
+        .err()
+        .expect("pack-wide raw bytes cap");
+    assert_eq!(err.code(), "entry_too_large");
+
+    // 5. Payload gap between header and first entry rejected.
+    let gap_toc = encode_raw_toc(&[RawEntry {
+        path: b"a.txt",
+        op: 0,
+        compression: 0,
+        reserved_entry: 0,
+        offset: HEADER_LEN as u64 + 4,
+        packed_len: 2,
+        raw_len: 2,
+        raw_crc32: crc32(b"hi"),
+    }]);
+    let err = PackReader::from_bytes(craft_pack(0, b"XXXXhi", &gap_toc, 1, 0))
+        .err()
+        .expect("payload gap");
+    assert_eq!(err.code(), "invalid_entry");
+}
+
+#[test]
+fn public_decode_toc_revalidates_crafted_header_without_oom_or_overflow() {
+    use specula_pack::format::{decode_toc, PackHeader};
+    // Direct struct with huge entry_count and overflowing toc_offset + toc_len.
+    let hostile_hdr = PackHeader {
+        flags: 0,
+        entry_count: u32::MAX,
+        toc_offset: u64::MAX - 10,
+        toc_len: 100,
+        toc_crc32: 0,
+        reserved: 0,
+    };
+    let err = decode_toc(&hostile_hdr, &[]).unwrap_err();
+    assert_eq!(err.code(), "too_many_entries");
+
+    let overflow_hdr = PackHeader {
+        flags: 0,
+        entry_count: 1,
+        toc_offset: u64::MAX - 10,
+        toc_len: 64,
+        toc_crc32: 0,
+        reserved: 0,
+    };
+    let err = decode_toc(&overflow_hdr, &[]).unwrap_err();
+    assert_eq!(err.code(), "invalid_toc_bounds");
+}
+
+#[test]
+fn rejects_windows_reserved_device_names_and_trailing_dots_or_spaces() {
+    for bad in [
+        "con",
+        "CON.json",
+        "dir/nul.txt",
+        "aux",
+        "PRN.bin",
+        "com1",
+        "COM9.json",
+        "lpt1",
+        "dir/LPT9.dat/file.txt",
+        "trailing_dot.",
+        "dir./file.json",
+        "trailing_space ",
+        "dir /file.json",
+    ] {
+        let err = specula_pack::validate_asset_path(bad).expect_err(bad);
+        assert_eq!(err.code(), "invalid_path", "bad={bad:?}, err={err}");
+    }
+    // Non-reserved names remain valid.
+    for ok in ["console.json", "com0.json", "com10.json", "lpt0.txt", "a.b.json", "sub/data.json"] {
+        specula_pack::validate_asset_path(ok).unwrap_or_else(|e| panic!("{ok:?}: {e}"));
+    }
+}
+
+#[test]
+fn seal_bytes_validates_toc_and_verify_and_open_avoids_toctou() {
+    use specula_pack::{seal_bytes, verify_and_open, SealStatus};
+
+    // Valid header with corrupt TOC must fail seal_bytes!
+    let mut b = PackBuilder::new();
+    b.add_bytes("a.json", b"{\"x\":1}".to_vec()).unwrap();
+    let (mut bytes, _) = b.build_bytes().unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0xFF;
+    let err = seal_bytes(&bytes).expect_err("corrupt TOC must fail seal_bytes");
+    assert_eq!(err.code(), "corrupt_toc");
+
+    // Valid pack round-trips through verify_and_open.
+    let (valid_bytes, _) = b.build_bytes().unwrap();
+    let tmp = std::env::temp_dir().join(format!("specula_seal_verify_open_{}.spak", std::process::id()));
+    std::fs::write(&tmp, &valid_bytes).unwrap();
+    let sealed = seal_bytes(&valid_bytes).unwrap();
+    if let SealStatus::Verified(seal) = sealed {
+        let (status, reader) = verify_and_open(&tmp, &seal.sha256_hex).unwrap();
+        assert_eq!(status, SealStatus::Verified(seal));
+        let reader = reader.expect("verified reader");
+        assert_eq!(reader.read_bytes("a.json").unwrap(), b"{\"x\":1}");
+
+        // Wrong expected hash returns Mismatch and None reader.
+        let wrong = "0".repeat(64);
+        let (bad_status, no_reader) = verify_and_open(&tmp, &wrong).unwrap();
+        assert!(matches!(bad_status, SealStatus::Mismatch { .. }));
+        assert!(no_reader.is_none());
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn mod_output_path_rejects_parent_dir_traversal() {
+    use specula_pack::mods::check_mod_output_path;
+    let dir = std::path::Path::new("some_mod_dir");
+    let out = std::path::Path::new("out/../escape.spak");
+    let err = check_mod_output_path(dir, out).expect_err("ParentDir must be rejected");
+    assert_eq!(err.code(), "invalid_path");
+}

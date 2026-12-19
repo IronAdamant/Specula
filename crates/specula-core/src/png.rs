@@ -19,7 +19,7 @@ const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
 const IDAT_CHUNK: usize = 1 << 20;
 
 /// Decoder refuses images with more pixels than this (1 GiB of RGBA8) instead of allocating.
-const MAX_PIXELS: u64 = 1 << 28;
+pub const MAX_PIXELS: u64 = 1 << 28;
 
 /// Encode RGBA8 pixels (top row first). Panics if `rgba.len() != width * height * 4`.
 /// Uses adaptive per-row filtering (pick the filter with smallest sum of abs values) and zlib.
@@ -316,6 +316,14 @@ fn apply_filter(t: u8, row: &[u8], up: &[u8], out: &mut [u8]) {
 /// same pixels as the same picture stored plain. Validates chunk CRCs, and that the inflated data
 /// is exactly as long as the header says. 16-bit and sub-byte (1, 2, 4-bit) depths → error.
 pub fn decode(bytes: &[u8]) -> Result<Image, PngError> {
+    decode_with_max_pixels(bytes, MAX_PIXELS)
+}
+
+/// [`decode`] with an explicit pixel-count ceiling (clamped to [`MAX_PIXELS`]).
+/// Images whose `width * height` exceeds `max_pixels` are rejected from IHDR before inflating or
+/// allocating pixel buffers.
+pub fn decode_with_max_pixels(bytes: &[u8], max_pixels: u64) -> Result<Image, PngError> {
+    let pixel_limit = max_pixels.min(MAX_PIXELS);
     if bytes.len() < 8 || bytes[..8] != SIGNATURE {
         return Err(PngError::new("missing PNG signature"));
     }
@@ -356,7 +364,7 @@ pub fn decode(bytes: &[u8]) -> Result<Image, PngError> {
                 if header.is_some() {
                     return Err(PngError::new("duplicate IHDR chunk"));
                 }
-                header = Some(Header::parse(data)?);
+                header = Some(Header::parse(data, pixel_limit)?);
             }
             b"PLTE" => {
                 if !len.is_multiple_of(3) || len == 0 || len > 256 * 3 {
@@ -403,13 +411,15 @@ pub fn decode(bytes: &[u8]) -> Result<Image, PngError> {
             PngError::new(format!("image data: {}", e.message))
         }
     })?;
+    drop(idat);
     if raw.len() != expected {
         return Err(PngError::new(format!(
             "image data is {} bytes, shorter than the {expected} expected for {width}×{height}{kind}",
             raw.len()
         )));
     }
-    let pixels = match passes {
+    let n = width * height;
+    let rgba = match passes {
         None => {
             unfilter_in_place(&mut raw, 0, stride, height, channels, None)?;
             // Drop each line's filter byte, moving the rows down in place.
@@ -418,75 +428,123 @@ pub fn decode(bytes: &[u8]) -> Result<Image, PngError> {
                 raw.copy_within(line + 1..line + 1 + stride, y * stride);
             }
             raw.truncate(stride * height);
-            raw
+            let pixels = raw;
+            match h.color_type {
+                0 => {
+                    let key = trns_key::<1>(&trns)?.map(|k| k[0]);
+                    let mut rgba = Vec::with_capacity(n * 4);
+                    for &g in &pixels {
+                        let a = if key == Some(g as u16) { 0 } else { 255 };
+                        rgba.extend_from_slice(&[g, g, g, a]);
+                    }
+                    rgba
+                }
+                2 => {
+                    let key = trns_key::<3>(&trns)?;
+                    let mut rgba = Vec::with_capacity(n * 4);
+                    for px in pixels.as_chunks::<3>().0 {
+                        let rgb = [px[0] as u16, px[1] as u16, px[2] as u16];
+                        let a = if key == Some(rgb) { 0 } else { 255 };
+                        rgba.extend_from_slice(&[px[0], px[1], px[2], a]);
+                    }
+                    rgba
+                }
+                3 => {
+                    apply_palette_trns(&mut palette, &trns)?;
+                    let mut rgba = Vec::with_capacity(n * 4);
+                    for &i in &pixels {
+                        let entry = palette.get(i as usize).ok_or_else(|| {
+                            PngError::new(format!("palette index {i} out of range ({} entries)", palette.len()))
+                        })?;
+                        rgba.extend_from_slice(entry);
+                    }
+                    rgba
+                }
+                4 => {
+                    let mut rgba = Vec::with_capacity(n * 4);
+                    for px in pixels.as_chunks::<2>().0 {
+                        rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+                    }
+                    rgba
+                }
+                _ => pixels,
+            }
         }
         Some(passes) => {
-            let mut pixels = vec![0u8; stride * height];
-            for (n, p) in passes.iter().enumerate() {
+            // Unfilter every pass in place first, then scatter directly into RGBA8 so we never
+            // hold an intermediate full-frame `pixels` buffer alongside `raw` and `rgba`.
+            for (pass_idx, p) in passes.iter().enumerate() {
                 if p.bytes == 0 {
                     continue;
                 }
                 let line = p.width * channels + 1;
-                unfilter_in_place(&mut raw, p.offset, line - 1, p.height, channels, Some(n + 1))?;
+                unfilter_in_place(&mut raw, p.offset, line - 1, p.height, channels, Some(pass_idx + 1))?;
+            }
+            let grey_key = if h.color_type == 0 { trns_key::<1>(&trns)?.map(|k| k[0]) } else { None };
+            let rgb_key = if h.color_type == 2 { trns_key::<3>(&trns)? } else { None };
+            if h.color_type == 3 {
+                apply_palette_trns(&mut palette, &trns)?;
+            }
+            let mut rgba = vec![0u8; n * 4];
+            for p in &passes {
+                if p.bytes == 0 {
+                    continue;
+                }
+                let line = p.width * channels + 1;
                 for j in 0..p.height {
                     let src = p.offset + j * line + 1;
                     let y = p.y0 + j * p.dy;
                     for i in 0..p.width {
                         let x = p.x0 + i * p.dx;
-                        let (s, d) = (src + i * channels, (y * width + x) * channels);
-                        pixels[d..d + channels].copy_from_slice(&raw[s..s + channels]);
+                        let s = src + i * channels;
+                        let d = (y * width + x) * 4;
+                        let px = match h.color_type {
+                            0 => {
+                                let g = raw[s];
+                                let a = if grey_key == Some(g as u16) { 0 } else { 255 };
+                                [g, g, g, a]
+                            }
+                            2 => {
+                                let (r, g, b) = (raw[s], raw[s + 1], raw[s + 2]);
+                                let a = if rgb_key == Some([r as u16, g as u16, b as u16]) { 0 } else { 255 };
+                                [r, g, b, a]
+                            }
+                            3 => {
+                                let idx = raw[s];
+                                *palette.get(idx as usize).ok_or_else(|| {
+                                    PngError::new(format!(
+                                        "palette index {idx} out of range ({} entries)",
+                                        palette.len()
+                                    ))
+                                })?
+                            }
+                            4 => [raw[s], raw[s], raw[s], raw[s + 1]],
+                            _ => [raw[s], raw[s + 1], raw[s + 2], raw[s + 3]],
+                        };
+                        rgba[d..d + 4].copy_from_slice(&px);
                     }
                 }
             }
-            pixels
+            drop(raw);
+            rgba
         }
     };
-
-    let n = h.width as usize * h.height as usize;
-    let mut rgba = Vec::with_capacity(n * 4);
-    match h.color_type {
-        0 => {
-            let key = trns_key::<1>(&trns)?.map(|k| k[0]);
-            for &g in &pixels {
-                let a = if key == Some(g as u16) { 0 } else { 255 };
-                rgba.extend_from_slice(&[g, g, g, a]);
-            }
-        }
-        2 => {
-            let key = trns_key::<3>(&trns)?;
-            for px in pixels.as_chunks::<3>().0 {
-                let rgb = [px[0] as u16, px[1] as u16, px[2] as u16];
-                let a = if key == Some(rgb) { 0 } else { 255 };
-                rgba.extend_from_slice(&[px[0], px[1], px[2], a]);
-            }
-        }
-        3 => {
-            if palette.is_empty() {
-                return Err(PngError::new("palette image without PLTE chunk"));
-            }
-            if let Some(t) = &trns {
-                if t.len() > palette.len() {
-                    return Err(PngError::new("tRNS has more entries than PLTE"));
-                }
-                for (entry, &a) in palette.iter_mut().zip(t) {
-                    entry[3] = a;
-                }
-            }
-            for &i in &pixels {
-                let entry = palette.get(i as usize).ok_or_else(|| {
-                    PngError::new(format!("palette index {i} out of range ({} entries)", palette.len()))
-                })?;
-                rgba.extend_from_slice(entry);
-            }
-        }
-        4 => {
-            for px in pixels.as_chunks::<2>().0 {
-                rgba.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
-            }
-        }
-        _ => rgba = pixels,
-    }
     Ok(Image { width: h.width, height: h.height, rgba })
+}
+
+fn apply_palette_trns(palette: &mut [[u8; 4]], trns: &Option<Vec<u8>>) -> Result<(), PngError> {
+    if palette.is_empty() {
+        return Err(PngError::new("palette image without PLTE chunk"));
+    }
+    if let Some(t) = trns {
+        if t.len() > palette.len() {
+            return Err(PngError::new("tRNS has more entries than PLTE"));
+        }
+        for (entry, &a) in palette.iter_mut().zip(t) {
+            entry[3] = a;
+        }
+    }
+    Ok(())
 }
 
 /// Parsed IHDR (only the supported subset gets past [`Header::parse`]).
@@ -535,7 +593,7 @@ fn adam7_passes(width: usize, height: usize, channels: usize) -> [Pass; 7] {
 }
 
 impl Header {
-    fn parse(d: &[u8]) -> Result<Header, PngError> {
+    fn parse(d: &[u8], max_pixels: u64) -> Result<Header, PngError> {
         if d.len() != 13 {
             return Err(PngError::new(format!("IHDR length is {}, expected 13", d.len())));
         }
@@ -545,8 +603,8 @@ impl Header {
         if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
             return Err(PngError::new(format!("invalid image size {width}×{height}")));
         }
-        if u64::from(width) * u64::from(height) > MAX_PIXELS {
-            return Err(PngError::new(format!("image {width}×{height} exceeds the {MAX_PIXELS}-pixel limit")));
+        if u64::from(width) * u64::from(height) > max_pixels {
+            return Err(PngError::new(format!("image {width}×{height} exceeds the {max_pixels}-pixel limit")));
         }
         if !matches!(color_type, 0 | 2 | 3 | 4 | 6) {
             return Err(PngError::new(format!("invalid colour type {color_type}")));
@@ -1105,6 +1163,24 @@ mod tests {
         // Interlace method 2 does not exist.
         let e = decode(&file(rgba, w, h, 2, &data)).unwrap_err();
         assert_eq!(e.message, "invalid interlace method 2");
+    }
+
+    #[test]
+    fn decode_with_max_pixels_rejects_oversized_images_before_inflating() {
+        let png = encode_rgba8(8, 8, &[42u8; 8 * 8 * 4], Level::Fast);
+        assert_eq!(decode_with_max_pixels(&png, 64).unwrap().rgba.len(), 64 * 4);
+        let err = decode_with_max_pixels(&png, 63).unwrap_err();
+        assert!(err.message.contains("exceeds the 63-pixel limit"), "{err}");
+
+        // Huge IHDR dimensions rejected before decompressing invalid IDAT payload.
+        let bomb_ihdr = png_from_parts(ihdr(16_384, 16_384, 8, 6, 1), &[], b"not-even-zlib");
+        let err = decode_with_max_pixels(&bomb_ihdr, 1 << 20).unwrap_err();
+        assert!(err.message.contains("exceeds the 1048576-pixel limit"), "{err}");
+
+        // Caller cannot bypass MAX_PIXELS ceiling.
+        let over_cap = png_from_parts(ihdr(16_385, 16_384, 8, 6, 0), &[], b"not-zlib");
+        let err = decode_with_max_pixels(&over_cap, u64::MAX).unwrap_err();
+        assert!(err.message.contains(&format!("exceeds the {MAX_PIXELS}-pixel limit")), "{err}");
     }
 
     #[test]

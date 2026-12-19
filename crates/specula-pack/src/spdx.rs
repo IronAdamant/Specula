@@ -82,6 +82,9 @@ pub const STANDARD_SPDX_EXCEPTIONS: &[&str] = &[
     "OpenSSL-exception",
 ];
 
+/// Maximum parenthesis nesting depth permitted in an SPDX expression.
+pub const MAX_SPDX_DEPTH: usize = 32;
+
 /// Structured error from parsing or validating an SPDX expression.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpdxError {
@@ -131,6 +134,7 @@ pub fn validate_spdx_expression(expr: &str) -> Result<(), SpdxError> {
         expr,
         tokens: &tokens,
         pos: 0,
+        depth: 0,
     };
     parser.parse_expr()?;
     if let Some(extra) = parser.peek() {
@@ -198,6 +202,7 @@ struct Parser<'a> {
     expr: &'a str,
     tokens: &'a [Token],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -236,7 +241,16 @@ impl<'a> Parser<'a> {
         match self.next() {
             None => Err(self.err(None, "expected licence identifier or '('")),
             Some(Token::LParen) => {
-                self.parse_expr()?;
+                if self.depth >= MAX_SPDX_DEPTH {
+                    return Err(self.err(
+                        Some("("),
+                        format!("SPDX parenthesis nesting depth exceeds limit {MAX_SPDX_DEPTH}"),
+                    ));
+                }
+                self.depth += 1;
+                let res = self.parse_expr();
+                self.depth -= 1;
+                res?;
                 match self.next() {
                     Some(Token::RParen) => Ok(()),
                     other => Err(self.err(other.map(Token::as_str), "expected closing ')'")),
@@ -335,5 +349,30 @@ mod tests {
         ] {
             assert!(validate_spdx_expression(bad).is_err(), "should reject {bad:?}");
         }
+    }
+
+    #[test]
+    fn rejects_excessive_parenthesis_nesting_without_stack_overflow() {
+        let mut deep = String::new();
+        for _ in 0..4_000 {
+            deep.push('(');
+        }
+        deep.push_str("MIT");
+        for _ in 0..4_000 {
+            deep.push(')');
+        }
+        let err = validate_spdx_expression(&deep).unwrap_err();
+        assert!(err.message.contains("nesting depth"), "{err}");
+
+        // Exactly MAX_SPDX_DEPTH levels is still accepted.
+        let mut ok = String::new();
+        for _ in 0..MAX_SPDX_DEPTH {
+            ok.push('(');
+        }
+        ok.push_str("MIT");
+        for _ in 0..MAX_SPDX_DEPTH {
+            ok.push(')');
+        }
+        assert!(validate_spdx_expression(&ok).is_ok());
     }
 }

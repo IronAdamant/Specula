@@ -6,6 +6,8 @@ use crate::diag::{Diagnostic, ErrorCode, ShaderError, Span};
 pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum token count in a single file.
 pub const MAX_TOKENS: usize = 250_000;
+/// Maximum identifier byte length (guards SPIR-V `OpName` u16 word-count limit).
+pub const MAX_IDENT_BYTES: usize = 256;
 
 /// Lexical token kind.
 #[derive(Clone, Debug, PartialEq)]
@@ -189,6 +191,14 @@ pub fn lex(file: &str, src: &str) -> Result<Vec<Token>, ShaderError> {
                 advance(&mut i, &mut line, &mut col);
             }
             let text = &src[start..i];
+            if text.len() > MAX_IDENT_BYTES {
+                errors.push(Diagnostic::new(
+                    ErrorCode::LimitExceeded,
+                    Span::new(file, start, i - start, sline, scol),
+                    format!("identifier length {} exceeds limit ({MAX_IDENT_BYTES})", text.len()),
+                ));
+                continue;
+            }
             let kind = match text {
                 "fn" => TokenKind::Fn,
                 "let" => TokenKind::Let,
@@ -228,6 +238,7 @@ pub fn lex(file: &str, src: &str) -> Result<Vec<Token>, ShaderError> {
                 }
                 let digits: String = src[hex_start..i].chars().filter(|&c| c != '_').collect();
                 let mut is_uint = false;
+                let mut is_int = false;
                 if i < bytes.len() && (bytes[i] == b'u' || bytes[i] == b'U') {
                     advance(&mut i, &mut line, &mut col);
                     if src[i..].starts_with("32") {
@@ -241,16 +252,20 @@ pub fn lex(file: &str, src: &str) -> Result<Vec<Token>, ShaderError> {
                         advance(&mut i, &mut line, &mut col);
                         advance(&mut i, &mut line, &mut col);
                     }
+                    is_int = true;
                 }
                 let span = Span::new(file, start, i - start, sline, scol);
                 match u64::from_str_radix(&digits, 16) {
                     Ok(v) if is_uint && v <= u32::MAX as u64 => {
                         out.push(Token { kind: TokenKind::UintLit(v), span });
                     }
-                    Ok(v) if !is_uint && v <= i32::MAX as u64 => {
+                    Ok(v) if is_int && v <= (i32::MAX as u64) + 1 => {
                         out.push(Token { kind: TokenKind::IntLit(v as i64), span });
                     }
-                    Ok(v) if !is_uint && v <= u32::MAX as u64 => {
+                    Ok(v) if !is_uint && !is_int && v <= i32::MAX as u64 => {
+                        out.push(Token { kind: TokenKind::IntLit(v as i64), span });
+                    }
+                    Ok(v) if !is_uint && !is_int && v <= u32::MAX as u64 => {
                         out.push(Token { kind: TokenKind::UintLit(v), span });
                     }
                     _ => errors.push(Diagnostic::new(

@@ -18,7 +18,6 @@ pub const DEFAULT_FUEL: u64 = 50_000_000;
 /// Default maximum `specula::host_request` calls allowed during one module invocation.
 pub const DEFAULT_MAX_REQUESTS: u64 = 10_000;
 const ABI_CHECK_FUEL: u64 = 10_000;
-const DEALLOC_MIN_FUEL: u64 = 50_000;
 
 /// Answers a WASM module's `specula::host_request` calls during an entry invocation.
 pub trait WasmHandler {
@@ -95,20 +94,7 @@ impl WasmModule {
         verify_imports(&module)?;
         let (abi_version_fn, alloc_fn, dealloc_fn, call_fn) = verify_exports(&module)?;
 
-        let mut instance = instantiate_clean(Arc::clone(&module), config)?;
-        let abi_fuel = config.default_fuel.min(ABI_CHECK_FUEL);
-        let ver_vals = instance
-            .call_func_root(abi_version_fn, &[], abi_fuel, &mut NoHost)
-            .map_err(|t| WasmError::new("abi_check_failed", format!("specula_wasm_abi_version trapped: {t}")))?;
-        let version = ver_vals.first().and_then(|v| v.as_i32()).unwrap_or(0) as u32;
-        if version != ABI_VERSION {
-            return Err(WasmError::new(
-                "abi_mismatch",
-                format!(
-                    "wasm module reports ABI version {version}, engine expects {ABI_VERSION}"
-                ),
-            ));
-        }
+        let instance = instantiate_and_verify_abi(Arc::clone(&module), config, abi_version_fn)?;
 
         Ok(Self {
             module,
@@ -145,7 +131,7 @@ impl WasmModule {
 
     /// Discards the live linear memory/globals instance and creates a fresh clean instance.
     pub fn reset(&mut self) -> WasmResult<()> {
-        let fresh = instantiate_clean(Arc::clone(&self.module), self.config)?;
+        let fresh = instantiate_and_verify_abi(Arc::clone(&self.module), self.config, self.abi_version_fn)?;
         self.instance = Some(fresh);
         Ok(())
     }
@@ -163,7 +149,7 @@ impl WasmModule {
         fuel_override: Option<u64>,
     ) -> WasmCallOutcome {
         if self.instance.is_none() {
-            match instantiate_clean(Arc::clone(&self.module), self.config) {
+            match instantiate_and_verify_abi(Arc::clone(&self.module), self.config, self.abi_version_fn) {
                 Ok(inst) => self.instance = Some(inst),
                 Err(e) => {
                     return WasmCallOutcome {
@@ -176,7 +162,6 @@ impl WasmModule {
                 }
             }
         }
-        let _ = self.abi_version_fn;
         let budget = fuel_override.unwrap_or(self.config.default_fuel);
         let input_bytes = if input.is_null() { Vec::new() } else { input.encode() };
         let mut total_fuel = 0u64;
@@ -249,7 +234,7 @@ impl WasmModule {
 
         // Release the host-allocated input buffer inside the guest (poison & report trap if it fails).
         if input_len > 0 {
-            let free_budget = budget.saturating_sub(total_fuel).max(DEALLOC_MIN_FUEL);
+            let free_budget = budget.saturating_sub(total_fuel);
             let dealloc_res = inst.call_func_root(
                 self.dealloc_fn,
                 &[Val::I32(input_ptr as i32), Val::I32(input_len as i32)],
@@ -353,6 +338,10 @@ impl Host for BridgeHost<'_> {
                 let cost = 64u64.saturating_add(u64::from(req_len).div_ceil(64));
                 instance.consume_fuel(cost)?;
 
+                // Validate 4-byte output pointer slots before invoking any side-effecting handler.
+                let _ = instance.read_memory(out_ptr, 4)?;
+                let _ = instance.read_memory(out_len, 4)?;
+
                 let req_bytes = instance.read_memory(req_ptr, req_len)?.to_vec();
                 let (ans_status, ans_bytes) = if req_bytes.is_empty() {
                     match self.handler.request(&SdkValue::Null) {
@@ -414,6 +403,26 @@ fn instantiate_clean(module: Arc<Module>, config: WasmConfig) -> WasmResult<Inst
     };
     let start_fuel = config.default_fuel.min(crate::exec::DEFAULT_START_FUEL);
     Instance::instantiate_with_host(module, exec_cfg, &allowed_imports(), start_fuel, &mut NoHost)
+}
+
+fn instantiate_and_verify_abi(
+    module: Arc<Module>,
+    config: WasmConfig,
+    abi_version_fn: u32,
+) -> WasmResult<Instance> {
+    let mut instance = instantiate_clean(module, config)?;
+    let abi_fuel = config.default_fuel.min(ABI_CHECK_FUEL);
+    let ver_vals = instance
+        .call_func_root(abi_version_fn, &[], abi_fuel, &mut NoHost)
+        .map_err(|t| WasmError::new("abi_check_failed", format!("specula_wasm_abi_version trapped: {t}")))?;
+    let version = ver_vals.first().and_then(|v| v.as_i32()).unwrap_or(0) as u32;
+    if version != ABI_VERSION {
+        return Err(WasmError::new(
+            "abi_mismatch",
+            format!("wasm module reports ABI version {version}, engine expects {ABI_VERSION}"),
+        ));
+    }
+    Ok(instance)
 }
 
 fn verify_imports(module: &Module) -> WasmResult<()> {

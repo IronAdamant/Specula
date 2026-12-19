@@ -276,20 +276,25 @@ fn check_defined_id(id: u32, bound: u32, defined: &BTreeSet<u32>, ctx: &str) -> 
 }
 
 fn contains_int_type(ty_id: u32, parsed: &ParsedModule, visited: &mut BTreeSet<u32>) -> bool {
-    if !visited.insert(ty_id) {
-        return false;
-    }
-    if parsed.int_types.contains(&ty_id) {
-        return true;
-    }
-    if let Some(&elem) = parsed.vec_elem_types.get(&ty_id) {
-        return contains_int_type(elem, parsed, visited);
-    }
-    if let Some(&elem) = parsed.array_elem_types.get(&ty_id) {
-        return contains_int_type(elem, parsed, visited);
-    }
-    if let Some(fields) = parsed.struct_fields.get(&ty_id) {
-        return fields.iter().any(|&f| contains_int_type(f, parsed, visited));
+    let mut stack = vec![ty_id];
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if parsed.int_types.contains(&id) {
+            return true;
+        }
+        if let Some(&elem) = parsed.vec_elem_types.get(&id) {
+            stack.push(elem);
+        }
+        if let Some(&elem) = parsed.array_elem_types.get(&id) {
+            stack.push(elem);
+        }
+        if let Some(fields) = parsed.struct_fields.get(&id) {
+            for &f in fields {
+                stack.push(f);
+            }
+        }
     }
     false
 }

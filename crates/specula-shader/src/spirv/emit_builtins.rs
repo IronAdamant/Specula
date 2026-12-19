@@ -42,7 +42,7 @@ pub(crate) fn zero_val_for_ty(ctx: &mut SpvContext<'_>, ty: &Ty) -> Result<u32, 
         _ => {
             let ty_id = ctx.value_ty(ty)?;
             let id = ctx.alloc_id();
-            ctx.types_consts_globals.push(encode_inst(1, &[ty_id, id])); // OpUndef
+            ctx.types_consts_globals.push(encode_inst(1, &[ty_id, id])?); // OpUndef
             id
         }
     })

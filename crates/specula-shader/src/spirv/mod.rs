@@ -50,19 +50,29 @@ pub(crate) struct FnBuilder<'a, 'b> {
 }
 
 impl<'a, 'b> FnBuilder<'a, 'b> {
-    pub(crate) fn emit(&mut self, inst: Vec<u32>) {
-        if !self.blocks[self.cur_block].terminated {
-            self.blocks[self.cur_block].insts.push(inst);
+    pub(crate) fn emit(&mut self, inst: Result<Vec<u32>, ShaderError>) {
+        match inst {
+            Ok(words) => {
+                if !self.blocks[self.cur_block].terminated {
+                    self.blocks[self.cur_block].insts.push(words);
+                }
+            }
+            Err(e) => self.ctx.record_err(e),
         }
     }
 
-    pub(crate) fn emit_term(&mut self, inst: Vec<u32>, targets: &[usize]) {
-        if !self.blocks[self.cur_block].terminated {
-            self.blocks[self.cur_block].insts.push(inst);
-            self.blocks[self.cur_block].terminated = true;
-            for &t in targets {
-                self.blocks[t].has_pred = true;
+    pub(crate) fn emit_term(&mut self, inst: Result<Vec<u32>, ShaderError>, targets: &[usize]) {
+        match inst {
+            Ok(words) => {
+                if !self.blocks[self.cur_block].terminated {
+                    self.blocks[self.cur_block].insts.push(words);
+                    self.blocks[self.cur_block].terminated = true;
+                    for &t in targets {
+                        self.blocks[t].has_pred = true;
+                    }
+                }
             }
+            Err(e) => self.ctx.record_err(e),
         }
     }
 
@@ -94,8 +104,10 @@ impl<'a, 'b> FnBuilder<'a, 'b> {
     pub(crate) fn alloc_local_var(&mut self, val_ty_id: u32) -> u32 {
         let ptr_ty = self.ctx.ptr_ty(SC_FUNCTION, val_ty_id);
         let var_id = self.ctx.alloc_id();
-        self.entry_vars
-            .push(encode_inst(OP_VARIABLE, &[ptr_ty, var_id, SC_FUNCTION]));
+        match encode_inst(OP_VARIABLE, &[ptr_ty, var_id, SC_FUNCTION]) {
+            Ok(inst) => self.entry_vars.push(inst),
+            Err(e) => self.ctx.record_err(e),
+        }
         var_id
     }
 
@@ -257,7 +269,7 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
     } else {
         ADDR_LOGICAL
     };
-    ctx.memory_model = encode_inst(OP_MEMORY_MODEL, &[addr_model, MEM_GLSL450]);
+    ctx.memory_model = encode_inst(OP_MEMORY_MODEL, &[addr_model, MEM_GLSL450])?;
 
     // Pre-materialize all buffers in layout order (if BDA used).
     for bid in 0..ir.buffers.len() {
@@ -273,19 +285,19 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
         match &sc.default {
             crate::ir::IrConstVal::Bool(b) => {
                 let op = if *b { OP_SPEC_CONSTANT_TRUE } else { OP_SPEC_CONSTANT_FALSE };
-                ctx.types_consts_globals.push(encode_inst(op, &[ty_id, id]));
+                ctx.types_consts_globals.push(encode_inst(op, &[ty_id, id])?);
             }
             crate::ir::IrConstVal::I32(v) => {
                 ctx.types_consts_globals
-                    .push(encode_inst(OP_SPEC_CONSTANT, &[ty_id, id, *v as u32]));
+                    .push(encode_inst(OP_SPEC_CONSTANT, &[ty_id, id, *v as u32])?);
             }
             crate::ir::IrConstVal::U32(v) => {
                 ctx.types_consts_globals
-                    .push(encode_inst(OP_SPEC_CONSTANT, &[ty_id, id, *v]));
+                    .push(encode_inst(OP_SPEC_CONSTANT, &[ty_id, id, *v])?);
             }
             crate::ir::IrConstVal::F32(v) => {
                 ctx.types_consts_globals
-                    .push(encode_inst(OP_SPEC_CONSTANT, &[ty_id, id, v.to_bits()]));
+                    .push(encode_inst(OP_SPEC_CONSTANT, &[ty_id, id, v.to_bits()])?);
             }
             _ => return Err(spirv_err("composite spec constants are unsupported")),
         }
@@ -304,7 +316,7 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
         let vid = ctx.alloc_id();
         ctx.add_name(vid, "pc");
         ctx.types_consts_globals
-            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_PUSH_CONSTANT]));
+            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_PUSH_CONSTANT])?);
         iface_vars.push(vid);
         Some(vid)
     } else {
@@ -321,7 +333,7 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
         ctx.add_decorate(vid, DEC_DESCRIPTOR_SET, &[b.set]);
         ctx.add_decorate(vid, DEC_BINDING, &[b.binding]);
         ctx.types_consts_globals
-            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_UNIFORM_CONSTANT]));
+            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_UNIFORM_CONSTANT])?);
         iface_vars.push(vid);
         binding_vars.push(vid);
     }
@@ -338,7 +350,7 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
             ctx.add_decorate(vid, DEC_FLAT, &[]);
         }
         ctx.types_consts_globals
-            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_INPUT]));
+            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_INPUT])?);
         iface_vars.push(vid);
         input_vars.push(vid);
     }
@@ -355,7 +367,7 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
             ctx.add_decorate(vid, DEC_FLAT, &[]);
         }
         ctx.types_consts_globals
-            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_OUTPUT]));
+            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_OUTPUT])?);
         iface_vars.push(vid);
         output_vars.push(vid);
     }
@@ -368,7 +380,7 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
         ctx.add_name(vid, "gl_Position");
         ctx.add_decorate(vid, DEC_BUILT_IN, &[BUILTIN_POSITION]);
         ctx.types_consts_globals
-            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_OUTPUT]));
+            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_OUTPUT])?);
         iface_vars.push(vid);
         Some(vid)
     } else {
@@ -381,7 +393,7 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
         ctx.add_name(vid, "gl_VertexIndex");
         ctx.add_decorate(vid, DEC_BUILT_IN, &[BUILTIN_VERTEX_INDEX]);
         ctx.types_consts_globals
-            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_INPUT]));
+            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_INPUT])?);
         iface_vars.push(vid);
         Some(vid)
     } else {
@@ -394,7 +406,7 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
         ctx.add_name(vid, "gl_InstanceIndex");
         ctx.add_decorate(vid, DEC_BUILT_IN, &[BUILTIN_INSTANCE_INDEX]);
         ctx.types_consts_globals
-            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_INPUT]));
+            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_INPUT])?);
         iface_vars.push(vid);
         Some(vid)
     } else {
@@ -407,7 +419,7 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
         ctx.add_name(vid, "gl_FragCoord");
         ctx.add_decorate(vid, DEC_BUILT_IN, &[BUILTIN_FRAG_COORD]);
         ctx.types_consts_globals
-            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_INPUT]));
+            .push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_INPUT])?);
         iface_vars.push(vid);
         Some(vid)
     } else {
@@ -459,14 +471,14 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
     let mut ep_ops = vec![exec_model, entry_fn_id];
     ep_ops.extend(encode_str("main"));
     ep_ops.extend_from_slice(&iface_vars);
-    ctx.entry_points.push(encode_inst(OP_ENTRY_POINT, &ep_ops));
+    ctx.entry_points.push(encode_inst(OP_ENTRY_POINT, &ep_ops)?);
 
     if ir.stage == StageKind::Fragment {
         ctx.exec_modes
-            .push(encode_inst(OP_EXECUTION_MODE, &[entry_fn_id, MODE_ORIGIN_UPPER_LEFT]));
+            .push(encode_inst(OP_EXECUTION_MODE, &[entry_fn_id, MODE_ORIGIN_UPPER_LEFT])?);
         if ir.early_depth {
             ctx.exec_modes
-                .push(encode_inst(OP_EXECUTION_MODE, &[entry_fn_id, MODE_EARLY_FRAGMENT_TESTS]));
+                .push(encode_inst(OP_EXECUTION_MODE, &[entry_fn_id, MODE_EARLY_FRAGMENT_TESTS])?);
         }
     }
 
@@ -480,7 +492,7 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
             let ptr_ty = ctx.ptr_ty(SC_FUNCTION, val_ty);
             let vid = ctx.alloc_id();
             ctx.add_name(vid, &loc.name);
-            entry_vars.push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_FUNCTION]));
+            entry_vars.push(encode_inst(OP_VARIABLE, &[ptr_ty, vid, SC_FUNCTION])?);
             local_vars.push(vid);
         }
 
@@ -531,16 +543,16 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
         ctx.functions.push(encode_inst(
             OP_FUNCTION,
             &[ret_ty_id, fn_id, FN_CTRL_NONE, fn_ty_id],
-        ));
+        )?);
         for (pi, p) in func.params.iter().enumerate() {
             let vty = ctx.value_ty(&p.ty)?;
             let pty = if p.is_mut { ctx.ptr_ty(SC_FUNCTION, vty) } else { vty };
             ctx.functions
-                .push(encode_inst(OP_FUNCTION_PARAMETER, &[pty, param_ids[pi]]));
+                .push(encode_inst(OP_FUNCTION_PARAMETER, &[pty, param_ids[pi]])?);
         }
         for (order_pos, blk_idx) in block_order.into_iter().enumerate() {
             let blk = &mut blocks[blk_idx];
-            ctx.functions.push(encode_inst(OP_LABEL, &[blk.label]));
+            ctx.functions.push(encode_inst(OP_LABEL, &[blk.label])?);
             if order_pos == 0 {
                 for ev in &entry_vars {
                     ctx.functions.push(ev.clone());
@@ -550,24 +562,28 @@ pub fn emit_spirv(ir: &IrModule) -> Result<Vec<u8>, ShaderError> {
                 ctx.functions.push(inst);
             }
             if !blk.terminated {
-                ctx.functions.push(encode_inst(OP_UNREACHABLE, &[]));
+                ctx.functions.push(encode_inst(OP_UNREACHABLE, &[])?);
             }
         }
-        ctx.functions.push(encode_inst(OP_FUNCTION_END, &[]));
+        ctx.functions.push(encode_inst(OP_FUNCTION_END, &[])?);
+    }
+
+    if let Some(e) = ctx.emit_err.take() {
+        return Err(e);
     }
 
     // Assemble final word stream in strict SPIR-V section order.
     let mut words = vec![SPIRV_MAGIC, SPIRV_VERSION_1_6, 0, ctx.bound(), 0];
 
     for &cap in &ctx.caps {
-        words.extend(encode_inst(OP_CAPABILITY, &[cap]));
+        words.extend(encode_inst(OP_CAPABILITY, &[cap])?);
     }
     for ext in &ctx.exts {
-        words.extend(encode_inst(OP_EXTENSION, &encode_str(ext)));
+        words.extend(encode_inst(OP_EXTENSION, &encode_str(ext))?);
     }
     let mut glsl_ops = vec![ctx.glsl_ext_id];
     glsl_ops.extend(encode_str("GLSL.std.450"));
-    words.extend(encode_inst(OP_EXT_INST_IMPORT, &glsl_ops));
+    words.extend(encode_inst(OP_EXT_INST_IMPORT, &glsl_ops)?);
     words.extend(&ctx.memory_model);
     for ep in &ctx.entry_points {
         words.extend(ep);

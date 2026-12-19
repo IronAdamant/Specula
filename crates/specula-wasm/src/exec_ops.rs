@@ -146,7 +146,7 @@ pub(crate) fn exec_memory_op(vm: &mut Instance, ins: &Instruction) -> Result<(),
             let hard_cap = vm.config.max_memory_pages.min(MAX_MEMORY_PAGES).min(mod_max);
             let grown = old_pages.checked_add(delta).filter(|&n| n <= hard_cap);
             if let Some(new_pages) = grown {
-                let extra_fuel = u64::from(delta).saturating_mul(16);
+                let extra_fuel = u64::from(delta).saturating_mul((PAGE_SIZE / 64) as u64);
                 vm.consume_fuel(extra_fuel)?;
                 let new_bytes = (new_pages as usize) * PAGE_SIZE;
                 if vm.memory.try_reserve(new_bytes - vm.memory.len()).is_ok() {

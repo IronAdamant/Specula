@@ -11,7 +11,7 @@
 use crate::error::PackError;
 use crate::format::{
     encode_toc, Compression, EntryOp, PackEntry, PackHeader, FLAG_DELTA, HEADER_LEN, MAX_ENTRIES,
-    MAX_ENTRY_RAW_LEN,
+    MAX_ENTRY_RAW_LEN, MAX_TOTAL_RAW_BYTES,
 };
 use crate::path::{should_store_uncompressed, validate_asset_path, walk_shippable_files};
 use crate::reader::PackReader;
@@ -126,7 +126,7 @@ impl PackBuilder {
                 max: MAX_ENTRY_RAW_LEN,
             });
         }
-        if self.items.contains_key(&path) {
+        if self.items.keys().any(|k| k.eq_ignore_ascii_case(&path)) {
             return Err(PackError::DuplicatePath { path });
         }
         if self.items.len() >= MAX_ENTRIES as usize {
@@ -143,7 +143,7 @@ impl PackBuilder {
     pub fn add_tombstone(&mut self, path: impl Into<String>) -> Result<&mut Self, PackError> {
         let path = path.into();
         validate_asset_path(&path)?;
-        if self.items.contains_key(&path) {
+        if self.items.keys().any(|k| k.eq_ignore_ascii_case(&path)) {
             return Err(PackError::DuplicatePath { path });
         }
         if self.items.len() >= MAX_ENTRIES as usize {
@@ -235,7 +235,14 @@ impl PackBuilder {
                     cursor = cursor.checked_add(packed_len).ok_or_else(|| PackError::InvalidHeader {
                         reason: "pack size overflowed u64".into(),
                     })?;
-                    raw_bytes = raw_bytes.saturating_add(raw_len);
+                    raw_bytes = raw_bytes
+                        .checked_add(raw_len)
+                        .filter(|&sum| sum <= MAX_TOTAL_RAW_BYTES)
+                        .ok_or_else(|| PackError::EntryTooLarge {
+                            path: path.clone(),
+                            raw_len: raw_bytes.saturating_add(raw_len),
+                            max: MAX_TOTAL_RAW_BYTES,
+                        })?;
                     packed_bytes = packed_bytes.saturating_add(packed_len);
                     entries.push(PackEntry {
                         path: path.clone(),

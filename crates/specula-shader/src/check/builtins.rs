@@ -133,7 +133,7 @@ pub(crate) fn check_binary(op: BinOp, mut lhs: IrExpr, mut rhs: IrExpr, span: &S
         }
         BinOp::Eq | BinOp::Ne => {
             let ok = lhs.ty == rhs.ty
-                && (matches!(lhs.ty, Ty::Scalar(_) | Ty::Vec { .. } | Ty::BufferPtr(_)));
+                && matches!(lhs.ty, Ty::Scalar(_) | Ty::Vec { .. } | Ty::Mat { .. });
             if !ok {
                 return Err(err(ErrorCode::TypeMismatch, span, format!("cannot compare `{}` and `{}`", lhs.ty, rhs.ty)));
             }
@@ -615,6 +615,7 @@ fn check_ir_builtin(
             Ok((IrBuiltin::SampleGrad, Ty::vec(Scalar::F32, 4), args))
         }
         "sample_shadow" => {
+            require_stage(stage, StageKind::Fragment, name, span)?;
             require_arity(name, &args, 2, span)?;
             if args[0].ty != Ty::Sampler2dArrayShadow || args[1].ty != Ty::vec(Scalar::F32, 4) {
                 return Err(err(ErrorCode::TypeMismatch, span, "`sample_shadow` expects `(sampler2d_array_shadow, vec4)`"));

@@ -7,12 +7,32 @@ use crate::spirv::constants::*;
 use crate::types::{Scalar, StructLayout, Ty, std430_struct_layout, std430_ty_layout};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) fn encode_inst(op: u16, operands: &[u32]) -> Vec<u32> {
-    let wc = (operands.len() + 1) as u32;
-    let mut v = Vec::with_capacity(operands.len() + 1);
-    v.push((wc << 16) | u32::from(op));
+pub(crate) fn encode_inst(op: u16, operands: &[u32]) -> Result<Vec<u32>, ShaderError> {
+    let wc = operands
+        .len()
+        .checked_add(1)
+        .ok_or_else(|| spirv_err(format!("SPIR-V instruction opcode {op} word count overflow")))?;
+    if wc > u16::MAX as usize {
+        return Err(spirv_err(format!(
+            "SPIR-V instruction opcode {op} requires {wc} words, exceeding u16::MAX ({})",
+            u16::MAX
+        )));
+    }
+    let mut v = Vec::with_capacity(wc);
+    v.push(((wc as u32) << 16) | u32::from(op));
     v.extend_from_slice(operands);
-    v
+    Ok(v)
+}
+
+fn push_checked(err_slot: &mut Option<ShaderError>, dest: &mut Vec<Vec<u32>>, op: u16, operands: &[u32]) {
+    match encode_inst(op, operands) {
+        Ok(inst) => dest.push(inst),
+        Err(e) => {
+            if err_slot.is_none() {
+                *err_slot = Some(e);
+            }
+        }
+    }
 }
 
 pub(crate) fn encode_str(s: &str) -> Vec<u32> {
@@ -86,6 +106,7 @@ pub(crate) struct SpvContext<'a> {
 
     pub(crate) spec_const_ids: Vec<u32>,
     pub(crate) global_const_ids: Vec<Option<u32>>,
+    pub(crate) emit_err: Option<ShaderError>,
 }
 
 impl<'a> SpvContext<'a> {
@@ -136,6 +157,7 @@ impl<'a> SpvContext<'a> {
             const_composite: BTreeMap::new(),
             spec_const_ids: Vec::with_capacity(ir.spec_consts.len()),
             global_const_ids: vec![None; ir.consts.len()],
+            emit_err: None,
         };
         ctx.glsl_ext_id = ctx.alloc_id();
         Ok(ctx)
@@ -151,28 +173,34 @@ impl<'a> SpvContext<'a> {
         self.next_id
     }
 
+    pub(crate) fn record_err(&mut self, e: ShaderError) {
+        if self.emit_err.is_none() {
+            self.emit_err = Some(e);
+        }
+    }
+
     pub(crate) fn add_name(&mut self, id: u32, name: &str) {
         let mut ops = vec![id];
         ops.extend(encode_str(name));
-        self.debug_names.push(encode_inst(OP_NAME, &ops));
+        push_checked(&mut self.emit_err, &mut self.debug_names, OP_NAME, &ops);
     }
 
     pub(crate) fn add_member_name(&mut self, struct_id: u32, member: u32, name: &str) {
         let mut ops = vec![struct_id, member];
         ops.extend(encode_str(name));
-        self.debug_names.push(encode_inst(OP_MEMBER_NAME, &ops));
+        push_checked(&mut self.emit_err, &mut self.debug_names, OP_MEMBER_NAME, &ops);
     }
 
     pub(crate) fn add_decorate(&mut self, id: u32, dec: u32, args: &[u32]) {
         let mut ops = vec![id, dec];
         ops.extend_from_slice(args);
-        self.annotations.push(encode_inst(OP_DECORATE, &ops));
+        push_checked(&mut self.emit_err, &mut self.annotations, OP_DECORATE, &ops);
     }
 
     pub(crate) fn add_member_decorate(&mut self, struct_id: u32, member: u32, dec: u32, args: &[u32]) {
         let mut ops = vec![struct_id, member, dec];
         ops.extend_from_slice(args);
-        self.annotations.push(encode_inst(OP_MEMBER_DECORATE, &ops));
+        push_checked(&mut self.emit_err, &mut self.annotations, OP_MEMBER_DECORATE, &ops);
     }
 
     pub(crate) fn void_ty(&mut self) -> u32 {
@@ -180,7 +208,7 @@ impl<'a> SpvContext<'a> {
             return id;
         }
         let id = self.alloc_id();
-        self.types_consts_globals.push(encode_inst(OP_TYPE_VOID, &[id]));
+        push_checked(&mut self.emit_err, &mut self.types_consts_globals, OP_TYPE_VOID, &[id]);
         self.void_ty = Some(id);
         id
     }
@@ -190,7 +218,7 @@ impl<'a> SpvContext<'a> {
             return id;
         }
         let id = self.alloc_id();
-        self.types_consts_globals.push(encode_inst(OP_TYPE_BOOL, &[id]));
+        push_checked(&mut self.emit_err, &mut self.types_consts_globals, OP_TYPE_BOOL, &[id]);
         self.bool_ty = Some(id);
         id
     }
@@ -208,10 +236,12 @@ impl<'a> SpvContext<'a> {
             return id;
         }
         let id = self.alloc_id();
-        self.types_consts_globals.push(encode_inst(
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
             OP_TYPE_INT,
             &[id, width, u32::from(signed)],
-        ));
+        );
         self.int_ty.insert((width, signed), id);
         id
     }
@@ -221,7 +251,7 @@ impl<'a> SpvContext<'a> {
             return id;
         }
         let id = self.alloc_id();
-        self.types_consts_globals.push(encode_inst(OP_TYPE_FLOAT, &[id, 32]));
+        push_checked(&mut self.emit_err, &mut self.types_consts_globals, OP_TYPE_FLOAT, &[id, 32]);
         self.float_ty = Some(id);
         id
     }
@@ -241,8 +271,12 @@ impl<'a> SpvContext<'a> {
         }
         let elem = self.scalar_ty(s);
         let id = self.alloc_id();
-        self.types_consts_globals
-            .push(encode_inst(OP_TYPE_VECTOR, &[id, elem, u32::from(len)]));
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
+            OP_TYPE_VECTOR,
+            &[id, elem, u32::from(len)],
+        );
         self.vec_ty.insert((s, len), id);
         id
     }
@@ -253,8 +287,12 @@ impl<'a> SpvContext<'a> {
         }
         let col = self.vec_ty(Scalar::F32, n);
         let id = self.alloc_id();
-        self.types_consts_globals
-            .push(encode_inst(OP_TYPE_MATRIX, &[id, col, u32::from(n)]));
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
+            OP_TYPE_MATRIX,
+            &[id, col, u32::from(n)],
+        );
         self.mat_ty.insert(n, id);
         id
     }
@@ -265,10 +303,12 @@ impl<'a> SpvContext<'a> {
         }
         let f32_id = self.f32_ty();
         let id = self.alloc_id();
-        self.types_consts_globals.push(encode_inst(
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
             OP_TYPE_IMAGE,
             &[id, f32_id, DIM_2D, 0, 0, 0, 1, IMG_FMT_UNKNOWN],
-        ));
+        );
         self.image_2d = Some(id);
         id
     }
@@ -279,8 +319,12 @@ impl<'a> SpvContext<'a> {
         }
         let img = self.image_2d_ty();
         let id = self.alloc_id();
-        self.types_consts_globals
-            .push(encode_inst(OP_TYPE_SAMPLED_IMAGE, &[id, img]));
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
+            OP_TYPE_SAMPLED_IMAGE,
+            &[id, img],
+        );
         self.sampled_2d = Some(id);
         id
     }
@@ -291,10 +335,12 @@ impl<'a> SpvContext<'a> {
         }
         let f32_id = self.f32_ty();
         let id = self.alloc_id();
-        self.types_consts_globals.push(encode_inst(
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
             OP_TYPE_IMAGE,
             &[id, f32_id, DIM_2D, 1, 1, 0, 1, IMG_FMT_UNKNOWN],
-        ));
+        );
         self.image_2d_shadow = Some(id);
         id
     }
@@ -305,8 +351,12 @@ impl<'a> SpvContext<'a> {
         }
         let img = self.image_2d_shadow_ty();
         let id = self.alloc_id();
-        self.types_consts_globals
-            .push(encode_inst(OP_TYPE_SAMPLED_IMAGE, &[id, img]));
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
+            OP_TYPE_SAMPLED_IMAGE,
+            &[id, img],
+        );
         self.sampled_2d_shadow = Some(id);
         id
     }
@@ -317,8 +367,12 @@ impl<'a> SpvContext<'a> {
         }
         let elem = self.sampled_2d_ty();
         let id = self.alloc_id();
-        self.types_consts_globals
-            .push(encode_inst(OP_TYPE_RUNTIME_ARRAY, &[id, elem]));
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
+            OP_TYPE_RUNTIME_ARRAY,
+            &[id, elem],
+        );
         self.runtime_sampled_2d_array = Some(id);
         id
     }
@@ -328,8 +382,12 @@ impl<'a> SpvContext<'a> {
             return id;
         }
         let id = self.alloc_id();
-        self.types_consts_globals
-            .push(encode_inst(OP_TYPE_POINTER, &[id, storage_class, pointee]));
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
+            OP_TYPE_POINTER,
+            &[id, storage_class, pointee],
+        );
         self.ptr_tys.insert((storage_class, pointee), id);
         id
     }
@@ -343,7 +401,7 @@ impl<'a> SpvContext<'a> {
         ops.push(id);
         ops.push(ret);
         ops.extend_from_slice(&params);
-        self.types_consts_globals.push(encode_inst(OP_TYPE_FUNCTION, &ops));
+        push_checked(&mut self.emit_err, &mut self.types_consts_globals, OP_TYPE_FUNCTION, &ops);
         self.fn_tys.insert((ret, params), id);
         id
     }
@@ -363,7 +421,7 @@ impl<'a> SpvContext<'a> {
                 let len_id = self.const_u32(*len);
                 let id = self.alloc_id();
                 self.types_consts_globals
-                    .push(encode_inst(OP_TYPE_ARRAY, &[id, elem_id, len_id]));
+                    .push(encode_inst(OP_TYPE_ARRAY, &[id, elem_id, len_id])?);
                 self.val_arrays.insert(key, id);
                 id
             }
@@ -387,7 +445,7 @@ impl<'a> SpvContext<'a> {
                 let mut ops = Vec::with_capacity(1 + field_ids.len());
                 ops.push(id);
                 ops.extend_from_slice(&field_ids);
-                self.types_consts_globals.push(encode_inst(OP_TYPE_STRUCT, &ops));
+                self.types_consts_globals.push(encode_inst(OP_TYPE_STRUCT, &ops)?);
                 self.add_name(id, &sdef.name);
                 for (i, f) in sdef.fields.iter().enumerate() {
                     self.add_member_name(id, i as u32, &f.name);
@@ -408,7 +466,7 @@ impl<'a> SpvContext<'a> {
                 self.types_consts_globals.push(encode_inst(
                     OP_TYPE_FORWARD_POINTER,
                     &[ptr_id, SC_PHYSICAL_STORAGE_BUFFER],
-                ));
+                )?);
             }
             return Ok(ptr_id);
         }
@@ -418,7 +476,7 @@ impl<'a> SpvContext<'a> {
         self.types_consts_globals.push(encode_inst(
             OP_TYPE_POINTER,
             &[ptr_id, SC_PHYSICAL_STORAGE_BUFFER, block_id],
-        ));
+        )?);
         self.ptr_tys.insert((SC_PHYSICAL_STORAGE_BUFFER, block_id), ptr_id);
         Ok(ptr_id)
     }
@@ -436,7 +494,7 @@ impl<'a> SpvContext<'a> {
                 let len_id = self.const_u32(*len);
                 let id = self.alloc_id();
                 self.types_consts_globals
-                    .push(encode_inst(OP_TYPE_ARRAY, &[id, elem_id, len_id]));
+                    .push(encode_inst(OP_TYPE_ARRAY, &[id, elem_id, len_id])?);
                 self.add_decorate(id, DEC_ARRAY_STRIDE, &[info.stride]);
                 self.layout_tys.insert(key, id);
                 id
@@ -450,7 +508,7 @@ impl<'a> SpvContext<'a> {
                 let elem_id = self.layout_ty(elem)?;
                 let id = self.alloc_id();
                 self.types_consts_globals
-                    .push(encode_inst(OP_TYPE_RUNTIME_ARRAY, &[id, elem_id]));
+                    .push(encode_inst(OP_TYPE_RUNTIME_ARRAY, &[id, elem_id])?);
                 self.add_decorate(id, DEC_ARRAY_STRIDE, &[info.stride]);
                 self.layout_tys.insert(key, id);
                 id
@@ -500,7 +558,7 @@ impl<'a> SpvContext<'a> {
         let mut ops = Vec::with_capacity(1 + field_ids.len());
         ops.push(id);
         ops.extend_from_slice(&field_ids);
-        self.types_consts_globals.push(encode_inst(OP_TYPE_STRUCT, &ops));
+        self.types_consts_globals.push(encode_inst(OP_TYPE_STRUCT, &ops)?);
         self.add_name(id, &format!("{}_std430", sdef.name));
         for (i, f) in sdef.fields.iter().enumerate() {
             self.add_member_name(id, i as u32, &f.name);
@@ -530,7 +588,7 @@ impl<'a> SpvContext<'a> {
         let mut ops = Vec::with_capacity(1 + field_ids.len());
         ops.push(id);
         ops.extend_from_slice(&field_ids);
-        self.types_consts_globals.push(encode_inst(OP_TYPE_STRUCT, &ops));
+        self.types_consts_globals.push(encode_inst(OP_TYPE_STRUCT, &ops)?);
         self.add_name(id, &bdef.name);
         self.add_decorate(id, DEC_BLOCK, &[]);
         for (i, f) in bdef.fields.iter().enumerate() {
@@ -556,7 +614,7 @@ impl<'a> SpvContext<'a> {
         let mut ops = Vec::with_capacity(1 + field_ids.len());
         ops.push(id);
         ops.extend_from_slice(&field_ids);
-        self.types_consts_globals.push(encode_inst(OP_TYPE_STRUCT, &ops));
+        self.types_consts_globals.push(encode_inst(OP_TYPE_STRUCT, &ops)?);
         self.add_name(id, &pdef.name);
         self.add_decorate(id, DEC_BLOCK, &[]);
         for (i, f) in pdef.fields.iter().enumerate() {
@@ -598,7 +656,7 @@ impl<'a> SpvContext<'a> {
         let ty = self.bool_ty();
         let id = self.alloc_id();
         let op = if v { OP_CONSTANT_TRUE } else { OP_CONSTANT_FALSE };
-        self.types_consts_globals.push(encode_inst(op, &[ty, id]));
+        push_checked(&mut self.emit_err, &mut self.types_consts_globals, op, &[ty, id]);
         self.const_bool.insert(v, id);
         id
     }
@@ -609,8 +667,12 @@ impl<'a> SpvContext<'a> {
         }
         let ty = self.i32_ty();
         let id = self.alloc_id();
-        self.types_consts_globals
-            .push(encode_inst(OP_CONSTANT, &[ty, id, v as u32]));
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
+            OP_CONSTANT,
+            &[ty, id, v as u32],
+        );
         self.const_i32.insert(v, id);
         id
     }
@@ -621,8 +683,12 @@ impl<'a> SpvContext<'a> {
         }
         let ty = self.u32_ty();
         let id = self.alloc_id();
-        self.types_consts_globals
-            .push(encode_inst(OP_CONSTANT, &[ty, id, v]));
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
+            OP_CONSTANT,
+            &[ty, id, v],
+        );
         self.const_u32.insert(v, id);
         id
     }
@@ -634,8 +700,12 @@ impl<'a> SpvContext<'a> {
         }
         let ty = self.f32_ty();
         let id = self.alloc_id();
-        self.types_consts_globals
-            .push(encode_inst(OP_CONSTANT, &[ty, id, bits]));
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
+            OP_CONSTANT,
+            &[ty, id, bits],
+        );
         self.const_f32.insert(bits, id);
         id
     }
@@ -650,8 +720,12 @@ impl<'a> SpvContext<'a> {
         ops.push(ty_id);
         ops.push(id);
         ops.extend_from_slice(&elems);
-        self.types_consts_globals
-            .push(encode_inst(OP_CONSTANT_COMPOSITE, &ops));
+        push_checked(
+            &mut self.emit_err,
+            &mut self.types_consts_globals,
+            OP_CONSTANT_COMPOSITE,
+            &ops,
+        );
         self.const_composite.insert(key, id);
         id
     }
@@ -710,7 +784,7 @@ impl<'a> SpvContext<'a> {
                 };
                 let id = self.alloc_id();
                 self.types_consts_globals
-                    .push(encode_inst(OP_SPEC_CONSTANT_OP, &[ty_id, id, u32::from(spv_op), a]));
+                    .push(encode_inst(OP_SPEC_CONSTANT_OP, &[ty_id, id, u32::from(spv_op), a])?);
                 Ok(id)
             }
             IrExprKind::Binary { op, lhs, rhs } => {
@@ -723,7 +797,7 @@ impl<'a> SpvContext<'a> {
                 self.types_consts_globals.push(encode_inst(
                     OP_SPEC_CONSTANT_OP,
                     &[ty_id, id, u32::from(spv_op), a, b],
-                ));
+                )?);
                 Ok(id)
             }
             IrExprKind::Select { cond, then_val, else_val } => {
@@ -735,7 +809,7 @@ impl<'a> SpvContext<'a> {
                 self.types_consts_globals.push(encode_inst(
                     OP_SPEC_CONSTANT_OP,
                     &[ty_id, id, u32::from(OP_SELECT), c, t, e],
-                ));
+                )?);
                 Ok(id)
             }
             IrExprKind::Cast { expr: inner, to } => {
@@ -752,7 +826,7 @@ impl<'a> SpvContext<'a> {
                         self.types_consts_globals.push(encode_inst(
                             OP_SPEC_CONSTANT_OP,
                             &[ty_id, id, u32::from(OP_SELECT), v, one, zero],
-                        ));
+                        )?);
                         Ok(id)
                     }
                     (Ty::Scalar(Scalar::Bool), Ty::Scalar(Scalar::I32)) => {
@@ -762,7 +836,7 @@ impl<'a> SpvContext<'a> {
                         self.types_consts_globals.push(encode_inst(
                             OP_SPEC_CONSTANT_OP,
                             &[ty_id, id, u32::from(OP_SELECT), v, one, zero],
-                        ));
+                        )?);
                         Ok(id)
                     }
                     (Ty::Scalar(Scalar::U32 | Scalar::I32), Ty::Scalar(Scalar::Bool)) => {
@@ -775,7 +849,7 @@ impl<'a> SpvContext<'a> {
                         self.types_consts_globals.push(encode_inst(
                             OP_SPEC_CONSTANT_OP,
                             &[ty_id, id, u32::from(OP_I_NOT_EQUAL), v, zero],
-                        ));
+                        )?);
                         Ok(id)
                     }
                     _ => Err(spirv_err(format!("unsupported spec_const cast `{}` -> `{to}`", inner.ty))),
@@ -793,7 +867,7 @@ impl<'a> SpvContext<'a> {
                 ops.push(id);
                 ops.extend_from_slice(&elem_ids);
                 self.types_consts_globals
-                    .push(encode_inst(OP_SPEC_CONSTANT_COMPOSITE, &ops));
+                    .push(encode_inst(OP_SPEC_CONSTANT_COMPOSITE, &ops)?);
                 Ok(id)
             }
             _ => Err(spirv_err("unsupported expression inside `#[spec]` derived constant")),

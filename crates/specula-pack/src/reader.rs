@@ -9,7 +9,7 @@ use crate::error::PackError;
 use crate::format::{decode_toc, Compression, EntryOp, PackEntry, PackHeader, HEADER_LEN};
 use crate::path::validate_asset_path;
 use specula_core::checksum::crc32;
-use specula_core::deflate::decompress_with_limit;
+use specula_core::deflate::decompress_exact_with_limit;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -159,7 +159,7 @@ impl PackReader {
         })?;
         let raw = match entry.compression {
             Compression::Stored => packed,
-            Compression::Deflate => decompress_with_limit(&packed, raw_cap).map_err(|e| {
+            Compression::Deflate => decompress_exact_with_limit(&packed, raw_cap).map_err(|e| {
                 PackError::CorruptEntry {
                     path: entry.path.clone(),
                     expected_crc: Some(entry.raw_crc32),

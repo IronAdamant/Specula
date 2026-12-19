@@ -8,7 +8,11 @@ pub(crate) const MAX_PARSE_DEPTH: u32 = 96;
 
 /// Parses a lexed token stream into an AST [`Module`].
 pub fn parse(file: &str, tokens: &[Token]) -> Result<Module, ShaderError> {
-    let mut p = Parser { file: file.to_owned(), tokens, pos: 0, depth: 0 };
+    if tokens.is_empty() {
+        return Ok(Module { file: file.to_owned(), items: Vec::new() });
+    }
+    let eof = Token { kind: TokenKind::Eof, span: Span::synthetic(file) };
+    let mut p = Parser { file: file.to_owned(), tokens, pos: 0, depth: 0, eof };
     p.parse_module()
 }
 
@@ -17,19 +21,20 @@ pub(crate) struct Parser<'a> {
     pub(crate) tokens: &'a [Token],
     pub(crate) pos: usize,
     pub(crate) depth: u32,
+    pub(crate) eof: Token,
 }
 
 impl<'a> Parser<'a> {
-    pub(crate) fn cur(&self) -> &'a Token {
-        self.tokens.get(self.pos).unwrap_or_else(|| self.tokens.last().expect("eof token"))
+    pub(crate) fn cur(&self) -> &Token {
+        self.tokens.get(self.pos).unwrap_or(&self.eof)
     }
 
-    pub(crate) fn peek(&self, offset: usize) -> &'a Token {
-        self.tokens.get(self.pos + offset).unwrap_or_else(|| self.tokens.last().expect("eof token"))
+    pub(crate) fn peek(&self, offset: usize) -> &Token {
+        self.tokens.get(self.pos + offset).unwrap_or(&self.eof)
     }
 
-    pub(crate) fn bump(&mut self) -> &'a Token {
-        let t = self.cur();
+    pub(crate) fn bump(&mut self) -> Token {
+        let t = self.cur().clone();
         if !matches!(t.kind, TokenKind::Eof) {
             self.pos += 1;
         }
@@ -230,30 +235,35 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_cfg_expr(&mut self) -> Result<CfgExpr, ShaderError> {
-        let (name, _) = self.expect_ident("cfg predicate")?;
-        if self.eat(&TokenKind::LParen) {
-            let expr = match name.as_str() {
-                "not" => {
-                    let inner = self.parse_cfg_expr()?;
-                    CfgExpr::Not(Box::new(inner))
-                }
-                "all" | "any" => {
-                    let mut list = Vec::new();
-                    while !self.at(&TokenKind::RParen) {
-                        list.push(self.parse_cfg_expr()?);
-                        if !self.eat(&TokenKind::Comma) {
-                            break;
-                        }
+        self.enter_depth()?;
+        let res = (|| {
+            let (name, _) = self.expect_ident("cfg predicate")?;
+            if self.eat(&TokenKind::LParen) {
+                let expr = match name.as_str() {
+                    "not" => {
+                        let inner = self.parse_cfg_expr()?;
+                        CfgExpr::Not(Box::new(inner))
                     }
-                    if name == "all" { CfgExpr::All(list) } else { CfgExpr::Any(list) }
-                }
-                _ => return Err(self.err(format!("unknown cfg combinator `{name}`"))),
-            };
-            self.expect(&TokenKind::RParen, "`)` after cfg combinator")?;
-            Ok(expr)
-        } else {
-            Ok(CfgExpr::Flag(name))
-        }
+                    "all" | "any" => {
+                        let mut list = Vec::new();
+                        while !self.at(&TokenKind::RParen) {
+                            list.push(self.parse_cfg_expr()?);
+                            if !self.eat(&TokenKind::Comma) {
+                                break;
+                            }
+                        }
+                        if name == "all" { CfgExpr::All(list) } else { CfgExpr::Any(list) }
+                    }
+                    _ => return Err(self.err(format!("unknown cfg combinator `{name}`"))),
+                };
+                self.expect(&TokenKind::RParen, "`)` after cfg combinator")?;
+                Ok(expr)
+            } else {
+                Ok(CfgExpr::Flag(name))
+            }
+        })();
+        self.leave_depth();
+        res
     }
 
     fn split_cfgs(attrs: Vec<Attr>) -> (Vec<CfgExpr>, Vec<Attr>) {
@@ -580,20 +590,25 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_if_stmt(&mut self, cfgs: Vec<CfgExpr>, span: Span) -> Result<Stmt, ShaderError> {
-        self.bump(); // `if`
-        let cond = self.parse_expr_no_struct()?;
-        let then_br = self.parse_block()?;
-        let else_br = if self.eat(&TokenKind::Else) {
-            if matches!(self.cur().kind, TokenKind::If) {
-                let nspan = self.cur().span.clone();
-                Some(ElseBranch::If(Box::new(self.parse_if_stmt(Vec::new(), nspan)?)))
+        self.enter_depth()?;
+        let res = (|| {
+            self.bump(); // `if`
+            let cond = self.parse_expr_no_struct()?;
+            let then_br = self.parse_block()?;
+            let else_br = if self.eat(&TokenKind::Else) {
+                if matches!(self.cur().kind, TokenKind::If) {
+                    let nspan = self.cur().span.clone();
+                    Some(ElseBranch::If(Box::new(self.parse_if_stmt(Vec::new(), nspan)?)))
+                } else {
+                    Some(ElseBranch::Block(self.parse_block()?))
+                }
             } else {
-                Some(ElseBranch::Block(self.parse_block()?))
-            }
-        } else {
-            None
-        };
-        Ok(Stmt { cfgs, kind: StmtKind::If { cond, then_br, else_br }, span })
+                None
+            };
+            Ok(Stmt { cfgs, kind: StmtKind::If { cond, then_br, else_br }, span })
+        })();
+        self.leave_depth();
+        res
     }
 
     fn parse_for(&mut self, cfgs: Vec<CfgExpr>, control: LoopControl, span: Span) -> Result<Stmt, ShaderError> {

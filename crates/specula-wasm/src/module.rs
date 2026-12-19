@@ -13,6 +13,8 @@ pub const MAX_TYPES: usize = 4096;
 pub const MAX_FUNCTIONS: usize = 16_384;
 /// Maximum locals per function (parameters + declared locals).
 pub const MAX_LOCALS: usize = 4096;
+/// Maximum total locals (parameters + declared locals) across the entire module.
+pub const MAX_MODULE_LOCALS: usize = 1_048_576;
 /// Maximum total globals (imported + defined).
 pub const MAX_GLOBALS: usize = 4096;
 /// Maximum linear memory pages (256 pages = 16 MiB).

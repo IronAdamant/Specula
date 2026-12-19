@@ -16,6 +16,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum push-constant block size in bytes (matches `specula-gpu` `PUSH_BYTES = 128`).
 pub const MAX_PUSH_BYTES: u32 = 128;
+/// Maximum fixed-size array length `[T; N]`.
+pub const MAX_ARRAY_LEN: u32 = 16_384;
+/// Maximum total nested leaf elements inside an array literal / repeat expression.
+pub const MAX_ARRAY_LEAF_ELEMS: usize = 16_384;
 
 pub(crate) enum GlobalVal {
     SpecConst(u32, Ty),
@@ -186,6 +190,15 @@ pub fn check_module(module: Module, active_features: BTreeSet<String>) -> Result
         }
     }
 
+    let pre_consts = const_defs
+        .iter()
+        .map(|c| IrConst {
+            name: c.name.clone(),
+            ty: Ty::Void,
+            value: IrConstInit::Literal(IrConstVal::Bool(false)),
+        })
+        .collect();
+
     let mut env = CheckEnv {
         features: &active_features,
         stage,
@@ -205,7 +218,7 @@ pub fn check_module(module: Module, active_features: BTreeSet<String>) -> Result
         outputs: Vec::new(),
         spec_consts: Vec::new(),
         spec_defs,
-        consts: Vec::new(),
+        consts: pre_consts,
         const_eval_state: vec![0; const_defs.len()],
         const_defs,
         fn_defs,

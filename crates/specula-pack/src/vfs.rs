@@ -72,6 +72,13 @@ pub struct LooseDir {
 impl LooseDir {
     /// Open an existing directory as a confined read-only [`AssetSource`].
     pub fn open(root: &Path) -> Result<LooseDir, PackError> {
+        let root_meta = fs::symlink_metadata(root).map_err(|e| PackError::io(Some(root), e))?;
+        if is_reparse_or_symlink(&root_meta) {
+            return Err(PackError::InvalidPath {
+                path: root.display().to_string(),
+                reason: "LooseDir root must not be a symlink or reparse point".into(),
+            });
+        }
         let canonical = fs::canonicalize(root).map_err(|e| PackError::io(Some(root), e))?;
         let meta = fs::metadata(&canonical).map_err(|e| PackError::io(Some(&canonical), e))?;
         if !meta.is_dir() {

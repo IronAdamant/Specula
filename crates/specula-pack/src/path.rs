@@ -59,8 +59,33 @@ pub fn validate_asset_path(path: &str) -> Result<(), PackError> {
         if seg == "." || seg == ".." {
             return Err(invalid(path, format!("path contains traversal segment {seg:?}")));
         }
+        if seg.ends_with('.') || seg.ends_with(' ') {
+            return Err(invalid(path, format!("path segment {seg:?} must not end with '.' or space")));
+        }
+        if is_windows_reserved_device_name(seg) {
+            return Err(invalid(path, format!("path segment {seg:?} uses a reserved Windows device name")));
+        }
     }
     Ok(())
+}
+
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let b = stem.as_bytes();
+    match b.len() {
+        3 => {
+            stem.eq_ignore_ascii_case("con")
+                || stem.eq_ignore_ascii_case("prn")
+                || stem.eq_ignore_ascii_case("aux")
+                || stem.eq_ignore_ascii_case("nul")
+        }
+        4 => {
+            let prefix = &stem[..3];
+            (prefix.eq_ignore_ascii_case("com") || prefix.eq_ignore_ascii_case("lpt"))
+                && (b'1'..=b'9').contains(&b[3])
+        }
+        _ => false,
+    }
 }
 
 /// Validate a prefix for `list_prefix` or `LicenseMatcher::Prefix`.
@@ -124,7 +149,13 @@ pub(crate) fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
 /// Hidden entries (`.`-prefixed), OS cache files, and temp/backup files are skipped. Symlinks are
 /// refused so packs never follow links outside the asset root or loop on cyclic links.
 pub fn walk_shippable_files(root: &Path) -> Result<BTreeMap<String, PathBuf>, PackError> {
-    let meta = fs::metadata(root).map_err(|e| PackError::io(Some(root), e))?;
+    let meta = fs::symlink_metadata(root).map_err(|e| PackError::io(Some(root), e))?;
+    if is_reparse_or_symlink(&meta) {
+        return Err(invalid(
+            &root.display().to_string(),
+            "asset root directory must not be a symlink or reparse point",
+        ));
+    }
     if !meta.is_dir() {
         return Err(PackError::Io {
             path: Some(root.display().to_string()),

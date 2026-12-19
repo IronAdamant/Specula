@@ -9,14 +9,19 @@ impl<'a> Parser<'a> {
     pub(crate) fn parse_type_expr(&mut self) -> Result<TypeExpr, ShaderError> {
         let span = self.cur().span.clone();
         if self.eat(&TokenKind::LBracket) {
-            let elem = Box::new(self.parse_type_expr()?);
-            let len = if self.eat(&TokenKind::Semi) {
-                Some(Box::new(self.parse_expr(0)?))
-            } else {
-                None
-            };
-            self.expect(&TokenKind::RBracket, "`]` to close array type")?;
-            Ok(TypeExpr { kind: TypeExprKind::Array { elem, len }, span })
+            self.enter_depth()?;
+            let res = (|| {
+                let elem = Box::new(self.parse_type_expr()?);
+                let len = if self.eat(&TokenKind::Semi) {
+                    Some(Box::new(self.parse_expr(0)?))
+                } else {
+                    None
+                };
+                self.expect(&TokenKind::RBracket, "`]` to close array type")?;
+                Ok(TypeExpr { kind: TypeExprKind::Array { elem, len }, span })
+            })();
+            self.leave_depth();
+            res
         } else {
             let (name, nspan) = self.expect_ident("type name")?;
             Ok(TypeExpr { kind: TypeExprKind::Named(name), span: nspan })
@@ -86,20 +91,17 @@ impl<'a> Parser<'a> {
     fn parse_prefix(&mut self, allow_struct: bool) -> Result<Expr, ShaderError> {
         let span = self.cur().span.clone();
         let mut expr = match &self.cur().kind {
-            TokenKind::Minus => {
+            TokenKind::Minus | TokenKind::Bang | TokenKind::Tilde => {
+                let op = match self.cur().kind {
+                    TokenKind::Minus => UnOp::Neg,
+                    TokenKind::Bang => UnOp::Not,
+                    _ => UnOp::BitNot,
+                };
                 self.bump();
-                let inner = self.parse_prefix(allow_struct)?;
-                return Ok(Expr { kind: ExprKind::Unary { op: UnOp::Neg, expr: Box::new(inner) }, span });
-            }
-            TokenKind::Bang => {
-                self.bump();
-                let inner = self.parse_prefix(allow_struct)?;
-                return Ok(Expr { kind: ExprKind::Unary { op: UnOp::Not, expr: Box::new(inner) }, span });
-            }
-            TokenKind::Tilde => {
-                self.bump();
-                let inner = self.parse_prefix(allow_struct)?;
-                return Ok(Expr { kind: ExprKind::Unary { op: UnOp::BitNot, expr: Box::new(inner) }, span });
+                self.enter_depth()?;
+                let inner = self.parse_prefix(allow_struct);
+                self.leave_depth();
+                return Ok(Expr { kind: ExprKind::Unary { op, expr: Box::new(inner?) }, span });
             }
             TokenKind::True => {
                 self.bump();
@@ -230,17 +232,22 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_if_expr(&mut self) -> Result<Expr, ShaderError> {
-        let span = self.bump().span.clone(); // `if`
-        let cond = Box::new(self.parse_expr_no_struct()?);
-        let then_br = self.parse_block()?;
-        self.expect(&TokenKind::Else, "`else` in `if` expression")?;
-        let else_br = if matches!(self.cur().kind, TokenKind::If) {
-            let nested = self.parse_if_expr()?;
-            let nspan = nested.span.clone();
-            Block { stmts: Vec::new(), tail: Some(Box::new(nested)), span: nspan }
-        } else {
-            self.parse_block()?
-        };
-        Ok(Expr { kind: ExprKind::IfExpr { cond, then_br, else_br }, span })
+        self.enter_depth()?;
+        let res = (|| {
+            let span = self.bump().span.clone(); // `if`
+            let cond = Box::new(self.parse_expr_no_struct()?);
+            let then_br = self.parse_block()?;
+            self.expect(&TokenKind::Else, "`else` in `if` expression")?;
+            let else_br = if matches!(self.cur().kind, TokenKind::If) {
+                let nested = self.parse_if_expr()?;
+                let nspan = nested.span.clone();
+                Block { stmts: Vec::new(), tail: Some(Box::new(nested)), span: nspan }
+            } else {
+                self.parse_block()?
+            };
+            Ok(Expr { kind: ExprKind::IfExpr { cond, then_br, else_br }, span })
+        })();
+        self.leave_depth();
+        res
     }
 }

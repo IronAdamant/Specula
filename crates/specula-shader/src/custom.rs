@@ -459,6 +459,13 @@ pub fn detect_custom_shader(ast: &Module) -> Result<Option<CustomShaderKind>, Sh
                         "`#[cfg(...)]` is not allowed on a `#[shader(...)]` entry point",
                     )));
                 }
+                if f.params.iter().any(|p| !p.cfgs.is_empty()) {
+                    return Err(ShaderError::single(Diagnostic::new(
+                        ErrorCode::CustomShader,
+                        f.span.clone(),
+                        "`#[cfg(...)]` is not allowed on parameters of a `#[shader(...)]` entry point",
+                    )));
+                }
                 if found.is_some() {
                     return Err(ShaderError::single(Diagnostic::new(
                         ErrorCode::CustomShader,

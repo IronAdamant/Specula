@@ -19,7 +19,7 @@ pub mod writer;
 pub use error::PackError;
 pub use format::{
     Compression, EntryOp, PackEntry, PackHeader, FLAG_DELTA, HEADER_LEN, KNOWN_FLAGS, MAGIC,
-    MAX_ENTRIES, MAX_ENTRY_RAW_LEN, MAX_TOC_LEN,
+    MAX_ENTRIES, MAX_ENTRY_RAW_LEN, MAX_TOC_LEN, MAX_TOTAL_RAW_BYTES,
 };
 pub use license::{
     audit_licenses, audit_manifest_rules, render_notices, verify_licenses, CoveredAsset,
@@ -40,10 +40,13 @@ pub use path::{
     validate_prefix, walk_shippable_files, MAX_PATH_LEN,
 };
 pub use reader::PackReader;
-pub use seal::{seal_bytes, seal_pack, verify_seal, verify_seal_bytes, PackSeal, SealStatus};
+pub use seal::{
+    seal_bytes, seal_pack, verify_and_open, verify_seal, verify_seal_bytes, PackSeal, SealStatus,
+    MAX_SEAL_BYTES,
+};
 pub use spdx::{
     is_standard_spdx_id, is_valid_license_ref, validate_spdx_expression, SpdxError,
-    STANDARD_SPDX_EXCEPTIONS, STANDARD_SPDX_IDS,
+    MAX_SPDX_DEPTH, STANDARD_SPDX_EXCEPTIONS, STANDARD_SPDX_IDS,
 };
 pub use vfs::{AssetSource, LayerOverride, LooseDir, ModConflict, OverrideKind, PackOrigin, PackStack};
 pub use writer::{

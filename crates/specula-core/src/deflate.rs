@@ -207,6 +207,18 @@ pub fn decompress_with_limit(data: &[u8], max_out: usize) -> Result<Vec<u8>, Inf
     inflate(data, max_out).map(|(out, _)| out)
 }
 
+/// [`decompress_with_limit`] that also rejects any trailing bytes after the final DEFLATE block.
+pub fn decompress_exact_with_limit(data: &[u8], max_out: usize) -> Result<Vec<u8>, InflateError> {
+    let (out, used) = inflate(data, max_out)?;
+    if used != data.len() {
+        return Err(InflateError::new(format!(
+            "{} unexpected trailing bytes after final deflate block",
+            data.len() - used
+        )));
+    }
+    Ok(out)
+}
+
 /// zlib stream: 2-byte header, DEFLATE data, Adler-32 trailer. Uses [`available_threads`]
 /// threads for large inputs.
 pub fn zlib_compress(data: &[u8], level: Level) -> Vec<u8> {
@@ -1564,6 +1576,16 @@ mod tests {
         // Degenerate inputs still give a complete two-symbol code.
         assert_eq!(huffman_lengths(&[0, 0, 0], 15), [1, 1, 0]);
         assert_eq!(huffman_lengths(&[0, 5, 0], 15), [1, 1, 0]);
+    }
+
+    #[test]
+    fn decompress_exact_rejects_trailing_bytes() {
+        let plain = b"exact deflate payload";
+        let mut raw = compress(plain, Level::Default);
+        assert_eq!(decompress_exact_with_limit(&raw, plain.len()).unwrap(), plain);
+        raw.push(0xAA);
+        let err = decompress_exact_with_limit(&raw, plain.len()).unwrap_err();
+        assert!(err.message.contains("trailing"), "{err}");
     }
 
     #[test]

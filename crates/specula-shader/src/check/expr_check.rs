@@ -3,7 +3,7 @@
 use super::builtins::{check_binary, check_builtin_or_ctor, check_cast, check_unary};
 use super::fn_check::{CheckMode, FnChecker, ScopeSym};
 use super::lvalue::{has_swizzle, is_buffer_lvalue, lvalue_root, RootVar};
-use super::{err, GlobalVal};
+use super::{err, GlobalVal, MAX_ARRAY_LEAF_ELEMS, MAX_ARRAY_LEN};
 use crate::ast::*;
 use crate::diag::{ErrorCode, ShaderError, Span};
 use crate::ir::*;
@@ -311,17 +311,66 @@ impl<'a, 'e> FnChecker<'a, 'e> {
             other => return Err(err(ErrorCode::TypeMismatch, span, format!("cannot index into `{other}`"))),
         };
 
-        if let (IrExprKind::Const(IrConstVal::Composite(_, vals)), IrExprKind::Const(idx_val)) = (&base_ir.kind, &idx_ir.kind) {
-            let idx_usize = match idx_val {
-                IrConstVal::I32(v) if *v >= 0 => Some(*v as usize),
-                IrConstVal::U32(v) => Some(*v as usize),
-                _ => None,
-            };
-            if let Some(i) = idx_usize {
-                if i < vals.len() {
-                    return Ok(IrExpr { ty: elem_ty, kind: IrExprKind::Const(vals[i].clone()) });
+        let known_len = match &base_ir.ty {
+            Ty::Array { len, .. } => Some(*len as usize),
+            Ty::Vec { len, .. } => Some(*len as usize),
+            Ty::Mat { cols, .. } => Some(*cols as usize),
+            _ => None,
+        };
+        if let IrExprKind::Const(idx_val) = &idx_ir.kind {
+            match idx_val {
+                IrConstVal::I32(v) if *v < 0 => {
+                    return Err(err(
+                        ErrorCode::InvalidLayout,
+                        &index.span,
+                        format!("constant index {v} cannot be negative"),
+                    ));
                 }
-                return Err(err(ErrorCode::InvalidLayout, span, format!("constant index {i} out of bounds (len {})", vals.len())));
+                IrConstVal::I32(v) => {
+                    let i = *v as usize;
+                    if let Some(len) = known_len {
+                        if i >= len {
+                            return Err(err(
+                                ErrorCode::InvalidLayout,
+                                span,
+                                format!("constant index {i} out of bounds (len {len})"),
+                            ));
+                        }
+                    }
+                    if let IrExprKind::Const(IrConstVal::Composite(_, vals)) = &base_ir.kind {
+                        if i < vals.len() {
+                            return Ok(IrExpr { ty: elem_ty, kind: IrExprKind::Const(vals[i].clone()) });
+                        }
+                        return Err(err(
+                            ErrorCode::InvalidLayout,
+                            span,
+                            format!("constant index {i} out of bounds (len {})", vals.len()),
+                        ));
+                    }
+                }
+                IrConstVal::U32(v) => {
+                    let i = *v as usize;
+                    if let Some(len) = known_len {
+                        if i >= len {
+                            return Err(err(
+                                ErrorCode::InvalidLayout,
+                                span,
+                                format!("constant index {i} out of bounds (len {len})"),
+                            ));
+                        }
+                    }
+                    if let IrExprKind::Const(IrConstVal::Composite(_, vals)) = &base_ir.kind {
+                        if i < vals.len() {
+                            return Ok(IrExpr { ty: elem_ty, kind: IrExprKind::Const(vals[i].clone()) });
+                        }
+                        return Err(err(
+                            ErrorCode::InvalidLayout,
+                            span,
+                            format!("constant index {i} out of bounds (len {})", vals.len()),
+                        ));
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -377,16 +426,42 @@ impl<'a, 'e> FnChecker<'a, 'e> {
         if elems.is_empty() {
             return Err(err(ErrorCode::TypeMismatch, span, "array literal cannot be empty"));
         }
+        if elems.len() > MAX_ARRAY_LEN as usize {
+            return Err(err(
+                ErrorCode::LimitExceeded,
+                span,
+                format!("array literal length {} exceeds limit ({MAX_ARRAY_LEN})", elems.len()),
+            ));
+        }
         let mut checked = Vec::with_capacity(elems.len());
         let mut all_const = true;
+        let mut total_leaves = 0usize;
         for e in elems {
             let ir = self.check_expr(e)?;
+            total_leaves = total_leaves.saturating_add(expr_node_leaves(&ir));
+            if total_leaves > MAX_ARRAY_LEAF_ELEMS {
+                return Err(err(
+                    ErrorCode::LimitExceeded,
+                    span,
+                    format!("nested array literal exceeds element limit ({MAX_ARRAY_LEAF_ELEMS})"),
+                ));
+            }
             if !matches!(ir.kind, IrExprKind::Const(_)) {
                 all_const = false;
             }
             checked.push(ir);
         }
         let first_ty = checked[0].ty.clone();
+        if matches!(
+            first_ty,
+            Ty::Void | Ty::Sampler2d | Ty::Sampler2dArrayShadow | Ty::Sampler2dArray | Ty::RuntimeArray { .. }
+        ) {
+            return Err(err(
+                ErrorCode::TypeMismatch,
+                span,
+                format!("invalid array element type `{first_ty}`"),
+            ));
+        }
         for (i, c) in checked.iter().enumerate().skip(1) {
             if c.ty != first_ty {
                 return Err(err(
@@ -418,6 +493,24 @@ impl<'a, 'e> FnChecker<'a, 'e> {
             return Err(err(ErrorCode::LimitExceeded, span, format!("array repeat length {n} exceeds limit (4096)")));
         }
         let elem_ir = self.check_expr(elem)?;
+        if matches!(
+            elem_ir.ty,
+            Ty::Void | Ty::Sampler2d | Ty::Sampler2dArrayShadow | Ty::Sampler2dArray | Ty::RuntimeArray { .. }
+        ) {
+            return Err(err(
+                ErrorCode::TypeMismatch,
+                span,
+                format!("invalid array element type `{}`", elem_ir.ty),
+            ));
+        }
+        let elem_leaves = expr_node_leaves(&elem_ir);
+        if elem_leaves.checked_mul(n as usize).is_none_or(|t| t > MAX_ARRAY_LEAF_ELEMS) {
+            return Err(err(
+                ErrorCode::LimitExceeded,
+                span,
+                format!("nested array repeat exceeds element limit ({MAX_ARRAY_LEAF_ELEMS})"),
+            ));
+        }
         let ty = Ty::Array { elem: Box::new(elem_ir.ty.clone()), len: n };
         if let IrExprKind::Const(v) = elem_ir.kind {
             return Ok(IrExpr { ty: ty.clone(), kind: IrExprKind::Const(IrConstVal::Composite(ty, vec![v; n as usize])) });
@@ -581,6 +674,35 @@ impl<'a, 'e> FnChecker<'a, 'e> {
             _ => IrAtomicOp::CompareExchange,
         };
         Ok(IrExpr { ty: target.ty.clone(), kind: IrExprKind::Atomic { op, target: Box::new(target), args: val_args } })
+    }
+}
+
+fn const_val_leaves(v: &IrConstVal) -> usize {
+    match v {
+        IrConstVal::Composite(_, elems) => elems
+            .iter()
+            .fold(0usize, |acc, e| acc.saturating_add(const_val_leaves(e)))
+            .max(1),
+        _ => 1,
+    }
+}
+
+fn expr_node_leaves(expr: &IrExpr) -> usize {
+    match &expr.kind {
+        IrExprKind::Const(v) => const_val_leaves(v),
+        IrExprKind::ArrayLit(es) => es
+            .iter()
+            .fold(0usize, |acc, e| acc.saturating_add(expr_node_leaves(e)))
+            .max(1),
+        IrExprKind::StructLit { fields, .. } => fields
+            .iter()
+            .fold(0usize, |acc, e| acc.saturating_add(expr_node_leaves(e)))
+            .max(1),
+        IrExprKind::Construct { args, .. } => args
+            .iter()
+            .fold(0usize, |acc, e| acc.saturating_add(expr_node_leaves(e)))
+            .max(1),
+        _ => 1,
     }
 }
 

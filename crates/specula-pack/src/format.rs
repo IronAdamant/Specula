@@ -31,6 +31,7 @@ use crate::error::PackError;
 use crate::path::{validate_asset_path, MAX_PATH_LEN};
 use specula_core::bytes::{ByteReader, ByteWriter};
 use specula_core::checksum::crc32;
+use std::collections::BTreeSet;
 
 /// SPAK v1 file magic (`"SPAK"`, version bytes `\0\x01\0\0`).
 pub const MAGIC: [u8; 8] = *b"SPAK\0\x01\0\0";
@@ -49,6 +50,9 @@ pub const MAX_ENTRIES: u32 = 65_536;
 
 /// Hard cap on a single entry's uncompressed byte size (`256 MiB`).
 pub const MAX_ENTRY_RAW_LEN: u64 = 256 * 1024 * 1024;
+
+/// Hard cap on the sum of all entries' uncompressed byte sizes across one pack (`4 GiB`).
+pub const MAX_TOTAL_RAW_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Hard cap on TOC size (`80 MiB`, comfortably holding 65,536 max-length paths).
 pub const MAX_TOC_LEN: u64 = 80 * 1024 * 1024;
@@ -272,6 +276,42 @@ pub fn encode_toc(entries: &[PackEntry]) -> Result<Vec<u8>, PackError> {
 
 /// Decode and strictly validate a TOC buffer against `header`.
 pub fn decode_toc(header: &PackHeader, toc_bytes: &[u8]) -> Result<Vec<PackEntry>, PackError> {
+    if header.flags & !KNOWN_FLAGS != 0 {
+        return Err(PackError::UnsupportedFlags { flags: header.flags });
+    }
+    if header.reserved != 0 {
+        return Err(PackError::InvalidHeader {
+            reason: format!("reserved header field must be 0, found {:#010x}", header.reserved),
+        });
+    }
+    if header.entry_count > MAX_ENTRIES {
+        return Err(PackError::TooManyEntries {
+            count: header.entry_count,
+            max: MAX_ENTRIES,
+        });
+    }
+    if header.toc_offset < HEADER_LEN as u64
+        || header.toc_len > MAX_TOC_LEN
+        || header.toc_offset.checked_add(header.toc_len).is_none()
+    {
+        return Err(PackError::InvalidTocBounds {
+            toc_offset: header.toc_offset,
+            toc_len: header.toc_len,
+            file_len: header.toc_offset.saturating_add(header.toc_len),
+        });
+    }
+    let min_needed = u64::from(header.entry_count).saturating_mul(MIN_TOC_ENTRY_LEN);
+    if header.toc_len < min_needed {
+        return Err(PackError::TruncatedToc {
+            toc_offset: header.toc_offset,
+            toc_len: header.toc_len,
+            file_len: header.toc_offset.saturating_add(header.toc_len),
+            reason: format!(
+                "TOC length {} cannot hold {} entries (need at least {min_needed} bytes)",
+                header.toc_len, header.entry_count
+            ),
+        });
+    }
     if toc_bytes.len() as u64 != header.toc_len {
         return Err(PackError::TruncatedToc {
             toc_offset: header.toc_offset,
@@ -293,6 +333,8 @@ pub fn decode_toc(header: &PackHeader, toc_bytes: &[u8]) -> Result<Vec<PackEntry
     let mut r = ByteReader::new(toc_bytes);
     let mut entries = Vec::with_capacity(count);
     let mut spans: Vec<(u64, u64, usize)> = Vec::with_capacity(count);
+    let mut seen_lower: BTreeSet<String> = BTreeSet::new();
+    let mut total_raw_bytes: u64 = 0;
 
     for idx in 0..count {
         let entry = decode_one_entry(header, &mut r)?;
@@ -311,6 +353,18 @@ pub fn decode_toc(header: &PackHeader, toc_bytes: &[u8]) -> Result<Vec<PackEntry
                 }
             }
         }
+        let lower = entry.path.to_ascii_lowercase();
+        if !seen_lower.insert(lower) {
+            return Err(PackError::DuplicatePath { path: entry.path });
+        }
+        total_raw_bytes = total_raw_bytes
+            .checked_add(entry.raw_len)
+            .filter(|&sum| sum <= MAX_TOTAL_RAW_BYTES)
+            .ok_or_else(|| PackError::EntryTooLarge {
+                path: entry.path.clone(),
+                raw_len: total_raw_bytes.saturating_add(entry.raw_len),
+                max: MAX_TOTAL_RAW_BYTES,
+            })?;
         if entry.op == EntryOp::Put && entry.packed_len > 0 {
             spans.push((entry.offset, entry.offset + entry.packed_len, idx));
         }
@@ -325,7 +379,7 @@ pub fn decode_toc(header: &PackHeader, toc_bytes: &[u8]) -> Result<Vec<PackEntry
         });
     }
 
-    // Verify no two payload ranges overlap or alias the same bytes.
+    // Verify no two payload ranges overlap or alias the same bytes, and no unreferenced gaps exist.
     spans.sort_unstable_by_key(|&(start, end, _)| (start, end));
     for pair in spans.windows(2) {
         let (_, prev_end, _) = pair[0];
@@ -338,6 +392,26 @@ pub fn decode_toc(header: &PackHeader, toc_bytes: &[u8]) -> Result<Vec<PackEntry
             });
         }
     }
+    let mut expected_cursor = HEADER_LEN as u64;
+    for &(start, end, idx) in &spans {
+        if start != expected_cursor {
+            return Err(PackError::InvalidEntry {
+                path: entries[idx].path.clone(),
+                reason: format!(
+                    "unexpected payload gap before offset {start} (expected {expected_cursor})"
+                ),
+            });
+        }
+        expected_cursor = end;
+    }
+    if expected_cursor != header.toc_offset {
+        return Err(PackError::InvalidHeader {
+            reason: format!(
+                "unreferenced bytes between payload end ({expected_cursor}) and TOC offset ({})",
+                header.toc_offset
+            ),
+        });
+    }
 
     Ok(entries)
 }
@@ -346,7 +420,7 @@ fn decode_one_entry(header: &PackHeader, r: &mut ByteReader<'_>) -> Result<PackE
     let trunc = |field: &str| PackError::TruncatedToc {
         toc_offset: header.toc_offset,
         toc_len: header.toc_len,
-        file_len: header.toc_offset + header.toc_len,
+        file_len: header.toc_offset.saturating_add(header.toc_len),
         reason: format!("unexpected end of TOC while reading {field}"),
     };
 
@@ -417,11 +491,21 @@ fn decode_one_entry(header: &PackHeader, r: &mut ByteReader<'_>) -> Result<PackE
                     reason: format!("stored entry packed_len ({packed_len}) != raw_len ({raw_len})"),
                 });
             }
-            if compression == Compression::Deflate && packed_len == 0 {
-                return Err(PackError::InvalidEntry {
-                    path,
-                    reason: "deflated entry cannot have zero packed_len".into(),
-                });
+            if compression == Compression::Deflate {
+                if packed_len == 0 {
+                    return Err(PackError::InvalidEntry {
+                        path,
+                        reason: "deflated entry cannot have zero packed_len".into(),
+                    });
+                }
+                if packed_len > MAX_ENTRY_RAW_LEN || packed_len > raw_len.saturating_add(64) {
+                    return Err(PackError::InvalidEntry {
+                        path,
+                        reason: format!(
+                            "deflated entry packed_len ({packed_len}) exceeds bound for raw_len ({raw_len})"
+                        ),
+                    });
+                }
             }
             let end = offset.checked_add(packed_len).ok_or_else(|| PackError::OutOfBoundsOffset {
                 path: path.clone(),

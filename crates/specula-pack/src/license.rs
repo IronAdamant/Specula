@@ -34,6 +34,13 @@ impl LicenseMatcher {
         }
     }
 
+    fn canonical_key(&self) -> (u8, &str) {
+        match self {
+            LicenseMatcher::Path(p) => (0, p.as_str()),
+            LicenseMatcher::Prefix(p) => (1, p.trim_end_matches('/')),
+        }
+    }
+
     fn matches(&self, asset_path: &str) -> bool {
         match self {
             LicenseMatcher::Path(exact) => asset_path == exact,
@@ -140,7 +147,7 @@ impl LicenseManifest {
         for entry in &self.entries {
             if let LicenseMatcher::Prefix(pref) = &entry.matcher {
                 if entry.matcher.matches(asset_path) {
-                    let len = pref.len();
+                    let len = pref.trim_end_matches('/').len();
                     if best_prefix.is_none_or(|(best_len, _)| len > best_len) {
                         best_prefix = Some((len, &entry.info));
                     }
@@ -213,7 +220,7 @@ pub fn audit_manifest_rules(manifest: &LicenseManifest) -> LicenseAudit {
     }
     let mut seen_matchers = BTreeSet::new();
     for entry in &manifest.entries {
-        if !seen_matchers.insert(entry.matcher.clone()) {
+        if !seen_matchers.insert(entry.matcher.canonical_key()) {
             invalid.push(LicenseIssue {
                 subject: entry.matcher.as_str().to_owned(),
                 kind: LicenseIssueKind::DuplicateMatcher,
@@ -361,7 +368,7 @@ fn parse_matcher(obj: &Json, ctx: &str) -> Result<LicenseMatcher, PackError> {
                 return Err(manifest_err(format!("{ctx}.prefix must not be empty")));
             }
             validate_prefix(&pref)?;
-            Ok(LicenseMatcher::Prefix(pref))
+            Ok(LicenseMatcher::Prefix(pref.trim_end_matches('/').to_owned()))
         }
         (Some(_), Some(_)) => Err(manifest_err(format!(
             "{ctx} must specify either \"path\" or \"prefix\", not both"

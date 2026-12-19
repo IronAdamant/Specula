@@ -2,10 +2,29 @@
 
 use crate::error::{WasmError, WasmResult};
 use crate::module::{
-    BlockType, CompiledFunc, DataMode, ElemMode, ExportKind, GlobalType, ImportDesc, InitExpr,
+    BlockType, CompiledFunc, DataMode, ElemMode, ExportKind, FuncType, GlobalType, ImportDesc, InitExpr,
     Instruction, Limits, MemArg, Module, ValType,
 };
 use std::collections::BTreeSet;
+
+/// Maximum operand type stack depth permitted during function validation.
+pub(crate) const MAX_VALIDATION_STACK: usize = 65_536;
+/// Cumulative validation work budget (instructions, stack steps, and type comparisons) per module.
+pub(crate) const MAX_VALIDATION_WORK: usize = 4_000_000;
+
+static ONE_I32: [ValType; 1] = [ValType::I32];
+static ONE_I64: [ValType; 1] = [ValType::I64];
+static ONE_F32: [ValType; 1] = [ValType::F32];
+static ONE_F64: [ValType; 1] = [ValType::F64];
+
+fn val_type_slice(v: ValType) -> &'static [ValType] {
+    match v {
+        ValType::I32 => &ONE_I32,
+        ValType::I64 => &ONE_I64,
+        ValType::F32 => &ONE_F32,
+        ValType::F64 => &ONE_F64,
+    }
+}
 
 /// Validates a decoded [`Module`] and patches structured branch targets on every function body.
 pub(crate) fn validate_module(module: &mut Module) -> WasmResult<()> {
@@ -138,9 +157,10 @@ pub(crate) fn validate_module(module: &mut Module) -> WasmResult<()> {
     };
 
     let mut funcs = std::mem::take(&mut module.funcs);
+    let mut work: usize = 0;
     let res = (|| {
         for (i, func) in funcs.iter_mut().enumerate() {
-            validate_func(&ctx, func).map_err(|mut e| {
+            validate_func(&ctx, func, &mut work).map_err(|mut e| {
                 e.message = format!("in function {}: {}", module.imported_func_types.len() + i, e.message);
                 e
             })?;
@@ -224,37 +244,99 @@ enum CtrlOp {
 
 struct CtrlFrame {
     opcode: CtrlOp,
-    start_types: Vec<ValType>,
-    end_types: Vec<ValType>,
+    block_type: BlockType,
     height: usize,
     unreachable: bool,
     start_pc: usize,
     else_pc: Option<usize>,
 }
 
-struct FuncValidator<'a> {
-    ctx: &'a ValidateCtx<'a>,
-    locals: Vec<ValType>,
-    vals: Vec<StackType>,
-    ctrls: Vec<CtrlFrame>,
-}
-
-impl<'a> FuncValidator<'a> {
-    fn push_val(&mut self, t: StackType) {
-        self.vals.push(t);
-    }
-
-    fn push_known(&mut self, t: ValType) {
-        self.vals.push(StackType::Known(t));
-    }
-
-    fn push_vals(&mut self, ts: &[ValType]) {
-        for &t in ts {
-            self.vals.push(StackType::Known(t));
+impl CtrlFrame {
+    fn start_types<'c>(&self, types: &'c [FuncType]) -> &'c [ValType] {
+        if self.opcode == CtrlOp::Function {
+            &[]
+        } else {
+            match self.block_type {
+                BlockType::Empty | BlockType::Val(_) => &[],
+                BlockType::TypeIndex(idx) => &types[idx as usize].params,
+            }
         }
     }
 
+    fn end_types<'c>(&self, types: &'c [FuncType]) -> &'c [ValType] {
+        match self.block_type {
+            BlockType::Empty => &[],
+            BlockType::Val(v) => val_type_slice(v),
+            BlockType::TypeIndex(idx) => &types[idx as usize].results,
+        }
+    }
+
+    fn label_types<'c>(&self, types: &'c [FuncType]) -> &'c [ValType] {
+        if self.opcode == CtrlOp::Loop {
+            self.start_types(types)
+        } else {
+            self.end_types(types)
+        }
+    }
+}
+
+struct FuncValidator<'a, 'b> {
+    ctx: &'a ValidateCtx<'a>,
+    work: &'b mut usize,
+    locals: Vec<ValType>,
+    vals: Vec<StackType>,
+    ctrls: Vec<CtrlFrame>,
+    br_seen: Vec<u32>,
+    br_gen: u32,
+}
+
+impl<'a, 'b> FuncValidator<'a, 'b> {
+    fn charge_work(&mut self, units: usize) -> WasmResult<()> {
+        *self.work = self.work.saturating_add(units);
+        if *self.work > MAX_VALIDATION_WORK {
+            return Err(WasmError::new(
+                "limit_exceeded",
+                format!("validation work budget exceeded ({MAX_VALIDATION_WORK} steps)"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn push_val(&mut self, t: StackType) -> WasmResult<()> {
+        self.charge_work(1)?;
+        if self.vals.len() >= MAX_VALIDATION_STACK {
+            return Err(WasmError::new(
+                "limit_exceeded",
+                format!("validation operand stack exceeds cap {MAX_VALIDATION_STACK}"),
+            ));
+        }
+        self.vals.push(t);
+        Ok(())
+    }
+
+    fn push_known(&mut self, t: ValType) -> WasmResult<()> {
+        self.push_val(StackType::Known(t))
+    }
+
+    fn push_vals(&mut self, ts: &[ValType]) -> WasmResult<()> {
+        if ts.is_empty() {
+            return Ok(());
+        }
+        self.charge_work(ts.len())?;
+        if self.vals.len().saturating_add(ts.len()) > MAX_VALIDATION_STACK {
+            return Err(WasmError::new(
+                "limit_exceeded",
+                format!("validation operand stack exceeds cap {MAX_VALIDATION_STACK}"),
+            ));
+        }
+        for &t in ts {
+            self.vals.push(StackType::Known(t));
+        }
+        Ok(())
+    }
+
     fn pop_val(&mut self) -> WasmResult<StackType> {
+        self.charge_work(1)?;
         let frame = self.ctrls.last().ok_or_else(|| WasmError::new("invalid_control", "control stack empty"))?;
         if self.vals.len() == frame.height {
             if frame.unreachable {
@@ -298,9 +380,9 @@ impl<'a> FuncValidator<'a> {
 
     fn pop_ctrl(&mut self) -> WasmResult<CtrlFrame> {
         let frame = self.ctrls.last().ok_or_else(|| WasmError::new("invalid_control", "control stack empty"))?;
-        let end_types = frame.end_types.clone();
+        let end_types = frame.end_types(self.ctx.types);
         let height = frame.height;
-        self.pop_vals(&end_types)?;
+        self.pop_vals(end_types)?;
         if self.vals.len() != height {
             return Err(WasmError::new(
                 "type_mismatch",
@@ -310,30 +392,26 @@ impl<'a> FuncValidator<'a> {
         Ok(self.ctrls.pop().unwrap())
     }
 
-    fn label_types(&self, depth: u32) -> WasmResult<&[ValType]> {
+    fn label_types(&self, depth: u32) -> WasmResult<&'a [ValType]> {
         let d = depth as usize;
         if d >= self.ctrls.len() {
             return Err(WasmError::new("invalid_label", format!("branch depth {depth} out of range ({})", self.ctrls.len())));
         }
         let frame = &self.ctrls[self.ctrls.len() - 1 - d];
-        if frame.opcode == CtrlOp::Loop {
-            Ok(&frame.start_types)
-        } else {
-            Ok(&frame.end_types)
-        }
+        Ok(frame.label_types(self.ctx.types))
     }
 
-    fn resolve_block_type(&self, bt: BlockType) -> WasmResult<(Vec<ValType>, Vec<ValType>)> {
+    fn resolve_block_type(&self, bt: BlockType) -> WasmResult<(&'a [ValType], &'a [ValType])> {
         match bt {
-            BlockType::Empty => Ok((Vec::new(), Vec::new())),
-            BlockType::Val(v) => Ok((Vec::new(), vec![v])),
+            BlockType::Empty => Ok((&[], &[])),
+            BlockType::Val(v) => Ok((&[], val_type_slice(v))),
             BlockType::TypeIndex(idx) => {
                 let ft = self
                     .ctx
                     .types
                     .get(idx as usize)
                     .ok_or_else(|| WasmError::new("invalid_type_index", format!("block type index {idx} out of range")))?;
-                Ok((ft.params.clone(), ft.results.clone()))
+                Ok((&ft.params, &ft.results))
             }
         }
     }
@@ -354,8 +432,7 @@ impl<'a> FuncValidator<'a> {
     fn check_load(&mut self, arg: MemArg, max_align: u32, out: ValType) -> WasmResult<()> {
         self.check_mem(arg, max_align)?;
         self.pop_known(ValType::I32)?;
-        self.push_known(out);
-        Ok(())
+        self.push_known(out)
     }
 
     fn check_store(&mut self, arg: MemArg, max_align: u32, val: ValType) -> WasmResult<()> {
@@ -367,32 +444,28 @@ impl<'a> FuncValidator<'a> {
 
     fn check_unop(&mut self, ty: ValType) -> WasmResult<()> {
         self.pop_known(ty)?;
-        self.push_known(ty);
-        Ok(())
+        self.push_known(ty)
     }
 
     fn check_binop(&mut self, ty: ValType) -> WasmResult<()> {
         self.pop_known(ty)?;
         self.pop_known(ty)?;
-        self.push_known(ty);
-        Ok(())
+        self.push_known(ty)
     }
 
     fn check_cmp(&mut self, ty: ValType) -> WasmResult<()> {
         self.pop_known(ty)?;
         self.pop_known(ty)?;
-        self.push_known(ValType::I32);
-        Ok(())
+        self.push_known(ValType::I32)
     }
 
     fn check_conv(&mut self, from: ValType, to: ValType) -> WasmResult<()> {
         self.pop_known(from)?;
-        self.push_known(to);
-        Ok(())
+        self.push_known(to)
     }
 }
 
-fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<()> {
+fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc, work: &mut usize) -> WasmResult<()> {
     let ft = &ctx.types[func.type_idx as usize];
     let mut locals = Vec::with_capacity(ft.params.len() + func.locals.len());
     locals.extend_from_slice(&ft.params);
@@ -400,17 +473,19 @@ fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<(
 
     let mut v = FuncValidator {
         ctx,
+        work,
         locals,
         vals: Vec::new(),
         ctrls: vec![CtrlFrame {
             opcode: CtrlOp::Function,
-            start_types: Vec::new(),
-            end_types: ft.results.clone(),
+            block_type: BlockType::TypeIndex(func.type_idx),
             height: 0,
             unreachable: false,
             start_pc: usize::MAX,
             else_pc: None,
         }],
+        br_seen: Vec::new(),
+        br_gen: 0,
     };
 
     // Collect jump-target patches while validating sequentially.
@@ -420,54 +495,52 @@ fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<(
         if v.ctrls.is_empty() {
             return Err(WasmError::new("trailing_code", "instructions found after function end"));
         }
+        v.charge_work(1)?;
         match ins {
             Instruction::Unreachable => v.mark_unreachable()?,
             Instruction::Nop => {}
             Instruction::Block { block_type, .. } => {
-                let (st, et) = v.resolve_block_type(*block_type)?;
-                v.pop_vals(&st)?;
+                let (st, _et) = v.resolve_block_type(*block_type)?;
+                v.pop_vals(st)?;
                 let height = v.vals.len();
                 v.ctrls.push(CtrlFrame {
                     opcode: CtrlOp::Block,
-                    start_types: st.clone(),
-                    end_types: et,
+                    block_type: *block_type,
                     height,
                     unreachable: false,
                     start_pc: pc,
                     else_pc: None,
                 });
-                v.push_vals(&st);
+                v.push_vals(st)?;
             }
             Instruction::Loop { block_type, .. } => {
-                let (st, et) = v.resolve_block_type(*block_type)?;
-                v.pop_vals(&st)?;
+                let (st, _et) = v.resolve_block_type(*block_type)?;
+                v.pop_vals(st)?;
                 let height = v.vals.len();
                 v.ctrls.push(CtrlFrame {
                     opcode: CtrlOp::Loop,
-                    start_types: st.clone(),
-                    end_types: et,
+                    block_type: *block_type,
                     height,
                     unreachable: false,
                     start_pc: pc,
                     else_pc: None,
                 });
-                v.push_vals(&st);
+                v.push_vals(st)?;
             }
             Instruction::If { block_type, .. } => {
                 v.pop_known(ValType::I32)?;
-                let (st, et) = v.resolve_block_type(*block_type)?;
-                v.pop_vals(&st)?;
+                let (st, _et) = v.resolve_block_type(*block_type)?;
+                v.pop_vals(st)?;
                 let height = v.vals.len();
                 v.ctrls.push(CtrlFrame {
                     opcode: CtrlOp::If,
-                    start_types: st.clone(),
-                    end_types: et,
+                    block_type: *block_type,
                     height,
                     unreachable: false,
                     start_pc: pc,
                     else_pc: None,
                 });
-                v.push_vals(&st);
+                v.push_vals(st)?;
             }
             Instruction::Else { .. } => {
                 let top = v.ctrls.last().ok_or_else(|| WasmError::new("invalid_control", "unexpected else"))?;
@@ -475,22 +548,29 @@ fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<(
                     return Err(WasmError::new("invalid_control", "else does not match an if block"));
                 }
                 let frame = v.pop_ctrl()?;
-                let st = frame.start_types.clone();
+                let st = frame.start_types(ctx.types);
                 v.ctrls.push(CtrlFrame {
                     opcode: CtrlOp::Else,
-                    start_types: frame.start_types,
-                    end_types: frame.end_types,
+                    block_type: frame.block_type,
                     height: frame.height,
                     unreachable: false,
                     start_pc: frame.start_pc,
                     else_pc: Some(pc),
                 });
-                v.push_vals(&st);
+                v.push_vals(st)?;
             }
             Instruction::End => {
                 let top = v.ctrls.last().ok_or_else(|| WasmError::new("invalid_control", "unexpected end"))?;
-                if top.opcode == CtrlOp::If && top.start_types != top.end_types {
-                    return Err(WasmError::new("type_mismatch", "if without else must have identical param and result types"));
+                if top.opcode == CtrlOp::If {
+                    let st = top.start_types(ctx.types);
+                    let et = top.end_types(ctx.types);
+                    v.charge_work(st.len().max(et.len()))?;
+                    if st != et {
+                        return Err(WasmError::new(
+                            "type_mismatch",
+                            "if without else must have identical param and result types",
+                        ));
+                    }
                 }
                 let frame = v.pop_ctrl()?;
                 let end_pc = pc as u32;
@@ -505,37 +585,60 @@ fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<(
                     CtrlOp::Function => {}
                 }
                 if !v.ctrls.is_empty() {
-                    v.push_vals(&frame.end_types);
+                    let et = frame.end_types(ctx.types);
+                    v.push_vals(et)?;
                 }
             }
             Instruction::Br(depth) => {
-                let lt = v.label_types(*depth)?.to_vec();
-                v.pop_vals(&lt)?;
+                let lt = v.label_types(*depth)?;
+                v.pop_vals(lt)?;
                 v.mark_unreachable()?;
             }
             Instruction::BrIf(depth) => {
                 v.pop_known(ValType::I32)?;
-                let lt = v.label_types(*depth)?.to_vec();
-                v.pop_vals(&lt)?;
-                v.push_vals(&lt);
+                let lt = v.label_types(*depth)?;
+                v.pop_vals(lt)?;
+                v.push_vals(lt)?;
             }
             Instruction::BrTable(bt) => {
                 v.pop_known(ValType::I32)?;
-                let def_types = v.label_types(bt.default)?.to_vec();
+                let def_types = v.label_types(bt.default)?;
+                v.br_gen = v.br_gen.wrapping_add(1);
+                if v.br_gen == 0 {
+                    v.br_seen.fill(0);
+                    v.br_gen = 1;
+                }
+                if v.br_seen.len() < v.ctrls.len() {
+                    v.br_seen.resize(v.ctrls.len(), 0);
+                }
+                v.br_seen[bt.default as usize] = v.br_gen;
                 for &t in &bt.targets {
-                    if v.label_types(t)? != def_types.as_slice() {
+                    v.charge_work(1)?;
+                    let d = t as usize;
+                    if d >= v.ctrls.len() {
                         return Err(WasmError::new(
-                            "type_mismatch",
-                            "br_table targets have mismatched label types",
+                            "invalid_label",
+                            format!("branch depth {t} out of range ({})", v.ctrls.len()),
                         ));
                     }
+                    if v.br_seen[d] != v.br_gen {
+                        v.br_seen[d] = v.br_gen;
+                        let tt = v.label_types(t)?;
+                        v.charge_work(tt.len())?;
+                        if tt != def_types {
+                            return Err(WasmError::new(
+                                "type_mismatch",
+                                "br_table targets have mismatched label types",
+                            ));
+                        }
+                    }
                 }
-                v.pop_vals(&def_types)?;
+                v.pop_vals(def_types)?;
                 v.mark_unreachable()?;
             }
             Instruction::Return => {
-                let ret = v.ctrls[0].end_types.clone();
-                v.pop_vals(&ret)?;
+                let ret = v.ctrls[0].end_types(ctx.types);
+                v.pop_vals(ret)?;
                 v.mark_unreachable()?;
             }
             Instruction::Call(fidx) => {
@@ -545,7 +648,7 @@ fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<(
                     .ok_or_else(|| WasmError::new("invalid_func_index", format!("call target {fidx} out of range")))?;
                 let callee = &ctx.types[tidx as usize];
                 v.pop_vals(&callee.params)?;
-                v.push_vals(&callee.results);
+                v.push_vals(&callee.results)?;
             }
             Instruction::CallIndirect { type_idx, table_idx } => {
                 if (*table_idx as usize) >= ctx.total_tables {
@@ -557,7 +660,7 @@ fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<(
                     .ok_or_else(|| WasmError::new("invalid_type_index", format!("call_indirect type {type_idx} out of range")))?;
                 v.pop_known(ValType::I32)?;
                 v.pop_vals(&callee.params)?;
-                v.push_vals(&callee.results);
+                v.push_vals(&callee.results)?;
             }
             Instruction::Drop => {
                 v.pop_val()?;
@@ -566,20 +669,20 @@ fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<(
                 v.pop_known(ValType::I32)?;
                 let t1 = v.pop_val()?;
                 let t2 = v.pop_val_expect(t1)?;
-                v.push_val(t2);
+                v.push_val(t2)?;
             }
             Instruction::Select(Some(ty)) => {
                 v.pop_known(ValType::I32)?;
                 v.pop_known(*ty)?;
                 v.pop_known(*ty)?;
-                v.push_known(*ty);
+                v.push_known(*ty)?;
             }
             Instruction::LocalGet(idx) => {
                 let &ty = v
                     .locals
                     .get(*idx as usize)
                     .ok_or_else(|| WasmError::new("invalid_local", format!("local.get {idx} out of range")))?;
-                v.push_known(ty);
+                v.push_known(ty)?;
             }
             Instruction::LocalSet(idx) => {
                 let &ty = v
@@ -594,14 +697,14 @@ fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<(
                     .get(*idx as usize)
                     .ok_or_else(|| WasmError::new("invalid_local", format!("local.tee {idx} out of range")))?;
                 v.pop_known(ty)?;
-                v.push_known(ty);
+                v.push_known(ty)?;
             }
             Instruction::GlobalGet(idx) => {
                 let g = ctx
                     .globals
                     .get(*idx as usize)
                     .ok_or_else(|| WasmError::new("invalid_global", format!("global.get {idx} out of range")))?;
-                v.push_known(g.val_type);
+                v.push_known(g.val_type)?;
             }
             Instruction::GlobalSet(idx) => {
                 let g = ctx
@@ -637,7 +740,7 @@ fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<(
                 if ctx.total_memories == 0 {
                     return Err(WasmError::new("no_memory", "memory.size in module with no memory"));
                 }
-                v.push_known(ValType::I32);
+                v.push_known(ValType::I32)?;
             }
             Instruction::MemoryGrow => {
                 if ctx.total_memories == 0 {
@@ -647,10 +750,10 @@ fn validate_func(ctx: &ValidateCtx<'_>, func: &mut CompiledFunc) -> WasmResult<(
             }
 
             // Constants
-            Instruction::I32Const(_) => v.push_known(ValType::I32),
-            Instruction::I64Const(_) => v.push_known(ValType::I64),
-            Instruction::F32Const(_) => v.push_known(ValType::F32),
-            Instruction::F64Const(_) => v.push_known(ValType::F64),
+            Instruction::I32Const(_) => v.push_known(ValType::I32)?,
+            Instruction::I64Const(_) => v.push_known(ValType::I64)?,
+            Instruction::F32Const(_) => v.push_known(ValType::F32)?,
+            Instruction::F64Const(_) => v.push_known(ValType::F64)?,
 
             // Comparisons
             Instruction::I32Eqz => v.check_conv(ValType::I32, ValType::I32)?,
