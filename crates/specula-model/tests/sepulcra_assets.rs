@@ -810,3 +810,58 @@ fn map4_rigs_fit_style_toml_texture_budgets_on_discrete_gpu() {
         );
     }
 }
+
+/// Every Sepulcra recipe bound to a Character DNA lock (`games/sepulcra/assets/characters/<id>.dna.json`)
+/// must keep its built `AnatomyFacts` (stature, build_factor, traits, overrides) within the DNA's
+/// `tolerances.ratio_abs`, so `style_check` passes 100% of Sepulcra subjects.
+#[test]
+fn oathbreaker_sentinel_matches_its_character_dna_lock() {
+    let (style, lib) = load();
+    let text = &lib["oathbreaker_sentinel"];
+    let m = build(text, &BuildParams { library: Some(&lib), ..BuildParams::new(&style) })
+        .expect("oathbreaker_sentinel builds");
+    let anatomy = m.extras.anatomy.as_ref().expect("oathbreaker_sentinel emits AnatomyFacts");
+    let dna_text = std::fs::read_to_string(root().join("characters/oathbreaker.dna.json"))
+        .expect("oathbreaker.dna.json exists");
+    let dna = specula_core::Json::parse(&dna_text).expect("oathbreaker.dna.json parses");
+    let locked = dna.get("locked").expect("locked object");
+    let tol = dna
+        .get("tolerances")
+        .and_then(|t| t.get("ratio_abs"))
+        .and_then(specula_core::Json::as_f64)
+        .unwrap_or(0.02);
+
+    let locked_stature = locked.get("stature_m").and_then(specula_core::Json::as_f64).unwrap();
+    let actual_stature = f64::from(anatomy.stature_m.expect("stature_m"));
+    let stature_drift = (actual_stature - locked_stature).abs() / locked_stature;
+    assert!(
+        stature_drift <= tol + 1e-9,
+        "oathbreaker_sentinel stature_m={actual_stature:.6} vs dna locked={locked_stature:.6} (rel_drift={stature_drift:.6} > tol={tol:.6})"
+    );
+    if let Some(locked_bf) = locked.get("build_factor").and_then(specula_core::Json::as_f64) {
+        let actual_bf = f64::from(anatomy.build_factor.expect("build_factor"));
+        let bf_drift = (actual_bf - locked_bf).abs();
+        assert!(
+            bf_drift <= tol + 1e-9,
+            "oathbreaker_sentinel build_factor={actual_bf:.6} vs dna locked={locked_bf:.6} (drift={bf_drift:.6} > tol={tol:.6})"
+        );
+    }
+    if let Some(traits) = locked.get("traits").and_then(specula_core::Json::as_object) {
+        for (k, v) in traits {
+            let locked_v = v.as_f64().unwrap();
+            let actual_v = f64::from(*anatomy.traits.get(k).unwrap_or(&0.0));
+            assert!(
+                (actual_v - locked_v).abs() <= tol + 1e-9,
+                "oathbreaker_sentinel trait {k}={actual_v:.4} vs locked {locked_v:.4}"
+            );
+        }
+        for (k, &actual_v) in &anatomy.traits {
+            if k != "age" && !traits.iter().any(|(tk, _)| tk == k) {
+                assert!(
+                    f64::from(actual_v).abs() <= tol + 1e-9,
+                    "oathbreaker_sentinel unlisted trait {k}={actual_v:.4} != 0"
+                );
+            }
+        }
+    }
+}

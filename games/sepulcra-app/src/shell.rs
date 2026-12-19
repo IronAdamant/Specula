@@ -100,6 +100,8 @@ pub(crate) struct Shell {
     narrator_queue: std::collections::VecDeque<NarratorLine>,
     /// Whether `subtitle` is currently showing a skippable campaign narrator beat.
     pub narrator_active: bool,
+    /// Whether the active narrator beat is a post-victory epilogue (hides tower build/inspector bars).
+    pub epilogue_active: bool,
     /// Total campaign narrator beats triggered this session (for tests / `play_state`).
     pub narrator_beats_shown: u32,
     /// Total deterministic narrator babble clips dispatched while unmuted (for tests).
@@ -782,6 +784,8 @@ impl SepulcraGame {
             });
         }
         self.shell.narrator_beats_shown += 1;
+        self.shell.epilogue_active =
+            norm == "map4_victory" || norm.starts_with("ending_") || norm.ends_with("_victory");
         self.advance_narrator();
         true
     }
@@ -790,6 +794,7 @@ impl SepulcraGame {
     fn advance_narrator(&mut self) {
         let Some(next) = self.shell.narrator_queue.pop_front() else {
             self.shell.narrator_active = false;
+            self.shell.epilogue_active = false;
             return;
         };
         self.shell.narrator_active = true;
@@ -804,6 +809,7 @@ impl SepulcraGame {
     pub fn skip_narrator(&mut self) {
         self.shell.narrator_queue.clear();
         self.sfx.stop_babble();
+        self.shell.epilogue_active = false;
         if self.shell.narrator_active {
             self.shell.narrator_active = false;
             self.shell.subtitle = None;
@@ -972,6 +978,15 @@ impl SepulcraGame {
         // active narrator line paused until the player dismisses the result modal ("Look at the
         // slab"), revealing the epilogue cleanly unobstructed over the victory flyover.
         let modal_result_open = self.hud.visible("victory") || self.hud.visible("defeat");
+        // Hide bottom-left/bottom/inspector tower build HUD while victory/defeat modals,
+        // finished-run state, or the post-victory epilogue are active so the victory screen
+        // and epilogue remain clean and unobstructed.
+        let hide_build_hud = modal_result_open
+            || self.outcome() != Outcome::Running
+            || (self.shell.narrator_active && self.shell.epilogue_active);
+        if hide_build_hud {
+            self.hud.state.set_bool("running", false);
+        }
         if modal_result_open {
             if let Some(sub) = &mut self.shell.subtitle {
                 sub.2 = sub.2.max(now + 4.0);

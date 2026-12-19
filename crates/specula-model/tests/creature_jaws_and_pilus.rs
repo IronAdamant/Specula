@@ -354,10 +354,14 @@ fn pilus_melanin_darkens_black_brown_blonde_silver_in_order() {
     // Melanin absorption gradient: black < brown < blonde < silver luminance.
     let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     let l_black = lum(pilus::melanin_srgb(6.0, 0.1, None));
+    let l_dark_brown = lum(pilus::melanin_srgb(1.9, 0.15, None));
     let l_brown = lum(pilus::melanin_srgb(1.5, 0.2, None));
     let l_blonde = lum(pilus::melanin_srgb(0.25, 0.15, None));
     let l_silver = lum(pilus::melanin_srgb(0.02, 0.01, None));
-    assert!(l_black < l_brown && l_brown < l_blonde && l_blonde < l_silver);
+    assert!(l_black < l_dark_brown && l_dark_brown < l_brown && l_brown < l_blonde && l_blonde < l_silver);
+    // Regression: eumelanin=1.9, pheomelanin=0.15 must render as dark brown/ebony (not honey-blonde).
+    assert!(l_dark_brown < 0.22, "eumelanin=1.9, pheomelanin=0.15 should be dark brown, got lum={l_dark_brown:.3}");
+    assert!(l_black < 0.08, "eumelanin=6.0 should be ebony/black, got lum={l_black:.3}");
 }
 
 #[test]

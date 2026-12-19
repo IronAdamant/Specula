@@ -693,3 +693,56 @@ fn map4_victory_resolves_to_map4_victory_beat_and_never_occludes_behind_modal() 
         assert!(g.ui.is_visible("subtitles"), "dismissing victory modal reveals unobstructed epilogue subtitle");
     }
 }
+
+#[test]
+fn victory_defeat_and_epilogue_hide_tower_build_and_inspector_bars() {
+    let Some(mut h) = Host::new(false, None, per_user()) else { return };
+    let (err, j) = h.ctx_call("play_new", r#"{"seed": 42, "map": "map_4"}"#);
+    assert!(!err, "switch to map_4 failed: {j:?}");
+    h.frame(&[], None, false);
+
+    let panel_present = |h: &mut Host, size: [u32; 2], id: &str| -> bool {
+        h.game.display(&Display::new(size));
+        h.size = (size[0], size[1]);
+        h.frame(&[], None, false);
+        let g = h.game.ui(UiPick::Live).unwrap();
+        g.ui.widget_shown(id).and_then(|w| g.ui.rect(w)).is_some()
+    };
+
+    // During normal play, the tower selection bar is visible on both wide (>=1200) and narrow (<1200) layouts.
+    assert!(panel_present(&mut h, [1920, 1080], "selected"), "bottom-left selected panel visible during play");
+    assert!(panel_present(&mut h, [800, 900], "selected_narrow"), "bottom narrow panel visible during play");
+
+    // While the victory modal is visible, tower build/selection panels are hidden.
+    {
+        let g = h.game.ui(UiPick::Live).unwrap();
+        g.ui.show("victory").unwrap();
+    }
+    h.frame(&[], None, false);
+    assert!(!panel_present(&mut h, [1920, 1080], "selected"), "selected panel hidden during victory modal");
+    assert!(!panel_present(&mut h, [1920, 1080], "build_bar_dyn"), "build_bar_dyn hidden during victory modal");
+    assert!(!panel_present(&mut h, [800, 900], "selected_narrow"), "selected_narrow hidden during victory modal");
+
+    // Same for defeat modal.
+    {
+        let g = h.game.ui(UiPick::Live).unwrap();
+        g.ui.hide("victory").unwrap();
+        g.ui.show("defeat").unwrap();
+    }
+    h.frame(&[], None, false);
+    assert!(!panel_present(&mut h, [1920, 1080], "selected"), "selected panel hidden during defeat modal");
+    assert!(!panel_present(&mut h, [800, 900], "selected_narrow"), "selected_narrow hidden during defeat modal");
+
+    // Post-victory epilogue after dismissing the victory modal keeps tower build/selection bars hidden.
+    {
+        let g = h.game.ui(UiPick::Live).unwrap();
+        g.ui.hide("defeat").unwrap();
+    }
+    let beat = h.game.victory_story_beat().to_owned();
+    assert!(h.game.trigger_story_beat(&beat));
+    h.frame(&[], None, false);
+    assert!(h.game.narrator_active());
+    assert!(!panel_present(&mut h, [1920, 1080], "selected"), "selected panel hidden during post-victory epilogue");
+    assert!(!panel_present(&mut h, [1920, 1080], "build_bar_dyn"), "build_bar_dyn hidden during post-victory epilogue");
+    assert!(!panel_present(&mut h, [800, 900], "selected_narrow"), "selected_narrow hidden during post-victory epilogue");
+}

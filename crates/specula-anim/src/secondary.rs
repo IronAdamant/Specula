@@ -95,6 +95,18 @@ impl CapsuleCollider {
                 out.push(CapsuleCollider::new(Some(ua), [0.0, 0.0, 0.0], end, (l * 0.22).clamp(0.04, 0.09)));
             }
         }
+        if let Some(h) = skel.find("hips").or_else(|| skel.find("pelvis")) {
+            let l = bone_len(h);
+            let half_w = skel
+                .find("thigh_l")
+                .map_or(0.11, |th| (skel.heads[th][0].abs() * 1.15).clamp(0.08, 0.19));
+            out.push(CapsuleCollider::new(
+                Some(h),
+                [-half_w * 0.55, 0.0, -0.02],
+                [half_w * 0.55, 0.0, -0.02],
+                (l * 0.65).clamp(0.085, 0.145),
+            ));
+        }
         out
     }
 
@@ -474,6 +486,9 @@ struct ChainState {
     prev_target: Vec<V3>,
     /// Reusable target-position buffer (world space).
     targets: Vec<V3>,
+    /// True for back-draping garment chains (`cloak_*`, `cape_*`, `mantle_*`) that must clear a
+    /// mount's saddle cantle and hindquarters when the wearer is in a seated/mounted posture.
+    is_cloak: bool,
     initialized: bool,
 }
 
@@ -559,6 +574,15 @@ impl SecondaryChainSolver {
                 rest_lens.push(len);
                 rest_dirs_parent.push(if raw_len > 1e-6 { math3::scale(d, 1.0 / raw_len) } else { [0.0, -1.0, 0.0] });
             }
+            let root_name = skel.names[cfg.bones[0]].as_str();
+            let parent_name = anchor_parent.map_or("", |p| skel.names[p].as_str());
+            let total_rest_len: f32 = rest_lens.iter().sum();
+            let is_cloak = root_name.starts_with("cloak_")
+                || root_name.starts_with("cape_")
+                || root_name.starts_with("mantle_")
+                || (matches!(parent_name, "chest" | "spine")
+                    && rest_pts_parent[0][2] < -0.05
+                    && total_rest_len > 0.45);
             chains.push(ChainState {
                 cfg,
                 end_tail,
@@ -569,6 +593,7 @@ impl SecondaryChainSolver {
                 prev: vec![[0.0; 3]; n],
                 prev_target: vec![[0.0; 3]; n],
                 targets: vec![[0.0; 3]; n],
+                is_cloak,
                 initialized: false,
             });
         }
@@ -652,6 +677,7 @@ impl SecondaryChainSolver {
             + math3::length(world_xform.cols[2]))
             / 3.0)
             .clamp(1e-4, 1e4);
+        let seated_mount = detect_seated_mount_frame(skel, &self.world_buf, entity_scale);
         for chain in &mut self.chains {
             let root_bone = chain.cfg.bones[0];
             if root_bone >= skel.len() || chain.cfg.bones.iter().any(|&b| b >= skel.len()) {
@@ -667,6 +693,23 @@ impl SecondaryChainSolver {
             match chain.cfg.anchor {
                 SecondaryAnchor::RootOnly => {
                     chain.pos.clone_from(&chain.targets);
+                    if chain.is_cloak {
+                        if let Some(ref sm) = seated_mount {
+                            let margin_w = finite_or(chain.cfg.margin_m, 0.008).clamp(0.0, 0.5) * entity_scale;
+                            let n = chain.pos.len();
+                            for j in 1..n {
+                                let seg_len = chain.rest_lens[j - 1] * entity_scale;
+                                let mut p = project_over_mount_surface(chain.pos[j], sm, margin_w);
+                                let d = math3::sub(p, chain.pos[j - 1]);
+                                let l = math3::length(d);
+                                if l > 1e-6 {
+                                    p = math3::add(chain.pos[j - 1], math3::scale(d, seg_len / l));
+                                    p = project_over_mount_surface(p, sm, margin_w);
+                                }
+                                chain.pos[j] = p;
+                            }
+                        }
+                    }
                 }
                 SecondaryAnchor::TwoPoint { start_world, end_world, slack_scale } => {
                     let p0 = start_world.map_or(chain.targets[0], |s| finite_v3(s, chain.targets[0]));
@@ -714,6 +757,7 @@ impl SecondaryChainSolver {
                 self.world_colliders.push((ca, cb, cr.min(100.0)));
             }
         }
+        let seated_mount = detect_seated_mount_frame(skel, &self.world_buf, entity_scale);
 
         // 3. Step each chain deterministically and write ordinary local rotations into `pose`.
         for chain in &mut self.chains {
@@ -740,9 +784,37 @@ impl SecondaryChainSolver {
             let eff_mass = finite_or(chain.cfg.effective_mass(), 1.0).clamp(0.05, 100.0);
             let damp = finite_or(chain.cfg.damping + 0.45 * eff_friction, 0.1).clamp(0.0, 0.96);
             let inertia = finite_or(chain.cfg.parent_inertia, 1.0).clamp(0.0, 1.0);
-            let cos_max_bend = dmath::cos(finite_or(chain.cfg.max_bend_deg, 75.0).clamp(5.0, 179.0).to_radians());
+            let mount_cloak = if chain.is_cloak { seated_mount } else { None };
+            let max_bend_deg = if mount_cloak.is_some() {
+                finite_or(chain.cfg.max_bend_deg, 75.0).max(85.0)
+            } else {
+                finite_or(chain.cfg.max_bend_deg, 75.0)
+            };
+            let cos_max_bend = dmath::cos(max_bend_deg.clamp(5.0, 179.0).to_radians());
             let margin_w = finite_or(chain.cfg.margin_m, 0.005).clamp(0.0, 0.5) * entity_scale;
-            let grav = finite_v3(chain.cfg.gravity, [0.0, -9.81, 0.0]);
+            if let Some(ref sm) = mount_cloak {
+                // Deflect the cloak's spring rest targets over the saddle cantle & steed croup so
+                // spring stiffness supports the natural rearward drape instead of pulling fabric
+                // forward into the saddle bowl.
+                for j in 1..n {
+                    let seg_len = chain.rest_lens[j - 1] * entity_scale;
+                    let mut t = project_over_mount_surface(chain.targets[j], sm, margin_w);
+                    let d = math3::sub(t, chain.targets[j - 1]);
+                    let l = math3::length(d);
+                    if l > 1e-6 {
+                        t = math3::add(chain.targets[j - 1], math3::scale(d, seg_len / l));
+                        t = project_over_mount_surface(t, sm, margin_w);
+                    }
+                    chain.targets[j] = t;
+                }
+            }
+            let base_grav = finite_v3(chain.cfg.gravity, [0.0, -9.81, 0.0]);
+            // When seated/mounted, deflect cloak gravity slightly rearward (-Z in hips frame) so
+            // the cloak settles naturally behind the saddle cantle and across the steed's croup.
+            let grav = match mount_cloak {
+                Some(ref sm) => math3::add(base_grav, math3::scale(sm.fwd, -5.8 * sm.factor)),
+                None => base_grav,
+            };
             let drag_coeff = finite_or(chain.cfg.drag, 0.0).clamp(0.0, 500.0);
             // Unconditionally stable implicit drag blend factor `k / (1 + k) ∈ [0, 1)` (never blows up).
             let drag_k = (drag_coeff / eff_mass) * dt;
@@ -820,6 +892,18 @@ impl SecondaryChainSolver {
                                         }
                                     }
                                 }
+                                if let Some(ref sm) = mount_cloak {
+                                    p = project_over_mount_surface(p, sm, margin_w);
+                                    if sweep == 0 {
+                                        let mid = math3::scale(math3::add(chain.pos[j - 1], p), 0.5);
+                                        let pushed_mid = project_over_mount_surface(mid, sm, margin_w * 0.5);
+                                        let shift = math3::sub(pushed_mid, mid);
+                                        if math3::length(shift) > 1e-6 {
+                                            p = math3::add(p, math3::scale(shift, 1.4));
+                                            p = project_over_mount_surface(p, sm, margin_w);
+                                        }
+                                    }
+                                }
                             }
                             // Preserve exact bone length while staying clear of colliders (so FK rotation
                             // reproduces the resolved particle without re-entering a capsule).
@@ -827,11 +911,22 @@ impl SecondaryChainSolver {
                             let l_post = math3::length(d_post);
                             if l_post > 1e-6 {
                                 p = math3::add(chain.pos[j - 1], math3::scale(d_post, seg_len / l_post));
-                                for _ in 0..2 {
+                                for _ in 0..3 {
                                     let mut moved = false;
                                     for &(ca, cb, cr) in &self.world_colliders {
                                         if capsule_signed_dist(p, ca, cb, cr + margin_w) < 0.0 {
                                             let pushed = project_outside_capsule(p, ca, cb, cr, margin_w);
+                                            let dp = math3::sub(pushed, chain.pos[j - 1]);
+                                            let lp = math3::length(dp);
+                                            if lp > 1e-6 {
+                                                p = math3::add(chain.pos[j - 1], math3::scale(dp, seg_len / lp));
+                                                moved = true;
+                                            }
+                                        }
+                                    }
+                                    if let Some(ref sm) = mount_cloak {
+                                        let pushed = project_over_mount_surface(p, sm, margin_w);
+                                        if math3::length(math3::sub(pushed, p)) > 1e-5 {
                                             let dp = math3::sub(pushed, chain.pos[j - 1]);
                                             let lp = math3::length(dp);
                                             if lp > 1e-6 {
@@ -980,6 +1075,119 @@ impl SecondaryChainSolver {
         }
         worst
     }
+}
+
+/// Seated/mounted rider reference frame derived deterministically from posed `hips` + `thigh_l/r`.
+#[derive(Clone, Copy, Debug)]
+struct SeatedMount {
+    /// Blend strength `0..=1` (0 = standing/walking, 1 = seated/mounted with both thighs forward).
+    factor: f32,
+    /// Saddle seat origin in world space (just beneath `hips` along `-up`).
+    seat_origin: V3,
+    /// Rider local right (`+X`), up (`+Y`), and forward (`+Z`) unit axes in world space.
+    right: V3,
+    up: V3,
+    fwd: V3,
+    /// Proportional body/mount scale in metres (`~1.0` for an average adult rider).
+    scale: f32,
+}
+
+#[inline]
+fn unit_or_v3(v: V3, fallback: V3) -> V3 {
+    let l = math3::length(v);
+    if l > 1e-6 && l.is_finite() {
+        math3::scale(v, 1.0 / l)
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+fn smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Detects when a humanoid skeleton is in a seated/mounted posture (both thighs pitched forward
+/// toward `+Z` in `hips` space, as solved by `InteractionContract::Mount`), returning the rider's
+/// seat frame for deterministic saddle-cantle & steed-rump cloak deflection.
+fn detect_seated_mount_frame(skel: &Skeleton, world_buf: &[Affine], entity_scale: f32) -> Option<SeatedMount> {
+    let h = skel.find("hips")?;
+    let tl = skel.find("thigh_l")?;
+    let tr = skel.find("thigh_r")?;
+    if h >= world_buf.len() || tl >= world_buf.len() || tr >= world_buf.len() {
+        return None;
+    }
+    let hips_rot = rotation_of(&world_buf[h]);
+    let right = unit_or_v3(crate::math::qrot(hips_rot, [1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+    let up = unit_or_v3(crate::math::qrot(hips_rot, [0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
+    let fwd = unit_or_v3(crate::math::qrot(hips_rot, [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
+
+    let thigh_dir = |t_idx: usize, shin_name: &str| -> V3 {
+        let p0 = world_buf[t_idx].t;
+        let p1 = skel
+            .find(shin_name)
+            .and_then(|s| world_buf.get(s))
+            .map(|a| a.t)
+            .unwrap_or_else(|| {
+                let local_tail = skel.inverse_bind[t_idx].apply_point(skel.tails[t_idx]);
+                world_buf[t_idx].apply_point(local_tail)
+            });
+        unit_or_v3(math3::sub(p1, p0), [0.0, -1.0, 0.0])
+    };
+    let dl = thigh_dir(tl, "shin_l");
+    let dr = thigh_dir(tr, "shin_r");
+    let fwd_l = math3::dot(dl, fwd);
+    let fwd_r = math3::dot(dr, fwd);
+    let up_l = math3::dot(dl, up);
+    let up_r = math3::dot(dr, up);
+    if fwd_l <= 0.25 || fwd_r <= 0.25 || up_l >= 0.45 || up_r >= 0.45 {
+        return None;
+    }
+    let factor = ((fwd_l.min(fwd_r) - 0.25) / 0.20).clamp(0.0, 1.0);
+    let scale = (skel.heads[h][1] / 0.92).clamp(0.6, 1.6) * entity_scale;
+    let seat_origin = math3::sub(world_buf[h].t, math3::scale(up, 0.045 * scale));
+    Some(SeatedMount { factor, seat_origin, right, up, fwd, scale })
+}
+
+/// Projects a cloak particle strictly onto or above the saddle cantle and steed hindquarters
+/// dorsal surface (pushing upward `+Y` and rearward `-Z`, never downward through the mount).
+fn project_over_mount_surface(p: V3, m: &SeatedMount, margin: f32) -> V3 {
+    let rel = math3::sub(p, m.seat_origin);
+    let dx = math3::dot(rel, m.right);
+    let dy = math3::dot(rel, m.up);
+    let back = -math3::dot(rel, m.fwd);
+    let s = m.scale;
+    let rump_rx = 0.34 * s;
+    if back < -0.14 * s || back > 1.05 * s || dx.abs() >= rump_rx + margin {
+        return p;
+    }
+    let lat_u = (dx.abs() / rump_rx).clamp(0.0, 1.0);
+    let arch = (1.0 - lat_u * lat_u).max(0.0).sqrt();
+    let ridge_y = if back <= 0.22 * s {
+        0.06 * s + 0.095 * s * smoothstep_f32(-0.06 * s, 0.22 * s, back)
+    } else {
+        0.155 * s - 0.145 * s * ((back - 0.22 * s) / (0.83 * s)).clamp(0.0, 1.0)
+    };
+    let surface_y = ridge_y - 0.14 * s * (1.0 - arch) + margin;
+    if dy >= surface_y {
+        return p;
+    }
+    let new_dy = dy + (surface_y - dy) * m.factor;
+    // If the particle is dropping vertically inside the saddle bowl / front of cantle,
+    // also deflect it rearward over the cantle rim so it flows behind the rider cleanly.
+    let target_back = if back < 0.20 * s && dy < 0.14 * s {
+        back + (0.20 * s - back) * 0.55 * m.factor
+    } else {
+        back
+    };
+    math3::add(
+        m.seat_origin,
+        math3::add(
+            math3::scale(m.right, dx),
+            math3::add(math3::scale(m.up, new_dy), math3::scale(m.fwd, -target_back)),
+        ),
+    )
 }
 
 /// Initializes a two-endpoint chain along a smooth parabolic catenary between `p0` and `p1`.

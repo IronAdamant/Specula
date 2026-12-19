@@ -2241,16 +2241,20 @@ impl MorphedSkeleton {
                 push_pair(&mut bones, "brow_out_l", "brow_out_r", brow_out_h, brow_out_l);
                 push_pair(&mut bones, "eyelid_lo_l", "eyelid_lo_r", eyec_l, eye_lo_l);
                 push_pair(&mut bones, "nose_l", "nose_r", nose_h_l, nose_ala_l);
+                // Keep upper/lower lip roots strictly outside the hollow oral pocket (`stomion.y ± 0.0076*s`
+                // in `caput/rete.rs`) even on thin-lipped anime/custom morphs.
+                let lip_up_y = m_upper[1].max(stomion[1] + 0.0095 * s);
+                let lip_lo_y = m_lower[1].min(stomion[1] - 0.0095 * s);
                 bones.push(RigBone {
                     name: "lip_up".into(),
                     parent: Some(BONE_HEAD as usize),
-                    head: f3([0.0, m_upper[1], m_upper[2] - 0.015 * s]),
+                    head: f3([0.0, lip_up_y, m_upper[2] - 0.015 * s]),
                     tail: f3(m_upper),
                 });
                 bones.push(RigBone {
                     name: "lip_lo".into(),
                     parent: Some(BONE_JAW as usize),
-                    head: f3([0.0, m_lower[1], m_lower[2] - 0.015 * s]),
+                    head: f3([0.0, lip_lo_y, m_lower[2] - 0.015 * s]),
                     tail: f3(m_lower),
                 });
                 bones.push(RigBone {

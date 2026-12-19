@@ -119,6 +119,19 @@ fn human_garments_preserve_watertight_bend_volume_and_zero_masked_skin_pokethrou
                     0,
                     "{label}/boots must mask FootR"
                 );
+            } else if preset == "cuirass" {
+                let neck_y = skel.find("neck").map(|i| skel.heads[i][1]).unwrap_or(1.4);
+                let mut max_y = f32::NEG_INFINITY;
+                for p in model.lods[0].parts.iter().filter(|p| p.material == "metal") {
+                    for &vi in &model.lods[0].indices[p.first_index as usize..(p.first_index + p.index_count) as usize] {
+                        max_y = max_y.max(model.lods[0].positions[vi as usize][1]);
+                    }
+                }
+                assert!(
+                    max_y <= neck_y + 0.032,
+                    "{label}/cuirass shoulder straps rise {:.3} m above neck_y (floating handle regression)",
+                    max_y - neck_y
+                );
             } else if preset == "pauldron" {
                 let sh_l = skel.find("upperarm_l").map(|i| skel.heads[i]).unwrap();
                 let mut max_r = 0.0f32;
@@ -248,5 +261,178 @@ fn creature_saddle_and_bridle_landmarks_drive_two_point_rein_secondary_solver() 
     assert!(
         model.lods[0].parts.iter().any(|p| p.zone_bit == Some(AnatomicalZone::Trunk.id() as u8)),
         "creature body_plan must emit Trunk zone-partitioned part"
+    );
+}
+
+#[test]
+fn mounted_rider_cloak_clears_saddle_cantle_and_steed_rump() {
+    use specula_anim::interact::{solve_scene, InteractActor, InteractionContract};
+
+    let style = test_style();
+    let rider_recipe = r#"{
+      "recipe": 1, "name": "mounted_rider", "lods": [],
+      "rig": { "homo": { "sex": "female", "stature": 1.72, "build": 0.0, "style": "realistic" } },
+      "parts": [
+        { "name": "body", "material": "skin", "shape": { "op": "homo_body", "sex": "female", "stature": 1.72, "build": 0.0, "subdiv": 0 } },
+        { "name": "cloak", "material": "cloth", "shape": { "op": "garment", "preset": "cloak", "host": "body", "chains": true } }
+      ]
+    }"#;
+    let steed_recipe = r#"{
+      "recipe": 1, "name": "mounted_steed", "lods": [],
+      "rig": { "body_plan": { "file": "plans/wolf.plan.json", "scales": { "overall": 1.85, "height": 1.25, "length": 1.15 } } },
+      "parts": [
+        { "name": "steed", "material": "leather", "shape": { "op": "body_plan", "file": "plans/wolf.plan.json", "subdiv": 0, "scales": { "overall": 1.85, "height": 1.25, "length": 1.15 } } },
+        { "name": "saddle", "material": "leather", "shape": { "op": "garment", "preset": "saddle", "host": "steed" } }
+      ]
+    }"#;
+    let rider_model = build(rider_recipe, &BuildParams::new(&style)).expect("rider builds");
+    let steed_model = build(steed_recipe, &BuildParams::new(&style)).expect("steed builds");
+
+    let rider_skel = Skeleton::from_rig(rider_model.rig.as_ref().unwrap()).expect("rider skel");
+    let steed_skel = Skeleton::from_rig(steed_model.rig.as_ref().unwrap()).expect("steed skel");
+    assert_eq!(rider_model.extras.secondary_chains.len(), 3, "cloak emits 3 chains");
+
+    // Solve Mount interaction so the rider is seated on the steed's saddle with thighs flexed forward.
+    let mount_contract = InteractionContract::Mount {
+        mount_entity: 1,
+        seat_landmark: "saddle.seat".into(),
+        stirrup_l: Some("saddle.stirrup_l".into()),
+        stirrup_r: Some("saddle.stirrup_r".into()),
+        rein_l: None,
+        rein_r: None,
+        bounce_damping: 0.35,
+    };
+    let mut actors = vec![
+        InteractActor {
+            entity_id: 1,
+            world_transform: Affine::IDENTITY,
+            skeleton: Some(&steed_skel),
+            base_pose: Some(steed_skel.rest_pose()),
+            landmarks: &steed_model.extras.landmarks,
+            parent_socket: None,
+            interactions: &[],
+            facial: None,
+            time_s: 0.0,
+            lip_flap: 0.0,
+            secondary: None,
+            wind: WindField::calm(),
+            secondary_dt_s: 0.0,
+        },
+        InteractActor {
+            entity_id: 2,
+            world_transform: Affine::IDENTITY,
+            skeleton: Some(&rider_skel),
+            base_pose: Some(rider_skel.rest_pose()),
+            landmarks: &rider_model.extras.landmarks,
+            parent_socket: None,
+            interactions: std::slice::from_ref(&mount_contract),
+            facial: None,
+            time_s: 0.0,
+            lip_flap: 0.0,
+            secondary: None,
+            wind: WindField::calm(),
+            secondary_dt_s: 0.0,
+        },
+    ];
+    let res = solve_scene(&mut actors);
+    let rider_res = &res.actors[&2];
+    let mut rider_pose = rider_res.pose.clone().expect("rider posed");
+    let rider_world = rider_res.world_transform;
+
+    // Run SecondaryChainSolver with the exact same human_default colliders used by the engine.
+    let configs: Vec<SecondaryChainConfig> = rider_model
+        .extras
+        .secondary_chains
+        .iter()
+        .map(|m| SecondaryChainConfig {
+            bones: m.bones.iter().map(|&b| usize::from(b)).collect(),
+            youngs_modulus_gpa: m.youngs_modulus_gpa,
+            wetness: m.wetness,
+            friction: m.friction,
+            stiffness: m.stiffness,
+            damping: m.damping,
+            drag: m.drag,
+            gravity: [0.0, -9.81, 0.0],
+            parent_inertia: m.parent_inertia,
+            max_bend_deg: m.max_bend_deg,
+            margin_m: m.margin_m,
+            iterations: usize::from(m.iterations.max(1)),
+            anchor: SecondaryAnchor::RootOnly,
+        })
+        .collect();
+    let cols = CapsuleCollider::human_default(&rider_skel);
+    let mut solver = SecondaryChainSolver::new(&rider_skel, configs, cols).expect("cloak solver");
+    let wind = WindField::calm();
+    solver.pre_roll(&rider_skel, &mut rider_pose, rider_world, &wind, 24, 1.0 / 60.0);
+    for _ in 0..30 {
+        solver.step(&rider_skel, &mut rider_pose, rider_world, &wind, 1.0 / 60.0);
+    }
+
+    // Measure actual steed saddle cantle and croup top height behind `saddle.seat`.
+    let seat_lm = steed_model
+        .extras
+        .landmarks
+        .iter()
+        .find(|l| l.name == "saddle.seat")
+        .expect("saddle.seat");
+    let seat_y = seat_lm.pos[1];
+    let seat_z = seat_lm.pos[2];
+
+    // Check every simulated cloak chain particle clears the saddle cantle & steed rump core
+    // (must NOT drop vertically straight through the saddle/rump at `y < seat_y - 0.04`).
+    for ci in 0..solver.chain_count() {
+        let pts = solver.particles_world(ci).expect("cloak chain");
+        for (pi, &p) in pts.iter().enumerate() {
+            let back = seat_z - p[2];
+            if back > -0.10 && back < 0.85 && p[0].abs() < 0.28 {
+                assert!(
+                    p[1] >= seat_y - 0.02,
+                    "mounted cloak chain {ci} particle {pi} at {p:?} clipped into saddle/rump (seat_y={seat_y:.3}, back={back:.3})"
+                );
+            }
+        }
+        // Tip of center cloak chain must sweep behind the saddle cantle rather than hanging straight down into seat.
+        let tip = *pts.last().unwrap();
+        assert!(
+            seat_z - tip[2] >= 0.30,
+            "mounted cloak chain {ci} tip {tip:?} failed to drape behind saddle cantle (seat_z={seat_z:.3})"
+        );
+    }
+
+    // Also verify skinned cloak mesh vertices stay clear of the steed's interior hindquarters box.
+    let mut model_buf = Vec::new();
+    let mut skin_mats = Vec::new();
+    rider_skel.model_space(&rider_pose, &mut model_buf);
+    rider_skel.skin_matrices(&model_buf, &mut skin_mats);
+    let mesh = &rider_model.lods[0];
+    let mut clipped_verts = 0usize;
+    let mut worst_y = f32::INFINITY;
+    for part in mesh.parts.iter().filter(|p| p.material == "cloth") {
+        for &vi in &mesh.indices[part.first_index as usize..(part.first_index + part.index_count) as usize] {
+            let vi = vi as usize;
+            let p0 = mesh.positions[vi];
+            let j = mesh.joints[vi];
+            let w = mesh.weights[vi];
+            let mut pm = [0.0f32; 3];
+            for k in 0..4 {
+                let wt = f32::from(w[k]) / 255.0;
+                if wt > 0.0 {
+                    let tp = skin_mats[j[k] as usize].apply_point(p0);
+                    pm[0] += tp[0] * wt;
+                    pm[1] += tp[1] * wt;
+                    pm[2] += tp[2] * wt;
+                }
+            }
+            let pw = rider_world.apply_point(pm);
+            let back = seat_z - pw[2];
+            if back > 0.02 && back < 0.72 && pw[0].abs() < 0.22 && pw[1] < seat_y - 0.06 {
+                clipped_verts += 1;
+                worst_y = worst_y.min(pw[1]);
+            }
+        }
+    }
+    assert_eq!(
+        clipped_verts, 0,
+        "mounted cloak had {clipped_verts} vertices slicing through saddle cantle / steed rump (worst_y={worst_y:.3}, seat_y={seat_y:.3})"
     );
 }

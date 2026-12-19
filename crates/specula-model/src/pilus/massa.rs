@@ -1104,14 +1104,31 @@ fn curtain(ha: &HumanAnchors, wh: &Whorl, cs: &CurtainSpec<'_>) -> Sheet {
             }
         }
         // Smoothly bound back-drape -Z excursion below the earlobes so long strands contour gently
-        // along the upper back rather than jutting backward as a horizontal fin.
+        // along the upper back rather than jutting backward as a horizontal fin, while giving
+        // coarse LODs (LOD 1..2) enough posterior arch clearance over the upper back / cloak yoke
+        // so rear curtain quads never cave inward and expose a hollow center-back gap.
         {
             let occ_z = ha.skull_center[2] - ha.skull_radii[2];
             let z_floor = occ_z - cs.thick - 0.028 * ha.face_scale;
+            let rear_clear_z = occ_z - cs.thick - 0.044 * ha.face_scale;
+            let (cx, cz) = (ha.skull_center[0], ha.skull_center[2]);
+            let half_back = (ha.skull_radii[0] * 1.45).max(0.105 * ha.face_scale);
             for p in pts.iter_mut().skip(1) {
                 if p[1] < ha.ear_bottom_l[1] && p[2] < z_floor {
                     let excess = z_floor - p[2];
                     p[2] = z_floor - 0.012 * ha.face_scale * (excess / (excess + 0.03 * ha.face_scale));
+                }
+                if cs.lod_sag > 0.0 && p[1] < ha.ear_bottom_l[1] && p[2] < cz {
+                    // Gentle posterior convex arch centered on the upper-back midline so wide
+                    // LOD1/LOD2 curtain chords clear the upper back & cloak yoke smoothly without
+                    // any concave inward pocket or diamond poke-through.
+                    let back_t = smoothstep(ha.ear_bottom_l[1], ha.shoulder_y - 0.08 * ha.face_scale, p[1]);
+                    let center_w = bump((p[0] - cx) / half_back);
+                    let target_z = rear_clear_z - 0.014 * ha.face_scale * center_w;
+                    let want_z = p[2] + (target_z.min(p[2]) - p[2]) * back_t * (0.55 + 0.45 * center_w);
+                    if want_z < p[2] {
+                        p[2] = want_z;
+                    }
                 }
             }
         }
@@ -1189,7 +1206,10 @@ fn curtain(ha: &HumanAnchors, wh: &Whorl, cs: &CurtainSpec<'_>) -> Sheet {
             let amp = 0.010 * s_f * curl_str * (0.55 + 0.45 * (curl_diam / 0.055).min(1.0));
             let puff = 0.013 * s_f * curl_str * curl_str;
             let x_sym = (j.min(cs.nj - 1 - j) as f64) / ((cs.nj - 1).max(1) as f64);
-            let phase = 360.0 * (4.5 * x_sym + 0.25 * (j.min(cs.nj - 1 - j) % 3) as f64);
+            // On coarse LODs (`cs.nj <= 16`), omit the discontinuous `j % 3` phase jump so adjacent
+            // wide columns never buckle in opposite directions across the rear upper-back curtain.
+            let col_jitter = if cs.nj <= 16 { 0.0 } else { 0.25 * (j.min(cs.nj - 1 - j) % 3) as f64 };
+            let phase = 360.0 * (4.5 * x_sym + col_jitter);
             let edge_w = e;
             let n = pts.len();
             for (i, p) in pts.iter_mut().enumerate().skip(1) {

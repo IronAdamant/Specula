@@ -1368,7 +1368,7 @@ fn a_person_crowded_for_triangles_is_searched() {
     assert!(m.lods[0].triangle_count() <= specula_model::recipe::MAX_MODEL_TRIANGLES);
     let search = stat("search_work");
     assert!(search > 0.0 && search <= specula_model::MAX_PERSON_SEARCH_WORK as f64, "search {search}");
-    assert_eq!((stat("resolution"), stat("resolution_from"), stat("meshings"), m.lods[0].content_hash()), (72.0, 128.0, 3.0, 2_008_173_344_883_489_199));
+    assert_eq!((stat("resolution"), stat("resolution_from"), stat("meshings"), m.lods[0].content_hash()), (80.0, 128.0, 3.0, 2_428_912_903_252_653_688));
 }
 
 /// What the search reserves (FABRICA.md, "The pelvis and the thighs, derived", the search's
@@ -1441,7 +1441,7 @@ fn a_build_past_its_work_is_tried_again_on_a_lower_grid() {
     let m = make(&text).unwrap_or_else(|er| panic!("{er}"));
     let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[0].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
     assert!(m.extras.work <= specula_model::MAX_BUILD_WORK, "{}", m.extras.work);
-    assert_eq!((stat("resolution"), stat("resolution_from"), stat("builds")), (112.0, 128.0, 3.0));
+    assert_eq!((stat("resolution"), stat("resolution_from"), stat("builds")), (120.0, 128.0, 2.0));
     let search = stat("search_work");
     assert!(search > specula_model::MAX_BUILD_WORK as f64 * 0.9 && search <= specula_model::MAX_PERSON_SEARCH_WORK as f64, "search {search}");
 }
@@ -1495,10 +1495,10 @@ fn a_procedural_part_after_a_person_is_refused_though_a_build_fits() {
     let sculpt = r#"{ "name": "b", "material": "skin", "shape": { "op": "sdf", "resolution": 72, "tree": { "op": "union", "of": [ { "op": "sphere", "radius": 0.3, "displace": { "amount": 0.02, "scale": 0.1, "octaves": 6 } }, { "op": "sphere", "radius": 0.29, "at": [0.01, 0, 0], "displace": { "amount": 0.02, "scale": 0.11, "octaves": 6 } }, { "op": "sphere", "radius": 0.28, "at": [0, 0.01, 0], "displace": { "amount": 0.02, "scale": 0.12, "octaves": 6 } }, { "op": "sphere", "radius": 0.27, "at": [0, 0, 0.01], "displace": { "amount": 0.02, "scale": 0.13, "octaves": 6 } } ] } }, "ops": [ { "op": "move", "by": [1, 0, 0] } ] }"#;
     let with = |man: &str| format!(r#"{{ "name": "two", "lods": [], "parts": [ {{ "name": "a", "material": "skin", "shape": {{ "op": "homo", "sex": "male"{man} }} }}, {sculpt} ] }}"#);
     let er = make(&with("")).expect_err("the named fault: the sculpt after the man is refused");
-    assert_eq!((er.code, er.path.as_str(), er.measured, er.limit), (ErrorCode::Limit, "parts[1].shape", Some(383_286_912.0), Some(383_278_891.0)), "{er}");
+    assert_eq!((er.code, er.path.as_str(), er.measured, er.limit), (ErrorCode::Limit, "parts[1].shape", Some(455_648_000.0), Some(455_645_781.0)), "{er}");
     assert!(!er.message.contains("tried"), "one try: {er}");
     let m = make(&with(r#", "resolution": 96"#)).unwrap_or_else(|er| panic!("the man given 96: {er}"));
-    assert_eq!(m.extras.work, 1_398_276_016, "the man given 96");
+    assert_eq!(m.extras.work, 1_350_030_006, "the man given 96");
 }
 
 /// Every body at the corpus's limits and each of the forty builds with the default levels of

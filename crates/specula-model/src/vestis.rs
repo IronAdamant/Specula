@@ -2171,22 +2171,77 @@ fn build_cuirass(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarmen
     }
     mesh.add_solidified_ring_shell(&outer_rings, &inner_rings);
 
-    // Shoulder straps arching over both clavicles (rigid chest)
+    // Shoulder straps seated snugly along the host body's actual clavicle/trapezius contour
+    // (connecting front and back top cuirass rims with zero floating U-handle gap beside the neck).
     let sh_skin = rigid_skin(b_chest);
+    let top_ring = outer_rings.last().expect("cuirass has outer rings");
+    let strap_ht = thick * 0.50;
+    let strap_clear = (ease * 0.55 + strap_ht + 0.002).min(0.012);
     for sign in [1.0f32, -1.0] {
-        let sx = sign * (hm.shoulder_l[0].abs() * 0.62).clamp(0.08, 0.18);
-        let mut path = Vec::with_capacity(7);
-        let mut nrms = Vec::with_capacity(7);
-        for k in 0..7 {
-            let u = k as f32 / 6.0;
+        let sx = sign * (hm.shoulder_l[0].abs() * 0.56).clamp(0.075, 0.155);
+        // Locate front (+Z) and back (-Z) anchor points on the cuirass top rim near `x = sx`.
+        let mut front_rim = [sx, y_top, 0.08];
+        let mut back_rim = [sx, y_top, -0.08];
+        let mut best_f = f32::INFINITY;
+        let mut best_b = f32::INFINITY;
+        for &(p, _, _, _) in top_ring {
+            if p[0] * sign < 0.0 {
+                continue;
+            }
+            let dx = (p[0] - sx).abs();
+            if p[2] >= 0.0 && dx < best_f {
+                best_f = dx;
+                front_rim = [sx, p[1], p[2]];
+            } else if p[2] < 0.0 && dx < best_b {
+                best_b = dx;
+                back_rim = [sx, p[1], p[2]];
+            }
+        }
+        let z_front = front_rim[2];
+        let z_back = back_rim[2];
+        let z_mid = 0.5 * (z_front + z_back);
+        let z_half = (0.5 * (z_front - z_back)).max(0.045);
+
+        // Collect actual host trapezius/clavicle surface vertices in a narrow X slab at `x ≈ sx`
+        // to seat the strap tightly over the real sloping shoulder profile.
+        let mut slab: Vec<(f32, f32)> = Vec::new();
+        let mut y_trap_peak = y_top + 0.010;
+        for &p in &host.body.positions {
+            if (p[0] - sx).abs() <= 0.028 && p[1] >= y_top - 0.025 && p[1] <= hm.neck_y + 0.010 {
+                slab.push((p[1], p[2]));
+                if p[1] > y_trap_peak {
+                    y_trap_peak = p[1];
+                }
+            }
+        }
+        // Keep peak bounded to the real sloping trapezius ridge (below `neck_y` at `x ≈ 0.56 * shoulder_x`)
+        // so straps hug the shoulder tightly and never jut upward like floating handles.
+        let y_trap_cap = (hm.neck_y - 0.004).min(y_top + 0.028);
+        y_trap_peak = y_trap_peak.min(y_trap_cap);
+
+        let n_pts = 9usize;
+        let mut path = Vec::with_capacity(n_pts);
+        let mut nrms = Vec::with_capacity(n_pts);
+        for k in 0..n_pts {
+            let u = k as f32 / (n_pts - 1) as f32; // 0 = front rim, 1 = back rim
             let ang = -0.5 * std::f32::consts::PI + u * std::f32::consts::PI;
-            let z = 0.11 * dmath::sin(ang);
-            let y = y_top - 0.01 + 0.065 * dmath::cos(ang);
+            let z = z_mid - z_half * dmath::sin(ang);
+            // Smooth base arch from front cuirass rim over trapezius ridge to back cuirass rim.
+            let arch = dmath::cos(ang).max(0.0);
+            let mut y = y_top - 0.004 + (y_trap_peak + strap_clear - (y_top - 0.004)) * arch;
+            // Ensure interior points stay strictly above every sampled host body vertex at this Z.
+            if k > 0 && k + 1 < n_pts {
+                for &(py, pz) in &slab {
+                    if (pz - z).abs() <= 0.026 {
+                        y = y.max((py + strap_clear).min(y_trap_cap + strap_clear));
+                    }
+                }
+            }
             path.push([sx, y, z]);
-            nrms.push([0.0, dmath::cos(ang), dmath::sin(ang)]);
+            nrms.push(unit_or([sign * 0.14, arch.max(0.25), -dmath::sin(ang) * 0.85], [0.0, 1.0, 0.0]));
         }
         let skins = vec![sh_skin; path.len()];
-        mesh.add_strap_tube(&path, &nrms, 0.022, thick * 0.55, false, trim_col, &skins);
+        mesh.add_strap_tube(&path, &nrms, 0.020, strap_ht, false, trim_col, &skins);
     }
 
     // Abdomen is strictly interior to the cuirass plate between chest and waist.
@@ -2573,20 +2628,28 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
         let y = y_sh - (y_sh - y_hem) * u;
         let (cz, rad) = sample_bridged_envelope(host, y, band, 16, 0.075);
         // Bin 8 is straight back (-Z), bins 4 & 12 are left/right sides (+X/-X).
-        let r_back = rad[8].max(0.5 * (rad[7] + rad[9])) + ease + 0.012;
+        // Hug the upper-back shoulder blades snugly (`u < 0.30`) so long hair drapes cleanly over
+        // the mantle without the cloak ballooning backward through the hair curtain.
+        let upper_snug = (u / 0.32).clamp(0.0, 1.0);
+        let back_ease = ease * (0.45 + 0.55 * upper_snug) + 0.005 + 0.007 * upper_snug;
+        let r_back = rad[8].max(0.5 * (rad[7] + rad[9])) + back_ease;
         let r_side = (0.5 * (rad[4] + rad[12]) + ease + 0.018).max(sh_half * (0.72 + 0.32 * u));
         z_back_furthest = z_back_furthest.min(cz - r_back);
         row_cz.push(cz);
         row_back_r.push(r_back);
         row_side_r.push(r_side);
     }
-    // Enforce a smooth gravity-draped back contour: follow upper back/scapulae closely, gently
-    // bridge the lumbar hollow, and flare subtly away toward the hem without stiffness.
+    // Enforce a smooth gravity-draped back contour: follow upper back/scapulae closely (never
+    // pulling the upper back rearward to match the buttocks below), gently bridge the lumbar
+    // hollow below the shoulder blades, and flare subtly away toward the hem.
     let mut z_center = Vec::with_capacity(rows);
     for r in 0..rows {
         let u = r as f32 / (rows - 1) as f32;
         let raw_z = row_cz[r] - row_back_r[r];
-        let z_target = raw_z.min(z_back_furthest + 0.028 * (1.0 - u) * (1.0 - u)) - 0.042 * u * u;
+        let lower_t = ((u - 0.28) / 0.32).clamp(0.0, 1.0);
+        let lower_w = lower_t * lower_t * (3.0 - 2.0 * lower_t);
+        let bridged = raw_z.min(z_back_furthest + 0.024 * (1.0 - u) * (1.0 - u));
+        let z_target = raw_z + (bridged - raw_z) * lower_w - 0.042 * lower_w * u * u;
         z_center.push(z_target);
     }
     // Monotonic downward drape relaxation so gravity never pulls fabric forward into the spine.
@@ -2600,11 +2663,11 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
 
     // Gentle backward dorsal sweep (-Z) below the shoulder blades so mounted riders' cloaks
     // drape cleanly behind the saddle cantle instead of slicing vertically straight through the
-    // steed's hindquarters, while keeping the upper-back shoulder mantle snug.
+    // steed's hindquarters, while keeping the upper-back shoulder mantle snug under long hair.
     let cloak_len = (y_sh - y_hem).clamp(0.08, 1.35);
     let dorsal_sweep_at = |u: f32| -> f32 {
-        let su = ((u - 0.16) / 0.84).clamp(0.0, 1.0);
-        cloak_len * (0.11 * su + 0.13 * su * su)
+        let su = ((u - 0.30) / 0.70).clamp(0.0, 1.0);
+        cloak_len * (0.12 * su + 0.16 * su * su)
     };
 
     // Evaluates a point `(pos_in, outward_nrm)` on the curved cloak surface at `(row_idx, v in -1..1)`.
@@ -2615,7 +2678,7 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
         // Shoulder mantle arch rises gently toward the back of the neck at `u -> 0`, the hem curves
         // slightly lower at center back, and sweeping backward lifts the hem slightly by arc-length
         // conservation so deep back leans (e.g. boss summon poses) never drag `cloak_c_3` into ground.
-        let yoke_lift = (1.0 - u) * (1.0 - u) * (1.0 - v * v) * 0.022;
+        let yoke_lift = (1.0 - u) * (1.0 - u) * (1.0 - v * v) * 0.010;
         let hem_arch = u * u * (1.0 - v * v) * 0.018;
         let y = y_base + yoke_lift - hem_arch + 0.26 * sweep;
 
@@ -2636,15 +2699,16 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
 
         let cz = row_cz[r];
         let rz_back = (cz - z_center[r]).max(0.08);
-        let rz_curve = if u < 0.25 {
-            rz_back * (0.72 + 0.28 * (u / 0.25))
+        let rz_curve = if u < 0.28 {
+            rz_back * (0.76 + 0.20 * (u / 0.28))
         } else {
-            rz_back * (0.92 + 0.16 * u)
+            rz_back * (0.96 + 0.12 * ((u - 0.28) / 0.72))
         };
 
-        // Organic multi-frequency vertical cloth folds that gather tightly at the collar and bloom
-        // smoothly downward toward the hem.
-        let fold_env = (u * u).sqrt(); // smooth linear-like rise from 0 at collar
+        // Organic multi-frequency vertical cloth folds that stay flat across the upper-back yoke
+        // (under long hair) and bloom smoothly downward below the shoulder blades toward the hem.
+        let ft = ((u - 0.26) / 0.36).clamp(0.0, 1.0);
+        let fold_env = ft * ft * (3.0 - 2.0 * ft);
         let fold = fold_env
             * (0.020 * dmath::cos(v * 3.0 * std::f32::consts::PI)
                 + 0.008 * dmath::cos(v * 5.0 * std::f32::consts::PI));
@@ -2652,7 +2716,7 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
         let x = (rx + fold * 0.45) * st;
         let z = cz - rz_curve * ct - fold * ct - sweep * (0.75 + 0.25 * ct);
         // Local outward surface normal points radially away from the curved swept back surface.
-        let su = ((u - 0.16) / 0.84).clamp(0.0, 1.0);
+        let su = ((u - 0.30) / 0.70).clamp(0.0, 1.0);
         let nrm = unit_or([st * 0.85, 0.08 * (1.0 - u) + 0.22 * su, -ct], [0.0, 0.0, -1.0]);
         ([x, y, z], nrm)
     };

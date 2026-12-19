@@ -205,8 +205,8 @@ fn all_36_facial_keys_accepted_on_homo_body_and_homo_head_and_move_mesh() {
 
     let mut stationary: Vec<&str> = non_geometric.iter().map(|s| s.split(' ').next().unwrap_or("")).collect();
     stationary.sort_unstable();
-    assert_eq!(stationary, vec!["ear.thickness", "face.join"], "unexpected stationary knobs: {non_geometric:?}");
-    assert_eq!((moved_head, moved_body), (34, 34));
+    assert_eq!(stationary, vec!["face.join"], "unexpected stationary knobs: {non_geometric:?}");
+    assert_eq!((moved_head, moved_body), (35, 35));
 
     let f1 = FaceOverrides::new().set("face.join", 0.012).set("ear.thickness", 0.012).apply(&base_face).expect("apply");
     assert!((f1.join - 0.012).abs() < 1e-9 && (f1.ear_thickness - 0.012).abs() < 1e-9);

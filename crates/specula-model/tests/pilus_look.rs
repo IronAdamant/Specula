@@ -1507,6 +1507,95 @@ fn long_layered_on_tall_female_homo_body_has_zero_scalp_clip_and_no_back_fin() {
     }
 }
 
+/// Blind E2E #3 P2 #11 regression: `long_layered` at `lod: 2` worn over a `vestis` cloak must
+/// keep a solid rear curtain across the upper back with zero hollow diamond gap or cloak
+/// poke-through, and `eumelanin: 1.9, pheomelanin: 0.15` must render genuinely dark brown.
+#[test]
+fn long_layered_lod2_with_cloak_has_zero_rear_diamond_gap_and_dark_melanin() {
+    use specula_model::homo::forma::{build_styled, BodyStyleOverrides};
+    use specula_model::vestis::{build_human, GarmentParams, GarmentPreset};
+
+    let body = Body::with_build(Sex::Female, 1.72, 0.0).expect("1.72 m female body");
+    let man = Homo::new(&body, &SHAPING);
+    let built_body = build_styled(&man, 0, &BodyStyleOverrides::default()).expect("homo_body builds");
+    let lm = &built_body.head_landmarks;
+    let anchors = HairAnchorSet::from_head_landmarks(lm)
+        .with_head_mesh(&built_body.body.positions, &built_body.body.tris);
+    let mut params = HairParams::for_style(HairStyle::LongLayered);
+    params.eumelanin = 1.9;
+    params.pheomelanin = 0.15;
+    let hair = pilus::build_hair(&params, &anchors).expect("long_layered builds");
+    let m2 = hair.lod(2);
+    let cloak = build_human(&built_body, &GarmentParams::new(GarmentPreset::Cloak))
+        .expect("cloak builds");
+
+    // 1. Melanin check: eumelanin=1.9, pheomelanin=0.15 must be dark brown, not honey-blonde.
+    let col = pilus::melanin_srgb(1.9, 0.15, None);
+    let luma = 0.2126 * col[0] + 0.7152 * col[1] + 0.0722 * col[2];
+    assert!(
+        luma < 0.22 && col[0] > col[2],
+        "eumelanin=1.9, pheomelanin=0.15 should be dark brown, got sRGB={col:?} (luma={luma:.3})"
+    );
+
+    // 2. Rear-to-front orthographic ray sweep across the center upper back:
+    // the hair curtain must be continuous (no hollow diamond gap) and clear of cloak poke-through.
+    let hair_tris: Vec<[[f64; 3]; 3]> = part_tris(m2, PART_CAP)
+        .iter()
+        .map(|t| t.map(|i| m2.positions[i].map(f64::from)))
+        .collect();
+    let cloak_tris: Vec<[[f64; 3]; 3]> = cloak
+        .shape
+        .tris
+        .iter()
+        .map(|t| t.map(|i| cloak.shape.positions[i as usize].map(f64::from)))
+        .collect();
+
+    let ha = human(lm);
+    let y_hi = ha.ear_bottom_l[1] - 0.02;
+    let y_lo = ha.shoulder_y - 0.14;
+    let mut hair_hits = 0usize;
+    let mut gaps = 0usize;
+    let mut cloak_poke = 0usize;
+    let mut worst_poke_mm = 0.0f64;
+    for ix in -6..=6 {
+        let x = ix as f64 * 0.01;
+        for iy in 0..=16 {
+            let y = y_lo + (y_hi - y_lo) * (iy as f64 / 16.0);
+            let orig = [x, y, -1.0];
+            let dir = [0.0, 0.0, 1.0];
+            let mut h_z = f64::INFINITY;
+            for t in &hair_tris {
+                if let Some(d) = ray_tri(orig, dir, t[0], t[1], t[2]) {
+                    h_z = h_z.min(-1.0 + d);
+                }
+            }
+            if !h_z.is_finite() {
+                if x.abs() <= 0.055 {
+                    gaps += 1;
+                }
+                continue;
+            }
+            hair_hits += 1;
+            let mut c_z = f64::INFINITY;
+            for t in &cloak_tris {
+                if let Some(d) = ray_tri(orig, dir, t[0], t[1], t[2]) {
+                    c_z = c_z.min(-1.0 + d);
+                }
+            }
+            if c_z.is_finite() && c_z < h_z - 0.001 {
+                cloak_poke += 1;
+                worst_poke_mm = worst_poke_mm.max((h_z - c_z) * 1000.0);
+            }
+        }
+    }
+    assert!(hair_hits >= 150, "expected dense rear hair coverage, got {hair_hits} hits");
+    assert_eq!(gaps, 0, "long_layered lod=2 rear curtain has {gaps} center-back gap rays");
+    assert_eq!(
+        cloak_poke, 0,
+        "cloak pokes through long_layered lod=2 rear curtain on {cloak_poke} upper-back rays (worst {worst_poke_mm:.1} mm)"
+    );
+}
+
 #[test]
 fn render_hair_sheets() {
     let dir = capture_dir();

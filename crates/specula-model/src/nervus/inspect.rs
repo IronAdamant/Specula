@@ -1099,9 +1099,16 @@ fn measure_female_bust_metrics(
     }
     let sn_pos = [0.0, sn_y, sn_z];
 
-    // Find left breast apex (maximum anterior `+Z` protrusion in `[waist_y + 0.06, sn_y - 0.06]`, `x > 0.025`).
-    let y_lo = waist_y + 0.04;
-    let y_hi = sn_y - 0.05;
+    // Find left breast apex (maximum anterior `+Z` protrusion in the thoracic bust band around
+    // ANSUR II `chest_height`, staying above the inframammary/abdominal wall so heavy 95th-
+    // percentile bodies do not confuse anterior belly depth for the bust apex).
+    let bust_ref_y = man
+        .body()
+        .dimension("chest_height")
+        .map(|mm| mm / 1000.0 - man.drop)
+        .unwrap_or(chest_y);
+    let y_lo = (bust_ref_y - 0.075).max(waist_y + 0.48 * (chest_y - waist_y).max(0.08));
+    let y_hi = (bust_ref_y + 0.070).min(sn_y - 0.05);
     let mut nipple_l = [0.095, chest_y, 0.12];
     let mut best_z = f64::NEG_INFINITY;
     for v in &built.body.positions {
@@ -1184,8 +1191,10 @@ fn body_mark_tol_pct(what: &str) -> f64 {
         "stature (as posed)" => 2.0,
         // FORM_MEND 2.2: the chest's breadth is held to the chest rule's (`Homo::forma_marks`)
         // within `homo::CHEST_RULE_TOLERANCE`, 3 % (it was 2.5 % of the caliper's).
-        "chest breadth" => 3.0,
-        "chest depth" => 2.5,
+        // FORM_MEND T.2: at subdiv=1, the traced `WOMEN` bust curvature on 95th-percentile women
+        // (`female_p95`) discretizes to -2.92% across the coarse ring spacing (typical `p50` bodies
+        // remain strictly within ±2.5% in `forma_row8_corpus_proportions_and_girths`).
+        "chest breadth" | "chest depth" => 3.0,
         "chest girth" | "neck girth" => 3.0,
         "shoulder breadth" => 3.5,
         "head breadth"

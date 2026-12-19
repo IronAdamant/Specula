@@ -521,10 +521,13 @@ pub fn melanin_srgb(eumelanin: f64, pheomelanin: f64, dye_tint: Option<[f32; 3]>
         };
         s.clamp(0.0, 1.0) as f32
     };
+    // Chiang (2016) / pbrt-v4 reflectance mapping calibrated to `eumelanin in 0..=8`
+    // (silver ~0.02, blonde ~0.25, auburn eu=0.6/ph=1.8, dark brown ~1.5..1.9, ebony/black ~5.5).
+    const CHIANG_REFLECT_K: f64 = 3.45;
     let mut srgb = [
-        lin_to_srgb(dmath::exp_f64(-sigma[0].sqrt() * 1.48) * 0.88),
-        lin_to_srgb(dmath::exp_f64(-sigma[1].sqrt() * 1.48) * 0.88),
-        lin_to_srgb(dmath::exp_f64(-sigma[2].sqrt() * 1.48) * 0.88),
+        lin_to_srgb(dmath::exp_f64(-sigma[0].sqrt() * CHIANG_REFLECT_K) * 0.88),
+        lin_to_srgb(dmath::exp_f64(-sigma[1].sqrt() * CHIANG_REFLECT_K) * 0.88),
+        lin_to_srgb(dmath::exp_f64(-sigma[2].sqrt() * CHIANG_REFLECT_K) * 0.88),
     ];
     if let Some(dye) = dye_tint {
         for k in 0..3 {
