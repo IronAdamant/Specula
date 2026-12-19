@@ -1266,27 +1266,44 @@ fn add_bones(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     let chest_t = lm.neck_start;
     let head_h = lm.head_base;
     let head_t = lm.nose_tip;
-    let ch = cranium_height(d, lm);
     let skull_end = 1.0 - d.snout;
-    let is_felid = head_kind(d) == Some(HeadKind::Felid);
-    let jaw_mid_ryd_k = if lm.has_trunk {
-        0.50
-    } else if d.posture == "sprawling" {
-        0.32
-    } else if d.posture == "unguligrade" {
-        0.54
-    } else if is_felid {
-        0.44
+    let (jaw_h, jaw_t) = if let Some(rows) = head_rows(d) {
+        // Place the jaw bone directly from `head_rows` so it lies strictly inside the solid lower
+        // mandible (between the oral cavity floor ~0.64*dn and the subdivided chin ~0.94*dn) for
+        // every canid, felid, and equid skull ratio.
+        let t_h = 0.70 * skull_end;
+        let w_h = ((t_h - rows[1].t) / (rows[2].t - rows[1].t).max(1e-6)).clamp(0.0, 1.0);
+        let dy_h = rows[1].dy + (rows[2].dy - rows[1].dy) * w_h;
+        let dn_h = rows[1].dn + (rows[2].dn - rows[1].dn) * w_h;
+        let y_h_rel = (rows[3].dy - 0.78 * rows[3].dn).max(dy_h - 0.78 * dn_h);
+        let y_t_rel = rows[5].dy - 0.80 * rows[5].dn;
+        let base_h = lerp3(head_h, head_t, t_h);
+        let base_t = lerp3(head_h, head_t, rows[5].t);
+        (
+            [0.0, base_h[1] + y_h_rel * d.hl, base_h[2]],
+            [0.0, base_t[1] + y_t_rel * d.hl, base_t[2]],
+        )
     } else {
-        0.40
+        let ch = cranium_height(d, lm);
+        let jaw_mid_ryd_k = if lm.has_trunk {
+            0.50
+        } else if d.posture == "sprawling" {
+            0.32
+        } else if d.posture == "unguligrade" {
+            0.54
+        } else {
+            0.40
+        };
+        let jaw_h_t = (skull_end - 0.14).clamp(0.30, 0.68);
+        let jaw_h_base = lerp3(head_h, head_t, jaw_h_t);
+        let jaw_h_drop = if d.posture == "unguligrade" { 0.54 } else { 0.44 };
+        let jaw_t_base = lerp3(head_h, head_t, skull_end + 0.74 * d.snout);
+        let jaw_t_k = if d.posture == "unguligrade" { 0.82 } else { 0.76 };
+        (
+            [0.0, jaw_h_base[1] - jaw_h_drop * ch, jaw_h_base[2]],
+            [0.0, jaw_t_base[1] - jaw_t_k * jaw_mid_ryd_k * ch, jaw_t_base[2]],
+        )
     };
-    let jaw_h_t = (skull_end - 0.14).clamp(0.30, 0.68);
-    let jaw_h_base = lerp3(head_h, head_t, jaw_h_t);
-    let jaw_h_drop = if d.posture == "unguligrade" { 0.54 } else { 0.44 };
-    let jaw_h = [0.0, jaw_h_base[1] - jaw_h_drop * ch, jaw_h_base[2]];
-    let jaw_t_base = lerp3(head_h, head_t, skull_end + 0.74 * d.snout);
-    let jaw_t_k = if d.posture == "unguligrade" { 0.82 } else { 0.76 };
-    let jaw_t = [0.0, jaw_t_base[1] - jaw_t_k * jaw_mid_ryd_k * ch, jaw_t_base[2]];
 
     bp.bone("root", None, pt(d, [0.0, 0.0, 0.0]), pt(d, [0.0, 0.12 * d.h, 0.0]), false, "overall");
     bp.bone("pelvis", Some("root"), pt(d, pelvis_h), pt(d, pelvis_t), false, "overall");
