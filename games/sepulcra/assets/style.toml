@@ -160,13 +160,17 @@ name = "grave_rock"
 max_triangles = 800
 
 # Map 4 (The Sunken Ossuary) Form-Mend + Wave B garment/fur rigs.
+# Discrete-GPU builds bake 512 px PBR atlases (coat / skin + eyes with mips), so each
+# atlas-baked character/creature rig declares its explicit texture memory ceiling.
 [[budget]]
 name = "blight_hound"
 max_triangles = 3000
+max_texture_kb = 6144
 
 [[budget]]
 name = "dread_steed"
 max_triangles = 4500
+max_texture_kb = 6144
 
 [[budget]]
 name = "hollow_seraph"
@@ -175,14 +179,17 @@ max_triangles = 1200
 [[budget]]
 name = "dread_cavalier"
 max_triangles = 15000
+max_texture_kb = 12288
 
 [[budget]]
 name = "oathbreaker_sentinel"
 max_triangles = 15000
+max_texture_kb = 12288
 
 [[budget]]
 name = "ossuary_archon"
 max_triangles = 13000
+max_texture_kb = 12288
 
 # Proportions (STYLE.md, 1 lane cell = 2 m; gameplay pieces are slightly oversized on purpose).
 # Heights are extents (lowest to highest point); float_m is how high the lowest point may be

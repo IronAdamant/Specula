@@ -984,7 +984,10 @@ pub(crate) fn import_asset(
         if joint_node_set.contains(&ni) || n.get("mesh").is_some() {
             continue;
         }
-        let sock_ex = n.get("extras").and_then(|e| e.get("specula_socket"));
+        let sock_ex = n.get("extras").and_then(|e| {
+            e.get("specula_socket")
+                .or_else(|| e.get("specula").and_then(|s| s.get("socket")))
+        });
         let name = n.get("name").and_then(Json::as_str).unwrap_or("");
         if sock_ex.is_none() && !name.starts_with("AP_") && !name.starts_with("Bone_") {
             continue;

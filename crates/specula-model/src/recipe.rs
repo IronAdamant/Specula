@@ -1474,6 +1474,9 @@ pub struct ModelExtras {
     /// `"landmarks"` are hashed into [`Model::hash`]; derived anatomy landmarks are excluded from
     /// [`Model::hash`] so existing anatomy recipes keep bit-identical hashes.
     pub landmarks: Vec<ModelLandmark>,
+    /// Indices into [`Self::landmarks`] for sockets explicitly declared by the recipe's
+    /// `"sockets"` / `"landmarks"` blocks (as opposed to auto-derived anatomy/bone landmarks).
+    pub declared_sockets: Vec<usize>,
     /// Persisted anatomical and proportion summary for `homo_body`, `homo_head`, and `body_plan`
     /// models (`None` for regular props). Excluded from [`Model::hash`] as a derived readout.
     pub anatomy: Option<AnatomyFacts>,
@@ -2045,6 +2048,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
             made_rest_m2,
             work: all_work,
             landmarks: model_landmarks,
+            declared_sockets: declared_landmark_indices,
             anatomy,
             secondary_chains,
             masks_zones,
@@ -3870,13 +3874,15 @@ fn resolve_pilus_host(
     let host_xf = landmarks::rigid_ops_affine(ctx, &target.ops)?;
     match &target.source {
         Source::Shape(hn) if hn.op == "homo_head" => {
+            let (built_head, _) = ctx.homo_head_built(hn)?;
             let (body, shaping) = ctx.figure_body_as(hn, crate::homo::SHAPING)?;
             let man = crate::homo::Homo::new(&body, &shaping);
             let style_name = ctx.str(hn, "style", "realistic");
             let head_style = ctx.homo_head_style(hn, &man)?;
             let lm = crate::homo::caput::HeadLandmarks::of_overrides(&man, &head_style.face)
                 .map_err(|er| e(&at, ErrorCode::Geometry, er.to_string()))?;
-            let mut anchors = crate::pilus::HairAnchorSet::from_head_landmarks(&lm);
+            let mut anchors = crate::pilus::HairAnchorSet::from_head_landmarks(&lm)
+                .with_head_mesh(&built_head.head.positions, &built_head.head.tris);
             anchors.transform(&host_xf);
             Ok(Some(landmarks::PilusHost {
                 anchors,
@@ -3885,13 +3891,10 @@ fn resolve_pilus_host(
             }))
         }
         Source::Shape(hn) if hn.op == "homo_body" => {
-            let (body, shaping) = ctx.figure_body_as(hn, crate::homo::SHAPING)?;
-            let man = crate::homo::Homo::new(&body, &shaping);
+            let (built, _) = ctx.homo_body_built(hn)?;
             let style_name = ctx.str(hn, "style", "realistic");
-            let style = ctx.homo_body_style(hn, &man)?;
-            let built = crate::homo::forma::build_styled(&man, 0, &style)
-                .map_err(|er| e(&at, ErrorCode::Geometry, er.to_string()))?;
-            let mut anchors = crate::pilus::HairAnchorSet::from_head_landmarks(&built.head_landmarks);
+            let mut anchors = crate::pilus::HairAnchorSet::from_head_landmarks(&built.head_landmarks)
+                .with_head_mesh(&built.body.positions, &built.body.tris);
             anchors.transform(&host_xf);
             Ok(Some(landmarks::PilusHost {
                 anchors,
@@ -4071,7 +4074,8 @@ fn build_parts_full(
                     hosts.insert(
                         part.name.clone(),
                         landmarks::PilusHost {
-                            anchors: crate::pilus::HairAnchorSet::from_head_landmarks(&lm),
+                            anchors: crate::pilus::HairAnchorSet::from_head_landmarks(&lm)
+                                .with_head_mesh(&built_head.head.positions, &built_head.head.tris),
                             is_creature: false,
                             is_anime: style_name == "anime",
                         },
@@ -4245,7 +4249,8 @@ fn build_parts_full(
                     hosts.insert(
                         part.name.clone(),
                         landmarks::PilusHost {
-                            anchors: crate::pilus::HairAnchorSet::from_head_landmarks(&built_body.head_landmarks),
+                            anchors: crate::pilus::HairAnchorSet::from_head_landmarks(&built_body.head_landmarks)
+                                .with_head_mesh(&built_body.body.positions, &built_body.body.tris),
                             is_creature: false,
                             is_anime: style_name == "anime",
                         },

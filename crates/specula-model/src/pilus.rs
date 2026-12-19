@@ -1092,6 +1092,59 @@ impl HairAnchorSet {
         }))
     }
 
+    /// Populates the exact scalp and ear-clearance [`ScalpField`]s directly from the actual host
+    /// head/body mesh (`positions`, `tris`), filtering to the head/neck region so `subdiv = 0`,
+    /// `subdiv = 1`, anime, and custom face-override heads never poke through the hair dome.
+    pub fn with_head_mesh(mut self, positions: &[V3], tris: &[[u32; 3]]) -> Self {
+        let HairAnchorSet::Human(ref mut ha) = self else { return self };
+        let Some(lm) = ha.head.as_ref() else { return self };
+        let [c, r] = ha.head_frame;
+        let y_min = (lm.neck_bottom_y - 0.03 * lm.face_scale) as f32;
+        let x_lim = (lm.head_half[0] * 1.85) as f32;
+        let z_lim = (lm.head_half[1] * 2.10) as f32;
+        let cx = c[0] as f32;
+        let cz = c[2] as f32;
+        let in_head = |p: V3| -> bool {
+            p[1] >= y_min && (p[0] - cx).abs() <= x_lim && (p[2] - cz).abs() <= z_lim
+        };
+        let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut head_pts: Vec<V3> = Vec::new();
+        let mut head_tris: Vec<[u32; 3]> = Vec::new();
+        for &t in tris {
+            let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+            if i0 >= positions.len() || i1 >= positions.len() || i2 >= positions.len() {
+                continue;
+            }
+            if !in_head(positions[i0]) || !in_head(positions[i1]) || !in_head(positions[i2]) {
+                continue;
+            }
+            let mut nt = [0u32; 3];
+            for (k, &vi) in t.iter().enumerate() {
+                let next = head_pts.len() as u32;
+                let mapped = *remap.entry(vi).or_insert_with(|| {
+                    head_pts.push(positions[vi as usize]);
+                    next
+                });
+                nt[k] = mapped;
+            }
+            head_tris.push(nt);
+        }
+        if head_tris.is_empty() {
+            return self;
+        }
+        let ears = ear_boxes(lm);
+        let field = ScalpField::from_points(&head_pts, c, r, &ears);
+        let nape = 0.0045 * 3.0 / (r[0] + r[1] + r[2]);
+        let skin = ScalpField::from_mesh(&head_pts, &head_tris, c, r, &ears).over_the_nape(nape);
+        let with_ears = ScalpField::from_points(&head_pts, c, r, &[]);
+        let skin_outer = ScalpField::from_mesh(&head_pts, &head_tris, c, r, &[]).over_the_nape(nape);
+        ha.scalp = Some(Arc::new(field));
+        ha.skin = Some(Arc::new(skin));
+        ha.skin_outer = Some(Arc::new(skin_outer));
+        ha.outer = Some(Arc::new(with_ears));
+        self
+    }
+
     /// Builds exact creature mane, cheek ruff, dorsal tuft, and tail plume anchors from a
     /// [`BodyPlanData`] and its [`BuiltPlanBody`].
     pub fn from_body_plan(data: &BodyPlanData, built: &BuiltPlanBody) -> Self {
@@ -2845,11 +2898,18 @@ fn grow_strand(ha: &HumanAnchors, guard: &FaceGuard, p0: D3, flow: D3, length: f
             q = add(q, scale(side, amp * (s1 - s0) * t.min(1.0)));
         }
         if q[1] < guard.shoulder_y {
-            // Over the shoulders: the hair slides back and a little out.
+            // Over the shoulders: gentle localized contour over the trapezius/scapula crest that
+            // decays smoothly to zero below the upper back so long hair falls naturally under
+            // gravity instead of flaring backward into a protruding triangular back fin.
             let over = guard.shoulder_y - q[1];
-            let k = over / (over + 0.03);
-            q[2] -= ds * 0.45 * k;
-            q[0] += (q[0] - guard.center_x).signum() * ds * 0.15 * k;
+            let s_f = ha.face_scale;
+            let rise = (over / (0.025 * s_f)).clamp(0.0, 1.0);
+            let rise = rise * rise * (3.0 - 2.0 * rise);
+            let fall = 1.0 - ((over - 0.030 * s_f) / (0.060 * s_f)).clamp(0.0, 1.0);
+            let fall = fall * fall * (3.0 - 2.0 * fall);
+            let k = rise * fall;
+            q[2] -= ds * 0.14 * k;
+            q[0] += (q[0] - guard.center_x).signum() * ds * 0.06 * k;
         }
         if guard.cut_y.is_some_and(|c| q[1] < c) {
             break;

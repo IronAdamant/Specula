@@ -17,7 +17,7 @@
 //! `COLOR_0`'s alpha as opacity, so it is written as 1, and the weights (when any is below 1)
 //! go in the custom attribute `_WIND`, which other programs ignore and the importer reads back.
 
-use specula_anim::math::{qdot, qmul, qneg, qnorm, QID};
+use specula_anim::math::{qdot, qfrom_cols, qmul, qneg, qnorm, QID};
 use specula_anim::{Channel, Clip, Interp, Skeleton};
 use specula_core::{base64, Json};
 use specula_model::{MaterialKind, MaterialPreset, Model};
@@ -311,12 +311,58 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
         primitives.push(Json::obj(prim));
     }
 
-    // Nodes: the mesh node, then one node per bone.
+    // Nodes: the mesh node, then one node per bone, then one node per landmark/socket.
     let mut mesh_node = vec![("name", Json::Str(model.name.clone())), ("mesh", Json::from(0u32))];
     let mut nodes = Vec::new();
     let mut scene_nodes = vec![Json::from(0u32)];
     let mut skins = Vec::new();
     let mut animations = Vec::new();
+    let bone_count = skel.map_or(0, Skeleton::len);
+    let socket_base = 1 + bone_count;
+    let mut bone_socket_children: Vec<Vec<usize>> = vec![Vec::new(); bone_count];
+    let mut root_socket_nodes: Vec<usize> = Vec::new();
+    let mut socket_nodes: Vec<Json> = Vec::new();
+    for (li, lm) in model.extras.landmarks.iter().enumerate() {
+        let is_declared = model.extras.declared_sockets.contains(&li);
+        if !is_declared && is_internal_anatomy_landmark(&lm.name) {
+            continue;
+        }
+        let ni = socket_base + socket_nodes.len();
+        let (pos, frame) = match (skel, lm.bone_idx) {
+            (Some(s), Some(bi)) if (bi as usize) < s.len() => {
+                let b = bi as usize;
+                bone_socket_children[b].push(ni);
+                let ibm = &s.inverse_bind[b];
+                let lp = ibm.apply_point(lm.pos);
+                let lf = [
+                    ibm.apply_vector(lm.frame[0]),
+                    ibm.apply_vector(lm.frame[1]),
+                    ibm.apply_vector(lm.frame[2]),
+                ];
+                (lp, lf)
+            }
+            _ => {
+                root_socket_nodes.push(ni);
+                (lm.pos, lm.frame)
+            }
+        };
+        let rot = basis_to_unit_quat(frame);
+        let mut sn = vec![("name", Json::Str(lm.name.clone()))];
+        if pos != [0.0; 3] {
+            sn.push(("translation", Json::arr(pos.map(Json::from))));
+        }
+        if rot != QID {
+            sn.push(("rotation", Json::arr(rot.map(Json::from))));
+        }
+        sn.push((
+            "extras",
+            Json::obj([(
+                "specula",
+                Json::obj([("socket", Json::obj([("radius_m", Json::from(lm.radius_m))]))]),
+            )]),
+        ));
+        socket_nodes.push(Json::obj(sn));
+    }
     if let Some(s) = skel {
         if mesh.is_skinned() {
             mesh_node.push(("skin", Json::from(0u32)));
@@ -325,7 +371,8 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
         for i in 0..s.len() {
             let r = &s.rest[i];
             let mut b = vec![("name", Json::Str(s.names[i].clone()))];
-            let kids: Vec<Json> = (0..s.len()).filter(|&c| s.parents[c] == Some(i as u16)).map(|c| Json::from(c + 1)).collect();
+            let mut kids: Vec<Json> = (0..s.len()).filter(|&c| s.parents[c] == Some(i as u16)).map(|c| Json::from(c + 1)).collect();
+            kids.extend(bone_socket_children[i].iter().map(|&ni| Json::from(ni)));
             if !kids.is_empty() {
                 b.push(("children", Json::Arr(kids)));
             }
@@ -356,6 +403,8 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
             return Err(gerr(C::MissingField, "clips", "clips need a skeleton (the model has no rig)"));
         }
     }
+    nodes.extend(socket_nodes);
+    scene_nodes.extend(root_socket_nodes.into_iter().map(Json::from));
 
     let mut root = vec![("asset", Json::obj([("version", Json::Str("2.0".into())), ("generator", Json::Str("Specula specula-gltf".into()))]))];
     if ext_strength {
@@ -391,6 +440,39 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
         out.bin.push(0);
     }
     Ok((Json::obj(root), out.bin))
+}
+
+/// Returns `true` for auto-derived interior anatomical/skeletal inspection landmarks emitted by
+/// `homo_head`, `homo_body`, and `body_plan` (bone centroids, eyeball pupils, oral hinges, etc.),
+/// which lie inside the mesh hull and are not external attachment sockets.
+fn is_internal_anatomy_landmark(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "bone.", "head.", "body.", "pelvis.", "foot.", "hand.", "thumb.", "index.", "middle.",
+        "ring.", "pinky.", "branch.", "mouth.", "trunk.", "anchor.",
+    ];
+    PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// Orthonormalises a right-handed `[right, up, forward]` basis into a unit quaternion.
+fn basis_to_unit_quat(frame: [[f32; 3]; 3]) -> [f32; 4] {
+    let x = specula_model::math3::normalize(frame[0]);
+    if specula_model::math3::length(x) < 0.5 {
+        return QID;
+    }
+    let y_raw = specula_model::math3::sub(
+        frame[1],
+        specula_model::math3::scale(x, specula_model::math3::dot(frame[1], x)),
+    );
+    let y = specula_model::math3::normalize(y_raw);
+    if specula_model::math3::length(y) < 0.5 {
+        return QID;
+    }
+    let z = specula_model::math3::normalize(specula_model::math3::cross(x, y));
+    if specula_model::math3::length(z) < 0.5 {
+        return QID;
+    }
+    let q = qnorm(qfrom_cols([x, y, z]));
+    if q.iter().all(|v| v.is_finite()) { q } else { QID }
 }
 
 /// Catmull–Rom tangent of key `k` (as `specula_anim::Keys::sample` computes it).

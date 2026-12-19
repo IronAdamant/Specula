@@ -3,7 +3,7 @@
   "name": "oathbreaker_sentinel",
   "category": "enemy",
   "dna": "oathbreaker",
-  "description": "Map 4 Oathbreaker Sentinel: Form-Mend human champion locked to characters/oathbreaker.dna.json, 71-bone articulated rig (full facial expressions + 15-bone/hand articulated fingers for runeblade Grip + Gaze tracking), dressed in Wave B parametric vestis cuirass, pauldrons, draped cloak, trousers, boots and gloves.",
+  "description": "Map 4 Oathbreaker Sentinel: Form-Mend human champion locked to characters/oathbreaker.dna.json, 71-bone articulated rig (full facial expressions + 15-bone/hand articulated fingers for runeblade Grip + Gaze tracking), dressed in Wave B parametric vestis cuirass, pauldrons, war belt, trousers, boots, gloves, tall crested sentinel helm, and gothic dorsal reliquary vanes.",
   "seed": 4301,
   "lods": [0.5, 0.25],
   "collider": "capsule",
@@ -77,14 +77,56 @@
       "shape": { "op": "garment", "preset": "pauldron", "host": "body", "color": "iron", "trim_color": "bone_shadow" }
     },
     {
-      "name": "cloak",
-      "material": "basalt",
-      "shape": { "op": "garment", "preset": "cloak", "host": "body", "chains": true, "color": "basalt_dark", "trim_color": "grave_deep" }
-    },
-    {
       "name": "trousers",
       "material": "obsidian",
       "shape": { "op": "garment", "preset": "trousers", "host": "body", "color": "obsidian" }
+    },
+    {
+      "name": "war_belt",
+      "material": "iron",
+      "shape": { "op": "garment", "preset": "belt", "host": "body", "chains": true, "color": "iron_dark", "trim_color": "bone" }
+    },
+    {
+      "name": "sentinel_crest",
+      "material": "iron",
+      "bones": "head",
+      "shape": {
+        "op": "sweep",
+        "profile": { "sides": 6, "radius": 0.036 },
+        "path": [[0.0, 1.82, 0.06], [0.0, 2.02, 0.03], [0.0, 2.14, -0.05], [0.0, 1.98, -0.15], [0.0, 1.80, -0.11]],
+        "scales": [0.7, 1.15, 0.95, 0.65, 0.45]
+      },
+      "ops": [ { "op": "gradient", "from": "iron_dark", "to": "iron", "range": [0, 1] } ]
+    },
+    {
+      "name": "crest_vanes",
+      "material": "bone",
+      "bones": "head",
+      "shape": {
+        "op": "sweep",
+        "profile": { "sides": 5, "radius": 0.032 },
+        "path": [[0.065, 1.79, 0.01], [0.15, 1.97, -0.03], [0.18, 2.11, -0.09]],
+        "scales": [0.95, 0.72, 0.22]
+      },
+      "ops": [
+        { "op": "mirror", "axis": "x" },
+        { "op": "gradient", "from": "bone_shadow", "to": "bone", "range": [0, 1] }
+      ]
+    },
+    {
+      "name": "dorsal_spires",
+      "material": "iron",
+      "bones": "chest",
+      "shape": {
+        "op": "sweep",
+        "profile": { "sides": 5, "radius": 0.042 },
+        "path": [[0.11, 1.42, -0.08], [0.23, 1.66, -0.16], [0.27, 1.90, -0.22], [0.22, 2.04, -0.25]],
+        "scales": [1.0, 0.85, 0.55, 0.16]
+      },
+      "ops": [
+        { "op": "mirror", "axis": "x" },
+        { "op": "gradient", "from": "iron_dark", "to": "iron", "range": [0, 1] }
+      ]
     },
     {
       "name": "boots",

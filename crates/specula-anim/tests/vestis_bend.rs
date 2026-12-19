@@ -106,6 +106,38 @@ fn human_garments_preserve_watertight_bend_volume_and_zero_masked_skin_pokethrou
                 "{label}/{preset} bend global_volume_ratio {} out of 0.85..=1.15",
                 metrics.global_volume_ratio
             );
+
+            // Verify boot toe enclosure and pauldron shoulder proximity on full recipe builds too.
+            if preset == "boots" {
+                assert_ne!(
+                    mask & AnatomicalZone::FootL.bit(),
+                    0,
+                    "{label}/boots must mask FootL"
+                );
+                assert_ne!(
+                    mask & AnatomicalZone::FootR.bit(),
+                    0,
+                    "{label}/boots must mask FootR"
+                );
+            } else if preset == "pauldron" {
+                let sh_l = skel.find("upperarm_l").map(|i| skel.heads[i]).unwrap();
+                let mut max_r = 0.0f32;
+                for p in model.lods[0].parts.iter().filter(|p| p.material == "metal") {
+                    for &vi in &model.lods[0].indices[p.first_index as usize..(p.first_index + p.index_count) as usize] {
+                        let v = model.lods[0].positions[vi as usize];
+                        if v[0] > 0.0 {
+                            let dx = v[0] - sh_l[0];
+                            let dz = v[2] - sh_l[2];
+                            let d = (dx * dx + dz * dz).sqrt();
+                            max_r = max_r.max(d);
+                        }
+                    }
+                }
+                assert!(
+                    max_r < 0.14,
+                    "{label}/pauldron radial reach {max_r:.3} m too wide (hovering gap regression)"
+                );
+            }
         }
     }
 

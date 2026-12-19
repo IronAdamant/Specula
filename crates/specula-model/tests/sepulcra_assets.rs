@@ -658,3 +658,155 @@ fn map4_assets_build_in_budget_and_rigged() {
         }
     }
 }
+
+/// Fitted 64×64 orthographic silhouette rasterizer matching `specula-studio`'s `THUMB_ANGLES`
+/// (`(0, 8)`, `(90, 8)`, `(35, 20)`): verifies `oathbreaker_sentinel` reads distinctly from
+/// `dread_cavalier` (mean IoU < 0.85).
+#[test]
+fn oathbreaker_sentinel_silhouette_is_distinct_from_dread_cavalier() {
+    let (style, lib) = load();
+    let sentinel = model(&style, &lib, "oathbreaker_sentinel", None);
+    let cavalier = model(&style, &lib, "dread_cavalier", None);
+
+    fn rasterize_fitted_mask(m: &Model, az_deg: f32, el_deg: f32, side: usize) -> Vec<bool> {
+        let az = az_deg.to_radians();
+        let el = el_deg.to_radians();
+        // Camera forward direction from origin toward camera = (sin az cos el, sin el, cos az cos el).
+        let fwd = [az.sin() * el.cos(), el.sin(), az.cos() * el.cos()];
+        let up_w = [0.0f32, 1.0, 0.0];
+        let right = {
+            let c = [up_w[1] * fwd[2] - up_w[2] * fwd[1], up_w[2] * fwd[0] - up_w[0] * fwd[2], up_w[0] * fwd[1] - up_w[1] * fwd[0]];
+            let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt().max(1e-6);
+            [c[0] / l, c[1] / l, c[2] / l]
+        };
+        let up = [fwd[1] * right[2] - fwd[2] * right[1], fwd[2] * right[0] - fwd[0] * right[2], fwd[0] * right[1] - fwd[1] * right[0]];
+
+        let mesh = &m.lods[0];
+        let proj: Vec<[f32; 2]> = mesh
+            .positions
+            .iter()
+            .map(|p| {
+                let x = p[0] * right[0] + p[1] * right[1] + p[2] * right[2];
+                let y = p[0] * up[0] + p[1] * up[1] + p[2] * up[2];
+                [x, y]
+            })
+            .collect();
+        let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+        for p in &proj {
+            min_x = min_x.min(p[0]);
+            max_x = max_x.max(p[0]);
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+        }
+        let bw = (max_x - min_x).max(1e-5);
+        let bh = (max_y - min_y).max(1e-5);
+        let scale = (side as f32) / bw.max(bh);
+        let ox = 0.5 * (side as f32 - bw * scale);
+        // Bottom-aligned horizontally-centered fitted mask (matching `Mask::fitted`).
+        let to_px = |p: [f32; 2]| -> [f32; 2] { [ox + (p[0] - min_x) * scale, (side as f32) - (p[1] - min_y) * scale] };
+        let mut mask = vec![false; side * side];
+        let edge = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| (c[0] - a[0]) * (b[1] - a[1]) - (c[1] - a[1]) * (b[0] - a[0]);
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let p0 = to_px(proj[tri[0] as usize]);
+            let p1 = to_px(proj[tri[1] as usize]);
+            let p2 = to_px(proj[tri[2] as usize]);
+            let x0 = p0[0].min(p1[0]).min(p2[0]).floor().max(0.0) as usize;
+            let x1 = p0[0].max(p1[0]).max(p2[0]).ceil().min((side - 1) as f32) as usize;
+            let y0 = p0[1].min(p1[1]).min(p2[1]).floor().max(0.0) as usize;
+            let y1 = p0[1].max(p1[1]).max(p2[1]).ceil().min((side - 1) as f32) as usize;
+            let area = edge(p0, p1, p2);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            for py in y0..=y1 {
+                for px in x0..=x1 {
+                    let pt = [px as f32 + 0.5, py as f32 + 0.5];
+                    let w0 = edge(p1, p2, pt);
+                    let w1 = edge(p2, p0, pt);
+                    let w2 = edge(p0, p1, pt);
+                    let inside = if area > 0.0 {
+                        w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4
+                    } else {
+                        w0 <= 1e-4 && w1 <= 1e-4 && w2 <= 1e-4
+                    };
+                    if inside {
+                        mask[py * side + px] = true;
+                    }
+                }
+            }
+        }
+        mask
+    }
+
+    let angles = [(0.0f32, 8.0f32), (90.0, 8.0), (35.0, 20.0)];
+    let mut ious = Vec::with_capacity(angles.len());
+    for (az, el) in angles {
+        let ma = rasterize_fitted_mask(&sentinel, az, el, 64);
+        let mb = rasterize_fitted_mask(&cavalier, az, el, 64);
+        let area_a = ma.iter().filter(|b| **b).count();
+        let area_b = mb.iter().filter(|b| **b).count();
+        assert!(area_a > 100 && area_b > 100, "degenerate silhouette at ({az}, {el}): {area_a}, {area_b}");
+        let inter = ma.iter().zip(&mb).filter(|(a, b)| **a && **b).count();
+        let union = ma.iter().zip(&mb).filter(|(a, b)| **a || **b).count();
+        ious.push(inter as f32 / union.max(1) as f32);
+    }
+    let mean_iou = ious.iter().sum::<f32>() / ious.len() as f32;
+    assert!(
+        mean_iou < 0.78,
+        "oathbreaker_sentinel vs dread_cavalier silhouette mean IoU too high: {mean_iou:.4} (per-angle: {ious:?}, target < 0.78 / style limit 0.85)"
+    );
+}
+
+/// Every Map 4 character/creature rig built with `adapter_is_discrete: true` (full 512 px PBR
+/// atlases) must fit within its `games/sepulcra/assets/style.toml` `max_texture_kb` ceiling.
+#[test]
+fn map4_rigs_fit_style_toml_texture_budgets_on_discrete_gpu() {
+    let (style, lib) = load();
+    let toml_text = std::fs::read_to_string(root().join("style.toml")).unwrap();
+    let lookup_budget = |name: &str| -> f64 {
+        let mut cur_name: Option<String> = None;
+        let mut default_kb = 256.0f64;
+        let mut found: Option<f64> = None;
+        for line in toml_text.lines() {
+            let t = line.trim();
+            if t == "[[budget]]" {
+                cur_name = None;
+            } else if let Some(rest) = t.strip_prefix("name = ") {
+                cur_name = Some(rest.trim_matches('"').to_string());
+            } else if let Some(rest) = t.strip_prefix("max_texture_kb = ") {
+                let v: f64 = rest.trim().parse().unwrap();
+                if cur_name.as_deref() == Some(name) {
+                    found = Some(v);
+                } else if cur_name.is_none() {
+                    default_kb = v;
+                }
+            }
+        }
+        found.unwrap_or(default_kb)
+    };
+
+    for (name, _, _) in MAP4_ENEMIES {
+        let text = &lib[name];
+        let mut params = BuildParams::new(&style);
+        params.library = Some(&lib);
+        params.adapter_is_discrete = true;
+        let m = build(text, &params).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut bytes: u64 = 0;
+        for (_, ts) in &m.extras.textures {
+            let map_bytes = u64::from(ts.size) * u64::from(ts.size) * 4 * 4 / 3;
+            let maps = u64::from(!ts.base_color.is_empty())
+                + u64::from(ts.normal.is_some())
+                + u64::from(!ts.metallic_roughness.is_empty())
+                + u64::from(ts.emissive.is_some());
+            bytes += map_bytes * maps;
+        }
+        let kb = bytes as f64 / 1024.0;
+        let limit = lookup_budget(name);
+        assert!(
+            kb <= limit,
+            "{name} discrete-GPU texture_kb = {kb:.1} KiB exceeds style.toml max_texture_kb = {limit:.1} KiB ({} texture sets)",
+            m.extras.textures.len()
+        );
+    }
+}

@@ -1060,6 +1060,51 @@ fn curtain(ha: &HumanAnchors, wh: &Whorl, cs: &CurtainSpec<'_>) -> Sheet {
         let total = poly_length(&poly);
         let at = move |u: f64| if w > 0.0 { (1.0 - w) * graded(u) + w * front_rows(u, total, ha.face_scale) } else { graded(u) };
         let mut pts = resample_at(&poly, cs.ni - 1, at);
+        // Over the curved cranium (above the ears), chords between consecutive rows of a long
+        // curtain sag inward by `c^2 / (8 R)`. Lift interior crown points radially by that sagitta
+        // (fading to zero at the part root and hairline taper) so flat triangles never clip into
+        // the skull on tall figures or coarse control cages.
+        {
+            let r_mean = (ha.skull_radii[0] + ha.skull_radii[1] + ha.skull_radii[2]) / 3.0;
+            let n = pts.len();
+            let orig = pts.clone();
+            for i in 1..(n - 1) {
+                if orig[i][1] <= ha.ear_top_l[1] {
+                    continue;
+                }
+                let (_, _, _, thin) = side_at(orig[i]);
+                let fade = (1.0 - thin) * smoothstep(0.0, 0.08, i as f64 / (n - 1) as f64);
+                if fade <= 0.0 {
+                    continue;
+                }
+                let c_prev = norm(sub(orig[i], orig[i - 1]));
+                let c_next = norm(sub(orig[i + 1], orig[i]));
+                let chord = c_prev.max(c_next);
+                let sag = (0.125 * chord * chord / r_mean.max(0.05)).min(0.0028 * ha.face_scale) * fade;
+                if sag > 1e-5 {
+                    let (u, _) = ha.q_dir(orig[i]);
+                    let d = unit(sub(orig[i], ha.skull_center));
+                    let lifted = add(orig[i], scale(d, sag));
+                    // Only lift over the scalp; never push past a reasonable crown clearance.
+                    let cap_p = cs.outer.scalp_point(u, cs.thick_dome + 0.004 * ha.face_scale);
+                    if norm(sub(lifted, ha.skull_center)) <= norm(sub(cap_p, ha.skull_center)) {
+                        pts[i] = lifted;
+                    }
+                }
+            }
+        }
+        // Smoothly bound back-drape -Z excursion below the earlobes so long strands contour gently
+        // along the upper back rather than jutting backward as a horizontal fin.
+        {
+            let occ_z = ha.skull_center[2] - ha.skull_radii[2];
+            let z_floor = occ_z - cs.thick - 0.028 * ha.face_scale;
+            for p in pts.iter_mut().skip(1) {
+                if p[1] < ha.ear_bottom_l[1] && p[2] < z_floor {
+                    let excess = z_floor - p[2];
+                    p[2] = z_floor - 0.012 * ha.face_scale * (excess / (excess + 0.03 * ha.face_scale));
+                }
+            }
+        }
         // Below the ears' tops a strand falls: it never comes back in towards the head's upright
         // axis, so the sheet hangs straight down from where it passed over the ear and is not
         // drawn in under it into a flap.
@@ -1448,7 +1493,8 @@ pub(super) fn build(
     let ((dj, di), (cj, ci)) = grid(style, lod);
 
     let dome_curl = 1.0 + if crop { 0.30 } else { 0.14 } * curl_str;
-    let thick_dome = if crop { (0.20 * params.length_m).clamp(0.006, 0.015) * vol * dome_curl } else { 0.0070 * vol * dome_curl };
+    let s_thick = s.max(1.0);
+    let thick_dome = if crop { (0.20 * params.length_m).clamp(0.006, 0.015) * vol * dome_curl * s_thick } else { 0.0070 * vol * dome_curl * s_thick };
     let head = single_skin(head_b);
     // The dome thins to almost nothing at the hairline (1.2 mm: under that the skin, read from a
     // field of the head, came through the taper behind a crop's ear): no step there.

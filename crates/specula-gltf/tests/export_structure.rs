@@ -447,3 +447,54 @@ fn the_checker_finds_defects() {
     let errs = check(&out);
     assert!(errs.contains(&"accessor 1 overruns its view".to_string()) && errs.contains(&"attribute counts differ".to_string()), "{errs:?}");
 }
+
+/// Recipe landmarks/sockets (`hilt.grip`, `blade.tip`, `saddle.seat`, `AP_*`, etc.) are exported
+/// as glTF socket nodes and imported back by `GlbCodec` as `AssetIR::sockets`.
+#[test]
+fn exported_recipe_landmarks_roundtrip_into_asset_ir_sockets() {
+    use specula_asset_ir::{AssetImporter, ImportOptions};
+    use specula_gltf::GlbCodec;
+
+    // 1. Unrigged weapon with prop sockets (`hilt.grip`, `blade.tip`).
+    let blade = sepulcra("ossuary_runeblade");
+    assert!(blade.extras.landmarks.len() >= 2, "runeblade should declare sockets");
+    let blade_glb = export_glb(&ExportInput::new(&blade)).unwrap();
+    assert!(check(&blade_glb).is_empty());
+    let blade_ir = GlbCodec
+        .import(&blade_glb, &BTreeMap::new(), &ImportOptions::default())
+        .expect("import runeblade GLB")
+        .asset;
+    assert_eq!(
+        blade_ir.sockets.len(),
+        blade.extras.landmarks.len(),
+        "unrigged socket_count must match model landmarks"
+    );
+    let blade_names: BTreeSet<&str> = blade_ir.sockets.iter().map(|s| s.name.as_str()).collect();
+    assert!(blade_names.contains("hilt.grip") && blade_names.contains("blade.tip"), "{blade_names:?}");
+
+    // 2. Rigged mount with bone-parented attachment sockets (`saddle.seat`, `bridle.rein_l`, etc.)
+    //    exports attachment sockets while omitting interior anatomical inspection landmarks (`bone.*`, `mouth.*`).
+    let steed = sepulcra("dread_steed");
+    assert!(!steed.extras.landmarks.is_empty());
+    let steed_glb = export_glb(&ExportInput::new(&steed)).unwrap();
+    assert!(check(&steed_glb).is_empty());
+    let steed_ir = GlbCodec
+        .import(&steed_glb, &BTreeMap::new(), &ImportOptions::default())
+        .expect("import dread_steed GLB")
+        .asset;
+    assert_eq!(
+        steed_ir.sockets.len(),
+        8,
+        "dread_steed should export its 8 equestrian attachment sockets (4 saddle + 4 bridle)"
+    );
+    let seat = steed_ir
+        .sockets
+        .iter()
+        .find(|s| s.name == "saddle.seat")
+        .expect("saddle.seat socket imported");
+    assert!(seat.parent_joint.is_some(), "bone-bound landmark must preserve parent_joint");
+    assert!(
+        !steed_ir.sockets.iter().any(|s| s.name.starts_with("bone.") || s.name.starts_with("mouth.")),
+        "interior anatomical inspection landmarks must not be exported as attachment sockets"
+    );
+}

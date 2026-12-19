@@ -1360,6 +1360,98 @@ fn default_hair_keeps_the_face_clear_covers_the_scalp_and_reads_as_a_mass() {
 }
 
 #[test]
+fn long_layered_on_tall_female_homo_body_has_zero_scalp_clip_and_no_back_fin() {
+    use specula_model::homo::forma::{build_styled, BodyStyleOverrides};
+
+    let body = Body::with_build(Sex::Female, 1.78, 0.0).expect("1.78 m female body");
+    let man = Homo::new(&body, &SHAPING);
+    let style = BodyStyleOverrides::default();
+
+    for subdiv in [0u32, 1u32] {
+        let built_body = build_styled(&man, subdiv, &style).expect("homo_body builds");
+        let lm = &built_body.head_landmarks;
+        let anchors = HairAnchorSet::from_head_landmarks(lm)
+            .with_head_mesh(&built_body.body.positions, &built_body.body.tris);
+        let params = HairParams::for_style(HairStyle::LongLayered);
+        let hair = pilus::build_hair(&params, &anchors).expect("long_layered builds");
+        let head = built_body.finalize(75.0);
+        let ha = human(lm);
+
+        // 1. Zero cranium vertices poking through the hair volume over the dome/crown/forehead/nape.
+        let m = hair.lod(0);
+        let cap_tris: Vec<[[f64; 3]; 3]> = part_tris(m, PART_CAP)
+            .iter()
+            .map(|t| t.map(|i| m.positions[i].map(f64::from)))
+            .collect();
+        let c = ha.skull_center;
+        let mut worst_clip_mm = 0.0f64;
+        let mut clipped_verts = 0usize;
+        for &p in &built_body.body.positions {
+            let pd = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])];
+            if pd[1] < lm.neck_bottom_y || in_ears(lm, pd) || !on_scalp(lm, &ha, pd) {
+                continue;
+            }
+            let d = [pd[0] - c[0], pd[1] - c[1], pd[2] - c[2]];
+            let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if r < 1e-6 {
+                continue;
+            }
+            let dir = [d[0] / r, d[1] / r, d[2] / r];
+            let mut far = None::<f64>;
+            for t in &cap_tris {
+                if let Some(h) = ray_tri(c, dir, t[0], t[1], t[2]) {
+                    far = Some(far.map_or(h, |f| f.max(h)));
+                }
+            }
+            if let Some(h) = far {
+                if r > h + 0.0002 {
+                    clipped_verts += 1;
+                    worst_clip_mm = worst_clip_mm.max((r - h) * 1000.0);
+                }
+            }
+        }
+        assert_eq!(
+            clipped_verts, 0,
+            "subdiv={subdiv}: {clipped_verts} cranium vertices poke through long_layered hair (worst {worst_clip_mm:.2} mm)"
+        );
+
+        // 2. Smooth bounded back silhouette (no protruding horizontal back-fin spike behind upper back).
+        let occ_z = ha.skull_center[2] - ha.skull_radii[2];
+        let mut min_back_z = f64::INFINITY;
+        let mut min_back_y = 0.0f64;
+        for &p in &m.positions {
+            let py = f64::from(p[1]);
+            let pz = f64::from(p[2]);
+            if py < ha.ear_bottom_l[1] && pz < min_back_z {
+                min_back_z = pz;
+                min_back_y = py;
+            }
+        }
+        let back_jut_m = occ_z - min_back_z;
+        assert!(
+            back_jut_m <= 0.055 * ha.face_scale,
+            "subdiv={subdiv}: long_layered back hair juts {:.1} mm behind occiput at y={min_back_y:.3} (limit {:.1} mm)",
+            back_jut_m * 1000.0,
+            55.0 * ha.face_scale
+        );
+
+        // Also check rendered front/3/4/side/back views have zero scalp holes inside the hair volume.
+        let s = Subject {
+            lm: lm.clone(),
+            head,
+            hair,
+            tex: None,
+            mass: None,
+        };
+        for (vi, (eye, target)) in views(&s).into_iter().enumerate() {
+            let (_, mask, _) = hole_mask(&s, eye, target, false);
+            let holes = mask.iter().filter(|&&h| h).count();
+            assert_eq!(holes, 0, "subdiv={subdiv} view {vi}: {holes} scalp holes inside long_layered volume");
+        }
+    }
+}
+
+#[test]
 fn render_hair_sheets() {
     let dir = capture_dir();
     std::fs::create_dir_all(&dir).expect("capture dir");
