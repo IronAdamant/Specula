@@ -4485,6 +4485,10 @@ struct AnimFrame {
     /// Per-frame presentation-only solved transforms & poses from `specula_anim::interact::solve_scene`
     /// (`entity_id -> (world_transform, optional_pose)`), cleared each frame; zero `world_hash` drift.
     interaction_poses: BTreeMap<u64, (Mat4, Option<Pose>)>,
+    /// Per-frame `entity_id -> skin_host` links captured during `sync_interactions` and
+    /// `ensure_host_skin`, enabling `draw_model_with_overrides` to walk multi-hop `skin_host`
+    /// chains (`C -> B -> A`) transitively when resolving `interaction_poses`.
+    skin_hosts: BTreeMap<u64, u64>,
 }
 
 /// Model → world of an entity, as the animation library's affine.
@@ -5042,6 +5046,7 @@ impl GpuModels {
         a.equipped_masks.clear();
         a.interaction_poses.clear();
         a.frame_skins.clear();
+        a.skin_hosts.clear();
     }
 
     /// Reads the world's ground and anim assets again when an entity that matters changed, and
@@ -5263,6 +5268,7 @@ impl GpuModels {
         a.bones.clear();
         a.frame_skins.clear();
         a.interaction_poses.clear();
+        a.skin_hosts.clear();
         if a.frame.is_multiple_of(64) {
             // Entities not drawn for a while (deleted, hidden, off screen) give their animators back.
             let frame = a.frame;
@@ -5432,7 +5438,13 @@ impl GpuModels {
     /// or `parent_socket`.
     pub fn sync_interactions(&self, world: &World, library: &SharedLibrary) {
         let mut active_ids = std::collections::BTreeSet::new();
+        let mut skin_host_links: Vec<(u64, u64)> = Vec::new();
         for e in world.model_entities() {
+            if e.visible {
+                if let Some(hid) = e.skin_host {
+                    skin_host_links.push((e.id, hid));
+                }
+            }
             if e.visible && (e.parent_socket.is_some() || !e.interactions.is_empty()) {
                 active_ids.insert(e.id);
                 if let Some(sock) = &e.parent_socket {
@@ -5445,7 +5457,14 @@ impl GpuModels {
         }
         // Rebuild the active rein-anchor map fresh every pass so dismounted or deleted riders
         // never leave horse reins pinned in mid-air.
-        self.anim.borrow_mut().interaction_anchors.clear();
+        {
+            let mut a = self.anim.borrow_mut();
+            a.interaction_anchors.clear();
+            a.skin_hosts.clear();
+            for (eid, hid) in skin_host_links {
+                a.skin_hosts.insert(eid, hid);
+            }
+        }
         if active_ids.is_empty() {
             return;
         }
@@ -5733,22 +5752,42 @@ impl GpuModels {
             return Some(first);
         }
         let host = world.get(host_id)?;
+        if let Some(ph) = host.skin_host {
+            self.anim.borrow_mut().skin_hosts.insert(host_id, ph);
+        }
         let (id, model) = self.model_of(host)?;
-        let world_mat = self
-            .anim
-            .borrow()
-            .interaction_poses
-            .get(&host_id)
-            .map(|(w, _)| *w)
-            .unwrap_or_else(|| host.model());
+        let world_mat = {
+            let a = self.anim.borrow();
+            let mut found = None;
+            let mut cur = Some(host_id);
+            let mut steps = 0usize;
+            while let Some(cid) = cur {
+                if steps > Self::MAX_SKIN_HOST_DEPTH {
+                    break;
+                }
+                steps += 1;
+                if let Some((w, _)) = a.interaction_poses.get(&cid) {
+                    found = Some(*w);
+                    break;
+                }
+                cur = world.get(cid).and_then(|e| e.skin_host);
+            }
+            found.unwrap_or_else(|| host.model())
+        };
         let to_world = affine_of(&world_mat);
         if let Some(parent_host_id) = host.skin_host {
             if parent_host_id == host_id {
                 return None;
             }
-            self.ensure_host_skin_depth(world, parent_host_id, depth + 1)?;
-            let parent_fs = self.anim.borrow().frame_skins.get(&parent_host_id).cloned()?;
-            return self.resolve_garment_skin_from_host(host_id, id, model, to_world, &parent_fs);
+            if self.ensure_host_skin_depth(world, parent_host_id, depth + 1).is_some() {
+                let parent_fs = self.anim.borrow().frame_skins.get(&parent_host_id).cloned();
+                if let Some(parent_fs) = parent_fs {
+                    return self.resolve_garment_skin_from_host(host_id, id, model, to_world, &parent_fs);
+                }
+            }
+            // Ancestor host is unposed (at rest): fall through so an intermediate garment with
+            // its own secondary chains or facial animation still simulates over rest pose and
+            // records `FrameSkin` for downstream garments (`C -> B -> A`).
         }
         let solved_pose = self
             .anim
@@ -6039,8 +6078,22 @@ impl GpuModels {
             let a = self.anim.borrow();
             if let Some((w, p)) = a.interaction_poses.get(&m.id) {
                 (Some(*w), p.clone(), true)
-            } else if let Some(host_id) = m.skin_host {
-                (a.interaction_poses.get(&host_id).map(|(w, _)| *w), None, false)
+            } else if m.skin_host.is_some() {
+                let mut cur = m.skin_host;
+                let mut steps = 0usize;
+                let mut inherited = None;
+                while let Some(host_id) = cur {
+                    if steps >= Self::MAX_SKIN_HOST_DEPTH {
+                        break;
+                    }
+                    steps += 1;
+                    if let Some((w, _)) = a.interaction_poses.get(&host_id) {
+                        inherited = Some(*w);
+                        break;
+                    }
+                    cur = a.skin_hosts.get(&host_id).copied();
+                }
+                (inherited, None, false)
             } else {
                 (None, None, false)
             }
@@ -6121,7 +6174,7 @@ impl GpuModels {
                 .map(|s| Arc::new(s.skeleton.clone()))
                 .or_else(|| self.anim.borrow().rig_skels.get(&id).cloned())
         };
-        let existing_skin = self.anim.borrow().frame_skins.get(&m.id).map(|fs| fs.first);
+        let existing_skin = self.anim.borrow().frame_skins.get(&m.id).cloned();
         let host_fs = m.skin_host.and_then(|host_id| self.anim.borrow().frame_skins.get(&host_id).cloned());
         let mut posed = None;
         let skin = if let Some(first) = skin_override {
@@ -6138,12 +6191,20 @@ impl GpuModels {
                 None => false,
             };
             ok.then_some(first)
-        } else if let Some(first) = existing_skin {
-            Some(first)
+        } else if let Some(existing_fs) = existing_skin {
+            let mut a = self.anim.borrow_mut();
+            existing_fs.skel.model_space(&existing_fs.pose, &mut a.model);
+            posed = Some(a);
+            Some(existing_fs.first)
         } else if let Some(host_fs) = host_fs {
             let first = self.resolve_garment_skin_from_host(m.id, id, model, to_world, &host_fs);
-            if first.is_some() && !model.secondary_chains.is_empty() {
-                posed = Some(self.anim.borrow_mut());
+            if first.is_some() {
+                let garment_fs = self.anim.borrow().frame_skins.get(&m.id).cloned();
+                if let Some(garment_fs) = garment_fs {
+                    let mut a = self.anim.borrow_mut();
+                    garment_fs.skel.model_space(&garment_fs.pose, &mut a.model);
+                    posed = Some(a);
+                }
             }
             first
         } else if let Some(ipose) = solved_pose {
@@ -6331,6 +6392,12 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
             }
         }
     }
+    let fallback_skel = if built.anims.is_none() {
+        model.rig.as_ref().and_then(|r| specula_anim::Skeleton::from_rig(r).ok())
+    } else {
+        None
+    };
+    let skel_for_bounds = built.anims.as_ref().map(|s| &s.skeleton).or(fallback_skel.as_ref());
     let mut lods = Vec::with_capacity(model.lods.len());
     let mut mesh_bytes = 0u64;
     for lod in &model.lods {
@@ -6362,8 +6429,8 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
             apply_hair_material(model, &part.material, preset.kind, &mut material, &mut surface);
             apply_skin_material(model, &part.material, &material, &mut surface);
             let surface = with_wind(surface, model.wind);
-            let influence = match (&built.anims, &p.skin) {
-                (Some(set), Some(skin)) => part_influence(&set.skeleton, &p.vertices, skin),
+            let influence = match (skel_for_bounds, &p.skin) {
+                (Some(skel), Some(skin)) => part_influence(skel, &p.vertices, skin),
                 _ => Vec::new(),
             };
             parts.push(PartDraw { mesh, material, surface, color, triangles: (p.indices.len() / 3) as u32, influence, zone_bit: part.zone_bit });
@@ -9733,6 +9800,64 @@ mod tests {
             &mut c_draws,
         );
         assert!(c_draws.iter().all(|d| d.skin == Some(mid_off)), "C -> B -> A must render skinned with A's palette");
+
+        // Pass 5 #6: multi-hop `C -> B -> A` where `A` is unposed (at rest), `B` has secondary
+        // chains (handle 1 = cloak), and `C` follows `B`, PLUS transitive `interaction_poses`
+        // inherited from `A` across `C -> B -> A` and posed culling bounds on pre-populated `B`.
+        let mut world2 = World::default();
+        world2.set_model_source(Some(Arc::new(StubHandles(BTreeMap::from([
+            ("recipes/rest_a.json".to_owned(), 3u32), // bare tunic rig, no secondary chains (at rest)
+            ("recipes/chain_b.json".to_owned(), 1u32), // cloak with secondary chains
+            ("recipes/outer_c.json".to_owned(), 3u32), // tunic matching B's prefix
+        ])))));
+        let mut s_ra = crate::world::SpawnSpec::model(crate::world::ModelSpec::new("recipes/rest_a.json"));
+        s_ra.name = Some("rest_a".into());
+        let id_ra = world2.spawn(s_ra, "t").unwrap().id;
+        let mut s_cb = crate::world::SpawnSpec::model(crate::world::ModelSpec::new("recipes/chain_b.json"));
+        s_cb.name = Some("chain_b".into());
+        s_cb.skin_host = Some(id_ra);
+        let id_cb = world2.spawn(s_cb, "t").unwrap().id;
+        let mut s_oc = crate::world::SpawnSpec::model(crate::world::ModelSpec::new("recipes/outer_c.json"));
+        s_oc.name = Some("outer_c".into());
+        s_oc.skin_host = Some(id_cb);
+        let id_oc = world2.spawn(s_oc, "t").unwrap().id;
+
+        gm.begin_frame(1.6);
+        let solved_a = Mat4::from_trs(Vec3::new(7.5, 2.0, -3.0), specula_core::math::Quat::IDENTITY, Vec3::ONE);
+        gm.anim.borrow_mut().interaction_poses.insert(id_ra, (solved_a, None));
+        let b_off = gm
+            .ensure_host_skin(&world2, id_cb)
+            .expect("unposed ancestor A must let intermediate garment B simulate secondary chains");
+        assert_eq!(gm.frame_skin_of(id_cb), Some(b_off));
+        assert!(gm.frame_skin_of(id_ra).is_none(), "unposed A stayed at rest");
+        let mut b_draws = Vec::new();
+        gm.draw_model(
+            &ModelDraw::of(world2.get(id_cb).unwrap()),
+            None,
+            Vec3::new(0.0, 1.0, 3.0),
+            50.0,
+            1080,
+            &mut LodChoice::Fixed(0),
+            &mut LodStats::default(),
+            &mut b_draws,
+        );
+        assert!(b_draws.iter().all(|d| d.skin == Some(b_off) && d.bounds.is_some()), "pre-populated B must keep posed bounds");
+        let mut oc_draws = Vec::new();
+        gm.draw_model(
+            &ModelDraw::of(world2.get(id_oc).unwrap()),
+            None,
+            Vec3::new(0.0, 1.0, 3.0),
+            50.0,
+            1080,
+            &mut LodChoice::Fixed(0),
+            &mut LodStats::default(),
+            &mut oc_draws,
+        );
+        assert!(oc_draws.iter().all(|d| d.skin == Some(b_off)), "C -> B -> A(rest) must receive B's simulated palette");
+        assert!(
+            oc_draws.iter().all(|d| d.model == solved_a.to_cols_array()),
+            "C -> B -> A must transitively inherit A's solved interaction_poses world transform"
+        );
 
         // Pass 4 #13c: read-only `bone_transforms` and `bone_positions` at a different `time_s` must
         // NOT corrupt live `EntitySecondary` state (last_time, acc, state_sig, last_rots stay intact).

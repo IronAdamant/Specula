@@ -75,7 +75,7 @@ mod inputguard_engine;
 #[cfg(feature = "agent")]
 mod inputguard_tools;
 pub mod journal;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 pub mod ledger;
 #[cfg(feature = "agent")]
 pub mod leases;
@@ -168,33 +168,33 @@ pub mod tokens;
 mod response;
 #[cfg(feature = "agent")]
 pub mod records;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 pub mod review;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod review_engine;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod review_screen;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod gallery_screen;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod editor;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod editor_ask;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod editor_brush;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod editor_engine;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod editor_swarm;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod editor_gizmo;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod editor_tools;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod taste;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod taste_tools;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod review_tools;
 pub mod schedule;
 pub mod shell;
@@ -204,9 +204,9 @@ pub mod sight_overlay;
 mod sight_tools;
 #[cfg(feature = "agent")]
 mod stream_tools;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod studio;
-#[cfg(feature = "editor")]
+#[cfg(feature = "agent")]
 mod studio_tools;
 pub mod streaming;
 #[cfg(feature = "agent")]
@@ -2240,7 +2240,7 @@ struct Engine {
     #[cfg(feature = "agent")]
     marks: compare::Marks,
     /// The asset studio: marks, queued calls and their renders (see `studio`).
-    #[cfg(feature = "editor")]
+    #[cfg(feature = "agent")]
     studio: studio::Studio,
     /// Font and glyph atlas for overlay text.
     #[cfg(feature = "agent")]
@@ -2539,18 +2539,18 @@ struct Engine {
     #[cfg(feature = "agent")]
     evidence: evidence::EvidenceState,
     /// The window's review screen (see `review_screen`).
-    #[cfg(feature = "editor")]
+    #[cfg(feature = "agent")]
     review_ui: review_screen::ReviewUi,
     /// The window's editor (docs/design/EDITOR.md; see `editor_engine`).
-    #[cfg(feature = "editor")]
+    #[cfg(feature = "agent")]
     editor: editor_engine::Editor,
     /// The window's draw owners while an editor drag previews (kept to reuse its allocation).
-    #[cfg(feature = "editor")]
+    #[cfg(feature = "agent")]
     editor_owners: Vec<u64>,
     /// The display the interface lays out for, and what the `ui_*` tools set (see `ui_engine`).
     ui_state: ui_engine::UiState,
     /// Galleries, the preference store, boards and the style configurator (see `taste`).
-    #[cfg(feature = "editor")]
+    #[cfg(feature = "agent")]
     taste: taste::Taste,
     /// Compaction-proof Look Ledger store (for offloaded gallery pick recording).
     #[cfg(feature = "agent")]
@@ -2663,7 +2663,7 @@ impl Engine {
         let capture_dir = captures_root.join(format!("run-{started}-{}", std::process::id()));
         let luts = luts::Luts::new(library.root());
         let library = Arc::new(SharedLibrary::new(library));
-        #[cfg(feature = "editor")]
+        #[cfg(feature = "agent")]
         let studio = studio::Studio::new(Arc::clone(&library), capture_dir.clone());
         let mut world = World::default();
         world.set_model_source(Some(Arc::clone(&library) as Arc<dyn world::ModelSource>));
@@ -2698,7 +2698,7 @@ impl Engine {
             cameras: cameras::Cameras::default(),
             #[cfg(feature = "agent")]
             marks: compare::Marks::default(),
-            #[cfg(feature = "editor")]
+            #[cfg(feature = "agent")]
             studio,
             #[cfg(feature = "agent")]
             labeler: sight_overlay::Labeler::default(),
@@ -2873,14 +2873,14 @@ impl Engine {
             disk_last: Instant::now(),
             #[cfg(feature = "agent")]
             evidence: Default::default(),
-            #[cfg(feature = "editor")]
+            #[cfg(feature = "agent")]
             review_ui: review_screen::ReviewUi::with_captures(captures_root),
-            #[cfg(feature = "editor")]
+            #[cfg(feature = "agent")]
             editor: editor_engine::Editor::default(),
-            #[cfg(feature = "editor")]
+            #[cfg(feature = "agent")]
             editor_owners: Vec::new(),
             ui_state: ui_engine::UiState::default(),
-            #[cfg(feature = "editor")]
+            #[cfg(feature = "agent")]
             taste: taste::Taste::default(),
             #[cfg(feature = "agent")]
             ledger: None,
@@ -3002,7 +3002,7 @@ impl Engine {
         self.timeline_world_replaced();
         self.gi.reset();
         // The editor's selection, drag, pick, outliner and undo history name the old world.
-        #[cfg(feature = "editor")]
+        #[cfg(feature = "agent")]
         self.editor_world_replaced();
         // The window's keyboard focus and the texts the operator opened to the human's click name
         // the old world's entities.
@@ -3013,7 +3013,7 @@ impl Engine {
         // Presentation-only facial controllers and lip-flaps also name the old world's entity ids.
         self.models.world_replaced();
         // A decision press right after must not decide what the human hasn't seen.
-        #[cfg(feature = "editor")]
+        #[cfg(feature = "agent")]
         self.review_ui.world_replaced(&self.swarm.review);
         // Notes, critiques and tasks on entities need nothing: they hold identities, which
         // attach only to the very entities (`entity_ref`; the swarm's row in wholesale_guard).
@@ -3435,7 +3435,7 @@ impl Engine {
         // An engine screen has the window (the review or the gallery screen): a player could
         // not reach the game now, and the game paused itself for the person who is deciding.
         // An agent's press is held to the same (as `ui_act` on the game is).
-        #[cfg(feature = "editor")]
+        #[cfg(feature = "agent")]
         if let Some(open) = [(self.review_ui.is_open(), "review"), (self.taste.screen.is_open(), "gallery")].iter().find(|(o, _)| *o).map(|(_, n)| *n) {
             return world_error(&WorldError::new("engine_screen_open", format!("the {open} screen is open on the window and takes all its input: a player couldn't reach the game now (the owner closes it)")));
         }
@@ -3624,15 +3624,15 @@ impl Engine {
     fn launch_frame(&mut self, _size: (u32, u32)) -> bool {
         false
     }
-    #[cfg(not(feature = "editor"))]
+    #[cfg(not(feature = "agent"))]
     fn review_frame(&mut self, _size: (u32, u32)) -> bool {
         false
     }
-    #[cfg(not(feature = "editor"))]
+    #[cfg(not(feature = "agent"))]
     fn gallery_frame(&mut self, _size: (u32, u32), _blocked: bool) -> bool {
         false
     }
-    #[cfg(not(feature = "editor"))]
+    #[cfg(not(feature = "agent"))]
     fn editor_frame(&mut self, _size: (u32, u32), _blocked: bool) -> bool {
         false
     }
@@ -4286,7 +4286,7 @@ impl Engine {
         if let Some(f) = self.fly.take() {
             stream_tools::Fly::abort(f);
         }
-        #[cfg(feature = "editor")]
+        #[cfg(feature = "agent")]
         self.studio_shutting_down();
         // Step jobs give back what they hold (targets, pins) and are answered.
         self.steps_shutting_down();
@@ -5890,7 +5890,9 @@ impl Engine {
     }
 
     /// Structural `world_scopes` checks on the engine thread (resolving IDs/names to real paths
-    /// and reparent destinations BEFORE mutating).
+    /// and reparent destinations BEFORE mutating). Out-of-scope paths are redacted to `#id` (or
+    /// the caller-supplied name) and unknown numeric IDs receive the same `world_scope_denied`
+    /// refusal when `"/"` is not in scope, closing both path-leak and ID-existence oracles.
     #[cfg(feature = "agent")]
     fn check_entity_id_scope(&self, scopes: &[String], id: u64, tool: &str) -> Result<(), WorldError> {
         if scopes.is_empty() {
@@ -5898,24 +5900,104 @@ impl Engine {
         }
         if self.world.get(id).is_some() {
             let path = self.world.path_of(id);
-            authority::require_world_scope(scopes, &path, tool)?;
+            if !authority::path_in_world_scopes(scopes, &path) {
+                return authority::require_world_scope(scopes, &format!("#{id}"), tool);
+            }
+        } else if !authority::path_in_world_scopes(scopes, "/") {
+            return authority::require_world_scope(scopes, &format!("#{id}"), tool);
         }
         Ok(())
     }
 
     #[cfg(feature = "agent")]
     fn check_entity_key_scope(&self, scopes: &[String], key: &world::EntityKey, tool: &str) -> Result<(), WorldError> {
+        let empty = std::collections::BTreeMap::new();
+        self.check_entity_key_scope_with_batch(scopes, key, &empty, tool)
+    }
+
+    #[cfg(feature = "agent")]
+    fn check_entity_key_scope_with_batch(
+        &self,
+        scopes: &[String],
+        key: &world::EntityKey,
+        batch_by_id: &std::collections::BTreeMap<u64, String>,
+        tool: &str,
+    ) -> Result<(), WorldError> {
         if scopes.is_empty() {
             return Ok(());
         }
-        if let world::EntityKey::Path(p) = key {
-            authority::require_world_scope(scopes, p, tool)?;
-        }
-        if let Ok(id) = self.world.resolve(key) {
-            let path = self.world.path_of(id);
-            authority::require_world_scope(scopes, &path, tool)?;
+        match key {
+            world::EntityKey::Path(p) => {
+                authority::require_world_scope(scopes, p, tool)?;
+            }
+            world::EntityKey::Id(id) => {
+                if batch_by_id.contains_key(id) {
+                    return Ok(());
+                }
+                self.check_entity_id_scope(scopes, *id, tool)?;
+            }
+            world::EntityKey::Name(n) => {
+                if let Ok(id) = self.world.resolve(key) {
+                    let path = self.world.path_of(id);
+                    if !authority::path_in_world_scopes(scopes, &path) {
+                        return authority::require_world_scope(scopes, n, tool);
+                    }
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Resolves a `parent` key for scope checking, returning `(parent_path, parent_is_transient,
+    /// redacted_label_if_denied)`. Refuses unknown numeric IDs uniformly when `"/"` is not in
+    /// scope, and returns a redacted label (`#pid` or caller-supplied name) so out-of-scope parent
+    /// paths are never leaked in error messages.
+    #[cfg(feature = "agent")]
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_scoped_parent(
+        &self,
+        scopes: &[String],
+        parent_key: &world::EntityKey,
+        batch_by_id: &std::collections::BTreeMap<u64, String>,
+        batch_by_name: &std::collections::BTreeMap<String, (String, bool)>,
+        batch_transient_ids: &std::collections::BTreeSet<u64>,
+        batch_transient_paths: &std::collections::BTreeSet<String>,
+        tool: &str,
+    ) -> Result<(Option<String>, bool, Option<String>), WorldError> {
+        match parent_key {
+            world::EntityKey::Path(p) => {
+                let is_transient = self
+                    .world
+                    .resolve(parent_key)
+                    .ok()
+                    .and_then(|pid| self.world.get(pid))
+                    .is_some_and(|e| e.transient)
+                    || batch_transient_paths.contains(p);
+                Ok((Some(p.clone()), is_transient, None))
+            }
+            world::EntityKey::Id(pid) => {
+                if let Some(bp) = batch_by_id.get(pid) {
+                    return Ok((Some(bp.clone()), batch_transient_ids.contains(pid), Some(format!("#{pid}"))));
+                }
+                if let Some(e) = self.world.get(*pid) {
+                    return Ok((Some(self.world.path_of(*pid)), e.transient, Some(format!("#{pid}"))));
+                }
+                if !authority::path_in_world_scopes(scopes, "/") {
+                    authority::require_world_scope(scopes, &format!("#{pid}"), tool)?;
+                }
+                Ok((None, false, Some(format!("#{pid}"))))
+            }
+            world::EntityKey::Name(n) => {
+                if let Ok(pid) = self.world.resolve(parent_key) {
+                    let is_transient = self.world.get(pid).is_some_and(|e| e.transient);
+                    return Ok((Some(self.world.path_of(pid)), is_transient, Some(n.clone())));
+                }
+                if let Some((bp, tr)) = batch_by_name.get(n) {
+                    return Ok((Some(bp.clone()), *tr, Some(n.clone())));
+                }
+                Ok((None, false, Some(n.clone())))
+            }
+        }
     }
 
     /// Enforces `world_scopes` on raw numeric cross-entity reference IDs (`skin_host`,
@@ -5929,14 +6011,14 @@ impl Engine {
         skin_host: Option<u64>,
         parent_socket: Option<&world::SocketBind>,
         interactions: &[world::InteractionContract],
-        batch_in_scope_ids: &std::collections::BTreeSet<u64>,
+        batch_by_id: &std::collections::BTreeMap<u64, String>,
         tool: &str,
     ) -> Result<(), WorldError> {
         if scopes.is_empty() {
             return Ok(());
         }
         let check_id = |tid: u64| -> Result<(), WorldError> {
-            if batch_in_scope_ids.contains(&tid) {
+            if batch_by_id.contains_key(&tid) {
                 return Ok(());
             }
             if self.world.get(tid).is_some() {
@@ -5966,93 +6048,119 @@ impl Engine {
         if scopes.is_empty() {
             return Ok(());
         }
-        let default_name = format!("{}_{}", spec.shape.name(), self.world.next_id());
-        let name = spec.name.as_deref().unwrap_or(&default_name);
-        let full = match &spec.parent {
-            None => format!("/{name}"),
-            Some(parent_key) => {
-                let parent_path = match parent_key {
-                    world::EntityKey::Path(p) => p.clone(),
-                    other => {
-                        let pid = self.world.resolve(other)?;
-                        self.world.path_of(pid)
-                    }
-                };
-                if parent_path == "/" || parent_path.is_empty() {
-                    format!("/{name}")
-                } else {
-                    format!("{}/{name}", parent_path.trim_end_matches('/'))
-                }
-            }
+        let empty_ids = std::collections::BTreeMap::new();
+        let empty_names = std::collections::BTreeMap::new();
+        let empty_tids = std::collections::BTreeSet::new();
+        let empty_tpaths = std::collections::BTreeSet::new();
+        let (parent_path, parent_transient, redacted_parent) = match &spec.parent {
+            None => (None, false, None),
+            Some(pk) => self.resolve_scoped_parent(scopes, pk, &empty_ids, &empty_names, &empty_tids, &empty_tpaths, tool)?,
         };
-        authority::require_world_scope(scopes, &full, tool)?;
-        let empty = std::collections::BTreeSet::new();
+        let transient = spec.transient || parent_transient;
+        let next_id = if transient {
+            world::TRANSIENT_ID_BASE.saturating_add(self.world.transient_seq().saturating_add(1))
+        } else {
+            self.world.next_id().saturating_add(1)
+        };
+        let default_name = format!("{}_{}", spec.shape.name(), next_id);
+        let name = spec.name.as_deref().unwrap_or(&default_name);
+        let full = match parent_path.as_deref() {
+            None | Some("") | Some("/") => format!("/{name}"),
+            Some(pp) => format!("{}/{name}", pp.trim_end_matches('/')),
+        };
+        if !authority::path_in_world_scopes(scopes, &full) {
+            let shown = redacted_parent.as_deref().unwrap_or(&full);
+            authority::require_world_scope(scopes, shown, tool)?;
+        }
         self.check_entity_ref_ids_scope(
             scopes,
             spec.skin_host,
             spec.parent_socket.as_ref(),
             &spec.interactions,
-            &empty,
+            &empty_ids,
             tool,
         )
     }
 
     #[cfg(feature = "agent")]
     fn check_set_scope(&self, scopes: &[String], key: &world::EntityKey, change: &world::UpdateSpec, tool: &str) -> Result<(), WorldError> {
-        let empty = std::collections::BTreeSet::new();
-        self.check_set_scope_with_batch(scopes, key, change, &empty, tool)
+        let empty_ids = std::collections::BTreeMap::new();
+        let empty_names = std::collections::BTreeMap::new();
+        let empty_tids = std::collections::BTreeSet::new();
+        let empty_tpaths = std::collections::BTreeSet::new();
+        self.check_set_scope_with_batch(scopes, key, change, &empty_ids, &empty_names, &empty_tids, &empty_tpaths, tool)
     }
 
     #[cfg(feature = "agent")]
+    #[allow(clippy::too_many_arguments)]
     fn check_set_scope_with_batch(
         &self,
         scopes: &[String],
         key: &world::EntityKey,
         change: &world::UpdateSpec,
-        batch_in_scope_ids: &std::collections::BTreeSet<u64>,
+        batch_by_id: &std::collections::BTreeMap<u64, String>,
+        batch_by_name: &std::collections::BTreeMap<String, (String, bool)>,
+        batch_transient_ids: &std::collections::BTreeSet<u64>,
+        batch_transient_paths: &std::collections::BTreeSet<String>,
         tool: &str,
     ) -> Result<(), WorldError> {
         if scopes.is_empty() {
             return Ok(());
         }
-        if let world::EntityKey::Path(p) = key {
-            authority::require_world_scope(scopes, p, tool)?;
-        }
+        self.check_entity_key_scope_with_batch(scopes, key, batch_by_id, tool)?;
         self.check_entity_ref_ids_scope(
             scopes,
             change.skin_host.flatten(),
             change.parent_socket.as_ref().and_then(Option::as_ref),
             change.interactions.as_deref().unwrap_or(&[]),
-            batch_in_scope_ids,
+            batch_by_id,
             tool,
         )?;
-        let Ok(id) = self.world.resolve(key) else {
-            return Ok(());
-        };
-        let old_path = self.world.path_of(id);
-        authority::require_world_scope(scopes, &old_path, tool)?;
-        if change.name.is_some() || change.parent.is_some() {
+        let cur_info: Option<(String, Option<String>)> = if let Ok(id) = self.world.resolve(key) {
             let e = self.world.get(id).expect("resolved");
-            let new_name = change.name.as_deref().unwrap_or(&e.name);
-            let new_parent_path: Option<String> = match &change.parent {
-                None => e.parent.map(|p| self.world.path_of(p)),
-                Some(None) => None,
+            Some((e.name.clone(), e.parent.map(|p| self.world.path_of(p))))
+        } else {
+            let batch_path = match key {
+                world::EntityKey::Id(id) => batch_by_id.get(id).cloned(),
+                world::EntityKey::Name(n) => batch_by_name.get(n).map(|(p, _)| p.clone()),
+                world::EntityKey::Path(p) => Some(p.clone()),
+            };
+            batch_path.map(|bp| {
+                let trimmed = bp.trim_end_matches('/');
+                match trimmed.rsplit_once('/') {
+                    Some(("", name)) => (name.to_owned(), None),
+                    Some((parent, name)) => (name.to_owned(), Some(parent.to_owned())),
+                    None => (trimmed.to_owned(), None),
+                }
+            })
+        };
+        if change.name.is_some() || change.parent.is_some() {
+            let (cur_name, cur_parent_path) = cur_info.unwrap_or_default();
+            let new_name = change.name.as_deref().unwrap_or(&cur_name);
+            let (new_parent_path, redacted_parent) = match &change.parent {
+                None => (cur_parent_path, None),
+                Some(None) => (None, None),
                 Some(Some(pk)) => {
-                    let pp = match pk {
-                        world::EntityKey::Path(p) => p.clone(),
-                        other => {
-                            let pid = self.world.resolve(other)?;
-                            self.world.path_of(pid)
-                        }
-                    };
-                    Some(pp)
+                    let (pp, _, redacted) = self.resolve_scoped_parent(
+                        scopes,
+                        pk,
+                        batch_by_id,
+                        batch_by_name,
+                        batch_transient_ids,
+                        batch_transient_paths,
+                        tool,
+                    )?;
+                    (pp, redacted)
                 }
             };
             let new_path = match new_parent_path.as_deref() {
                 None | Some("") | Some("/") => format!("/{new_name}"),
                 Some(pp) => format!("{}/{new_name}", pp.trim_end_matches('/')),
             };
-            authority::require_world_scope(scopes, &new_path, tool)?;
+            if !authority::path_in_world_scopes(scopes, &new_path) {
+                let shown = redacted_parent.as_deref().unwrap_or(&new_path);
+                authority::require_world_scope(scopes, shown, tool)?;
+            }
         }
         Ok(())
     }
@@ -6062,87 +6170,76 @@ impl Engine {
         if scopes.is_empty() {
             return Ok(());
         }
-        // Track paths and predicted IDs spawned earlier in the same batch so chained parent/name/ref ops resolve cleanly.
-        let mut spawned_by_name: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-        let mut batch_in_scope_ids: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+        // Track paths, predicted IDs, and inherited transience for entities spawned earlier in the
+        // same batch so chained parent/name/ID/ref ops resolve cleanly with zero false refusals.
+        let mut batch_by_name: std::collections::BTreeMap<String, (String, bool)> = std::collections::BTreeMap::new();
+        let mut batch_by_id: std::collections::BTreeMap<u64, String> = std::collections::BTreeMap::new();
+        let mut batch_transient_ids: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+        let mut batch_transient_paths: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         let mut predicted_next_id = self.world.next_id();
+        let mut predicted_transient_seq = self.world.transient_seq();
         for op in ops {
             match op {
                 world::Op::Spawn(spec) => {
-                    let next_id = predicted_next_id.saturating_add(1);
-                    let default_name = format!("{}_{}", spec.shape.name(), predicted_next_id);
-                    let name = spec.name.as_deref().unwrap_or(&default_name);
-                    let parent_path = match &spec.parent {
-                        None => None,
-                        Some(world::EntityKey::Path(p)) => Some(p.clone()),
-                        Some(world::EntityKey::Name(n)) => self
-                            .world
-                            .resolve(&world::EntityKey::Name(n.clone()))
-                            .ok()
-                            .map(|pid| self.world.path_of(pid))
-                            .or_else(|| spawned_by_name.get(n).cloned()),
-                        Some(other) => self.world.resolve(other).ok().map(|pid| self.world.path_of(pid)),
+                    let (parent_path, parent_transient, redacted_parent) = match &spec.parent {
+                        None => (None, false, None),
+                        Some(pk) => self.resolve_scoped_parent(
+                            scopes,
+                            pk,
+                            &batch_by_id,
+                            &batch_by_name,
+                            &batch_transient_ids,
+                            &batch_transient_paths,
+                            "world_batch",
+                        )?,
                     };
+                    let transient = spec.transient || parent_transient;
+                    let next_id = if transient {
+                        predicted_transient_seq = predicted_transient_seq.saturating_add(1);
+                        world::TRANSIENT_ID_BASE.saturating_add(predicted_transient_seq)
+                    } else {
+                        predicted_next_id = predicted_next_id.saturating_add(1);
+                        predicted_next_id
+                    };
+                    let default_name = format!("{}_{}", spec.shape.name(), next_id);
+                    let name = spec.name.as_deref().unwrap_or(&default_name);
                     let full = match parent_path.as_deref() {
                         None | Some("") | Some("/") => format!("/{name}"),
                         Some(pp) => format!("{}/{name}", pp.trim_end_matches('/')),
                     };
-                    authority::require_world_scope(scopes, &full, "world_batch")?;
+                    if !authority::path_in_world_scopes(scopes, &full) {
+                        let shown = redacted_parent.as_deref().unwrap_or(&full);
+                        authority::require_world_scope(scopes, shown, "world_batch")?;
+                    }
                     self.check_entity_ref_ids_scope(
                         scopes,
                         spec.skin_host,
                         spec.parent_socket.as_ref(),
                         &spec.interactions,
-                        &batch_in_scope_ids,
+                        &batch_by_id,
                         "world_batch",
                     )?;
-                    spawned_by_name.insert(name.to_owned(), full);
-                    if !spec.transient {
-                        predicted_next_id = next_id;
-                        batch_in_scope_ids.insert(next_id);
+                    batch_by_name.insert(name.to_owned(), (full.clone(), transient));
+                    batch_by_id.insert(next_id, full.clone());
+                    if transient {
+                        batch_transient_ids.insert(next_id);
+                        batch_transient_paths.insert(full);
                     }
                 }
                 world::Op::Set(key, change) => {
-                    if let world::EntityKey::Path(p) = key {
-                        authority::require_world_scope(scopes, p, "world_batch")?;
-                    }
-                    self.check_entity_ref_ids_scope(
+                    self.check_set_scope_with_batch(
                         scopes,
-                        change.skin_host.flatten(),
-                        change.parent_socket.as_ref().and_then(Option::as_ref),
-                        change.interactions.as_deref().unwrap_or(&[]),
-                        &batch_in_scope_ids,
+                        key,
+                        change,
+                        &batch_by_id,
+                        &batch_by_name,
+                        &batch_transient_ids,
+                        &batch_transient_paths,
                         "world_batch",
                     )?;
-                    if self.world.resolve(key).is_ok() {
-                        self.check_set_scope_with_batch(scopes, key, change, &batch_in_scope_ids, "world_batch")?;
-                    } else if let Some(Some(pk)) = &change.parent {
-                        let pp = match pk {
-                            world::EntityKey::Path(p) => Some(p.clone()),
-                            world::EntityKey::Name(n) => self
-                                .world
-                                .resolve(pk)
-                                .ok()
-                                .map(|pid| self.world.path_of(pid))
-                                .or_else(|| spawned_by_name.get(n).cloned()),
-                            other => self.world.resolve(other).ok().map(|pid| self.world.path_of(pid)),
-                        };
-                        if let Some(pp) = pp {
-                            let new_name = change.name.as_deref().unwrap_or("");
-                            let dest = if pp == "/" || pp.is_empty() {
-                                format!("/{new_name}")
-                            } else {
-                                format!("{}/{new_name}", pp.trim_end_matches('/'))
-                            };
-                            authority::require_world_scope(scopes, &dest, "world_batch")?;
-                        }
-                    } else if let Some(None) = &change.parent {
-                        let new_name = change.name.as_deref().unwrap_or("");
-                        authority::require_world_scope(scopes, &format!("/{new_name}"), "world_batch")?;
-                    }
                 }
                 world::Op::Delete(key, _) => {
-                    self.check_entity_key_scope(scopes, key, "world_batch")?;
+                    self.check_entity_key_scope_with_batch(scopes, key, &batch_by_id, "world_batch")?;
                 }
             }
         }

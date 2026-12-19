@@ -1350,5 +1350,75 @@ mod tests {
         assert!(world.files().contains_key("assets/models/exports/live_box.obj"));
         assert!(world.files().contains_key("assets/models/exports/live_box.usda"));
         assert!(!world.files().contains_key("assets/models/exports/claimed_manifest.usda"));
+
+        // 3. Pass 5 #2 & #5: `project_read` on exported `.gltf` (with external `.bin` sidecar)
+        //    succeeds with `info` and ZERO `problems`, and direct `project_upload` into
+        //    `FileKind::Export` is refused cleanly (`export_read_only`).
+        let gltf_file = world.files().get("assets/models/exports/live_box.gltf").expect("live_box.gltf");
+        assert_eq!(gltf_file.kind, crate::project::FileKind::Export);
+        let (tx2, rx2) = std::sync::mpsc::channel::<crate::tools::Request>();
+        let store_for_read = Arc::clone(&store);
+        let tools2 = Tools::new(tx2, Vec::new()).with_content(store_for_read);
+        let gltf_snap = crate::project_tools::Snap {
+            kind: Some(gltf_file.kind),
+            current: Some(gltf_file.clone()),
+            ..crate::project_tools::Snap::default()
+        };
+        let read_out = crate::project_binary::read(
+            &tools2,
+            "assets/models/exports/live_box.gltf",
+            &gltf_snap,
+            None,
+            &Json::obj::<&str>([]),
+        )
+        .unwrap();
+        assert!(!read_out.is_error, "project_read on exported .gltf must succeed: {}", text_json(&read_out));
+        let rj = text_json(&read_out);
+        assert!(rj.get("problems").is_none(), "exported .gltf must report zero problems: {rj}");
+        assert_eq!(
+            rj.get("info").and_then(|i| i.get("gltf_version")).and_then(Json::as_str),
+            Some("2.0"),
+            "exported .gltf info must report gltf_version: {rj}"
+        );
+
+        let upload_handle = std::thread::spawn(move || {
+            for req in rx2 {
+                match req.command {
+                    crate::tools::Command::Project(crate::project_tools::ProjectCall::Owner { reply }) => {
+                        let _ = reply.send("ann".to_owned());
+                    }
+                    crate::tools::Command::Project(crate::project_tools::ProjectCall::RefreshPlan { reply, .. }) => {
+                        let _ = reply.send(crate::project::RefreshPlan::default());
+                    }
+                    crate::tools::Command::Project(crate::project_tools::ProjectCall::Snapshot { path, reply, .. }) => {
+                        let kind = crate::project::kind_for(
+                            crate::project::MountKind::Assets,
+                            path.strip_prefix("assets/").unwrap_or(&path),
+                        );
+                        let _ = reply.send(crate::project_tools::Snap { kind, ..crate::project_tools::Snap::default() });
+                    }
+                    _ => {}
+                }
+                let _ = req.reply.send(ToolOutput::text("{}"));
+            }
+        });
+        let direct_up = crate::project_binary::upload_tool(
+            &tools2,
+            &ann,
+            &Json::obj([
+                ("path", Json::from("assets/models/exports/evil.bin")),
+                ("data", Json::from(specula_core::base64::encode(b"arbitrary"))),
+            ]),
+        )
+        .unwrap();
+        assert!(direct_up.is_error, "direct project_upload into FileKind::Export must be refused");
+        assert_eq!(
+            text_json(&direct_up).get("error").and_then(Json::as_str),
+            Some("export_read_only"),
+            "expected export_read_only: {}",
+            text_json(&direct_up)
+        );
+        drop(tools2);
+        upload_handle.join().unwrap();
     }
 }

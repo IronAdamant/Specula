@@ -1222,11 +1222,26 @@ impl Journal {
         let previous = world.recording();
         world.set_recording(Recording::Full);
         let mut result = Ok(());
+        let mut restored_refs: Vec<(u64, String, u64)> = Vec::new();
         for &seq in &targets {
             let entry = self.get(seq).expect("selected above");
-            if let Err(e) = undo_entry(world, entry, by.name, authority, req.force) {
+            if let Err(e) = undo_entry(world, entry, by.name, authority, req.force, &mut restored_refs) {
                 result = Err(e.with("entry", seq));
                 break;
+            }
+        }
+        // Validate cross-entity refs (`skin_host`, `parent_socket`, `interactions`) ONCE after all
+        // restored/modified entities are back in the world so subtree/batch deletes where a
+        // referencing entity sorts before its target (e.g. `/scene/armor` -> `/scene/hero`)
+        // undo cleanly, while genuinely dangling refs or live cycles still roll back atomically.
+        if result.is_ok() {
+            for (id, path, seq) in &restored_refs {
+                if let Some(e) = world.get(*id) {
+                    if let Err(err) = world.check_entity_refs_of(e) {
+                        result = Err(err.with("restoring", path.as_str()).with("entry", *seq));
+                        break;
+                    }
+                }
             }
         }
         match (&result, check) {
@@ -1431,7 +1446,14 @@ impl Journal {
 }
 
 /// Puts back the state before each of `entry`'s changes, newest change first.
-fn undo_entry(world: &mut World, entry: &Entry, by: &str, authority: crate::authority::WriterAuthority, force: bool) -> Result<(), WorldError> {
+fn undo_entry(
+    world: &mut World,
+    entry: &Entry,
+    by: &str,
+    authority: crate::authority::WriterAuthority,
+    force: bool,
+    restored_refs: &mut Vec<(u64, String, u64)>,
+) -> Result<(), WorldError> {
     let by: Arc<str> = Arc::from(by);
     // A restored entity is a new version of whatever is there now, and of anything it was
     // before it was deleted (a version never names two states: caches key on them).
@@ -1473,8 +1495,10 @@ fn undo_entry(world: &mut World, entry: &Entry, by: &str, authority: crate::auth
                     .with("id", before.id));
                 }
                 let e = restore(world, before);
+                let id = e.id;
                 world.check_put(&e)?;
                 world.put_raw(e);
+                restored_refs.push((id, path.clone(), entry.seq));
             }
             Change::Set { before: None, .. } | Change::Pose { .. } => {
                 return Err(WorldError::new("not_undoable", "this entry kept no previous state"));
@@ -1484,8 +1508,10 @@ fn undo_entry(world: &mut World, entry: &Entry, by: &str, authority: crate::auth
                     continue; // already back
                 }
                 let e = restore(world, before);
+                let id = e.id;
                 world.check_put(&e).map_err(|err| err.with("restoring", path.as_str()))?;
                 world.put_raw(e);
+                restored_refs.push((id, path.clone(), entry.seq));
             }
             Change::Env { before, .. } => world.replace_env(**before),
             Change::Camera { owner, name, before, .. } => {
@@ -2312,5 +2338,76 @@ mod tests {
         assert_eq!(err.code, "cycle", "undoing Set into a live skin_host cycle must fail: {err:?}");
         let _ = seq_bind;
         w.validate_all_entity_refs().unwrap();
+    }
+
+    #[test]
+    fn undo_subtree_delete_restores_referencing_sibling_sorting_before_target() {
+        let mut w = World::default();
+        w.set_recording(Recording::Full);
+        let mut j = Journal::new(&w, "test");
+        let _ = commit(&mut w, &mut j, 1, "ann", Kind::Spawn, None, |w| {
+            let mut scene = SpawnSpec::new(Shape::Group);
+            scene.name = Some("scene".into());
+            w.spawn(scene, "ann").map(|_| ())
+        })
+        .unwrap();
+        let scene_id = w.find_path("/scene").unwrap();
+        let _ = commit(&mut w, &mut j, 2, "ann", Kind::Spawn, None, |w| {
+            let mut hero = SpawnSpec::new(Shape::Cube);
+            hero.name = Some("hero".into());
+            hero.parent = Some(EntityKey::Id(scene_id));
+            w.spawn(hero, "ann").map(|_| ())
+        })
+        .unwrap();
+        let hero_id = w.find_path("/scene/hero").unwrap();
+        let _ = commit(&mut w, &mut j, 3, "ann", Kind::Spawn, None, |w| {
+            let mut armor = SpawnSpec::new(Shape::Cube);
+            armor.name = Some("armor".into());
+            armor.parent = Some(EntityKey::Id(scene_id));
+            armor.skin_host = Some(hero_id);
+            w.spawn(armor, "ann").map(|_| ())
+        })
+        .unwrap();
+        let armor_id = w.find_path("/scene/armor").unwrap();
+
+        // Deleting `/scene` records `[Delete(/scene/hero), Delete(/scene/armor), Delete(/scene)]`
+        // because `"armor" < "hero"`. Undoing in reverse restores `/scene`, then `/scene/armor`
+        // before `/scene/hero` — deferred ref validation after the loop must let it succeed cleanly!
+        let del_seq = commit(&mut w, &mut j, 4, "ann", Kind::Delete, None, |w| {
+            w.delete_by(&EntityKey::Path("/scene".into()), None, "ann").map(|_| ())
+        })
+        .unwrap()
+        .1
+        .unwrap();
+        assert!(w.get(scene_id).is_none() && w.get(hero_id).is_none() && w.get(armor_id).is_none());
+
+        let undone = j
+            .undo(&mut w, 5, Writer::new("ann", None), &UndoRequest { ids: Some(vec![del_seq]), count: 1, force: false }, None)
+            .expect("subtree delete undo must succeed when armor sorts before hero");
+        assert_eq!(undone.undone, vec![del_seq]);
+        assert!(w.get(scene_id).is_some());
+        assert!(w.get(hero_id).is_some());
+        assert_eq!(w.get(armor_id).expect("armor restored").skin_host, Some(hero_id));
+        w.validate_all_entity_refs().unwrap();
+        assert_eq!(j.replay().unwrap().state_hash(), w.state_hash());
+
+        // Also verify dangling ref on single-entity delete undo is still atomically rejected & rolled back.
+        let del_armor_seq = commit(&mut w, &mut j, 6, "ann", Kind::Delete, None, |w| {
+            w.delete_by(&EntityKey::Id(armor_id), None, "ann").map(|_| ())
+        })
+        .unwrap()
+        .1
+        .unwrap();
+        let _ = commit(&mut w, &mut j, 7, "ann", Kind::Delete, None, |w| {
+            w.delete_by(&EntityKey::Id(hero_id), None, "ann").map(|_| ())
+        })
+        .unwrap();
+        let hash_before = w.state_hash();
+        let err = j
+            .undo(&mut w, 8, Writer::new("ann", None), &UndoRequest { ids: Some(vec![del_armor_seq]), count: 1, force: true }, None)
+            .unwrap_err();
+        assert_eq!(err.code, "not_found", "dangling skin_host on delete undo must still be refused: {err:?}");
+        assert!(w.get(armor_id).is_none(), "failed undo must roll back restored armor");
+        assert_eq!(w.state_hash(), hash_before);
     }
 }

@@ -9,7 +9,7 @@
 //! 3. playtest replays hash live Lex runs (checkpoint part `lex_live`): matching rate replays
 //!    `passed`, differing rate diverges naming `lex_live`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use specula_core::Json;
 
@@ -28,7 +28,11 @@ pub fn coins_set() -> Json {
 }
 
 fn wait_playtest(m: &mut Mcp, mut r: Json) -> Result<Json, String> {
+    let deadline = Instant::now() + Duration::from_secs(120);
     while text(&r, "status") == Some("running") {
+        if Instant::now() >= deadline {
+            return Err("playtest_report timed out waiting for running playtest".into());
+        }
         r = m.json("playtest_report", Json::obj([("wait_s", Json::Num(20.0))]))?;
     }
     Ok(r)

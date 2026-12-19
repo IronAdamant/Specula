@@ -790,15 +790,18 @@ fn kind_at(mount: MountKind, rel: &str, recipe_depth_max: usize) -> Option<FileK
                     && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
                 return ok.then_some(FileKind::Shader);
             }
-            if let Some(k) = binary_kind(&segments[..segments.len() - 1], ext.as_deref()) {
-                return Some(k);
-            }
             if recipe_depth(&segments[..segments.len() - 1]).is_some_and(|(_, is_exports)| is_exports) {
-                let is_export_artifact = matches!(ext.as_deref(), Some("obj" | "mtl" | "stl" | "usda" | "bin" | "png"))
-                    || name.ends_with(".manifest.json");
+                let lower_name = name.to_ascii_lowercase();
+                let is_export_artifact = matches!(
+                    ext.as_deref(),
+                    Some("gltf" | "obj" | "mtl" | "stl" | "usda" | "bin" | "png")
+                ) || lower_name.ends_with(".manifest.json");
                 if is_export_artifact {
                     return Some(FileKind::Export);
                 }
+            }
+            if let Some(k) = binary_kind(&segments[..segments.len() - 1], ext.as_deref()) {
+                return Some(k);
             }
             if ext.as_deref() != Some("json") {
                 return None;
@@ -2806,6 +2809,7 @@ mod tests {
         // Exported interchange artifacts under models/exports/ are mirrored as FileKind::Export
         // (binary content-store blobs), while arbitrary plain JSON there stays unmirrored.
         for export_rel in [
+            "models/exports/box.gltf",
             "models/exports/box.obj",
             "models/exports/box.mtl",
             "models/exports/box.stl",
@@ -2813,6 +2817,7 @@ mod tests {
             "models/exports/box.bin",
             "models/exports/box.png",
             "models/exports/box.manifest.json",
+            "models/exports/box.MANIFEST.JSON",
             "models/exports/sub/box.bin",
         ] {
             assert_eq!(kind_for(a, export_rel), Some(FileKind::Export), "{export_rel}");

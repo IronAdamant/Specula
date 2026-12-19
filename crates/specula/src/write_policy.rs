@@ -554,10 +554,20 @@ fn check_world_scopes(world: &World, changes: &[Change], scopes: &[String], tool
     if scopes.is_empty() {
         return Ok(());
     }
+    let mut deleted_paths: std::collections::BTreeMap<u64, &str> = std::collections::BTreeMap::new();
+    for change in changes {
+        if let Change::Delete { path, before } = change {
+            deleted_paths.insert(before.id, path.as_str());
+        }
+    }
     let check_ref_id = |tid: u64| -> Result<(), WorldError> {
         if world.get(tid).is_some() {
             let tpath = world.path_of(tid);
             if !crate::authority::path_in_world_scopes(scopes, &tpath) {
+                return crate::authority::require_world_scope(scopes, &format!("#{tid}"), tool);
+            }
+        } else if let Some(dpath) = deleted_paths.get(&tid) {
+            if !crate::authority::path_in_world_scopes(scopes, dpath) {
                 return crate::authority::require_world_scope(scopes, &format!("#{tid}"), tool);
             }
         } else if !crate::authority::path_in_world_scopes(scopes, "/") {

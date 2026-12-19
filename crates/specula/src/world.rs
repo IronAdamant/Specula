@@ -3219,6 +3219,11 @@ impl World {
         self.next_id
     }
 
+    /// Transient ids handed out so far (the next is `TRANSIENT_ID_BASE + transient_seq + 1`).
+    pub fn transient_seq(&self) -> u64 {
+        self.transient_seq
+    }
+
     /// The spawn lineage entities spawned now are born in ([`EntityUid`]).
     pub fn lineage(&self) -> u64 {
         self.lineage.0
@@ -3512,17 +3517,23 @@ impl World {
         Ok(())
     }
 
+    /// Validates cross-entity references (`skin_host`, `parent_socket`, `interactions`) for one
+    /// entity against the current world: non-self, target existence, and `skin_host` acyclicity.
+    pub(crate) fn check_entity_refs_of(&self, e: &Entity) -> Result<(), WorldError> {
+        self.check_entity_refs(
+            e.id,
+            e.skin_host,
+            e.parent_socket.as_ref(),
+            &e.interactions,
+            true,
+        )
+    }
+
     /// Validates all cross-entity references (`skin_host`, `parent_socket`, `interactions`)
     /// across the entire world: non-self, target existence, and `skin_host` acyclicity.
     pub fn validate_all_entity_refs(&self) -> Result<(), WorldError> {
         for e in self.entities.values() {
-            self.check_entity_refs(
-                e.id,
-                e.skin_host,
-                e.parent_socket.as_ref(),
-                &e.interactions,
-                true,
-            )?;
+            self.check_entity_refs_of(e)?;
         }
         Ok(())
     }
@@ -5147,13 +5158,6 @@ impl World {
             Some(&other) if other != e.id => return Err(self.name_taken(&e.name, other)),
             _ => {}
         }
-        self.check_entity_refs(
-            e.id,
-            e.skin_host,
-            e.parent_socket.as_ref(),
-            &e.interactions,
-            true,
-        )?;
         // Entities keep their kind (ids are per kind), so the old state's shape is in the same pool.
         let old = self.entities.get(&e.id).and_then(|o| shape_spec(o.two_d.as_ref()));
         self.check_shapes(shape_spec(e.two_d.as_ref()), old, e.transient)
@@ -6964,7 +6968,9 @@ mod tests {
         assert_eq!(changes.len(), 1);
         assert!(matches!(&changes[0], Change::Delete { .. }));
 
-        // `remove_raw` clears inbound refs on surviving entities, and `check_put` rejects dangling refs + cycles.
+        // `remove_raw` clears inbound refs on surviving entities; `check_put` is structural
+        // (so multi-entity undo can restore entities before cross-ref validation), while
+        // `check_entity_refs_of` rejects dangling refs + live cycles.
         let a = put(&mut w, Shape::Cube, "a", None, Vec3::ZERO);
         let b = put(&mut w, Shape::Cube, "b", None, Vec3::new(1.0, 0.0, 0.0));
         w.update(&EntityKey::Id(b), UpdateSpec { skin_host: Some(Some(a)), ..Default::default() }, "t").unwrap();
@@ -6973,14 +6979,15 @@ mod tests {
 
         w.remove_raw(a);
         assert_eq!(w.get(b).unwrap().skin_host, None, "remove_raw must clear inbound refs");
-        assert_eq!(w.check_put(&b_with_a).unwrap_err().code, "not_found", "check_put must reject dangling skin_host");
+        w.check_put(&b_with_a).unwrap();
+        assert_eq!(w.check_entity_refs_of(&b_with_a).unwrap_err().code, "not_found", "check_entity_refs_of must reject dangling skin_host");
 
-        // Re-spawn a2, link a2 -> b, then check_put(b pointing to a2) must reject live cycle.
+        // Re-spawn a2, link a2 -> b, then check_entity_refs_of(b pointing to a2) must reject live cycle.
         let a2 = put(&mut w, Shape::Cube, "a2", None, Vec3::ZERO);
         w.update(&EntityKey::Id(a2), UpdateSpec { skin_host: Some(Some(b)), ..Default::default() }, "t").unwrap();
         let mut b_cycle = w.get(b).unwrap().clone();
         b_cycle.skin_host = Some(a2);
-        assert_eq!(w.check_put(&b_cycle).unwrap_err().code, "cycle", "check_put must reject skin_host cycle");
+        assert_eq!(w.check_entity_refs_of(&b_cycle).unwrap_err().code, "cycle", "check_entity_refs_of must reject skin_host cycle");
         w.validate_all_entity_refs().unwrap();
     }
 }

@@ -1651,5 +1651,97 @@ fn world_scopes_enforced_structurally_on_skin_host_parent_socket_and_interaction
     good_sp.parent = Some(EntityKey::Path("/zone_a".into()));
     good_sp.skin_host = Some(s_in);
     engine.check_spawn_scope(&scopes, &good_sp, "world_spawn").unwrap();
+
+    // 7. Pass 5 #4: post-commit `check_world_scopes` must allow in-scope batch where a referenced
+    //    entity is also deleted in the same batch (`deleted_paths` fallback).
+    let next_batch_a = f.live.next_id() + 1;
+    let mut ba = SpawnSpec::new(Shape::Cube);
+    ba.name = Some("tmp_host".into());
+    ba.parent = Some(EntityKey::Id(zone_id));
+    let mut bb = SpawnSpec::new(Shape::Cube);
+    bb.name = Some("tmp_garment".into());
+    bb.parent = Some(EntityKey::Id(zone_id));
+    bb.skin_host = Some(next_batch_a);
+    let batch_res = f.live.commit(&mut f.sw, 15, scout, Kind::Batch, Rule::World, |wd| {
+        wd.apply_batch(
+            vec![
+                crate::world::Op::Spawn(ba),
+                crate::world::Op::Spawn(bb),
+                crate::world::Op::Delete(EntityKey::Id(next_batch_a), None),
+            ],
+            "scout",
+        )
+        .map_err(|(_, e)| e)
+    });
+    assert!(batch_res.is_ok(), "in-scope spawn+ref+delete batch must not be falsely refused: {batch_res:?}");
+
+    // 8. Pass 5 #4: pre-check `check_batch_scope` tracks batch-spawned `id -> path`, uses `next_id`
+    //    for `default_name`, and tracks inherited transience from a transient parent.
+    let hero_id_pred = engine.world.next_id() + 1;
+    let mut hero_sp = SpawnSpec::new(Shape::Group);
+    hero_sp.name = Some("hero".into());
+    hero_sp.parent = Some(EntityKey::Id(s_zone));
+    let mut sword_sp = SpawnSpec::new(Shape::Cube);
+    sword_sp.name = Some("sword".into());
+    sword_sp.parent = Some(EntityKey::Id(hero_id_pred));
+    let mut tparent = SpawnSpec::new(Shape::Group);
+    tparent.name = Some("fx_root".into());
+    tparent.parent = Some(EntityKey::Id(s_zone));
+    tparent.transient = true;
+    let tparent_id = crate::world::TRANSIENT_ID_BASE + engine.world.transient_seq() + 1;
+    let mut tchild = SpawnSpec::new(Shape::Cube);
+    tchild.name = Some("fx_spark".into());
+    tchild.parent = Some(EntityKey::Id(tparent_id));
+    // Persistent entity after transient subtree must take `hero_id_pred + 2` (sword took +1;
+    // transient parent + inherited-transient child must NOT consume persistent IDs!).
+    let after_t_id = hero_id_pred + 2;
+    let mut unnamed_sp = SpawnSpec::new(Shape::Cube);
+    unnamed_sp.parent = Some(EntityKey::Id(s_zone));
+    let mut under_after = SpawnSpec::new(Shape::Cube);
+    under_after.name = Some("badge".into());
+    under_after.parent = Some(EntityKey::Id(after_t_id));
+    let batch_ops = vec![
+        crate::world::Op::Spawn(hero_sp),
+        crate::world::Op::Spawn(sword_sp),
+        crate::world::Op::Spawn(tparent),
+        crate::world::Op::Spawn(tchild),
+        crate::world::Op::Spawn(unnamed_sp),
+        crate::world::Op::Spawn(under_after),
+    ];
+    engine
+        .check_batch_scope(&scopes, &batch_ops)
+        .expect("batch ID-parent, default_name, and inherited transience must pass pre-check");
+
+    // 9. Pass 5 #4: numeric ID existence & path-leak oracle closed across `check_entity_id_scope`,
+    //    `check_entity_key_scope`, `check_spawn_scope` (parent), and `check_set_scope` (target & parent).
+    for probe_id in [s_secret, 999_999u64] {
+        let e_id = engine.check_entity_id_scope(&scopes, probe_id, "text_edit").unwrap_err();
+        assert_eq!(e_id.code, "world_scope_denied");
+        assert!(!e_id.message.contains("/secret"), "leaked path: {}", e_id.message);
+        assert!(e_id.message.contains(&format!("#{probe_id}")), "expected #{probe_id}: {}", e_id.message);
+
+        let e_key = engine.check_entity_key_scope(&scopes, &EntityKey::Id(probe_id), "world_delete").unwrap_err();
+        assert_eq!(e_key.code, "world_scope_denied");
+        assert!(!e_key.message.contains("/secret"), "leaked path: {}", e_key.message);
+
+        let mut sp_p = SpawnSpec::new(Shape::Cube);
+        sp_p.name = Some("child".into());
+        sp_p.parent = Some(EntityKey::Id(probe_id));
+        let e_sp = engine.check_spawn_scope(&scopes, &sp_p, "world_spawn").unwrap_err();
+        assert_eq!(e_sp.code, "world_scope_denied");
+        assert!(!e_sp.message.contains("/secret"), "leaked path: {}", e_sp.message);
+
+        let e_set_t = engine
+            .check_set_scope(&scopes, &EntityKey::Id(probe_id), &UpdateSpec { color: Some([1.0; 3]), ..Default::default() }, "world_set")
+            .unwrap_err();
+        assert_eq!(e_set_t.code, "world_scope_denied");
+        assert!(!e_set_t.message.contains("/secret"), "leaked path: {}", e_set_t.message);
+
+        let e_set_p = engine
+            .check_set_scope(&scopes, &EntityKey::Id(s_in), &UpdateSpec { parent: Some(Some(EntityKey::Id(probe_id))), ..Default::default() }, "world_set")
+            .unwrap_err();
+        assert_eq!(e_set_p.code, "world_scope_denied");
+        assert!(!e_set_p.message.contains("/secret"), "leaked path: {}", e_set_p.message);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -71,14 +71,50 @@ fn check_ogg(path: &str, bytes: &[u8], max_samples: u64, max_time: std::time::Du
     }
     Ok((d, frames))
 }
-/// Checks done, by content id (and kind): `project_read` answers from here. Bounded.
+/// Sub-extension discriminator for `FileKind::Export` artifacts (case-insensitive),
+/// used for both format-specific inspection and `CHECKED` cache isolation so bytes
+/// validated as `.bin` can never poison `.png` / `.manifest.json` / `.stl` / `.gltf`.
+fn export_sub_ext(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".manifest.json") {
+        "manifest.json"
+    } else if lower.ends_with(".png") {
+        "png"
+    } else if lower.ends_with(".gltf") {
+        "gltf"
+    } else if lower.ends_with(".obj") {
+        "obj"
+    } else if lower.ends_with(".mtl") {
+        "mtl"
+    } else if lower.ends_with(".usda") {
+        "usda"
+    } else if lower.ends_with(".stl") {
+        "stl"
+    } else if lower.ends_with(".bin") {
+        "bin"
+    } else {
+        "other"
+    }
+}
+
+fn cache_sub_ext(path: &str, kind: FileKind) -> &'static str {
+    if kind == FileKind::Export { export_sub_ext(path) } else { "" }
+}
+
+/// Checks done, by `(BlobId, FileKind, sub_ext)`: `project_read` answers from here. Bounded.
 /// A check's result: what the file is, or its problems.
 type Checked = Result<Json, Vec<Problem>>;
-static CHECKED: Mutex<Vec<((BlobId, FileKind), Checked)>> = Mutex::new(Vec::new());
+type CheckedKey = (BlobId, FileKind, &'static str);
+static CHECKED: Mutex<Vec<(CheckedKey, Checked)>> = Mutex::new(Vec::new());
 const CHECKED_KEEP: usize = 256;
 
-fn checked(id: BlobId, kind: FileKind) -> Option<Checked> {
-    CHECKED.lock().unwrap_or_else(|p| p.into_inner()).iter().find(|(k, _)| *k == (id, kind)).map(|(_, r)| r.clone())
+fn checked(id: BlobId, kind: FileKind, sub_ext: &'static str) -> Option<Checked> {
+    CHECKED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|(k, _)| *k == (id, kind, sub_ext))
+        .map(|(_, r)| r.clone())
 }
 
 /// Forgets the checks of content `id` (pruned, or a damaged slot rewritten).
@@ -86,15 +122,15 @@ pub fn forget_checked(id: BlobId) {
     CHECKED.lock().unwrap_or_else(|p| p.into_inner()).retain(|(k, _)| k.0 != id);
 }
 
-fn remember(id: BlobId, kind: FileKind, r: &Checked) {
+fn remember(id: BlobId, kind: FileKind, sub_ext: &'static str, r: &Checked) {
     let mut c = CHECKED.lock().unwrap_or_else(|p| p.into_inner());
-    if c.iter().any(|(k, _)| *k == (id, kind)) {
+    if c.iter().any(|(k, _)| *k == (id, kind, sub_ext)) {
         return;
     }
     if c.len() >= CHECKED_KEEP {
         drop(c.remove(0));
     }
-    c.push(((id, kind), r.clone()));
+    c.push(((id, kind, sub_ext), r.clone()));
 }
 
 /// Who the caller is for its uploads: its identity key, then its connection's session id
@@ -122,6 +158,29 @@ fn disk_err(e: &crate::disk::DiskError) -> ToolOutput {
     ToolOutput::error(e.to_json().to_string())
 }
 
+/// Validates PNG signature, IHDR dimension bounds (`MAX_IMAGE_SIDE` and `MAX_IMAGE_PIXELS`),
+/// and decodes the image. Shared by `FileKind::Png` and `FileKind::Export` `.png` artifacts
+/// so decompression bombs are always refused before allocation.
+fn inspect_png(path: &str, bytes: &[u8]) -> Result<Json, Vec<Problem>> {
+    const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+    if bytes.len() < 33 || bytes[..8] != SIG || &bytes[12..16] != b"IHDR" {
+        return Err(vec![problem(path, "not_png", "not a PNG file (no PNG signature and IHDR chunk)")]);
+    }
+    let (w, h) = (
+        u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
+        u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
+    );
+    if w == 0 || h == 0 || w > MAX_IMAGE_SIDE || h > MAX_IMAGE_SIDE || u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
+        return Err(vec![problem(
+            path,
+            "image_too_large",
+            format!("{w}x{h}: images are at most {MAX_IMAGE_SIDE} pixels a side and {MAX_IMAGE_PIXELS} pixels in all"),
+        )]);
+    }
+    let img = specula_core::png::decode(bytes).map_err(|e| vec![problem(path, "png_invalid", e.to_string())])?;
+    Ok(Json::obj([("width", Json::from(img.width)), ("height", Json::from(img.height))]))
+}
+
 /// Checks `bytes` as a file of `kind` and describes it: a PNG decodes (within
 /// [`MAX_IMAGE_SIDE`] and [`MAX_IMAGE_PIXELS`]), a WAV parses, a GLB or glTF imports the way the
 /// engine's model paths import it (a `.gltf` must be self-contained: data URIs, no external files).
@@ -129,18 +188,7 @@ fn disk_err(e: &crate::disk::DiskError) -> ToolOutput {
 pub fn inspect(path: &str, kind: FileKind, bytes: &[u8]) -> Result<Json, Vec<Problem>> {
     let _one = CHECKING.lock().unwrap_or_else(|p| p.into_inner());
     match kind {
-        FileKind::Png => {
-            const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
-            if bytes.len() < 33 || bytes[..8] != SIG || &bytes[12..16] != b"IHDR" {
-                return Err(vec![problem(path, "not_png", "not a PNG file (no PNG signature and IHDR chunk)")]);
-            }
-            let (w, h) = (u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]), u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]));
-            if w == 0 || h == 0 || w > MAX_IMAGE_SIDE || h > MAX_IMAGE_SIDE || u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
-                return Err(vec![problem(path, "image_too_large", format!("{w}x{h}: images are at most {MAX_IMAGE_SIDE} pixels a side and {MAX_IMAGE_PIXELS} pixels in all"))]);
-            }
-            let img = specula_core::png::decode(bytes).map_err(|e| vec![problem(path, "png_invalid", e.to_string())])?;
-            Ok(Json::obj([("width", Json::from(img.width)), ("height", Json::from(img.height))]))
-        }
+        FileKind::Png => inspect_png(path, bytes),
         FileKind::Wav => {
             let w = specula_audio::wav::decode(bytes).map_err(|e| vec![problem(path, "wav_invalid", e.to_string())])?;
             let frames = w.frames();
@@ -187,19 +235,79 @@ pub fn inspect(path: &str, kind: FileKind, bytes: &[u8]) -> Result<Json, Vec<Pro
                 ("warnings", Json::from(imported.warnings.len())),
             ]))
         }
-        FileKind::Export => {
-            if path.ends_with(".manifest.json") {
-                let text = std::str::from_utf8(bytes).map_err(|_| vec![problem(path, "utf8_invalid", "export manifest must be UTF-8")])?;
-                Json::parse(text).map_err(|e| vec![problem(path, "json_invalid", e.to_string())])?;
-            } else if path.ends_with(".png") {
-                specula_core::png::decode(bytes).map_err(|e| vec![problem(path, "png_invalid", e.to_string())])?;
-            } else if path.ends_with(".obj") || path.ends_with(".mtl") || path.ends_with(".usda") {
-                std::str::from_utf8(bytes).map_err(|_| vec![problem(path, "utf8_invalid", "text export artifact must be UTF-8")])?;
-            } else if bytes.is_empty() {
-                return Err(vec![problem(path, "empty_export", "binary export artifact must not be empty")]);
+        FileKind::Export => match export_sub_ext(path) {
+            "manifest.json" => {
+                let text = std::str::from_utf8(bytes)
+                    .map_err(|_| vec![problem(path, "utf8_invalid", "export manifest must be UTF-8")])?;
+                let v = Json::parse(text).map_err(|e| vec![problem(path, "json_invalid", e.to_string())])?;
+                if v.as_object().is_none() {
+                    return Err(vec![problem(path, "manifest_invalid", "export manifest must be a JSON object")]);
+                }
+                Ok(Json::obj([("bytes", Json::from(bytes.len()))]))
             }
-            Ok(Json::obj([("bytes", Json::from(bytes.len()))]))
-        }
+            "png" => {
+                let mut info = inspect_png(path, bytes)?;
+                info.set("bytes", Json::from(bytes.len()));
+                Ok(info)
+            }
+            "gltf" => {
+                if bytes.len() >= 4 && &bytes[..4] == b"glTF" {
+                    return Err(vec![problem(path, "wrong_container", "this is a binary GLB: name it .glb")]);
+                }
+                let text = std::str::from_utf8(bytes)
+                    .map_err(|_| vec![problem(path, "utf8_invalid", "glTF export must be UTF-8 JSON")])?;
+                let v = Json::parse(text).map_err(|e| vec![problem(path, "gltf_invalid", e.to_string())])?;
+                let ver = v
+                    .get("asset")
+                    .and_then(|a| a.get("version"))
+                    .and_then(Json::as_str)
+                    .ok_or_else(|| vec![problem(path, "gltf_invalid", "glTF JSON must contain asset.version")])?;
+                Ok(Json::obj([("bytes", Json::from(bytes.len())), ("gltf_version", Json::from(ver))]))
+            }
+            "obj" | "mtl" => {
+                let text = std::str::from_utf8(bytes)
+                    .map_err(|_| vec![problem(path, "utf8_invalid", "text export artifact must be UTF-8")])?;
+                if text.trim().is_empty() {
+                    return Err(vec![problem(path, "empty_export", "text export artifact must not be empty")]);
+                }
+                Ok(Json::obj([("bytes", Json::from(bytes.len()))]))
+            }
+            "usda" => {
+                let text = std::str::from_utf8(bytes)
+                    .map_err(|_| vec![problem(path, "utf8_invalid", "USDA export artifact must be UTF-8")])?;
+                let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+                if !trimmed.starts_with("#usda ") {
+                    return Err(vec![problem(path, "usda_invalid", "USDA export must start with '#usda ' header")]);
+                }
+                Ok(Json::obj([("bytes", Json::from(bytes.len()))]))
+            }
+            "stl" => {
+                let is_valid_binary = bytes.len() >= 84 && {
+                    let tri_count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]);
+                    bytes.len() as u64 == 84u64.saturating_add(u64::from(tri_count).saturating_mul(50))
+                };
+                let is_valid_ascii = std::str::from_utf8(bytes).ok().is_some_and(|text| {
+                    let trimmed = text.trim_start_matches('\u{feff}').trim();
+                    let lower = trimmed.to_ascii_lowercase();
+                    lower.starts_with("solid") && lower.contains("endsolid")
+                });
+                if !is_valid_binary && !is_valid_ascii {
+                    return Err(vec![problem(
+                        path,
+                        "stl_invalid",
+                        "STL export must be a valid 84-byte+50*N binary STL or 'solid'..'endsolid' ASCII STL",
+                    )]);
+                }
+                Ok(Json::obj([("bytes", Json::from(bytes.len()))]))
+            }
+            "bin" => {
+                if bytes.is_empty() {
+                    return Err(vec![problem(path, "empty_export", "binary export artifact must not be empty")]);
+                }
+                Ok(Json::obj([("bytes", Json::from(bytes.len()))]))
+            }
+            _ => Err(vec![problem(path, "export_unknown_ext", "unsupported export artifact extension")]),
+        },
         other => Err(vec![problem(path, "not_binary", format!("{} files are text: use project_write", other.name()))]),
     }
 }
@@ -256,13 +364,15 @@ pub fn read(tools: &Tools, path: &str, snap: &Snap, version: Option<u64>, args: 
             out.push(("next_offset", Json::from(end)));
         }
     } else if want_problems {
-        // Checked once per content (review finding: every read decoded the whole file again).
-        let result = match checked(id, cur.kind) {
+        // Checked once per `(BlobId, FileKind, sub_ext)` (review finding: every read decoded the
+        // whole file again; Pass 5: sub_ext prevents `.bin` from poisoning `.png`/`.manifest.json`).
+        let sub_ext = cache_sub_ext(path, cur.kind);
+        let result = match checked(id, cur.kind, sub_ext) {
             Some(r) => Some(r),
             None => match store.get(id) {
                 Ok(bytes) => {
                     let r = inspect(path, cur.kind, &bytes);
-                    remember(id, cur.kind, &r);
+                    remember(id, cur.kind, sub_ext, &r);
                     Some(r)
                 }
                 Err(e) => {
@@ -320,6 +430,12 @@ pub fn upload_tool(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<
                 Err(out) => return Ok(out),
             };
             match snap.kind {
+                Some(FileKind::Export) => {
+                    return Ok(err(
+                        "export_read_only",
+                        format!("{path} is an exported interchange artifact under models/exports/: write it via asset_export_ir instead of project_upload"),
+                    ));
+                }
                 Some(k) if k.is_binary() => {}
                 Some(k) => return Ok(err("not_binary", format!("{path} is a {} file (text): use project_write", k.name()))),
                 None => {
@@ -408,6 +524,12 @@ pub(crate) fn commit_upload(tools: &Tools, session: &SessionInfo, store: &Conten
             Err(out) => return Ok(out),
         };
         let Some(kind) = snap.kind.filter(|k| k.is_binary()) else { return Ok(err("not_mirrored", format!("{path} isn't a binary project file any more"))) };
+        if kind == FileKind::Export {
+            return Ok(err(
+                "export_read_only",
+                format!("{path} is an exported interchange artifact under models/exports/: write it via asset_export_ir instead of project_upload"),
+            ));
+        }
         let (cur_v, cur_h) = (snap.current.as_ref().map_or(0, |f| f.version), snap.current.as_ref().map_or(0, |f| f.hash));
         if let Some(e) = u.expect_version {
             if e != cur_v {
@@ -447,7 +569,7 @@ pub(crate) fn commit_upload(tools: &Tools, session: &SessionInfo, store: &Conten
             Ok(id) => id,
             Err(e) => return Ok(disk_err(&e)),
         };
-        remember(id, kind, &checked_now);
+        remember(id, kind, cache_sub_ext(&path, kind), &checked_now);
         let text = blobs::pointer(id, bytes.len() as u64);
         if snap.current.as_ref().is_some_and(|f| *f.text == *text) {
             // Claims first: a write that changes nothing is still refused where a write would be
@@ -678,5 +800,81 @@ mod tests {
         assert!(info.get("meshes").and_then(Json::as_u64).is_some_and(|m| m >= 1), "{info}");
         assert_eq!(inspect("assets/models/w.gltf", FileKind::Gltf, &glb).unwrap_err()[0].code, "wrong_container");
         assert_eq!(inspect("assets/models/w.glb", FileKind::Glb, b"glTF\x02\x00\x00\x00garbage").unwrap_err()[0].code, "gltf_invalid");
+    }
+
+    /// Pass 5 #2 & #5: `FileKind::Export` enforces PNG side/pixel limits (shared `inspect_png`),
+    /// case-insensitive extension checks, STL/manifest/USDA/glTF validation, and `CHECKED` cache
+    /// isolation across sub-extensions.
+    #[test]
+    fn export_inspection_hardening_and_cache_isolation() {
+        // 1. PNG decompression bomb under `FileKind::Export` (both lowercase and uppercase `.PNG`)
+        //    is refused at the IHDR header before allocation.
+        let mut bomb = png(1, 1);
+        bomb[16..20].copy_from_slice(&16_384u32.to_be_bytes());
+        bomb[20..24].copy_from_slice(&16_384u32.to_be_bytes());
+        assert_eq!(
+            inspect("assets/models/exports/bomb.png", FileKind::Export, &bomb).unwrap_err()[0].code,
+            "image_too_large"
+        );
+        assert_eq!(
+            inspect("assets/models/exports/BOMB.PNG", FileKind::Export, &bomb).unwrap_err()[0].code,
+            "image_too_large"
+        );
+        let good_png = inspect("assets/models/exports/TEX.PNG", FileKind::Export, &png(3, 2)).unwrap();
+        assert_eq!(good_png.get("width").and_then(Json::as_u64), Some(3));
+        assert_eq!(good_png.get("height").and_then(Json::as_u64), Some(2));
+
+        // 2. Uppercase `.PNG`, `.OBJ`, `.MTL`, `.USDA`, `.MANIFEST.JSON`, `.STL` cannot bypass validation.
+        let bad_utf8 = &[0xffu8, 0xfe, 0x00, 0x01];
+        assert_eq!(inspect("assets/models/exports/evil.PNG", FileKind::Export, bad_utf8).unwrap_err()[0].code, "not_png");
+        assert_eq!(inspect("assets/models/exports/evil.OBJ", FileKind::Export, bad_utf8).unwrap_err()[0].code, "utf8_invalid");
+        assert_eq!(inspect("assets/models/exports/evil.MTL", FileKind::Export, bad_utf8).unwrap_err()[0].code, "utf8_invalid");
+        assert_eq!(inspect("assets/models/exports/evil.USDA", FileKind::Export, bad_utf8).unwrap_err()[0].code, "utf8_invalid");
+        assert_eq!(inspect("assets/models/exports/evil.USDA", FileKind::Export, b"not usda").unwrap_err()[0].code, "usda_invalid");
+        assert_eq!(inspect("assets/models/exports/evil.MANIFEST.JSON", FileKind::Export, b"not-json").unwrap_err()[0].code, "json_invalid");
+        assert_eq!(inspect("assets/models/exports/evil.STL", FileKind::Export, b"arbitrary garbage").unwrap_err()[0].code, "stl_invalid");
+
+        // 3. Valid binary STL (84 + 50*1 bytes) and ASCII STL pass; truncated binary STL fails.
+        let mut bin_stl = vec![0u8; 84 + 50];
+        bin_stl[80..84].copy_from_slice(&1u32.to_le_bytes());
+        assert!(inspect("assets/models/exports/mesh.stl", FileKind::Export, &bin_stl).is_ok());
+        let mut bad_stl = bin_stl.clone();
+        bad_stl.pop();
+        assert_eq!(inspect("assets/models/exports/bad.stl", FileKind::Export, &bad_stl).unwrap_err()[0].code, "stl_invalid");
+        assert!(inspect("assets/models/exports/ascii.stl", FileKind::Export, b"solid tri\nendsolid tri\n").is_ok());
+
+        // 4. Exported `.gltf` JSON with external `.bin` URI validates cleanly under `FileKind::Export`,
+        //    while GLB bytes or broken JSON are refused.
+        let gltf_ext = br#"{"asset":{"version":"2.0"},"buffers":[{"uri":"box.bin","byteLength":48}]}"#;
+        let gltf_info = inspect("assets/models/exports/live_box.gltf", FileKind::Export, gltf_ext).unwrap();
+        assert_eq!(gltf_info.get("gltf_version").and_then(Json::as_str), Some("2.0"));
+        assert_eq!(
+            inspect("assets/models/exports/wrong.gltf", FileKind::Export, &test_glb()).unwrap_err()[0].code,
+            "wrong_container"
+        );
+        assert_eq!(
+            inspect("assets/models/exports/bad.gltf", FileKind::Export, b"{}").unwrap_err()[0].code,
+            "gltf_invalid"
+        );
+
+        // 5. `CHECKED` cache isolation: validating `not-json` under `a.bin` MUST NOT poison `b.png`
+        //    or `b.manifest.json` sharing the exact same `BlobId`!
+        let payload = b"not-json";
+        let bid = BlobId::of(payload);
+        forget_checked(bid);
+        let r_bin = inspect("assets/models/exports/a.bin", FileKind::Export, payload);
+        assert!(r_bin.is_ok());
+        remember(bid, FileKind::Export, cache_sub_ext("assets/models/exports/a.bin", FileKind::Export), &r_bin);
+        assert!(checked(bid, FileKind::Export, cache_sub_ext("assets/models/exports/b.png", FileKind::Export)).is_none());
+        assert!(checked(bid, FileKind::Export, cache_sub_ext("assets/models/exports/b.manifest.json", FileKind::Export)).is_none());
+        assert_eq!(
+            inspect("assets/models/exports/b.png", FileKind::Export, payload).unwrap_err()[0].code,
+            "not_png"
+        );
+        assert_eq!(
+            inspect("assets/models/exports/b.manifest.json", FileKind::Export, payload).unwrap_err()[0].code,
+            "json_invalid"
+        );
+        forget_checked(bid);
     }
 }

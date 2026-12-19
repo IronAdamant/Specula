@@ -10,23 +10,23 @@ rust-version.workspace = true
 
 [features]
 default = ["agent", "editor"]
-# MCP world server, swarm coordination, agent tools, playtesting, and live module building.
+# MCP world server, swarm coordination, agent tools, studio/taste/review/editor tools,
+# playtesting, and live module building.
 agent = [
     "dep:specula-protocol",
     "dep:specula-memoria",
     "dep:specula-balance",
     "dep:specula-locus",
+    "dep:specula-studio",
+    "dep:specula-gustus",
     "dep:specula-asset-ir",
     "dep:specula-interchange",
     "dep:specula-sight",
     "specula-logic/build",
 ]
-# In-window human/agent editor, asset studio, taste direction, and review screens.
-editor = [
-    "agent",
-    "dep:specula-studio",
-    "dep:specula-gustus",
-]
+# In-window human/agent editor, asset studio, taste direction, and review screens
+# (composes on top of `agent`; both are excluded by `--no-default-features`).
+editor = ["agent"]
 # Optional Steamworks runtime bridge (disabled by default; ships zero Steam dependency when off).
 steam = ["dep:specula-steam"]
 
