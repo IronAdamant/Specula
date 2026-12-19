@@ -613,3 +613,60 @@ fn body_plan_security_validation_and_schema_bounds() {
     assert_eq!(ex_model.open_edges, 0);
     assert_eq!(ex_model.rig.as_ref().expect("example rig").bones.len(), 21);
 }
+
+#[test]
+fn traced_harmonics_modulate_body_plan_watertight_and_reject_invalid() {
+    let base_text = wolf_plan_text();
+    let base_data = BodyPlanData::from_json_str(&base_text).expect("wolf base");
+    let base_built = planum_data::build_body(&base_data, Some(0)).expect("wolf base build");
+
+    // Inject traced symmetric harmonics on trunk sections and full harmonics on branch stations.
+    let mut mod_j = Json::parse(&base_text).expect("wolf json");
+    if let Some(Json::Arr(trunk)) = mod_j.get("trunk").cloned() {
+        let updated: Vec<Json> = trunk
+            .into_iter()
+            .map(|mut sec| {
+                sec.set(
+                    "harmonics",
+                    Json::arr([Json::from(1.0), Json::from(0.06), Json::from(-0.04), Json::from(0.03)]),
+                );
+                sec
+            })
+            .collect();
+        mod_j.set("trunk", Json::Arr(updated));
+    }
+    if let Some(Json::Arr(mut branches)) = mod_j.get("branches").cloned() {
+        if let Some(br0) = branches.first_mut() {
+            if let Some(Json::Arr(stations)) = br0.get("stations").cloned() {
+                let updated: Vec<Json> = stations
+                    .into_iter()
+                    .map(|mut st| {
+                        st.set(
+                            "harmonics",
+                            Json::obj([
+                                ("symmetric", Json::from(false)),
+                                ("coeffs", Json::arr([Json::from(1.0), Json::from(0.05), Json::from(-0.03)])),
+                            ]),
+                        );
+                        st
+                    })
+                    .collect();
+                br0.set("stations", Json::Arr(updated));
+            }
+        }
+        mod_j.set("branches", Json::Arr(branches));
+    }
+    let mod_data = BodyPlanData::from_json(&mod_j).expect("traced wolf plan");
+    let mod_built = planum_data::build_body(&mod_data, Some(0)).expect("traced wolf build");
+    let mod_mesh = mod_built.body.finalize(60.0, "fur");
+    assert_eq!(mod_mesh.open_edge_count(), 0, "harmonic-modulated body_plan must remain strictly watertight");
+    assert_ne!(base_built.body.positions, mod_built.body.positions, "harmonics must actually reshape geometry");
+
+    // Over-order harmonics (> MAX_HARMONICS) are refused cleanly with a structured error.
+    let mut bad_j = Json::parse(&base_text).expect("wolf json");
+    if let Some(Json::Arr(mut trunk)) = bad_j.get("trunk").cloned() {
+        trunk[0].set("harmonics", Json::arr((0..20).map(|_| Json::from(0.01))));
+        bad_j.set("trunk", Json::Arr(trunk));
+    }
+    assert!(BodyPlanData::from_json(&bad_j).is_err(), "over-order harmonics must be refused");
+}

@@ -125,6 +125,7 @@ pub mod style;
 pub mod terrain;
 pub mod texgraph;
 pub mod tree;
+pub mod vestigium;
 pub mod vestis;
 pub mod work;
 

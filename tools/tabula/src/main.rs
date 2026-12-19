@@ -15,6 +15,7 @@
 mod cli;
 mod fictio;
 mod forma_board;
+mod trace;
 
 const HELP: &str = "\
 tabula: the looking board of the form mend
@@ -38,6 +39,11 @@ tabula: the looking board of the form mend
   tabula crinis --head FILE.obj --points FILE.csv [--roots FILE.csv] [--frame ref|ours] [--credit TEXT] --out DIR
       Strands on a scalp (FORM_MEND_PILUS_VESTIGIUM P.11): the 9 strand measures (S1-S9) on a
       head cage and strand polylines, per-strand, per-cell and per-group tables.
+
+  tabula trace --ref SPEC [--ours SPEC] [--axis x|y|z | --chain ...] [--stations 32] [--order 8] [--out DIR]
+      Universal 3D cross-section & harmonic profile tracer: slices any GLB/OBJ/STL/USDA, exemplar,
+      recipe, or human body along a 3D spine into Fourier HarmonicProfiles, scores millimeter fit
+      & specula-sight silhouette IoU, and emits specula.trace.v1 JSON or Rust tables.
 ";
 
 fn main() {
@@ -49,6 +55,7 @@ fn main() {
         "articulus" => forma_board::articulus::main(args),
         "caput" => forma_board::caput::main(args),
         "crinis" => forma_board::crinis::main(args),
+        "trace" => trace::main(args),
         "" | "help" | "--help" | "-h" => {
             print!("{HELP}");
             0

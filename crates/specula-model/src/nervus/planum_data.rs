@@ -746,6 +746,8 @@ pub struct SectionDef {
     pub shoulder_flare: f64,
     /// Optional C11 upper-lateral gluteus / biceps femoris haunch fullness (`-0.5..=0.8`, default `0.0`).
     pub haunch_swell: f64,
+    /// Optional traced Fourier polar harmonic cross-section modulation (`rho(theta)` on `0..180°`).
+    pub harmonics: Option<crate::vestigium::HarmonicProfile>,
 }
 
 /// Optional openable mouth crease on the front of a trunk (splits lower columns onto `jaw_bone`).
@@ -785,6 +787,8 @@ pub struct BranchStation {
     pub ru_back: Option<f64>,
     /// Optional local `[du, dv]` muscle-belly center offset in the station's `(cur_u, cur_v)` plane.
     pub muscle_offset: [f64; 2],
+    /// Optional traced Fourier polar harmonic cross-section modulation (`rho(ang)` on `0..360°`).
+    pub harmonics: Option<crate::vestigium::HarmonicProfile>,
 }
 
 /// Optional distal digit extrusions (e.g. 4 toes on a `2x3` paw patch).
@@ -974,7 +978,9 @@ impl BodyPlanRigData {
                     let ry_dn = req_f64(sec, "ry_dn", &sp)?;
                     let ventral_keel = opt_f64(sec, "ventral_keel", 0.0, &sp)?.clamp(-0.5, 0.8);
                     let flank_tuck = opt_f64(sec, "flank_tuck", 0.0, &sp)?.clamp(-0.5, 0.8);
-                    let eff_ry_dn = section_eff_ry_dn(ry_dn, ventral_keel, flank_tuck);
+                    let harm_dn = opt_harmonics(sec, &sp, true)?
+                        .map_or(1.0, |h| h.eval_clamped(core::f64::consts::PI));
+                    let eff_ry_dn = section_eff_ry_dn(ry_dn, ventral_keel, flank_tuck) * harm_dn;
                     let group = sec.get("scale_group").and_then(Json::as_str).unwrap_or("body").to_owned();
                     trunk_probes.push((center, eff_ry_dn, group));
                 }
@@ -1139,7 +1145,12 @@ impl BodyPlanData {
             .trunk
             .iter()
             .map(|s| {
-                let eff = section_eff_ry_dn(s.ry_dn, s.ventral_keel.clamp(-0.5, 0.8), s.flank_tuck.clamp(-0.5, 0.8));
+                let harm_dn = s
+                    .harmonics
+                    .as_ref()
+                    .map_or(1.0, |h| h.eval_clamped(core::f64::consts::PI));
+                let eff = section_eff_ry_dn(s.ry_dn, s.ventral_keel.clamp(-0.5, 0.8), s.flank_tuck.clamp(-0.5, 0.8))
+                    * harm_dn;
                 (s.center, eff, s.scale_group.clone())
             })
             .collect();
@@ -1968,6 +1979,11 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                     x *= x_mod;
                 }
             }
+            if let Some(ref h) = sec.harmonics {
+                let rho = h.eval_clamped(az.to_radians());
+                x *= rho;
+                y = center[1] + (y - center[1]) * rho;
+            }
             (x, y)
         };
 
@@ -2487,7 +2503,8 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                     for &ang in &angs {
                         let (sa, ca) = (dmath::sin_f64(ang), dmath::cos_f64(ang));
                         let ru_eff = if ca >= 0.0 { ru_pos } else { ru_neg };
-                        let mut p = add(c_shifted, add(scale(cur_u, ru_eff * ca), scale(cur_v, rv * sa)));
+                        let rho = st.harmonics.as_ref().map_or(1.0, |h| h.eval_clamped(ang));
+                        let mut p = add(c_shifted, add(scale(cur_u, ru_eff * rho * ca), scale(cur_v, rv * rho * sa)));
                         let mut wv = w.clone();
                         if !placed_masses.is_empty() {
                             p = mass_push(&placed_masses, Some(&br.name), c_shifted, p, &mut wv);
@@ -3632,7 +3649,21 @@ fn section_def_from_json(j: &Json, path: &str) -> Result<SectionDef, PlanDataErr
         flank_tuck: opt_f64(j, "flank_tuck", 0.0, path)?,
         shoulder_flare: opt_f64(j, "shoulder_flare", 0.0, path)?,
         haunch_swell: opt_f64(j, "haunch_swell", 0.0, path)?,
+        harmonics: opt_harmonics(j, path, true)?,
     })
+}
+
+fn opt_harmonics(
+    j: &Json,
+    path: &str,
+    default_symmetric: bool,
+) -> Result<Option<crate::vestigium::HarmonicProfile>, PlanDataError> {
+    match j.get("harmonics") {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => crate::vestigium::HarmonicProfile::from_json(v, default_symmetric)
+            .map(Some)
+            .map_err(|msg| err(&format!("{path}.harmonics"), &msg)),
+    }
 }
 
 fn mouth_def_from_json(j: &Json, path: &str) -> Result<MouthDef, PlanDataError> {
@@ -3679,6 +3710,7 @@ fn branch_def_from_json(j: &Json, path: &str) -> Result<BranchDef, PlanDataError
             ru_front: opt_some_f64(sv, "ru_front", sp)?,
             ru_back: opt_some_f64(sv, "ru_back", sp)?,
             muscle_offset: opt_vec2(sv, "muscle_offset", [0.0, 0.0], sp)?,
+            harmonics: opt_harmonics(sv, sp, false)?,
         })
     })?;
     let digits = match j.get("digits") {
@@ -4301,9 +4333,12 @@ pub fn plan_inspect_data(data: &BodyPlanData, built: &BuiltPlanBody, posed_jaw_d
             let mut c = data.map_point(s.center, &s.scale_group);
             c[1] -= ground_shift;
             let gs = if s.scale_group == "head" || s.scale_group == "snout" { data.scale_val("head_scale") } else { 1.0 };
-            let rx = s.rx * sx_w * gs * (1.0 + 0.5 * s.shoulder_flare.max(0.0) + 0.5 * s.haunch_swell.max(0.0));
-            let ry_u = s.ry_up * sy_h * gs * (1.0 + s.dorsal_crest.clamp(-0.5, 0.8) + 0.12 * s.haunch_swell.clamp(0.0, 0.8));
-            let ry_d = section_eff_ry_dn(s.ry_dn, s.ventral_keel, s.flank_tuck) * sy_h * gs;
+            let h_lat = s.harmonics.as_ref().map_or(1.0, |h| h.eval_clamped(core::f64::consts::FRAC_PI_2));
+            let h_up = s.harmonics.as_ref().map_or(1.0, |h| h.eval_clamped(0.0));
+            let h_dn = s.harmonics.as_ref().map_or(1.0, |h| h.eval_clamped(core::f64::consts::PI));
+            let rx = s.rx * sx_w * gs * (1.0 + 0.5 * s.shoulder_flare.max(0.0) + 0.5 * s.haunch_swell.max(0.0)) * h_lat;
+            let ry_u = s.ry_up * sy_h * gs * (1.0 + s.dorsal_crest.clamp(-0.5, 0.8) + 0.12 * s.haunch_swell.clamp(0.0, 0.8)) * h_up;
+            let ry_d = section_eff_ry_dn(s.ry_dn, s.ventral_keel, s.flank_tuck) * sy_h * gs * h_dn;
             TrunkProbe { center: c, rx, y_top: c[1] + ry_u, y_bot: c[1] - ry_d, depth: ry_u + ry_d, group: s.scale_group.clone() }
         })
         .collect();

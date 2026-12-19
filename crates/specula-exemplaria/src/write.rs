@@ -222,6 +222,23 @@ impl BranchBuilder {
         self
     }
 
+    /// Attaches traced Fourier polar harmonic coefficients to the most recently added branch
+    /// station (`symmetric = true` -> `[a_0, a_1, ..., a_K]`; `false` -> `[a_0, a_1, b_1, ...]`).
+    pub fn with_harmonics(&mut self, symmetric: bool, coeffs: &[f64]) -> &mut Self {
+        if let Some(last) = self.stations.last_mut() {
+            if !coeffs.is_empty() {
+                last.set(
+                    "harmonics",
+                    Json::obj([
+                        ("symmetric", Json::from(symmetric)),
+                        ("coeffs", Json::arr(coeffs.iter().map(|&c| ratio(c)))),
+                    ]),
+                );
+            }
+        }
+        self
+    }
+
     /// Attaches distal digit extrusions (toes/claws) to the branch's terminal loop.
     pub fn digits(
         &mut self,
@@ -449,6 +466,17 @@ impl BodyPlanBuilder {
             o.push(("haunch_swell", ratio(contour.haunch_swell)));
         }
         self.trunk.push(Json::obj(o));
+        self
+    }
+
+    /// Attaches traced bilaterally symmetric Fourier polar harmonics (`[a_0, a_1, ..., a_K]`) to
+    /// the most recently added trunk cross-section station.
+    pub fn with_trunk_harmonics(&mut self, coeffs: &[f64]) -> &mut Self {
+        if let Some(last) = self.trunk.last_mut() {
+            if !coeffs.is_empty() {
+                last.set("harmonics", Json::arr(coeffs.iter().map(|&c| ratio(c))));
+            }
+        }
         self
     }
 

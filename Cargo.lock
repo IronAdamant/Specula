@@ -502,10 +502,14 @@ version = "0.3.0"
 name = "specula-tabula"
 version = "0.3.0"
 dependencies = [
+ "specula-asset-ir",
  "specula-core",
  "specula-corpus",
+ "specula-exemplaria",
  "specula-gltf",
+ "specula-interchange",
  "specula-model",
+ "specula-sight",
 ]
 
 [[package]]

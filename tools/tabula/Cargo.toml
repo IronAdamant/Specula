@@ -18,10 +18,14 @@ path = "src/main.rs"
 
 [dependencies]
 specula-core = { workspace = true }
-# (Our body built from the measured tables, a reference GLB read.)
+# (Our body built from the measured tables, a reference GLB/OBJ/STL/USDA read & diffed.)
 specula-corpus = { workspace = true }
 specula-model = { workspace = true }
 specula-gltf = { workspace = true }
+specula-asset-ir = { workspace = true }
+specula-interchange = { workspace = true }
+specula-sight = { workspace = true }
+specula-exemplaria = { workspace = true }
 
 [lints]
 workspace = true
