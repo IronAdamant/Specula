@@ -47,24 +47,49 @@ fn existing_project() -> Facts {
 #[test]
 fn the_orientation_stays_under_its_ceiling_on_a_huge_project() {
     let mut list = Vec::new();
-    let kinds = [FileKind::Recipe, FileKind::Glb, FileKind::Png, FileKind::Sound, FileKind::Music, FileKind::UiScreen, FileKind::Strings, FileKind::Timeline, FileKind::AnimSet, FileKind::Style, FileKind::Cargo];
+    let kinds = [
+        FileKind::Recipe,
+        FileKind::Glb,
+        FileKind::Png,
+        FileKind::Sound,
+        FileKind::Music,
+        FileKind::UiScreen,
+        FileKind::Strings,
+        FileKind::Timeline,
+        FileKind::AnimSet,
+        FileKind::Shader,
+        FileKind::Style,
+        FileKind::Story,
+        FileKind::Cargo,
+    ];
     for i in 0..2 * crate::project::MAX_FILES {
         let k = kinds[i % kinds.len()];
-        list.push((format!("assets/{}/{}/x{i}.json", "a_very_long_folder_name_that_goes_on_and_on".repeat(3), i % 1000), k));
+        let folder = if i % 14 == 13 {
+            "effects".to_owned()
+        } else {
+            format!("{}/{}", "a_very_long_folder_name_that_goes_on_and_on".repeat(3), i % 1000)
+        };
+        list.push((format!("assets/{folder}/x{i}.json"), k));
     }
     for i in 0..300 {
         list.push((format!("notes/n{i}.md"), FileKind::Note));
     }
     list.push(("game.json".into(), FileKind::Game));
     let f = facts(true, &list);
+    assert_eq!(f.assets.len(), LABELS.len(), "every asset label represented: {:?}", f.assets);
+    let exemplaria_count = format!("{} sample assets across {} plans", specula_exemplaria::library::ENTRIES.len(), specula_exemplaria::plans::PLANS.len());
     for said in ["", "Notes:", &library_line()] {
         let t = text(&f, said);
         assert!(t.len() <= MAX_BYTES, "{} bytes", t.len());
-        assert!(t.starts_with(HEADER) && t.contains("project_catalog") && t.contains("formae_list") && t.contains("tools_catalog"), "{t}");
+        assert!(t.starts_with(HEADER) && t.contains("project_catalog") && t.contains("tools_catalog"), "{t}");
+        if said != library_line() {
+            assert!(t.contains("formae_list") && t.contains("exemplar_list") && t.contains(&exemplaria_count), "{t}");
+        }
     }
     for f in [Facts::default(), new_project(), existing_project()] {
         let t = text(&f, "");
         assert!(t.len() <= MAX_BYTES && !t.contains("\n\n"), "{} bytes:\n{t}", t.len());
+        assert!(t.contains("formae_list") && t.contains("exemplar_list") && t.contains(&exemplaria_count), "{t}");
     }
     assert!(text(&existing_project(), "").contains("Its assets: 12 recipes, 1 images, 1 styles;"), "{}", text(&existing_project(), ""));
 }

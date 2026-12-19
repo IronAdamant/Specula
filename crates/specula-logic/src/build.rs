@@ -37,6 +37,7 @@ const HISTORY: usize = 16;
 const MAX_COMPILED: usize = 64;
 /// Lines of Cargo's stderr kept for a failed build (manifest errors and the like).
 const STDERR_TAIL: usize = 30;
+static TRACE: specula_core::trace::Subsystem = specula_core::trace::Subsystem::new("logic");
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BuildRequest {
@@ -79,6 +80,11 @@ pub struct BuildReport {
     /// With `build_path_too_long`: the file the linker could not open and its length in
     /// characters ([`unread_link_arguments`]).
     pub link_arguments: Option<(String, usize)>,
+    /// With `sdk_differs`: structured version and file mismatch details.
+    pub sdk_mismatch: Option<crate::sdk_source::SdkMismatch>,
+    /// When the Windows 259-character linker path fallback redirected Cargo's `--target-dir` to a
+    /// short deterministic folder under `std::env::temp_dir()`.
+    pub short_target_dir: Option<PathBuf>,
     /// The package's library target name.
     pub package: Option<String>,
     /// The built `cdylib` (not for `check`).
@@ -490,23 +496,39 @@ pub fn trusted_manifests(roots: &[PathBuf]) -> Vec<PathBuf> {
     out
 }
 
-/// Why the SDK under a build root is not one the engine trusts, when it has one that is not: the
-/// first differences, and the command that puts it right. `None` when the root has no SDK of its
-/// own (a module in the engine's own repository) or has the engine's.
-pub fn sdk_differs(root: &Path) -> Option<String> {
+/// Structured mismatch when the SDK under `root` is not one the engine trusts, or `None` when
+/// the root has no SDK of its own (a module in the engine's own repository) or has this engine's
+/// SDK.
+pub fn sdk_mismatch(root: &Path) -> Option<crate::sdk_source::SdkMismatch> {
     let manifests: Vec<PathBuf> = SDK_CRATES.iter().map(|c| root.join("crates").join(c).join("Cargo.toml")).filter(|m| m.is_file()).collect();
     let trusted = trusted_manifests(&[root.to_path_buf()]);
     if manifests.iter().all(|m| trusted.contains(&fix::canonical(m))) {
         return None;
     }
-    let differences = crate::sdk_source::differs(root);
-    let shown: Vec<&str> = differences.iter().take(6).map(String::as_str).collect();
-    let more = if differences.len() > shown.len() { format!(" and {} more", differences.len() - shown.len()) } else { String::new() };
+    Some(crate::sdk_source::SdkMismatch {
+        expected_version: crate::sdk_source::VERSION,
+        found_version: crate::sdk_source::installed_version(root),
+        differences: crate::sdk_source::differs(root),
+    })
+}
+
+/// Why the SDK under a build root is not one the engine trusts, when it has one that is not:
+/// version mismatch (if any), the first differences, and the command that puts it right. `None`
+/// when the root has no SDK of its own (a module in the engine's own repository) or has the
+/// engine's.
+pub fn sdk_differs(root: &Path) -> Option<String> {
+    let m = sdk_mismatch(root)?;
+    let shown: Vec<&str> = m.differences.iter().take(6).map(String::as_str).collect();
+    let more = if m.differences.len() > shown.len() { format!(" and {} more", m.differences.len() - shown.len()) } else { String::new() };
+    let version_note = match &m.found_version {
+        Some(found) if found != m.expected_version => format!("version mismatch: project has SDK {found}, engine expects {}; ", m.expected_version),
+        _ => String::new(),
+    };
     Some(format!(
-        "the SDK under {} is not this engine's ({}{more}). A module is built against the engine's own SDK, version {}: `specula sdk` writes it into the project (it replaces crates/specula-sdk and crates/specula-core, and touches nothing else)",
+        "the SDK under {} is not this engine's ({version_note}{}{more}). A module is built against the engine's own SDK, version {}: `specula sdk` writes it into the project (it replaces crates/specula-sdk and crates/specula-core, and touches nothing else)",
         root.join("crates").display(),
         shown.join("; "),
-        crate::sdk_source::VERSION
+        m.expected_version
     ))
 }
 
@@ -720,6 +742,62 @@ pub fn link_arguments_chars(target: &Path, package: &str) -> usize {
     target.to_string_lossy().encode_utf16().count() + below.iter().map(|part| part.encode_utf16().count()).sum::<usize>()
 }
 
+/// The package name from `dir/Cargo.toml`'s `[package]` table, falling back to the folder name.
+pub fn package_name(dir: &Path) -> String {
+    let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
+    let mut in_package = false;
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+        } else if let (true, Some(rest)) = (in_package, line.strip_prefix("name")) {
+            if let Some(name) = rest.trim_start().strip_prefix('=').map(|v| v.trim().trim_matches('"')) {
+                if !name.is_empty() {
+                    return name.to_owned();
+                }
+            }
+        }
+    }
+    dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "module".to_owned())
+}
+
+/// Deterministic short Cargo target root (`<temp_root>/sp/<hash12>`) used on Windows when a
+/// module's target directory would push rustc's `linker-arguments` file past [`LINKER_PATH_MAX`].
+pub fn short_temp_target(temp_root: &Path, canon_dir: &Path, basis: &Path) -> PathBuf {
+    let key = format!("{}\0{}", canon_dir.to_string_lossy(), basis.to_string_lossy());
+    let hash = specula_core::hash::hash_str(&key) & 0xffff_ffff_ffff;
+    fix::canonical(temp_root).join("sp").join(format!("{hash:012x}"))
+}
+
+/// Picks the effective Cargo `--target-dir` for `req`. When `limited` (Windows) and the effective
+/// target directory would place rustc's `linker-arguments` file past [`LINKER_PATH_MAX`], falls
+/// back to [`short_temp_target`] under `temp_root` if that short root fits within
+/// [`LINKER_PATH_MAX`]. Returns `(effective_target_dir, shortened_from)`. When even the short
+/// root would exceed [`LINKER_PATH_MAX`], leaves the target unchanged so Cargo reports a
+/// structured `build_path_too_long` diagnostic.
+pub fn resolve_target_dir(
+    req: &BuildRequest,
+    workspace: &Path,
+    package: &str,
+    temp_root: &Path,
+    env_target: Option<&Path>,
+    limited: bool,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let effective = req
+        .target_dir
+        .clone()
+        .or_else(|| env_target.map(Path::to_path_buf))
+        .unwrap_or_else(|| workspace.join("target"));
+    if !limited || link_arguments_chars(&effective, package) <= LINKER_PATH_MAX {
+        return (req.target_dir.clone(), None);
+    }
+    let short = short_temp_target(temp_root, &fix::canonical(&req.dir), &effective);
+    if link_arguments_chars(&short, package) <= LINKER_PATH_MAX {
+        (Some(short), Some(effective))
+    } else {
+        (req.target_dir.clone(), None)
+    }
+}
+
 /// A link that failed because the linker never read its arguments (found by M5's last audit:
 /// one live check failed in an output folder one character deeper than the audit before it).
 /// rustc hands a long list of linker arguments over in a file,
@@ -838,8 +916,20 @@ pub fn run_cargo(req: &BuildRequest) -> BuildReport {
     let start = Instant::now();
     let lock = LockGuard::take(&req.dir);
     if let Err((code, message)) = vet(req) {
+        let sdk_mismatch = (code == "sdk_differs")
+            .then(|| {
+                let dir = fix::canonical(&req.dir);
+                req.roots
+                    .iter()
+                    .map(|r| fix::canonical(r))
+                    .filter(|r| dir.starts_with(r))
+                    .max_by_key(|r| r.components().count())
+                    .and_then(|r| sdk_mismatch(&r))
+            })
+            .flatten();
         return BuildReport {
             error: Some((code, message)),
+            sdk_mismatch,
             command: format!("{} metadata --offline", cargo_program().display()),
             build_time: start.elapsed(),
             ..BuildReport::default()
@@ -923,7 +1013,34 @@ fn cargo_once(req: &BuildRequest) -> BuildReport {
     if req.release {
         args.push("--release".into());
     }
-    if let Some(t) = &req.target_dir {
+    let env_target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from);
+    let temp_root = std::env::temp_dir();
+    let (effective_target, shortened_from) = resolve_target_dir(
+        req,
+        &root,
+        &package_name(&req.dir),
+        &temp_root,
+        env_target.as_deref(),
+        cfg!(windows),
+    );
+    let short_target_dir = if let (Some(short), Some(orig)) = (&effective_target, &shortened_from) {
+        let module_s = req.dir.display().to_string();
+        let orig_s = orig.display().to_string();
+        let short_s = short.display().to_string();
+        specula_core::trace_event!(
+            &TRACE,
+            Info,
+            "logic.build_target_shortened",
+            module = module_s.as_str(),
+            original_target = orig_s.as_str(),
+            short_target = short_s.as_str(),
+            limit = LINKER_PATH_MAX as u64,
+        );
+        Some(short.clone())
+    } else {
+        None
+    };
+    if let Some(t) = &effective_target {
         args.push("--target-dir".into());
         args.push(t.to_string_lossy().into_owned());
     }
@@ -935,6 +1052,7 @@ fn cargo_once(req: &BuildRequest) -> BuildReport {
     }
     let program = cargo_program();
     let mut report = BuildReport {
+        short_target_dir,
         command: format!("{} {}", program.display(), args.join(" ")),
         root: root.clone(),
         ..BuildReport::default()
@@ -1496,6 +1614,143 @@ extern \"system\" { fn GetAsyncKeyState(k: i32) -> i16; }
         assert!(!trusted(&copied).contains(&manifests(&copied)[1]), "a file the engine's crate does not have");
         assert!(trusted(&copied).contains(&manifests(&copied)[0]), "the other crate is still a copy");
         assert!(sdk_differs(&copied).is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sdk_version_mismatch_is_reported_with_versions_and_fix() {
+        let base = std::env::temp_dir().join(format!("specula-sdk-ver-mismatch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        crate::sdk_source::write_into(&base).unwrap();
+        let mod_dir = base.join("modules").join("demo");
+        std::fs::create_dir_all(mod_dir.join("src")).unwrap();
+        std::fs::write(mod_dir.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        std::fs::write(mod_dir.join("src").join("lib.rs"), "pub fn ok() {}\n").unwrap();
+
+        let sdk_manifest = base.join("crates/specula-sdk/Cargo.toml");
+        let text = std::fs::read_to_string(&sdk_manifest).unwrap();
+        std::fs::write(
+            &sdk_manifest,
+            text.replace(&format!("version = \"{}\"", crate::sdk_source::VERSION), "version = \"0.0.1\""),
+        )
+        .unwrap();
+
+        let mut req = BuildRequest::new(&mod_dir);
+        req.roots = vec![base.clone()];
+        let report = run_cargo(&req);
+        assert!(!report.ok);
+        let (code, message) = report.error.as_ref().expect("sdk_differs error");
+        assert_eq!(*code, "sdk_differs");
+        assert!(message.contains("0.0.1") && message.contains(crate::sdk_source::VERSION) && message.contains("specula sdk"), "{message}");
+        let m = report.sdk_mismatch.as_ref().expect("structured sdk_mismatch");
+        assert_eq!(m.expected_version, crate::sdk_source::VERSION);
+        assert_eq!(m.found_version.as_deref(), Some("0.0.1"));
+        assert!(m.version_mismatch());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn deep_target_falls_back_to_short_temp_root_on_windows_only() {
+        let root = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+        let at = |parts: &[&str]| parts.iter().fold(root.clone(), |p, part| p.join(part));
+        let temp = at(&["tmp"]);
+        let module = at(&["proj", "modules", "gate"]);
+        let shallow_ws = at(&["proj"]);
+        let deep_ws = at(&[&"a".repeat(60), &"b".repeat(60), &"c".repeat(65)]);
+        assert!(deep_ws.to_string_lossy().len() > 180);
+
+        // Shallow workspace: no redirection.
+        let req_shallow = BuildRequest { target_dir: None, ..BuildRequest::new(&module) };
+        let (target, from) = resolve_target_dir(&req_shallow, &shallow_ws, "gate", &temp, None, true);
+        assert_eq!(target, None);
+        assert_eq!(from, None);
+
+        // Deep workspace on Windows (limited = true): redirects to <temp>/sp/<hash12>.
+        let req_deep = BuildRequest { target_dir: None, ..BuildRequest::new(&module) };
+        let (target, from) = resolve_target_dir(&req_deep, &deep_ws, "gate", &temp, None, true);
+        let short = target.expect("shortened target");
+        assert_eq!(from, Some(deep_ws.join("target")));
+        assert!(short.starts_with(temp.join("sp")), "{}", short.display());
+        let leaf = short.file_name().unwrap().to_string_lossy();
+        assert_eq!(leaf.len(), 12, "{leaf}");
+        assert!(leaf.bytes().all(|b| b.is_ascii_hexdigit()), "{leaf}");
+        assert!(link_arguments_chars(&short, "gate") <= LINKER_PATH_MAX);
+        // Deterministic across repeated calls, distinct for different modules.
+        assert_eq!(resolve_target_dir(&req_deep, &deep_ws, "gate", &temp, None, true).0, Some(short.clone()));
+        let other = BuildRequest { target_dir: None, ..BuildRequest::new(at(&["other", "modules", "gate"])) };
+        assert_ne!(resolve_target_dir(&other, &deep_ws, "gate", &temp, None, true).0, Some(short.clone()));
+
+        // Deep explicit target_dir on Windows: also redirects to short temp root.
+        let deep_cache = deep_ws.join(".specula-cache").join("modules").join("gate-01234567");
+        let req_cache = BuildRequest { target_dir: Some(deep_cache.clone()), ..BuildRequest::new(&module) };
+        let (target, from) = resolve_target_dir(&req_cache, &deep_ws, "gate", &temp, None, true);
+        assert!(target.as_ref().is_some_and(|t| t.starts_with(temp.join("sp")) && link_arguments_chars(t, "gate") <= LINKER_PATH_MAX));
+        assert_eq!(from, Some(deep_cache.clone()));
+
+        // Non-Windows parity (limited = false): never redirects.
+        let (target, from) = resolve_target_dir(&req_cache, &deep_ws, "gate", &temp, None, false);
+        assert_eq!(target, Some(deep_cache.clone()));
+        assert_eq!(from, None);
+
+        // If even temp_root is too deep (> 259 chars after /sp/<hash12>), do not redirect so
+        // Cargo surfaces `build_path_too_long`.
+        let impossible_temp = at(&[&"t".repeat(200)]);
+        let (target, from) = resolve_target_dir(&req_cache, &deep_ws, "gate", &impossible_temp, None, true);
+        assert_eq!(target, Some(deep_cache));
+        assert_eq!(from, None);
+    }
+
+    #[test]
+    fn a_module_in_a_deep_nested_folder_builds_via_short_temp_target() {
+        if std::process::Command::new(cargo_program()).arg("--version").output().map_or(true, |o| !o.status.success()) {
+            return;
+        }
+        let base = fix::canonical(&std::env::temp_dir()).join(format!("sp-deep-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // Build a nested project folder whose path exceeds 180 characters (so `<project>/target`
+        // + linker-arguments exceeds 259 chars on Windows) while staying under 260 for source files.
+        let mut project = base.clone();
+        let mut idx = 0usize;
+        while project.to_string_lossy().encode_utf16().count() < 185 {
+            project = project.join(format!("nested_dir_segment_{idx:02}_padding"));
+            idx += 1;
+        }
+        std::fs::create_dir_all(&project).unwrap();
+        assert!(project.to_string_lossy().encode_utf16().count() >= 185, "{}", project.display());
+        crate::sdk_source::write_into(&project).expect("write engine SDK");
+
+        let mod_dir = project.join("modules").join("deepmod");
+        std::fs::create_dir_all(mod_dir.join("src")).unwrap();
+        std::fs::write(
+            project.join("Cargo.toml"),
+            "[workspace]\nresolver = \"2\"\nmembers = [\"crates/specula-core\", \"crates/specula-sdk\", \"modules/deepmod\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            mod_dir.join("Cargo.toml"),
+            "[package]\nname = \"deepmod\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n\
+             [lib]\ncrate-type = [\"cdylib\"]\n\n\
+             [dependencies]\nspecula-sdk = { path = \"../../crates/specula-sdk\" }\n",
+        )
+        .unwrap();
+        std::fs::write(mod_dir.join("src").join("lib.rs"), "pub fn probe() -> u32 { 7 }\n").unwrap();
+
+        let deep_target = project.join(".specula-cache").join("modules").join("deepmod-01234567");
+        assert!(link_arguments_chars(&deep_target, "deepmod") > LINKER_PATH_MAX);
+        let mut req = BuildRequest::new(&mod_dir);
+        req.roots = vec![project.clone()];
+        req.target_dir = Some(deep_target);
+
+        let report = run_cargo(&req);
+        assert!(report.ok, "deep module build failed: {:?} {:?}", report.error, report.stderr_tail);
+        let lib = report.library.as_ref().expect("built cdylib");
+        assert!(lib.is_file(), "library missing at {}", lib.display());
+        if cfg!(windows) {
+            let short = report.short_target_dir.as_ref().expect("Windows deep build must use short_target_dir");
+            assert!(link_arguments_chars(short, "deepmod") <= LINKER_PATH_MAX);
+            assert!(fix::canonical(lib).starts_with(fix::canonical(short)), "{} not under {}", lib.display(), short.display());
+            let _ = std::fs::remove_dir_all(short);
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }

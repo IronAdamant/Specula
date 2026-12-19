@@ -1985,4 +1985,34 @@ mod tests {
         let gone = project_json(&p, &[], |_| false);
         assert!(gone.get("running").is_none() && gone.get("missing").and_then(Json::as_bool) == Some(true));
     }
+
+    #[test]
+    fn cli_new_full_and_tools_surface_shared_orientation_first() {
+        let dir = scratch("cli-orient");
+        let c = ctx(&dir);
+        let (code, j) = run(Cli::New { name: "gate_demo".into(), parent: None, bare: false }, &c);
+        assert_eq!(code, 0, "{j}");
+        let proj = dir.join("home").join(PROJECTS_FOLDER).join("gate_demo");
+        assert!(proj.join("crates/specula-sdk/Cargo.toml").is_file());
+        assert!(proj.join("crates/specula-core/Cargo.toml").is_file());
+        assert!(proj.join("assets/style.json").is_file());
+        assert!(specula_logic::sdk_source::is_the_engines(&proj));
+        let want = crate::orient::text(&crate::orient::Facts::of_folder(&proj), "");
+        assert!(want.len() <= crate::orient::MAX_BYTES);
+        assert!(want.contains("Game file: game.json") && want.contains("notes/brief.md and notes/how.md"));
+        assert!(want.contains("formae_list") && want.contains("exemplar_list") && want.contains("project_catalog") && want.contains("tools_catalog"));
+        assert_eq!(j.as_object().unwrap()[0], ("orientation".to_owned(), Json::from(want.as_str())));
+
+        // `specula tools` (no filter) puts the handshake orientation first; filtered omits it.
+        let instructions = format!("{want}\n\n{}", crate::tools::INSTRUCTIONS);
+        let sample_tools = vec![
+            Json::obj([("name", Json::from("world_list")), ("description", Json::from("List entities"))]),
+            Json::obj([("name", Json::from("logic_build")), ("description", Json::from("Build a module"))]),
+        ];
+        let unfiltered = first(orientation_of(&instructions), tools_answer(7471, &sample_tools, None));
+        assert_eq!(unfiltered.as_object().unwrap()[0], ("orientation".to_owned(), Json::from(want.as_str())));
+        let filtered = tools_answer(7471, &sample_tools, Some("logic"));
+        assert!(filtered.get("orientation").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

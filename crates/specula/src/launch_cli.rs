@@ -337,12 +337,13 @@ struct Flags {
     parent: Option<PathBuf>,
     last: bool,
     bare: bool,
+    with_sdk: bool,
     as_is: bool,
     rest: Vec<String>,
 }
 
 fn flags(words: &[String], allowed: &[&str]) -> Result<Flags, String> {
-    let mut f = Flags { front: false, port: None, project: None, as_name: None, role: None, parent: None, last: false, bare: false, as_is: false, rest: Vec::new() };
+    let mut f = Flags { front: false, port: None, project: None, as_name: None, role: None, parent: None, last: false, bare: false, with_sdk: false, as_is: false, rest: Vec::new() };
     let mut i = 0;
     while i < words.len() {
         let w = words[i].as_str();
@@ -361,6 +362,11 @@ fn flags(words: &[String], allowed: &[&str]) -> Result<Flags, String> {
         }
         if w == "--bare" {
             f.bare = true;
+            i += 1;
+            continue;
+        }
+        if w == "--with-sdk" {
+            f.with_sdk = true;
             i += 1;
             continue;
         }
@@ -451,8 +457,11 @@ pub fn parse(args: &[String]) -> Result<Option<Cli>, String> {
             Cli::Stop { target: target(&f) }
         }
         "new" => {
-            let f = flags(rest, &["--in", "--bare"])?;
+            let f = flags(rest, &["--in", "--bare", "--with-sdk"])?;
             exactly(&f, 1, "one word: the new project's name")?;
+            if f.bare && f.with_sdk {
+                return Err("give '--bare' or '--with-sdk', not both (a new project includes the SDK by default; use 'specula sdk FOLDER' on a bare project)".to_owned());
+            }
             if !crate::launch_list::valid_name(&f.rest[0]) {
                 return Err(format!("'{}' is not a project name: 1..{} characters, none of / \\ : * ? \" < > |", f.rest[0], crate::launch_list::MAX_NAME_CHARS));
             }
@@ -1107,8 +1116,10 @@ mod tests {
         assert!(p("stop crypt").unwrap_err().contains("no words"));
         assert!(p("list --port 1").unwrap_err().contains("not a flag of this command"));
         assert_eq!(p("new crypt"), Ok(Some(Cli::New { name: "crypt".into(), parent: None, bare: false })));
+        assert_eq!(p("new crypt --with-sdk"), Ok(Some(Cli::New { name: "crypt".into(), parent: None, bare: false })));
         assert_eq!(p("new crypt --in D:/games"), Ok(Some(Cli::New { name: "crypt".into(), parent: Some(PathBuf::from("D:/games")), bare: false })));
         assert_eq!(p("new crypt --bare"), Ok(Some(Cli::New { name: "crypt".into(), parent: None, bare: true })));
+        assert!(p("new crypt --bare --with-sdk").unwrap_err().contains("not both"));
         // Play is open, in front, with the project's code run: said once, however it is written.
         let run = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
         assert_eq!(p("play crypt"), Ok(Some(Cli::Open { which: Which::Word("crypt".into()), front: true, engine_args: run(&["--run"]) })));

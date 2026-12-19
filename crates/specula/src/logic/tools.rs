@@ -793,6 +793,13 @@ fn report_json(r: &BuildReport, req: &BuildRequest, detailed: bool) -> Json {
             error.set("chars", Json::from(*chars));
             error.set("limit", Json::from(specula_logic::build::LINKER_PATH_MAX));
         }
+        // `sdk_differs`: structured SDK version compatibility details and fix command.
+        if let Some(m) = &r.sdk_mismatch {
+            error.set("expected_version", Json::from(m.expected_version));
+            error.set("found_version", m.found_version.as_deref().map_or(Json::Null, Json::from));
+            error.set("fix", Json::from("specula sdk"));
+            error.set("differences", Json::arr(m.differences.iter().take(6).map(|d| Json::from(d.as_str()))));
+        }
         f.push(("error", error));
         if r.diagnostics.is_empty() && !r.stderr_tail.is_empty() {
             f.push(("stderr_tail", Json::arr(r.stderr_tail.iter().map(|l| Json::from(l.as_str())))));
@@ -931,11 +938,29 @@ fn build_expecting_in(root_dir: &Path, to_engine: &Sender<Request>, session: &Se
     let mut out = report_json(&report, &req, detailed);
     // Said, not hidden: where the build went when it could not go under the project's cache.
     if let (true, Some(t)) = (moved, &req.target_dir) {
+        let module_s = req.dir.display().to_string();
+        let target_s = t.display().to_string();
+        specula_core::trace_event!(
+            &crate::trace_sink::LOGIC,
+            Info,
+            "logic.build_target_shortened",
+            module = module_s.as_str(),
+            short_target = target_s.as_str(),
+            limit = specula_logic::build::LINKER_PATH_MAX as u64,
+        );
         out.set(
             "build_dir",
             Json::obj([
                 ("path", Json::from(t.display().to_string())),
                 ("why", Json::from("under this project's cache the linker's argument file would be past the 259 characters the Rust toolchain's linker opens on Windows, so the build is kept in the engine's short folder for this user (counted by disk_status, cleared by disk_prune); --cache DIR in a short folder keeps it with the project")),
+            ]),
+        );
+    } else if let Some(short) = &report.short_target_dir {
+        out.set(
+            "build_dir",
+            Json::obj([
+                ("path", Json::from(short.display().to_string())),
+                ("why", Json::from("the module target path would push rustc's linker-arguments file past the 259-character Windows linker limit, so Cargo built into a short deterministic folder under the system temp directory")),
             ]),
         );
     }
@@ -1556,5 +1581,87 @@ mod stale_tests {
 
         let _ = std::fs::remove_dir_all(&expected_target);
         let _ = std::fs::remove_dir_all(&project);
+    }
+
+    #[test]
+    fn sdk_mismatch_is_answered_with_structured_versions_and_fix() {
+        let req = BuildRequest::new("no-such-module");
+        let report = BuildReport {
+            error: Some(("sdk_differs", "version mismatch".into())),
+            sdk_mismatch: Some(specula_logic::sdk_source::SdkMismatch {
+                expected_version: specula_logic::sdk_source::VERSION,
+                found_version: Some("0.0.1".into()),
+                differences: vec!["crates/specula-sdk/Cargo.toml: not the engine's text".into()],
+            }),
+            ..BuildReport::default()
+        };
+        let error = report_json(&report, &req, false).get("error").cloned().unwrap();
+        assert_eq!(error.get("code").and_then(Json::as_str), Some("sdk_differs"));
+        assert_eq!(error.get("expected_version").and_then(Json::as_str), Some(specula_logic::sdk_source::VERSION));
+        assert_eq!(error.get("found_version").and_then(Json::as_str), Some("0.0.1"));
+        assert_eq!(error.get("fix").and_then(Json::as_str), Some("specula sdk"));
+        assert_eq!(error.get("differences").and_then(Json::as_array).map(<[Json]>::len), Some(1));
+    }
+
+    /// Deep nested project path (>180 chars on Windows): `logic_build` compiles and links cleanly
+    /// without hitting the 259-char linker-arguments limit.
+    #[test]
+    fn deep_nested_project_builds_cleanly_via_logic_build() {
+        if std::process::Command::new(specula_logic::build::cargo_program()).arg("--version").output().map_or(true, |o| !o.status.success()) {
+            return;
+        }
+        let base = specula_logic::fix::canonical(&std::env::temp_dir()).join(format!("sp-logic-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut project = base.clone();
+        let mut idx = 0usize;
+        while project.to_string_lossy().encode_utf16().count() < 185 {
+            project = project.join(format!("deep_project_segment_{idx:02}_pad"));
+            idx += 1;
+        }
+        std::fs::create_dir_all(&project).unwrap();
+        assert!(project.to_string_lossy().encode_utf16().count() >= 185);
+        specula_logic::sdk_source::write_into(&project).expect("write engine SDK");
+
+        let mod_dir = project.join("modules").join("deep_probe");
+        std::fs::create_dir_all(mod_dir.join("src")).unwrap();
+        std::fs::write(
+            project.join("Cargo.toml"),
+            "[workspace]\nresolver = \"2\"\nmembers = [\"crates/specula-core\", \"crates/specula-sdk\", \"modules/deep_probe\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            mod_dir.join("Cargo.toml"),
+            "[package]\nname = \"deep_probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n\
+             [lib]\ncrate-type = [\"cdylib\"]\n\n\
+             [dependencies]\nspecula-sdk = { path = \"../../crates/specula-sdk\" }\n",
+        )
+        .unwrap();
+        std::fs::write(mod_dir.join("src").join("lib.rs"), "pub fn probe() -> u32 { 99 }\n").unwrap();
+
+        let (tx, rx) = mpsc::channel::<Request>();
+        let responder = std::thread::spawn(move || {
+            if let Ok(req) = rx.recv() {
+                req.reply.send(ToolOutput::text("{}"));
+            }
+        });
+        let session = SessionInfo { id: "test-owner".into(), client_name: "test".into(), client_version: "0".into(), protocol_version: "2025-03-26".into(), ..Default::default() };
+        let args = Json::obj([("path", Json::from("modules/deep_probe")), ("reload", Json::Bool(false))]);
+        let out = build_expecting_in(&project, &tx, &session, &args, None);
+        drop(tx);
+        responder.join().unwrap();
+
+        let text = out.content.iter().find_map(|c| match c {
+            specula_protocol::Content::Text(t) => Some(t.as_str()),
+            _ => None,
+        }).unwrap_or("");
+        assert!(!out.is_error, "logic_build failed on deep project: {text}");
+        let answer = Json::parse(text).expect("valid JSON answer");
+        assert_eq!(answer.get("ok").and_then(Json::as_bool), Some(true), "{answer}");
+        let lib = PathBuf::from(answer.get("library").and_then(Json::as_str).expect("built library"));
+        assert!(lib.is_file(), "library missing: {}", lib.display());
+        if let Some((expected_target, _)) = module_target(&mod_dir) {
+            let _ = std::fs::remove_dir_all(&expected_target);
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

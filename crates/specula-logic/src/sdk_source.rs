@@ -196,6 +196,50 @@ pub fn manifests(project: &Path) -> [PathBuf; 2] {
     FOLDERS.map(|dir| project.join(dir).join("Cargo.toml"))
 }
 
+/// Structured details when a project's SDK copy does not match this engine's SDK.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdkMismatch {
+    pub expected_version: &'static str,
+    pub found_version: Option<String>,
+    pub differences: Vec<String>,
+}
+
+impl SdkMismatch {
+    /// Whether the installed SDK manifest carries a version different from this engine's.
+    pub fn version_mismatch(&self) -> bool {
+        self.found_version.as_deref() != Some(self.expected_version)
+    }
+}
+
+/// Extracts `version = "..."` from a Cargo manifest's `[package]` table.
+fn manifest_version(text: &str) -> Option<String> {
+    let mut in_package = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+        } else if let (true, Some(rest)) = (in_package, line.strip_prefix("version")) {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix('=') {
+                let val = val.trim();
+                if let Some(quoted) = val.strip_prefix('"').and_then(|s| s.split('"').next()) {
+                    if !quoted.is_empty() {
+                        return Some(quoted.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The version stamped in the project's SDK manifest (`crates/specula-sdk/Cargo.toml`, falling
+/// back to `crates/specula-core/Cargo.toml`), or `None` when no literal version is present.
+pub fn installed_version(project: &Path) -> Option<String> {
+    manifests(project)
+        .into_iter()
+        .find_map(|m| std::fs::read_to_string(m).ok().and_then(|t| manifest_version(&t)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +334,26 @@ mod tests {
             assert!(!manifest.contains("workspace"), "a project's own workspace need not define the engine's keys");
         }
         assert!(FILES.iter().all(|f| !f.text.is_empty() && !f.path.contains('\\')));
+    }
+
+    #[test]
+    fn installed_version_reads_manifest_stamp_and_detects_mismatch() {
+        let dir = scratch("ver");
+        assert_eq!(installed_version(&dir), None);
+        write_into(&dir).unwrap();
+        assert_eq!(installed_version(&dir).as_deref(), Some(VERSION));
+        let manifest = dir.join("crates/specula-sdk/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replace(&format!("version = \"{VERSION}\""), "version = \"0.0.1\"")).unwrap();
+        assert_eq!(installed_version(&dir).as_deref(), Some("0.0.1"));
+        let mismatch = SdkMismatch {
+            expected_version: VERSION,
+            found_version: installed_version(&dir),
+            differences: differs(&dir),
+        };
+        assert!(mismatch.version_mismatch());
+        assert!(!mismatch.differences.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The SDK as written builds on its own, and its tests pass, with nothing of the engine's

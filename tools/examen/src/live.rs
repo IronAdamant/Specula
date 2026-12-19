@@ -43,15 +43,19 @@ const SPAN: u64 = 8;
 
 /// The deepest file a check makes below `--out`: the one rustc hands a module's linker its
 /// arguments in, in project_check's project (the names' lengths are what matter; the layout is
-/// Cargo's since Rust 1.100, the deeper of the two).
+/// Cargo's since Rust 1.100, the deeper of the two). While `specula_logic::build::resolve_target_dir`
+/// automatically redirects deep module builds into a short deterministic temp root on Windows,
+/// keeping `--out` itself below this threshold ensures source/cache paths under `--out` stay well
+/// inside Windows `MAX_PATH` as well.
 const DEEPEST_BELOW_OUT: &str = r"\project_check\20261115-132118\ws\.specula-cache\modules\ambulo-8c5d3caf\debug\build\ambulo\0123456789abcdef\out\rustcXXXXXX\linker-arguments";
 /// What the Rust toolchain's linker opens on Windows (`specula_logic::build::LINKER_PATH_MAX`).
 const LINKER_PATH_MAX: usize = 259;
 
-/// By how many characters `out` is too deep for the checks' module builds (0: it is not).
+/// By how many UTF-16 code units `out` is too deep for the checks' module builds (0: it is not),
+/// matching Windows `MAX_PATH` and `specula_logic::build::link_arguments_chars`.
 fn too_deep(out: &str, windows: bool) -> usize {
     if windows {
-        (out.chars().count() + DEEPEST_BELOW_OUT.chars().count()).saturating_sub(LINKER_PATH_MAX)
+        (out.encode_utf16().count() + DEEPEST_BELOW_OUT.encode_utf16().count()).saturating_sub(LINKER_PATH_MAX)
     } else {
         0
     }
@@ -248,9 +252,11 @@ mod tests {
 
     #[test]
     fn an_output_folder_too_deep_for_a_modules_link_is_refused() {
-        assert_eq!(DEEPEST_BELOW_OUT.chars().count(), 141);
+        assert_eq!(DEEPEST_BELOW_OUT.encode_utf16().count(), 141);
         assert_eq!(too_deep(&"x".repeat(118), true), 0, "the audits that passed");
         assert_eq!(too_deep(&"x".repeat(119), true), 1, "the audit whose project_check failed at its link");
+        // Non-BMP characters occupy 2 UTF-16 code units on Windows.
+        assert_eq!(too_deep(&format!("{}\u{1F600}", "x".repeat(117)), true), 1, "UTF-16 surrogate pair counts as 2");
         assert_eq!(too_deep(&"x".repeat(400), false), 0, "no such limit off Windows");
     }
 
