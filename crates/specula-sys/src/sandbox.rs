@@ -596,12 +596,23 @@ mod windows {
     }
 
     pub(super) fn grant_sid_rx(path: &Path, sid_str: &str) -> Result<(), SandboxError> {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
         let a = api()?;
         let meta = std::fs::symlink_metadata(path).map_err(|e| SandboxError {
             code: "acl_failed",
             message: format!("cannot stat {} before granting {sid_str} RX: {e}", path.display()),
             os_code: e.raw_os_error().map(|c| c as u32),
         })?;
+        // Refuse symlinks/junctions/reparse points because SE_FILE_OBJECT follows links on DACL writes.
+        if meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+            return Err(SandboxError {
+                code: "acl_symlink",
+                message: format!("refusing to grant {sid_str} RX ACL on symlink/reparse point {}", path.display()),
+                os_code: None,
+            });
+        }
         let sid_guard = string_to_sid(a, sid_str)?;
         let mut path_w = wide(&path.display().to_string());
         let mut old_dacl: *mut c_void = std::ptr::null_mut();

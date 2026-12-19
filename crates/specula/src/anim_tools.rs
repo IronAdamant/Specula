@@ -1839,6 +1839,12 @@ impl Engine {
         };
         let ent = self.world.get(id).expect("resolved").clone();
         let path = self.world.path_of(id);
+        let world_scopes = self.swarm.world_scopes_of_key(w.session.unwrap_or(w.name)).to_vec();
+        if !world_scopes.is_empty() {
+            if let Err(e) = crate::authority::require_world_scope(&world_scopes, &path, "anim_interact_clear") {
+                return world_error(&e);
+            }
+        }
 
         let before_n = ent.interactions.len();
         let had_socket = ent.parent_socket.is_some();
@@ -2464,5 +2470,65 @@ mod tests {
             "anim_interact",
             &Json::parse(r#"{"path":"/zone_a/hero","kind":"gaze","target_entity":"/zone_a/npc","target_landmark":"head.eyes_mid"}"#).unwrap()
         ).is_ok());
+
+        // Finding #8 (engine-side oracle check): numeric-ID `anim_interact_clear` on an
+        // out-of-scope entity must fail with scope refusal BEFORE the empty-change fast path.
+        assert!(crate::authority::require_world_scope(&["/zone_a".into()], "/secret_boss", "anim_interact_clear").is_err());
+        if specula_gpu::is_available() {
+            if let Ok(gpu) = specula_gpu::Gpu::new(&specula_gpu::GpuOptions {
+                validation: specula_gpu::Validation::Auto,
+                ..Default::default()
+            }) {
+                let dir = std::env::temp_dir().join(format!("specula-anim-scope-clear-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let mut engine = Engine::new(gpu, &dir.join("captures"), crate::models::Library::new(&dir, None)).expect("engine");
+                let mut s_auth = specula_protocol::SessionInfo { id: "s_scoped_clear".into(), ..Default::default() };
+                s_auth.auth.world_scopes = vec!["/zone_a".into()];
+                engine.swarm.sync_session_auth(&s_auth);
+                let _ = engine.swarm.hello(&s_auth, "scout".into(), "builder".into(), None, &[]);
+                let secret_id = engine
+                    .world
+                    .commit(
+                        &mut engine.swarm,
+                        0,
+                        crate::Writer::new("setup", None),
+                        crate::Kind::Spawn,
+                        crate::write_policy::Rule::World,
+                        |wd| {
+                            wd.spawn(
+                                crate::world::SpawnSpec {
+                                    name: Some("secret_boss".into()),
+                                    ..crate::world::SpawnSpec::new(crate::world::Shape::Cube)
+                                },
+                                "setup",
+                            )
+                            .map(|e| e.id)
+                        },
+                    )
+                    .unwrap()
+                    .0;
+                let out = engine.anim_interact_clear(
+                    &crate::world::EntityKey::Id(secret_id),
+                    Some("gaze"),
+                    None,
+                    false,
+                    None,
+                    crate::Writer::new("scout", Some(&s_auth.id)),
+                    1,
+                );
+                assert!(out.is_error, "scoped anim_interact_clear by numeric ID must be refused: {out:?}");
+                let msg = out
+                    .content
+                    .iter()
+                    .find_map(|c| match c {
+                        specula_protocol::Content::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                assert!(!msg.contains("\"version\""), "must not leak out-of-scope entity metadata: {msg}");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
     }
 }

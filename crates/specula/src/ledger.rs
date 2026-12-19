@@ -389,12 +389,6 @@ impl LedgerEntry {
             ("has_png", Json::Bool(self.has_png)),
             ("png_bytes", Json::from(self.png_bytes)),
         ];
-        if let Some(pb) = &self.pinned_by {
-            f.push(("pinned_by", Json::from(pb.as_str())));
-        }
-        if let Some(pa) = self.pinned_authority {
-            f.push(("pinned_authority", Json::from(pa.name())));
-        }
         if let Some(u) = &self.updated_by {
             f.push(("updated_by", Json::from(u.as_str())));
         }
@@ -492,12 +486,6 @@ impl LedgerEntry {
             ("has_png", Json::Bool(self.has_png)),
             ("png_bytes", Json::from(self.png_bytes)),
         ];
-        if let Some(pb) = &self.pinned_by {
-            f.push(("pinned_by", Json::from(pb.as_str())));
-        }
-        if let Some(pa) = self.pinned_authority {
-            f.push(("pinned_authority", Json::from(pa.name())));
-        }
         if let Some(u) = &self.updated_by {
             f.push(("updated_by", Json::from(u.as_str())));
         }
@@ -980,14 +968,10 @@ impl LedgerStore {
         let mut entry = self.load_entry(id)?;
 
         let want_pinned = args.get("pinned").and_then(Json::as_bool);
-        let mutates_meta = args.get("tags").is_some()
-            || args.get("add_tags").is_some()
-            || args.get("remove_tags").is_some()
-            || args.get("note").is_some();
 
-        // Protect pinned entries from being unpinned or tampered with by lower-authority or
-        // unrelated plain agents.
-        if entry.pinned && (want_pinned == Some(false) || mutates_meta) {
+        // Protect pinned entries from being hijacked (`pinned: true`), unpinned (`pinned: false`),
+        // or tampered with by lower-authority or unrelated plain agents.
+        if entry.pinned {
             let pinner = entry.pinned_by.as_deref().unwrap_or(entry.by.as_str());
             let pinner_auth = entry.pinned_authority.unwrap_or(Authority::Agent);
             let same_pinner = pinner == by && authority >= pinner_auth;
@@ -2373,10 +2357,17 @@ mod tests {
             .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(false))]), "owner_2", Authority::Owner)
             .unwrap();
 
-        // Agent A pins look_00001 -> Agent B cannot unpin, Lead CAN unpin.
+        // Agent A pins look_00001 -> Agent B cannot hijack (`pinned: true`) or unpin (`pinned: false`); Lead CAN unpin.
         store
             .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(true))]), "agent_a", Authority::Agent)
             .unwrap();
+        assert_eq!(
+            store
+                .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(true))]), "agent_b", Authority::Agent)
+                .unwrap_err()
+                .code,
+            "authority_required"
+        );
         assert_eq!(
             store
                 .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(false))]), "agent_b", Authority::Agent)
@@ -2386,6 +2377,40 @@ mod tests {
         );
         store
             .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(false))]), "lead_1", Authority::Lead)
+            .unwrap();
+
+        // Owner pins look_00001 -> neither plain agent `mallory` (via 2-step pinned:true -> pinned:false)
+        // nor `lead_1` can hijack or unpin; also verify JSON carries no duplicate `pinned_by`/`pinned_authority` keys.
+        store
+            .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(true))]), "owner_1", Authority::Owner)
+            .unwrap();
+        for (caller, auth, want) in [
+            ("mallory", Authority::Agent, true),
+            ("mallory", Authority::Agent, false),
+            ("lead_1", Authority::Lead, true),
+            ("lead_1", Authority::Lead, false),
+        ] {
+            assert_eq!(
+                store
+                    .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(want))]), caller, auth)
+                    .unwrap_err()
+                    .code,
+                "authority_required",
+                "expected authority_required for {caller} ({auth:?}) pinned={want}"
+            );
+        }
+        let disk_json = std::fs::read_to_string(store.entry_json_path("look_00001")).unwrap();
+        assert_eq!(disk_json.matches("\"pinned_by\"").count(), 1, "no duplicate pinned_by in entry JSON");
+        assert_eq!(disk_json.matches("\"pinned_authority\"").count(), 1, "no duplicate pinned_authority in entry JSON");
+        let meta_str = store
+            .ledger_get(&Json::obj([("id", Json::from("look_00001"))]), None, None, false)
+            .unwrap()
+            .metadata
+            .to_string();
+        assert_eq!(meta_str.matches("\"pinned_by\"").count(), 1, "no duplicate pinned_by in metadata JSON");
+        assert_eq!(meta_str.matches("\"pinned_authority\"").count(), 1, "no duplicate pinned_authority in metadata JSON");
+        store
+            .ledger_pin(&Json::obj([("id", Json::from("look_00001")), ("pinned", Json::Bool(false))]), "owner_1", Authority::Owner)
             .unwrap();
 
         // Oversized weights / picks maps (> 32 keys) are rejected by ledger_mix.

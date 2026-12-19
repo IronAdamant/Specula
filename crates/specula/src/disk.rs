@@ -1821,8 +1821,10 @@ fn strip_lexical_prefix(abs: &Path, root: &Path) -> Option<PathBuf> {
         return Some(PathBuf::new());
     }
     let prefix = format!("{r}/");
-    if a.len() > prefix.len() && eq(&a[..prefix.len()], &prefix) {
-        return Some(PathBuf::from(&a[prefix.len()..]));
+    if let (Some(head), Some(tail)) = (a.get(..prefix.len()), a.get(prefix.len()..)) {
+        if !tail.is_empty() && eq(head, &prefix) {
+            return Some(PathBuf::from(tail));
+        }
     }
     None
 }
@@ -2617,6 +2619,12 @@ mod tests {
         let trav = root.join("entries").join("..").join("..").join("escape.json");
         let terr = book.write_atomic(Category::LookLedger, "ledger", &trav, b"{}", Need::Agent).unwrap_err();
         assert_eq!(terr.code, "path_not_allowed");
+
+        // Multibyte UTF-8 paths whose characters straddle `prefix.len()` never panic in `strip_lexical_prefix`.
+        assert!(strip_lexical_prefix(Path::new("/éééééééééééé/x.json"), Path::new("/root/dir")).is_none());
+        let utf8_out = base.join("éééééééééééé").join("escape.json");
+        let uerr = book.write_atomic(Category::LookLedger, "ledger", &utf8_out, b"{}", Need::Agent).unwrap_err();
+        assert_eq!(uerr.code, "path_not_allowed");
 
         let _ = std::fs::remove_dir_all(&base);
     }
