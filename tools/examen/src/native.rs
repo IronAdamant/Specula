@@ -27,6 +27,8 @@ mod anim_graph;
 mod audio;
 mod authority;
 mod balance;
+mod budget;
+mod desync;
 mod determinism;
 mod disk;
 mod eddraw;
@@ -56,14 +58,24 @@ mod model_stress;
 mod module_reload;
 mod nav;
 mod nav_sepulcra;
+mod perf_profile;
 mod physics;
 mod procgen;
+mod project;
+mod recipe_stall;
 mod review;
 mod roundtrip;
 mod save;
 mod search;
+mod sepulcra_lex;
+mod sepulcra_play;
+mod sepulcra_ragdoll;
+mod shadow_rebind;
 mod sight;
+mod size_prewarm;
 mod sprite;
+mod stream;
+mod studio;
 mod terrain;
 mod text;
 mod timeline;
@@ -344,6 +356,66 @@ pub const CHECKS: &[Check] = &[
         name: "nav_sepulcra_check",
         about: "Sepulcra navigation mesh: play_map parsing, gorge fissure lane paths, pilgrim arrival, inline captures and clean shutdown",
         run: nav_sepulcra::nav_sepulcra_check,
+    },
+    Check {
+        name: "engine_budget_check",
+        about: "strict-budget harness: 20k entities and files, schema-max fuzzing and largest valid heavy-tool calls with --known-ok stall accounting (docs/design/WORKERS.md)",
+        run: budget::budget_check,
+    },
+    Check {
+        name: "desync_replay_check",
+        about: "lockstep desync check: identical twin runs match and a perturbed tick diverges on the exact next tick and component via desync_trace/desync_compare",
+        run: desync::desync_check,
+    },
+    Check {
+        name: "perf_profiles_check",
+        about: "profiling tools live: perf.toml budgets, perf_zones tree, perf_memory heap, perf_capture JSON/Chrome traces and profiler overhead check",
+        run: perf_profile::perf_profile_check,
+    },
+    Check {
+        name: "project_tools_check",
+        about: "project data tools live on a scratch Sepulcra copy: optimistic conflict rebase, claims, journal, undo and hot reload (docs/design/PROJECT_DATA.md)",
+        run: project::project_check,
+    },
+    Check {
+        name: "recipe_build_stall_check",
+        about: "windowed Sepulcra recipe-write stall check: 4 concurrent builders editing graveyard props plus studio sheets with zero frame/engine stalls",
+        run: recipe_stall::recipe_stall_check,
+    },
+    Check {
+        name: "sepulcra_lex_check",
+        about: "Sepulcra rules rebuilt in Lex over lex_* tools: slab import, validated item-by-item edits and matching simulation hashes (docs/design/LEX.md)",
+        run: sepulcra_lex::sepulcra_lex_check,
+    },
+    Check {
+        name: "sepulcra_play_check",
+        about: "full windowed Sepulcra playthrough over MCP: centre build order, time_control pacing, wave/HUD captures, perf_frame and creature animation checks",
+        run: sepulcra_play::sepulcra_play_check,
+    },
+    Check {
+        name: "sepulcra_ragdoll_check",
+        about: "Sepulcra shambler ragdoll death live: filmstrip capture and ragdoll_info motion checks against style.toml",
+        run: sepulcra_ragdoll::sepulcra_ragdoll_check,
+    },
+    Check {
+        name: "shadow_atlas_rebind_check",
+        about: "shadow-map rebind check: captures with their own shadow stage (anim_filmstrip) must not trigger GPU idle waits or stall the window",
+        run: shadow_rebind::shadow_rebind_check,
+    },
+    Check {
+        name: "window_size_prewarm_check",
+        about: "new-size capture prewarm: first sight_frame at unseen sizes slices render-graph image setup without stalling the engine thread (docs/design/WORKERS.md)",
+        run: size_prewarm::size_prewarm_check,
+    },
+    Check {
+        name: "asset_stream_check",
+        about: "async streaming and HLOD live: graveyard world loading budgets, stream_fly pacing, eviction/residency and zero validation errors (docs/design/STREAMING.md)",
+        run: stream::stream_check,
+    },
+    Check {
+        name: "asset_studio_check",
+        about: "asset studio live: Sepulcra style_check/studio_check over props and creatures, exemptions, contact sheets, line-ups and distinctness matrix (docs/design/ASSET_STUDIO.md)",
+        run: studio::studio_check,
     },
 ];
 
@@ -1212,6 +1284,23 @@ mod tests {
             "nav_sepulcra_check",
         ] {
             assert!(find(name).is_some(), "missing Batch 6 native check {name}");
+        }
+        // Batch 7 checks are all registered and addressable by `find`.
+        for name in [
+            "engine_budget_check",
+            "desync_replay_check",
+            "perf_profiles_check",
+            "project_tools_check",
+            "recipe_build_stall_check",
+            "sepulcra_lex_check",
+            "sepulcra_play_check",
+            "sepulcra_ragdoll_check",
+            "shadow_atlas_rebind_check",
+            "window_size_prewarm_check",
+            "asset_stream_check",
+            "asset_studio_check",
+        ] {
+            assert!(find(name).is_some(), "missing Batch 7 native check {name}");
         }
     }
 }

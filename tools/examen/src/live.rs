@@ -124,6 +124,20 @@ const NOT_CHECKS: &[&str] = &[
     "model_stress.py",
     "module_reload.py",
     "nav_sepulcra.py",
+    // Ported (M6 part 12 batch 7, 2026-12-19): native Rust checks run in `tools/examen/src/native/`.
+    // These files stay on disk until the final retirement batch removes all `.py` files and doc refs.
+    "budget_check.py",
+    "desync_check.py",
+    "perf_profile_check.py",
+    "project_check.py",
+    "recipe_stall_check.py",
+    "sepulcra_lex_tools.py",
+    "sepulcra_play.py",
+    "sepulcra_ragdoll.py",
+    "shadow_rebind_check.py",
+    "size_prewarm_check.py",
+    "stream_check.py",
+    "studio_check.py",
 ];
 
 /// What a check needs beyond its defaults (each list is one run of the script). `{port}` is the
@@ -132,10 +146,6 @@ const NOT_CHECKS: &[&str] = &[
 /// ports.
 const RUNS: &[(&str, &[&[&str]])] = &[
     ("evals.py", &[&["--check"], &["--reference", "--workers", "3", "--lead-port", "{port}", "--pool", "{port1}-{port3}"]]),
-    // (Its own header: "The milestone audit runs --known-ok": the stalls a later lane owns,
-    // each within its listed peak, are named and do not fail the audit.)
-    ("budget_check.py", &[&["--known-ok"]]),
-    ("desync_check.py", &[&["--ports", "{port}", "{port1}"]]),
     // (Three workers, not its eight: each leases two ports, one to record and one to verify,
     // and the check's own eight are its lead's and seven for the pool. Its dated results go to
     // the audit's folder, not into perf/playtests.)
@@ -143,7 +153,7 @@ const RUNS: &[(&str, &[&[&str]])] = &[
     ("balance_playtests.py", &[&["--lead-port", "{port}", "--pool", "{port1}-{port3}"]]),
 ];
 /// Checks whose `--out` is one JSON file, not a folder.
-const OUT_IS_A_FILE: &[&str] = &["balance_check.py", "desync_check.py"];
+const OUT_IS_A_FILE: &[&str] = &["balance_check.py"];
 /// The flags a check names its ports with.
 const PORT_FLAGS: &[&str] = &["--port", "--ports", "--lead-port"];
 /// Unit tests of the scripts themselves, run first.
@@ -513,9 +523,9 @@ mod tests {
         let none = runs_of("b_check.py", "", 7728, out);
         assert!(none[0].needs_ports && none[0].args.is_empty());
         // A check whose --out is one file.
-        let file = runs_of("desync_check.py", "\"--ports\" \"--out\"", 7736, Path::new("/audit/desync_check"));
-        assert_eq!(file[0].args[..3], ["--ports", "7736", "7737"]);
-        assert!(file[0].args[4].ends_with("desync_check.json"), "{:?}", file[0].args);
+        let file = runs_of("balance_check.py", "\"--port\" \"--out\"", 7736, Path::new("/audit/balance_check"));
+        assert_eq!(file[0].args[..2], ["--port", "7736"]);
+        assert!(file[0].args[3].ends_with("balance_check.json"), "{:?}", file[0].args);
         // Two runs: the first is offline and is told nothing; the second names its own ports.
         let evals = runs_of("evals.py", "\"--port\" \"--out\"", 7744, Path::new("/audit/evals"));
         assert_eq!(evals[0].args, ["--check"]);
@@ -540,7 +550,7 @@ mod tests {
         let native = crate::native::CHECKS.len();
         let scripted = &all[..all.len() - native];
         // Floor lowered as scripts are ported to native Rust checks in `tools/examen/src/native/`.
-        assert!(scripted.len() >= 21 && scripted.windows(2).skip(1).all(|w| w[0] < w[1]), "{} scripts, sorted", scripted.len());
+        assert!(scripted.len() >= 9 && scripted.windows(2).skip(1).all(|w| w[0] < w[1]), "{} scripts, sorted", scripted.len());
         assert_eq!(all[all.len() - native..], crate::native::CHECKS.iter().map(|c| c.name.to_owned()).collect::<Vec<_>>());
         let own = super::plan(&scripts, &all, &all[all.len() - native..], 7720, Path::new("/a")).unwrap();
         assert!(own.len() == native && own.iter().all(|p| p.args.is_empty() && !p.needs_ports && p.port >= 7720 + SPAN * scripted.len() as u64), "{own:?}");
@@ -604,6 +614,23 @@ mod tests {
             "model_stress.py",
             "module_reload.py",
             "nav_sepulcra.py",
+        ] {
+            assert!(!all.iter().any(|n| n == retired), "{retired} should be in NOT_CHECKS, not scripted");
+        }
+        // None of the Batch 7 ported scripts remain in the scripted list.
+        for retired in [
+            "budget_check.py",
+            "desync_check.py",
+            "perf_profile_check.py",
+            "project_check.py",
+            "recipe_stall_check.py",
+            "sepulcra_lex_tools.py",
+            "sepulcra_play.py",
+            "sepulcra_ragdoll.py",
+            "shadow_rebind_check.py",
+            "size_prewarm_check.py",
+            "stream_check.py",
+            "studio_check.py",
         ] {
             assert!(!all.iter().any(|n| n == retired), "{retired} should be in NOT_CHECKS, not scripted");
         }
