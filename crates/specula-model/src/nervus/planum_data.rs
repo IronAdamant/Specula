@@ -1640,7 +1640,7 @@ impl BuiltPlanBody {
         mesh.tangents.extend_from_slice(&extras.tangents);
         mesh.indices.extend(extras.indices.iter().map(|&i| i + base_v));
         if !extras.indices.is_empty() {
-            mesh.parts.push(Part { material: "eyes".into(), first_index: first_i, index_count: extras.indices.len() as u32 });
+            mesh.parts.push(Part { material: "eyes".into(), first_index: first_i, index_count: extras.indices.len() as u32, zone_bit: None });
         }
         mesh
     }
@@ -3588,7 +3588,7 @@ fn finalize_skinned(
         out.tangents.push([tx[0], tx[1], tx[2], w]);
     }
     if !out.indices.is_empty() {
-        out.parts.push(Part { material: material.into(), first_index: 0, index_count: out.indices.len() as u32 });
+        out.parts.push(Part { material: material.into(), first_index: 0, index_count: out.indices.len() as u32, zone_bit: None });
     }
     out
 }

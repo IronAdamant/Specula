@@ -407,7 +407,7 @@ impl BuiltHead {
         skin.tangents.extend_from_slice(&eyes.tangents);
         skin.indices.extend(eyes.indices.iter().map(|&i| i + base_v));
         if !eyes.indices.is_empty() {
-            skin.parts.push(Part { material: "eyes".into(), first_index: first_i, index_count: eyes.indices.len() as u32 });
+            skin.parts.push(Part { material: "eyes".into(), first_index: first_i, index_count: eyes.indices.len() as u32, zone_bit: None });
         }
         skin
     }
@@ -1625,7 +1625,7 @@ fn finalize_skinned(
     }
     out.tangents = compute_tangents(&out.positions, &out.normals, &out.uvs, &out.indices);
     if !out.indices.is_empty() {
-        out.parts.push(Part { material: material.into(), first_index: 0, index_count: out.indices.len() as u32 });
+        out.parts.push(Part { material: material.into(), first_index: 0, index_count: out.indices.len() as u32, zone_bit: None });
     }
     out
 }

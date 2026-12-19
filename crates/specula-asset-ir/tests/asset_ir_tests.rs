@@ -48,8 +48,8 @@ fn unit_cube_mesh() -> MeshData {
         colors,
         indices,
         parts: vec![
-            Part { material: "hull_metal".to_owned(), first_index: 0, index_count: 18 },
-            Part { material: "visor_glass".to_owned(), first_index: 18, index_count: 18 },
+            Part { material: "hull_metal".to_owned(), first_index: 0, index_count: 18, zone_bit: None },
+            Part { material: "visor_glass".to_owned(), first_index: 18, index_count: 18, zone_bit: None },
         ],
         joints,
         weights,

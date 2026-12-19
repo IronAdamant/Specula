@@ -97,6 +97,26 @@ impl CapsuleCollider {
         }
         out
     }
+
+    /// Auto-derives anatomical head, neck, chest, and spine/pelvis capsule colliders for a
+    /// quadruped or general creature [`Skeleton`].
+    pub fn quadruped_default(skel: &Skeleton) -> Vec<CapsuleCollider> {
+        let mut out = Vec::new();
+        for (name, r_mul, r_lo, r_hi) in [
+            ("head", 0.30, 0.05, 0.24),
+            ("neck", 0.34, 0.05, 0.26),
+            ("chest", 0.52, 0.08, 0.40),
+            ("spine", 0.46, 0.07, 0.36),
+            ("pelvis", 0.48, 0.07, 0.38),
+        ] {
+            if let Some(b) = skel.find(name) {
+                let d = math3::sub(skel.tails[b], skel.heads[b]);
+                let l = math3::length(d).max(0.05);
+                out.push(CapsuleCollider::new(Some(b), [0.0; 3], d, (l * r_mul).clamp(r_lo, r_hi)));
+            }
+        }
+        out
+    }
 }
 
 /// Closest point on segment `a..=b` to `p`.
@@ -211,7 +231,30 @@ impl WindField {
     }
 }
 
-/// Configuration for one secondary hair/fur guide bone chain (`root -> ... -> tip`).
+/// How a secondary chain's endpoints are constrained during simulation.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SecondaryAnchor {
+    /// Standard single-root hanging chain (hair, fur, cape, skirt, hanging belt strap).
+    /// Particle `0` is pinned to the chain's root bone parent; particles `1..=N` swing freely.
+    #[default]
+    RootOnly,
+    /// Two-endpoint pinned catenary/PBD chain (e.g. horse reins connecting `bridle.bit_l/r`
+    /// to a rider's posed hands).
+    ///
+    /// Particle `0` is pinned to `start_world` (or the root bone's world position when `None`) and
+    /// terminal particle `N` is pinned to `end_world`, while interior particles `1..N` settle under
+    /// gravity, wind, and symmetric bidirectional PBD distance constraints.
+    TwoPoint {
+        /// Optional world-space override for particle `0` (`None` tracks the root bone's world head).
+        start_world: Option<V3>,
+        /// World-space target for the terminal tip particle `N`.
+        end_world: V3,
+        /// Rest-length slack multiplier (`>= 1.0`; `1.0` uses the exact sum of rest bone lengths).
+        slack_scale: f32,
+    },
+}
+
+/// Configuration for one secondary hair/fur/garment guide bone chain (`root -> ... -> tip`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SecondaryChainConfig {
     /// Ordered chain bone indices in the [`Skeleton`], each the direct child of the previous.
@@ -239,6 +282,8 @@ pub struct SecondaryChainConfig {
     pub margin_m: f32,
     /// PBD distance + collider projection iterations per fixed step (default `3`).
     pub iterations: usize,
+    /// Endpoint constraint mode (`RootOnly` by default, or `TwoPoint` for catenary reins).
+    pub anchor: SecondaryAnchor,
 }
 
 impl SecondaryChainConfig {
@@ -257,6 +302,7 @@ impl SecondaryChainConfig {
             max_bend_deg: 75.0,
             margin_m: DEFAULT_MARGIN_M,
             iterations: DEFAULT_ITERATIONS,
+            anchor: SecondaryAnchor::RootOnly,
         }
     }
 
@@ -283,6 +329,108 @@ impl SecondaryChainConfig {
             max_bend_deg: 55.0,
             ..Self::dry_hair(bones)
         }
+    }
+
+    /// Light woven linen garment cloth (supple drape, lively wind response).
+    pub fn linen(bones: Vec<usize>) -> Self {
+        Self {
+            youngs_modulus_gpa: 1.40,
+            wetness: 0.0,
+            friction: 0.20,
+            stiffness: 0.14,
+            damping: 0.16,
+            drag: 0.65,
+            max_bend_deg: 82.0,
+            margin_m: 0.006,
+            iterations: 4,
+            ..Self::dry_hair(bones)
+        }
+    }
+
+    /// Heavy wool garment cloth (denser drape, stronger damping, calmer sway in wind).
+    pub fn heavy_wool(bones: Vec<usize>) -> Self {
+        Self {
+            youngs_modulus_gpa: 2.20,
+            wetness: 0.0,
+            friction: 0.25,
+            stiffness: 0.26,
+            damping: 0.28,
+            drag: 0.30,
+            max_bend_deg: 62.0,
+            margin_m: 0.007,
+            iterations: 4,
+            ..Self::dry_hair(bones)
+        }
+    }
+
+    /// Stiff tanned leather straps, tassets, and belt tails (low wind deflection, high damping).
+    pub fn leather(bones: Vec<usize>) -> Self {
+        Self {
+            youngs_modulus_gpa: 3.40,
+            wetness: 0.0,
+            friction: 0.25,
+            stiffness: 0.45,
+            damping: 0.34,
+            drag: 0.12,
+            max_bend_deg: 42.0,
+            margin_m: 0.006,
+            iterations: 4,
+            ..Self::dry_hair(bones)
+        }
+    }
+
+    /// Flowing cloak / cape panels (dramatic billowing in wind with generous shoulder clearance).
+    pub fn cape(bones: Vec<usize>) -> Self {
+        Self {
+            youngs_modulus_gpa: 1.80,
+            wetness: 0.0,
+            friction: 0.21,
+            stiffness: 0.18,
+            damping: 0.18,
+            drag: 0.55,
+            max_bend_deg: 78.0,
+            margin_m: 0.008,
+            iterations: 4,
+            ..Self::dry_hair(bones)
+        }
+    }
+
+    /// Two-endpoint pinned leather rein chain connecting `bridle.bit_l/r` to a rider's hand.
+    pub fn rein(bones: Vec<usize>, end_world: V3) -> Self {
+        Self {
+            youngs_modulus_gpa: 3.10,
+            wetness: 0.0,
+            friction: 0.22,
+            stiffness: 0.02,
+            damping: 0.26,
+            drag: 0.10,
+            max_bend_deg: 175.0,
+            margin_m: 0.005,
+            iterations: 6,
+            anchor: SecondaryAnchor::TwoPoint { start_world: None, end_world, slack_scale: 1.0 },
+            ..Self::dry_hair(bones)
+        }
+    }
+
+    /// Instantiates a named hair, fur, or cloth/leather preset (`dry_hair`, `wet_hair`, `fur`,
+    /// `linen`, `heavy_wool`, `leather`, `cape`).
+    pub fn from_preset(preset: &str, bones: Vec<usize>) -> Option<Self> {
+        match preset {
+            "dry_hair" | "hair" => Some(Self::dry_hair(bones)),
+            "wet_hair" => Some(Self::wet_hair(bones)),
+            "fur" => Some(Self::fur(bones)),
+            "linen" => Some(Self::linen(bones)),
+            "heavy_wool" => Some(Self::heavy_wool(bones)),
+            "leather" => Some(Self::leather(bones)),
+            "cape" => Some(Self::cape(bones)),
+            _ => None,
+        }
+    }
+
+    /// Sets the endpoint anchor mode on this chain config.
+    pub fn with_anchor(mut self, anchor: SecondaryAnchor) -> Self {
+        self.anchor = anchor;
+        self
     }
 
     /// Effective Young's modulus (GPa) after accounting for `wetness` (Wortmann 2022 ~2.2× dry/wet ratio).
@@ -455,6 +603,40 @@ impl SecondaryChainSolver {
         &mut self.colliders
     }
 
+    /// Updates the endpoint constraint mode of `chain_idx` in place (e.g. live moving rider hand
+    /// targets for `SecondaryAnchor::TwoPoint` horse reins). Returns `false` if out of range.
+    pub fn set_chain_anchor(&mut self, chain_idx: usize, anchor: SecondaryAnchor) -> bool {
+        let Some(chain) = self.chains.get_mut(chain_idx) else {
+            return false;
+        };
+        chain.cfg.anchor = anchor;
+        true
+    }
+
+    /// Returns the active [`SecondaryAnchor`] for `chain_idx`.
+    pub fn chain_anchor(&self, chain_idx: usize) -> Option<SecondaryAnchor> {
+        self.chains.get(chain_idx).map(|c| c.cfg.anchor)
+    }
+
+    /// Deterministic fixed-step pre-roll from rest/current base `pose`: resets all chains and
+    /// advances `substeps` fixed steps of `dt` seconds (e.g. `N = 24` at `dt = 1/60 s` on
+    /// random-access timeline jumps like `anim_filmstrip` or captures) so the settled output is
+    /// bit-identical regardless of prior frame history.
+    pub fn pre_roll(
+        &mut self,
+        skel: &Skeleton,
+        pose: &mut Pose,
+        world_xform: Affine,
+        wind: &WindField,
+        substeps: usize,
+        dt: f32,
+    ) {
+        self.reset(skel, pose, world_xform);
+        for _ in 0..substeps {
+            self.step(skel, pose, world_xform, wind, dt);
+        }
+    }
+
     /// Resets all chains cleanly to `pose` at `world_xform` (zero velocity, deterministic replay).
     pub fn reset(&mut self, skel: &Skeleton, pose: &Pose, world_xform: Affine) {
         self.time_s = 0.0;
@@ -465,6 +647,11 @@ impl SecondaryChainSolver {
         skel.model_space(pose, &mut self.model_buf);
         self.world_buf.clear();
         self.world_buf.extend(self.model_buf.iter().map(|m| compose(&world_xform, m)));
+        let entity_scale = ((math3::length(world_xform.cols[0])
+            + math3::length(world_xform.cols[1])
+            + math3::length(world_xform.cols[2]))
+            / 3.0)
+            .clamp(1e-4, 1e4);
         for chain in &mut self.chains {
             let root_bone = chain.cfg.bones[0];
             if root_bone >= skel.len() || chain.cfg.bones.iter().any(|&b| b >= skel.len()) {
@@ -475,11 +662,23 @@ impl SecondaryChainSolver {
                 .unwrap_or(world_xform);
             for (j, &rp) in chain.rest_pts_parent.iter().enumerate() {
                 let w = parent_xf.apply_point(rp);
-                chain.pos[j] = w;
-                chain.prev[j] = w;
-                chain.prev_target[j] = w;
                 chain.targets[j] = w;
             }
+            match chain.cfg.anchor {
+                SecondaryAnchor::RootOnly => {
+                    chain.pos.clone_from(&chain.targets);
+                }
+                SecondaryAnchor::TwoPoint { start_world, end_world, slack_scale } => {
+                    let p0 = start_world.map_or(chain.targets[0], |s| finite_v3(s, chain.targets[0]));
+                    let p1 = finite_v3(end_world, *chain.targets.last().unwrap_or(&p0));
+                    let total_len: f32 = chain.rest_lens.iter().sum::<f32>()
+                        * entity_scale
+                        * finite_or(slack_scale, 1.0).clamp(1.0, 4.0);
+                    init_two_point_catenary(&mut chain.pos, &chain.rest_lens, p0, p1, total_len, chain.cfg.gravity);
+                }
+            }
+            chain.prev.clone_from(&chain.pos);
+            chain.prev_target.clone_from(&chain.targets);
             chain.initialized = true;
         }
     }
@@ -549,102 +748,190 @@ impl SecondaryChainSolver {
             let drag_k = (drag_coeff / eff_mass) * dt;
             let drag_blend = drag_k / (1.0 + drag_k);
             let dt2 = dt * dt;
-
-            // Verlet integration with parent inertia, gravity, B6b stiffness/friction, and implicit wind drag.
-            chain.pos[0] = chain.targets[0];
-            chain.prev[0] = chain.targets[0];
-            for j in 1..n {
-                let u = j as f32 / (n - 1).max(1) as f32;
-                let k_stiff = finite_or(chain.cfg.stiffness * e_ratio / (1.0 + 0.65 * u), 0.25).clamp(0.0, 0.92);
-                let target_delta = math3::sub(chain.targets[j], chain.prev_target[j]);
-                let raw_v = math3::sub(chain.pos[j], chain.prev[j]);
-                // Scale parent inertia: inertia=1 gives pure physical lag; inertia=0 follows rigidly.
-                let carried_v = math3::add(math3::scale(raw_v, inertia), math3::scale(target_delta, 1.0 - inertia));
-                let v = math3::scale(carried_v, 1.0 - damp);
-                let vel_ms = math3::scale(v, 1.0 / dt);
-                let w_vel = wind.sample(chain.pos[j], wind_time_s);
-                let vel_after_drag = math3::add(vel_ms, math3::scale(math3::sub(w_vel, vel_ms), drag_blend));
-                chain.prev[j] = chain.pos[j];
-                let next = math3::add(
-                    math3::add(chain.pos[j], math3::scale(vel_after_drag, dt)),
-                    math3::scale(grav, dt2),
-                );
-                chain.pos[j] = math3::add(next, math3::scale(math3::sub(chain.targets[j], next), k_stiff));
-            }
-            chain.prev_target.clone_from(&chain.targets);
-
-            // Deterministic bounded PBD passes: segment length + bend limit + capsule collision projection.
             let iters = chain.cfg.iterations.clamp(1, MAX_ITERS);
-            for _ in 0..iters {
-                chain.pos[0] = chain.targets[0];
-                for j in 1..n {
-                    let seg_len = chain.rest_lens[j - 1] * entity_scale;
-                    let d = math3::sub(chain.pos[j], chain.pos[j - 1]);
-                    let len = math3::length(d);
-                    let mut dir = if len > 1e-6 {
-                        math3::scale(d, 1.0 / len)
-                    } else {
-                        crate::math::qrot(parent_rot, chain.rest_dirs_parent[j - 1])
-                    };
-                    // Soft angular cone clamp against the bone's rest direction in parent space.
-                    let rest_dir_w = math3::normalize(crate::math::qrot(parent_rot, chain.rest_dirs_parent[j - 1]));
-                    let dot = math3::dot(dir, rest_dir_w);
-                    if dot < cos_max_bend {
-                        let perp = math3::sub(dir, math3::scale(rest_dir_w, dot));
-                        let plen = math3::length(perp);
-                        let sin_max = (1.0 - cos_max_bend * cos_max_bend).max(0.0).sqrt();
-                        let t_dir = if plen > 1e-6 {
-                            math3::scale(perp, 1.0 / plen)
-                        } else {
-                            math3::normalize(math3::perpendicular(rest_dir_w))
-                        };
-                        dir = math3::normalize(math3::add(
-                            math3::scale(rest_dir_w, cos_max_bend),
-                            math3::scale(t_dir, sin_max),
-                        ));
+
+            match chain.cfg.anchor {
+                SecondaryAnchor::RootOnly => {
+                    // Verlet integration with parent inertia, gravity, B6b stiffness/friction, and implicit wind drag.
+                    chain.pos[0] = chain.targets[0];
+                    chain.prev[0] = chain.targets[0];
+                    for j in 1..n {
+                        let u = j as f32 / (n - 1).max(1) as f32;
+                        let k_stiff = finite_or(chain.cfg.stiffness * e_ratio / (1.0 + 0.65 * u), 0.25).clamp(0.0, 0.92);
+                        let target_delta = math3::sub(chain.targets[j], chain.prev_target[j]);
+                        let raw_v = math3::sub(chain.pos[j], chain.prev[j]);
+                        // Scale parent inertia: inertia=1 gives pure physical lag; inertia=0 follows rigidly.
+                        let carried_v = math3::add(math3::scale(raw_v, inertia), math3::scale(target_delta, 1.0 - inertia));
+                        let v = math3::scale(carried_v, 1.0 - damp);
+                        let vel_ms = math3::scale(v, 1.0 / dt);
+                        let w_vel = wind.sample(chain.pos[j], wind_time_s);
+                        let vel_after_drag = math3::add(vel_ms, math3::scale(math3::sub(w_vel, vel_ms), drag_blend));
+                        chain.prev[j] = chain.pos[j];
+                        let next = math3::add(
+                            math3::add(chain.pos[j], math3::scale(vel_after_drag, dt)),
+                            math3::scale(grav, dt2),
+                        );
+                        chain.pos[j] = math3::add(next, math3::scale(math3::sub(chain.targets[j], next), k_stiff));
                     }
-                    let mut p = math3::add(chain.pos[j - 1], math3::scale(dir, seg_len));
-                    // Capsule collision projection on particle and segment midpoint (2 sweeps resolve
-                    // overlapping head/neck/chest/shoulder capsules cleanly).
-                    for sweep in 0..2 {
-                        for &(ca, cb, cr) in &self.world_colliders {
-                            p = project_outside_capsule(p, ca, cb, cr, margin_w);
-                            if sweep == 0 {
-                                let mid = math3::scale(math3::add(chain.pos[j - 1], p), 0.5);
-                                if capsule_signed_dist(mid, ca, cb, cr + margin_w * 0.5) < 0.0 {
-                                    let pushed_mid = project_outside_capsule(mid, ca, cb, cr, margin_w * 0.5);
-                                    let shift = math3::sub(pushed_mid, mid);
-                                    p = math3::add(p, math3::scale(shift, 1.6));
-                                    p = project_outside_capsule(p, ca, cb, cr, margin_w);
-                                }
+                    chain.prev_target.clone_from(&chain.targets);
+
+                    // Deterministic bounded PBD passes: segment length + bend limit + capsule collision projection.
+                    for _ in 0..iters {
+                        chain.pos[0] = chain.targets[0];
+                        for j in 1..n {
+                            let seg_len = chain.rest_lens[j - 1] * entity_scale;
+                            let d = math3::sub(chain.pos[j], chain.pos[j - 1]);
+                            let len = math3::length(d);
+                            let mut dir = if len > 1e-6 {
+                                math3::scale(d, 1.0 / len)
+                            } else {
+                                crate::math::qrot(parent_rot, chain.rest_dirs_parent[j - 1])
+                            };
+                            // Soft angular cone clamp against the bone's rest direction in parent space.
+                            let rest_dir_w = math3::normalize(crate::math::qrot(parent_rot, chain.rest_dirs_parent[j - 1]));
+                            let dot = math3::dot(dir, rest_dir_w);
+                            if dot < cos_max_bend {
+                                let perp = math3::sub(dir, math3::scale(rest_dir_w, dot));
+                                let plen = math3::length(perp);
+                                let sin_max = (1.0 - cos_max_bend * cos_max_bend).max(0.0).sqrt();
+                                let t_dir = if plen > 1e-6 {
+                                    math3::scale(perp, 1.0 / plen)
+                                } else {
+                                    math3::normalize(math3::perpendicular(rest_dir_w))
+                                };
+                                dir = math3::normalize(math3::add(
+                                    math3::scale(rest_dir_w, cos_max_bend),
+                                    math3::scale(t_dir, sin_max),
+                                ));
                             }
-                        }
-                    }
-                    // Preserve exact bone length while staying clear of colliders (so FK rotation
-                    // reproduces the resolved particle without re-entering a capsule).
-                    let d_post = math3::sub(p, chain.pos[j - 1]);
-                    let l_post = math3::length(d_post);
-                    if l_post > 1e-6 {
-                        p = math3::add(chain.pos[j - 1], math3::scale(d_post, seg_len / l_post));
-                        for _ in 0..2 {
-                            let mut moved = false;
-                            for &(ca, cb, cr) in &self.world_colliders {
-                                if capsule_signed_dist(p, ca, cb, cr + margin_w) < 0.0 {
-                                    let pushed = project_outside_capsule(p, ca, cb, cr, margin_w);
-                                    let dp = math3::sub(pushed, chain.pos[j - 1]);
-                                    let lp = math3::length(dp);
-                                    if lp > 1e-6 {
-                                        p = math3::add(chain.pos[j - 1], math3::scale(dp, seg_len / lp));
-                                        moved = true;
+                            let mut p = math3::add(chain.pos[j - 1], math3::scale(dir, seg_len));
+                            // Capsule collision projection on particle and segment midpoint (2 sweeps resolve
+                            // overlapping head/neck/chest/shoulder capsules cleanly).
+                            for sweep in 0..2 {
+                                for &(ca, cb, cr) in &self.world_colliders {
+                                    p = project_outside_capsule(p, ca, cb, cr, margin_w);
+                                    if sweep == 0 {
+                                        let mid = math3::scale(math3::add(chain.pos[j - 1], p), 0.5);
+                                        if capsule_signed_dist(mid, ca, cb, cr + margin_w * 0.5) < 0.0 {
+                                            let pushed_mid = project_outside_capsule(mid, ca, cb, cr, margin_w * 0.5);
+                                            let shift = math3::sub(pushed_mid, mid);
+                                            p = math3::add(p, math3::scale(shift, 1.6));
+                                            p = project_outside_capsule(p, ca, cb, cr, margin_w);
+                                        }
                                     }
                                 }
                             }
-                            if !moved {
-                                break;
+                            // Preserve exact bone length while staying clear of colliders (so FK rotation
+                            // reproduces the resolved particle without re-entering a capsule).
+                            let d_post = math3::sub(p, chain.pos[j - 1]);
+                            let l_post = math3::length(d_post);
+                            if l_post > 1e-6 {
+                                p = math3::add(chain.pos[j - 1], math3::scale(d_post, seg_len / l_post));
+                                for _ in 0..2 {
+                                    let mut moved = false;
+                                    for &(ca, cb, cr) in &self.world_colliders {
+                                        if capsule_signed_dist(p, ca, cb, cr + margin_w) < 0.0 {
+                                            let pushed = project_outside_capsule(p, ca, cb, cr, margin_w);
+                                            let dp = math3::sub(pushed, chain.pos[j - 1]);
+                                            let lp = math3::length(dp);
+                                            if lp > 1e-6 {
+                                                p = math3::add(chain.pos[j - 1], math3::scale(dp, seg_len / lp));
+                                                moved = true;
+                                            }
+                                        }
+                                    }
+                                    if !moved {
+                                        break;
+                                    }
+                                }
                             }
+                            chain.pos[j] = p;
                         }
                     }
-                    chain.pos[j] = p;
+                }
+                SecondaryAnchor::TwoPoint { start_world, end_world, slack_scale } => {
+                    let p0 = start_world.map_or(chain.targets[0], |s| finite_v3(s, chain.targets[0]));
+                    let p1 = finite_v3(end_world, chain.targets[n - 1]);
+                    let slack = finite_or(slack_scale, 1.0).clamp(1.0, 4.0);
+                    let total_rest: f32 = chain.rest_lens.iter().sum::<f32>() * entity_scale * slack;
+                    let chord_vec = math3::sub(p1, p0);
+                    let chord = math3::length(chord_vec);
+
+                    chain.pos[0] = p0;
+                    chain.prev[0] = p0;
+                    chain.pos[n - 1] = p1;
+                    chain.prev[n - 1] = p1;
+
+                    if n <= 2 || chord >= total_rest * 0.9999 {
+                        // Taut or single-segment chain: distribute strictly along straight chord.
+                        let mut acc = 0.0f32;
+                        let inv_sum = 1.0 / chain.rest_lens.iter().sum::<f32>().max(1e-6);
+                        for j in 1..(n - 1) {
+                            acc += chain.rest_lens[j - 1];
+                            let u = (acc * inv_sum).clamp(0.0, 1.0);
+                            let pt = math3::add(p0, math3::scale(chord_vec, u));
+                            chain.prev[j] = chain.pos[j];
+                            chain.pos[j] = pt;
+                        }
+                        chain.prev_target.clone_from(&chain.targets);
+                    } else {
+                        // Integrate free interior particles 1..(n-1) under gravity + damping + wind.
+                        for j in 1..(n - 1) {
+                            let raw_v = math3::sub(chain.pos[j], chain.prev[j]);
+                            let v = math3::scale(raw_v, 1.0 - damp);
+                            let vel_ms = math3::scale(v, 1.0 / dt);
+                            let w_vel = wind.sample(chain.pos[j], wind_time_s);
+                            let vel_after_drag = math3::add(vel_ms, math3::scale(math3::sub(w_vel, vel_ms), drag_blend));
+                            chain.prev[j] = chain.pos[j];
+                            chain.pos[j] = math3::add(
+                                math3::add(chain.pos[j], math3::scale(vel_after_drag, dt)),
+                                math3::scale(grav, dt2),
+                            );
+                        }
+                        chain.prev_target.clone_from(&chain.targets);
+
+                        // Symmetric bidirectional PBD distance + collider projection for catenary.
+                        let pbd_iters = iters.max(4);
+                        for iter in 0..pbd_iters {
+                            chain.pos[0] = p0;
+                            chain.pos[n - 1] = p1;
+                            let forward = iter % 2 == 0;
+                            for step_idx in 0..(n - 1) {
+                                let j = if forward { step_idx } else { (n - 2) - step_idx };
+                                let seg_len = chain.rest_lens[j] * entity_scale * slack;
+                                let a = chain.pos[j];
+                                let b = chain.pos[j + 1];
+                                let d = math3::sub(b, a);
+                                let len = math3::length(d);
+                                let dir = if len > 1e-6 {
+                                    math3::scale(d, 1.0 / len)
+                                } else {
+                                    [0.0, -1.0, 0.0]
+                                };
+                                let diff = len - seg_len;
+                                let pin_a = j == 0;
+                                let pin_b = j + 1 == n - 1;
+                                if !pin_a && !pin_b {
+                                    let corr = math3::scale(dir, 0.5 * diff);
+                                    chain.pos[j] = math3::add(a, corr);
+                                    chain.pos[j + 1] = math3::sub(b, corr);
+                                } else if pin_a && !pin_b {
+                                    chain.pos[j + 1] = math3::add(a, math3::scale(dir, seg_len));
+                                } else if !pin_a && pin_b {
+                                    chain.pos[j] = math3::sub(b, math3::scale(dir, seg_len));
+                                }
+                            }
+                            for pos_j in chain.pos.iter_mut().take(n - 1).skip(1) {
+                                let mut p = *pos_j;
+                                for &(ca, cb, cr) in &self.world_colliders {
+                                    p = project_outside_capsule(p, ca, cb, cr, margin_w);
+                                }
+                                *pos_j = p;
+                            }
+                        }
+                        chain.pos[0] = p0;
+                        chain.pos[n - 1] = p1;
+                    }
                 }
             }
 
@@ -665,12 +952,15 @@ impl SecondaryChainSolver {
                 pose.local[b].r = qnorm(qmul(pose.local[b].r, qmul(qconj(g), qmul(turn, g))));
                 ik::fk_from(skel, pose, &mut self.model_buf, b);
             }
-            // Sync `chain.pos` back from actual FK bone transforms so `particles_world()` and
-            // `max_penetration_m()` report the true rendered FK positions (zero false-green drift).
-            for (j, &b) in chain.cfg.bones.iter().enumerate() {
-                chain.pos[j] = world_xform.apply_point(self.model_buf[b].t);
+            // Sync `chain.pos` back from actual FK bone transforms for `RootOnly` chains so
+            // `particles_world()` and `max_penetration_m()` report the true rendered FK positions;
+            // for `TwoPoint` chains keep the exact pinned catenary curve when slack or taut.
+            if matches!(chain.cfg.anchor, SecondaryAnchor::RootOnly) {
+                for (j, &b) in chain.cfg.bones.iter().enumerate() {
+                    chain.pos[j] = world_xform.apply_point(self.model_buf[b].t);
+                }
+                chain.pos[n - 1] = world_xform.apply_point(self.model_buf[last].apply_point(chain.end_tail));
             }
-            chain.pos[n - 1] = world_xform.apply_point(self.model_buf[last].apply_point(chain.end_tail));
         }
     }
 
@@ -689,6 +979,38 @@ impl SecondaryChainSolver {
             }
         }
         worst
+    }
+}
+
+/// Initializes a two-endpoint chain along a smooth parabolic catenary between `p0` and `p1`.
+fn init_two_point_catenary(pos: &mut [V3], rest_lens: &[f32], p0: V3, p1: V3, total_len: f32, gravity: V3) {
+    let n = pos.len();
+    if n == 0 {
+        return;
+    }
+    pos[0] = p0;
+    if n == 1 {
+        return;
+    }
+    pos[n - 1] = p1;
+    let chord_vec = math3::sub(p1, p0);
+    let chord = math3::length(chord_vec);
+    let g = finite_v3(gravity, [0.0, -9.81, 0.0]);
+    let g_len = math3::length(g);
+    let g_dir = if g_len > 1e-6 { math3::scale(g, 1.0 / g_len) } else { [0.0, -1.0, 0.0] };
+    let slack_sag = if total_len > chord {
+        ((total_len * total_len - chord * chord).max(0.0).sqrt() * 0.36).min(total_len * 0.5)
+    } else {
+        0.0
+    };
+    let inv_sum = 1.0 / rest_lens.iter().sum::<f32>().max(1e-6);
+    let mut acc = 0.0f32;
+    for j in 1..(n - 1) {
+        acc += rest_lens[j - 1];
+        let u = (acc * inv_sum).clamp(0.0, 1.0);
+        let parabola = 4.0 * u * (1.0 - u);
+        let base = math3::add(p0, math3::scale(chord_vec, u));
+        pos[j] = math3::add(base, math3::scale(g_dir, slack_sag * parabola));
     }
 }
 
@@ -908,5 +1230,98 @@ mod tests {
         let mut small_pose = small.rest_pose();
         solver.reset(&small, &small_pose, Affine::IDENTITY);
         solver.step(&small, &mut small_pose, Affine::IDENTITY, &WindField::calm(), 1.0 / 60.0);
+    }
+
+    #[test]
+    fn cloth_and_leather_presets_order_deflection_deterministically() {
+        let skel = hair_rig(1, 4);
+        let bones = chain_bones(&skel, 1, 4).pop().unwrap();
+        let wind = WindField::steady([8.0, 0.0, 0.0], 0.0, 11);
+
+        let run_tip_x = |preset: &str| -> f32 {
+            let cfg = SecondaryChainConfig::from_preset(preset, bones.clone()).expect(preset);
+            let mut solver = SecondaryChainSolver::new(&skel, vec![cfg], vec![]).unwrap();
+            let mut pose = skel.rest_pose();
+            solver.pre_roll(&skel, &mut pose, Affine::IDENTITY, &wind, 60, 1.0 / 60.0);
+            solver.particles_world(0).unwrap()[4][0]
+        };
+
+        let x_linen = run_tip_x("linen");
+        let x_cape = run_tip_x("cape");
+        let x_wool = run_tip_x("heavy_wool");
+        let x_leather = run_tip_x("leather");
+        // Light linen & cape billow farther in +X wind than heavy wool, and stiff leather deflects least.
+        assert!(x_linen > x_wool + 0.01, "linen ({x_linen:.4}) must deflect more than heavy_wool ({x_wool:.4})");
+        assert!(x_cape > x_wool + 0.005, "cape ({x_cape:.4}) must deflect more than heavy_wool ({x_wool:.4})");
+        assert!(x_wool > x_leather + 0.005, "heavy_wool ({x_wool:.4}) must deflect more than leather ({x_leather:.4})");
+        assert!(SecondaryChainConfig::from_preset("unknown", bones).is_none());
+    }
+
+    #[test]
+    fn two_point_rein_solver_forms_deterministic_catenary_and_preroll_matches() {
+        let mut bones = vec![
+            Bone { name: "root".into(), parent: None, head: [0.0, 0.0, 0.0], tail: [0.0, 0.1, 0.0] },
+            Bone { name: "head".into(), parent: Some(0), head: [0.0, 1.50, 0.65], tail: [0.0, 1.45, 0.85] },
+        ];
+        // 4-segment rein chain from horse bit (+0.10, 1.40, 0.80) back toward rider hand (+0.14, 1.55, 0.08).
+        let mut parent = 1usize;
+        for s in 0..4 {
+            let z0 = 0.80 - s as f32 * 0.22;
+            let z1 = z0 - 0.22;
+            let idx = bones.len();
+            bones.push(Bone {
+                name: format!("rein_l_{s}"),
+                parent: Some(parent),
+                head: [0.10, 1.40, z0],
+                tail: [0.10, 1.40, z1],
+            });
+            parent = idx;
+        }
+        let skel = Skeleton::from_rig(&Rig { bones }).expect("rein rig valid");
+        let rein_bones: Vec<usize> = (0..4).map(|s| skel.find(&format!("rein_l_{s}")).unwrap()).collect();
+        let hand_target = [0.14, 1.52, 0.18]; // chord ~0.633 m < rest length 0.88 m -> visible catenary sag!
+        let cfg = SecondaryChainConfig::rein(rein_bones.clone(), hand_target);
+        let mut s1 = SecondaryChainSolver::new(&skel, vec![cfg.clone()], vec![]).unwrap();
+        let mut s2 = SecondaryChainSolver::new(&skel, vec![cfg], vec![]).unwrap();
+        let wind = WindField::steady([1.5, 0.0, 0.0], 0.4, 7);
+
+        let mut p1 = skel.rest_pose();
+        s1.pre_roll(&skel, &mut p1, Affine::IDENTITY, &wind, 24, 1.0 / 60.0);
+
+        // Corrupt s2 with an unrelated prior state, then pre_roll -> must match s1 bit-for-bit!
+        let mut p2 = skel.rest_pose();
+        s2.set_chain_anchor(0, SecondaryAnchor::TwoPoint { start_world: None, end_world: [0.5, 2.2, -0.5], slack_scale: 1.0 });
+        s2.step(&skel, &mut p2, Affine::IDENTITY, &WindField::steady([20.0, 0.0, 0.0], 5.0, 99), 1.0 / 60.0);
+        s2.set_chain_anchor(0, SecondaryAnchor::TwoPoint { start_world: None, end_world: hand_target, slack_scale: 1.0 });
+        p2 = skel.rest_pose();
+        s2.pre_roll(&skel, &mut p2, Affine::IDENTITY, &wind, 24, 1.0 / 60.0);
+
+        let pts1 = s1.particles_world(0).unwrap();
+        let pts2 = s2.particles_world(0).unwrap();
+        assert_eq!(pts1.len(), 5);
+        for j in 0..5 {
+            for k in 0..3 {
+                assert_eq!(pts1[j][k].to_bits(), pts2[j][k].to_bits(), "pre_roll bit mismatch at particle {j}[{k}]");
+            }
+        }
+        // Endpoints stay pinned to bit and rider hand; midpoint sags below chord midpoint under gravity.
+        assert!(math3::length(math3::sub(pts1[0], [0.10, 1.40, 0.80])) < 1e-4);
+        assert!(math3::length(math3::sub(pts1[4], hand_target)) < 1e-4);
+        let chord_mid_y = 0.5 * (1.40 + hand_target[1]);
+        assert!(pts1[2][1] < chord_mid_y - 0.03, "midpoint y {:.4} should sag below chord midpoint {:.4}", pts1[2][1], chord_mid_y);
+
+        // Overstretched target stays finite and taut along the line.
+        s1.set_chain_anchor(0, SecondaryAnchor::TwoPoint { start_world: None, end_world: [0.14, 1.52, -1.5], slack_scale: 1.0 });
+        let mut p_taut = skel.rest_pose();
+        s1.step(&skel, &mut p_taut, Affine::IDENTITY, &wind, 1.0 / 60.0);
+        for &pt in s1.particles_world(0).unwrap() {
+            assert!(pt.iter().all(|v| v.is_finite()), "overstretched rein must stay finite: {pt:?}");
+        }
+        // Verify FK bone rotations also remain unit quaternions.
+        for &b in &rein_bones {
+            let q = p1.local[b].r;
+            let l2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+            assert!(l2.is_finite() && (l2 - 1.0).abs() < 1e-4);
+        }
     }
 }

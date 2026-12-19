@@ -187,6 +187,36 @@ impl SecondaryChainMeta {
             }
         }
     }
+
+    /// Cloth / leather / rein secondary chain parameters derived from [`crate::vestis::FabricPreset`].
+    pub(super) fn from_garment(
+        name: String,
+        part_name: String,
+        bones: Vec<u16>,
+        host_parent: u16,
+        host_parent_name: String,
+        fabric: crate::vestis::FabricPreset,
+    ) -> Self {
+        let (youngs_modulus_gpa, friction, stiffness, damping, drag, max_bend_deg, margin_m, iterations) = fabric.physics();
+        Self {
+            name,
+            part_name,
+            bones,
+            host_parent,
+            host_parent_name,
+            is_creature_fur: matches!(fabric, crate::vestis::FabricPreset::Rein),
+            youngs_modulus_gpa,
+            wetness: 0.0,
+            friction,
+            stiffness,
+            damping,
+            drag,
+            parent_inertia: 1.0,
+            max_bend_deg,
+            margin_m,
+            iterations,
+        }
+    }
 }
 
 /// Parsed prop socket / landmark declaration from a recipe or part.
@@ -224,12 +254,13 @@ pub(super) struct PilusHost {
     pub(super) is_anime: bool,
 }
 
-/// Pending secondary chain bones collected from a `pilus` part for the post-part rig extension pass.
+/// Pending secondary chain bones collected from a `pilus` or `garment` part for the post-part rig extension pass.
 #[derive(Clone, Debug)]
 pub(super) struct PilusChains {
     pub(super) piece_indices: Vec<usize>,
     pub(super) part_name: String,
     pub(super) style: HairStyle,
+    pub(super) fabric: Option<crate::vestis::FabricPreset>,
     pub(super) chain_bones: Vec<Bone>,
     pub(super) chain_host_parents: Vec<String>,
     pub(super) to_part: Option<Affine>,
@@ -1062,14 +1093,25 @@ pub(super) fn extend_rig_with_chains(
                 prev_rig_idx = new_idx;
             }
             total_secondary += appended.len();
-            metas.push(SecondaryChainMeta::from_pilus(
-                chain_label,
-                chains.part_name.clone(),
-                appended,
-                host_idx as u16,
-                host_name,
-                chains.style.is_creature(),
-            ));
+            if let Some(fabric) = chains.fabric {
+                metas.push(SecondaryChainMeta::from_garment(
+                    chain_label,
+                    chains.part_name.clone(),
+                    appended,
+                    host_idx as u16,
+                    host_name,
+                    fabric,
+                ));
+            } else {
+                metas.push(SecondaryChainMeta::from_pilus(
+                    chain_label,
+                    chains.part_name.clone(),
+                    appended,
+                    host_idx as u16,
+                    host_name,
+                    chains.style.is_creature(),
+                ));
+            }
         }
 
         if !renamed.is_empty() {

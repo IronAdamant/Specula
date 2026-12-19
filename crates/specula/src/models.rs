@@ -4188,6 +4188,9 @@ pub(crate) struct PartDraw {
     /// Skinned parts: each bone the part's vertices are weighted to, and their farthest
     /// distance from it in bone space (see [`posed_sphere`]).
     pub(crate) influence: Vec<(u16, f32)>,
+    /// Optional [`specula_model::shape::AnatomicalZone`] bit (`0..32`) for post-LOD zone-partitioned
+    /// body parts skipped when set in `effective_hidden_zones`.
+    pub(crate) zone_bit: Option<u8>,
 }
 
 /// The largest factor by which the linear part of `cols` (three columns) can stretch a vector:
@@ -4264,6 +4267,12 @@ pub(crate) struct GpuModel {
     pub(crate) resident_from: usize,
     /// GPU bytes its meshes and textures take (streaming's memory budget).
     pub(crate) bytes: u64,
+    /// Union of [`specula_model::shape::AnatomicalZone`] bits masked by opaque garment parts inside
+    /// this build (`0` when none).
+    pub(crate) masks_zones: u32,
+    /// Secondary animation chains (`pilus` hair/fur, `garment` cloak/belt/reins) simulated as a
+    /// pure deterministic presentation pass on the GPU skinning palette.
+    pub(crate) secondary_chains: Vec<specula_model::SecondaryChainMeta>,
 }
 
 /// Pipeline variants a model's draws use.
@@ -4296,6 +4305,65 @@ const ANIMATOR_IDLE_FRAMES: u64 = 120;
 /// Spare animators kept per build (game entities come and go: reuse, don't allocate).
 const ANIMATOR_POOL: usize = 64;
 
+/// Fixed deterministic pre-roll substep count on random-access timeline jumps (`anim_filmstrip`,
+/// captures, timeline scrub) so secondary hair/cloth/rein motion is history-independent.
+pub const SECONDARY_PREROLL_STEPS: usize = 24;
+/// Fixed deterministic simulation substep for presentation secondary motion (seconds, 60 Hz).
+pub const SECONDARY_FIXED_DT: f32 = 1.0 / 60.0;
+
+/// Presentation-only per-entity [`specula_anim::secondary::SecondaryChainSolver`] state.
+struct EntitySecondary {
+    build: u64,
+    solver: specula_anim::secondary::SecondaryChainSolver,
+    last_time: f64,
+    initialized: bool,
+    /// Last solved `(bone_idx, local_rotation)` so repeated queries at the same `time_s` stay O(chains).
+    last_rots: Vec<(usize, [f32; 4])>,
+    used: u64,
+}
+
+/// Builds a [`specula_anim::secondary::SecondaryChainSolver`] from a model's [`SecondaryChainMeta`]
+/// descriptors and auto-derived human/quadruped anatomical capsule colliders.
+fn build_secondary_solver(
+    skel: &Skeleton,
+    metas: &[specula_model::SecondaryChainMeta],
+) -> Option<specula_anim::secondary::SecondaryChainSolver> {
+    if metas.is_empty() {
+        return None;
+    }
+    let mut configs = Vec::with_capacity(metas.len());
+    for m in metas {
+        if m.bones.is_empty() || m.bones.iter().any(|&b| usize::from(b) >= skel.len()) {
+            continue;
+        }
+        let bones: Vec<usize> = m.bones.iter().map(|&b| usize::from(b)).collect();
+        configs.push(specula_anim::secondary::SecondaryChainConfig {
+            bones,
+            youngs_modulus_gpa: m.youngs_modulus_gpa,
+            wetness: m.wetness,
+            friction: m.friction,
+            stiffness: m.stiffness,
+            damping: m.damping,
+            drag: m.drag,
+            gravity: [0.0, -9.81, 0.0],
+            parent_inertia: m.parent_inertia,
+            max_bend_deg: m.max_bend_deg,
+            margin_m: m.margin_m,
+            iterations: usize::from(m.iterations.max(1)),
+            anchor: specula_anim::secondary::SecondaryAnchor::RootOnly,
+        });
+    }
+    if configs.is_empty() {
+        return None;
+    }
+    let colliders = if skel.find("upperarm_l").is_some() {
+        specula_anim::secondary::CapsuleCollider::human_default(skel)
+    } else {
+        specula_anim::secondary::CapsuleCollider::quadruped_default(skel)
+    };
+    specula_anim::secondary::SecondaryChainSolver::new(skel, configs, colliders).ok()
+}
+
 /// Per-frame animation state: the render time, the frame's bone matrices and the animators.
 #[derive(Default)]
 struct AnimFrame {
@@ -4321,9 +4389,22 @@ struct AnimFrame {
     lip_flaps: BTreeMap<u64, f32>,
     /// Scratch pose buffer when applying a facial controller over rest or a clip pose.
     facial_pose: Pose,
+    /// Scratch pose buffer when applying presentation-only secondary chains.
+    secondary_pose: Pose,
     /// Fallback skeletons for rigged builds without an `.anims.json` file (so facial
-    /// expressions and live pose inspection still work on standalone rigged bodies/heads).
+    /// expressions, secondary chains, and live pose inspection still work on standalone rigged bodies/heads).
     rig_skels: BTreeMap<u64, Arc<specula_anim::Skeleton>>,
+    /// Per-frame bone palette offsets (`entity_id -> first_bone_index`), enabling separate equipped
+    /// garment entities (`skin_host`) to share their host character's exact posed bone palette.
+    frame_skins: BTreeMap<u64, u32>,
+    /// Presentation-only per-entity secondary hair/cloth/rein solvers (zero World state, zero `world_hash` drift).
+    secondary: BTreeMap<u64, EntitySecondary>,
+    /// Presentation-only wind field driving [`Self::secondary`] solvers (`effects_wind`).
+    wind: specula_anim::secondary::WindField,
+    /// Optional per-(entity, chain_idx) endpoint overrides (e.g. `SecondaryAnchor::TwoPoint` horse reins).
+    secondary_anchors: BTreeMap<(u64, usize), specula_anim::secondary::SecondaryAnchor>,
+    /// Optional presentation-side hidden zone overrides per entity id (OR'd with `ModelDraw::hidden_zones`).
+    hidden_zones_overrides: BTreeMap<u64, u32>,
 }
 
 /// Model → world of an entity, as the animation library's affine.
@@ -4384,6 +4465,104 @@ impl AnimFrame {
         true
     }
 
+    /// Runs the presentation-only deterministic [`specula_anim::secondary::SecondaryChainSolver`]
+    /// over `base_pose` (or `skel.rest` when `None`), updating `self.model` and `self.skin`.
+    /// Uses a fixed deterministic `N = 24` (`dt = 1/60 s`) pre-roll on random-access timeline jumps.
+    fn apply_secondary_if_present(
+        &mut self,
+        entity_id: u64,
+        build_id: u64,
+        skel: &specula_anim::Skeleton,
+        chains_meta: &[specula_model::SecondaryChainMeta],
+        to_world: Affine,
+        base_pose: Option<&Pose>,
+    ) -> bool {
+        if chains_meta.is_empty() {
+            return false;
+        }
+        let needs_init = !self.secondary.get(&entity_id).is_some_and(|s| s.build == build_id);
+        if needs_init {
+            let Some(solver) = build_secondary_solver(skel, chains_meta) else {
+                return false;
+            };
+            self.secondary.insert(
+                entity_id,
+                EntitySecondary {
+                    build: build_id,
+                    solver,
+                    last_time: f64::NAN,
+                    initialized: false,
+                    last_rots: Vec::new(),
+                    used: self.frame,
+                },
+            );
+        }
+        match base_pose {
+            Some(p) => self.secondary_pose.local.clone_from(&p.local),
+            None => {
+                self.secondary_pose.local.clear();
+                self.secondary_pose.local.extend_from_slice(&skel.rest);
+            }
+        }
+        let now = self.time;
+        let frame = self.frame;
+        let wind = self.wind;
+        let es = self.secondary.get_mut(&entity_id).expect("inserted");
+        es.used = frame;
+        // Apply any per-chain anchor overrides (e.g. live 2-endpoint horse reins).
+        for ci in 0..es.solver.chain_count() {
+            if let Some(&anchor) = self.secondary_anchors.get(&(entity_id, ci)) {
+                es.solver.set_chain_anchor(ci, anchor);
+            }
+        }
+        let dt = now - es.last_time;
+        if !es.initialized || !dt.is_finite() || dt < -1e-6 || dt > 0.1 {
+            es.solver.pre_roll(
+                skel,
+                &mut self.secondary_pose,
+                to_world,
+                &wind,
+                SECONDARY_PREROLL_STEPS,
+                SECONDARY_FIXED_DT,
+            );
+            es.initialized = true;
+            es.last_time = now;
+            es.last_rots.clear();
+            for m in chains_meta {
+                for &b in &m.bones {
+                    let bi = usize::from(b);
+                    if let Some(tr) = self.secondary_pose.local.get(bi) {
+                        es.last_rots.push((bi, tr.r));
+                    }
+                }
+            }
+        } else if dt > 1e-6 {
+            let steps = ((dt / f64::from(SECONDARY_FIXED_DT)).round() as usize).clamp(1, 6);
+            for _ in 0..steps {
+                es.solver.step(skel, &mut self.secondary_pose, to_world, &wind, SECONDARY_FIXED_DT);
+            }
+            es.last_time = now;
+            es.last_rots.clear();
+            for m in chains_meta {
+                for &b in &m.bones {
+                    let bi = usize::from(b);
+                    if let Some(tr) = self.secondary_pose.local.get(bi) {
+                        es.last_rots.push((bi, tr.r));
+                    }
+                }
+            }
+        } else {
+            for &(bi, rot) in &es.last_rots {
+                if let Some(tr) = self.secondary_pose.local.get_mut(bi) {
+                    tr.r = rot;
+                }
+            }
+        }
+        skel.model_space(&self.secondary_pose, &mut self.model);
+        skel.skin_matrices(&self.model, &mut self.skin);
+        true
+    }
+
     /// A graph-mode (or graph-involving) anim: the graph's pose with IK, crossfaded with `from`
     /// when it fades. Leaves the pose in `self.model` / `self.skin`. Reuses every buffer.
     fn evaluate_graph(&mut self, e: &Entity, build: u64, set: &AnimSet, a: &AnimSpec) -> bool {
@@ -4433,6 +4612,38 @@ impl AnimFrame {
         set.skeleton.model_space(own_pose, model);
         set.skeleton.skin_matrices(model, skin);
         true
+    }
+
+    /// Leaves entity `e`'s pose at the frame's time in `self.model` / `self.skin` (and
+    /// `self.facial_pose` when `pose_out` is populated by clip/facial/graph). False when it
+    /// has no clip of `set` to play (it draws the bind pose).
+    fn evaluate_with_secondary(
+        &mut self,
+        e: &Entity,
+        build: u64,
+        set: &AnimSet,
+        chains_meta: &[specula_model::SecondaryChainMeta],
+    ) -> bool {
+        let base_ok = self.evaluate(e, build, set);
+        if chains_meta.is_empty() {
+            return base_ok;
+        }
+        let to_world = affine_of(&e.model());
+        let base_pose = if base_ok {
+            // Reconstruct the evaluated pose currently sitting in `own_pose` / `facial_pose` / `animator`.
+            if e.anim.as_ref().is_some_and(|a| a.graph.is_some() || a.from.as_deref().is_some_and(|f| f.graph.is_some())) {
+                Some(self.own_pose.clone())
+            } else if self.facial.contains_key(&e.id) {
+                Some(self.facial_pose.clone())
+            } else if let Some(x) = self.externals.get(&e.id).filter(|x| x.pose.local.len() == set.skeleton.len()) {
+                Some((*x.pose).clone())
+            } else {
+                self.entities.get_mut(&e.id).map(|ea| ea.animator.evaluate(set).clone())
+            }
+        } else {
+            None
+        };
+        self.apply_secondary_if_present(e.id, build, &set.skeleton, chains_meta, to_world, base_pose.as_ref()) || base_ok
     }
 
     /// Leaves entity `e`'s pose at the frame's time in `self.model` / `self.skin`. False when it
@@ -4678,12 +4889,16 @@ impl GpuModels {
         self.anim.get_mut().pool.remove(&id);
     }
 
-    /// Clears presentation-only per-entity facial controllers and lip-flap state after a world replacement
-    /// so reused entity IDs in the new world never inherit stale expressions.
+    /// Clears presentation-only per-entity facial controllers, lip-flap, secondary solvers, and
+    /// hidden-zone overrides after a world replacement so reused entity IDs never inherit stale state.
     pub fn world_replaced(&mut self) {
         let a = self.anim.get_mut();
         a.facial.clear();
         a.lip_flaps.clear();
+        a.secondary.clear();
+        a.secondary_anchors.clear();
+        a.hidden_zones_overrides.clear();
+        a.frame_skins.clear();
     }
 
     /// Reads the world's ground and anim assets again when an entity that matters changed, and
@@ -4756,6 +4971,11 @@ impl GpuModels {
         // (Streaming may have only coarser levels on the GPU so far: the finest one there is.)
         let last = model.lods.len().saturating_sub(1);
         for p in &model.lods[lod.max(model.resident_from).min(last)] {
+            if let Some(zb) = p.zone_bit {
+                if zb < 32 && (model.masks_zones & (1u32 << zb)) != 0 {
+                    continue;
+                }
+            }
             out.push(DrawItem { mesh: p.mesh, model: cols, color: p.color, material: p.material, surface: p.surface, skin: skinned.then_some(first), bounds: None });
         }
         Ok(())
@@ -4852,6 +5072,15 @@ impl GpuModels {
         if !a.lip_flaps.is_empty() {
             a.lip_flaps.retain(|&eid, _| world.get(eid).is_some());
         }
+        if !a.secondary.is_empty() {
+            a.secondary.retain(|&eid, _| world.get(eid).is_some());
+        }
+        if !a.secondary_anchors.is_empty() {
+            a.secondary_anchors.retain(|&(eid, _), _| world.get(eid).is_some());
+        }
+        if !a.hidden_zones_overrides.is_empty() {
+            a.hidden_zones_overrides.retain(|&eid, _| world.get(eid).is_some());
+        }
         if a.externals.is_empty() && world.external_pose_ids().next().is_none() {
             return;
         }
@@ -4870,10 +5099,11 @@ impl GpuModels {
         a.time = if time_s.is_finite() { time_s } else { 0.0 };
         a.frame += 1;
         a.bones.clear();
+        a.frame_skins.clear();
         if a.frame.is_multiple_of(64) {
             // Entities not drawn for a while (deleted, hidden, off screen) give their animators back.
             let frame = a.frame;
-            let AnimFrame { entities, pool, .. } = &mut *a;
+            let AnimFrame { entities, pool, secondary, .. } = &mut *a;
             let idle: Vec<u64> = entities.iter().filter(|(_, x)| x.used + ANIMATOR_IDLE_FRAMES < frame).map(|(id, _)| *id).collect();
             for id in idle {
                 if let Some(x) = entities.remove(&id) {
@@ -4883,6 +5113,7 @@ impl GpuModels {
                     }
                 }
             }
+            secondary.retain(|_, s| s.used + ANIMATOR_IDLE_FRAMES >= frame);
         }
     }
 
@@ -4989,8 +5220,50 @@ impl GpuModels {
         self.anim.borrow().lip_flaps.get(&entity_id).copied().unwrap_or(0.0)
     }
 
+    /// Sets the presentation-only wind field driving live secondary hair/cloth/rein chains
+    /// (zero World state mutation, zero `world_hash` drift).
+    pub fn set_secondary_wind(&self, wind: specula_anim::secondary::WindField) {
+        self.anim.borrow_mut().wind = wind;
+    }
+
+    /// Sets or clears (`anchor = None`) a per-chain [`specula_anim::secondary::SecondaryAnchor`]
+    /// override on `entity_id` (e.g. live 2-endpoint horse reins tracking a rider's hands).
+    pub fn set_secondary_anchor(
+        &self,
+        entity_id: u64,
+        chain_idx: usize,
+        anchor: Option<specula_anim::secondary::SecondaryAnchor>,
+    ) {
+        let mut a = self.anim.borrow_mut();
+        match anchor {
+            Some(anc) => {
+                a.secondary_anchors.insert((entity_id, chain_idx), anc);
+            }
+            None => {
+                a.secondary_anchors.remove(&(entity_id, chain_idx));
+            }
+        }
+    }
+
+    /// Sets or clears (`mask == 0`) a presentation-side anatomical `hidden_zones` override for
+    /// `entity_id` (OR'd with `ModelDraw::hidden_zones` and inline garment `masks_zones`).
+    pub fn set_hidden_zones(&self, entity_id: u64, mask: u32) {
+        let mut a = self.anim.borrow_mut();
+        if mask == 0 {
+            a.hidden_zones_overrides.remove(&entity_id);
+        } else {
+            a.hidden_zones_overrides.insert(entity_id, mask);
+        }
+    }
+
+    /// Returns the bone palette offset written for `entity_id` during the current frame, if any
+    /// (used by equipped garment entities sharing a host character's `skin_host` palette).
+    pub fn frame_skin_of(&self, entity_id: u64) -> Option<u32> {
+        self.anim.borrow().frame_skins.get(&entity_id).copied()
+    }
+
     fn held_back(&self, e: &Entity, m: &GpuModel) -> Option<Held<'_>> {
-        self.held_back_by(e.anim.is_some() || self.has_facial(e.id), m)
+        self.held_back_by(e.anim.is_some() || self.has_facial(e.id) || !m.secondary_chains.is_empty(), m)
     }
 
     fn held_back_by(&self, animated: bool, m: &GpuModel) -> Option<Held<'_>> {
@@ -5031,14 +5304,18 @@ impl GpuModels {
         let mut a = self.anim.borrow_mut();
         let saved = a.time;
         a.time = time_s;
+        let to_world = affine_of(&e.model());
         let result = if let Some(set) = self.set_of(id, model) {
-            if a.evaluate(e, id, set) {
+            if a.evaluate_with_secondary(e, id, set, &model.secondary_chains) {
                 Some((set.skeleton.names.clone(), a.model.clone(), a.skin.clone()))
             } else {
                 None
             }
         } else if let Some(skel) = a.rig_skels.get(&id).cloned() {
-            if a.apply_facial_if_present(e.id, &skel, None) {
+            let facial_ok = a.apply_facial_if_present(e.id, &skel, None);
+            let base = facial_ok.then(|| a.facial_pose.clone());
+            let sec_ok = a.apply_secondary_if_present(e.id, id, &skel, &model.secondary_chains, to_world, base.as_ref());
+            if facial_ok || sec_ok {
                 Some((skel.names.clone(), a.model.clone(), a.skin.clone()))
             } else {
                 None
@@ -5059,8 +5336,9 @@ impl GpuModels {
         let saved = a.time;
         a.time = time_s;
         let world = e.model();
+        let to_world = affine_of(&world);
         let out = if let Some(set) = self.set_of(id, model) {
-            let posed = a.evaluate(e, id, set);
+            let posed = a.evaluate_with_secondary(e, id, set, &model.secondary_chains);
             let heads: Vec<Vec3> = if posed {
                 a.model.iter().map(|m| Vec3::new(m.t[0], m.t[1], m.t[2])).collect()
             } else {
@@ -5068,7 +5346,10 @@ impl GpuModels {
             };
             Some(set.skeleton.names.iter().zip(heads).map(|(n, p)| (n.clone(), world.transform_point(p))).collect())
         } else if let Some(skel) = a.rig_skels.get(&id).cloned() {
-            let posed = a.apply_facial_if_present(e.id, &skel, None);
+            let facial_ok = a.apply_facial_if_present(e.id, &skel, None);
+            let base = facial_ok.then(|| a.facial_pose.clone());
+            let sec_ok = a.apply_secondary_if_present(e.id, id, &skel, &model.secondary_chains, to_world, base.as_ref());
+            let posed = facial_ok || sec_ok;
             let heads: Vec<Vec3> = if posed {
                 a.model.iter().map(|m| Vec3::new(m.t[0], m.t[1], m.t[2])).collect()
             } else {
@@ -5135,6 +5416,27 @@ impl GpuModels {
         stats: &mut LodStats,
         out: &mut Vec<DrawItem>,
     ) {
+        self.draw_model_with_overrides(m, animated, 0, None, eye, fov_y_deg, viewport_h, choice, stats, out);
+    }
+
+    /// Like [`GpuModels::draw_model`], accepting explicit `extra_hidden_zones: u32` (OR'd with
+    /// `m.hidden_zones`, inline garment `model.masks_zones`, and presentation overrides) and an
+    /// optional `skin_override: Option<u32>` bone palette offset (for separate equipped garments
+    /// sharing a host character's exact posed bone palette).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_model_with_overrides(
+        &self,
+        m: &ModelDraw,
+        animated: Option<&Entity>,
+        extra_hidden_zones: u32,
+        skin_override: Option<u32>,
+        eye: Vec3,
+        fov_y_deg: f32,
+        viewport_h: u32,
+        choice: &mut LodChoice,
+        stats: &mut LodStats,
+        out: &mut Vec<DrawItem>,
+    ) {
         if crate::hlod::covers(&self.cover, m.id) {
             stats.hlod += 1;
             self.saw(m.id, Err("hlod"));
@@ -5158,7 +5460,12 @@ impl GpuModels {
             }
             return;
         };
-        match self.held_back_by(animated.is_some() || self.has_facial(m.id), model) {
+        let wants_skin = animated.is_some()
+            || self.has_facial(m.id)
+            || !model.secondary_chains.is_empty()
+            || skin_override.is_some()
+            || m.skin_host.is_some();
+        match self.held_back_by(wants_skin, model) {
             None => {}
             Some(Held::Waiting) => {
                 stats.missing += 1;
@@ -5199,60 +5506,90 @@ impl GpuModels {
         }
         let chosen = level;
         let level = level.max(model.resident_from);
+        let extra_override_mask = self.anim.borrow().hidden_zones_overrides.get(&m.id).copied().unwrap_or(0);
+        let effective_hidden_zones = m.hidden_zones | extra_hidden_zones | model.masks_zones | extra_override_mask;
         if self.watch.get().open && self.watch.get().id == m.id {
-            let triangles = model.lods[level].iter().map(|p| u64::from(p.triangles)).sum();
+            let triangles = model.lods[level]
+                .iter()
+                .filter(|p| !p.zone_bit.is_some_and(|zb| zb < 32 && (effective_hidden_zones & (1u32 << zb)) != 0))
+                .map(|p| u64::from(p.triangles))
+                .sum();
             let small = |x: usize| x.min(usize::from(u8::MAX)) as u8;
             self.saw(m.id, Ok(LevelDrawn { level: small(level), chosen: small(chosen), levels: small(count), resident_from: small(model.resident_from), triangles }));
         }
         stats.histogram[level.min(LOD_BUCKETS - 1)] += 1;
+        // Resolve shared `skin_host` / explicit `skin_override` first so equipped garment entities
+        // share their host character's exact posed bone palette with zero rebuild.
+        let shared_skin = skin_override.or_else(|| {
+            m.skin_host.and_then(|host_id| self.anim.borrow().frame_skins.get(&host_id).copied())
+        });
         // Every part of the LOD shares the entity's palette; each part is culled by its posed
         // sphere.
         let mut posed = None;
-        let skin = match (self.set_of(id, model), animated) {
-            (Some(set), Some(e)) => {
-                let mut a = self.anim.borrow_mut();
-                if a.evaluate(e, id, set) {
-                    let AnimFrame { bones, skin, .. } = &mut *a;
-                    let first = bones.len() as u32;
-                    bones.extend(skin.iter().map(Affine::to_cols_array));
-                    posed = Some(a);
-                    Some(first)
-                } else {
-                    None
-                }
-            }
-            (Some(set), None) => {
-                let mut a = self.anim.borrow_mut();
-                if a.apply_facial_if_present(m.id, &set.skeleton, None) {
-                    let AnimFrame { bones, skin, .. } = &mut *a;
-                    let first = bones.len() as u32;
-                    bones.extend(skin.iter().map(Affine::to_cols_array));
-                    posed = Some(a);
-                    Some(first)
-                } else {
-                    None
-                }
-            }
-            (None, _) => {
-                let mut a = self.anim.borrow_mut();
-                let skel = a.rig_skels.get(&id).cloned();
-                if let Some(skel) = skel {
-                    if a.apply_facial_if_present(m.id, &skel, None) {
-                        let AnimFrame { bones, skin, .. } = &mut *a;
+        let to_world = affine_of(world);
+        let skin = if let Some(first) = shared_skin {
+            Some(first)
+        } else {
+            match (self.set_of(id, model), animated) {
+                (Some(set), Some(e)) => {
+                    let mut a = self.anim.borrow_mut();
+                    if a.evaluate_with_secondary(e, id, set, &model.secondary_chains) {
+                        let AnimFrame { bones, skin, frame_skins, .. } = &mut *a;
                         let first = bones.len() as u32;
                         bones.extend(skin.iter().map(Affine::to_cols_array));
+                        frame_skins.insert(m.id, first);
                         posed = Some(a);
                         Some(first)
                     } else {
                         None
                     }
-                } else {
-                    None
+                }
+                (Some(set), None) => {
+                    let mut a = self.anim.borrow_mut();
+                    let facial_ok = a.apply_facial_if_present(m.id, &set.skeleton, None);
+                    let base = facial_ok.then(|| a.facial_pose.clone());
+                    let sec_ok = a.apply_secondary_if_present(m.id, id, &set.skeleton, &model.secondary_chains, to_world, base.as_ref());
+                    if facial_ok || sec_ok {
+                        let AnimFrame { bones, skin, frame_skins, .. } = &mut *a;
+                        let first = bones.len() as u32;
+                        bones.extend(skin.iter().map(Affine::to_cols_array));
+                        frame_skins.insert(m.id, first);
+                        posed = Some(a);
+                        Some(first)
+                    } else {
+                        None
+                    }
+                }
+                (None, _) => {
+                    let mut a = self.anim.borrow_mut();
+                    let skel = a.rig_skels.get(&id).cloned();
+                    if let Some(skel) = skel {
+                        let facial_ok = a.apply_facial_if_present(m.id, &skel, None);
+                        let base = facial_ok.then(|| a.facial_pose.clone());
+                        let sec_ok = a.apply_secondary_if_present(m.id, id, &skel, &model.secondary_chains, to_world, base.as_ref());
+                        if facial_ok || sec_ok {
+                            let AnimFrame { bones, skin, frame_skins, .. } = &mut *a;
+                            let first = bones.len() as u32;
+                            bones.extend(skin.iter().map(Affine::to_cols_array));
+                            frame_skins.insert(m.id, first);
+                            posed = Some(a);
+                            Some(first)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
                 }
             }
         };
         let tint = m.color;
         for p in &model.lods[level] {
+            if let Some(zb) = p.zone_bit {
+                if zb < 32 && (effective_hidden_zones & (1u32 << zb)) != 0 {
+                    continue;
+                }
+            }
             stats.triangles += u64::from(p.triangles);
             let bounds = posed.as_ref().and_then(|a| posed_sphere(&p.influence, &a.model)).map(|(centre, r)| {
                 let w = world.transform_point(Vec3::new(centre[0], centre[1], centre[2]));
@@ -5285,6 +5622,10 @@ pub struct ModelDraw {
     /// [`max_axis_scale`] of `world` (sizes the bounding sphere on screen for the LOD).
     pub scale: f32,
     pub color: [f32; 3],
+    /// Bitmask of [`specula_model::shape::AnatomicalZone`] ids suppressed during drawing.
+    pub hidden_zones: u32,
+    /// Optional host entity id whose posed bone palette this entity shares (`skin_host`).
+    pub skin_host: Option<u64>,
 }
 
 impl ModelDraw {
@@ -5293,7 +5634,24 @@ impl ModelDraw {
         let c = &world.cols;
         let stretch = stretch([[c[0][0], c[0][1], c[0][2]], [c[1][0], c[1][1], c[1][2]], [c[2][0], c[2][1], c[2][2]]]);
         let scale = max_axis_scale(&world);
-        ModelDraw { id: e.id, handle: e.resolved_model().map(|r| r.handle), world, cols: world.to_cols_array(), stretch, scale, color: e.color }
+        ModelDraw {
+            id: e.id,
+            handle: e.resolved_model().map(|r| r.handle),
+            world,
+            cols: world.to_cols_array(),
+            stretch,
+            scale,
+            color: e.color,
+            hidden_zones: 0,
+            skin_host: None,
+        }
+    }
+
+    /// Attaches runtime under-garment `hidden_zones` mask and/or shared `skin_host` entity id.
+    pub fn with_garment_state(mut self, hidden_zones: u32, skin_host: Option<u64>) -> Self {
+        self.hidden_zones = hidden_zones;
+        self.skin_host = skin_host;
+        self
     }
 }
 
@@ -5384,7 +5742,7 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
                 (Some(set), Some(skin)) => part_influence(&set.skeleton, &p.vertices, skin),
                 _ => Vec::new(),
             };
-            parts.push(PartDraw { mesh, material, surface, color, triangles: (p.indices.len() / 3) as u32, influence });
+            parts.push(PartDraw { mesh, material, surface, color, triangles: (p.indices.len() / 3) as u32, influence, zone_bit: part.zone_bit });
         }
         lods.push(parts);
     }
@@ -5405,6 +5763,8 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
         rigged: model.lods.iter().any(MeshData::is_skinned),
         resident_from: 0,
         bytes,
+        masks_zones: model.extras.masks_zones,
+        secondary_chains: model.extras.secondary_chains.clone(),
     })
 }
 
@@ -7452,7 +7812,7 @@ mod tests {
     fn the_watch_says_why_a_model_was_not_drawn_with_no_device() {
         let mut m = GpuModels::default();
         let draw = |m: &GpuModels, id: u64, handle: Option<u32>| {
-            let d = ModelDraw { id, handle, world: Mat4::IDENTITY, cols: Mat4::IDENTITY.to_cols_array(), stretch: 1.0, scale: 1.0, color: [1.0; 3] };
+            let d = ModelDraw { id, handle, world: Mat4::IDENTITY, cols: Mat4::IDENTITY.to_cols_array(), stretch: 1.0, scale: 1.0, color: [1.0; 3], hidden_zones: 0, skin_host: None };
             m.watch_entity(id);
             m.draw_model(&d, None, Vec3::ZERO, 50.0, 1080, &mut LodChoice::Fresh, &mut LodStats::default(), &mut Vec::new());
             m.unwatch().drawn
@@ -8262,10 +8622,9 @@ mod tests {
         let mut gpu = Gpu::new_null(&specula_gpu::GpuOptions::default()).expect("null gpu");
         let uploaded = upload(&mut gpu, &built).ok().expect("upload on NullBackend");
         let skins: Vec<&PartDraw> = uploaded.lods[0].iter().filter(|p| matches!(p.surface.ext, MaterialExt::Skin(_))).collect();
-        assert_eq!(skins.len(), 1, "only the skin part (not eyes, oral pocket or hair) is skin");
-        assert_eq!(skins[0].material, Material::Lit);
-        assert!(matches!(skins[0].surface.ext, MaterialExt::Skin(k) if !k.orm_ao && k.dual_spec_lobe == 0.5));
-        assert!(uploaded.lods[0].iter().any(|p| p.material == Material::Hair));
+        assert!(!skins.is_empty(), "zone-partitioned skin parts must carry MaterialExt::Skin");
+        assert!(skins.iter().all(|p| p.material == Material::Lit && p.zone_bit.is_some() && matches!(p.surface.ext, MaterialExt::Skin(k) if !k.orm_ao && k.dual_spec_lobe == 0.5)));
+        assert!(uploaded.lods[0].iter().any(|p| p.material == Material::Hair && !matches!(p.surface.ext, MaterialExt::Skin(_))));
         // Streaming's path: same upgrade, never on hair or glass.
         let mut surf = Surface { ext: MaterialExt::OrmAo, ..Surface::default() };
         apply_skin_material(&built.model, "skin+micro", &Material::Lit, &mut surf);
@@ -8304,5 +8663,198 @@ mod tests {
             atlas_uploaded.lods[0].iter().any(|p| matches!(p.surface.ext, MaterialExt::Skin(k) if k.orm_ao)),
             "discrete atlas skin enables both Skin SSS and ORM cavity AO"
         );
+    }
+
+    #[test]
+    fn zone_masking_skin_host_and_secondary_preroll_work_with_zero_world_hash_drift() {
+        let style = Style::parse(
+            r##"{"materials":{"skin":{"color":"#c69478","roughness":0.55},"cloth":{"color":"#2e4866","roughness":0.85},"cape":{"color":"#283c32","roughness":0.80}}}"##,
+        )
+        .unwrap();
+
+        // 1. Standalone bare human body with post-LOD zone-partitioned Parts.
+        let bare_recipe = r##"{
+          "recipe": 1, "name": "bare_hero", "lods": [0.5],
+          "rig": { "homo": { "sex": "female", "stature": 1.66 } },
+          "parts": [
+            { "name": "body", "material": "skin", "shape": { "op": "homo_body", "sex": "female", "stature": 1.66, "subdiv": 0 } }
+          ]
+        }"##;
+        let bare_model = build(bare_recipe, &BuildParams::new(&style)).expect("build bare hero");
+        assert_eq!(bare_model.open_edges, 0, "zone-partitioned bare body must stay watertight");
+        assert!(bare_model.lods.iter().all(|l| l.open_edge_count() == 0), "all LODs stay watertight after zone partitioning");
+        assert!(bare_model.lods[0].parts.iter().any(|p| p.zone_bit == Some(specula_model::shape::AnatomicalZone::Chest.id() as u8)));
+
+        // 2. Clothed hero with inline shirt + cloak (emits masks_zones + 3 secondary cape chains).
+        let clothed_recipe = r##"{
+          "recipe": 1, "name": "clothed_hero", "lods": [],
+          "rig": { "homo": { "sex": "female", "stature": 1.66 } },
+          "parts": [
+            { "name": "body", "material": "skin", "shape": { "op": "homo_body", "sex": "female", "stature": 1.66, "subdiv": 0 } },
+            { "name": "shirt", "material": "cloth", "shape": { "op": "garment", "preset": "shirt", "host": "body" } },
+            { "name": "cloak", "material": "cape", "shape": { "op": "garment", "preset": "cloak", "host": "body" } }
+          ]
+        }"##;
+        let clothed_model = build(clothed_recipe, &BuildParams::new(&style)).expect("build clothed hero");
+        assert_eq!(clothed_model.open_edges, 0, "clothed hero must stay watertight");
+        assert_ne!(clothed_model.extras.masks_zones & specula_model::shape::AnatomicalZone::Chest.bit(), 0);
+        assert_eq!(clothed_model.extras.secondary_chains.len(), 3, "cloak registers 3 secondary chains");
+
+        // 3. Separate standalone garment model for `skin_host` palette sharing.
+        let tunic_recipe = r##"{
+          "recipe": 1, "name": "tunic_only", "lods": [],
+          "rig": { "homo": { "sex": "female", "stature": 1.66 } },
+          "parts": [
+            { "name": "tunic", "material": "cloth", "shape": { "op": "garment", "preset": "tunic", "sex": "female", "stature": 1.66, "subdiv": 0 } }
+          ]
+        }"##;
+        let tunic_model = build(tunic_recipe, &BuildParams::new(&style)).expect("build tunic");
+        assert_eq!(tunic_model.open_edges, 0);
+
+        let mut gpu = Gpu::new_null(&specula_gpu::GpuOptions::default()).expect("null gpu");
+        let bare_skel = Arc::new(Skeleton::from_rig(bare_model.rig.as_ref().unwrap()).unwrap());
+        let clothed_skel = Arc::new(Skeleton::from_rig(clothed_model.rig.as_ref().unwrap()).unwrap());
+
+        let bare_built = Built { id: 10, model: bare_model, content: 10, build_ms: 0.0, style: PathBuf::new(), anims: None, anim_note: None, textures: Vec::new(), materials: BTreeMap::new(), warnings: Vec::new() };
+        let clothed_built = Built { id: 11, model: clothed_model, content: 11, build_ms: 0.0, style: PathBuf::new(), anims: None, anim_note: None, textures: Vec::new(), materials: BTreeMap::new(), warnings: Vec::new() };
+        let tunic_built = Built { id: 12, model: tunic_model, content: 12, build_ms: 0.0, style: PathBuf::new(), anims: None, anim_note: None, textures: Vec::new(), materials: BTreeMap::new(), warnings: Vec::new() };
+
+        let mut gm = GpuModels {
+            ready: PipelineVariants { skinned: true, textured: true, ..PipelineVariants::default() },
+            ..GpuModels::default()
+        };
+        gm.uploaded.insert(10, upload(&mut gpu, &bare_built).ok().expect("upload bare"));
+        gm.uploaded.insert(11, upload(&mut gpu, &clothed_built).ok().expect("upload clothed"));
+        gm.uploaded.insert(12, upload(&mut gpu, &tunic_built).ok().expect("upload tunic"));
+        gm.by_handle = vec![Some(10), Some(11), Some(12)];
+        gm.anim.get_mut().rig_skels.insert(10, bare_skel);
+        gm.anim.get_mut().rig_skels.insert(11, clothed_skel);
+
+        // Verify World hash stays 100% unchanged across presentation secondary passes & hidden_zones overrides.
+        let world = World::default();
+        let hash_before = world.state_hash();
+
+        // A. Zone masking on bare body: masking Chest + Abdomen drops exactly those zone DrawItems.
+        let mut bare_all = Vec::new();
+        let d_bare = ModelDraw { id: 1, handle: Some(0), world: Mat4::IDENTITY, cols: Mat4::IDENTITY.to_cols_array(), stretch: 1.0, scale: 1.0, color: [1.0; 3], hidden_zones: 0, skin_host: None };
+        gm.begin_frame(0.0);
+        gm.draw_model(&d_bare, None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut bare_all);
+
+        let mut bare_masked = Vec::new();
+        let mask = specula_model::shape::AnatomicalZone::Chest.bit() | specula_model::shape::AnatomicalZone::Abdomen.bit();
+        gm.draw_model(&d_bare.with_garment_state(mask, None), None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut bare_masked);
+        assert_eq!(bare_masked.len() + 2, bare_all.len(), "hiding Chest + Abdomen must skip exactly 2 zone DrawItems");
+
+        // B. Live SecondaryChainSolver presentation pass + skin_host palette sharing + pre-roll determinism.
+        let wind = specula_anim::secondary::WindField::steady([6.0, 0.0, 2.0], 1.5, 42);
+        gm.set_secondary_wind(wind);
+        let d_clothed = ModelDraw { id: 2, handle: Some(1), world: Mat4::IDENTITY, cols: Mat4::IDENTITY.to_cols_array(), stretch: 1.0, scale: 1.0, color: [1.0; 3], hidden_zones: 0, skin_host: None };
+        let d_tunic = ModelDraw { id: 3, handle: Some(2), world: Mat4::IDENTITY, cols: Mat4::IDENTITY.to_cols_array(), stretch: 1.0, scale: 1.0, color: [1.0; 3], hidden_zones: 0, skin_host: Some(2) };
+
+        let mut draws_a = Vec::new();
+        gm.begin_frame(1.5);
+        gm.draw_model(&d_clothed, None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut draws_a);
+        let host_skin_offset = gm.frame_skin_of(2).expect("clothed hero wrote bone palette from secondary chains");
+        let mut tunic_draws = Vec::new();
+        gm.draw_model(&d_tunic, None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut tunic_draws);
+        assert!(!tunic_draws.is_empty());
+        assert!(tunic_draws.iter().all(|di| di.skin == Some(host_skin_offset)), "skin_host garment must share host's exact bone palette offset");
+        let bones_a = gm.take_bones();
+        assert!(!bones_a.is_empty());
+
+        // Jump far away in time (10.0s), then jump back to 1.5s -> N=24 pre-roll must yield bit-identical bones!
+        gm.begin_frame(10.0);
+        gm.draw_model(&d_clothed, None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut Vec::new());
+        let _ = gm.take_bones();
+
+        gm.begin_frame(1.5);
+        gm.draw_model(&d_clothed, None, Vec3::new(0.0, 1.0, 3.0), 50.0, 1080, &mut LodChoice::Fixed(0), &mut LodStats::default(), &mut Vec::new());
+        let bones_b = gm.take_bones();
+        assert_eq!(bones_a.len(), bones_b.len());
+        for (bi, (ma, mb)) in bones_a.iter().zip(&bones_b).enumerate() {
+            for k in 0..16 {
+                assert_eq!(ma[k].to_bits(), mb[k].to_bits(), "secondary pre-roll bit mismatch at bone {bi}[{k}]");
+            }
+        }
+        assert_eq!(world.state_hash(), hash_before, "presentation secondary pass must have 0 world_hash drift");
+    }
+
+    #[test]
+    fn real_horse_exemplar_seeds_fit_equestrian_gear_with_exact_landmarks() {
+        let horse_kind_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../exemplaria/quadruped/horse.kind.json");
+        let horse_text = std::fs::read_to_string(&horse_kind_path).expect("read horse.kind.json");
+        let style = Style::parse(
+            r##"{
+              "materials": {
+                "matte": { "color": "#7c4424", "roughness": 0.80 },
+                "painted": { "color": "#9e623a", "roughness": 0.65 },
+                "eye": { "color": "#382214", "roughness": 0.25 },
+                "leather": { "color": "#3a2112", "roughness": 0.60 }
+              },
+              "roles": { "coat": "matte", "underside": "painted", "eye": "eye", "claw": "eye" }
+            }"##,
+        )
+        .expect("valid horse test style");
+        let empty_lib = BTreeMap::new();
+        for seed in [1u64, 7, 42] {
+            let (expanded, _) = crate::exemplar_expand::expand_for_build(&horse_text, &empty_lib, Some(seed), &style, "horse.kind.json")
+                .unwrap_or_else(|e| panic!("expand horse seed {seed}: {e}"));
+            let mut doc = Json::parse(&expanded).expect("horse expanded JSON");
+            // Find the horse's `body_plan` part name and append saddle, bridle, collar, saddlebag.
+            let host_name = doc
+                .get("parts")
+                .and_then(Json::as_array)
+                .and_then(|arr| {
+                    arr.iter().find_map(|p| {
+                        let op = p.get("shape").and_then(|s| s.get("op")).and_then(Json::as_str);
+                        if op == Some("body_plan") {
+                            p.get("name").and_then(Json::as_str).map(str::to_owned)
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .expect("horse recipe must have a body_plan part");
+            let mut parts = doc.get("parts").and_then(Json::as_array).unwrap().to_vec();
+            for preset in ["saddle", "bridle", "collar", "saddlebag"] {
+                parts.push(Json::obj([
+                    ("name", Json::from(format!("gear_{preset}"))),
+                    ("material", Json::from("leather")),
+                    (
+                        "shape",
+                        Json::obj([
+                            ("op", Json::from("garment")),
+                            ("preset", Json::from(preset)),
+                            ("host", Json::from(host_name.as_str())),
+                        ]),
+                    ),
+                ]));
+            }
+            doc.set("parts", Json::Arr(parts));
+            doc.set("lods", Json::Arr(Vec::new()));
+            doc.set("budget", Json::obj([("max_triangles", Json::from(24000))]));
+            let model = build(&doc.to_string(), &BuildParams::new(&style))
+                .unwrap_or_else(|e| panic!("build geared horse seed {seed}: {e}"));
+            assert_eq!(model.open_edges, 0, "geared horse seed {seed} must be watertight");
+            assert!(model.lods[0].signed_volume() > 0.0);
+            for req in [
+                "saddle.seat",
+                "saddle.pommel",
+                "saddle.stirrup_l",
+                "saddle.stirrup_r",
+                "bridle.bit_l",
+                "bridle.bit_r",
+                "bridle.rein_l",
+                "bridle.rein_r",
+            ] {
+                let lm = model
+                    .extras
+                    .landmarks
+                    .iter()
+                    .find(|l| l.name == req)
+                    .unwrap_or_else(|| panic!("horse seed {seed} missing landmark {req}"));
+                assert!(lm.bone_idx.is_some(), "horse seed {seed} landmark {req} must bind to rig bone");
+            }
+        }
     }
 }

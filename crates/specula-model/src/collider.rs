@@ -312,7 +312,7 @@ mod tests {
             colors: vec![[0; 4]; p.len()],
             positions: p.clone(),
             indices: i.clone(),
-            parts: vec![crate::mesh::Part { material: "h".into(), first_index: 0, index_count: i.len() as u32 }],
+            parts: vec![crate::mesh::Part { material: "h".into(), first_index: 0, index_count: i.len() as u32, zone_bit: None }],
             ..Default::default()
         };
         assert!(m.is_watertight());

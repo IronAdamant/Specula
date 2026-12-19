@@ -787,7 +787,7 @@ fn read_mesh(g: &GeoCtx, mats: &mut Materials, node: usize, mi: usize, skin: Opt
         has_tangent |= tangent.is_some() && normals.is_some();
         let count = indices.len() as u32 - first_index;
         if count > 0 {
-            parts.push(Part { material: mats.list[mat].name.clone(), first_index, index_count: count });
+            parts.push(Part { material: mats.list[mat].name.clone(), first_index, index_count: count, zone_bit: None });
         }
         if inst.mesh.positions.len() > g.opts.limits.max_vertices {
             return Err(gerr(C::Limit, &path, format!("more than {} vertices", g.opts.limits.max_vertices)).with_numbers(inst.mesh.positions.len() as f64, g.opts.limits.max_vertices as f64));
@@ -825,7 +825,7 @@ fn drop_degenerate(m: &mut MeshData) -> usize {
         }
         let count = indices.len() as u32 - first;
         if count > 0 {
-            parts.push(Part { material: p.material.clone(), first_index: first, index_count: count });
+            parts.push(Part { material: p.material.clone(), first_index: first, index_count: count, zone_bit: p.zone_bit });
         }
     }
     m.indices = indices;

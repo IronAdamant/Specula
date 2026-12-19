@@ -2459,7 +2459,7 @@ pub(crate) fn upload_next_level(gpu: &mut Gpu, models: &mut GpuModels, library: 
             (Some(set), Some(skin)) => part_influence(&set.skeleton, &p.vertices, skin),
             _ => Vec::new(),
         };
-        parts.push(PartDraw { mesh, material, surface, color, triangles: (p.indices.len() / 3) as u32, influence });
+        parts.push(PartDraw { mesh, material, surface, color, triangles: (p.indices.len() / 3) as u32, influence, zone_bit: part.zone_bit });
     }
     let textured_level = parts.iter().any(|p| p.surface.textures != MaterialTextures::NONE);
     match models.uploaded.get_mut(&id) {
@@ -2487,6 +2487,8 @@ pub(crate) fn upload_next_level(gpu: &mut Gpu, models: &mut GpuModels, library: 
                     rigged: model.lods.iter().any(MeshData::is_skinned),
                     resident_from: level,
                     bytes,
+                    masks_zones: model.extras.masks_zones,
+                    secondary_chains: model.extras.secondary_chains.clone(),
                 },
             );
         }

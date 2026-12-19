@@ -199,6 +199,7 @@ const SHAPES: &[(&str, &[Field])] = &[
     ("homo_body", procgen::HOMO_BODY_FIELDS),
     ("body_plan", procgen::BODY_PLAN_FIELDS),
     ("pilus", procgen::PILUS_FIELDS),
+    ("garment", procgen::GARMENT_FIELDS),
     ("body", caro::BODY_FIELDS),
     ("form", form::FORM_FIELDS),
 ];
@@ -736,6 +737,9 @@ impl Parser<'_> {
         if op == "pilus" {
             self.check_pilus(&node)?;
         }
+        if op == "garment" {
+            self.check_garment(&node)?;
+        }
         Ok(node)
     }
 
@@ -966,7 +970,7 @@ impl Recipe {
     /// part's `when` switches them on: what its build may read from the library.
     pub fn includes(&self) -> Vec<String> {
         fn collect_plan_files(node: &Node, out: &mut Vec<String>) {
-            if node.op == "body_plan" || node.op == "pilus" {
+            if node.op == "body_plan" || node.op == "pilus" || node.op == "garment" {
                 if let Some(Val::Str(stem)) = node.get("file") {
                     out.push(format!("{stem}.plan"));
                 }
@@ -1473,10 +1477,13 @@ pub struct ModelExtras {
     /// Persisted anatomical and proportion summary for `homo_body`, `homo_head`, and `body_plan`
     /// models (`None` for regular props). Excluded from [`Model::hash`] as a derived readout.
     pub anatomy: Option<AnatomyFacts>,
-    /// Plain-data secondary animation chain descriptors for hair/fur chains appended to
+    /// Plain-data secondary animation chain descriptors for hair/fur/garment chains appended to
     /// [`Model::rig`] (empty when unrigged or when no chains are attached; hashed into
     /// [`Model::hash`] when non-empty).
     pub secondary_chains: Vec<SecondaryChainMeta>,
+    /// Bitmask of [`crate::shape::AnatomicalZone`] ids strictly covered inside opaque garment parts
+    /// of this model (`0` when no garments mask body zones; hashed into [`Model::hash`] when non-zero).
+    pub masks_zones: u32,
 }
 
 pub use crate::facet::Round;
@@ -1693,7 +1700,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         .count() as u32;
     tally.people_auto.set(auto_people);
     tally.people_auto_done.set(0);
-    let (mut built, vars, raw_landmarks, anatomy, pilus_chains, mut prebaked) = build_parts_full(recipe, params.values, seed, params, &mut stack, tally, false)?;
+    let (mut built, vars, raw_landmarks, anatomy, pilus_chains, mut prebaked, masks_zones) = build_parts_full(recipe, params.values, seed, params, &mut stack, tally, false)?;
     // (What the parts took: a coarse rebuild of them takes no more, where nothing is procedural.)
     let parts_work = tally.work.get();
     apply_paint(&recipe.edits, &mut built, params.style, tally)?;
@@ -1957,6 +1964,10 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     // recipes keep bit-identical hashes.
     landmarks::hash_declared_sockets(&mut h, &model_landmarks, &declared_landmark_indices);
     landmarks::hash_secondary_chains(&mut h, &secondary_chains);
+    if masks_zones != 0 {
+        h.write_u8(7);
+        h.write_u32(masks_zones);
+    }
     let terrain = tally.terrain.borrow().clone();
     let terrain_transform = tally.terrain_transform.get();
     let stats = tally.stats.borrow().clone();
@@ -2036,6 +2047,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
             landmarks: model_landmarks,
             anatomy,
             secondary_chains,
+            masks_zones,
         },
         wind,
     })
@@ -3496,29 +3508,29 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
     let mut mesh = MeshData::default();
     let mut counts = Vec::with_capacity(parts.len());
     for (k, (shape, info)) in parts.iter().enumerate() {
-        let mut sub_entries: Vec<(MeshData, bool)> = Vec::new();
+        let mut sub_entries: Vec<(MeshData, Vec<u16>, bool)> = Vec::new();
         if let Some(tuvs) = info.tri_uvs.as_ref() {
-            let m = if shape.tris.len() == tuvs.len() {
-                shape.finalize_with_tri_uvs(info.smooth_angle, &info.material, tuvs, info.weld)
+            let (m, tri_zones) = if shape.tris.len() == tuvs.len() {
+                shape.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, tuvs, info.weld)
             } else {
                 let transferred = transfer_tri_uvs_to_lod(&info.shape, tuvs, shape);
-                shape.finalize_with_tri_uvs(info.smooth_angle, &info.material, &transferred, info.weld)
+                shape.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, &transferred, info.weld)
             };
-            sub_entries.push((m, true));
+            sub_entries.push((m, tri_zones, true));
         } else if info.uv_scale.is_some() {
             if let Some((outer_s, oral_s)) = partition_by_oral_tag(shape) {
-                let m_outer = outer_s.finalize_welded(info.smooth_angle, &info.material, info.uv_scale, info.weld);
-                let m_oral = oral_s.finalize_welded(info.smooth_angle, "__specula_oral", None, info.weld);
-                sub_entries.push((m_outer, true));
-                sub_entries.push((m_oral, false));
+                let (m_outer, outer_zones) = outer_s.finalize_welded_with_zones(info.smooth_angle, &info.material, info.uv_scale, info.weld);
+                let (m_oral, oral_zones) = oral_s.finalize_welded_with_zones(info.smooth_angle, "__specula_oral", None, info.weld);
+                sub_entries.push((m_outer, outer_zones, true));
+                sub_entries.push((m_oral, oral_zones, false));
             }
         }
         if sub_entries.is_empty() {
-            let m = shape.finalize_welded(info.smooth_angle, &info.material, info.uv_scale, info.weld);
-            sub_entries.push((m, true));
+            let (m, tri_zones) = shape.finalize_welded_with_zones(info.smooth_angle, &info.material, info.uv_scale, info.weld);
+            sub_entries.push((m, tri_zones, true));
         }
         let mut part_verts = 0usize;
-        for (mut m, allow_attrs) in sub_entries {
+        for (mut m, tri_zones, allow_attrs) in sub_entries {
             if let Some(field) = &info.field {
                 if shade_field || field.all_lods {
                     field.shade(&mut m, tally, path)?;
@@ -3547,6 +3559,12 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
                 };
                 m.joints = j;
                 m.weights = w;
+            }
+            // Post-LOD anatomical zone Part partitioning: keeps 100% of vertices, normals, UVs,
+            // skin weights, and triangles intact (`open_edge_count() == 0`, QEM volume intact)
+            // while tagging each zone Part with `zone_bit: Option<u8>` for runtime skin masking.
+            if !tri_zones.is_empty() {
+                m.partition_by_zones(&tri_zones);
             }
             part_verts += m.positions.len();
             mesh.merge(&m);
@@ -3815,7 +3833,7 @@ fn build_parts(
     tally: &Tally,
     coarse: bool,
 ) -> Result<(Vec<BuiltPart>, BTreeMap<String, f64>), RecipeError> {
-    let (out, vars, _, _, _, _) = build_parts_full(recipe, values, seed, params, stack, tally, coarse)?;
+    let (out, vars, _, _, _, _, _) = build_parts_full(recipe, values, seed, params, stack, tally, coarse)?;
     Ok((out, vars))
 }
 
@@ -3901,8 +3919,65 @@ fn resolve_pilus_host(
     }
 }
 
+/// Cached sibling host body for `"op": "garment"` (`"host": "<part_name>"`).
+#[derive(Clone)]
+enum GarmentHost {
+    Human(Box<crate::homo::forma::BuiltBody>),
+    Creature(Box<crate::nervus::planum_data::BodyPlanData>, Box<crate::nervus::planum_data::BuiltPlanBody>),
+}
+
+/// Resolves a `"garment"` part's `"host": "<part_name>"` against cached sibling hosts (or derives
+/// it on demand when the host part appears later in `recipe.parts`).
+fn resolve_garment_host(
+    recipe: &Recipe,
+    ctx: &Ctx,
+    current_part: &PartDef,
+    garment_node: &Node,
+    hosts: &BTreeMap<String, (GarmentHost, Affine)>,
+) -> Result<Option<(GarmentHost, Affine)>, RecipeError> {
+    let Some(Val::Str(host_name)) = garment_node.get("host") else {
+        return Ok(None);
+    };
+    if let Some(h) = hosts.get(host_name) {
+        return Ok(Some(h.clone()));
+    }
+    let at = garment_node.at("host");
+    if host_name == &current_part.name {
+        return Err(e(&at, ErrorCode::WrongType, "garment \"host\" cannot reference itself"));
+    }
+    let Some(target) = recipe.parts.iter().find(|p| p.name == *host_name) else {
+        let known: Vec<&str> = recipe.parts.iter().map(|p| p.name.as_str()).collect();
+        return Err(e(
+            &at,
+            ErrorCode::UnknownName,
+            format!("unknown garment host part '{host_name}' (parts: {})", known.join(", ")),
+        ));
+    };
+    if !ctx.part_on(target)? {
+        return Err(e(&at, ErrorCode::UnknownName, format!("garment host part '{host_name}' is switched off by \"when\"")));
+    }
+    let host_xf = landmarks::rigid_ops_affine(ctx, &target.ops)?;
+    match &target.source {
+        Source::Shape(hn) if hn.op == "homo_body" => {
+            let (built, _) = ctx.homo_body_built(hn)?;
+            Ok(Some((GarmentHost::Human(Box::new(built)), host_xf)))
+        }
+        Source::Shape(hn) if hn.op == "body_plan" => {
+            let plan = ctx.body_plan_data_resolved(hn)?;
+            let (built, _) = ctx.body_plan_built(hn)?;
+            Ok(Some((GarmentHost::Creature(Box::new(plan), Box::new(built)), host_xf)))
+        }
+        _ => Err(e(
+            &at,
+            ErrorCode::WrongType,
+            format!("garment host part '{host_name}' must be a homo_body or body_plan part"),
+        )),
+    }
+}
+
 /// Full part builder returning built parts, evaluated variables, collected raw landmarks/sockets,
-/// optional [`AnatomyFacts`], and pending `pilus` secondary chain descriptors.
+/// optional [`AnatomyFacts`], pending secondary chain descriptors, prebaked textures, and union of
+/// opaque garment `masks_zones`.
 #[allow(clippy::type_complexity)]
 fn build_parts_full(
     recipe: &Recipe,
@@ -3920,6 +3995,7 @@ fn build_parts_full(
         Option<AnatomyFacts>,
         Vec<landmarks::PilusChains>,
         PrebakedExtras,
+        u32,
     ),
     RecipeError,
 > {
@@ -3940,10 +4016,12 @@ fn build_parts_full(
     let mut terrains: Vec<(String, std::sync::Arc<crate::terrain::Terrain>, bool)> = Vec::new();
     let mut scattered: Vec<(String, Vec<crate::math3::V2>)> = Vec::new();
     let mut hosts: BTreeMap<String, landmarks::PilusHost> = BTreeMap::new();
+    let mut garment_hosts: BTreeMap<String, (GarmentHost, Affine)> = BTreeMap::new();
     let mut all_landmarks: Vec<landmarks::RawLandmark> = Vec::new();
     let mut anatomy: Option<AnatomyFacts> = None;
     let mut pilus_chains: Vec<landmarks::PilusChains> = Vec::new();
     let mut prebaked = PrebakedExtras::default();
+    let mut masks_zones: u32 = 0;
     // The model's terrain is the first one made, here or in an include; its transform gathers
     // the ops of every part and `finish` it passes through on the way out.
     let had_before = tally.terrain.borrow().is_some();
@@ -4172,6 +4250,12 @@ fn build_parts_full(
                             is_anime: style_name == "anime",
                         },
                     );
+                    if !coarse {
+                        garment_hosts.insert(
+                            part.name.clone(),
+                            (GarmentHost::Human(Box::new(built_body.clone())), Affine::IDENTITY),
+                        );
+                    }
                     let bstyle = if !coarse {
                         let (body, shaping) = ctx.figure_body_as(node, crate::homo::SHAPING)?;
                         let man = crate::homo::Homo::new(&body, &shaping);
@@ -4360,6 +4444,12 @@ fn build_parts_full(
                             is_anime: false,
                         },
                     );
+                    if !coarse {
+                        garment_hosts.insert(
+                            part.name.clone(),
+                            (GarmentHost::Creature(Box::new(plan_data.clone()), Box::new(built_plan.clone())), Affine::IDENTITY),
+                        );
+                    }
                     if !coarse {
                         let (lms, facts) = landmarks::emit_body_plan(&plan_data, &mut built_plan);
                         part_landmarks.extend(lms);
@@ -4553,6 +4643,7 @@ fn build_parts_full(
                                     piece_indices: chain_piece_indices,
                                     part_name: part.name.clone(),
                                     style: hair_style,
+                                    fabric: None,
                                     chain_bones,
                                     chain_host_parents,
                                     to_part: Some(Affine::IDENTITY),
@@ -4561,12 +4652,88 @@ fn build_parts_full(
                         }
                     }
                     s
+                } else if node.op == "garment" {
+                    let gp = ctx.garment_params(node)?;
+                    let resolved = resolve_garment_host(recipe, &ctx, part, node, &garment_hosts)?;
+                    let (mut built_g, host_xf) = match resolved {
+                        Some((GarmentHost::Human(hb), xf)) => (
+                            crate::vestis::build_human(&hb, &gp)
+                                .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?,
+                            xf,
+                        ),
+                        Some((GarmentHost::Creature(plan_d, cb), xf)) => (
+                            crate::vestis::build_creature(&plan_d, &cb, &gp)
+                                .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?,
+                            xf,
+                        ),
+                        None => (ctx.garment_built_standalone(node)?, Affine::IDENTITY),
+                    };
+                    if host_xf != Affine::IDENTITY {
+                        built_g.shape.transform(&host_xf);
+                    }
+                    tally.grow(&node.path, 0, built_g.shape.triangle_count())?;
+                    check_extent(&built_g.shape, &node.path)?;
+                    charge(tally, &node.path, (built_g.shape.triangle_count() as u64).saturating_mul(crate::work::TIER1_SUBDIVIDE))?;
+                    if !coarse {
+                        masks_zones |= built_g.masks_zones;
+                        for glm in built_g.landmarks {
+                            let mut raw_lm = landmarks::RawLandmark {
+                                name: glm.name,
+                                bone_candidates: glm.bone_candidates,
+                                strict_bone: false,
+                                bone_path: None,
+                                pos: glm.pos,
+                                frame: glm.frame,
+                                radius_m: glm.radius_m,
+                                declared: false,
+                            };
+                            landmarks::transform_raw(&mut raw_lm, &host_xf);
+                            part_landmarks.push(raw_lm);
+                        }
+                        if recipe.rig.is_some() {
+                            analytic_skin = Some(AnalyticSkin {
+                                source_bones: std::sync::Arc::new(built_g.bone_names),
+                                source_parents: std::sync::Arc::new(built_g.bone_parents),
+                                positions: std::sync::Arc::new(built_g.shape.positions.clone()),
+                                joints: std::sync::Arc::new(built_g.joints),
+                                weights: std::sync::Arc::new(built_g.weights),
+                                to_part: Affine::IDENTITY,
+                                always_fold: true,
+                            });
+                            for ch in built_g.chains {
+                                if !ch.bones.is_empty() {
+                                    let host_parent = ch.host_parent;
+                                    let bones = ch
+                                        .bones
+                                        .into_iter()
+                                        .map(|mut b| {
+                                            if host_xf != Affine::IDENTITY {
+                                                b.head = host_xf.apply_point(b.head);
+                                                b.tail = host_xf.apply_point(b.tail);
+                                            }
+                                            b
+                                        })
+                                        .collect();
+                                    pilus_chains.push(landmarks::PilusChains {
+                                        piece_indices: vec![out.len()],
+                                        part_name: part.name.clone(),
+                                        style: crate::pilus::HairStyle::Bob,
+                                        fabric: Some(ch.fabric),
+                                        chain_bones: bones,
+                                        chain_host_parents: vec![host_parent],
+                                        to_part: Some(Affine::IDENTITY),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    built_g.shape
                 } else {
                     ctx.shape(node)?
                 };
-                // Booleans, sculpts, `homo_head`, `homo_body`, `body_plan` and `pilus` were painted as they
+                // Booleans, sculpts, `homo_head`, `homo_body`, `body_plan`, `pilus`, and `garment` were painted as they
                 // were built (their own colours kept); everything else takes the part's colour.
-                if !matches!(node.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "homo_head" | "homo_body" | "body_plan" | "pilus") {
+                if !matches!(node.op.as_str(), "union" | "difference" | "intersection" | "sdf" | "homo_head" | "homo_body" | "body_plan" | "pilus" | "garment") {
                     shape.set_color(col);
                 }
                 // A body's or person's field goes with its mesh, for its normals (7.10) and, on a
@@ -4620,7 +4787,7 @@ fn build_parts_full(
                 stack.push(asset.clone());
                 let res = build_parts_full(&child, &refs, pseed, params, stack, tally, coarse);
                 stack.pop();
-                let (built, _, child_lms, child_anat, mut child_pilus_chains, child_prebaked) = res.map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?;
+                let (built, _, child_lms, child_anat, mut child_pilus_chains, child_prebaked, child_masks) = res.map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?;
                 if !coarse {
                     let piece_base = out.len();
                     for c in &mut child_pilus_chains {
@@ -4634,6 +4801,7 @@ fn build_parts_full(
                         part_anatomy = child_anat;
                     }
                     prebaked.extend(child_prebaked);
+                    masks_zones |= child_masks;
                 }
                 tally.made_included(made_mark, &path, asset);
                 built
@@ -4721,6 +4889,9 @@ fn build_parts_full(
             if let Some(host) = hosts.get_mut(&part.name) {
                 host.anchors.transform(&part_xf);
             }
+            if let Some((_, gxf)) = garment_hosts.get_mut(&part.name) {
+                *gxf = part_xf.then_after(gxf);
+            }
             transform_pending_atlas_landmarks(&mut pieces, &part_xf);
         }
         for c in &mut pilus_chains[chain_start..] {
@@ -4804,7 +4975,7 @@ fn build_parts_full(
     if !had_before && tally.terrain.borrow().is_some() {
         tally.terrain_transform.set(ctx.terrain_transform(&recipe.finish, tally.terrain_transform.get()));
     }
-    Ok((out, vars, all_landmarks, anatomy, pilus_chains, prebaked))
+    Ok((out, vars, all_landmarks, anatomy, pilus_chains, prebaked, masks_zones))
 }
 
 /// Transforms landmark coordinates stored on any pending human-skin atlas bake by a rigid
@@ -5379,6 +5550,7 @@ impl Ctx<'_> {
             "homo_body" => return self.homo_body_shape(n),
             "body_plan" => return self.body_plan_shape(n),
             "pilus" => return self.pilus_shape(n),
+            "garment" => return self.garment_shape(n),
             "form" => return self.form_shape(n),
             other => return Err(e(&n.path, ErrorCode::UnknownOp, format!("unknown shape '{other}'"))),
         };

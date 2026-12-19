@@ -266,9 +266,9 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
             (
                 "recipe",
                 Json::from(
-                    "One JSON file under assets/models/NAME.json; model_build builds it and reports triangles, bounds and closure; studio_sheet pictures it. Metres, +Y up. \
-                     Mesh shapes stand on y = 0 on the Y axis; a named form (formae_list) lies flat on y = 0 (stand with {\"op\": \"rotate\", \"deg\": [90, 0, 0]} and move up half height). \
-                     A form's `detail` defaults to 64 segments per turn — give a small prop 12 to 24. Numbers accept expression strings (\"2 * k\").",
+                    "JSON under assets/models/NAME.json; model_build builds it, studio_sheet pictures it. Metres, +Y up. \
+                     Mesh shapes stand on y = 0; a named form (formae_list) lies flat on y = 0 (rotate [90,0,0] + move up half height; detail defaults to 64, give a small prop 12 to 24). \
+                     Numbers accept expressions (\"2 * k\").",
                 ),
             ),
             ("fields", about(TOP_ABOUT)),
@@ -351,6 +351,16 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                     Json::from("anchor to a human head with sex (+stature/weight), a creature body_plan with file/plan (+scale/scales), or standalone origin+radius"),
                 );
                 out.set("example", Json::parse(SCHEMA_PILUS_EXAMPLE).map_err(|e| format!("the pilus example is not JSON: {e:?}"))?);
+            }
+            if name == "garment" {
+                out.set(
+                    "presets",
+                    Json::arr(crate::vestis::GarmentPreset::NAMES.iter().map(|s| Json::from(*s))),
+                );
+                out.set(
+                    "hosts",
+                    Json::from("reference a sibling homo_body or body_plan part with \"host\": \"<part_name>\", or pass standalone human (sex/stature/style) or creature (file/plan/scales) fields"),
+                );
             }
             if name == "body" {
                 out.set(

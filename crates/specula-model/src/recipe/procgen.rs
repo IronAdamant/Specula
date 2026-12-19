@@ -334,6 +334,37 @@ pub(super) const PILUS_FIELDS: &[Field] = &[
     o("chains", Bool),
     o("cards", Bool),
 ];
+/// Math-driven parametric clothing, armor, equestrian tack & utility gear (`"op": "garment"`,
+/// [`crate::vestis`]): watertight thickened shells fitted to a sibling `"host"` (`homo_body` or
+/// `body_plan`) or standalone host parameters, with exact LBS weight transfer and interior zone masks.
+pub(super) const GARMENT_FIELDS: &[Field] = &[
+    r("preset", Name),
+    o("host", Name),
+    o("ease_m", Num),
+    o("thickness_m", Num),
+    o("hem", Num),
+    o("sleeve_len", Num),
+    o("collar", Choice(&crate::vestis::CollarStyle::NAMES)),
+    o("fabric", Choice(&crate::vestis::FabricPreset::NAMES)),
+    o("side", Choice(&crate::vestis::SideMode::NAMES)),
+    o("chains", Bool),
+    o("color", Color),
+    o("trim_color", Color),
+    o("sex", Choice(&["female", "male"])),
+    o("stature", Num),
+    o("build", NumOrChoice(&specula_corpus::BuildPreset::NAMES)),
+    o("weight", Num),
+    o("age", Num),
+    o("traits", Ranges),
+    o("style", Choice(&["realistic", "anime"])),
+    o("subdiv", Int),
+    o("hands", Bool),
+    o("overrides", NumMap),
+    o("plan", BodyPlan),
+    o("file", PlanFile),
+    o("scale", Num),
+    o("scales", NumMap),
+];
 
 const REPEAT: &[Field] = &[r("count", Vec3), r("spacing", Vec3)];
 const DISPLACE: &[Field] = &[r("amount", Num), o("scale", Num), o("octaves", Int)];
@@ -705,6 +736,24 @@ impl Parser<'_> {
             if let Some(val) = node.get(spec.path).and_then(const_num) {
                 crate::knobs::check("pilus", spec.path, val).map_err(|er| knob_err(&node.at(spec.path), er))?;
             }
+        }
+        check_plan_scales_static(node)?;
+        Ok(())
+    }
+
+    pub(super) fn check_garment(&self, node: &Node) -> Result<(), RecipeError> {
+        let Some(Val::Str(preset_name)) = node.get("preset") else {
+            return Err(e(&node.at("preset"), ErrorCode::MissingField, "garment needs a \"preset\" name"));
+        };
+        if crate::vestis::GarmentPreset::parse(preset_name).is_none() {
+            return Err(e(
+                &node.at("preset"),
+                ErrorCode::UnknownName,
+                format!("unknown garment preset '{preset_name}' (known: {})", crate::vestis::GarmentPreset::NAMES.join(", ")),
+            ));
+        }
+        if node.get("plan").is_some() && node.get("file").is_some() {
+            return Err(e(&node.at("file"), ErrorCode::WrongType, "garment takes either \"plan\" or \"file\", not both"));
         }
         check_plan_scales_static(node)?;
         Ok(())
@@ -2095,6 +2144,112 @@ impl Ctx<'_> {
         self.tally.grow(&n.path, 0, shape.triangle_count())?;
         check_extent(&shape, &n.path)?;
         Ok(shape)
+    }
+
+    /// Evaluates a `"garment"` node's parametric tailoring options into [`crate::vestis::GarmentParams`].
+    pub(super) fn garment_params(&self, n: &Node) -> Result<crate::vestis::GarmentParams, RecipeError> {
+        use crate::vestis::{CollarStyle, FabricPreset, GarmentParams, GarmentPreset, SideMode};
+        let preset_name = self.str(n, "preset", "");
+        let preset = GarmentPreset::parse(preset_name).ok_or_else(|| {
+            e(
+                &n.at("preset"),
+                ErrorCode::UnknownName,
+                format!("unknown garment preset '{preset_name}' (known: {})", GarmentPreset::NAMES.join(", ")),
+            )
+        })?;
+        let mut gp = GarmentParams::new(preset);
+        gp.color = self.paint.get();
+        if let Some(Val::Str(c)) = n.get("color") {
+            gp.color = self.style.color(c).ok_or_else(|| e(&n.at("color"), ErrorCode::UnknownName, format!("unknown colour '{c}'")))?;
+        }
+        if let Some(Val::Str(c)) = n.get("trim_color") {
+            let tc = self.style.color(c).ok_or_else(|| e(&n.at("trim_color"), ErrorCode::UnknownName, format!("unknown colour '{c}'")))?;
+            gp.trim_color = Some(tc);
+        }
+        if n.get("ease_m").is_some() {
+            let v = self.num(n, "ease_m", f64::from(preset.default_ease_m()))?;
+            if !(0.001..=0.12).contains(&v) {
+                return Err(e(&n.at("ease_m"), ErrorCode::OutOfRange, "ease_m must be 0.001..=0.12 m").with_numbers(v, 0.12));
+            }
+            gp.ease_m = Some(v as f32);
+        }
+        if n.get("thickness_m").is_some() {
+            let v = self.num(n, "thickness_m", f64::from(preset.default_thickness_m()))?;
+            if !(0.001..=0.05).contains(&v) {
+                return Err(e(&n.at("thickness_m"), ErrorCode::OutOfRange, "thickness_m must be 0.001..=0.05 m").with_numbers(v, 0.05));
+            }
+            gp.thickness_m = Some(v as f32);
+        }
+        if n.get("hem").is_some() {
+            let v = self.num(n, "hem", f64::from(preset.default_hem()))?;
+            if !(0.0..=1.0).contains(&v) {
+                return Err(e(&n.at("hem"), ErrorCode::OutOfRange, "hem must be 0..=1").with_numbers(v, 1.0));
+            }
+            gp.hem = Some(v as f32);
+        }
+        if n.get("sleeve_len").is_some() {
+            let v = self.num(n, "sleeve_len", f64::from(preset.default_sleeve_len()))?;
+            if !(0.0..=1.0).contains(&v) {
+                return Err(e(&n.at("sleeve_len"), ErrorCode::OutOfRange, "sleeve_len must be 0..=1").with_numbers(v, 1.0));
+            }
+            gp.sleeve_len = Some(v as f32);
+        }
+        if let Some(Val::Str(c)) = n.get("collar") {
+            gp.collar = CollarStyle::parse(c).ok_or_else(|| e(&n.at("collar"), ErrorCode::UnknownName, format!("unknown collar '{c}'")))?;
+        }
+        if let Some(Val::Str(f)) = n.get("fabric") {
+            gp.fabric = Some(FabricPreset::parse(f).ok_or_else(|| e(&n.at("fabric"), ErrorCode::UnknownName, format!("unknown fabric '{f}'")))?);
+        }
+        if let Some(Val::Str(s)) = n.get("side") {
+            gp.side = SideMode::parse(s).ok_or_else(|| e(&n.at("side"), ErrorCode::UnknownName, format!("unknown side '{s}'")))?;
+        }
+        gp.chains = self.bool(n, "chains", true);
+        Ok(gp)
+    }
+
+    /// Builds a standalone `"garment"` node (when not anchored to a sibling `"host"` part) and
+    /// returns the complete [`crate::vestis::BuiltGarment`].
+    pub(super) fn garment_built_standalone(&self, n: &Node) -> Result<crate::vestis::BuiltGarment, RecipeError> {
+        let gp = self.garment_params(n)?;
+        let built = if gp.preset.is_creature() {
+            let plan = if n.get("plan").is_some() || n.get("file").is_some() {
+                self.body_plan_data_resolved(n)?
+            } else {
+                let raw = crate::nervus::planum_data::builtin_plan("wolf")
+                    .ok_or_else(|| e(&n.path, ErrorCode::MissingField, "creature garment needs a \"host\", \"file\", or \"plan\""))?;
+                crate::nervus::planum_data::BodyPlanData::from_json_str(raw)
+                    .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?
+            };
+            let subdiv = self.int(n, "subdiv", 0, 0, 1)?;
+            let host = crate::nervus::planum_data::build_body(&plan, Some(subdiv))
+                .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+            crate::vestis::build_creature(&plan, &host, &gp)
+                .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?
+        } else {
+            let (body, shaping) = if n.get("sex").is_some() {
+                self.figure_body_as(n, crate::homo::SHAPING)?
+            } else {
+                let b = specula_corpus::Body::typical(specula_corpus::Sex::Female);
+                (b, crate::homo::SHAPING)
+            };
+            let man = crate::homo::Homo::new(&body, &shaping);
+            let style = self.homo_body_style(n, &man)?;
+            let subdiv = self.int(n, "subdiv", 0, 0, 1)?;
+            let host = crate::homo::forma::build_styled(&man, subdiv, &style)
+                .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
+            crate::vestis::build_human(&host, &gp)
+                .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?
+        };
+        charge(self.tally, &n.path, (built.shape.triangle_count() as u64).saturating_mul(crate::work::TIER1_SUBDIVIDE))?;
+        Ok(built)
+    }
+
+    /// Assembles a standalone `"garment"` node into a [`Shape`] (for nested/boolean use).
+    pub(super) fn garment_shape(&self, n: &Node) -> Result<Shape, RecipeError> {
+        let built = self.garment_built_standalone(n)?;
+        self.tally.grow(&n.path, 0, built.shape.triangle_count())?;
+        check_extent(&built.shape, &n.path)?;
+        Ok(built.shape)
     }
 
     pub(super) fn sdf_shape(&self, n: &Node) -> Result<Shape, RecipeError> {

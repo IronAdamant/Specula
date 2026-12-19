@@ -374,7 +374,7 @@ fn skinning_bind_pose_is_the_rest_mesh() {
         normals: vec![[0.0, 0.0, 1.0]; 4],
         colors: vec![[255; 4]; 4],
         indices: vec![0, 2, 1, 0, 3, 2],
-        parts: vec![Part { material: "m".into(), first_index: 0, index_count: 6 }],
+        parts: vec![Part { material: "m".into(), first_index: 0, index_count: 6, zone_bit: None }],
         joints: vec![[8, 0, 0, 0], [9, 0, 0, 0], [9, 8, 0, 0], [8, 1, 0, 0]],
         weights: vec![[255, 0, 0, 0], [255, 0, 0, 0], [128, 127, 0, 0], [200, 55, 0, 0]],
         positions,

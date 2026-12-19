@@ -1403,17 +1403,40 @@ impl Shape {
             out.indices.extend_from_slice(&tri);
         }
         if !out.indices.is_empty() {
-            out.parts.push(Part { material: material.to_string(), first_index: 0, index_count: out.indices.len() as u32 });
+            out.parts.push(Part { material: material.to_string(), first_index: 0, index_count: out.indices.len() as u32, zone_bit: None });
         }
         out
+    }
+
+    /// Like [`Shape::finalize_welded`], also returning the surviving per-triangle
+    /// [`AnatomicalZone`] ids (aligned 1:1 with `MeshData::triangle_count()` when `self.zones`
+    /// matched `self.tris`, else empty) so post-LOD assembly can partition body parts by zone
+    /// while preserving continuous smooth normals across zone boundaries.
+    pub fn finalize_welded_with_zones(&self, smooth_angle_deg: f32, material: &str, uv_scale: Option<f32>, weld: Weld) -> (MeshData, Vec<u16>) {
+        let mut s = self.clone();
+        match weld {
+            Weld::Grid => s.weld(1e-5),
+            Weld::Exact => s.weld_exact(),
+        }
+        let tri_zones = if s.zones.len() == s.tris.len() { s.zones.clone() } else { Vec::new() };
+        let mesh = s.finalize_welded(smooth_angle_deg, material, uv_scale, Weld::Exact);
+        (mesh, tri_zones)
     }
 
     /// Finalizes `self` with exact face-varying corner UVs (`tri_uvs`, aligned 1:1 with
     /// `self.tris`), welding positions while dropping degenerate triangles in lockstep so
     /// UV seams split cleanly without losing triangle correspondence or opening closed shells.
     pub fn finalize_with_tri_uvs(&self, smooth_angle_deg: f32, material: &str, tri_uvs: &[[[f32; 2]; 3]], weld: Weld) -> MeshData {
+        self.finalize_with_tri_uvs_and_zones(smooth_angle_deg, material, tri_uvs, weld).0
+    }
+
+    /// Like [`Shape::finalize_with_tri_uvs`], also returning surviving per-triangle
+    /// [`AnatomicalZone`] ids (aligned 1:1 with `MeshData::triangle_count()` when `self.zones`
+    /// matched `self.tris`, else empty).
+    pub fn finalize_with_tri_uvs_and_zones(&self, smooth_angle_deg: f32, material: &str, tri_uvs: &[[[f32; 2]; 3]], weld: Weld) -> (MeshData, Vec<u16>) {
         assert_eq!(self.tris.len(), tri_uvs.len(), "finalize_with_tri_uvs: tri_uvs length mismatch");
         let mut s = self.clone();
+        let has_zones = s.zones.len() == s.tris.len();
         // Weld positions while keeping `kept_uvs` in 1:1 lockstep with surviving non-degenerate tris.
         let remap = match weld {
             Weld::Grid => {
@@ -1457,16 +1480,21 @@ impl Shape {
         let mut kept_tris = Vec::with_capacity(s.tris.len());
         let mut kept_tags = Vec::with_capacity(s.tags.len());
         let mut kept_uvs = Vec::with_capacity(tri_uvs.len());
+        let mut kept_zones = if has_zones { Vec::with_capacity(s.zones.len()) } else { Vec::new() };
         for (ti, t) in s.tris.iter().enumerate() {
             let nt = [remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]];
             if nt[0] != nt[1] && nt[1] != nt[2] && nt[2] != nt[0] {
                 kept_tris.push(nt);
                 kept_tags.push(s.tags.get(ti).copied().unwrap_or(TAG_FACE));
                 kept_uvs.push(tri_uvs[ti]);
+                if has_zones {
+                    kept_zones.push(s.zones[ti]);
+                }
             }
         }
         s.tris = kept_tris;
         s.tags = kept_tags;
+        s.zones = kept_zones;
 
         let face_n: Vec<V3> = s
             .tris
@@ -1533,9 +1561,9 @@ impl Shape {
             out.indices.extend_from_slice(&tri);
         }
         if !out.indices.is_empty() {
-            out.parts.push(Part { material: material.to_string(), first_index: 0, index_count: out.indices.len() as u32 });
+            out.parts.push(Part { material: material.to_string(), first_index: 0, index_count: out.indices.len() as u32, zone_bit: None });
         }
-        out
+        (out, s.zones)
     }
 
     /// Merges vertices with bit-identical positions and drops collapsed triangles.

@@ -8,7 +8,8 @@ use specula_core::hash::StableHasher;
 
 use crate::math3::{self, Affine, V3};
 
-/// A contiguous range of [`MeshData::indices`] drawn with one material preset.
+/// A contiguous range of [`MeshData::indices`] drawn with one material preset (and optional
+/// anatomical zone bit `0..32` for runtime under-garment skin masking).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     /// Material preset name from the game's style (e.g. `carved_stone`, `rune_glow`).
@@ -16,6 +17,9 @@ pub struct Part {
     /// First index (a multiple of 3) into [`MeshData::indices`].
     pub first_index: u32,
     pub index_count: u32,
+    /// Optional [`crate::shape::AnatomicalZone`] bit (`0..32`) for post-LOD zone-partitioned body
+    /// parts (`None` on props, garments, hair, and unzoned geometry).
+    pub zone_bit: Option<u8>,
 }
 
 /// An indexed triangle mesh, ready to upload.
@@ -298,30 +302,68 @@ impl MeshData {
         self.parts.extend(other.parts.iter().map(|p| Part { first_index: p.first_index + ibase, ..p.clone() }));
     }
 
-    /// Reorders triangles so each material is one contiguous part (fewer draws), in order of the
-    /// material's first appearance. Stable within a material.
+    /// Reorders triangles so each `(material, zone_bit)` pair is one contiguous part (fewer draws
+    /// while preserving anatomical zone-partitioned body parts for runtime skin masking), in order
+    /// of first appearance. Stable within a part.
     pub fn group_by_material(&mut self) {
-        let mut order: Vec<String> = Vec::new();
+        let mut order: Vec<(String, Option<u8>)> = Vec::new();
         for p in &self.parts {
-            if !order.contains(&p.material) {
-                order.push(p.material.clone());
+            let key = (p.material.clone(), p.zone_bit);
+            if !order.contains(&key) {
+                order.push(key);
             }
         }
         let mut indices = Vec::with_capacity(self.indices.len());
         let mut parts = Vec::with_capacity(order.len());
-        for m in &order {
+        for (m, zb) in &order {
             let first = indices.len() as u32;
-            for p in self.parts.iter().filter(|p| &p.material == m) {
+            for p in self.parts.iter().filter(|p| &p.material == m && p.zone_bit == *zb) {
                 let r = p.first_index as usize..(p.first_index + p.index_count) as usize;
                 indices.extend_from_slice(&self.indices[r]);
             }
             let count = indices.len() as u32 - first;
             if count > 0 {
-                parts.push(Part { material: m.clone(), first_index: first, index_count: count });
+                parts.push(Part { material: m.clone(), first_index: first, index_count: count, zone_bit: *zb });
             }
         }
         self.indices = indices;
         self.parts = parts;
+    }
+
+    /// Partitions a single-part [`MeshData`] into contiguous per-zone [`Part`]s using per-triangle
+    /// [`crate::shape::AnatomicalZone`] ids (`tri_zones.len() == self.triangle_count()`), without
+    /// modifying vertices, normals, UVs, tangents, or skinning weights (`open_edge_count()` and
+    /// smooth boundary normals stay 100% intact).
+    pub fn partition_by_zones(&mut self, tri_zones: &[u16]) {
+        if self.parts.len() != 1 || tri_zones.len() != self.triangle_count() {
+            return;
+        }
+        if !tri_zones.iter().any(|&z| z != crate::shape::ZONE_NONE && z < 32) {
+            return;
+        }
+        let material = self.parts[0].material.clone();
+        let mut by_zone: std::collections::BTreeMap<Option<u8>, Vec<u32>> = std::collections::BTreeMap::new();
+        for (ti, &z) in tri_zones.iter().enumerate() {
+            let zb = if z != crate::shape::ZONE_NONE && z < 32 { Some(z as u8) } else { None };
+            let entry = by_zone.entry(zb).or_default();
+            let base = ti * 3;
+            entry.push(self.indices[base]);
+            entry.push(self.indices[base + 1]);
+            entry.push(self.indices[base + 2]);
+        }
+        let mut new_indices = Vec::with_capacity(self.indices.len());
+        let mut new_parts = Vec::with_capacity(by_zone.len());
+        for (zb, tris) in by_zone {
+            if tris.is_empty() {
+                continue;
+            }
+            let first = new_indices.len() as u32;
+            let count = tris.len() as u32;
+            new_indices.extend_from_slice(&tris);
+            new_parts.push(Part { material: material.clone(), first_index: first, index_count: count, zone_bit: zb });
+        }
+        self.indices = new_indices;
+        self.parts = new_parts;
     }
 
     /// Volume enclosed (positive when faces point outward; only meaningful for closed meshes).
@@ -417,6 +459,12 @@ impl MeshData {
                 t.iter().for_each(|v| h.write_f32(*v));
             }
         }
+        if self.parts.iter().any(|p| p.zone_bit.is_some()) {
+            h.write_u64(self.parts.len() as u64 | 1 << 61);
+            for p in &self.parts {
+                h.write_u8(p.zone_bit.unwrap_or(u8::MAX));
+            }
+        }
         h.finish()
     }
 
@@ -445,7 +493,7 @@ mod tests {
             colors: vec![[255; 4]; 4],
             positions,
             indices,
-            parts: vec![Part { material: "a".into(), first_index: 0, index_count: 12 }],
+            parts: vec![Part { material: "a".into(), first_index: 0, index_count: 12, zone_bit: None }],
             ..MeshData::default()
         }
     }

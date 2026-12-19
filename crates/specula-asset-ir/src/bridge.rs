@@ -334,7 +334,7 @@ fn geometry_to_mesh(geom: &GeometryIR, materials: &[MaterialSlotIR]) -> Result<M
                     format!("material index {} out of range ({})", sub.material_index, materials.len()),
                 )
             })?;
-        parts.push(Part { material: mat_name, first_index: sub.first_index, index_count: sub.index_count });
+        parts.push(Part { material: mat_name, first_index: sub.first_index, index_count: sub.index_count, zone_bit: None });
     }
 
     Ok(MeshData {

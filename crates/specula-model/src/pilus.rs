@@ -2575,6 +2575,7 @@ impl HairBuilder {
                 material: cap_material.to_owned(),
                 first_index: first,
                 index_count: (self.cap_tris.len() * 3) as u32,
+                zone_bit: None,
             });
         }
         if !self.card_tris.is_empty() {
@@ -2588,6 +2589,7 @@ impl HairBuilder {
                 material: card_material.to_owned(),
                 first_index: first,
                 index_count: (self.card_tris.len() * 3) as u32,
+                zone_bit: None,
             });
         }
         MeshData {
