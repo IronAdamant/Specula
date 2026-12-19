@@ -1,0 +1,1649 @@
+//! The hair's mass as a solid (FORM_MEND 4, first point).
+//!
+//! A head of hair is first an opaque volume with a thickness, in the hair's colour; its cards are
+//! trim laid on it. For crop, bob, shoulder and long hair ([`super::grows_as_mass`]) the volume is
+//! built from strands joined side to side:
+//!
+//! - the **dome**: strands from the crown's whorl over the scalp in every direction to the
+//!   hairline, joined into a shell `thick` metres out from the scalp that thins towards the
+//!   hairline. The whorl is the point the shell closes over. A crop is the dome alone.
+//! - the **curtain** (bob, shoulder and long hair): strands from round the whorl, except those that
+//!   would come down over the face, grown down over the head clear of the ears ([`grow_strand`] on
+//!   the head with its ears) and hanging to the style's cut, joined into one sheet with a thickness,
+//!   closed along all its edges and turned in a little at the bottom. It starts under the dome and
+//!   comes out of it, so the two read as one mass.
+//!
+//! Both carry the strand's direction as their tangent and smooth normals from their own surface.
+//! The cards then lie on the volume, a millimetre or two out along its normal, along the same
+//! strands and with the same normals; at LOD0 short cards also lie across the dome's edge at the
+//! hairline, rooted inside the volume, their thin tips out over the skin.
+
+use super::{
+    add, cross, dot, grow_strand, hairline_theta, norm, perp, poly_length, resample_at, scale, single_skin, skin_lock_with_chains, soft_jitter,
+    sub, unit, D3, FaceGuard, HairBuilder, HairMorph, HairParams, HairPart, HairStyle, HumanAnchors, RigBone, ScalpField, SplitMix,
+};
+use crate::dmath;
+use crate::shape::canon;
+use crate::texgraph;
+
+type Skin = ([u8; 4], [u8; 4]);
+
+fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The crown's whorl as a frame in the skull ellipsoid's normalised space: `w` points at the
+/// whorl, `e1` and `e2` span the directions a strand leaves it in (`e1` towards the back).
+struct Whorl {
+    w: D3,
+    e1: D3,
+    e2: D3,
+    /// The phase of the hairline's small unevenness (from the style's seed).
+    phase: f64,
+    /// A crop: its nape's hairline is shaped too (lower at the middle, uneven all round).
+    crop: bool,
+}
+
+/// A smooth bump: 1 at 0, falling to 0 at `|x| = 1`.
+fn bump(x: f64) -> f64 {
+    let t = (1.0 - x * x).max(0.0);
+    t * t
+}
+
+/// The mass's hairline, as a polar angle like [`hairline_theta`] (whose line it follows over the
+/// ears and, but for a crop, round the back), shaped as a hairline is (the mass ends on it in its
+/// geometry, thinning to nothing over its last [`HAIRLINE_TAPER`]: FORM_MEND 4, third ruling):
+///
+/// - in front, between the temples: 5 degrees (about 8 mm along the head) below the trichion's
+///   level over the middle (the taper's thin edge lies past the hairline one sees, and with the
+///   unevenness the line still reaches 4 mm below the trichion in height, where the look test
+///   reads the scalp as starting, on a forehead that slopes back), a little lower at the middle
+///   itself (a round), higher at the corners (the temples' recession: 5 degrees on a crop, 3 on
+///   hair that hangs), then down to the temple;
+/// - on a crop, a sideburn in front of the ear down to half the ear's height, and behind the ear
+///   the line turning down close behind it to the nape's height, then running across the nape a
+///   little lower at its middle (not a diagonal from the ear's top to the middle of the nape);
+/// - never straight: a small unevenness along it, the same on both sides of the face.
+fn hairline(ha: &HumanAnchors, ph: f64, drop: f64, phase: f64, crop: bool) -> f64 {
+    let polar = |p: D3| {
+        let (th, ph) = ScalpField::angles_of(ha.q_dir(p).0);
+        (th, if ph > 180.0 { 360.0 - ph } else { ph })
+    };
+    let a = if ph > 180.0 { ph - 360.0 } else { ph };
+    let x_abs = a.abs();
+    let (th_f, _) = polar(ha.trichion);
+    let (th_t, az_t) = polar(ha.temple_l);
+    let az_t = az_t.clamp(15.0, 70.0);
+    let th_t = th_t.max(th_f);
+    let mut th = if x_abs <= az_t {
+        let x = x_abs / az_t;
+        let recess = if crop { 5.0 } else { 3.0 };
+        let low = 5.0;
+        th_f + low + (th_t - th_f - low) * smoothstep(0.72, 1.0, x) - recess * bump((x - 0.62) / 0.3) + 1.5 * bump(a / 12.0)
+    } else {
+        hairline_theta(ha, ph, drop)
+    };
+    if crop {
+        let (th_e, az_e) = polar(ha.ear_top_l);
+        let az_e = az_e.clamp(75.0, 110.0);
+        let (th_lobe, _) = polar(ha.ear_bottom_l);
+        // The sideburn: in front of the ear, down to half its height, about 1.5 cm wide.
+        let th_sb = th_e + 0.5 * (th_lobe - th_e);
+        let w = bump((x_abs - (az_e - 13.0)) / 7.0);
+        th += (th_sb - th).max(0.0) * w;
+        // Behind the ear: down close behind it, then across the nape.
+        if x_abs > az_e {
+            let over = hairline_theta(ha, az_e, drop);
+            let nape = hairline_theta(ha, 180.0, drop) - 1.5;
+            let k = smoothstep(az_e + 4.0, az_e + 22.0, x_abs);
+            th = over + (nape - over) * k + 2.0 * bump((x_abs - 180.0) / 60.0);
+        }
+        // Over the ear the hair comes down to the ear's root (a degree below its top), so no
+        // sliver of scalp is left between the hair's edge and the ear, which stands out from the
+        // head and from in front pinches such a sliver shut.
+        let root = th_e + 1.0;
+        th += (root - th).max(0.0) * bump((x_abs - az_e) / 12.0);
+    }
+    let (s1, _) = dmath::sin_cos_deg(-9.1 * x_abs + phase);
+    let (s2, _) = dmath::sin_cos_deg(-17.3 * x_abs + 2.1 * phase);
+    let front = if crop { 1.0 } else { 1.0 - smoothstep(80.0, 110.0, x_abs) };
+    th + front * (0.7 * s1 + 0.45 * s2)
+}
+
+impl Whorl {
+    fn of(ha: &HumanAnchors, phase: f64, crop: bool) -> Self {
+        // On the head's midline (the crown's landmark stands 14 mm to the figure's left): seen
+        // from the front a style is the same on both sides unless its part says otherwise
+        // (FORM_MEND 4, third ruling), and from a whorl off the midline every strand of the
+        // curtain came down the two sides differently (on the figure's right a fold stood off
+        // beside the ear).
+        let mut c = ha.crown_whorl;
+        c[0] = ha.skull_center[0];
+        let (w, _) = ha.q_dir(c);
+        let back = [0.0, 0.0, -1.0];
+        let e1 = unit(sub(back, scale(w, dot(back, w))));
+        let e2 = unit(cross(w, e1));
+        Self { w, e1, e2, phase, crop }
+    }
+
+    /// The normalised direction `s` degrees from the whorl along the great circle that leaves it
+    /// at azimuth `a` (degrees from `e1`).
+    fn dir(&self, a: f64, s: f64) -> D3 {
+        let (sa, ca) = dmath::sin_cos_deg(a);
+        let (ss, cs) = dmath::sin_cos_deg(s);
+        let t = add(scale(self.e1, ca), scale(self.e2, sa));
+        unit(add(scale(self.w, cs), scale(t, ss)))
+    }
+
+    /// The azimuth (degrees from `e1`, 0 to 360) and the distance (degrees from the whorl) of the
+    /// normalised direction `u`: the inverse of [`Self::dir`].
+    fn coords(&self, u: D3) -> (f64, f64) {
+        let c = dot(u, self.w).clamp(-1.0, 1.0);
+        let s = dmath::acos_f64(c) * (180.0 / dmath::PI);
+        let t = sub(u, scale(self.w, c));
+        let mut a = dmath::atan2_f64(dot(t, self.e2), dot(t, self.e1)) * (180.0 / dmath::PI);
+        if a < 0.0 {
+            a += 360.0;
+        }
+        (a, s)
+    }
+
+    /// How far (degrees) the great circle at azimuth `a` runs from the whorl to the hairline.
+    fn reach(&self, ha: &HumanAnchors, a: f64, drop: f64) -> f64 {
+        let past = |s: f64| {
+            let (th, ph) = ScalpField::angles_of(self.dir(a, s));
+            th >= hairline(ha, ph, drop, self.phase, self.crop)
+        };
+        let mut s = 1.0;
+        while s < 179.0 && !past(s) {
+            s += 1.0;
+        }
+        let (mut lo, mut hi) = (s - 1.0, s);
+        for _ in 0..14 {
+            let mid = 0.5 * (lo + hi);
+            if past(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        0.5 * (lo + hi)
+    }
+}
+
+/// One closed piece of the volume: `out[j][i]` (column `j` one strand, row `i` from its root to
+/// its tip) and `inn[j][i]` the surface beneath it, the outer normal and the strand's direction at
+/// each point, and each column's skinning by row.
+struct Sheet {
+    out: Vec<Vec<D3>>,
+    inn: Vec<Vec<D3>>,
+    nrm: Vec<Vec<D3>>,
+    flow: Vec<Vec<D3>>,
+    skin: Vec<Vec<Skin>>,
+    /// The columns close round (the dome); otherwise the sheet has two side edges (the curtain).
+    ring: bool,
+    /// The point the dome closes over: outer, inner, and its outward normal.
+    apex: Option<(D3, D3, D3)>,
+    /// `+1` when `cross(along a row, along a column)` points out of the head, else `-1`.
+    sign: f64,
+    /// Each column's lip at its bottom edge, from the outer side round to the lining: the points
+    /// between the outer surface's last row and the lining's, with their normals (empty: one flat
+    /// strip closes the edge).
+    lip: Vec<Vec<(D3, D3)>>,
+    /// How many columns at each side edge start along a part (the curtain of a parted style):
+    /// column `k` and column `cols - 1 - k` share their root, the part's valley floor, so the two
+    /// sides are one surface across it and no strip closes their roots there.
+    part_cols: usize,
+    /// Which way the sheet's quads fold where they bend (see [`Sheet::split`]): `1` out of the
+    /// head (a curtain), `-1` into it (a dome kept under a curtain), `0` not chosen (a dome no
+    /// curtain covers: every quad on its `(c, i)` to `(c + 1, i + 1)` diagonal).
+    fold: f64,
+    /// A parted curtain's cap over the whorl: outer, inner, and its outward normal. The roots of
+    /// the columns that do not start along the part (and the last root of each side's, which the
+    /// two sides share) ring the whorl, and the ring closes on this point outside and in, in place
+    /// of a strip from the outer side to the lining (FORM_MEND 4, the lead's rulings on the part
+    /// line: the whorl is a point of the same surface). (With the strip, the ring was a crater 11 mm
+    /// across round the whorl, the dome at its floor nearer than the curtain on 330 of 721 rays
+    /// within 30 mm of it, a teardrop pointing down the part inside a pinwheel of the strip's
+    /// facets.)
+    cap: Option<(D3, D3, D3)>,
+}
+
+impl Sheet {
+    /// Whether column `j`'s root lies on the ring round the whorl that a cap closes (see
+    /// [`Sheet::cap`]).
+    fn on_ring(&self, j: usize) -> bool {
+        self.cap.is_some() && j + 1 >= self.part_cols && j + self.part_cols <= self.cols()
+    }
+
+    /// The cap's outer triangles (as emitted): one from each span of the ring to the cap's point.
+    fn cap_tris(&self) -> Vec<[D3; 3]> {
+        let Some((co, _, _)) = self.cap else { return Vec::new() };
+        (0..self.cols() - 1).filter(|&c| !self.on_part(c)).map(|c| [co, self.out[c + 1][0], self.out[c][0]]).collect()
+    }
+
+    /// Whether the span from column `c` to `c + 1` lies along a part (its roots on the part's
+    /// valley floor, shared with the other side's).
+    fn on_part(&self, c: usize) -> bool {
+        let n = self.cols();
+        self.part_cols > 0 && (c + 1 < self.part_cols || c >= n - self.part_cols)
+    }
+
+    fn cols(&self) -> usize {
+        self.out.len()
+    }
+
+    /// Whether the quad of `g` (the outer grid or the lining) from column `c` to `k` and row `i` to
+    /// `i + 1` is split along its diagonal from `(c, i)` to `(k, i + 1)` (otherwise along the
+    /// other), as [`Sheet::fold`] says: a curtain takes the diagonal whose fold stands out from
+    /// the head (its midpoint the farther out along the quad's normal), the dome under it the one
+    /// whose fold goes in, so between the points the dome is kept under the curtain at (see
+    /// [`keep_under`]) the one surface stays as high as its points and the other as low. The two
+    /// sides of the head, whose quads are mirror images, are then split as mirror images too: with
+    /// one diagonal everywhere a quad bent 2.7 mm at the long's temple folded in on the figure's
+    /// right and out on its left, and the dome came through the curtain on the right only (4 rays
+    /// in front on the long; with the curtain's fold alone, 2, through the dome's own quads).
+    /// The lining folds away from the head on either sheet (`lining`), so it keeps off the scalp.
+    fn split(&self, g: &[Vec<D3>], c: usize, k: usize, i: usize, lining: bool) -> bool {
+        if self.fold == 0.0 {
+            return true;
+        }
+        let n = add(add(self.nrm[c][i], self.nrm[k][i]), add(self.nrm[k][i + 1], self.nrm[c][i + 1]));
+        let (m1, m2) = (add(g[c][i], g[k][i + 1]), add(g[k][i], g[c][i + 1]));
+        let f = if lining { 1.0 } else { self.fold };
+        f * dot(sub(m1, m2), n) >= 0.0
+    }
+
+    /// The outer grid's two triangles of the quad from column `j` and row `i`, as [`Self::split`]
+    /// splits it (in the emitted winding).
+    fn quad_tris(&self, j: usize, i: usize) -> [[D3; 3]; 2] {
+        let k = self.col(j, 1);
+        let g = &self.out;
+        if self.split(g, j, k, i, false) {
+            [[g[j][i], g[k][i], g[k][i + 1]], [g[j][i], g[k][i + 1], g[j][i + 1]]]
+        } else {
+            [[g[j][i], g[k][i], g[j][i + 1]], [g[k][i], g[k][i + 1], g[j][i + 1]]]
+        }
+    }
+
+    fn rows(&self) -> usize {
+        self.out[0].len()
+    }
+
+    /// Column `j` moved by `d`: round the ring, or held at the side edges.
+    fn col(&self, j: usize, d: isize) -> usize {
+        let n = self.cols() as isize;
+        let k = j as isize + d;
+        if self.ring { k.rem_euclid(n) as usize } else { k.clamp(0, n - 1) as usize }
+    }
+
+    /// The outer normals and the strands' directions from the outer surface itself (central
+    /// differences across and along), turned out of the head as a whole.
+    fn derive(&mut self, ha: &HumanAnchors) {
+        let (nj, ni) = (self.cols(), self.rows());
+        let mut raw = vec![vec![[0.0; 3]; ni]; nj];
+        self.flow = vec![vec![[0.0, -1.0, 0.0]; ni]; nj];
+        let mut vote = 0.0;
+        for j in 0..nj {
+            for i in 0..ni {
+                let across = sub(self.out[self.col(j, 1)][i], self.out[self.col(j, -1)][i]);
+                // (At a root, the point it leaves: the dome's apex, or a cap's point for a root on
+                // its ring.)
+                let from = self.apex.or(self.cap.filter(|_| self.on_ring(j)));
+                let before = if i == 0 { from.map_or(self.out[j][0], |a| a.0) } else { self.out[j][i - 1] };
+                let after = self.out[j][(i + 1).min(ni - 1)];
+                let along = sub(after, before);
+                raw[j][i] = cross(across, along);
+                self.flow[j][i] = unit(along);
+                vote += dot(raw[j][i], ha.mass_normal(self.out[j][i])).signum();
+            }
+        }
+        self.sign = if vote >= 0.0 { 1.0 } else { -1.0 };
+        self.nrm = raw
+            .iter()
+            .enumerate()
+            .map(|(j, col)| {
+                col.iter()
+                    .enumerate()
+                    .map(|(i, n)| if norm(*n) > 1e-12 { scale(unit(*n), self.sign) } else { ha.mass_normal(self.out[j][i]) })
+                    .collect()
+            })
+            .collect();
+        // (The light breaks into strands by the strand texture, not by turning the normal from one
+        // column to the next: that showed as bands a column wide.)
+    }
+
+    /// The outer surface at column `u` and row `v` (fractional; read bilinearly): its point,
+    /// normal and strand direction.
+    fn at(&self, u: f64, v: f64) -> (D3, D3, D3) {
+        let (nj, ni) = (self.cols(), self.rows());
+        let u = if self.ring { u - nj as f64 * dmath::floor_f64(u / nj as f64) } else { u.clamp(0.0, (nj - 1) as f64) };
+        let v = v.clamp(0.0, (ni - 1) as f64);
+        let j0 = (u as usize).min(nj - 1);
+        let j1 = if self.ring { (j0 + 1) % nj } else { (j0 + 1).min(nj - 1) };
+        let i0 = (v as usize).min(ni - 1);
+        let i1 = (i0 + 1).min(ni - 1);
+        let (fu, fv) = (u - j0 as f64, v - i0 as f64);
+        let mix = |g: &Vec<Vec<D3>>| {
+            let a = add(scale(g[j0][i0], 1.0 - fu), scale(g[j1][i0], fu));
+            let b = add(scale(g[j0][i1], 1.0 - fu), scale(g[j1][i1], fu));
+            add(scale(a, 1.0 - fv), scale(b, fv))
+        };
+        (mix(&self.out), unit(mix(&self.nrm)), unit(mix(&self.flow)))
+    }
+
+    /// The skinning of the grid point nearest `(u, v)`.
+    fn skin_at(&self, u: f64, v: f64) -> Skin {
+        let nj = self.cols();
+        let j = if self.ring { (u + 0.5) as usize % nj } else { ((u + 0.5) as usize).min(nj - 1) };
+        let i = ((v.max(0.0) + 0.5) as usize).min(self.rows() - 1);
+        self.skin[j][i]
+    }
+
+    /// Column `j`'s rows as the local `v` of the mass texture: 0 at the root (the apex for the
+    /// dome), 1 at its edge, by arc length.
+    fn local_v(&self, j: usize) -> Vec<f32> {
+        let ni = self.rows();
+        let mut s = Vec::with_capacity(ni);
+        let from = self.apex.or(self.cap.filter(|_| self.on_ring(j)));
+        let mut acc = from.map_or(0.0, |a| norm(sub(self.out[j][0], a.0)));
+        s.push(acc);
+        for i in 1..ni {
+            acc += norm(sub(self.out[j][i], self.out[j][i - 1]));
+            s.push(acc);
+        }
+        let total = acc.max(1e-9);
+        s.iter().map(|&x| (x / total) as f32).collect()
+    }
+
+    /// Writes the piece as one closed shell into the builder's [`super::PART_CAP`] part: the outer
+    /// grid, the lining facing the head, and strips closing them along every edge (a fan to the
+    /// apex for the dome). Every vertex carries the mass texture's coordinates: `u` once round the
+    /// piece (a ring gets a seam column at `u = 1`, at the first column's place), `v` along the
+    /// strand in the outer side's or the lining's half ([`texgraph::mass_v`]). The strip closing
+    /// the sheet's edge carries the outer side's last row on its outer vertices and the lining's on
+    /// its inner ones; the other strips carry the outer side's row.
+    fn emit(&self, b: &mut HairBuilder, col: [f32; 3], inner_col: [f32; 3]) {
+        let (nj, ni) = (self.cols(), self.rows());
+        let rgba = |c: [f32; 3], k: f32| [(c[0] * k).clamp(0.0, 1.0), (c[1] * k).clamp(0.0, 1.0), (c[2] * k).clamp(0.0, 1.0), 1.0];
+        let push = |b: &mut HairBuilder, p: D3, n: D3, f: D3, c: [f32; 4], uv: [f32; 2], sk: Skin| -> u32 {
+            let t = cross(n, f);
+            let tu = if norm(t) > 1e-9 { unit(t) } else { perp(n) };
+            let id = b.push_vert_w(p, c, uv, tu, 1.0, sk);
+            b.normals[id as usize] = Some(canon([n[0] as f32, n[1] as f32, n[2] as f32]));
+            id
+        };
+        let ncol = if self.ring { nj + 1 } else { nj };
+        // With a part the texture is mirrored about it (and about the back's middle): the two
+        // sides' roots share their place, and with `u` running on round the head they took
+        // different locks there (0.11 and 0.89), a step in the strands' tone down the part.
+        let u_of = |c: usize| {
+            if self.ring {
+                c as f32 / nj as f32
+            } else if self.part_cols > 0 {
+                c.min(nj - 1 - c) as f32 / (nj - 1).max(1) as f32
+            } else {
+                c as f32 / (nj - 1).max(1) as f32
+            }
+        };
+        let local: Vec<Vec<f32>> = (0..nj).map(|j| self.local_v(j)).collect();
+        let (end_o, end_i) = (texgraph::mass_v(1.0, false), texgraph::mass_v(1.0, true));
+        let mut o = vec![vec![0u32; ni]; ncol];
+        let mut n_ = vec![vec![0u32; ni]; ncol];
+        for c in 0..ncol {
+            let j = c % nj;
+            for i in 0..ni {
+                let f = self.flow[j][i];
+                let n = self.nrm[j][i];
+                // (The vertex colour is the untextured volume's: the strand texture's mean tone.)
+                let lift = 1.02 + 0.04 * i as f32 / (ni - 1).max(1) as f32;
+                let u = u_of(c);
+                o[c][i] = push(b, self.out[j][i], n, f, rgba(col, lift), [u, texgraph::mass_v(local[j][i], false)], self.skin[j][i]);
+                n_[c][i] = push(b, self.inn[j][i], scale(n, -1.0), f, rgba(inner_col, 1.0), [u, texgraph::mass_v(local[j][i], true)], self.skin[j][i]);
+            }
+        }
+        let flip = self.sign < 0.0;
+        let tri = |b: &mut HairBuilder, a: u32, c1: u32, c2: u32| {
+            if flip {
+                b.push_tri(a, c2, c1);
+            } else {
+                b.push_tri(a, c1, c2);
+            }
+        };
+        // A strip's own vertex: the place and normal of the outer or inner vertex at (c, i), with
+        // the texture's `v` given.
+        let strip_vert = |b: &mut HairBuilder, c: usize, i: usize, inner: bool, v: f32| -> u32 {
+            let j = c % nj;
+            let n = if inner { scale(self.nrm[j][i], -1.0) } else { self.nrm[j][i] };
+            let p = if inner { self.inn[j][i] } else { self.out[j][i] };
+            push(b, p, n, self.flow[j][i], rgba(if inner { inner_col } else { col }, 1.0), [u_of(c), v], self.skin[j][i])
+        };
+        let spans = ncol - 1;
+        let l = ni - 1;
+        for c in 0..spans {
+            let k = c + 1;
+            for i in 0..ni - 1 {
+                // Outer, facing out; inner, facing the head; each split as `split` says.
+                if self.split(&self.out, c % nj, k % nj, i, false) {
+                    tri(b, o[c][i], o[k][i], o[k][i + 1]);
+                    tri(b, o[c][i], o[k][i + 1], o[c][i + 1]);
+                } else {
+                    tri(b, o[c][i], o[k][i], o[c][i + 1]);
+                    tri(b, o[k][i], o[k][i + 1], o[c][i + 1]);
+                }
+                if self.split(&self.inn, c % nj, k % nj, i, true) {
+                    tri(b, n_[c][i], n_[k][i + 1], n_[k][i]);
+                    tri(b, n_[c][i], n_[c][i + 1], n_[k][i + 1]);
+                } else {
+                    tri(b, n_[c][i], n_[c][i + 1], n_[k][i]);
+                    tri(b, n_[k][i], n_[c][i + 1], n_[k][i + 1]);
+                }
+            }
+            // The bottom edge: with a lip, a chain of rows from the outer side round the lip to the
+            // lining; otherwise one strip.
+            let mut chain = vec![(strip_vert(b, c, l, false, end_o), strip_vert(b, k, l, false, end_o))];
+            if !self.lip.is_empty() {
+                let lk = self.lip[c % nj].len();
+                for m in 0..lk {
+                    let inner = 2 * (m + 1) > lk + 1;
+                    let v = if inner { end_i } else { end_o };
+                    let lip_vert = |b: &mut HairBuilder, cc: usize| {
+                        let (p, n) = self.lip[cc % nj][m];
+                        push(b, p, n, self.flow[cc % nj][l], rgba(if inner { inner_col } else { col }, 1.0), [u_of(cc), v], self.skin[cc % nj][l])
+                    };
+                    let pair = (lip_vert(b, c), lip_vert(b, k));
+                    chain.push(pair);
+                }
+            }
+            chain.push((strip_vert(b, c, l, true, end_i), strip_vert(b, k, l, true, end_i)));
+            for w in chain.windows(2) {
+                let ((oc, ok), (ic, ik)) = (w[0], w[1]);
+                tri(b, oc, ok, ik);
+                tri(b, oc, ik, ic);
+            }
+            // At the sheet's two side edges the lip's half round is closed by a fan from the outer
+            // side's last row (the side strip closes its chord).
+            if !self.ring {
+                let last = chain.len() - 1;
+                for m in 1..last {
+                    if c == 0 {
+                        tri(b, chain[0].0, chain[m].0, chain[m + 1].0);
+                    }
+                    if k == spans {
+                        tri(b, chain[0].1, chain[m + 1].1, chain[m].1);
+                    }
+                }
+            }
+        }
+        if let Some((ao, ai, an)) = self.apex {
+            let f = perp(an);
+            for c in 0..spans {
+                let k = c + 1;
+                // One apex vertex a span, at the span's `u`, so the streaks close on the whorl.
+                let u = 0.5 * (u_of(c) + u_of(k));
+                let top_o = push(b, ao, an, f, rgba(col, 0.9), [u, texgraph::mass_v(0.0, false)], self.skin[0][0]);
+                let top_i = push(b, ai, scale(an, -1.0), f, rgba(inner_col, 1.0), [u, texgraph::mass_v(0.0, true)], self.skin[0][0]);
+                tri(b, top_o, o[k][0], o[c][0]);
+                tri(b, top_i, n_[c][0], n_[k][0]);
+            }
+        } else {
+            for c in 0..spans {
+                let k = c + 1;
+                if self.on_part(c) {
+                    // The other side's span shares these roots: one surface across the part.
+                    continue;
+                }
+                if let Some((co, ci, cn)) = self.cap {
+                    // The ring round the whorl closes on the cap's point, outside and in, as the
+                    // dome closes on its apex. On the cap the strands lie level across the part's
+                    // line, each side's way, as on the part's floor: the strands' direction is
+                    // drawn interpolated along each edge, and on the edge from the cap to the
+                    // part's last root (on the part's line) the two sides' must be exact opposites
+                    // at both ends, as the root's are, or the light steps across the line (one
+                    // direction for the whole cap: 1.80 against 0.86 beside it, the long seen from
+                    // above; each span's own way out from the whorl: 2.07 against 0.95).
+                    let g = self.flow[self.part_cols - 1][0];
+                    let g = if 2 * (c + 1) <= nj { g } else { scale(g, -1.0) };
+                    let flat = sub(g, scale(cn, dot(g, cn)));
+                    let f = if norm(flat) > 1e-12 { unit(flat) } else { perp(cn) };
+                    let u = 0.5 * (u_of(c) + u_of(k));
+                    let top_o = push(b, co, cn, f, rgba(col, 1.02), [u, texgraph::mass_v(0.0, false)], self.skin[c][0]);
+                    let top_i = push(b, ci, scale(cn, -1.0), f, rgba(inner_col, 1.0), [u, texgraph::mass_v(0.0, true)], self.skin[c][0]);
+                    tri(b, top_o, o[k][0], o[c][0]);
+                    tri(b, top_i, n_[c][0], n_[k][0]);
+                    continue;
+                }
+                let v0 = texgraph::mass_v(0.0, false);
+                let (oc, ok) = (strip_vert(b, c, 0, false, v0), strip_vert(b, k, 0, false, v0));
+                let (ic, ik) = (strip_vert(b, c, 0, true, v0), strip_vert(b, k, 0, true, v0));
+                tri(b, ok, oc, ic);
+                tri(b, ok, ic, ik);
+            }
+        }
+        if !self.ring {
+            let last = ncol - 1;
+            for i in 0..ni - 1 {
+                for (c, fwd) in [(0usize, true), (last, false)] {
+                    let (va, vb) = (texgraph::mass_v(local[c % nj][i], false), texgraph::mass_v(local[c % nj][i + 1], false));
+                    let (oa, ob) = (strip_vert(b, c, i, false, va), strip_vert(b, c, i + 1, false, vb));
+                    let (ia, ib) = (strip_vert(b, c, i, true, va), strip_vert(b, c, i + 1, true, vb));
+                    if fwd {
+                        tri(b, oa, ob, ib);
+                        tri(b, oa, ib, ia);
+                    } else {
+                        tri(b, ob, oa, ia);
+                        tri(b, ob, ia, ib);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where the dome's row at the fraction `t` of its rows lies, as a fraction of the way from the
+/// whorl to the hairline: the rows close up towards the hairline, where the dome thins.
+fn dome_f(t: f64) -> f64 {
+    let r = (1.0 - t).clamp(0.0, 1.0);
+    1.0 - 0.5 * r * (1.0 + r)
+}
+
+/// How far (metres, at a face scale of 1) the mass thins to nothing before its hairline
+/// (FORM_MEND 4, third ruling; ESTIMATE, the text's 8 to 15 mm): its full thickness ends this far
+/// from the hairline and it comes down to the skin smoothly, with no rim and no step. (At 12 mm a
+/// crop's mass, 9 mm thick, still stood 4.2 mm off the skin 3 mm above its hairline in front,
+/// where the forehead slopes back; the look test allows 3.5.)
+const HAIRLINE_TAPER: f64 = 0.015;
+
+/// The mass's thickness at `dist` metres from its hairline: `edge` on the line, rising smoothly
+/// (no slope and no bend at either end: Perlin's smootherstep) to `full` over `taper`. The hair
+/// leaves the scalp slowly: a quarter of the way in it has risen a tenth of the way (with
+/// smoothstep, a sixth, and a crop's thick mass stood 4.4 mm off the skin 3 mm above its
+/// hairline, a rim; the look test allows 3.5).
+fn tapered(full: f64, edge: f64, dist: f64, taper: f64) -> f64 {
+    let t = (dist / taper).clamp(0.0, 1.0);
+    edge + (full - edge) * t * t * t * (t * (6.0 * t - 15.0) + 10.0)
+}
+
+/// How far (metres) under the curtain's outer side the dome is kept where the curtain covers it.
+const UNDER_CURTAIN: f64 = 0.0006;
+
+/// How far (metres) to either side of a dome point the curtain is also read, the lowest reading
+/// kept (as well as one millimetre): about half the dome's rows' spacing in its taper, so its
+/// triangles between two points kept under stay under the curtain where the curtain's own rows,
+/// farther apart, fold in between them. (With one millimetre alone the dome came through the
+/// curtain's fringe along 7 to 10 rays in front on the bob, and 17 on the long once the part
+/// reached the hairline. ESTIMATE.)
+const KEEP_UNDER_REACH: f64 = 0.003;
+
+/// Keeps the dome's outer side under `cover`'s wherever a ray from the skull's centre meets both
+/// (FORM_MEND 4: the front of the hair). The curtain's rows lie two centimetres apart along its
+/// strands, so across the dome's taper (whose upper half bulges out) its chords cut under the
+/// dome, and the dome showed through in patches with jagged edges, bright where its strands ran
+/// across the curtain's in the light. Here the dome's point is brought in along its own ray to
+/// [`UNDER_CURTAIN`] under the curtain, never nearer its lining than half a millimetre; where no
+/// curtain lies over it (the fringe in front of the curtain's edge, the whorl) it is left as it is.
+/// The curtain's height over a point is read along its own ray and along four rays a millimetre
+/// to either side, the lowest that meets it: a point on a part lies in the hair's breadth between
+/// the curtain's two sides, where its own ray meets nothing (left there at its full thickness, the
+/// dome came out on both sides of the part's front).
+fn keep_under(c: D3, out: &mut [Vec<D3>], inn: &[Vec<D3>], cover: &Sheet) {
+    let (cj, ci) = (cover.cols(), cover.rows());
+    // The curtain's outer triangles as it emits them (see [`Sheet::split`]).
+    let tris: Vec<[D3; 3]> = (0..cj - 1)
+        .flat_map(|j| (0..ci - 1).map(move |i| (j, i)))
+        .flat_map(|(j, i)| cover.quad_tris(j, i))
+        .chain(cover.cap_tris())
+        .map(|t| t.map(|p| sub(p, c)))
+        .collect();
+    let far_along = |d: D3| {
+        let mut far: Option<f64> = None;
+        for k in &tris {
+            if let Some(h) = super::ray_hit(d, k[0], k[1], k[2]) {
+                far = Some(far.map_or(h, |f: f64| f.max(h)));
+            }
+        }
+        far
+    };
+    for (col, lin) in out.iter_mut().zip(inn) {
+        for (p, q) in col.iter_mut().zip(lin) {
+            let r = norm(sub(*p, c));
+            if r < 1e-9 {
+                continue;
+            }
+            let d = scale(sub(*p, c), 1.0 / r);
+            let (t1, t2) = (perp(d), unit(cross(d, perp(d))));
+            let rays: Vec<D3> = std::iter::once(d)
+                .chain([0.001, KEEP_UNDER_REACH].into_iter().flat_map(|mm| {
+                    let step = mm / r;
+                    [add(d, scale(t1, step)), sub(d, scale(t1, step)), add(d, scale(t2, step)), sub(d, scale(t2, step))]
+                }))
+                .collect();
+            let far = rays
+                .into_iter()
+                .filter_map(|dd| far_along(unit(dd)).map(|h| h * dot(unit(dd), d)))
+                .fold(None, |m: Option<f64>, h| Some(m.map_or(h, |x| x.min(h))));
+            if let Some(h) = far {
+                let floor = norm(sub(*q, c)) + 0.0005;
+                let want = (h - UNDER_CURTAIN).max(floor);
+                if r > want {
+                    *p = add(c, scale(d, want));
+                }
+            }
+        }
+    }
+}
+
+/// The dome: from the whorl over the scalp to the hairline, `thick` metres out from the scalp over
+/// most of it and thinning to `edge` over the last `taper` metres before the hairline (`drop` as
+/// [`hairline_theta`] reads it). The last rows lie in the taper, so it is drawn smooth.
+#[allow(clippy::too_many_arguments)]
+fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f64, taper: f64, drop: f64, head: Skin, part: Option<Part>, crown: f64, curl: (f64, f64), cover: Option<&Sheet>) -> Sheet {
+    // With a part, a column runs along it (column 0), and the dome lies there under the curtain's
+    // groove (the two sides of the curtain meet on the part).
+    let a0 = part.map_or(0.0, |p| p.a);
+    let inner_off = 0.0007;
+    // The top stands a little higher than the sides (`crown` of the thickness more).
+    let shell = |uy: f64| 1.0 + crown * smoothstep(0.45, 0.85, uy);
+    let per_deg = 0.5 * (ha.skull_radii[0] + ha.skull_radii[2]) * dmath::PI / 180.0;
+    let (curl_strength, curl_diam) = curl;
+    let dome_curl_cycles = if curl_strength > 0.0 && cover.is_none() {
+        (0.14 * ha.face_scale / (2.5 * curl_diam).max(0.025 * ha.face_scale)).clamp(1.0, 5.0)
+    } else {
+        0.0
+    };
+    // Rows in the taper: up to four, about three in eight of the rows (half of them left the dome's top
+    // too coarse: its chords sank below the curtain beside the part).
+    let nt = (ni * 3 / 8).clamp(1, 4);
+    let nb = ni - nt;
+    let mut out = Vec::with_capacity(nj);
+    let mut inn = Vec::with_capacity(nj);
+    for j in 0..nj {
+        let a = a0 + 360.0 * j as f64 / nj as f64;
+        let line = wh.reach(ha, a, drop);
+        let t_deg = (taper / per_deg).min(0.5 * line);
+        let mut co = Vec::with_capacity(ni);
+        let mut ci = Vec::with_capacity(ni);
+        for i in 1..=ni {
+            let at = if i <= nb { (line - t_deg) * dome_f(i as f64 / nb.max(1) as f64) } else { line - t_deg * (1.0 - (i - nb) as f64 / nt as f64) };
+            // How far from the hairline.
+            let dist = (line - at) * per_deg;
+            let u = wh.dir(a, at);
+            // On the part the column lies under the floor of the curtain's groove (which stands
+            // half a millimetre out from the dome's full thickness, less the groove's depth).
+            let dip = match part {
+                Some(p) if j == 0 => (PART_DEPTH + UNDER_CURTAIN) * p.along(at),
+                _ => 0.0,
+            };
+            // On a crop with curl classes II–VIII, subtle coil surface texture rises above the
+            // smooth dome body away from the hairline taper.
+            let curl_bump = if dome_curl_cycles > 0.0 {
+                let f_along = at / line.max(1.0);
+                let fade = smoothstep(0.0, taper, dist) * smoothstep(0.05, 0.25, f_along);
+                let (s_w, _) = dmath::sin_cos_deg(360.0 * dome_curl_cycles * f_along + 3.0 * a);
+                0.0022 * ha.face_scale * curl_strength * fade * 0.5 * (1.0 + s_w)
+            } else {
+                0.0
+            };
+            // How thick the shell stands here (see `shell`), thinning to the hairline.
+            let full = thick * shell(u[1]) - dip + curl_bump;
+            co.push(ha.scalp_point(u, tapered(full, edge, dist, taper)));
+            ci.push(ha.scalp_point(u, inner_off));
+        }
+        out.push(co);
+        inn.push(ci);
+    }
+    if let Some(cover) = cover {
+        keep_under(ha.skull_center, &mut out, &inn, cover);
+    }
+    let an = ha.mass_normal(ha.scalp_point(wh.w, 0.0));
+    let apex = (ha.scalp_point(wh.w, thick * shell(wh.w[1])), ha.scalp_point(wh.w, inner_off), an);
+    let mut s = Sheet { out, inn, nrm: Vec::new(), flow: Vec::new(), skin: vec![vec![head; ni]; nj], ring: true, apex: Some(apex), sign: 1.0, lip: Vec::new(), part_cols: 0, fold: if cover.is_some() { -1.0 } else { 0.0 }, cap: None };
+    s.derive(ha);
+    // In the taper the hair lies on the skin: it is lit as the head is there (the last full row's
+    // normal turning to the head's own direction at the hairline), not as the slope of the taper,
+    // which faces down and would draw a dark line along the hairline.
+    for j in 0..nj {
+        let body_n = s.nrm[j][nb.saturating_sub(1)];
+        for i in nb..ni {
+            let k = (i + 1 - nb) as f64 / nt as f64;
+            let head_n = ha.mass_normal(s.out[j][i]);
+            s.nrm[j][i] = unit(add(scale(body_n, 1.0 - k), scale(head_n, k)));
+        }
+    }
+    s
+}
+
+/// What a curtain is grown from.
+struct CurtainSpec<'a> {
+    /// The anchors whose scalp is the head with its ears (the curtain clears them).
+    outer: &'a HumanAnchors,
+    guard: &'a FaceGuard,
+    /// Whorl azimuths of the first and last column (the last past 360 when the arc runs through
+    /// the back), the face lying between them.
+    from: f64,
+    to: f64,
+    /// The part's whorl azimuth, for a parted style (the strands then start along it).
+    part: Option<f64>,
+    /// How far below level (degrees) the two front strands of a part leave its front end (the
+    /// guard's arch's angle at its top).
+    front_tilt: f64,
+    /// How far forward the sheet may come beside the face, below the brows (`z`).
+    face_z: f64,
+    /// The ear's front (`z`): in front of it, beside the face, a parted sheet lies on the head.
+    ear_z: f64,
+    nj: usize,
+    ni: usize,
+    length: f64,
+    bend: f64,
+    /// The dome's thickness over the head and at its edge (the curtain lies just out from it),
+    /// and the hanging sheet's.
+    thick_dome: f64,
+    edge: f64,
+    thick: f64,
+    /// How far before the hairline the dome thins to nothing (metres; the sheet's edges beside the
+    /// face follow it).
+    taper: f64,
+    /// How far under the sheet the head may be for the underside to close against it.
+    fill: f64,
+    /// Height above which the sheet's edges beside the face lie against the head (the jaw).
+    hug_floor: f64,
+    /// The hem's waves: how many locks across the curtain, and how far it rises between them
+    /// (metres; zero for a level hem).
+    hem: (f64, f64),
+    /// Loussouarn curl parameters `(curl_strength, curve_diameter_m)` for hanging surface waves
+    /// and radial curl loft below the brows.
+    curl: (f64, f64),
+    /// Segments of the half round that closes the hem (below 2: one flat strip).
+    lip_segments: usize,
+    drop: f64,
+    head_b: u8,
+    bone_names: &'a [String],
+    chain_bones: &'a [RigBone],
+}
+
+/// How far (metres) either side of a part the curtain's two sides start: none, they start on one
+/// line and share their roots there (see [`Sheet::part_cols`]). (At 2.5 mm a slit 5 mm wide ran
+/// down to the dome's groove, its walls the curtain's root edges, the sheet's whole thickness
+/// tall: a hard pale line with dark sides; at 0.05 mm, each side's roots closed by a strip of
+/// their own and lit by their own side's surface, the part was a seam: the normals stepped by
+/// 22 degrees across it.)
+const PART_GAP: f64 = 0.0;
+
+/// The part's valley (FORM_MEND 4, the lead's rulings on the part line; ESTIMATE): how deep the
+/// curtain's outer side lies on the part (metres), and how far either side of it the valley
+/// reaches (metres): a shallow valley with a rounded floor in one surface.
+const PART_DEPTH: f64 = 0.0015;
+const PART_HALF_WIDTH: f64 = 0.004;
+
+/// Where a part runs, in degrees from the whorl along its great circle: from near the whorl to
+/// [`PART_FRONT`] short of the hairline.
+fn part_span(ha: &HumanAnchors, wh: &Whorl, ap: f64, drop: f64) -> (f64, f64) {
+    let reach = wh.reach(ha, ap, drop);
+    let per_deg = 0.5 * (ha.skull_radii[0] + ha.skull_radii[2]) * dmath::PI / 180.0;
+    (0.07 * reach, reach - PART_FRONT / per_deg)
+}
+
+/// How far (metres) short of the hairline a part ends: inside the mass's taper, where it is thin,
+/// so the curtain's two front strands leave the part over a dome that is thin too. (Ending 12 mm
+/// short, inside the dome's full thickness, the dome stood out between them, a pale notch at the
+/// front of the part.)
+const PART_FRONT: f64 = 0.0;
+
+/// A parted style's part: its whorl azimuth and its span (see [`part_span`]).
+#[derive(Clone, Copy)]
+struct Part {
+    a: f64,
+    s_start: f64,
+    s_end: f64,
+    per_deg: f64,
+}
+
+impl Part {
+    fn of(ha: &HumanAnchors, wh: &Whorl, a: f64, drop: f64) -> Self {
+        let (s_start, s_end) = part_span(ha, wh, a, drop);
+        Self { a, s_start, s_end, per_deg: 0.5 * (ha.skull_radii[0] + ha.skull_radii[2]) * dmath::PI / 180.0 }
+    }
+
+    /// How strong the groove is at `s` degrees from the whorl: none at the part's back end by the
+    /// crown, growing over the back half of its length to full, and fading out over its last 8 mm
+    /// before its front end, where the curtain's two front strands leave the part sideways over the
+    /// dome (with the groove there, the dome stood out between them at the part's front).
+    fn along(&self, s: f64) -> f64 {
+        let mid = self.s_start + 0.5 * (self.s_end - self.s_start);
+        smoothstep(self.s_start, mid, s) * (1.0 - smoothstep(self.s_end - 0.008 / self.per_deg, self.s_end, s))
+    }
+
+    /// How deep (metres) the valley lies at the whorl coordinates `(a, s)`: [`PART_DEPTH`] on the
+    /// part, rising as a raised cosine (a rounded floor, no slope where it meets the head's arc) to
+    /// nothing [`PART_HALF_WIDTH`] either side of it.
+    fn depth(&self, a: f64, s: f64) -> f64 {
+        let mut da = a - self.a;
+        da -= 360.0 * dmath::floor_f64((da + 180.0) / 360.0);
+        let (sn, _) = dmath::sin_cos_deg(s);
+        let w = da.abs() * sn.abs() * self.per_deg;
+        if w >= PART_HALF_WIDTH {
+            return 0.0;
+        }
+        let (_, cw) = dmath::sin_cos_deg(180.0 * w / PART_HALF_WIDTH);
+        PART_DEPTH * 0.5 * (1.0 + cw) * self.along(s)
+    }
+}
+
+/// Where each of the curtain's strands starts and which way it leaves (the normalised direction of
+/// its root, and of a point a degree on along its way).
+///
+/// With no part, the strands leave the whorl in every direction but the face's. With a part (a
+/// line on the whorl's great circle at azimuth `part`, from near the whorl to just short
+/// of the hairline), the first strands start along one side of the part, from its front to the
+/// whorl, and leave it sideways; then strands leave the
+/// whorl as a fan round its back, from that side's way to the other's; then strands start along
+/// the other side of the part, back to its front. The two sides start [`PART_GAP`] apart.
+fn curtain_roots(ha: &HumanAnchors, wh: &Whorl, cs: &CurtainSpec<'_>) -> Vec<(D3, D3)> {
+    let nj = cs.nj;
+    let Some(ap) = cs.part else {
+        return (0..nj)
+            .map(|j| {
+                let a = cs.from + (cs.to - cs.from) * j as f64 / (nj - 1) as f64;
+                let s0 = 0.05 * wh.reach(ha, a, cs.drop);
+                (wh.dir(a, s0), wh.dir(a, s0 + 1.0))
+            })
+            .collect();
+    };
+    let per_deg = 0.5 * (ha.skull_radii[0] + ha.skull_radii[2]) * dmath::PI / 180.0;
+    let (s_start, s_end) = part_span(ha, wh, ap, cs.drop);
+    // Its sides start on it ([`PART_GAP`]): they meet there, and the part is
+    // the groove the curtain itself makes ([`Part::depth`]), not a slit down to the dome.
+    let gap = PART_GAP / per_deg;
+    // Strands along each side of the part, and round the whorl's back (which the strands from the
+    // whorl spread over, so it gets more of them than its short root line would).
+    let n_arc = ((nj as f64 * 0.40) as usize).max(2);
+    let n_side = (nj - n_arc) / 2;
+    let n_arc = nj - 2 * n_side;
+    let mut out = Vec::with_capacity(nj);
+    // `side` is +1 on the side of the part's larger azimuths, -1 on the other.
+    let along = |k: usize, side: f64| {
+        // From the part's front (k = 0) back to the whorl, graded slightly closer near the
+        // front hairline so the curtain's front taper is resolved smoothly.
+        let u = k as f64 / n_side.max(1) as f64;
+        let f = u * (0.65 + 0.35 * u);
+        let s = s_end + (s_start - s_end) * f;
+        let (sn, _) = dmath::sin_cos_deg(s);
+        let da = gap / sn.max(0.05);
+        let u0 = wh.dir(ap + side * da, s);
+        // Sideways (a sweep back here made the front strands cross the ones behind them); the
+        // front one at the part's front end outward and down over the forehead, at the guard's
+        // arch's angle ([`CurtainSpec::front_tilt`]), so it draws the arch's top.
+        let (st, ct) = if k == 0 { dmath::sin_cos_deg(cs.front_tilt) } else { (0.0, 1.0) };
+        let u1 = wh.dir(ap + side * (da + ct / sn.max(0.05)), s + st);
+        (u0, u1)
+    };
+    for k in 0..n_side {
+        out.push(along(k, 1.0));
+    }
+    for k in 0..n_arc {
+        // Round the whorl's back, from the side of larger azimuths to the other: strands leaving
+        // the whorl as a fan, the first sideways as the last of the part's side does.
+        let a = ap + 90.0 + 180.0 * (k as f64 + 0.5) / n_arc as f64;
+        out.push((wh.dir(a, s_start), wh.dir(a, s_start + 1.0)));
+    }
+    for k in (0..n_side).rev() {
+        out.push(along(k, -1.0));
+    }
+    out
+}
+
+/// The bend (metres of length over which gravity turns it, at a face scale of 1) of the strand
+/// that leaves a part's front (FORM_MEND 4: the frame of the face is an arch; ESTIMATE), at `s`
+/// metres along it: [`ARCH_TOP`] at its root, so the arch's top is round (the two front strands
+/// leave the part level, and a curve of that radius stays within a millimetre of level for under
+/// 10 mm either side), growing smoothly to [`ARCH_FLANK`] over its first [`ARCH_EASE`], so the
+/// flank comes down past the temple gently enough to be out beside the face (about 6 cm across
+/// from the part) by the brows' height (3 to 4 cm under the hairline), where the head's own turn
+/// at the temple takes it straight down. With one bend all along (55 mm) the flank reached the
+/// brows 4.5 cm across, and the face guard took it out 2.5 cm in one step, a square corner; with
+/// 75 mm and the part's front 3 mm from the hairline, it came down over the brows.
+fn arch_bend(s: f64, scale: f64) -> f64 {
+    ARCH_TOP * scale + (ARCH_FLANK - ARCH_TOP) * scale * smoothstep(0.0, ARCH_EASE * scale, s)
+}
+
+const ARCH_TOP: f64 = 0.04;
+const ARCH_FLANK: f64 = 0.16;
+const ARCH_EASE: f64 = 0.03;
+
+/// The frame of the face over the forehead for a parted style (FORM_MEND 4, the lead's rulings on
+/// the part line; metres at a face scale of 1, ESTIMATE): the face guard's arch has its top at the
+/// part's front end, on the hairline, and lies [`ARCH_DROP`] under it [`ARCH_ACROSS`] to either
+/// side of the middle; down to the floor over the brows, where it meets the guard's side upright
+/// (see `FaceGuard::round`). Every strand that comes down inside it is carried out along it, and
+/// the two front strands leave the part's front end at its angle. (With a quarter ellipse 25 mm
+/// tall and 40 mm wide over the floor, the hair's front edge was level across the forehead for
+/// 50 mm: the ellipse's top, under the part's front end.)
+const ARCH_ACROSS: f64 = 0.020;
+const ARCH_DROP: f64 = 0.008;
+
+/// Over what fraction of a part's columns, from its front back, the strands' bend goes from
+/// [`arch_bend`] to the style's own (ESTIMATE).
+const ARCH_COLS: f64 = 0.45;
+
+/// Where a part's front strand's row at the fraction `u` of its rows lies, as a fraction of its
+/// `total` length: [`FRONT_ROWS`] of the rows evenly over its first [`FRONT_REACH`] (where it
+/// draws the frame of the face: from the part over the forehead and the temple to beside the
+/// face), the rest evenly to its tip. With the rows as `graded` lays them (0, 8, 21, 38, 58 and
+/// 79 mm along a bob's strand), the frame was drawn by four chords, and the face guard's shoulder
+/// fell inside one of them, a step of 25 mm across.
+fn front_rows(u: f64, total: f64, scale: f64) -> f64 {
+    let reach = (FRONT_REACH * scale).min(0.5 * total) / total.max(1e-9);
+    let u = u.clamp(0.0, 1.0);
+    if u <= FRONT_ROWS {
+        reach * u / FRONT_ROWS
+    } else {
+        reach + (1.0 - reach) * (u - FRONT_ROWS) / (1.0 - FRONT_ROWS)
+    }
+}
+
+/// See [`front_rows`] (ESTIMATE).
+const FRONT_ROWS: f64 = 0.55;
+const FRONT_REACH: f64 = 0.10;
+
+/// How much closer the curtain's rows lie near their roots (see [`graded`]).
+const ROOT_GRADING: f64 = 0.75;
+
+/// Where the curtain's row at the fraction `u` of its rows lies, as a fraction of its strand's
+/// length: closer together near the root (the first row a quarter as far as with even rows, so
+/// that a part's groove a few millimetres wide is drawn, not a ramp two centimetres long), a
+/// little farther apart over the middle (at most a fifth), and as far apart as even rows at the
+/// tip, so the hem is drawn as before. Rises steadily from 0 to 1.
+fn graded(u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
+    let r = 1.0 - u;
+    u - ROOT_GRADING * u * r * r * r
+}
+
+/// The curtain of a bob or longer hair: one sheet of strands from round the whorl (or from its
+/// part) down over the head and hanging to the cut, with a thickness, turned in at the bottom.
+fn curtain(ha: &HumanAnchors, wh: &Whorl, cs: &CurtainSpec<'_>) -> Sheet {
+    // Always a little out from the dome, so the two never cross; the sheet thickens as it comes
+    // down. Its two edges beside the face follow the dome's own thickness (which thins to the
+    // hairline) until they are past the hairline, so there is no step where they meet the dome's
+    // front, and thicken below it.
+    let base = cs.thick_dome + 0.0005;
+    let edge = cs.edge;
+    let thick_dome = cs.thick_dome;
+    let per_deg = 0.5 * (ha.skull_radii[0] + ha.skull_radii[2]) * dmath::PI / 180.0;
+    let mut out = Vec::with_capacity(cs.nj);
+    let mut offs = Vec::with_capacity(cs.nj);
+    let mut skin = Vec::with_capacity(cs.nj);
+    let roots = curtain_roots(ha, wh, cs);
+    let part = cs.part.map(|a| Part::of(ha, wh, a, cs.drop));
+    // The temple's azimuth from the face's front (degrees), as `hairline` reads it.
+    let az_t = {
+        let (_, ph) = ScalpField::angles_of(ha.q_dir(ha.temple_l).0);
+        (if ph > 180.0 { 360.0 - ph } else { ph }).clamp(15.0, 70.0)
+    };
+    // The columns whose roots lie along each side of a part (as `curtain_roots` lays them, from the
+    // part's front back to the whorl).
+    let n_side = if cs.part.is_some() { (cs.nj - ((cs.nj as f64 * 0.40) as usize).max(2)) / 2 } else { 0 };
+    for (j, &(u0, u1)) in roots.iter().enumerate().take(cs.nj) {
+        // Over eight columns, so the edges that lie on the head turn into the hanging sheet without a
+        // fold (over four, a slit showed at the temples).
+        let e = smoothstep(0.0, 1.0, j.min(cs.nj - 1 - j) as f64 / 8.0);
+        // The frame of the face is an arch (FORM_MEND 4, after the front's builder): the strands
+        // that leave a part near its front turn down under their weight soon after they leave it
+        // (the front one first tightly, over the arch's top, then more gently down its flank: see
+        // [`arch_bend`]; the style's own bend from [`ARCH_COLS`] of the part's columns back), so
+        // the curtain's front edge runs out from the part and down past the temple in one curve,
+        // covering the hairline's corner, not level across the forehead to a square corner.
+        // (Their curvature is blended, not the bend itself.)
+        let w = match cs.part {
+            Some(_) if j < n_side || j + n_side >= cs.nj => 1.0 - smoothstep(0.0, ARCH_COLS * n_side as f64, j.min(cs.nj - 1 - j) as f64),
+            _ => 0.0,
+        };
+        let (style_bend, length, scale_) = (cs.bend, cs.length, ha.face_scale);
+        let bend = move |t: f64| {
+            if w <= 0.0 {
+                return style_bend;
+            }
+            1.0 / ((1.0 - w) / style_bend + w / arch_bend(t * length, scale_))
+        };
+        // The sheet thins to its edges beside the face, as a lock of hair does.
+        let thick = cs.thick * (0.3 + 0.7 * e);
+        // Where an edge of the sheet lies at `q`: just out from the dome over the scalp (whose
+        // thickness thins to the hairline), and past the hairline thickening to the sheet's own;
+        // with `q`'s whorl coordinates.
+        let side_at = move |q: D3| {
+            // How far down from the whorl `q` is, as a fraction of the way to the hairline there,
+            // and how far (metres) above the hairline.
+            let (u, _) = ha.q_dir(q);
+            let (aq, sq) = wh.coords(u);
+            let reach = wh.reach(ha, aq, cs.drop).max(1.0);
+            let f = sq / reach;
+            let dist = (reach - sq) * per_deg;
+            let (_, ph) = ScalpField::angles_of(u);
+            let az = if ph > 180.0 { 360.0 - ph } else { ph };
+            let front = 1.0 - smoothstep(az_t, az_t + 25.0, az);
+            let side = if f <= 1.0 {
+                0.0005 + tapered(thick_dome, edge, dist, cs.taper)
+            } else {
+                0.0005 + edge + (thick - edge) * smoothstep(1.0, 1.4, f)
+            };
+            // Between the temples the hairline shows, and every strand that comes to it leaves
+            // the scalp there as the edges do: its own thickness gives way to the edge's as it
+            // nears the line (a strand of a parted style that came down onto the forehead stood
+            // 4.3 mm off the skin 3 mm above the hairline, a rim), and comes back past it.
+            let near = if f <= 1.0 { 1.0 - smoothstep(0.0, 1.0, dist / cs.taper) } else { 1.0 - smoothstep(1.0, 1.4, f) };
+            (side, aq, sq, front * near)
+        };
+        let off = move |t: f64, q: D3| {
+            let mid = base + (thick - base) * smoothstep(0.0, 0.45, t);
+            let (side, aq, sq, thin) = side_at(q);
+            // The part's groove, in the curtain's own surface.
+            let groove = part.map_or(0.0, |p| p.depth(aq, sq));
+            side + (mid - side) * e * (1.0 - thin) - groove
+        };
+        let p0 = cs.outer.scalp_point(u0, off(0.0, ha.scalp_point(u0, 0.0)));
+        let p1 = cs.outer.scalp_point(u1, off(0.0, p0));
+        let flow0 = unit(sub(p1, p0));
+        // The hem rises and falls from lock to lock (see `hem_rise`).
+        let x = j as f64 / (cs.nj - 1).max(1) as f64;
+        let rise = hem_rise(x, cs.hem.0, cs.hem.1);
+        let guard = FaceGuard { cut_y: cs.guard.cut_y.map(|c| c + rise), ..cs.guard.clone() };
+        // Beside the face the sheet's whole thickness stays outside it.
+        let poly = grow_strand(cs.outer, &guard, p0, flow0, cs.length, &off, &bend, (0.0, 0.0, 0.0), thick + 0.002, false);
+        // Its rows: a front strand of a part has more of them over its first few centimetres, where
+        // it draws the frame of the face (see `front_rows`), the others as `graded` lays them.
+        let total = poly_length(&poly);
+        let at = move |u: f64| if w > 0.0 { (1.0 - w) * graded(u) + w * front_rows(u, total, ha.face_scale) } else { graded(u) };
+        let mut pts = resample_at(&poly, cs.ni - 1, at);
+        // Below the ears' tops a strand falls: it never comes back in towards the head's upright
+        // axis, so the sheet hangs straight down from where it passed over the ear and is not
+        // drawn in under it into a flap.
+        {
+            let (cx, cz) = (ha.skull_center[0], ha.skull_center[2]);
+            let mut widest = 0.0f64;
+            for p in pts.iter_mut().skip(1) {
+                let (dx, dz) = (p[0] - cx, p[2] - cz);
+                let r = (dx * dx + dz * dz).sqrt();
+                if p[1] < ha.ear_top_l[1] && r > 1e-6 && r < widest {
+                    p[0] = cx + dx * widest / r;
+                    p[2] = cz + dz * widest / r;
+                }
+                widest = widest.max(r);
+            }
+        }
+        // Beside the face, below the brows, the sheet keeps behind the temple's front: it lies on
+        // the side of the face (in at the temple, out over the cheekbone, in under the jaw), never
+        // in front of it.
+        for p in pts.iter_mut().skip(1) {
+            let below = 1.0 - smoothstep(guard.floor_y - 0.01, guard.floor_y + 0.01, p[1]);
+            let z_lim = cs.face_z + (1.0 - below) * 0.05;
+            if p[2] > z_lim {
+                p[2] = z_lim;
+                if cs.outer.inside_scalp(*p, thick + 0.0005) {
+                    *p = cs.outer.scalp_point(ha.q_dir(*p).0, thick + 0.0005);
+                }
+            }
+        }
+        // Near the face the sheet lies against the temple, the cheek and the jaw (it hangs free
+        // only away from the face, and below the jaw): its edges, and with a part every strand
+        // that comes down in front of the ear.
+        let hug = 1.0 - e;
+        {
+            let n = pts.len();
+            for (i, p) in pts.iter_mut().enumerate().skip(1) {
+                let below = smoothstep(cs.hug_floor - 0.03, cs.hug_floor + 0.01, p[1]);
+                let front = if cs.part.is_some() { smoothstep(cs.ear_z - 0.01, cs.ear_z + 0.015, p[2]) } else { 0.0 };
+                let on_forehead = if cs.part.is_some() && p[2] > ha.skull_center[2] {
+                    smoothstep(guard.floor_y - 0.005, guard.floor_y + 0.005, p[1])
+                } else {
+                    0.0
+                };
+                let along_k = smoothstep(0.0, 0.25, i as f64 / (n - 1) as f64).max(on_forehead);
+                let k = hug.max(front) * below * along_k;
+                if k <= 0.0 {
+                    continue;
+                }
+                let (u, _) = ha.q_dir(*p);
+                // Onto the head at the sheet's own offset there (`off`): over the scalp just out
+                // from the dome (pulled to the edge's whole thickness, 3.8 mm, the front strands
+                // that leave a part sideways lay 3 mm under the dome, which stood out round the
+                // part's front), thin at the hairline and thickening past it (pushed out to that
+                // thickness, the sheet stood 4.5 mm off the skin 3 mm above the hairline: a rim).
+                let lie = off((total / cs.length) * at(i as f64 / (n - 1) as f64), *p);
+                // (Behind the temple's front, so not over the face: no flat cut at the eye's side.)
+                let onto = cs.outer.scalp_point(u, lie);
+                // Only ever towards the head, or out of the shell the sheet's thickness needs.
+                if norm(sub(onto, ha.skull_center)) < norm(sub(*p, ha.skull_center)) || cs.outer.inside_scalp(*p, lie - 0.0005) {
+                    *p = add(*p, scale(sub(onto, *p), k));
+                }
+            }
+        }
+        // Loussouarn curl-class surface waves and radial coil loft below the brows (strictly
+        // outward so the dome never pokes through, the lining stays clean against the scalp, and
+        // the part line, whorl, hairline rim, and face window above the brows are untouched).
+        let (curl_str, curl_diam) = cs.curl;
+        if curl_str > 0.0 {
+            let s_f = ha.face_scale;
+            let (cx, cz) = (ha.skull_center[0], ha.skull_center[2]);
+            let cycles = (cs.length / (2.8 * curl_diam).max(0.045 * s_f)).clamp(1.0, 5.5);
+            let amp = 0.010 * s_f * curl_str * (0.55 + 0.45 * (curl_diam / 0.055).min(1.0));
+            let puff = 0.013 * s_f * curl_str * curl_str;
+            let x_sym = (j.min(cs.nj - 1 - j) as f64) / ((cs.nj - 1).max(1) as f64);
+            let phase = 360.0 * (4.5 * x_sym + 0.25 * (j.min(cs.nj - 1 - j) % 3) as f64);
+            let edge_w = e;
+            let n = pts.len();
+            for (i, p) in pts.iter_mut().enumerate().skip(1) {
+                let frac = i as f64 / (n - 1).max(1) as f64;
+                let below_brow = 1.0 - smoothstep(ha.brow_peak_l[1] - 0.025 * s_f, ha.brow_peak_l[1] + 0.005 * s_f, p[1]);
+                let fade = below_brow * smoothstep(0.15, 0.45, frac) * edge_w;
+                if fade <= 0.0 {
+                    continue;
+                }
+                let (dx, dz) = (p[0] - cx, p[2] - cz);
+                let r = (dx * dx + dz * dz).sqrt();
+                if r > 1e-6 {
+                    let (sw, _) = dmath::sin_cos_deg(phase + 360.0 * cycles * frac);
+                    let disp = (puff + amp * 0.5 * (1.0 + sw)) * fade;
+                    p[0] += (dx / r) * disp;
+                    p[2] += (dz / r) * disp;
+                }
+            }
+        }
+        // Each row's offset from the head, read back along the strand (for the thickness).
+        let row_off: Vec<f64> = pts.iter().enumerate().map(|(i, p)| off((total / cs.length) * at(i as f64 / (cs.ni - 1) as f64), *p)).collect();
+        skin.push(skin_lock_with_chains(&pts, cs.head_b, cs.bone_names, cs.chain_bones));
+        out.push(pts);
+        offs.push(row_off);
+    }
+    let mut s = Sheet { out, inn: Vec::new(), nrm: Vec::new(), flow: Vec::new(), skin, ring: false, apex: None, sign: 1.0, lip: Vec::new(), part_cols: n_side, fold: 1.0, cap: None };
+    // Along a part the two sides' roots are one point, the valley's floor (FORM_MEND 4, the
+    // lead's rulings on the part line): the same place on both, so the outer surface and the
+    // lining run on across the part with no seam.
+    for k in 0..n_side {
+        s.out[cs.nj - 1 - k][0] = s.out[k][0];
+    }
+    // And the ring of roots round the whorl closes on a cap over it, at the roots' own height
+    // over the scalp outside (`base`: the dome's thickness and half a millimetre) and the lining's
+    // (0.6 mm) inside.
+    if n_side > 0 {
+        let co = cs.outer.scalp_point(wh.w, base);
+        s.cap = Some((co, cs.outer.scalp_point(wh.w, 0.0006), ha.mass_normal(co)));
+    }
+    s.derive(ha);
+    // And the same normal: the smooth section's at its floor, square to the part's line and to
+    // the chord between the two sides' first rows (taken from each side's own surface, the floor's
+    // normals were the valley's two walls, a step of 22 degrees down the part).
+    for k in 0..n_side {
+        let m = cs.nj - 1 - k;
+        let line = sub(s.out[(k + 1).min(n_side - 1)][0], s.out[k.saturating_sub(1)][0]);
+        let across = sub(s.out[m][1.min(cs.ni - 1)], s.out[k][1.min(cs.ni - 1)]);
+        let mut n = cross(line, across);
+        if dot(n, ha.mass_normal(s.out[k][0])) < 0.0 {
+            n = scale(n, -1.0);
+        }
+        let n = if norm(n) > 1e-12 { unit(n) } else { ha.mass_normal(s.out[k][0]) };
+        s.nrm[k][0] = n;
+        s.nrm[m][0] = n;
+        // The strands leave the floor level and square to the part, the two sides' exactly
+        // opposite (the floor is the section's lowest point): each side's own first chord dips
+        // and leans forward with the bend, mirrored on the other side and not reversed, so the
+        // highlight along the strands switched from one side's value to the other's on the line
+        // itself (at 40 mm from the trichion, 0.12 on one side and 0.01 on the other a quarter of
+        // a millimetre away). From the first row on each side's strands are their own.
+        let level = cross(n, line);
+        if norm(level) > 1e-12 {
+            let level = unit(level);
+            let f = if dot(level, sub(s.out[k][1.min(cs.ni - 1)], s.out[k][0])) >= 0.0 { level } else { scale(level, -1.0) };
+            s.flow[k][0] = f;
+            s.flow[m][0] = scale(f, -1.0);
+        }
+    }
+    // The surface beneath: where the head (or the neck) is within a few centimetres under the
+    // sheet, against it, so the volume is closed against the head behind its front edge and no
+    // inside shows; farther from the head, the sheet's own thickness.
+    let last = cs.ni - 1;
+    let fill = cs.fill;
+    // The columns whose roots lie along a part (as `curtain_roots` lays them): there the sheet is
+    // thin at its root (0.8 mm), so the two sides meet on the part in a fine line and not in two
+    // walls the sheet's thickness tall.
+    s.inn = (0..cs.nj)
+        .map(|j| {
+            let on_part = j < n_side || j + n_side >= cs.nj;
+            (0..cs.ni)
+                .map(|i| {
+                    let o = s.out[j][i];
+                    if on_part && i == 0 {
+                        return sub(o, scale(s.nrm[j][i], 0.0008));
+                    }
+                    let t = (offs[j][i] - 0.0005).clamp(0.0008, cs.thick);
+                    let own = sub(o, scale(s.nrm[j][i], t));
+                    let on_head = cs.outer.scalp_point(ha.q_dir(o).0, 0.0006);
+                    let gap = sub(o, on_head);
+                    let d = norm(gap);
+                    let w = if dot(gap, s.nrm[j][i]) > 0.0 && d > t { 1.0 - smoothstep(0.6 * fill, fill, d) } else { 0.0 };
+                    let mut p = add(own, scale(sub(on_head, own), w));
+                    if i == last {
+                        // Turned in at the bottom: the underside ends a little above the outside.
+                        p = sub(p, scale(s.flow[j][i], 0.3 * t));
+                    }
+                    p
+                })
+                .collect()
+        })
+        .collect();
+    for j in 0..cs.nj {
+        let t = (offs[j][last] - 0.0005).clamp(0.0008, cs.thick);
+        s.out[j][last] = sub(s.out[j][last], scale(s.nrm[j][last], 0.35 * t));
+    }
+    // The lip: the hem closed by a half round from the outer side's last row, down a little past
+    // it and back up to the lining's (which ends a little above, turned in), so the edge is round
+    // and not a cut.
+    if cs.lip_segments >= 2 {
+        let k = cs.lip_segments;
+        s.lip = (0..cs.nj)
+            .map(|j| {
+                let (o, i, f) = (s.out[j][last], s.inn[j][last], s.flow[j][last]);
+                let d = sub(o, i);
+                let half = 0.5 * norm(d);
+                let ud = if half > 1e-9 { scale(d, 0.5 / half) } else { s.nrm[j][last] };
+                let mid = scale(add(o, i), 0.5);
+                // How far below the chord the lip rounds (a little under half the thickness).
+                let rho = 0.8 * half;
+                (1..k)
+                    .map(|m| {
+                        let (sn, cs_) = dmath::sin_cos_deg(180.0 * m as f64 / k as f64);
+                        let p = add(mid, add(scale(ud, half * cs_), scale(f, rho * sn)));
+                        let n = unit(add(scale(ud, rho * cs_), scale(f, half * sn)));
+                        (p, n)
+                    })
+                    .collect()
+            })
+            .collect();
+    }
+    s
+}
+
+/// The waves a style's hem rises and falls by (FORM_MEND 4, third ruling; ESTIMATE, the text's
+/// 3 to 6 mm and seven to thirteen locks round a bob): how many locks across the curtain, from
+/// one side of the face round the back to the other, and how far (metres, at a face scale of 1)
+/// a hem rises between two locks' middles.
+fn hem_waves(style: HairStyle) -> (f64, f64) {
+    match style {
+        HairStyle::Bob => (9.0, 0.0045),
+        HairStyle::ShoulderLayered => (10.0, 0.005),
+        _ => (11.0, 0.005),
+    }
+}
+
+/// How far (metres) a curtain's hem rises above its cut at the fraction `x` (0..1) of the way
+/// across the curtain: smooth waves, `locks` of them, each rising by up to `depth` between two
+/// locks' middles and a lock's middle at the back's middle; the waves' widths and depths uneven
+/// a little, and the same on both sides of the back's middle.
+fn hem_rise(x: f64, locks: f64, depth: f64) -> f64 {
+    if depth <= 0.0 || locks <= 0.0 {
+        return 0.0;
+    }
+    let c = x - 0.5;
+    // An odd warp of the position (so the cosine of it stays even): uneven widths.
+    let (warp, _) = dmath::sin_cos_deg(360.0 * 1.7 * c);
+    let cw = c + 0.12 / locks * warp;
+    let (_, wave) = dmath::sin_cos_deg(360.0 * locks * cw);
+    // An even change of depth along the hem: uneven depths.
+    let (_, deep) = dmath::sin_cos_deg(360.0 * 2.3 * c);
+    depth * (0.85 + 0.15 * deep) * 0.5 * (1.0 - wave)
+}
+
+/// The card texture's `v` along a lock's body: a lock fades in from its root and out to its tip
+/// by the card texture's fibre ends, its `v` running from 1 (clear) down to this and back to 1.
+const LOCK_BODY_V: f32 = 0.30;
+
+/// The card texture's `v` at the fraction `f` of a lock's length, fading in over the first
+/// `f_in` of it and out over the last `f_out`.
+fn lock_v(f: f32, f_in: f32, f_out: f32) -> f32 {
+    if f < f_in {
+        1.0 - (1.0 - LOCK_BODY_V) * f / f_in
+    } else if f > 1.0 - f_out {
+        LOCK_BODY_V + (1.0 - LOCK_BODY_V) * (f - (1.0 - f_out)) / f_out
+    } else {
+        LOCK_BODY_V
+    }
+}
+
+/// One station of a lock on the volume: a point of a sheet's outer surface with its normal (kept
+/// within 25 degrees of the head's outward direction: where the sheet folds against the cheek and
+/// the jaw its own normal turns sideways or in, and a lock is shaded as part of the one mass),
+/// strand direction and skinning.
+fn station(ha: &HumanAnchors, sheet: &Sheet, u: f64, v: f64) -> (D3, D3, D3, Skin) {
+    let (p, n, fl) = sheet.at(u, v);
+    let m = ha.mass_normal(p);
+    let c = dot(n, m);
+    let (sin_k, cos_k) = dmath::sin_cos_deg(25.0);
+    let n = if c >= cos_k {
+        n
+    } else {
+        let off = sub(n, scale(m, c));
+        if norm(off) > 1e-6 { unit(add(scale(m, cos_k), scale(unit(off), sin_k))) } else { m }
+    };
+    (p, n, fl, sheet.skin_at(u, v))
+}
+
+/// What a lock looks like along its length.
+struct LockLook {
+    /// Half-width at the root (narrowing a third to the tip).
+    half_w: f64,
+    /// How far out from the volume it lies at its root and at its tip: it leaves the surface.
+    lift: (f64, f64),
+    /// How far past its last station it is carried along the strand (tips past a hem).
+    extend: f64,
+    /// The fractions of its length it fades in and out over.
+    fade: (f32, f32),
+}
+
+/// Lays one lock (a card) through `stations` on the volume, lifted off it as `look` says, its root
+/// sunk just under the surface; its `v` fades in and out by the card texture (see [`lock_v`]).
+/// Where the volume bulges above a segment's chord the lock's ends stand out by as much, so it is
+/// never sunk into the volume between stations.
+fn lay_lock(b: &mut HairBuilder, stations: &[(D3, D3, D3, Skin)], look: &LockLook, base: [f32; 3], s: f64, rng: &mut SplitMix) {
+    let n = stations.len();
+    if n < 2 {
+        return;
+    }
+    let lift_at = |k: usize| {
+        let f = k as f64 / (n - 1) as f64;
+        if k == 0 { -0.0002 * s } else { look.lift.0 + (look.lift.1 - look.lift.0) * f * f }
+    };
+    let mut raise = vec![0.0f64; n];
+    for k in 0..n - 1 {
+        let (pa, na, _, _) = stations[k];
+        let (pb, nb, _, _) = stations[k + 1];
+        // How far the surface between the stations stands above their chord, from the turn of
+        // the normal over it (a circular arc's sagitta: chord times the turn over eight).
+        let chord = norm(sub(pb, pa));
+        let sag = 0.125 * chord * norm(sub(na, nb));
+        let d = sag.min(0.004 * s);
+        raise[k] = raise[k].max(d);
+        raise[k + 1] = raise[k + 1].max(d);
+    }
+    raise[0] = 0.0;
+    let mut pts = Vec::with_capacity(n);
+    let mut nrms = Vec::with_capacity(n);
+    let mut skin = Vec::with_capacity(n);
+    for (k, &(p, nr, fl, sk)) in stations.iter().enumerate() {
+        let mut q = add(p, scale(nr, lift_at(k) + raise[k]));
+        if k == n - 1 && look.extend > 0.0 {
+            q = add(q, scale(fl, look.extend));
+        }
+        pts.push(q);
+        nrms.push(nr);
+        skin.push(sk);
+    }
+    let widths: Vec<f64> = (0..n)
+        .map(|k| {
+            let f = k as f64 / (n - 1) as f64;
+            (look.half_w * (1.0 - 0.35 * f * f)).max(0.0012)
+        })
+        .collect();
+    let (c0, c1) = soft_jitter(base, rng);
+    let first = b.uvs.len();
+    b.push_mass_card(&pts, &nrms, &widths, 0.0010 * s, c0, c1, &skin, &nrms);
+    for uv in b.uvs.iter_mut().skip(first) {
+        uv[1] = lock_v(uv[1], look.fade.0, look.fade.1);
+    }
+}
+
+/// Grid sizes `(columns, rows)` of the dome and the curtain at each level of detail, chosen so
+/// that the volume leaves the cards room under the ceilings of [`super::HUMAN_LOD_TRIS`].
+fn grid(style: HairStyle, lod: usize) -> ((usize, usize), (usize, usize)) {
+    let l = lod.min(3);
+    match style {
+        HairStyle::ShortCrop => ([(80, 12), (30, 6), (18, 4), (12, 4)][l], (0, 0)),
+        HairStyle::Bob => ([(40, 8), (20, 5), (12, 3), (8, 2)][l], [(44, 16), (20, 9), (12, 6), (8, 4)][l]),
+        _ => ([(32, 8), (18, 5), (12, 3), (8, 2)][l], [(44, 17), (20, 10), (12, 6), (8, 4)][l]),
+    }
+}
+
+/// Builds crop, bob, shoulder or long hair as a solid with its cards (see the module's text).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build(
+    b: &mut HairBuilder,
+    params: &HairParams,
+    ha: &HumanAnchors,
+    lod: usize,
+    budget: usize,
+    base_col: [f32; 3],
+    head_b: u8,
+    bone_names: &[String],
+    chain_bones: &[RigBone],
+    rng: &mut SplitMix,
+) {
+    // The mass lies on the scalp as the head's triangles give it, not on the widened field the
+    // cards' roots keep outside of (that one stands about 9 mm off the forehead at the hairline).
+    let laid;
+    let ha = match &ha.skin {
+        Some(f) => {
+            let mut h = ha.clone();
+            h.scalp = Some(f.clone());
+            laid = h;
+            &laid
+        }
+        None => ha,
+    };
+    let s = ha.face_scale;
+    let stylised = matches!(params.morph, HairMorph::Stylised);
+    let morph_vol = if stylised { 1.10 } else { 1.0 };
+    let curl_str = params.curl_class.curl_strength();
+    let curl_diam = params.curl_class.curve_diameter_m();
+    let curl_shrink = 1.0 - 0.18 * curl_str * curl_str;
+    let vol = (params.volume * morph_vol).clamp(0.4, 1.8);
+    let style = params.style;
+    let crop = style == HairStyle::ShortCrop;
+    let use_cards = super::uses_cards(params) && lod < 3;
+    let drop = if crop { 0.72 } else { 0.45 };
+    let wh = Whorl::of(ha, 1.7 * (params.seed % 360) as f64, crop);
+    let ((dj, di), (cj, ci)) = grid(style, lod);
+
+    let dome_curl = 1.0 + if crop { 0.30 } else { 0.14 } * curl_str;
+    let thick_dome = if crop { (0.20 * params.length_m).clamp(0.006, 0.015) * vol * dome_curl } else { 0.0070 * vol * dome_curl };
+    let head = single_skin(head_b);
+    // The dome thins to almost nothing at the hairline (1.2 mm: under that the skin, read from a
+    // field of the head, came through the taper behind a crop's ear): no step there.
+    let edge_thick = 0.0012 * s;
+    // A parted style's part, as a whorl azimuth (the front is 180; larger azimuths lie to the
+    // figure's left): in the middle, or a fifth of the way round to one side. Crop has none.
+    let part = match params.part {
+        _ if crop => None,
+        HairPart::Center => Some(180.0),
+        HairPart::Left => Some(200.0),
+        HairPart::Right => Some(160.0),
+        HairPart::None => None,
+    };
+    let taper = HAIRLINE_TAPER * s;
+    let inner_col = [base_col[0] * 0.7, base_col[1] * 0.7, base_col[2] * 0.7];
+
+    let eye_dx = (ha.eye_out_l[0] - ha.skull_center[0]).abs();
+    let eff_len = params.length_m * curl_shrink;
+    let (strand_len, cut) = match style {
+        HairStyle::Bob => (eff_len * 1.7, Some(ha.vertex[1] - 1.15 * eff_len)),
+        HairStyle::ShoulderLayered | HairStyle::LongLayered => (eff_len * 1.5, Some(ha.vertex[1] - 1.05 * eff_len)),
+        _ => (eff_len, None),
+    };
+    let mut guard = FaceGuard {
+        center_x: ha.skull_center[0],
+        col_x: eye_dx + 0.008 * s,
+        floor_y: ha.brow_peak_l[1] + 0.006 * s,
+        chin_y: ha.menton[1] - 0.02 * s,
+        front_z: ha.eye_out_l[2] - 0.015 * s,
+        cut_y: cut,
+        shoulder_y: ha.shoulder_y,
+        round: (0.0, 0.0),
+    };
+    // With a part, the frame of the face is the guard's arch from the part's front end, on the
+    // hairline, down to the floor over the brows ([`ARCH_ACROSS`], [`ARCH_DROP`]); the two front
+    // strands leave the part at its angle (degrees below level).
+    let mut front_tilt = 0.0;
+    if let Some(ap) = part {
+        let top = ha.scalp_point(wh.dir(ap, wh.reach(ha, ap, drop)), 0.0)[1];
+        // The half-width the guard holds for a part's front strand (its card: the sheet's
+        // thickness at its edge, 0.3 of 11 mm by the volume, and 2 mm).
+        let half_w = guard.col_x + 0.3 * 0.011 * vol + 0.002;
+        if let Some((round, tilt)) = guard.arch(top, ARCH_ACROSS * s, ARCH_DROP * s, half_w) {
+            guard.round = round;
+            front_tilt = tilt;
+        }
+    }
+
+    // The face, in the whorl's azimuths: the arc whose strands reach the hairline in front of the
+    // skull's centre between the face's sides.
+    let edge_x = guard.col_x + 0.004 * s;
+    let face = |a: f64| {
+        let p = ha.scalp_point(wh.dir(a, wh.reach(ha, a, drop)), 0.0);
+        p[2] > ha.skull_center[2] && (p[0] - guard.center_x).abs() < edge_x
+    };
+    let (mut lo, mut hi) = (180.0, 180.0);
+    if face(180.0) {
+        while lo > 90.0 && face(lo - 1.0) {
+            lo -= 1.0;
+        }
+        while hi < 270.0 && face(hi + 1.0) {
+            hi += 1.0;
+        }
+    } else {
+        lo = 160.0;
+        hi = 200.0;
+    }
+
+    let curtain = (!crop).then(|| {
+        let mut outer = ha.clone();
+        if let Some(f) = ha.skin_outer.as_ref().or(ha.outer.as_ref()) {
+            outer.scalp = Some(f.clone());
+        }
+        let cs = CurtainSpec {
+            outer: &outer,
+            guard: &guard,
+            from: hi + 1.0,
+            to: lo - 1.0 + 360.0,
+            part,
+            front_tilt,
+            face_z: ha.temple_l[2] - 0.004 * s,
+            ear_z: ha.ear_top_l[2],
+            nj: cj,
+            ni: ci,
+            length: strand_len,
+            // On the head the strands lie as combed from the whorl (as the dome's do, so the two
+            // meet without a turn in the strands); they hang where the head falls away.
+            // Long parted hair's strands leave the part sideways and its weight turns them down over
+            // the head (a fifth of a metre), so they come down its sides, not out past them; a bob's
+            // shorter strands keep the combed line out to the side.
+            bend: if part.is_some() && style != HairStyle::Bob { 0.2 } else { 1.0 },
+            thick_dome,
+            edge: edge_thick,
+            taper,
+            thick: 0.011 * vol * (1.0 + 0.20 * curl_str),
+            fill: 0.045 * s,
+            hug_floor: ha.gonion_l[1],
+            // The hem's waves where the curtain has at least four columns a lock to draw them
+            // smooth; a level hem at coarser levels of detail.
+            hem: {
+                let (locks, depth) = hem_waves(style);
+                let locks = locks * (1.0 + 0.20 * curl_str * curl_str) * if stylised { 0.78 } else { 1.0 };
+                let depth = depth * (1.0 + 0.55 * curl_str) * if stylised { 1.40 } else { 1.0 };
+                if cj as f64 >= 4.0 * locks { (locks, depth * s) } else { (locks, 0.0) }
+            },
+            curl: (curl_str, curl_diam),
+            lip_segments: [4usize, 4, 3, 2][lod.min(3)],
+            drop,
+            head_b,
+            bone_names,
+            chain_bones,
+        };
+        curtain(ha, &wh, &cs)
+    });
+    // The dome first (it is the volume's first shell), kept under the curtain where the curtain
+    // covers it; then the curtain.
+    let crown_loft = (if crop { 0.5 } else { 0.0 }) + if stylised { 0.08 } else { 0.0 };
+    let dome = dome(ha, &wh, dj, di, thick_dome, edge_thick, taper, drop, head, part.map(|a| Part::of(ha, &wh, a, drop)), crown_loft, (curl_str, curl_diam), curtain.as_ref());
+    dome.emit(b, base_col, inner_col);
+    if let Some(c) = curtain.as_ref() {
+        c.emit(b, base_col, inner_col);
+    }
+
+    if !use_cards {
+        return;
+    }
+    // The cards: few and long, locks that leave the surface (FORM_MEND 4, second ruling): with a
+    // part, a strand across it either way; a wisp at each temple; tips hanging a little past the
+    // hem; on a crop, a few short locks off the crown. None lies its whole length on the sheet,
+    // each fades in and out by its alpha, and on hair that hangs none is shorter than half its
+    // length.
+    let lod = lod.min(2);
+    let n_seg = [8usize, 5, 3][lod];
+    let per = super::card_tris(n_seg);
+    let mut room = budget.saturating_sub(b.tri_count()) / per;
+    let half_w = 0.0065 * s * [1.0, 1.4, 2.0][lod] * if stylised { 1.20 } else { 1.0 };
+    let mut take = |want: usize| -> usize {
+        let n = want.min(room);
+        room -= n;
+        n
+    };
+    let line = |sheet: &Sheet, u: f64, v0: f64, v1: f64| -> Vec<(D3, D3, D3, Skin)> {
+        (0..=n_seg)
+            .map(|k| {
+                let f = k as f64 / n_seg as f64;
+                station(ha, sheet, u, v0 + (v1 - v0) * f)
+            })
+            .collect()
+    };
+    if let Some(c) = curtain.as_ref() {
+        let nj = c.cols() as f64;
+        let last = (c.rows() - 1) as f64;
+        if part.is_some() {
+            // Across the part: from just off the part on one side, over its groove, and down a
+            // strand of the other side to past half the hair's length. (The curtain's first and
+            // last columns start along the part from its front, as in `curtain_roots`.)
+            let n_arc = ((c.cols() as f64 * 0.40) as usize).max(2);
+            let n_side = (c.cols() - n_arc) / 2;
+            let n_cross = take([2usize, 1, 0][lod]);
+            for k in 0..n_cross {
+                let col = (n_side as f64 * [0.35, 0.6][k % 2]).max(1.0);
+                let (from, to) = if k % 2 == 0 { (col, nj - 1.0 - col) } else { (nj - 1.0 - col, col) };
+                let (pa, na, _, ska) = station(ha, c, from, 0.9);
+                let (pb, nb, fb, _) = station(ha, c, to, 0.15);
+                let mid = scale(add(pa, pb), 0.5);
+                let nm = unit(add(na, nb));
+                let mut st = vec![(pa, na, unit(sub(pb, pa)), ska), (add(mid, scale(nm, 0.0015 * s)), nm, fb, ska)];
+                let rest = line(c, to, 0.5, last * rng.range(0.52, 0.62));
+                st.extend(rest.into_iter().skip(1).take(n_seg.saturating_sub(1)));
+                let look = LockLook { half_w: 0.8 * half_w, lift: (0.0012 * s, 0.003 * s), extend: 0.0, fade: (0.15, 0.4) };
+                lay_lock(b, &st, &look, base_col, s, rng);
+            }
+        }
+        // A wisp at each temple: down the curtain's edge beside the face, off its surface.
+        if lod == 0 {
+            for side in 0..take(2) {
+                let u = if side == 0 { 1.3 } else { nj - 2.3 };
+                let st = line(c, u, last * 0.12, last * rng.range(0.6, 0.7));
+                let look = LockLook { half_w: 0.7 * half_w, lift: (0.0008 * s, 0.005 * s), extend: 0.0, fade: (0.3, 0.45) };
+                lay_lock(b, &st, &look, base_col, s, rng);
+            }
+        }
+        // Tips past the hem: from the middle of the hair's length down the sheet and past its
+        // end, standing a little off it.
+        let n_hem = take([6usize, 3, 0][lod]);
+        for k in 0..n_hem {
+            let u = 3.0 + (nj - 7.0) * (k as f64 + rng.range(0.2, 0.8)) / n_hem as f64;
+            let st = line(c, u, last * rng.range(0.38, 0.46), last);
+            let look = LockLook { half_w, lift: (0.0004 * s, 0.0035 * s), extend: rng.range(0.02, 0.045) * s, fade: (0.35, 0.3) };
+            lay_lock(b, &st, &look, base_col, s, rng);
+        }
+    } else {
+        // A crop: a few short locks off the crown, lying back from the whorl and lifting a little.
+        let n_crown = take([6usize, 3, 0][lod]);
+        let last_d = (di - 1) as f64;
+        for k in 0..n_crown {
+            let u = dj as f64 * (k as f64 + rng.range(0.2, 0.8)) / n_crown.max(1) as f64;
+            let st = line(&dome, u, last_d * rng.range(0.05, 0.15), last_d * rng.range(0.6, 0.75));
+            let look = LockLook { half_w: 0.8 * half_w, lift: (0.0006 * s, 0.003 * s), extend: 0.0, fade: (0.3, 0.4) };
+            lay_lock(b, &st, &look, base_col, s, rng);
+        }
+    }
+}

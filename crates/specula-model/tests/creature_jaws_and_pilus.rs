@@ -301,12 +301,17 @@ fn all_19_pilus_presets_are_watertight_within_lod_budgets_and_landmark_anchored(
     }
 }
 
-#[test]
-fn pilus_curl_classes_morphs_melanin_and_fur_tuft_wrapper() {
+/// The default man's head anchors, which the curl classes' and the morphs' tests build on.
+fn male_head_anchors() -> HairAnchorSet {
     let body = Body::typical(Sex::Male);
     let man = Homo::new(&body, &homo::SHAPING);
     let lm = HeadLandmarks::of_default(&man).expect("male landmarks");
-    let anchors = HairAnchorSet::from_head_landmarks(&lm);
+    HairAnchorSet::from_head_landmarks(&lm)
+}
+
+#[test]
+fn pilus_curl_classes_have_decreasing_diameters_and_distinct_watertight_geometry() {
+    let anchors = male_head_anchors();
 
     // Loussouarn I–VIII curl classes produce distinct deterministic outputs & monotonic curve diameters.
     let mut hashes = BTreeSet::new();
@@ -324,18 +329,28 @@ fn pilus_curl_classes_morphs_melanin_and_fur_tuft_wrapper() {
         hashes.insert(built.content_hash());
     }
     assert_eq!(hashes.len(), CurlClass::ALL.len(), "each curl class should produce unique geometry");
+}
+
+#[test]
+fn pilus_morphs_are_watertight_and_distinct() {
+    let anchors = male_head_anchors();
 
     // Morph variants (realistic / anime / stylised) all watertight & distinct.
     let mut morph_hashes = BTreeSet::new();
+    let mut by_morph = Vec::new();
     for m in [HairMorph::Realistic, HairMorph::Anime, HairMorph::Stylised] {
         let mut p = HairParams::for_style(HairStyle::ShoulderLayered);
         p.morph = m;
         let built = pilus::build_hair(&p, &anchors).expect("build morph");
         assert_eq!(built.lod(0).open_edge_count(), 0);
         morph_hashes.insert(built.content_hash());
+        by_morph.push(format!("{m:?} {}", &format!("{:016x}", built.content_hash())[..8]));
     }
-    assert_eq!(morph_hashes.len(), 3);
+    assert_eq!(morph_hashes.len(), 3, "distinct morphs {} of 3: {}", morph_hashes.len(), by_morph.join(", "));
+}
 
+#[test]
+fn pilus_melanin_darkens_black_brown_blonde_silver_in_order() {
     // Melanin absorption gradient: black < brown < blonde < silver luminance.
     let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     let l_black = lum(pilus::melanin_srgb(6.0, 0.1, None));
@@ -343,11 +358,17 @@ fn pilus_curl_classes_morphs_melanin_and_fur_tuft_wrapper() {
     let l_blonde = lum(pilus::melanin_srgb(0.25, 0.15, None));
     let l_silver = lum(pilus::melanin_srgb(0.02, 0.01, None));
     assert!(l_black < l_brown && l_brown < l_blonde && l_blonde < l_silver);
+}
 
+#[test]
+fn pilus_auburn_is_warm_red() {
     // Auburn (high pheomelanin) is visibly red-shifted (`r > g > b`).
     let auburn = pilus::melanin_srgb(0.6, 1.8, None);
     assert!(auburn[0] > auburn[1] && auburn[1] > auburn[2], "auburn should be warm red: {auburn:?}");
+}
 
+#[test]
+fn pilus_fur_tuft_wrapper_builds_a_watertight_mane_within_the_creature_budget() {
     // `FurTuftParams` convenience wrapper.
     let wolf_data = BodyPlanData::from_json_str(&wolf_plan_text()).expect("wolf");
     let wolf_built = planum_data::build_body(&wolf_data, Some(0)).expect("wolf built");
@@ -435,8 +456,9 @@ fn pilus_layered_strand_cards_uvs_tangents_anime_and_coat_fringe() {
     let wolf_built = planum_data::build_body(&wolf_data, Some(0)).expect("wolf built");
     let creature_anchors = HairAnchorSet::from_body_plan(&wolf_data, &wolf_built);
 
-    // 1. Every realistic human scalp style has cap + cards, valid UVs in [0, 1], unit tangents
-    //    with |w| == 1, LOD0..3 budgets, and deterministic card_texture metadata.
+    // 1. Every realistic human scalp style has a cap (and cards with their texture's metadata
+    //    unless it is grown as a mass), valid UVs in [0, 1], unit tangents with |w| == 1, LOD0..3
+    //    budgets, and is deterministic.
     let realistic_scalp = [
         HairStyle::ShortCrop,
         HairStyle::Bob,
@@ -451,8 +473,17 @@ fn pilus_layered_strand_cards_uvs_tangents_anime_and_coat_fringe() {
         let built = pilus::build_hair(&p, &human_anchors).expect("build realistic scalp");
         let built2 = pilus::build_hair(&p, &human_anchors).expect("repeat build");
         assert_eq!(built.content_hash(), built2.content_hash(), "{} hash not deterministic", style.as_str());
-        let spec = built.card_texture.expect("realistic scalp must carry CardTextureSpec");
-        assert_eq!(spec.alpha_cutoff, CARD_ALPHA_CUTOFF);
+        // The scalp styles grown as one mass (crop, bob, shoulder-length, long) ask for no cards
+        // at any level of detail (FORM_MEND 4, third ruling and the lead's after it): no card part,
+        // and their mass carries its own opaque strand texture instead. The others keep cards.
+        let base_mass = matches!(style, HairStyle::ShortCrop | HairStyle::Bob | HairStyle::ShoulderLayered | HairStyle::LongLayered);
+        if base_mass {
+            assert!(built.card_texture.is_none(), "{} asks for no cards", style.as_str());
+            assert!(built.mass_texture.is_some(), "{} must carry its mass texture", style.as_str());
+        } else {
+            let spec = built.card_texture.expect("realistic scalp must carry CardTextureSpec");
+            assert_eq!(spec.alpha_cutoff, CARD_ALPHA_CUTOFF);
+        }
 
         for (lod, &budget) in HUMAN_LOD_TRIS.iter().enumerate() {
             let m = built.lod(lod);
@@ -460,7 +491,7 @@ fn pilus_layered_strand_cards_uvs_tangents_anime_and_coat_fringe() {
             let has_cap = m.parts.iter().any(|pt| pt.material == PART_CAP && pt.index_count > 0);
             let has_cards = m.parts.iter().any(|pt| pt.material == PART_CARDS && pt.index_count > 0);
             assert!(has_cap, "{} LOD{lod} missing opaque scalp cap part '{PART_CAP}'", style.as_str());
-            assert!(has_cards, "{} LOD{lod} missing strand card part '{PART_CARDS}'", style.as_str());
+            assert!(has_cards != base_mass, "{} LOD{lod}: strand card part '{PART_CARDS}' present: {has_cards}", style.as_str());
             for (vi, uv) in m.uvs.iter().enumerate() {
                 assert!(
                     (0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]),

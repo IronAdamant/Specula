@@ -381,6 +381,9 @@ struct PartQem {
     tol: f64,
     vol0_6: Option<f64>,
     vol_6: f64,
+    /// Refuse a collapse that would leave two triangles back to back (the tetrahedron the link
+    /// condition lets through). Always on; only [`simplify_qem_with`]'s tests turn it off.
+    pillow_guard: bool,
     cost_scale: f64,
     bevel_tint: Option<(Rgba, f32)>,
 }
@@ -537,6 +540,7 @@ impl PartQem {
             tol,
             vol0_6: closed_vol.map(|v| f64::from(v) * 6.0),
             vol_6,
+            pillow_guard: true,
             cost_scale,
             bevel_tint: shape.bevel_tint,
         }
@@ -673,6 +677,30 @@ impl PartQem {
         }
         if common.len() != n_shared {
             return None;
+        }
+        // A collapse may not leave two triangles on the same three vertices. The link condition
+        // passes on a tetrahedron (each edge's two ends share exactly its two opposite vertices),
+        // and collapsing it leaves `(u, w1, w2)` and `(v, w1, w2) -> (u, w1, w2)` back to back: a
+        // small closed piece of a part (an eyeball) flattened to a two-faced pillow, whose faces
+        // judge as turned. The part's volume check does not see it, being the whole part's.
+        let other_two = |t: [u32; 3], x: u32| {
+            let mut o = [u32::MAX; 2];
+            let mut k = 0;
+            for &c in &t {
+                if c != x && k < 2 {
+                    o[k] = c;
+                    k += 1;
+                }
+            }
+            if o[0] > o[1] { [o[1], o[0]] } else { o }
+        };
+        if self.pillow_guard {
+            for &fu in &surv_u {
+                let a = other_two(self.tris[fu as usize], u);
+                if surv_v.iter().any(|&fv| other_two(self.tris[fv as usize], v) == a) {
+                    return None;
+                }
+            }
         }
 
         // Check every surviving triangle for minimum area, zero normal flip, and volume delta.
@@ -830,6 +858,13 @@ impl PartQem {
 /// Garland-Heckbert QEM edge collapses (preserving topology, boundaries, bounds, volume, and
 /// zero flipped/folded faces).
 pub fn simplify_qem(shape: &Shape, target_tris: usize) -> Shape {
+    simplify_qem_with(shape, target_tris, true)
+}
+
+/// [`simplify_qem`] with the guard against back-to-back triangles switchable, so a test can
+/// show the guard leaves a mesh of ordinary fans exactly as it would be without it. Every caller
+/// outside the tests goes through [`simplify_qem`], which keeps the guard on.
+fn simplify_qem_with(shape: &Shape, target_tris: usize, pillow_guard: bool) -> Shape {
     if shape.triangle_count() <= target_tris || shape.triangle_count() == 0 {
         return shape.clone();
     }
@@ -841,6 +876,7 @@ pub fn simplify_qem(shape: &Shape, target_tris: usize) -> Shape {
         (shape.open_edge_count() == 0 && v > 1e-9).then_some(v)
     };
     let mut part = PartQem::new(shape, 1.0, bounds0, f64::from(PART_BOUNDS_TOLERANCE) * largest, closed_vol);
+    part.pillow_guard = pillow_guard;
     let mut heap = BinaryHeap::new();
     part.push_initial_edges(0, &mut heap);
     let mut pops = 0u32;
@@ -1002,6 +1038,53 @@ mod tests {
         let (out, _) = simplify(&[LodInput { shape: &big, cell_scale: 1.0 }, LodInput { shape: &tip, cell_scale: 1.0 }], 0.2, [-3.0, 0.0, -3.0], 6.6).unwrap();
         assert!(out[1].triangle_count() > 0);
         assert!((out[1].bounds().max[1] - 6.6).abs() < 0.05, "the tip keeps its height");
+    }
+
+    #[test]
+    fn a_small_closed_piece_never_flattens_to_a_pillow() {
+        // Review regression (the horse's eye at LOD 2, 2026-12-17): a small closed piece in a
+        // part (an eyeball beside a body) collapsed past its tetrahedron into two triangles on the
+        // same three vertices, back to back, which judge as turned.
+        let mut s = Shape::sphere(1.0, 3);
+        let mut eye = Shape::sphere(0.04, 1);
+        eye.transform(&crate::math3::Affine::translate([0.75, 0.75, 0.0]));
+        s.merge(&eye);
+        for target in [400, 200, 100] {
+            let out = simplify_qem(&s, target);
+            let mut keys: Vec<[[u32; 3]; 3]> = out
+                .tris
+                .iter()
+                .map(|t| {
+                    let mut k = t.map(|i| out.positions[i as usize].map(f32::to_bits));
+                    k.sort_unstable();
+                    k
+                })
+                .collect();
+            keys.sort_unstable();
+            let twins = keys.windows(2).filter(|w| w[0] == w[1]).count();
+            assert_eq!(twins, 0, "target {target}: {twins} pairs of triangles on the same three vertices ({} triangles)", out.triangle_count());
+            assert_eq!(out.open_edge_count(), 0, "target {target}: open edges");
+        }
+    }
+
+    #[test]
+    fn the_pillow_guard_leaves_ordinary_fans_alone() {
+        // Review of 865a0f2f, finding 1: the guard may refuse only the collapse of a tetrahedron's
+        // edge. A mesh with no four faces closing about an edge (a closed sphere, an open grid)
+        // simplifies to the same triangles with the guard and without it.
+        let sphere = Shape::sphere(1.0, 3); // 1280 triangles
+        let mut grid = Shape::plane([2.0, 2.0], [16, 16]); // 512 triangles, open
+        for p in &mut grid.positions {
+            p[1] = 0.05 * (p[0] * p[0] - p[2] * p[2]) + 0.02 * p[0] * p[2];
+        }
+        for (name, s, targets) in [("sphere", &sphere, [400usize, 100, 20]), ("grid", &grid, [256, 64, 16])] {
+            for target in targets {
+                let on = simplify_qem_with(s, target, true);
+                let off = simplify_qem_with(s, target, false);
+                assert!(on.triangle_count() < s.triangle_count(), "{name} target {target}: nothing simplified");
+                assert!(on == off, "{name} target {target}: the guard changed a fan-only mesh ({} triangles with it, {} without)", on.triangle_count(), off.triangle_count());
+            }
+        }
     }
 
     #[test]

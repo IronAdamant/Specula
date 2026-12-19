@@ -105,6 +105,7 @@ pub struct BranchBuilder {
     station_probes: Vec<([f64; 3], f64, f64)>,
     digits: Option<Json>,
     digits_probe: Option<(f64, f64, [f64; 3])>,
+    cranial_frame: bool,
 }
 
 impl BranchBuilder {
@@ -139,6 +140,7 @@ impl BranchBuilder {
             station_probes: Vec::new(),
             digits: None,
             digits_probe: None,
+            cranial_frame: false,
         }
     }
 
@@ -158,6 +160,7 @@ impl BranchBuilder {
             station_probes: Vec::new(),
             digits: None,
             digits_probe: None,
+            cranial_frame: false,
         }
     }
 
@@ -248,6 +251,14 @@ impl BranchBuilder {
         self
     }
 
+    /// Orients every station's `u` axis on the body's forward (`+Z`), so `ru_front` and
+    /// `ru_back` are the cranial and caudal half-radii and `rv` the lateral one
+    /// (`"frame": "cranial"`; patch branches only).
+    pub fn cranial_frame(&mut self) -> &mut Self {
+        self.cranial_frame = true;
+        self
+    }
+
     /// Serializes the branch into the `BodyPlanData` JSON schema.
     pub fn to_json(&self) -> Json {
         let mut o = vec![
@@ -260,6 +271,9 @@ impl BranchBuilder {
         ];
         if let Some(d) = &self.digits {
             o.push(("digits", d.clone()));
+        }
+        if self.cranial_frame {
+            o.push(("frame", Json::from("cranial")));
         }
         Json::obj(o)
     }
@@ -294,6 +308,7 @@ pub struct BodyPlanBuilder {
     branches: Vec<Json>,
     branch_probes: Vec<BranchProbe>,
     spheres: Vec<Json>,
+    masses: Vec<Json>,
     explicit_ground_y: Option<f64>,
 }
 
@@ -314,6 +329,7 @@ impl BodyPlanBuilder {
             branches: Vec::new(),
             branch_probes: Vec::new(),
             spheres: Vec::new(),
+            masses: Vec::new(),
             explicit_ground_y: None,
         }
     }
@@ -468,6 +484,37 @@ impl BodyPlanBuilder {
             branch.digits_probe,
         ));
         self.branches.push(json);
+        self
+    }
+
+    /// Appends a soft mass (a shoulder, an upper arm, a thigh) united with the trunk and/or the
+    /// named patch branches: `radii` are `[along axis, across, lateral]`; `blend` the soft start
+    /// as a fraction of the smallest radius; `follow` how far a fully pushed vertex takes
+    /// `weights` (`specula_model::nervus::planum_data::MassDef`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn mass(
+        &mut self,
+        name: &str,
+        center: [f64; 3],
+        axis: [f64; 3],
+        radii: [f64; 3],
+        blend: f64,
+        follow: f64,
+        on: &[&str],
+        weights: &[(&str, f64)],
+        scale_group: &str,
+    ) -> &mut Self {
+        self.masses.push(Json::obj([
+            ("name", Json::from(name)),
+            ("center", v3(center)),
+            ("axis", Json::arr(axis.map(ratio))),
+            ("radii", v3(radii)),
+            ("blend", ratio(blend)),
+            ("follow", ratio(follow)),
+            ("on", Json::arr(on.iter().map(|s| Json::from(*s)))),
+            ("weights", weights_json(weights)),
+            ("scale_group", Json::from(scale_group)),
+        ]));
         self
     }
 
@@ -702,6 +749,9 @@ impl BodyPlanBuilder {
         }
         if !self.spheres.is_empty() {
             o.push(("spheres", Json::Arr(self.spheres.clone())));
+        }
+        if !self.masses.is_empty() {
+            o.push(("masses", Json::Arr(self.masses.clone())));
         }
         Json::obj(o)
     }

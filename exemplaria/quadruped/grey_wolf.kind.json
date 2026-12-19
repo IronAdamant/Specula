@@ -25,40 +25,56 @@
       "source": "Ahmed et al. 2024 Bulgarian wolf head-body 1.15-1.25 m minus neck and skull (research R7-2A Q1)"
     },
     "chest_depth": {
-      "share": 0.42,
-      "own": "athletic cursorial ribcage depth for Canis lupus, shallower than heavy retriever breeds"
+      "share": 0.50,
+      "own": "withers to sternum: a wolf's chest reaches down to its elbows (the engine's own estimate from the clay views, not measured)"
     },
     "chest_width": {
-      "share": 0.32,
-      "own": "narrow cursorial chest breadth keeping forelimbs close to the sagittal plane"
+      "share": 0.38,
+      "own": "ESTIMATE (FORM_MEND_FERA 3C: 0.36 to 0.40, a cursorial narrowing of the Labrador's 0.428 to 0.442, Thuller et al. 2015, research R7-2A Q1, VERIFIED); no wolf chest width is in the library"
     },
     "rump_width": {
-      "share": 0.28,
-      "own": "lean canid pelvis slightly narrower than the shoulder ribcage"
+      "share": 0.30,
+      "own": "ESTIMATE (FORM_MEND_FERA 3C: croup width 0.30 to 0.34 against the Labrador's 0.360, Thuller et al. 2015, research R7-2A Q1, VERIFIED); no wolf rump width is in the library"
     },
     "fore_leg_length": {
-      "share": 0.815,
-      "source": "Samuels, Meachen and Sakai 2013 Canis lupus (n=30) forelimb bone sum H 212.12 + R 210.94 + MC3 89.29 = 512.35 mm over 629 mm withers (research C1 1.13a)"
+      "share": 0.840,
+      "source": "Gatta et al. 2016 Table 3 Apennine wolves humerus 193.5 + radius 187.6 mm over the same wolves' 62.9 cm withers (0.3076 + 0.2983), then the metacarpal bone 0.1545 (MC3 81.5 mm by Samuels 2013 MC3/H 89.29/212.12, 0.1295, with the carpus 0.025 above it) and the digits 0.08: 0.8404 (research C1 1.2, 1.13a; carpus and digits are ESTIMATE, FORM_MEND_FERA 3.A and 9.3, the lead's ruling 15)"
     },
     "hind_leg_length": {
-      "share": 0.893,
-      "source": "Samuels, Meachen and Sakai 2013 Canis lupus (n=30) hindlimb bone sum F 229.54 + T 233.71 + MT3 98.57 = 561.82 mm over 629 mm withers (research C1 1.13a)"
+      "share": 0.919,
+      "source": "Gatta et al. 2016 Table 3 Apennine wolves femur 208.5 + tibia 211.0 mm over the same wolves' 62.9 cm withers (0.3315 + 0.3355), then the metatarsal bone 0.1723 (MT3 89.5 mm by Samuels 2013 MT3/F 98.57/229.54, 0.1423, with the tarsus 0.03) and the digits 0.08: 0.9193 (research C1 1.2, 1.13a; tarsus and digits are ESTIMATE, FORM_MEND_FERA 3.A and 9.3, the lead's ruling 15)"
     },
     "fore_upper_share": {
-      "share": 0.414,
-      "source": "Samuels, Meachen and Sakai 2013 Canis lupus humerus 212.12 / (212.12 + 210.94 + 89.29) mm = 0.414 (research C1 1.13a)"
+      "share": 0.366,
+      "source": "Gatta et al. 2016 humerus 193.5 mm / 629 mm withers = 0.3076 of a 0.8404 fore leg = 0.366 (research C1 1.2)"
     },
     "fore_lower_share": {
-      "share": 0.412,
-      "source": "Samuels, Meachen and Sakai 2013 Canis lupus radius 210.94 / (212.12 + 210.94 + 89.29) mm = 0.412; MC3 = 0.174 (research C1 1.13a)"
+      "share": 0.355,
+      "source": "Gatta et al. 2016 radius 187.6 mm / 629 mm withers = 0.2983 of a 0.8404 fore leg = 0.355; the metacarpal bone and the digits 0.279 (research C1 1.2)"
     },
     "hind_upper_share": {
-      "share": 0.409,
-      "source": "Samuels, Meachen and Sakai 2013 Canis lupus femur 229.54 / (229.54 + 233.71 + 98.57) mm = 0.409 (research C1 1.13a)"
+      "share": 0.361,
+      "source": "Gatta et al. 2016 femur 208.5 mm / 629 mm withers = 0.3315 of a 0.9193 hind leg = 0.361 (research C1 1.2)"
     },
     "hind_lower_share": {
-      "share": 0.416,
-      "source": "Samuels, Meachen and Sakai 2013 Canis lupus tibia 233.71 / (229.54 + 233.71 + 98.57) mm = 0.416; MT3 = 0.175 (research C1 1.13a)"
+      "share": 0.365,
+      "source": "Gatta et al. 2016 tibia 211.0 mm / 629 mm withers = 0.3355 of a 0.9193 hind leg = 0.365; the metatarsal bone and the digits 0.274 (research C1 1.2)"
+    },
+    "fore_digit_length": {
+      "share": 0.08,
+      "own": "ESTIMATE (FORM_MEND_FERA 9.3 and 9.5, band 0.06 to 0.10; the lead's ruling 15): the fore toes, metacarpophalangeal joint to the toe's tip, from felid phalanges at 0.75 to 0.97 of the metacarpal (Day and Jayne 2007, research C1 1.3, 1.4) laid at 20 to 40 degrees; no canid row is in the library"
+    },
+    "hind_digit_length": {
+      "share": 0.08,
+      "own": "ESTIMATE as the fore digits (FORM_MEND_FERA 9.3 and 9.5; the lead's ruling 15); no canid row is in the library"
+    },
+    "blade_share": {
+      "share": 0.680,
+      "source": "Samuels, Meachen and Sakai 2013 Canis lupus scapula 144.2 mm over humerus 212.12 mm = 0.680 (research C1 1.13a, Verified; FORM_MEND_FERA 9.1, assumes the ratio carries to Gatta's wolves)"
+    },
+    "blade_angle": {
+      "share": 60.0,
+      "own": "ESTIMATE (FORM_MEND_FERA 9.1, band 55 to 65): 59.8 degrees if Humphries 2020 Labrador shoulder flexion 73.2 is read as included 106.8 with the humerus laid back 43 degrees; the zero of that flexion angle was not read (research R7-2A Q6)"
     },
     "leg_girth": {
       "share": 0.115,
@@ -72,9 +88,13 @@
       "share": 0.42,
       "own": "alert mid-level lupine neck pitch"
     },
+    "neck_girth": {
+      "share": 0.87,
+      "own": "ESTIMATE (FORM_MEND_FERA 3D: the neck's middle at least 0.80, laid at 0.87 because the surface's rounding reads about 0.92 of the laid girth there; a wolf leaner than the Labrador's 0.913, Thuller et al. 2015 neck circumference 50.14 / 54.94 cm, research R7-2A Q1, VERIFIED); no wolf neck girth is in the library"
+    },
     "head_length": {
-      "share": 0.40,
-      "source": "Serio et al. 2024 Canis lupus greatest skull length 252.11 +/- 23.92 mm (n=37) over 629 mm withers (research R7-01)"
+      "share": 0.36,
+      "own": "Serio et al. 2024 wolves' greatest skull length 252.11 mm over their own withers by Harcourt from their humerus 220.57 mm (730 mm) = 0.345, plus the nose's soft tissue: the engine's estimate (FORM_MEND_FERA section 2; research R7-01, C1 1.1)"
     },
     "head_width": {
       "share": 0.22,

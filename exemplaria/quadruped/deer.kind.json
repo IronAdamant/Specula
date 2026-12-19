@@ -48,6 +48,30 @@
       "share": 0.365,
       "own": "cursorial unguligrade tibia share leaving elongated metatarsus = 0.300 (anchored to C1 1.5)"
     },
+    "blade_share": {
+      "share": 1.131,
+      "own": "ESTIMATE as the horse: Moller 2017 scapula over humerus 34.88 / 30.85 = 1.131 (research C1 1.5; FORM_MEND_FERA 9.1, the lead's ruling 7); this kind's own is not in the library"
+    },
+    "blade_angle": {
+      "share": 58.38,
+      "own": "ESTIMATE as the horse: Morna racehorses scapula to ground 58.38 +/- 2.02 (research R10-F F3, VERIFIED; FORM_MEND_FERA 9.1); this kind's own is not in the library"
+    },
+    "fore_digit_length": {
+      "share": 0.138,
+      "own": "ESTIMATE as the horse: the horse's pastern and hoof are 0.503 of its fore distal share (0.166 of 0.330 of the withers; FORM_MEND_FERA 9.2); 0.503 of this kind's fore distal 0.275 = 0.138, fore and hind (not in the library)"
+    },
+    "hind_digit_length": {
+      "share": 0.138,
+      "own": "ESTIMATE as the horse: the horse's pastern and hoof are 0.503 of its fore distal share (0.166 of 0.330 of the withers; FORM_MEND_FERA 9.2); 0.503 of this kind's fore distal 0.275 = 0.138, fore and hind (not in the library)"
+    },
+    "fore_pastern_angle": {
+      "share": 60.80,
+      "own": "ESTIMATE as the horse: Morna fore pastern to ground 60.80 (research R10-F F3; FORM_MEND_FERA 9.2)"
+    },
+    "hind_pastern_angle": {
+      "share": 60.28,
+      "own": "ESTIMATE as the horse: Morna hind pastern to ground 60.28 (research R10-F F3; FORM_MEND_FERA 9.2)"
+    },
     "leg_girth": { "share": 0.088, "own": "fine gracile unguligrade cervid legs" },
     "neck_length": { "share": 0.42, "own": "tall slender alert cervid neck" },
     "neck_rise": { "share": 0.78, "own": "high upright vigilant deer neck angle" },

@@ -216,6 +216,8 @@ enum LegSolver {
 #[derive(Clone, Debug)]
 struct Leg {
     coxa: Option<usize>,
+    /// Optional dorsal scapula (`*blade*` / `*scapula*`) parent of `thigh` on cursorial forelimbs.
+    scapula: Option<usize>,
     thigh: usize,
     shin: usize,
     metapodial: Option<usize>,
@@ -483,7 +485,8 @@ fn auto_body(skel: &Skeleton, has_pattern: bool) -> Vec<(&'static str, Json)> {
         legs.push(Json::obj(leg));
     }
     // Pass 2: vertebrate legs (`thigh*`, `femur*`, ground-reaching `humerus*`, and prefixed
-    // quadruped layouts such as `{front|hind|fore|rear|back}_upper{side}` → `*_lower` → `*_paw`).
+    // quadruped layouts such as `{front|hind|fore|rear|back}_upper{side}` → `*_lower` → `*_paw`,
+    // or → `*_meta` → `*_paw` with a metapodial).
     for (i, name) in skel.names.iter().enumerate() {
         if used[i] {
             continue;
@@ -512,7 +515,7 @@ fn auto_body(skel: &Skeleton, has_pattern: bool) -> Vec<(&'static str, Json)> {
         if used[sh] {
             continue;
         }
-        let meta = find_seg(sh, &["metatarsal", "metacarpal", "metapodial", "tarsometatarsus", "cannon", "tarsus"]).filter(|&m| !used[m]);
+        let meta = find_seg(sh, &["metatarsal", "metacarpal", "metapodial", "meta", "tarsometatarsus", "cannon", "tarsus"]).filter(|&m| !used[m]);
         let foot = match meta {
             Some(m) => find_seg(m, &["foot", "paw", "hoof", "digits", "toes", "claw"]).filter(|&f| !used[f]),
             None => find_seg(sh, &["foot", "paw", "hoof", "digits", "toes"]).filter(|&f| !used[f]),
@@ -687,8 +690,17 @@ fn parse_body(o: &mut Obj, skel: &Skeleton, looping: bool, enhanced_hint: bool) 
             } else {
                 -1.0 // a straight rest leg bends its knee forward (+Z)
             };
+            let scapula = if coxa.is_none() {
+                skel.parents[thigh].map(|p| p as usize).filter(|&p| {
+                    let n = skel.names[p].as_str();
+                    n.contains("blade") || n.contains("scapula")
+                })
+            } else {
+                None
+            };
             body.legs.push(Leg {
                 coxa,
+                scapula,
                 thigh,
                 shin,
                 metapodial: meta_b,
@@ -940,6 +952,23 @@ fn solve(skel: &Skeleton, body: &Body, f: &mut Frame) -> f32 {
             match &leg.solver {
                 LegSolver::Two => {}
                 LegSolver::Three(ch) => {
+                    if let Some(sc) = leg.scapula {
+                        let sc_head = model[sc].t;
+                        let rest_v = math3::sub(leg.ankle, skel.heads[sc]);
+                        let a_rest = specula_core::dmath::atan2(rest_v[2], (-rest_v[1]).max(1e-4));
+                        let now_v = qrot(qconj(q_root), math3::sub(target_m, sc_head));
+                        let a_now = specula_core::dmath::atan2(now_v[2], (-now_v[1]).max(1e-4));
+                        let delta_deg = ((a_now - a_rest).to_degrees() * 0.55).clamp(-28.0, 32.0);
+                        if delta_deg.abs() > 1e-4 {
+                            let x_axis = qrot(q_root, [1.0, 0.0, 0.0]);
+                            let q_swing = qaxis(x_axis, -delta_deg);
+                            let p_rot = skel.parents[sc].map_or(QID, |p| rotation_of(&model[p as usize]));
+                            let want_m = qnorm(qmul(q_swing, rotation_of(&model[sc])));
+                            pose.local[sc].r = qnorm(qmul(qconj(p_rot), want_m));
+                            crate::ik::fk_from(skel, &pose, &mut model, sc);
+                            write_back(f, &pose, sc);
+                        }
+                    }
                     let r = crate::ik::three_bone(skel, &mut pose, &mut model, ch, target_m, 1.0, false);
                     worst = worst.max(r.stretch);
                     if let Some(e) = ch.end {

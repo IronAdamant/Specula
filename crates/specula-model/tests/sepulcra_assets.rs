@@ -195,7 +195,17 @@ fn builds_are_bit_identical_pinned() {
 
 // (Moved on 2026-12-12: Wave 3A upgraded `lod.rs` from grid clustering to Garland-Heckbert QEM
 // edge-collapse simplification + thin-axis bounds guard; LOD1/LOD2 changed intentionally.)
-const PINNED: &str = "4e2882b2068159ef";
+// (And on 2026-12-17: the simplifier refuses a collapse that would leave two triangles back to
+// back (commit 865a0f2f, reviewed 2026-12-17). Of these assets only the wraith and the
+// bone_colossus moved, each by its far levels, where without the guard pillows had formed:
+// wraith 418, 208, 118 triangles (114 without, 2 back-to-back pairs at LOD 2); bone_colossus
+// 1804, 902, 570 (564 without; 1 pair at LOD 1, 3 at LOD 2). With the guard off the pin before
+// holds. Seven assets of maps 2 and 3, which no hash pins, changed the same way, every one of
+// them where a pillow had formed: frost_crystal 80, 60 (58 without), magma_vent 462, 230, 114
+// (count kept, 3 pairs gone), frost_stalker 628, 314, 274 (268 without), glacial_wyvern 466,
+// 250 (246), frost_titan 1424, 712, 494 (492), ember_wyvern 498, 278 (276), obsidian_colossus
+// 1552, 776, 484 (482).)
+const PINNED: &str = "3046a4dc241f2d90";
 
 /// Every enemy (and the fire) is rigged: each LOD carries skinning data, the rig stays within
 /// the crowd joint budget, and every bone moves some vertices.
@@ -497,7 +507,12 @@ fn m4_exit_props_build_in_budget_and_pinned() {
 // hash before it holds.)
 // (And on 2026-12-12: Wave 3A upgraded `lod.rs` from grid clustering to Garland-Heckbert QEM
 // edge-collapse simplification + thin-axis bounds guard; LOD1/LOD2 changed intentionally.)
-const M4_PINNED: &str = "e7a42cd05bfff20b";
+// (And on 2026-12-17: the simplifier refuses a collapse that would leave two triangles back to
+// back (commit 865a0f2f, reviewed 2026-12-17). Of the props only gate_iron moved: 924, 462, 374
+// triangles (372 without the guard, with 1 back-to-back pair at LOD 2). With the guard off the
+// pin before holds. Seven unpinned assets of maps 2 and 3 changed too; they are listed at
+// `PINNED`.)
+const M4_PINNED: &str = "8d92408e5959a83b";
 
 /// Map 2 & Map 3 biome recipes (12 stones × 3 tiers, 2 walls, 6 props, 9 rigged mobs) build
 /// deterministically within triangle budgets, produce valid LODs, obey player/enemy colour

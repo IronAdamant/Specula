@@ -36,20 +36,36 @@
       "own": "long leaping arboreal hindlimb anchored to Day and Jayne 2007 Panthera pardus HLL 76 cm (trimmed from 1.15 to 1.04 for level standing posture; research C1 1.4)"
     },
     "fore_upper_share": {
-      "share": 0.460,
-      "source": "Meachen-Samuels and Van Valkenburgh Panthera pardus (n=11) humerus 217.7 / (217.7 + 184.6 + 71.1) mm = 0.460 (research C1 1.13b)"
+      "share": 0.390,
+      "source": "Meachen-Samuels and Van Valkenburgh Panthera pardus (n=11) humerus over humerus and radius 217.7 / (217.7 + 184.6) mm = 0.541 of what Day and Jayne 2007 leave above the metacarpal (100 - (16.0 + 12.0) per cent = 0.72): 0.390 (research C1 1.13b, 1.4)"
     },
     "fore_lower_share": {
-      "share": 0.390,
-      "source": "Meachen-Samuels and Van Valkenburgh Panthera pardus (n=11) radius 184.6 / (217.7 + 184.6 + 71.1) mm = 0.390; MC3 = 0.150 (research C1 1.13b)"
+      "share": 0.330,
+      "source": "Meachen-Samuels and Van Valkenburgh Panthera pardus radius 184.6 / 402.3 mm x 0.72 = 0.330; the metacarpal 16.0 and the phalanges 12.0 per cent of FLL (Day and Jayne 2007) are the rest (research C1 1.13b, 1.4)"
     },
     "hind_upper_share": {
-      "share": 0.356,
-      "source": "Day and Jayne 2007 Panthera pardus femur 31.5 / (31.5 + 37.7 + 19.4) = 0.356 (research C1 1.4)"
+      "share": 0.315,
+      "source": "Day and Jayne 2007 Panthera pardus femur 31.5 per cent of the hindlimb (31.5 + 37.7 + 19.4 + 11.4 = 100.0) (research C1 1.4, Verified)"
     },
     "hind_lower_share": {
-      "share": 0.426,
-      "source": "Day and Jayne 2007 Panthera pardus tibia 37.7 / (31.5 + 37.7 + 19.4) = 0.426; MT = 0.219 (research C1 1.4)"
+      "share": 0.377,
+      "source": "Day and Jayne 2007 Panthera pardus tibia 37.7 per cent of the hindlimb; the metatarsal 19.4 and the phalanges 11.4 are the rest (research C1 1.4, Verified)"
+    },
+    "fore_digit_length": {
+      "share": 0.103,
+      "source": "Day and Jayne 2007 Panthera pardus fore phalanges 12.0 per cent of the forelimb x 0.86 = 0.103 (research C1 1.4, Verified; the lead's ruling 15)"
+    },
+    "hind_digit_length": {
+      "share": 0.119,
+      "source": "Day and Jayne 2007 Panthera pardus hind phalanges 11.4 per cent of the hindlimb x 1.04 = 0.119 (research C1 1.4, Verified; the lead's ruling 15)"
+    },
+    "blade_share": {
+      "share": 0.660,
+      "own": "ESTIMATE as the lion, the nearest cat of the library's rows: Samuels 2013 Panthera leo scapula over humerus 201.19 / 304.84 = 0.660 (research C1 1.13a; FORM_MEND_FERA 9.1, the lead's ruling 7; the African wildcat's 0.645 is the same source's)"
+    },
+    "blade_angle": {
+      "share": 60.0,
+      "own": "ESTIMATE as the wolf (FORM_MEND_FERA 9.1, band 55 to 65): no felid blade angle is in the library"
     },
     "leg_girth": { "share": 0.13, "own": "compact strong climbing feline limbs" },
     "neck_length": { "share": 0.27, "own": "supple athletic leopard neck" },

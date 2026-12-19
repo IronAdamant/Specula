@@ -39,6 +39,7 @@ pub const MAX_PLAN_BRANCHES: usize = 64;
 pub const MAX_PLAN_BRANCH_STATIONS: usize = 128;
 pub const MAX_PLAN_SPHERES: usize = 64;
 pub const MAX_PLAN_POSES: usize = 64;
+pub const MAX_PLAN_MASSES: usize = 32;
 /// Allowed finite scale multiplier range for `BodyPlanData::scales` (must be positive so winding
 /// never flips and sizes stay bounded).
 pub const MIN_PLAN_SCALE: f64 = 0.01;
@@ -809,6 +810,41 @@ pub struct BranchDef {
     pub role: Option<String>,
     pub stations: Vec<BranchStation>,
     pub digits: Option<DigitsDef>,
+    /// `"frame": "cranial"` on a patch branch: each station's `u` axis is the body's forward
+    /// (`+Z`) laid flat on the station's plane, so `ru_front` is the cranial half-radius,
+    /// `ru_back` the caudal one and `rv` the lateral one, whatever the patch's corners are. Left
+    /// out (`false`), `u` points from the patch's centre to its first corner (`row_start`,
+    /// `col_start`), as before.
+    pub cranial_frame: bool,
+}
+
+/// A soft mass lying on a body (a shoulder blade with its muscles, an upper arm, a thigh): an
+/// ellipsoid united with the surfaces it names. Each vertex of those surfaces that lies inside the
+/// ellipsoid, or within its soft start of it, is pushed outward along its own radial ray (from its
+/// trunk section's or branch station's centre) to where that ray leaves the ellipsoid, when that
+/// is beyond the vertex; a mass met only further along the ray is not this vertex's. The push is scaled by how squarely
+/// the ray meets the ellipsoid (`1 - d^2`, `d` the ray's distance from the centre in the
+/// ellipsoid's own unit frame), so it falls to nothing at a grazing ray, and starts softly
+/// (`blend`). A pushed vertex follows the mass's bones in the measure it moved (`follow`).
+/// Masses only ever move vertices outward and never add any: the mesh's topology, closure and
+/// triangle count are those of the plan without them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MassDef {
+    pub name: String,
+    pub center: [f64; 3],
+    /// Direction of the long radius (any length; plan frame, before scales).
+    pub axis: [f64; 3],
+    /// `[along axis, across, lateral]` radii (metres at `overall = 1`): `lateral` lies along
+    /// the body's `X` made square to `axis`, `across` is square to both.
+    pub radii: [f64; 3],
+    /// Width of the soft start, as a fraction of the smallest radius (`0.02..=1`, default `0.35`).
+    pub blend: f64,
+    /// How far a fully pushed vertex takes the mass's `weights` (`0..=1`, default `0.5`).
+    pub follow: f64,
+    /// `"trunk"` and/or names of patch branches whose stations the mass shapes.
+    pub on: Vec<String>,
+    pub weights: Vec<(String, f64)>,
+    pub scale_group: String,
 }
 
 /// A separate closed polar-lathed sphere (e.g. eyeball with iris/pupil rings) attached to a bone.
@@ -1015,6 +1051,8 @@ pub struct BodyPlanData {
     pub mouth: Option<MouthDef>,
     pub branches: Vec<BranchDef>,
     pub spheres: Vec<SpherePartDef>,
+    /// Soft masses united with the trunk and named branches ([`MassDef`]).
+    pub masses: Vec<MassDef>,
     pub plan: Plan,
     pub poses: BTreeMap<String, Vec<(String, [f64; 3])>>,
     pub ground_y: Option<f64>,
@@ -1058,6 +1096,17 @@ impl BodyPlanData {
         };
         let branches = opt_arr_of(j.get("branches"), "branches", branch_def_from_json)?;
         let spheres = opt_arr_of(j.get("spheres"), "spheres", sphere_def_from_json)?;
+        let masses = opt_arr_of(j.get("masses"), "masses", mass_def_from_json)?;
+        if masses.len() > MAX_PLAN_MASSES {
+            return Err(err("masses", &format!("masses has {} entries; at most {MAX_PLAN_MASSES}", masses.len())));
+        }
+        for (i, ms) in masses.iter().enumerate() {
+            for target in &ms.on {
+                if target != "trunk" && !branches.iter().any(|b| &b.name == target && matches!(b.attach, Attach::Patch { .. })) {
+                    return Err(err(&format!("masses[{i}].on"), &format!("'{target}' is neither \"trunk\" nor a patch branch's name")));
+                }
+            }
+        }
         let plan = match j.get("plan") {
             None | Some(Json::Null) => Plan {
                 symmetry: symmetry.clone(),
@@ -1079,7 +1128,7 @@ impl BodyPlanData {
         }
         let ground_y = parse_ground_y(j)?;
         let base_sy = scales.get("overall").copied().unwrap_or(1.0) * scales.get("height").copied().unwrap_or(1.0);
-        Ok(BodyPlanData { name, subdiv, symmetry, scales, bones, trunk, mouth, branches, spheres, plan, poses, ground_y, surface: crate::knobs::SurfaceSpec::default(), base_sy })
+        Ok(BodyPlanData { name, subdiv, symmetry, scales, bones, trunk, mouth, branches, spheres, masses, plan, poses, ground_y, surface: crate::knobs::SurfaceSpec::default(), base_sy })
     }
 
     fn ground_profile(&self) -> GroundProfile {
@@ -1151,6 +1200,9 @@ impl BodyPlanData {
         }
         if self.spheres.len() > MAX_PLAN_SPHERES {
             return Err(err("spheres", &format!("spheres has {} entries; at most {MAX_PLAN_SPHERES}", self.spheres.len())));
+        }
+        if self.masses.len() > MAX_PLAN_MASSES {
+            return Err(err("masses", &format!("masses has {} entries; at most {MAX_PLAN_MASSES}", self.masses.len())));
         }
         if self.poses.len() > MAX_PLAN_POSES {
             return Err(err("poses", &format!("poses has {} entries; at most {MAX_PLAN_POSES}", self.poses.len())));
@@ -1776,6 +1828,8 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
         Ok(w)
     };
 
+    let placed_masses = place_masses(data, &resolve_w)?;
+
     // --- 2. Validate & record trunk patch holes and end-attached branches ---
     let n_rows = data.trunk.len();
     let mut skip_cell = vec![[false; TRUNK_COLS - 1]; n_rows - 1];
@@ -2005,7 +2059,11 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                     }
                 }
             }
-            gid[r][c] = mesh.push_vert(GVert::new([x, y, z], col, w, c == 0 || c == TRUNK_COLS - 1));
+            let mut pos = [x, y, z];
+            if !placed_masses.is_empty() {
+                pos = mass_push(&placed_masses, None, [center[0], center[1], z], pos, &mut w);
+            }
+            gid[r][c] = mesh.push_vert(GVert::new(pos, col, w, c == 0 || c == TRUNK_COLS - 1));
         }
     }
 
@@ -2326,19 +2384,66 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                     }
                 }
                 let ref_u = sub(mesh.verts[perim[0]].pos, q_c);
-                let mut e_u = unit(sub(ref_u, scale(e_out, dot(ref_u, e_out))));
+                let cranial_u = sub([0.0, 0.0, 1.0], scale(e_out, e_out[2]));
+                let mut e_u = if br.cranial_frame && norm(cranial_u) > 1e-6 {
+                    unit(cranial_u)
+                } else {
+                    unit(sub(ref_u, scale(e_out, dot(ref_u, e_out))))
+                };
                 let mut e_v = unit(cross(e_out, e_u));
                 if norm(e_v) < 0.5 {
                     e_u = [0.0, 0.0, 1.0];
                     e_v = unit(cross(e_out, e_u));
                 }
-                let angs: Vec<f64> = perim
+                // A limb in the cranial frame that runs down from its patch (a leg) keeps `u`
+                // toward the head and `v` lateral at every station (`limb_frame`); the patch's own
+                // frame is that of the first station carried back onto the patch, so the rim and
+                // the first ring meet untwisted. (The head's direction projected on the patch is
+                // no guide when the patch faces back: the lion's hind patch at the back of the rump
+                // gave a `u` across the body, and the ring rolled a quarter turn down to the paw.)
+                let first_c = br.stations.first().map(|s| data.map_point(s.center, &br.scale_group));
+                let limb_t0 = first_c.map(|c| unit(sub(c, q_c))).filter(|t| br.cranial_frame && t[1] < 0.0);
+                let leg = match limb_t0.and_then(|t0| limb_frame(t0).map(|f| (t0, f))) {
+                    Some((t0, (u0, v0))) => {
+                        let (pu, pv) = transport_frame(t0, u0, v0, e_out);
+                        e_u = pu;
+                        e_v = pv;
+                        true
+                    }
+                    None => false,
+                };
+                let mut angs: Vec<f64> = perim
                     .iter()
                     .map(|&v| {
                         let d = sub(mesh.verts[v].pos, q_c);
                         dmath::atan2_f64(dot(d, e_v), dot(d, e_u))
                     })
                     .collect();
+                if br.cranial_frame && p_len >= 3 {
+                    // A limb's rings are spaced evenly round it, in the rim's order and turned to
+                    // follow the rim as closely as they can: a patch's corners crowd its rim's
+                    // angles on one side, which left the rings (and the toes on the last one)
+                    // uneven.
+                    let tau = 2.0 * std::f64::consts::PI;
+                    let wrap = |a: f64| a - tau * dmath::floor_f64((a + std::f64::consts::PI) / tau);
+                    let dir = if wrap(angs[1] - angs[0]) >= 0.0 { 1.0 } else { -1.0 };
+                    let step = dir * tau / p_len as f64;
+                    let (mut s_sum, mut c_sum) = (0.0, 0.0);
+                    for (k, &a) in angs.iter().enumerate() {
+                        let off = a - step * k as f64;
+                        s_sum += dmath::sin_f64(off);
+                        c_sum += dmath::cos_f64(off);
+                    }
+                    // Snapped to a whole step, so one vertex lies straight ahead (cranial) and,
+                    // with an even count, one straight behind: the elbow's and the hock's points
+                    // and a paw's sole fall on a vertex, whatever the rim (a turn of at most half
+                    // a step against it).
+                    let fit = dmath::atan2_f64(s_sum, c_sum);
+                    let a0 = step.abs() * dmath::round_f64(fit / step.abs());
+                    for (k, a) in angs.iter_mut().enumerate() {
+                        *a = a0 + step * k as f64;
+                    }
+                }
 
                 let mut prev = perim;
                 let mut prev_c = q_c;
@@ -2356,7 +2461,15 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                     };
                     // Parallel-transport `(cur_u, cur_v)` onto the plane perpendicular to `tangent`
                     // so bent limbs (e.g. canine stifle/hock/paw) stay 100% twist-free!
-                    let (nu, nv) = transport_frame(cur_out, cur_u, cur_v, tangent);
+                    let (mut nu, mut nv) = transport_frame(cur_out, cur_u, cur_v, tangent);
+                    // A leg's ring keeps its frame at every station: transport alone turns the
+                    // ring about the limb wherever the limb's line leaves its sagittal plane.
+                    if leg {
+                        if let Some((u1, v1)) = limb_frame(tangent) {
+                            nu = u1;
+                            nv = v1;
+                        }
+                    }
                     cur_out = tangent;
                     cur_u = nu;
                     cur_v = nv;
@@ -2375,10 +2488,14 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                         let (sa, ca) = (dmath::sin_f64(ang), dmath::cos_f64(ang));
                         let ru_eff = if ca >= 0.0 { ru_pos } else { ru_neg };
                         let mut p = add(c_shifted, add(scale(cur_u, ru_eff * ca), scale(cur_v, rv * sa)));
+                        let mut wv = w.clone();
+                        if !placed_masses.is_empty() {
+                            p = mass_push(&placed_masses, Some(&br.name), c_shifted, p, &mut wv);
+                        }
                         if p[0] < 0.004 * ov {
                             p[0] = 0.004 * ov;
                         }
-                        cur.push(mesh.push_vert(GVert::new(p, col, w.clone(), false)));
+                        cur.push(mesh.push_vert(GVert::new(p, col, wv, false)));
                     }
                     let v0 = br_v0 + (br_v1 - br_v0) * (si as f64 / n_st as f64);
                     let v1 = br_v0 + (br_v1 - br_v0) * ((si + 1) as f64 / n_st as f64);
@@ -2399,17 +2516,33 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
                     let ddir = unit(dig.direction);
                     let dlen = dig.length * ov * limb_s;
                     let drad = dig.radius * ov * limb_s;
+                    // The toes stand side by side across the last ring: on a limb in the cranial
+                    // frame the ladder of toe quads starts at the ring's most lateral vertex (the
+                    // first toe on `+lat`); other branches keep the rim's first vertex.
+                    let lat0 = unit(cross([0.0, 1.0, 0.0], ddir));
+                    let s0 = if br.cranial_frame && p_len > 0 {
+                        let mut best = 0;
+                        for k in 1..p_len {
+                            if dot(mesh.verts[prev[k]].pos, lat0) > dot(mesh.verts[prev[best]].pos, lat0) {
+                                best = k;
+                            }
+                        }
+                        best
+                    } else {
+                        0
+                    };
+                    let pv = |i: usize| prev[(s0 + i) % p_len.max(1)];
                     let toe_quads: Vec<[usize; 4]> = match p_len {
                         10 => vec![
-                            [prev[9], prev[0], prev[1], prev[2]],
-                            [prev[8], prev[9], prev[2], prev[3]],
-                            [prev[7], prev[8], prev[3], prev[4]],
-                            [prev[6], prev[7], prev[4], prev[5]],
+                            [pv(9), pv(0), pv(1), pv(2)],
+                            [pv(8), pv(9), pv(2), pv(3)],
+                            [pv(7), pv(8), pv(3), pv(4)],
+                            [pv(6), pv(7), pv(4), pv(5)],
                         ],
                         8 => vec![
-                            [prev[7], prev[0], prev[1], prev[2]],
-                            [prev[6], prev[7], prev[2], prev[3]],
-                            [prev[5], prev[6], prev[3], prev[4]],
+                            [pv(7), pv(0), pv(1), pv(2)],
+                            [pv(6), pv(7), pv(2), pv(3)],
+                            [pv(5), pv(6), pv(3), pv(4)],
                         ],
                         4 => vec![[prev[0], prev[1], prev[2], prev[3]]],
                         _ => Vec::new(),
@@ -2454,6 +2587,19 @@ pub fn build_body(data: &BodyPlanData, subdiv_override: Option<u32>) -> Result<B
     if ground_shift != 0.0 {
         for v in &mut final_mesh.verts {
             v.pos[1] -= ground_shift;
+        }
+    }
+    // An upright limb (a branch in the cranial frame) stands on a pad pressed flat on the ground:
+    // subdivision lifts a ring's lowest vertex by an amount that follows the ring's shape and the
+    // frame's turn, so the plan sets its sole a little below the ground and a vertex at most
+    // `0.007 * overall` below it stands on it. A vertex lower than that is left where it is, so a
+    // limb that really reaches under the ground still shows (the grounding checks read it).
+    if data.branches.iter().any(|b| b.cranial_frame) {
+        let tol = 0.007 * ov;
+        for v in &mut final_mesh.verts {
+            if v.pos[1] < 0.0 && v.pos[1] > -tol {
+                v.pos[1] = 0.0;
+            }
         }
     }
     let (mut body, body_joints, body_weights, body_tri_uvs) = final_mesh.to_shape_and_skin();
@@ -2617,6 +2763,19 @@ fn blend_bone(w: &mut [f64], target_bone: usize, alpha: f64) {
         *x *= 1.0 - a;
     }
     w[target_bone] += a;
+}
+
+/// A leg's ring frame square to `t` (the cranial frame on a limb that runs down from its
+/// patch, built on the `+x` side): `v` the body's lateral axis turned inward (`-x` square to
+/// `t`) and `u = v x t`, which points to the head on a limb going straight down and up on a paw
+/// lying forward. `None` when `t` runs within about 17 degrees of the lateral axis.
+fn limb_frame(t: D3) -> Option<(D3, D3)> {
+    let lat = sub([-1.0, 0.0, 0.0], scale(t, -t[0]));
+    if norm(lat) <= 0.3 {
+        return None;
+    }
+    let v = unit(lat);
+    Some((unit(cross(v, t)), v))
 }
 
 /// Parallel-transports orthonormal `(u, v)` from normal `old_n` onto normal `new_n` with zero twist.
@@ -3552,7 +3711,160 @@ fn branch_def_from_json(j: &Json, path: &str) -> Result<BranchDef, PlanDataError
         role,
         stations,
         digits,
+        cranial_frame: match j.get("frame") {
+            None | Some(Json::Null) => false,
+            Some(Json::Str(s)) if s == "cranial" => true,
+            Some(Json::Str(s)) if s == "patch" => false,
+            Some(_) => return Err(err(&format!("{path}.frame"), "expected \"cranial\" or \"patch\"")),
+        },
     })
+}
+
+fn mass_def_from_json(j: &Json, path: &str) -> Result<MassDef, PlanDataError> {
+    let axis = req_vec3(j, "axis", path)?;
+    if norm(axis) < 1e-9 {
+        return Err(err(&format!("{path}.axis"), "axis must not be zero"));
+    }
+    let radii = req_vec3(j, "radii", path)?;
+    if radii.iter().any(|r| !(1e-6..=100.0).contains(r)) {
+        return Err(err(&format!("{path}.radii"), "each radius must be within 1e-6..=100"));
+    }
+    let on = match req_val(j, "on", path)? {
+        Json::Arr(items) if !items.is_empty() && items.len() <= MAX_PLAN_BRANCHES + 1 => items
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| err(&format!("{path}.on"), "expected names")))
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => return Err(err(&format!("{path}.on"), &format!("expected 1..={} names", MAX_PLAN_BRANCHES + 1))),
+    };
+    let unit_range = |key: &str, default: f64, lo: f64| -> Result<f64, PlanDataError> {
+        let v = opt_f64(j, key, default, path)?;
+        if (lo..=1.0).contains(&v) { Ok(v) } else { Err(err(&format!("{path}.{key}"), &format!("must be within {lo}..=1"))) }
+    };
+    Ok(MassDef {
+        name: req_str(j, "name", path)?.to_owned(),
+        center: req_vec3(j, "center", path)?,
+        axis,
+        radii,
+        blend: unit_range("blend", 0.35, 0.02)?,
+        follow: unit_range("follow", 0.5, 0.0)?,
+        on,
+        weights: match j.get("weights") {
+            None | Some(Json::Null) => Vec::new(),
+            Some(v) => weights_from_json(v, &format!("{path}.weights"))?,
+        },
+        scale_group: j.get("scale_group").and_then(Json::as_str).unwrap_or("body").to_owned(),
+    })
+}
+
+/// A [`MassDef`] placed in the built body's frame (scales applied), with its frame and bone
+/// weights resolved.
+struct PlacedMass {
+    c: D3,
+    e: [D3; 3],
+    r: [f64; 3],
+    k: f64,
+    follow: f64,
+    w: Vec<f64>,
+    on_trunk: bool,
+    on_branches: Vec<String>,
+}
+
+/// Turns a mass's named bone weights into the rig's weight vector.
+type ResolveWeights<'a> = dyn Fn(&[(String, f64)]) -> Result<Vec<f64>, PlanDataError> + 'a;
+
+fn place_masses(
+    data: &BodyPlanData,
+    resolve_w: &ResolveWeights<'_>,
+) -> Result<Vec<PlacedMass>, PlanDataError> {
+    let ov = data.scale_val("overall");
+    let mut out = Vec::with_capacity(data.masses.len());
+    for m in &data.masses {
+        let a_raw = unit(m.axis);
+        let c = data.map_point(m.center, &m.scale_group);
+        let tip = data.map_point(add(m.center, scale(a_raw, m.radii[0])), &m.scale_group);
+        let mut e0 = unit(sub(tip, c));
+        if norm(e0) < 0.5 {
+            e0 = a_raw;
+        }
+        let x_flat = sub([1.0, 0.0, 0.0], scale(e0, e0[0]));
+        let e2 = if norm(x_flat) > 1e-6 { unit(x_flat) } else { unit(cross(e0, [0.0, 0.0, 1.0])) };
+        let e1 = unit(cross(e2, e0));
+        let r = [m.radii[0] * ov, m.radii[1] * ov, m.radii[2] * ov];
+        let w = if m.weights.is_empty() { Vec::new() } else { resolve_w(&m.weights)? };
+        out.push(PlacedMass {
+            c,
+            e: [e0, e1, e2],
+            r,
+            k: m.blend * r[0].min(r[1]).min(r[2]),
+            follow: m.follow,
+            w,
+            on_trunk: m.on.iter().any(|n| n == "trunk"),
+            on_branches: m.on.iter().filter(|n| *n != "trunk").cloned().collect(),
+        });
+    }
+    Ok(out)
+}
+
+/// Pushes `p` outward along the ray from `origin` through it to where the ray leaves each mass
+/// that shapes `surface` (`None` = the trunk), blending `w` toward the mass's bones as it moves.
+fn mass_push(masses: &[PlacedMass], surface: Option<&str>, origin: D3, p: D3, w: &mut [f64]) -> D3 {
+    let mut out = p;
+    for m in masses {
+        let applies = match surface {
+            None => m.on_trunk,
+            Some(name) => m.on_branches.iter().any(|b| b == name),
+        };
+        if !applies {
+            continue;
+        }
+        let rel = sub(out, origin);
+        let r0 = norm(rel);
+        if r0 < 1e-9 {
+            continue;
+        }
+        let d = scale(rel, 1.0 / r0);
+        let oc = sub(origin, m.c);
+        let o_s = [dot(oc, m.e[0]) / m.r[0], dot(oc, m.e[1]) / m.r[1], dot(oc, m.e[2]) / m.r[2]];
+        let d_s = [dot(d, m.e[0]) / m.r[0], dot(d, m.e[1]) / m.r[1], dot(d, m.e[2]) / m.r[2]];
+        let a = dot(d_s, d_s);
+        let b = dot(o_s, d_s);
+        let c = dot(o_s, o_s) - 1.0;
+        let disc = b * b - a * c;
+        if a < 1e-18 || disc <= 0.0 {
+            continue;
+        }
+        // `disc / a = 1 - dist^2`: 1 through the centre, 0 at a grazing ray.
+        let square_on = (disc / a).min(1.0);
+        let t_far = (-b + disc.sqrt()) / a;
+        let t_near = (-b - disc.sqrt()) / a;
+        let k = m.k.max(1e-9);
+        // Only a mass the vertex is in, or within `k` of, shapes it: one further along the ray
+        // belongs to another part of the body. Fades over that `k`.
+        let near = (1.0 - (t_near - r0) / k).clamp(0.0, 1.0);
+        if near <= 0.0 {
+            continue;
+        }
+        let x = t_far - r0;
+        let beyond = if x >= k {
+            x
+        } else if x <= -k {
+            0.0
+        } else {
+            (x + k) * (x + k) / (4.0 * k)
+        };
+        let push = square_on * near * beyond;
+        if push <= 0.0 {
+            continue;
+        }
+        out = add(origin, scale(d, r0 + push));
+        let alpha = (push / m.r[2].max(1e-9)).clamp(0.0, 1.0) * m.follow;
+        if alpha > 0.0 && m.w.len() == w.len() {
+            for (wi, mi) in w.iter_mut().zip(&m.w) {
+                *wi = *wi * (1.0 - alpha) + mi * alpha;
+            }
+        }
+    }
+    out
 }
 
 fn sphere_def_from_json(j: &Json, path: &str) -> Result<SpherePartDef, PlanDataError> {

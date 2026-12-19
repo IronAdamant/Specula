@@ -918,7 +918,13 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
                 };
                 (z, lift * l.lift * up, pitch_deg)
             };
-            let foot_z0 = if human_style.is_some() { skel.heads[l.thigh][2] } else { l.plant[2] };
+            let foot_z0 = if human_style.is_some() {
+                skel.heads[l.thigh][2]
+            } else if !idle && !is_splayed && stride > 0.0 && body.legs.len() >= 4 && l.metapodial.is_some() {
+                l.scapula.map_or(skel.heads[l.thigh][2], |sc| skel.heads[sc][2])
+            } else {
+                l.plant[2]
+            };
             f.feet[i] = Some(([foot_x, l.plant[1] + y, foot_z0 + dz], pitch));
         }
         apply_wobbles(&mut f, body, s);

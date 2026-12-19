@@ -253,6 +253,128 @@ fn row11_quadruped_wolf_and_fox_from_json_data_only() {
     }
 }
 
+/// The wolf plan's ground shift (`build_body` lowers everything by it): the rig's `front_lower_l`
+/// head against the plan's own `0.316`.
+fn wolf_ground_shift(built: &BuiltPlanBody) -> f64 {
+    let b = built.rig.bones.iter().find(|b| b.name == "front_lower_l").expect("front_lower_l");
+    0.316 - f64::from(b.head[1])
+}
+
+/// Body vertices inside the box `lo..hi` (plan frame, before the ground shift).
+fn verts_in(built: &BuiltPlanBody, gs: f64, lo: [f64; 3], hi: [f64; 3]) -> Vec<usize> {
+    (0..built.body.positions.len())
+        .filter(|&i| {
+            let p = built.body.positions[i].map(f64::from);
+            let q = [p[0], p[1] + gs, p[2]];
+            (0..3).all(|k| q[k] >= lo[k] && q[k] <= hi[k])
+        })
+        .collect()
+}
+
+/// A mass (FORM_MEND 5: a shoulder lying on the trunk) pushes the trunk's and the named leg's
+/// vertices outward and nothing else; the mesh keeps its topology, closure and winding.
+#[test]
+fn masses_push_only_the_surfaces_they_name_outward() {
+    let wolf_text = std::fs::read_to_string(wolf_plan_path()).expect("read wolf plan");
+    let base_data = BodyPlanData::from_json_str(&wolf_text).expect("wolf");
+    let base = planum_data::build_body(&base_data, Some(0)).expect("wolf subdiv 0");
+    let mut j = Json::parse(&wolf_text).expect("parse");
+    let mass = |name: &str, center: [f64; 3], on: &[&str]| {
+        Json::parse(&format!(
+            r#"{{"name":"{name}","center":[{},{},{}],"axis":[0.0,1.0,-0.6],"radii":[0.10,0.06,0.05],"blend":0.3,"follow":0.6,"on":[{}],"weights":{{"front_upper_l":1.0}}}}"#,
+            center[0],
+            center[1],
+            center[2],
+            on.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(",")
+        ))
+        .expect("mass json")
+    };
+    // High on the chest's side (trunk only) and at the leg's first station (leg only).
+    j.set("masses", Json::Arr(vec![mass("withers_pad", [0.13, 0.60, 0.20], &["trunk"]), mass("arm", [0.19, 0.42, 0.17], &["front_leg_l"])]));
+    let data = BodyPlanData::from_json(&j).expect("wolf with masses");
+    let built = planum_data::build_body(&data, Some(0)).expect("build with masses");
+    assert_plan_body_invariants("wolf_masses_subdiv0", &built);
+    // Quads are split along their shorter diagonal, so only the counts are the same.
+    assert_eq!(built.body.tris.len(), base.body.tris.len(), "masses add no triangle");
+    assert_eq!(built.body.positions.len(), base.body.positions.len(), "masses add no vertex");
+    let gs = wolf_ground_shift(&built);
+
+    let max_x = |b: &BuiltPlanBody, ids: &[usize]| ids.iter().map(|&i| f64::from(b.body.positions[i][0])).fold(f64::MIN, f64::max);
+    // The trunk under the withers pad stands out by most of the pad's lateral radius.
+    let chest = verts_in(&base, gs, [0.02, 0.56, 0.14], [0.4, 0.66, 0.26]);
+    assert!(!chest.is_empty(), "chest side vertices found");
+    let (x0, x1) = (max_x(&base, &chest), max_x(&built, &chest));
+    assert!(x1 > x0 + 0.02, "trunk pushed out by the pad: {x0:.4} -> {x1:.4} m");
+    // The leg's top ring under the arm mass stands out too.
+    let arm = verts_in(&base, gs, [0.05, 0.40, 0.10], [0.4, 0.44, 0.26]);
+    assert!(!arm.is_empty(), "leg ring vertices found");
+    let (a0, a1) = (max_x(&base, &arm), max_x(&built, &arm));
+    assert!(a1 > a0 + 0.015, "leg pushed out by the arm mass: {a0:.4} -> {a1:.4} m");
+    // What neither mass reaches does not move: the head, the hind half and the tail. (The fore
+    // leg turns a little with its patch's rim, which the pad moves.)
+    let mut moved = 0usize;
+    for (i, (p0, p1)) in base.body.positions.iter().zip(&built.body.positions).enumerate() {
+        if p0 != p1 {
+            moved += 1;
+            assert!(p0[2] > -0.05 && p0[2] < 0.45, "vertex {i} far from both masses moved: {p0:?} -> {p1:?}");
+        }
+    }
+    assert!(moved > 0, "some vertices moved");
+    // A pushed vertex follows the mass's bone.
+    let up = built.rig.bones.iter().position(|b| b.name == "front_upper_l").expect("front_upper_l") as u8;
+    let share = |b: &BuiltPlanBody, i: usize| -> u32 {
+        b.body_joints[i].iter().zip(&b.body_weights[i]).filter(|(&jj, _)| jj == up).map(|(_, &w)| u32::from(w)).sum()
+    };
+    let i_top = *chest.iter().max_by(|&&a, &&b| built.body.positions[a][0].total_cmp(&built.body.positions[b][0])).expect("chest vertex");
+    assert!(share(&built, i_top) > share(&base, i_top), "pushed vertex {i_top} took the mass's bone");
+
+    // A mass naming what is not there is refused by name.
+    let mut bad = Json::parse(&wolf_text).expect("parse");
+    bad.set("masses", Json::Arr(vec![mass("stray", [0.1, 0.5, 0.2], &["front_leg_x"])]));
+    let e = BodyPlanData::from_json(&bad).expect_err("unknown surface refused");
+    assert!(e.to_string().contains("front_leg_x"), "error names the surface: {e}");
+}
+
+/// `"frame": "cranial"` lays a station's `ru_front` toward the head and `ru_back` toward the
+/// tail, whatever the patch's corners are.
+#[test]
+fn a_cranial_frame_lays_ru_front_toward_the_head() {
+    let wolf_text = std::fs::read_to_string(wolf_plan_path()).expect("read wolf plan");
+    let shaped = |cranial: bool| {
+        let mut j = Json::parse(&wolf_text).expect("parse");
+        let mut branches = j.get("branches").cloned().expect("branches");
+        if let Json::Arr(list) = &mut branches {
+            let leg = list.iter_mut().find(|b| b.get("name").and_then(Json::as_str) == Some("front_leg_l")).expect("front_leg_l");
+            if cranial {
+                leg.set("frame", Json::Str("cranial".into()));
+            }
+            let mut st = leg.get("stations").cloned().expect("stations");
+            if let Json::Arr(sts) = &mut st {
+                sts[2].set("ru_front", Json::Num(0.050));
+                sts[2].set("ru_back", Json::Num(0.020));
+            }
+            leg.set("stations", st);
+        }
+        j.set("branches", branches);
+        let data = BodyPlanData::from_json(&j).expect("shaped wolf");
+        planum_data::build_body(&data, Some(0)).expect("build")
+    };
+    for (cranial, want_front_heavy) in [(true, true), (false, false)] {
+        let built = shaped(cranial);
+        assert_plan_body_invariants("wolf_cranial_frame", &built);
+        let gs = wolf_ground_shift(&built);
+        // Station 2 of the fore leg: centre (0.116, 0.212, 0.125).
+        let ring = verts_in(&built, gs, [0.05, 0.19, 0.04], [0.2, 0.235, 0.21]);
+        assert!(ring.len() >= 6, "ring vertices found: {}", ring.len());
+        let zs: Vec<f64> = ring.iter().map(|&i| f64::from(built.body.positions[i][2])).collect();
+        let front = zs.iter().copied().fold(f64::MIN, f64::max) - 0.125;
+        let back = 0.125 - zs.iter().copied().fold(f64::MAX, f64::min);
+        let ratio = front / back.max(1e-6);
+        eprintln!("[cranial={cranial}] front {front:.4} back {back:.4} ratio {ratio:.2}");
+        assert_eq!(ratio > 1.8, want_front_heavy, "cranial={cranial}: front/back extent ratio {ratio:.2}");
+    }
+}
+
 /// Verifies `exemplaria/plans/wolf.plan.json` limb bone lengths and inter-bone ratios against
 /// `docs/research/library/C1-mammal-proportions.md` §1.13(a) (Samuels, Meachen & Sakai 2013 CC0
 /// *Canis lupus*: H 212.12, R 210.94, MC3 89.29, F 229.54, T 233.71, MT3 98.57 mm) and §1.2

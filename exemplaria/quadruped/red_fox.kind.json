@@ -26,10 +26,20 @@
     "rump_width": { "share": 0.26, "own": "slender hips matching the narrow chest" },
     "fore_leg_length": { "share": 0.88, "own": "long delicate cursorial forelimbs" },
     "hind_leg_length": { "share": 0.92, "own": "springy digitigrade hindlimbs" },
-    "fore_upper_share": { "share": 0.414, "own": "Vulpes vulpes bones are absent from verified C1 tables; anchored to Canis lupus Samuels 2013 humerus share (research C1 1.13a)" },
-    "fore_lower_share": { "share": 0.412, "own": "anchored to Canis lupus Samuels 2013 radius share leaving MC3 = 0.174 (research C1 1.13a)" },
-    "hind_upper_share": { "share": 0.409, "own": "anchored to Canis lupus Samuels 2013 femur share (research C1 1.13a)" },
-    "hind_lower_share": { "share": 0.416, "own": "anchored to Canis lupus Samuels 2013 tibia share leaving MT3 = 0.175 (research C1 1.13a)" },
+    "fore_upper_share": { "share": 0.366, "own": "Vulpes vulpes bones are absent from the library; the grey wolf's humerus share of its fore leg with the metacarpal bone and the digits, 0.3076 / 0.8404 (Gatta et al. 2016, research C1 1.2; the lead's ruling 15: the fox by the wolf's shares)" },
+    "fore_lower_share": { "share": 0.355, "own": "the grey wolf's radius share 0.2983 / 0.8404, leaving the metacarpal bone and the digits 0.279 (research C1 1.2; ruling 15)" },
+    "hind_upper_share": { "share": 0.361, "own": "the grey wolf's femur share 0.3315 / 0.9193 (research C1 1.2; ruling 15)" },
+    "hind_lower_share": { "share": 0.365, "own": "the grey wolf's tibia share 0.3355 / 0.9193, leaving the metatarsal bone and the digits 0.274 (research C1 1.2; ruling 15)" },
+    "fore_digit_length": { "share": 0.084, "own": "ESTIMATE: the grey wolf's fore digits' share of its fore leg, 0.08 / 0.8404, on this kind's 0.88 (FORM_MEND_FERA 9.3; the lead's ruling 15)" },
+    "hind_digit_length": { "share": 0.080, "own": "ESTIMATE: the grey wolf's hind digits' share of its hind leg, 0.08 / 0.9193, on this kind's 0.92 (FORM_MEND_FERA 9.3; the lead's ruling 15)" },
+    "blade_share": {
+      "share": 0.680,
+      "own": "ESTIMATE as the wolf, the nearest canid: Samuels 2013 Canis lupus scapula over humerus 144.2 / 212.12 = 0.680 (research C1 1.13a; FORM_MEND_FERA 9.1, the lead's ruling 7)"
+    },
+    "blade_angle": {
+      "share": 60.0,
+      "own": "ESTIMATE (FORM_MEND_FERA 9.1, band 55 to 65): 59.8 degrees if Humphries 2020 Labrador shoulder flexion 73.2 is read as included 106.8 with the humerus laid back 43 degrees; the zero of that flexion angle was not read (research R7-2A Q6)"
+    },
     "leg_girth": { "share": 0.095, "own": "fine thin legs typical of Vulpes vulpes" },
     "neck_length": { "share": 0.35, "own": "slender alert neck" },
     "neck_rise": { "share": 0.45, "own": "alert mid-high vulpine head carriage" },

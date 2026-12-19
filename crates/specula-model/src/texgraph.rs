@@ -876,6 +876,11 @@ struct CardShape {
     spread: f32,
     /// Shortest fibre (as a fraction of the card) — the irregular, wispy tips.
     min_len: f32,
+    /// How much darker the root is than the body (albedo), and how much it is occluded (ORM R).
+    root_dark: f32,
+    root_occl: f32,
+    /// Where the solid core of the lock gives way to separate fibres (`v`).
+    fill_end: f32,
 }
 
 impl CardKind {
@@ -904,11 +909,11 @@ impl CardKind {
 
     const fn shape(self) -> CardShape {
         match self {
-            Self::HumanStraight => CardShape { strands: 32, wave_amp: 0.004, wave_cycles: 0.8, clump: 0.0, spread: 0.10, min_len: 0.70 },
-            Self::HumanWavy => CardShape { strands: 28, wave_amp: 0.020, wave_cycles: 2.2, clump: 0.05, spread: 0.14, min_len: 0.66 },
-            Self::HumanCurly => CardShape { strands: 22, wave_amp: 0.034, wave_cycles: 4.5, clump: 0.10, spread: 0.20, min_len: 0.62 },
-            Self::FurTuft => CardShape { strands: 26, wave_amp: 0.010, wave_cycles: 1.2, clump: 0.55, spread: 0.0, min_len: 0.62 },
-            Self::ManeLock => CardShape { strands: 20, wave_amp: 0.014, wave_cycles: 1.6, clump: 0.30, spread: 0.06, min_len: 0.70 },
+            Self::HumanStraight => CardShape { strands: 32, wave_amp: 0.004, wave_cycles: 0.8, clump: 0.0, spread: 0.10, min_len: 0.70, root_dark: 0.10, root_occl: 0.18, fill_end: 0.80 },
+            Self::HumanWavy => CardShape { strands: 28, wave_amp: 0.020, wave_cycles: 2.2, clump: 0.05, spread: 0.14, min_len: 0.66, root_dark: 0.10, root_occl: 0.18, fill_end: 0.80 },
+            Self::HumanCurly => CardShape { strands: 22, wave_amp: 0.034, wave_cycles: 4.5, clump: 0.10, spread: 0.20, min_len: 0.62, root_dark: 0.10, root_occl: 0.18, fill_end: 0.56 },
+            Self::FurTuft => CardShape { strands: 26, wave_amp: 0.010, wave_cycles: 1.2, clump: 0.55, spread: 0.0, min_len: 0.62, root_dark: 0.32, root_occl: 0.5, fill_end: 0.56 },
+            Self::ManeLock => CardShape { strands: 20, wave_amp: 0.014, wave_cycles: 1.6, clump: 0.30, spread: 0.06, min_len: 0.70, root_dark: 0.32, root_occl: 0.5, fill_end: 0.56 },
         }
     }
 }
@@ -1020,14 +1025,14 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
             let fade = 1.0 - 0.72 * smoothstep(0.74, 1.0, tl);
             row.push(Some((c, across, slope, fade)));
         }
-        let grad = 0.68 + 0.44 * smoothstep(0.0, 1.0, v);
+        let grad = (1.0 - shape.root_dark) + (shape.root_dark + 0.12) * smoothstep(0.0, 1.0, v);
         let mix = smoothstep(0.15, 1.0, v);
         let tint = [0, 1, 2].map(|k| base_color[k] + (tip_color[k] - base_color[k]) * mix);
         // Solid cohesive core through the upper lock body (v = 0..0.52) smoothly yielding to
         // overlapping tapered tip clumps (v = 0.52..0.96) — eliminates mid-air splintering!
-        let root_fill = 0.96 * (1.0 - smoothstep(0.18, 0.56, v));
+        let root_fill = 0.96 * (1.0 - smoothstep(0.18, shape.fill_end, v));
         let core_half_w = 0.44 * (1.0 - 0.48 * smoothstep(0.20, 0.76, v));
-        let root_ao = 1.0 - 0.5 * (1.0 - smoothstep(0.0, 0.34, v));
+        let root_ao = 1.0 - shape.root_occl * (1.0 - smoothstep(0.0, 0.34, v));
         let tip_cut = if y + 1 == n { 0.0 } else { 1.0 - smoothstep(0.92, 0.985, v) };
         for x in 0..n {
             let u = (x as f32 + 0.5) * px;
@@ -1088,6 +1093,238 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
         alpha_cutoff: CARD_ALPHA_CUTOFF,
         hash: h.finish(),
         work: n as u64 * n as u64 * count as u64,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The hair mass's own strand texture (`pilus::massa`, FORM_MEND 4, second ruling)
+//
+// A head of hair grown as one mass (crop, bob, long) is a closed sheet with an outer side and a
+// lining. Its texture carries the streaks the whole length of the hair, so no card has to lie on
+// the body of the mass. `u` runs round the head (0..1 once, the texture tiles across `u`, so a
+// sheet that closes round on itself has no seam); `v` runs along the strand. The upper half of the
+// image is the outer side, the lower half the lining (darker, more occluded); each half runs from
+// the root to the sheet's edge. It is opaque everywhere (FORM_MEND 4, third ruling: the edges of
+// the mass are its geometry, never its alpha), and its streaks are tone only, fine, uneven along
+// their length and low in contrast: locks a few per cent apart, strands within them closer still.
+
+/// The strand texture's edge in texels for the hair's mass.
+pub const MASS_TEXTURE_SIZE: u32 = 512;
+/// Locks round the texture's `u` (irregular widths: about 0.8 to 3 cm each round a head).
+const MASS_LOCKS: u32 = 40;
+/// Rows at the top and bottom of each half that repeat the half's first and last row, as a
+/// fraction of the whole image, so filtering never carries the lining into the outer side.
+const MASS_GUARD: f32 = 0.008;
+
+/// A lock's tone over the hair's: the least, and how much more the greatest is.
+const MASS_LOCK_TONE: (f32, f32) = (0.95, 0.08);
+/// How much a lock's tone rises and falls along its length (a slow wave, its phase the lock's
+/// own), so no streak runs the hair's whole length at one tone.
+const MASS_LOCK_WAVE: f32 = 0.025;
+/// A strand's tone over its lock's: the least, and how much more the greatest is.
+const MASS_STRAND_TONE: (f32, f32) = (0.98, 0.04);
+/// The fill between a lock's strands, over its lock's tone.
+const MASS_FILL: f32 = 0.97;
+/// A strand is a little darker at its sides than along its middle: its tone there, and how much
+/// more along its middle.
+const MASS_STRAND_ROUND: (f32, f32) = (0.97, 0.03);
+/// What a mass texture's seed is mixed with for its outer side and for its lining.
+const MASS_OUTER_SALT: u64 = 0x1234_5678_9ABC_DEF0;
+const MASS_LINING_SALT: u64 = 0xA5A5_5A5A_0F0F_F0F0;
+
+/// The locks round a mass texture's `u` for the (salted) seed `s`, in order: each as its start,
+/// width (together they make 0..1), tone and the phase (0..1) of its tone's wave along its length.
+fn mass_locks(s: u64) -> Vec<[f32; 4]> {
+    let raw: Vec<f32> = (0..MASS_LOCKS)
+        .map(|k| {
+            let r = card_rand(s, 30_000 + k, 0);
+            0.5 + 1.5 * r * r
+        })
+        .collect();
+    let sum: f32 = raw.iter().sum();
+    let mut start = 0.0;
+    raw.iter()
+        .enumerate()
+        .map(|(k, w)| {
+            let width = w / sum;
+            let lock = [start, width, MASS_LOCK_TONE.0 + MASS_LOCK_TONE.1 * card_rand(s, 31_000 + k as u32, 0), card_rand(s, 32_000 + k as u32, 0)];
+            start += width;
+            lock
+        })
+        .collect()
+}
+
+/// The texture `v` of the local `v` along a mass sheet's strand (0 root, 1 the sheet's edge), on
+/// the outer side or the lining.
+pub fn mass_v(local: f32, lining: bool) -> f32 {
+    let half = if lining { 0.5 } else { 0.0 };
+    half + MASS_GUARD + local.clamp(0.0, 1.0) * (0.5 - 2.0 * MASS_GUARD)
+}
+
+/// The local `v` (0 root, 1 edge) of a mass texture `v`: the inverse of [`mass_v`], and whether it
+/// is the lining's.
+pub fn mass_local(v: f32) -> (f32, bool) {
+    let lining = v >= 0.5;
+    let vv = if lining { v - 0.5 } else { v };
+    ((vv - MASS_GUARD) / (0.5 - 2.0 * MASS_GUARD), lining)
+}
+
+/// Bakes the hair mass's strand texture (see the section's text): for `size` (clamped as a card
+/// texture's and rounded up to a power of two) `size / 2` strands (at least 16) across `u` in each
+/// half, over [`MASS_LOCKS`] locks of their own per half. A strand's tone is its lock's
+/// ([`MASS_LOCK_TONE`]: 0.95 to 1.03 of the hair's), rising and falling by [`MASS_LOCK_WAVE`]
+/// (2.5 per cent) along its length, times its own ([`MASS_STRAND_TONE`]: 0.98 to 1.02), 0.97 to 1.00
+/// across its width ([`MASS_STRAND_ROUND`]) and 0.98 to 1.00 across its lock; the fill between
+/// strands is [`MASS_FILL`] (0.97) of its lock's tone. Albedo runs from `base_color` at the root to
+/// `tip_color` at the edge (the mix from 0.15 of the length) with the human cards' gradient (0.90 at
+/// the root to 1.12 at the edge: [`pilus_card_texture`]'s with a root darkening of 0.10), so the
+/// mass and the cards share one mean tone; the lining's half is 0.74 of the outer side's tone and
+/// its occlusion 0.82 of it. Every texel's alpha is one (the mass is opaque, FORM_MEND 4, third
+/// ruling: its edges are its geometry): the set carries the cards' alpha cutoff, under which no texel
+/// lies. Normal map: tangent-space, turning 0.12 across a lock and 0.12 across a strand; ORM: AO
+/// 0.96 to 1.00 on a strand and 0.95 in the fill, roughness 0.28 to 0.46 on a strand and 0.42 in the
+/// fill, never metallic. Deterministic: integer PCG hashes, IEEE basic operations, `sqrt` and
+/// `dmath::sin`.
+pub fn pilus_mass_texture(base_color: Rgba, tip_color: Rgba, size: u32, seed: u64) -> TextureSet {
+    let size_u = size.clamp(CARD_MIN_SIZE, CARD_MAX_SIZE).next_power_of_two().min(CARD_MAX_SIZE);
+    let n = size_u as usize;
+    let half = n / 2;
+    let count = ((n as f32 / 2.0) as u32).max(16);
+    /// A lock: a band of `u` (irregular widths, about 1 to 3 cm round a head), its tone and the
+    /// phase of its tone's wave along its length.
+    struct Lock {
+        start: f32,
+        width: f32,
+        tone: f32,
+        phase: f32,
+    }
+    struct Strand {
+        u: f32,
+        half_w: f32,
+        tone: f32,
+        rough: f32,
+        depth: f32,
+        drift: f32,
+        /// Where the strand lies across its lock: -1 at one side, 1 at the other.
+        q: f32,
+        /// Its lock.
+        lock: usize,
+    }
+    let locks_of = |s: u64| -> Vec<Lock> {
+        mass_locks(s).into_iter().map(|[start, width, tone, phase]| Lock { start, width, tone, phase }).collect()
+    };
+    // The lock at `u` (0..1) and where `u` lies across it (-1..1).
+    let lock_at = |locks: &[Lock], u: f32| -> (usize, f32) {
+        let u = u - crate::dmath::floor(u);
+        let k = locks.iter().rposition(|l| l.start <= u).unwrap_or(0);
+        let l = &locks[k];
+        (k, (2.0 * (u - l.start) / l.width - 1.0).clamp(-1.0, 1.0))
+    };
+    let strands = |lining: bool, locks: &[Lock]| -> Vec<Strand> {
+        let s = seed ^ if lining { MASS_LINING_SALT } else { MASS_OUTER_SALT };
+        (0..count)
+            .map(|i| {
+                let r = |k: u32| card_rand(s, i, k);
+                let u = (i as f32 + 0.5 + (r(0) - 0.5) * 0.6) / count as f32;
+                let (k, q) = lock_at(locks, u);
+                Strand {
+                    u,
+                    half_w: (0.55 + 0.40 * r(1)) / count as f32,
+                    tone: MASS_STRAND_TONE.0 + MASS_STRAND_TONE.1 * r(2),
+                    rough: 0.28 + 0.18 * r(4),
+                    depth: r(5),
+                    drift: (r(6) - 0.5) * 1.2 / count as f32,
+                    q,
+                    lock: k,
+                }
+            })
+            .collect()
+    };
+    let outer_locks = locks_of(seed ^ MASS_OUTER_SALT);
+    let lining_locks = locks_of(seed ^ MASS_LINING_SALT);
+    let outer = strands(false, &outer_locks);
+    let lining = strands(true, &lining_locks);
+    // A lock is a little rounder in its middle than at its sides (soft, not a line).
+    let lock_shade = |q: f32| 0.98 + 0.02 * (1.0 - q * q).max(0.0).sqrt();
+    // A lock's tone at the local `v` `l`: its own, rising and falling slowly along its length.
+    let lock_tone = |lk: &Lock, l: f32| lk.tone * (1.0 + MASS_LOCK_WAVE * crate::dmath::sin(std::f32::consts::TAU * (1.4 * l + lk.phase)));
+    let px = 1.0 / n as f32;
+    let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    let mut base = Vec::with_capacity(n * n * 4);
+    let mut normal = Vec::with_capacity(n * n * 4);
+    let mut mr = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        let in_lining = y >= half;
+        let set = if in_lining { &lining } else { &outer };
+        let locks = if in_lining { &lining_locks } else { &outer_locks };
+        let v_img = (y as f32 + 0.5) * px - if in_lining { 0.5 } else { 0.0 };
+        // The guard rows repeat the half's first and last rows.
+        let l = ((v_img - MASS_GUARD) / (0.5 - 2.0 * MASS_GUARD)).clamp(0.0, 1.0);
+        let grad = 0.90 + 0.22 * smoothstep(0.0, 1.0, l);
+        let mix = smoothstep(0.15, 1.0, l);
+        let tint = [0, 1, 2].map(|k| base_color[k] + (tip_color[k] - base_color[k]) * mix);
+        let (dark, occl) = if in_lining { (0.74, 0.82) } else { (1.0, 1.0) };
+        for x in 0..n {
+            let u = (x as f32 + 0.5) * px;
+            let slot = (u * count as f32) as i64;
+            let mut best: Option<(f32, usize, f32)> = None;
+            for di in -3i64..=3 {
+                let i = (slot + di).rem_euclid(i64::from(count)) as usize;
+                let s = &set[i];
+                // Distance across `u`, round the seam (the texture tiles across `u`).
+                let c = s.u + s.drift * crate::dmath::sin(std::f32::consts::TAU * (1.3 * l + s.depth));
+                let mut du = u - c;
+                du -= crate::dmath::round(du);
+                if du.abs() > s.half_w + px {
+                    continue;
+                }
+                let cov = ((s.half_w - du.abs()) / px + 0.5).clamp(0.0, 1.0);
+                let d = (du / s.half_w).clamp(-1.0, 1.0);
+                let score = s.depth + 0.35 * (1.0 - d * d);
+                if cov > 0.0 && best.is_none_or(|b| score > b.0) {
+                    best = Some((score, i, d));
+                }
+            }
+            // Strands within a lock are nearly one tone and the little fill between them is close
+            // to it: the streaks are the locks, broad, of irregular widths and a few per cent
+            // apart; the light turns a little across a lock (its normal), barely across a strand.
+            let (col_k, nrm, ao, rough) = match best {
+                Some((_, i, d)) => {
+                    let s = &set[i];
+                    let dome = (1.0 - d * d).max(0.0).sqrt();
+                    let k = grad * lock_tone(&locks[s.lock], l) * s.tone * lock_shade(s.q) * (MASS_STRAND_ROUND.0 + MASS_STRAND_ROUND.1 * dome);
+                    let nx = (0.12 * d + 0.12 * s.q + 0.03 * crate::dmath::sin(std::f32::consts::PI * 3.0 * d + 6.0 * s.depth)).clamp(-0.9, 0.9);
+                    let z_ = (1.0 - nx * nx).max(0.0).sqrt();
+                    (k, [nx, 0.0, z_], 0.96 + 0.04 * dome, s.rough)
+                }
+                None => {
+                    let (k, q) = lock_at(locks, u);
+                    let nx = 0.12 * q;
+                    (grad * lock_tone(&locks[k], l) * lock_shade(q) * MASS_FILL, [nx, 0.0, (1.0 - nx * nx).sqrt()], 0.95, 0.42)
+                }
+            };
+            base.extend_from_slice(&[to8(tint[0] * col_k * dark), to8(tint[1] * col_k * dark), to8(tint[2] * col_k * dark), 255]);
+            normal.extend_from_slice(&[to8(nrm[0] * 0.5 + 0.5), to8(nrm[1] * 0.5 + 0.5), to8(nrm[2] * 0.5 + 0.5), 255]);
+            mr.extend_from_slice(&[to8(ao * occl), to8(rough), 0, 255]);
+        }
+    }
+    let mut h = StableHasher::with_seed(0x6d61_7373);
+    h.write_str("pilus_mass");
+    h.write_u32(size_u);
+    h.write_bytes(&base);
+    h.write_bytes(&normal);
+    h.write_bytes(&mr);
+    h.write_u32(CARD_ALPHA_CUTOFF.to_bits());
+    TextureSet {
+        name: "pilus_mass".to_owned(),
+        size: size_u,
+        base_color: base,
+        normal: Some(normal),
+        metallic_roughness: mr,
+        emissive: None,
+        alpha_cutoff: CARD_ALPHA_CUTOFF,
+        hash: h.finish(),
+        work: n as u64 * n as u64 * 7,
     }
 }
 
@@ -1825,8 +2062,111 @@ mod tests {
                 assert!(ao > 0);
             }
             assert!(bent, "{}: fibres must bend the normal across u", kind.as_str());
-            // The root is more occluded than the tip.
-            assert!(set.metallic_roughness[(n / 2) * 4] < set.metallic_roughness[((n - 2) * n + n / 2) * 4], "{}: root AO", kind.as_str());
+            // The root is more occluded than the tip, where the card is drawn: the mean occlusion of
+            // the texels above the cut in the first eighth of the card is below the same mean over
+            // the rows from five to seven eighths.
+            let drawn_ao = |y0: usize, y1: usize| -> Option<f32> {
+                let (mut sum, mut k) = (0u32, 0u32);
+                for y in y0..y1 {
+                    for x in 0..n {
+                        let p = y * n + x;
+                        if set.base_color[p * 4 + 3] > cut {
+                            sum += u32::from(set.metallic_roughness[p * 4]);
+                            k += 1;
+                        }
+                    }
+                }
+                (k > 0).then(|| sum as f32 / k as f32)
+            };
+            let root_ao = drawn_ao(0, n / 8);
+            let tip_ao = drawn_ao(n * 5 / 8, n * 7 / 8);
+            let (Some(root_ao), Some(tip_ao)) = (root_ao, tip_ao) else {
+                panic!("{}: root AO: no drawn texel in a band (root {root_ao:?}, tip {tip_ao:?})", kind.as_str());
+            };
+            assert!(root_ao < tip_ao, "{}: root AO {root_ao} not below tip AO {tip_ao} over drawn texels", kind.as_str());
         }
+    }
+
+    /// The mass texture's streaks are its locks: across one row of its body, the strands inside a
+    /// lock are nearly one tone with the fill between them, the locks differ by more but only by a
+    /// few per cent, and the locks' widths are irregular (no single period). Every texel of both
+    /// halves is opaque: the mass's edges are its geometry (FORM_MEND 4, third ruling).
+    #[test]
+    fn the_mass_textures_streaks_are_locks_of_irregular_widths() {
+        let (size, seed) = (512u32, 7u64);
+        let grey = [0.5, 0.5, 0.5, 1.0];
+        let set = pilus_mass_texture(grey, grey, size, seed);
+        let n = set.size as usize;
+        assert_eq!(n, size as usize);
+        let clear = set.base_color.as_chunks::<4>().0.iter().filter(|px| px[3] != 255).count();
+        assert_eq!(clear, 0, "{clear} texels of the mass texture are not opaque");
+        // One row of the outer side's body, a quarter of the way from the root to the edge.
+        let l = 0.25f32;
+        let y = (mass_v(l, false) * n as f32) as usize;
+        let locks = mass_locks(seed ^ MASS_OUTER_SALT);
+        // Each lock's middle (within 0.3 of its half-width of its centre), on locks wide enough
+        // that no strand of a neighbouring lock reaches it (16 texels: a strand's half-width,
+        // drift and edge are at most about 4).
+        let mut means = Vec::new();
+        for &[start, width, tone, phase] in &locks {
+            if width * (n as f32) < 16.0 {
+                continue;
+            }
+            // The lock's tone in this row, with its wave along its length.
+            let tone = tone * (1.0 + MASS_LOCK_WAVE * crate::dmath::sin(std::f32::consts::TAU * (1.4 * l + phase)));
+            let vals: Vec<f32> = (0..n)
+                .filter(|&x| {
+                    let u = (x as f32 + 0.5) / n as f32;
+                    (2.0 * (u - start) / width - 1.0).abs() <= 0.3
+                })
+                .map(|x| f32::from(set.base_color[(y * n + x) * 4]))
+                .collect();
+            assert!(vals.len() >= 4, "a lock of {width} has {} texels in its middle", vals.len());
+            let (lo, hi) = vals.iter().fold((f32::INFINITY, 0.0f32), |(a, b), &v| (a.min(v), b.max(v)));
+            // Within a lock a texel is a strand (its lock's tone times MASS_STRAND_TONE, times
+            // MASS_STRAND_ROUND across it) or the fill, which lies among the strands' tones (a
+            // darker fill is the pinstripes): the brightest over the darkest is at most the
+            // greatest strand over the least; the lock's own shade varies by at most 0.1 per cent
+            // over its middle, and rounding to 8 bits by one level each.
+            let strand_hi = MASS_STRAND_TONE.0 + MASS_STRAND_TONE.1;
+            let least = MASS_STRAND_TONE.0 * MASS_STRAND_ROUND.0;
+            let bound = strand_hi / least * 1.0023 * (hi + 1.0) / hi * lo / (lo - 1.0).max(1.0);
+            assert!(
+                hi / lo <= bound,
+                "the strands and fill of a lock (tone {tone}) differ by {:.4}, past MASS_STRAND_TONE {MASS_STRAND_TONE:?} with MASS_STRAND_ROUND {MASS_STRAND_ROUND:?} and MASS_FILL {MASS_FILL} ({bound:.4})",
+                hi / lo
+            );
+            means.push((vals.iter().sum::<f32>() / vals.len() as f32, tone));
+        }
+        assert!(means.len() >= 8, "only {} locks wide enough to read", means.len());
+        // The locks differ by more than strands within one lock can (MASS_STRAND_TONE's greatest
+        // over its least), and by no more than MASS_LOCK_TONE's range and its wave with the
+        // strands' on top: low in contrast.
+        let (lo, hi) = means.iter().fold((f32::INFINITY, 0.0f32), |(a, b), &(m, _)| (a.min(m), b.max(m)));
+        let strands = (MASS_STRAND_TONE.0 + MASS_STRAND_TONE.1) / MASS_STRAND_TONE.0;
+        assert!(hi / lo > strands, "the locks' tones differ by {:.4}, no more than MASS_STRAND_TONE {MASS_STRAND_TONE:?} lets strands in one lock differ ({strands:.4})", hi / lo);
+        let locks_range = (MASS_LOCK_TONE.0 + MASS_LOCK_TONE.1) / MASS_LOCK_TONE.0 * (1.0 + MASS_LOCK_WAVE) / (1.0 - MASS_LOCK_WAVE);
+        let least = MASS_STRAND_TONE.0 * MASS_STRAND_ROUND.0;
+        assert!(
+            hi / lo <= locks_range * (MASS_STRAND_TONE.0 + MASS_STRAND_TONE.1) / least,
+            "the locks' tones differ by {:.4}, past MASS_LOCK_TONE {MASS_LOCK_TONE:?} with MASS_LOCK_WAVE {MASS_LOCK_WAVE}",
+            hi / lo
+        );
+        assert!(hi / lo <= 1.20, "the locks' tones differ by {:.4}: stripes, not tone", hi / lo);
+        // And the texels follow the locks' own tones: the brighter lock is the brighter streak.
+        for a in &means {
+            for b in &means {
+                if a.1 > b.1 * strands * strands {
+                    assert!(a.0 > b.0, "a lock of tone {} reads darker ({}) than one of tone {} ({})", a.1, a.0, b.1, b.0);
+                }
+            }
+        }
+        // No single period: the least and greatest lock widths differ by at least a factor of two
+        // (MASS_LOCKS of them, 0.5 + 1.5 r² each before they are made to fill 0..1).
+        let (wl, wh) = locks.iter().fold((f32::INFINITY, 0.0f32), |(a, b), l| (a.min(l[1]), b.max(l[1])));
+        assert_eq!(locks.len(), MASS_LOCKS as usize);
+        assert!(wh >= 2.0 * wl, "the {MASS_LOCKS} locks' widths run from {wl} to {wh}: one repeated width");
+        let sum: f32 = locks.iter().map(|l| l[1]).sum();
+        assert!((sum - 1.0).abs() < 1e-4, "the locks' widths add to {sum}, not once round the head");
     }
 }

@@ -36,20 +36,36 @@
       "own": "preserving Day and Jayne 2007 Panthera tigris HLL/FLL = 81/68 = 1.19 over fore_leg_length 0.80 (research C1 1.4)"
     },
     "fore_upper_share": {
-      "share": 0.453,
-      "source": "Meachen-Samuels and Van Valkenburgh Panthera tigris (n=11) humerus 307.3 / (307.3 + 262.9 + 108.6) mm = 0.453 (research C1 1.13b)"
+      "share": 0.378,
+      "source": "Meachen-Samuels and Van Valkenburgh Panthera tigris (n=11) humerus over humerus and radius 307.3 / (307.3 + 262.9) mm = 0.539 of what Day and Jayne 2007 leave above the metacarpal (100 - (16.0 + 13.8) / 99.8 per cent = 0.701): 0.378 (research C1 1.13b, 1.4)"
     },
     "fore_lower_share": {
-      "share": 0.387,
-      "source": "Meachen-Samuels and Van Valkenburgh Panthera tigris (n=11) radius 262.9 / (307.3 + 262.9 + 108.6) mm = 0.387; MC3 = 0.160 (research C1 1.13b)"
+      "share": 0.323,
+      "source": "Meachen-Samuels and Van Valkenburgh Panthera tigris radius 262.9 / 570.2 mm x 0.701 = 0.323; the metacarpal 16.0 and the phalanges 13.8 per cent of FLL (Day and Jayne 2007) are the rest (research C1 1.13b, 1.4)"
     },
     "hind_upper_share": {
-      "share": 0.381,
-      "source": "Day and Jayne 2007 Panthera tigris (n=5) femur 34.2 / (34.2 + 38.2 + 17.3) = 0.381 (research C1 1.4)"
+      "share": 0.343,
+      "source": "Day and Jayne 2007 Panthera tigris (n=5) femur 34.2 / (34.2 + 38.2 + 17.3 + 9.9) = 0.343 of the hindlimb (research C1 1.4, Verified)"
     },
     "hind_lower_share": {
-      "share": 0.426,
-      "source": "Day and Jayne 2007 Panthera tigris (n=5) tibia 38.2 / (34.2 + 38.2 + 17.3) = 0.426; MT = 0.193 (research C1 1.4)"
+      "share": 0.384,
+      "source": "Day and Jayne 2007 Panthera tigris (n=5) tibia 38.2 / 99.6 = 0.384; the metatarsal 17.3 and the phalanges 9.9 are the rest (research C1 1.4, Verified)"
+    },
+    "fore_digit_length": {
+      "share": 0.111,
+      "source": "Day and Jayne 2007 Panthera tigris fore phalanges 13.8 / 99.8 of the forelimb x 0.80 = 0.111 (research C1 1.4, Verified; the lead's ruling 15)"
+    },
+    "hind_digit_length": {
+      "share": 0.094,
+      "source": "Day and Jayne 2007 Panthera tigris hind phalanges 9.9 / 99.6 of the hindlimb x 0.95 = 0.094 (research C1 1.4, Verified; the lead's ruling 15)"
+    },
+    "blade_share": {
+      "share": 0.660,
+      "own": "ESTIMATE as the lion, the nearest cat of the library's rows: Samuels 2013 Panthera leo scapula over humerus 201.19 / 304.84 = 0.660 (research C1 1.13a; FORM_MEND_FERA 9.1, the lead's ruling 7; the African wildcat's 0.645 is the same source's)"
+    },
+    "blade_angle": {
+      "share": 60.0,
+      "own": "ESTIMATE as the wolf (FORM_MEND_FERA 9.1, band 55 to 65): no felid blade angle is in the library"
     },
     "leg_girth": { "share": 0.145, "own": "thick heavily muscled tiger forelegs and thighs" },
     "neck_length": { "share": 0.25, "own": "short powerful pantherine neck" },

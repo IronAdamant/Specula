@@ -54,6 +54,30 @@
       "share": 0.355,
       "own": "domestic suid tibia share preserving Guo et al. 2015 F/T = 1.11, leaving MT = 0.250 (research C1 1.8)"
     },
+    "blade_share": {
+      "share": 1.208,
+      "source": "Guo 2015 sub-adult pigs scapula 22.60 cm over humerus 18.71 cm = 1.208 (research C1 1.8, Verified; FORM_MEND_FERA 9.1)"
+    },
+    "blade_angle": {
+      "share": 58.38,
+      "own": "ESTIMATE as the horse: Morna racehorses scapula to ground 58.38 +/- 2.02 (research R10-F F3, VERIFIED; FORM_MEND_FERA 9.1); this kind's own is not in the library"
+    },
+    "fore_digit_length": {
+      "share": 0.094,
+      "own": "ESTIMATE as the horse: the horse's pastern and hoof are 0.503 of its fore distal share (0.166 of 0.330 of the withers; FORM_MEND_FERA 9.2); 0.503 of this kind's fore distal 0.187 = 0.094, fore and hind (not in the library)"
+    },
+    "hind_digit_length": {
+      "share": 0.094,
+      "own": "ESTIMATE as the horse: the horse's pastern and hoof are 0.503 of its fore distal share (0.166 of 0.330 of the withers; FORM_MEND_FERA 9.2); 0.503 of this kind's fore distal 0.187 = 0.094, fore and hind (not in the library)"
+    },
+    "fore_pastern_angle": {
+      "share": 60.80,
+      "own": "ESTIMATE as the horse: Morna fore pastern to ground 60.80 (research R10-F F3; FORM_MEND_FERA 9.2)"
+    },
+    "hind_pastern_angle": {
+      "share": 60.28,
+      "own": "ESTIMATE as the horse: Morna hind pastern to ground 60.28 (research R10-F F3; FORM_MEND_FERA 9.2)"
+    },
     "leg_girth": { "share": 0.135, "own": "short plump domestic pig legs tapering to cloven hooves" },
     "neck_length": { "share": 0.17, "own": "short thick domestic suid neck" },
     "neck_rise": { "share": 0.14, "own": "low rooting pig head carriage" },

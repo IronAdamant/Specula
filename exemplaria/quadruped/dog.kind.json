@@ -37,28 +37,44 @@
       "source": "Thuller et al. 2015 Table 2 Labrador rump width M 19.78 / F 19.45 cm (mean 19.62 / 53.1 cm = 0.369; research R7-2A Q1)"
     },
     "fore_leg_length": {
-      "share": 0.82,
-      "source": "Humphries et al. 2020 Table S5 Labrador humerus 30.5% + radius 37.0% + metacarpal 11.4% of withers plus paw (research R7-5 X13)"
+      "share": 0.8689,
+      "source": "Humphries et al. 2020 Table S5 Labrador humerus 30.52 + radius 36.95 + metacarpal 11.42 per cent of withers (left and right averaged; the metacarpal, lateral styloid to the 5th MCP, already holds the carpus, so none is added: FORM_MEND_FERA 9.3b, the lead's ruling 15) plus the digits 0.08, ESTIMATE as the wolf's: 0.8689 (research R7-5 X13, R7-02)"
     },
     "hind_leg_length": {
-      "share": 0.88,
-      "source": "Humphries et al. 2020 Table S5 Labrador femur 35.5% + tibia 33.6% + metatarsal 18.8% of withers (research R7-5 X13)"
+      "share": 0.9582,
+      "source": "Humphries et al. 2020 Table S5 Labrador femur 35.47 + tibia 33.56 + metatarsal 18.79 per cent of withers (the metatarsal, lateral malleolus to the 5th MTP, already holds the tarsus; ruling 15) plus the digits 0.08, ESTIMATE as the wolf's: 0.9582 (research R7-5 X13, R7-02)"
     },
     "fore_upper_share": {
-      "share": 0.387,
-      "source": "Humphries et al. 2020 Table S5 Labrador humerus 30.52 / (30.52 + 36.95 + 11.42) = 0.387 (research R7-5 X13)"
+      "share": 0.3512,
+      "source": "Humphries et al. 2020 Table S5 Labrador humerus 30.52 / (30.52 + 36.95 + 11.42 + 8.0) = 0.3512, the digits 8.0 an ESTIMATE as fore_leg_length says (research R7-5 X13)"
     },
     "fore_lower_share": {
-      "share": 0.468,
-      "source": "Humphries et al. 2020 Table S5 Labrador radius 36.95 / (30.52 + 36.95 + 11.42) = 0.468; MC = 0.145 (research R7-5 X13)"
+      "share": 0.4253,
+      "source": "Humphries et al. 2020 Table S5 Labrador radius 36.95 / 86.89 = 0.4253; the metacarpal and the digits 0.2235 (research R7-5 X13)"
     },
     "hind_upper_share": {
-      "share": 0.404,
-      "source": "Humphries et al. 2020 Table S5 Labrador femur 35.47 / (35.47 + 33.56 + 18.79) = 0.404 (research R7-5 X13)"
+      "share": 0.3702,
+      "source": "Humphries et al. 2020 Table S5 Labrador femur 35.47 / (35.47 + 33.56 + 18.79 + 8.0) = 0.3702, the digits 8.0 an ESTIMATE as hind_leg_length says (research R7-5 X13)"
     },
     "hind_lower_share": {
-      "share": 0.382,
-      "source": "Humphries et al. 2020 Table S5 Labrador tibia 33.56 / (35.47 + 33.56 + 18.79) = 0.382; MT = 0.214 (research R7-5 X13)"
+      "share": 0.3502,
+      "source": "Humphries et al. 2020 Table S5 Labrador tibia 33.56 / 95.82 = 0.3502; the metatarsal and the digits 0.2796 (research R7-5 X13)"
+    },
+    "fore_digit_length": {
+      "share": 0.08,
+      "own": "ESTIMATE as the wolf's (FORM_MEND_FERA 9.3 and 9.5, band 0.06 to 0.10; the lead's ruling 15: the dog's digits as the wolf's); no canid row is in the library"
+    },
+    "hind_digit_length": {
+      "share": 0.08,
+      "own": "ESTIMATE as the wolf's (FORM_MEND_FERA 9.3 and 9.5; the lead's ruling 15); no canid row is in the library"
+    },
+    "blade_share": {
+      "share": 0.680,
+      "own": "ESTIMATE as the wolf, the nearest canid: Samuels 2013 Canis lupus scapula over humerus 144.2 / 212.12 = 0.680 (research C1 1.13a; FORM_MEND_FERA 9.1, the lead's ruling 7)"
+    },
+    "blade_angle": {
+      "share": 60.0,
+      "own": "ESTIMATE (FORM_MEND_FERA 9.1, band 55 to 65): 59.8 degrees if Humphries 2020 Labrador shoulder flexion 73.2 is read as included 106.8 with the humerus laid back 43 degrees; the zero of that flexion angle was not read (research R7-2A Q6)"
     },
     "leg_girth": {
       "share": 0.13,
@@ -71,6 +87,10 @@
     "neck_rise": {
       "share": 0.48,
       "own": "attentive raised domestic dog head carriage"
+    },
+    "neck_girth": {
+      "share": 0.91,
+      "source": "Thuller et al. 2015 Labrador neck circumference M 50.14 cm / 54.94 cm withers = 0.913, F 0.895 (research R7-2A Q1, VERIFIED; the level of the tape is not named)"
     },
     "head_length": {
       "share": 0.43,

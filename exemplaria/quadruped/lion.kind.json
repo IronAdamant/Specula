@@ -21,12 +21,16 @@
   },
   "numbers": {
     "body_length": {
-      "share": 1.22,
-      "source": "Day and Jayne 2007 Table 1 lion intergirdle distance 0.90 m plus shoulder and pelvis depth (research C1 1.4)"
+      "share": 1.45,
+      "own": "Day and Jayne 2007 lion intergirdle distance over forelimb length 90 / 69 = 1.30 on this kind's fore leg 0.87: 1.131, plus the shoulder and pelvis depth this kind kept before (0.32 of the withers): 1.45 (research C1 1.4; FORM_MEND_FERA 5.A as corrected and the lead's ruling 10 set the span; the 0.32 is the engine's own, table C is still to be written)"
+    },
+    "girdle_span": {
+      "share": 0.780,
+      "source": "Day and Jayne 2007 lion intergirdle distance (shoulder joint to hip joint) 90 cm over FLL 69 cm = 1.30; 1.30 x fore_leg_length 0.87 / body_length 1.45 = 0.780 (research C1 1.4, Verified; FORM_MEND_FERA 5.A as corrected: 1.13, band 1.08 to 1.18)"
     },
     "chest_depth": {
-      "share": 0.48,
-      "own": "deep powerful pantherine ribcage"
+      "share": 0.52,
+      "own": "deep powerful pantherine ribcage reaching down to the elbows (the engine's own estimate from the clay views, not measured)"
     },
     "chest_width": {
       "share": 0.38,
@@ -37,28 +41,48 @@
       "own": "tapered athletic big-cat hindquarters"
     },
     "fore_leg_length": {
-      "share": 0.85,
-      "source": "Meachen-Samuels and Van Valkenburgh (n=12) H 322.7 + R 293.7 + MC3 114.8 mm plus paw (research C1 1.13b)"
+      "share": 0.87,
+      "source": "Day and Jayne 2007 lion forelimb (sum of segments, joint centre to toe tip, the plan's own definition): with their shares the shoulder joint stands at 0.70 of the withers (FORM_MEND_FERA 5.A as corrected, the lead's rulings 10 and 16) (research C1 1.4)"
     },
     "hind_leg_length": {
-      "share": 0.90,
-      "source": "Samuels et al. 2013 F 324.13 + T 286.84 + MT3 115.42 mm plus paw and Day and Jayne HLL 0.82 m (research C1 1.4, 1.13a)"
+      "share": 1.035,
+      "source": "Day and Jayne 2007 lion HLL/FLL 1.19 x 0.87 = 1.035 (research C1 1.4, Verified; FORM_MEND_FERA 5.A as corrected, the lead's ruling 10)"
     },
     "fore_upper_share": {
-      "share": 0.440,
-      "source": "Samuels, Meachen and Sakai 2013 Panthera leo humerus 304.84 / (304.84 + 280.56 + 106.83) mm = 0.440 (research C1 1.13a)"
+      "share": 0.374,
+      "source": "Day and Jayne 2007 Table 3 lion humerus 37.4 per cent of FLL (research C1 1.4, Verified)"
     },
     "fore_lower_share": {
-      "share": 0.405,
-      "source": "Samuels, Meachen and Sakai 2013 Panthera leo radius 280.56 / (304.84 + 280.56 + 106.83) mm = 0.405; MC3 = 0.155 (research C1 1.13a)"
+      "share": 0.349,
+      "source": "Day and Jayne 2007 Table 3 lion radius 34.9 per cent of FLL; metacarpal 15.0 and phalanges 12.8 are the rest (research C1 1.4, Verified)"
     },
     "hind_upper_share": {
-      "share": 0.446,
-      "source": "Samuels, Meachen and Sakai 2013 Panthera leo femur 324.13 / (324.13 + 286.84 + 115.42) mm = 0.446 (research C1 1.13a)"
+      "share": 0.364,
+      "source": "Day and Jayne 2007 Table 3 lion femur 36.4 per cent of HLL (research C1 1.4, Verified)"
     },
     "hind_lower_share": {
-      "share": 0.395,
-      "source": "Samuels, Meachen and Sakai 2013 Panthera leo tibia 286.84 / (324.13 + 286.84 + 115.42) mm = 0.395; MT3 = 0.159 (research C1 1.13a)"
+      "share": 0.373,
+      "source": "Day and Jayne 2007 Table 3 lion tibia 37.3 per cent of HLL; metatarsal 16.7 and phalanges 9.7 are the rest (research C1 1.4, Verified)"
+    },
+    "fore_digit_length": {
+      "share": 0.111,
+      "source": "Day and Jayne 2007 Table 3 lion fore phalanges 12.8 per cent of FLL x 0.87 = 0.111 (research C1 1.4, Verified; the lead's ruling 15)"
+    },
+    "hind_digit_length": {
+      "share": 0.100,
+      "source": "Day and Jayne 2007 Table 3 lion hind phalanges 9.7 per cent of HLL x 1.035 = 0.100 (research C1 1.4, Verified; the lead's ruling 15)"
+    },
+    "hip_height": {
+      "share": 0.86,
+      "own": "ESTIMATE (the lead's rulings 10 and 16: the hip joint where a stifle of 120 to 135 degrees puts it, between 0.84 and 0.89 of the withers): with Day and Jayne's femur 0.377, tibia 0.386, the hock 0.21 behind the hip joint and 0.206 high, 0.86 gives a stifle of about 128 degrees (the engine's arithmetic; no felid angle is in the library)"
+    },
+    "blade_share": {
+      "share": 0.660,
+      "source": "Samuels, Meachen and Sakai 2013 Panthera leo scapula 201.19 mm over humerus 304.84 mm = 0.660 (research C1 1.13a, Verified; FORM_MEND_FERA 9.1)"
+    },
+    "blade_angle": {
+      "share": 60.0,
+      "own": "ESTIMATE as the wolf (FORM_MEND_FERA 9.1, band 55 to 65): no felid blade angle is in the library"
     },
     "leg_girth": {
       "share": 0.16,

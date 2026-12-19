@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use specula_core::hash::StableHasher;
 
@@ -33,6 +34,8 @@ use crate::nervus::planum_data::{self, BodyPlanData, BuiltPlanBody};
 use crate::rig::Bone as RigBone;
 use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE};
 use crate::texgraph::{self, CardKind, TextureSet, CARD_ALPHA_CUTOFF};
+
+mod massa;
 
 /// Material part name for opaque base hair volume (scalp under-cap / stylised locks).
 pub const PART_CAP: &str = "hair";
@@ -561,7 +564,410 @@ pub struct HumanAnchors {
     pub menton: [f64; 3],
     pub gonion_l: [f64; 3],
     pub cheek_l: [f64; 3],
+    /// Top of the left ear (the hairline passes just above it).
+    pub ear_top_l: [f64; 3],
+    /// Lowest point of the left ear's lobe (the nape's hairline is about its height).
+    pub ear_bottom_l: [f64; 3],
     pub face_scale: f64,
+    /// The landmarks the head is built from, when the anchors came from a head, and the skull frame
+    /// (`[skull_center, skull_radii]`) as derived from them before any transform. [`build_hair`]
+    /// builds that head once and reads the scalp's own surface from it ([`ScalpField`]), so the
+    /// hair follows the skull whatever its shape, not the ellipsoid alone.
+    pub head: Option<Arc<HeadLandmarks>>,
+    pub head_frame: [[f64; 3]; 2],
+    /// The scalp's surface as normalised radii about the skull ellipsoid (`None` until
+    /// [`build_hair`] reads it from `head`; the ellipsoid itself without a head).
+    pub scalp: Option<Arc<ScalpField>>,
+    /// The scalp's surface read exactly where each node's ray crosses the head's triangles
+    /// ([`ScalpField::from_mesh`]; `None` with no head). The `scalp` field above stands off the skin
+    /// by a few millimetres where the head slopes across its 5° cells (most at the forehead: about
+    /// 9 mm at the hairline), which keeps any card's root outside the head; the hair's mass is laid
+    /// on this one, so it lies on the scalp. Below the skull's centre it stands 4.5 mm out
+    /// ([`ScalpField::over_the_nape`]).
+    pub skin: Option<Arc<ScalpField>>,
+    /// The head's outer surface with its ears, read as `scalp` is (`None` with no head): hair that
+    /// hangs past the ears is kept outside it.
+    pub outer: Option<Arc<ScalpField>>,
+    /// The head's outer surface with its ears read exactly, as `skin` is (`None` with no head).
+    pub skin_outer: Option<Arc<ScalpField>>,
+}
+
+/// Where the ray from the origin along `d` crosses the triangle `a b c` (Möller and Trumbore), as a
+/// multiple of `d`; `None` when it misses or the crossing is behind the origin.
+fn ray_hit(d: D3, a: D3, b: D3, c: D3) -> Option<f64> {
+    let e1 = sub(b, a);
+    let e2 = sub(c, a);
+    let p = cross(d, e2);
+    let det = dot(e1, p);
+    if det.abs() < 1e-14 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let t = scale(a, -1.0);
+    let u = dot(t, p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(t, e1);
+    let v = dot(d, q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let h = dot(e2, q) * inv;
+    (h > 0.0).then_some(h)
+}
+
+/// Rows (polar angle from `+Y`, 0..=180°) of a [`ScalpField`].
+const SCALP_TH: usize = 36;
+/// Columns (azimuth from `+Z` towards `+X`, 0..360°) of a [`ScalpField`].
+const SCALP_PH: usize = 72;
+
+/// The head's outer surface seen from the skull ellipsoid's centre, in the ellipsoid's normalised
+/// space (`q = (p - skull_center) / skull_radii`): for each direction `u` of `q`, the normalised
+/// radius `rho(u)` of the outermost surface along it (`1` = on the ellipsoid). A grid of 5° by 5°,
+/// filled from the head's vertices, its empty nodes filled from their neighbours, and smoothed
+/// without ever moving inwards; read bilinearly. Being normalised, it holds under the axis-aligned
+/// moves and scales [`HairAnchorSet::transform`] makes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScalpField {
+    rho: Vec<f64>,
+}
+
+impl ScalpField {
+    /// Reads the field from a head's vertices about the frame `center`, `radii`.
+    /// Reads the field from a head's vertices about the frame `center`, `radii`, leaving out the
+    /// vertices inside any of the boxes `skip` (`[min, max]`: the ears, which stand off the scalp).
+    pub fn from_points(points: &[V3], center: [f64; 3], radii: [f64; 3], skip: &[[[f64; 3]; 2]]) -> Self {
+        let n = (SCALP_TH + 1) * SCALP_PH;
+        let mut rho = vec![f64::NAN; n];
+        for p in points {
+            let pd = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])];
+            if skip.iter().any(|[lo, hi]| (0..3).all(|k| pd[k] >= lo[k] && pd[k] <= hi[k])) {
+                continue;
+            }
+            let q = [
+                (f64::from(p[0]) - center[0]) / radii[0],
+                (f64::from(p[1]) - center[1]) / radii[1],
+                (f64::from(p[2]) - center[2]) / radii[2],
+            ];
+            let r = norm(q);
+            if r <= 1e-6 || !r.is_finite() {
+                continue;
+            }
+            let (ti, pi) = Self::node_of(scale(q, 1.0 / r));
+            let k = ti * SCALP_PH + pi;
+            if rho[k].is_nan() || r > rho[k] {
+                rho[k] = r;
+            }
+        }
+        Self::fill_empty(&mut rho);
+        // One pass of a 3 × 3 maximum, so that a direction between two nodes never reads inside the
+        // head, then two passes of a 3 × 3 mean that never moves the surface inwards.
+        {
+            let prev = rho.clone();
+            for ti in 0..=SCALP_TH {
+                for pi in 0..SCALP_PH {
+                    let mut m = prev[ti * SCALP_PH + pi];
+                    for dt in -1i64..=1 {
+                        let t2 = ti as i64 + dt;
+                        if !(0..=SCALP_TH as i64).contains(&t2) {
+                            continue;
+                        }
+                        for dp in -1i64..=1 {
+                            let p2 = (pi as i64 + dp).rem_euclid(SCALP_PH as i64) as usize;
+                            m = m.max(prev[t2 as usize * SCALP_PH + p2]);
+                        }
+                    }
+                    rho[ti * SCALP_PH + pi] = m;
+                }
+            }
+        }
+        for _ in 0..2 {
+            let prev = rho.clone();
+            for ti in 0..=SCALP_TH {
+                for pi in 0..SCALP_PH {
+                    let mut sum = 0.0;
+                    let mut cnt = 0.0;
+                    for dt in -1i64..=1 {
+                        let t2 = ti as i64 + dt;
+                        if !(0..=SCALP_TH as i64).contains(&t2) {
+                            continue;
+                        }
+                        for dp in -1i64..=1 {
+                            let p2 = (pi as i64 + dp).rem_euclid(SCALP_PH as i64) as usize;
+                            sum += prev[t2 as usize * SCALP_PH + p2];
+                            cnt += 1.0;
+                        }
+                    }
+                    let k = ti * SCALP_PH + pi;
+                    rho[k] = prev[k].max(sum / cnt);
+                }
+            }
+        }
+        Self { rho }
+    }
+
+    /// The surface read exactly: each node's value is the outermost crossing of the ray from the
+    /// centre along the node's direction with the triangles `tris` of `points` (in the normalised
+    /// space), leaving out every triangle with a vertex in one of the boxes `skip`; empty nodes
+    /// are filled from their neighbours. No node is widened or smoothed, so the field lies on the
+    /// surface at the nodes and between them inside it by no more than the sagitta of a 5° arc
+    /// (under 0.1 mm on a head) where the head is convex.
+    pub fn from_mesh(points: &[V3], tris: &[[u32; 3]], center: [f64; 3], radii: [f64; 3], skip: &[[[f64; 3]; 2]]) -> Self {
+        let n = (SCALP_TH + 1) * SCALP_PH;
+        let q_of = |p: V3| [(f64::from(p[0]) - center[0]) / radii[0], (f64::from(p[1]) - center[1]) / radii[1], (f64::from(p[2]) - center[2]) / radii[2]];
+        let step_t = 180.0 / SCALP_TH as f64;
+        let step_p = 360.0 / SCALP_PH as f64;
+        // Each triangle in the cells its corners' directions span (one cell more round them).
+        let mut cells: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (k, t) in tris.iter().enumerate() {
+            let ps = t.map(|i| points[i as usize]);
+            if ps.iter().any(|p| {
+                let pd = p.map(f64::from);
+                skip.iter().any(|[lo, hi]| (0..3).all(|a| pd[a] >= lo[a] && pd[a] <= hi[a]))
+            }) {
+                continue;
+            }
+            let ang: Vec<(f64, f64)> = ps
+                .iter()
+                .map(|&p| {
+                    let q = q_of(p);
+                    let r = norm(q);
+                    if r > 1e-9 { Self::angles_of(scale(q, 1.0 / r)) } else { (90.0, 0.0) }
+                })
+                .collect();
+            let th_lo = ang.iter().map(|a| a.0).fold(f64::INFINITY, f64::min);
+            let th_hi = ang.iter().map(|a| a.0).fold(f64::NEG_INFINITY, f64::max);
+            let t0 = (dmath::floor_f64(th_lo / step_t) as i64 - 1).max(0) as usize;
+            let t1 = ((dmath::floor_f64(th_hi / step_t) as i64 + 2).max(0) as usize).min(SCALP_TH);
+            let mut ph: Vec<f64> = ang.iter().map(|a| a.1).collect();
+            ph.sort_by(f64::total_cmp);
+            // The azimuths' span the short way round (a triangle never spans half the turn).
+            let (p_lo, p_hi) = if ph[2] - ph[0] > 180.0 {
+                if ph[1] - ph[0] > 180.0 { (ph[1], ph[0] + 360.0) } else { (ph[2], ph[1] + 360.0) }
+            } else {
+                (ph[0], ph[2])
+            };
+            let near_pole = th_lo < 2.0 * step_t || th_hi > 180.0 - 2.0 * step_t;
+            for ti in t0..=t1 {
+                if near_pole {
+                    for pi in 0..SCALP_PH {
+                        cells[ti * SCALP_PH + pi].push(k);
+                    }
+                    continue;
+                }
+                let a = dmath::floor_f64(p_lo / step_p) as i64 - 1;
+                let b = dmath::floor_f64(p_hi / step_p) as i64 + 2;
+                for pi in a..=b {
+                    cells[ti * SCALP_PH + pi.rem_euclid(SCALP_PH as i64) as usize].push(k);
+                }
+            }
+        }
+        let mut rho = vec![f64::NAN; n];
+        for ti in 0..=SCALP_TH {
+            let (st, ct) = dmath::sin_cos_deg(ti as f64 * step_t);
+            for pi in 0..SCALP_PH {
+                let (sp, cp) = dmath::sin_cos_deg(pi as f64 * step_p);
+                let d = [st * sp, ct, st * cp];
+                let k = ti * SCALP_PH + pi;
+                for &tk in &cells[k] {
+                    let [a, b, c] = tris[tk].map(|i| q_of(points[i as usize]));
+                    if let Some(h) = ray_hit(d, a, b, c) {
+                        if rho[k].is_nan() || h > rho[k] {
+                            rho[k] = h;
+                        }
+                    }
+                }
+            }
+        }
+        Self::fill_empty(&mut rho);
+        // Where the head is not convex between nodes (under the occiput's overhang, where it meets
+        // the neck), the field read between them would pass inside it: raise the four nodes round
+        // each vertex that would stand outside the field by just as much as it does (the weights
+        // sum to one). Raising only ever lifts the field, so one pass leaves every vertex inside.
+        for p in points {
+            let pd = p.map(f64::from);
+            if skip.iter().any(|[lo, hi]| (0..3).all(|a| pd[a] >= lo[a] && pd[a] <= hi[a])) {
+                continue;
+            }
+            let q = q_of(*p);
+            let r = norm(q);
+            if r <= 1e-6 || !r.is_finite() {
+                continue;
+            }
+            let (th, ph) = Self::angles_of(scale(q, 1.0 / r));
+            let ft = (th / step_t).clamp(0.0, SCALP_TH as f64);
+            let t0 = (ft as usize).min(SCALP_TH - 1);
+            let wt = (ft - t0 as f64).clamp(0.0, 1.0);
+            let p0f = (ph / step_p).max(0.0);
+            let p0 = (p0f as usize) % SCALP_PH;
+            let p1 = (p0 + 1) % SCALP_PH;
+            let wp = (p0f - dmath::trunc_f64(p0f)).clamp(0.0, 1.0);
+            let ks = [t0 * SCALP_PH + p0, t0 * SCALP_PH + p1, (t0 + 1) * SCALP_PH + p0, (t0 + 1) * SCALP_PH + p1];
+            let a = rho[ks[0]] * (1.0 - wp) + rho[ks[1]] * wp;
+            let b = rho[ks[2]] * (1.0 - wp) + rho[ks[3]] * wp;
+            let read = a * (1.0 - wt) + b * wt;
+            if r > read {
+                for k in ks {
+                    rho[k] += r - read;
+                }
+            }
+        }
+        Self { rho }
+    }
+
+    /// This field raised by `margin` (normalised) below the skull's centre over the sides and nape
+    /// (from none 6° below its level to all of it 20° below, fading in from azimuth 55° to 80° so
+    /// the forehead in front stays exact): where the head meets the neck, rays from the centre run
+    /// nearly along the skin, so a shell a millimetre out from it, its rows joined by straight
+    /// chords, is under the skin as such a ray reads it, by up to about 3.5 mm.
+    pub fn over_the_nape(mut self, margin: f64) -> Self {
+        let step_t = 180.0 / SCALP_TH as f64;
+        let step_p = 360.0 / SCALP_PH as f64;
+        for ti in 0..=SCALP_TH {
+            let below = ti as f64 * step_t - 90.0;
+            let x = ((below - 6.0) / 14.0).clamp(0.0, 1.0);
+            let w = x * x * (3.0 - 2.0 * x);
+            if w <= 0.0 {
+                continue;
+            }
+            for pi in 0..SCALP_PH {
+                let ph = pi as f64 * step_p;
+                let az = if ph > 180.0 { 360.0 - ph } else { ph };
+                let a = ((az - 30.0) / 25.0).clamp(0.0, 1.0);
+                let wa = a * a * (3.0 - 2.0 * a);
+                let k = ti * SCALP_PH + pi;
+                self.rho[k] += margin * w * wa;
+            }
+        }
+        self
+    }
+
+    /// Fills the empty (`NaN`) nodes of `rho` from their filled neighbours, ring by ring, and any
+    /// left with `1` (the ellipsoid).
+    fn fill_empty(rho: &mut [f64]) {
+        for _ in 0..(SCALP_TH + SCALP_PH) {
+            let prev = rho.to_vec();
+            let mut any_empty = false;
+            for ti in 0..=SCALP_TH {
+                for pi in 0..SCALP_PH {
+                    let k = ti * SCALP_PH + pi;
+                    if !prev[k].is_nan() {
+                        continue;
+                    }
+                    let (mut sum, mut cnt) = (0.0, 0usize);
+                    for (dt, dp) in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)] {
+                        let t2 = ti as i64 + dt;
+                        if !(0..=SCALP_TH as i64).contains(&t2) {
+                            continue;
+                        }
+                        let p2 = (pi as i64 + dp).rem_euclid(SCALP_PH as i64) as usize;
+                        let v = prev[t2 as usize * SCALP_PH + p2];
+                        if !v.is_nan() {
+                            sum += v;
+                            cnt += 1;
+                        }
+                    }
+                    if cnt > 0 {
+                        rho[k] = sum / cnt as f64;
+                    } else {
+                        any_empty = true;
+                    }
+                }
+            }
+            if !any_empty {
+                break;
+            }
+        }
+        for v in rho.iter_mut() {
+            if v.is_nan() {
+                *v = 1.0;
+            }
+        }
+    }
+
+    fn angles_of(u: D3) -> (f64, f64) {
+        let th = dmath::acos_f64(u[1].clamp(-1.0, 1.0)) * (180.0 / dmath::PI);
+        let mut ph = dmath::atan2_f64(u[0], u[2]) * (180.0 / dmath::PI);
+        if ph < 0.0 {
+            ph += 360.0;
+        }
+        (th, ph)
+    }
+
+    fn node_of(u: D3) -> (usize, usize) {
+        let (th, ph) = Self::angles_of(u);
+        let step_t = 180.0 / SCALP_TH as f64;
+        let step_p = 360.0 / SCALP_PH as f64;
+        let ti = ((th / step_t) + 0.5) as usize;
+        let pi = ((ph / step_p) + 0.5) as usize % SCALP_PH;
+        (ti.min(SCALP_TH), pi)
+    }
+
+    /// Normalised radius of the scalp along the unit normalised direction `u`.
+    pub fn rho(&self, u: D3) -> f64 {
+        let (th, ph) = Self::angles_of(u);
+        let ft = (th / (180.0 / SCALP_TH as f64)).clamp(0.0, SCALP_TH as f64);
+        let fp = ph / (360.0 / SCALP_PH as f64);
+        let t0 = (ft as usize).min(SCALP_TH - 1);
+        let wt = (ft - t0 as f64).clamp(0.0, 1.0);
+        let p0f = fp.max(0.0);
+        let p0 = (p0f as usize) % SCALP_PH;
+        let p1 = (p0 + 1) % SCALP_PH;
+        let wp = (p0f - dmath::trunc_f64(p0f)).clamp(0.0, 1.0);
+        let at = |t: usize, p: usize| self.rho[t * SCALP_PH + p];
+        let a = at(t0, p0) * (1.0 - wp) + at(t0, p1) * wp;
+        let b = at(t0 + 1, p0) * (1.0 - wp) + at(t0 + 1, p1) * wp;
+        a * (1.0 - wt) + b * wt
+    }
+}
+
+impl HumanAnchors {
+    fn rho_at(&self, u: D3) -> f64 {
+        self.scalp.as_ref().map_or(1.0, |f| f.rho(u))
+    }
+
+    /// Unit normalised direction of `p` about the skull ellipsoid, and `p`'s normalised radius.
+    fn q_dir(&self, p: D3) -> (D3, f64) {
+        let c = self.skull_center;
+        let r = self.skull_radii;
+        let q = [(p[0] - c[0]) / r[0], (p[1] - c[1]) / r[1], (p[2] - c[2]) / r[2]];
+        let l = norm(q);
+        if l > 1e-12 { (scale(q, 1.0 / l), l) } else { ([0.0, 1.0, 0.0], 0.0) }
+    }
+
+    /// The point `offset` metres out from the scalp along the normalised direction `u`.
+    fn scalp_point(&self, u: D3, offset: f64) -> D3 {
+        let c = self.skull_center;
+        let r = self.skull_radii;
+        let rho = self.rho_at(u);
+        let w = [r[0] * u[0], r[1] * u[1], r[2] * u[2]];
+        add(add(c, scale(w, rho)), scale(unit(w), offset))
+    }
+
+    /// Whether `p` lies inside the shell `offset` metres out from the scalp.
+    fn inside_scalp(&self, p: D3, offset: f64) -> bool {
+        let (u, l) = self.q_dir(p);
+        let s = self.scalp_point(u, offset);
+        let (_, ls) = self.q_dir(s);
+        l < ls
+    }
+
+    /// The head's outward direction at `p`: the skull ellipsoid's normal above its centre, turning
+    /// level below it, as round a column, so that hair hanging below the head faces out sideways.
+    fn mass_normal(&self, p: D3) -> D3 {
+        let c = self.skull_center;
+        let r = self.skull_radii;
+        let mut g = [(p[0] - c[0]) / (r[0] * r[0]), (p[1] - c[1]) / (r[1] * r[1]), (p[2] - c[2]) / (r[2] * r[2])];
+        if p[1] < c[1] {
+            let k = (1.0 - (c[1] - p[1]) / (0.8 * r[1])).clamp(0.0, 1.0);
+            g[1] *= k;
+        }
+        if norm(g) < 1e-9 {
+            return [0.0, 1.0, 0.0];
+        }
+        unit(g)
+    }
 }
 
 /// Creature anchor bundle extracted directly from a [`BodyPlanData`] + [`BuiltPlanBody`].
@@ -643,6 +1049,8 @@ impl HairAnchorSet {
         let pogonion = pt("head.chin.pogonion", [0.0, menton[1] + 0.012, sublabiale[2] + 0.004]);
         let gonion_l = pt("head.jaw.gonion_l", [head_rx * 0.72, menton[1] + 0.034, z_mid + 0.14 * head_rz]);
         let cheek_l = pt("head.cheek_l.apex", [head_rx * 0.78, subnasale[1] + 0.018, subnasale[2] - 0.018]);
+        let ear_top_l = pt("head.ear_l.top", [head_rx * 1.02, glabella[1] - 0.004, z_mid - 0.06 * head_rz]);
+        let ear_bottom_l = pt("head.ear_l.bottom", [ear_top_l[0], ear_top_l[1] - 0.062 * lm.face_scale, ear_top_l[2]]);
 
         HairAnchorSet::Human(Box::new(HumanAnchors {
             skull_center: [0.0, skull_cy, z_mid],
@@ -672,7 +1080,15 @@ impl HairAnchorSet {
             menton,
             gonion_l,
             cheek_l,
+            ear_top_l,
+            ear_bottom_l,
             face_scale: lm.face_scale.max(0.25),
+            head: Some(Arc::new(lm.clone())),
+            head_frame: [[0.0, skull_cy, z_mid], [head_rx, skull_ry, head_rz]],
+            scalp: None,
+            skin: None,
+            skin_outer: None,
+            outer: None,
         }))
     }
 
@@ -873,6 +1289,8 @@ impl HairAnchorSet {
                 ha.menton = tp(ha.menton);
                 ha.gonion_l = tp(ha.gonion_l);
                 ha.cheek_l = tp(ha.cheek_l);
+                ha.ear_top_l = tp(ha.ear_top_l);
+                ha.ear_bottom_l = tp(ha.ear_bottom_l);
                 ha.face_scale *= s_avg;
             }
             HairAnchorSet::Creature(ca) => {
@@ -964,7 +1382,15 @@ impl HairAnchorSet {
                 menton: [origin[0], origin[1] - r * 1.24, origin[2] + r * 0.86],
                 gonion_l: [origin[0] + r * 0.64, origin[1] - r * 0.88, origin[2] + r * 0.16],
                 cheek_l: [origin[0] + r * 0.68, origin[1] - r * 0.36, origin[2] + r * 0.86],
+                ear_top_l: [origin[0] + r * 0.90, origin[1] + r * 0.02, origin[2] - r * 0.05],
+                ear_bottom_l: [origin[0] + r * 0.88, origin[1] - r * 0.70, origin[2] - r * 0.05],
                 face_scale: s,
+                head: None,
+                head_frame: [origin, [r * 0.88, r * 1.08, r * 1.12]],
+                scalp: None,
+                skin: None,
+                skin_outer: None,
+                outer: None,
             }))
         }
     }
@@ -989,13 +1415,54 @@ impl CardTextureSpec {
     }
 }
 
-/// Returns `true` when `params` emits alpha-tested layered strand cards (all realistic human and
-/// creature styles; `false` for `HairStyle::AnimeLayered`, `HairMorph::Anime`, or explicit `cards: Some(false)`).
+/// Deterministic specification for baking the hair mass's own strand texture
+/// ([`texgraph::pilus_mass_texture`]): the texture of the [`PART_CAP`] volume of hair grown as
+/// one mass (crop, bob, shoulder and long), whose streaks run the hair's length; opaque in every
+/// texel (the mass's edges are its geometry). Its colours are the card texture's, so the mass
+/// and its cards share one tone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MassTextureSpec {
+    pub base_color: Rgba,
+    pub tip_color: Rgba,
+    pub size: u32,
+    pub seed: u64,
+    pub alpha_cutoff: f32,
+}
+
+impl MassTextureSpec {
+    /// Bakes the deterministic [`TextureSet`] via [`texgraph::pilus_mass_texture`].
+    pub fn bake(&self) -> TextureSet {
+        texgraph::pilus_mass_texture(self.base_color, self.tip_color, self.size, self.seed)
+    }
+}
+
+/// The mass texture's spec for `params` (hair grown as one mass), with the card texture's colours
+/// and seed, whether or not the style asks for cards.
+fn mass_texture_spec(params: &HairParams) -> Option<MassTextureSpec> {
+    if !grows_as_mass(params) {
+        return None;
+    }
+    let (base_color, tip_color) = card_colors(params);
+    Some(MassTextureSpec {
+        base_color,
+        tip_color,
+        size: texgraph::MASS_TEXTURE_SIZE,
+        seed: card_seed(params) ^ 0x6d61_7373_0000_0001,
+        alpha_cutoff: CARD_ALPHA_CUTOFF,
+    })
+}
+
+/// Returns `true` when `params` emits alpha-tested layered strand cards: by default the realistic
+/// human and creature styles but the scalp styles grown as one mass, crop, bob, shoulder-length
+/// and long (FORM_MEND 4, third ruling and the lead's ruling after it: their mass alone must read
+/// first; the cards come back as a few wisps, by `cards: Some(true)`); `false` for
+/// `HairStyle::AnimeLayered`, `HairMorph::Anime`, or explicit `cards: Some(false)`.
 pub const fn uses_cards(params: &HairParams) -> bool {
     if let Some(c) = params.cards {
         return c;
     }
-    !matches!(params.style, HairStyle::AnimeLayered) && !matches!(params.morph, HairMorph::Anime)
+    !matches!(params.style, HairStyle::AnimeLayered | HairStyle::ShortCrop | HairStyle::Bob | HairStyle::ShoulderLayered | HairStyle::LongLayered)
+        && !matches!(params.morph, HairMorph::Anime)
 }
 
 /// Selects the strand-card texture family for `params`.
@@ -1012,12 +1479,10 @@ pub const fn card_kind_for(params: &HairParams) -> CardKind {
     }
 }
 
-fn card_texture_spec(params: &HairParams) -> Option<CardTextureSpec> {
-    if !uses_cards(params) {
-        return None;
-    }
+/// The hair's colours at the root and the tip (sRGB) for its card and mass textures.
+fn card_colors(params: &HairParams) -> (Rgba, Rgba) {
     let base = melanin_srgb(params.eumelanin, params.pheomelanin, params.dye_tint);
-    let (base_color, tip_color) = if params.style == HairStyle::LionMane {
+    if params.style == HairStyle::LionMane {
         let warm_root = [
             (base[0] * 1.45 + 0.16).min(0.68),
             (base[1] * 1.32 + 0.10).min(0.46),
@@ -1031,13 +1496,25 @@ fn card_texture_spec(params: &HairParams) -> Option<CardTextureSpec> {
             [base[0], base[1], base[2], 1.0],
             [(base[0] * 1.08).clamp(0.0, 1.0), (base[1] * 1.07).clamp(0.0, 1.0), (base[2] * 1.05).clamp(0.0, 1.0), 1.0],
         )
-    };
+    }
+}
+
+/// The card texture's seed for `params` (the mass texture's is mixed from it).
+fn card_seed(params: &HairParams) -> u64 {
+    params.seed ^ ((params.style as u64 + 1).wrapping_mul(0x517C_C1B7_2722_0A95))
+}
+
+fn card_texture_spec(params: &HairParams) -> Option<CardTextureSpec> {
+    if !uses_cards(params) {
+        return None;
+    }
+    let (base_color, tip_color) = card_colors(params);
     Some(CardTextureSpec {
         kind: card_kind_for(params),
         base_color,
         tip_color,
         size: DEFAULT_CARD_TEXTURE_SIZE,
-        seed: params.seed ^ ((params.style as u64 + 1).wrapping_mul(0x517C_C1B7_2722_0A95)),
+        seed: card_seed(params),
         alpha_cutoff: CARD_ALPHA_CUTOFF,
     })
 }
@@ -1068,6 +1545,10 @@ pub struct BuiltHair {
     pub lod_meshes: [MeshData; 4],
     /// Strand-card texture bake spec when this build emitted [`PART_CARDS`]; `None` for anime/stylised builds.
     pub card_texture: Option<CardTextureSpec>,
+    /// The [`PART_CAP`] volume's own strand texture when the hair grows as one mass, with or
+    /// without cards (opaque, drawn two-sided: see
+    /// [`texgraph::pilus_mass_texture`]); `None` when the volume is drawn in its vertex colour.
+    pub mass_texture: Option<MassTextureSpec>,
 }
 
 impl BuiltHair {
@@ -1119,6 +1600,15 @@ impl BuiltHair {
             h.write_u64(ct.seed);
             h.write_f32(ct.alpha_cutoff + 0.0);
         }
+        if let Some(mt) = &self.mass_texture {
+            h.write_str("mass");
+            for c in mt.base_color.iter().chain(mt.tip_color.iter()) {
+                h.write_f32(c + 0.0);
+            }
+            h.write_u32(mt.size);
+            h.write_u64(mt.seed);
+            h.write_f32(mt.alpha_cutoff + 0.0);
+        }
         h.finish()
     }
 }
@@ -1131,6 +1621,8 @@ pub fn predict_triangles(params: &HairParams, lod: usize) -> usize {
 /// Builds a deterministic, landmark-anchored, watertight hair/fur asset across LOD0..3.
 pub fn build_hair(params: &HairParams, anchors: &HairAnchorSet) -> Result<BuiltHair, PilusError> {
     params.validate()?;
+    let with_scalp = with_scalp_field(anchors);
+    let anchors = with_scalp.as_ref().unwrap_or(anchors);
     let (bone_names, bone_parents, chain_bones, chain_host_parents) = build_bone_table(params, anchors);
 
     let mut lod_built = Vec::with_capacity(4);
@@ -1148,6 +1640,7 @@ pub fn build_hair(params: &HairParams, anchors: &HairAnchorSet) -> Result<BuiltH
     ];
     let (shape, uvs, tangents, joints, weights) = lod0_raw.into_shape_and_attrs();
     let card_texture = if lod_built[0].has_cards() { card_texture_spec(params) } else { None };
+    let mass_texture = mass_texture_spec(params);
 
     Ok(BuiltHair {
         style: params.style,
@@ -1162,7 +1655,53 @@ pub fn build_hair(params: &HairParams, anchors: &HairAnchorSet) -> Result<BuiltH
         chain_host_parents,
         lod_meshes,
         card_texture,
+        mass_texture,
     })
+}
+
+/// The anchors with their [`ScalpField`] read from the head they came from (`None` when there is
+/// no head to read, or the field is already there).
+fn with_scalp_field(anchors: &HairAnchorSet) -> Option<HairAnchorSet> {
+    let HairAnchorSet::Human(ha) = anchors else { return None };
+    if ha.scalp.is_some() {
+        return None;
+    }
+    let lm = ha.head.as_ref()?;
+    let head = crate::homo::caput::build(lm, 1);
+    let [c, r] = ha.head_frame;
+    let ears = ear_boxes(lm);
+    let field = ScalpField::from_points(&head.head.positions, c, r, &ears);
+    // 4.5 mm, as a fraction of the skull's mean radius.
+    let nape = 0.0045 * 3.0 / (r[0] + r[1] + r[2]);
+    let skin = ScalpField::from_mesh(&head.head.positions, &head.head.tris, c, r, &ears).over_the_nape(nape);
+    let with_ears = ScalpField::from_points(&head.head.positions, c, r, &[]);
+    let skin_outer = ScalpField::from_mesh(&head.head.positions, &head.head.tris, c, r, &[]).over_the_nape(nape);
+    let mut out = ha.clone();
+    out.scalp = Some(Arc::new(field));
+    out.skin = Some(Arc::new(skin));
+    out.skin_outer = Some(Arc::new(skin_outer));
+    out.outer = Some(Arc::new(with_ears));
+    Some(HairAnchorSet::Human(out))
+}
+
+/// Boxes (`[min, max]`) round both ears from their landmarks, lateral of where each ear leaves
+/// the head: the ears stand off the scalp, and the hair passes over or behind them, not over a
+/// scalp swollen to their rim.
+fn ear_boxes(lm: &HeadLandmarks) -> Vec<[[f64; 3]; 2]> {
+    let names = ["head.ear_l.top", "head.ear_l.bottom", "head.ear_l.front", "head.ear_l.back", "head.ear_l.rim"];
+    let pts: Vec<[f64; 3]> = names.iter().filter_map(|n| lm.pt(n)).collect();
+    if pts.len() != names.len() {
+        return Vec::new();
+    }
+    let m = 0.004 * lm.face_scale;
+    let lo_y = pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min) - m;
+    let hi_y = pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max) + m;
+    let lo_z = pts.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min) - m;
+    let hi_z = pts.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max) + m;
+    // Where the ear leaves the head: its front and back points lie on the attachment.
+    let root_x = pts[2][0].abs().min(pts[3][0].abs()).max(0.85 * lm.head_half[0]);
+    let far = 1.0;
+    vec![[[root_x, lo_y, lo_z], [far, hi_y, hi_z]], [[-far, lo_y, lo_z], [-root_x, hi_y, hi_z]]]
 }
 
 /// Builds a deterministic creature fur tuft / mane / plume from [`FurTuftParams`].
@@ -1407,6 +1946,8 @@ struct HairBuilder {
     tangents: Vec<[f32; 4]>,
     joints: Vec<[u8; 4]>,
     weights: Vec<[u8; 4]>,
+    /// Explicit vertex normals (cards shaded as one mass); `None` = from the faces.
+    normals: Vec<Option<V3>>,
     cap_tris: Vec<[u32; 3]>,
     card_tris: Vec<[u32; 3]>,
 }
@@ -1434,6 +1975,7 @@ impl HairBuilder {
             tangents: Vec::new(),
             joints: Vec::new(),
             weights: Vec::new(),
+            normals: Vec::new(),
             cap_tris: Vec::new(),
             card_tris: Vec::new(),
         }
@@ -1458,6 +2000,7 @@ impl HairBuilder {
         self.tangents.push([tf[0], tf[1], tf[2], tangent_w]);
         self.joints.push(skin.0);
         self.weights.push(skin.1);
+        self.normals.push(None);
         id
     }
 
@@ -1499,6 +2042,72 @@ impl HairBuilder {
             return;
         }
         let n_seg = n - 1;
+        let widths: Vec<f64> = (0..n)
+            .map(|k| {
+                let frac = k as f64 / n_seg as f64;
+                let taper = if frac < 0.25 {
+                    0.94 + 0.24 * frac
+                } else {
+                    (1.0 - ((frac - 0.25) / 0.75) * 0.35).max(0.58)
+                };
+                (base_width * taper).max(0.0012)
+            })
+            .collect();
+        self.push_card_rings(pts, normals, &widths, thickness, base_col, tip_col, skin, false);
+    }
+
+    /// [`Self::push_strand_card`] with the card's half-width given at each station, and each
+    /// station's vertices shaded with the head's outward direction `mass[k]` (FORM_MEND 4: one
+    /// mass, not card by card) when `mass` is given.
+    #[allow(clippy::too_many_arguments)]
+    fn push_mass_card(
+        &mut self,
+        pts: &[D3],
+        normals: &[D3],
+        widths: &[f64],
+        thickness: f64,
+        base_col: [f32; 3],
+        tip_col: [f32; 3],
+        skin: &[([u8; 4], [u8; 4])],
+        mass: &[D3],
+    ) {
+        let first = self.positions.len();
+        self.push_card_rings(pts, normals, widths, thickness, base_col, tip_col, skin, true);
+        let ring_verts = pts.len() * 6;
+        let last_m = mass.len().saturating_sub(1);
+        for (i, slot) in self.normals.iter_mut().enumerate().skip(first) {
+            let off = i - first;
+            let k = if off < ring_verts {
+                (off / 6).min(last_m)
+            } else if off == ring_verts {
+                0
+            } else {
+                last_m
+            };
+            if let Some(m) = mass.get(k) {
+                let u = unit(*m);
+                *slot = Some(canon([u[0] as f32, u[1] as f32, u[2] as f32]));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_card_rings(
+        &mut self,
+        pts: &[D3],
+        normals: &[D3],
+        widths: &[f64],
+        thickness: f64,
+        base_col: [f32; 3],
+        tip_col: [f32; 3],
+        skin: &[([u8; 4], [u8; 4])],
+        follow: bool,
+    ) {
+        let n = pts.len();
+        if n < 2 {
+            return;
+        }
+        let n_seg = n - 1;
         let mut tangs: Vec<D3> = Vec::with_capacity(n);
         for k in 0..n {
             let t = if k == 0 {
@@ -1525,6 +2134,11 @@ impl HairBuilder {
             let t_dir = tangs[k];
             let n_dir = if k == 0 {
                 prev_n
+            } else if follow {
+                // The card turns to face along `normals[k]` (the head's outward direction), not
+                // only as far as transport along the strand takes it.
+                let want = sub(normals[k.min(normals.len() - 1)], scale(t_dir, dot(normals[k.min(normals.len() - 1)], t_dir)));
+                if norm(want) > 1e-6 { unit(want) } else { Self::transport_normal(prev_t, prev_n, t_dir) }
             } else {
                 Self::transport_normal(prev_t, prev_n, t_dir)
             };
@@ -1533,12 +2147,7 @@ impl HairBuilder {
             // `+U` cross-strand axis: `cross(n_dir, b_dir) == -t_dir`, matching `hair_frag.spesh`.
             let b_dir = unit(cross(n_dir, t_dir));
 
-            let taper = if frac < 0.25 {
-                0.94 + 0.24 * frac
-            } else {
-                (1.0 - ((frac - 0.25) / 0.75) * 0.35).max(0.58)
-            };
-            let w_k = (base_width * taper).max(0.0012);
+            let w_k = widths[k.min(widths.len() - 1)];
             let h_k = (thickness * 0.5).max(0.00025);
             // Bevel inset `h_k / tan(60°)` makes all six longitudinal dihedral angles 60°.
             let bevel = (h_k * 0.577_350_269_189_625_7).min(w_k * 0.35);
@@ -1783,21 +2392,16 @@ impl HairBuilder {
         // Hairline polar cutoff angle (degrees from +Y vertex) as a smooth function of azimuth:
         // front forehead stops higher (~64 deg -> trichion), sides pass above ears (~88 deg),
         // back extends down to nape (~118 deg + drop_back).
-        let max_theta = |az_deg: f64| -> f64 {
-            let (_, ca) = dmath::sin_cos_deg(az_deg); // +1 front (+Z), -1 back (-Z)
-            let t_back = 0.5 * (1.0 - ca); // 0 front .. 1 back
-            (68.0 + (58.0 + drop_back * 24.0) * t_back).clamp(64.0, 144.0)
-        };
+        let max_theta = |az_deg: f64| -> f64 { hairline_theta(ha, az_deg, drop_back) };
 
+        // The shell follows the scalp's own surface (`ScalpField`), `offset` metres out from it.
         let sample_shell = |ring_frac: f64, az_deg: f64, offset: f64| -> (D3, D3) {
             let th = max_theta(az_deg) * ring_frac;
             let (st, ct) = dmath::sin_cos_deg(th);
             let (sa, ca) = dmath::sin_cos_deg(az_deg);
-            let p = [
-                c[0] + (rx + offset) * st * sa,
-                c[1] + (ry + offset) * ct,
-                c[2] + (rz + offset) * st * ca,
-            ];
+            let u = [st * sa, ct, st * ca];
+            let on = sub(ha.scalp_point(u, 0.0), c);
+            let p = add(add(c, scale(on, volume_scale)), scale(unit(on), offset));
             // MikkTSpace `+U` azimuth tangent (`w = +1`): `-cross(vn, tu)` points root-to-tip along `+V` meridian.
             let vn = unit([st * sa, ct, st * ca]);
             let t_flow = unit([rx * ct * sa, -ry * st, rz * ct * ca]);
@@ -1808,8 +2412,9 @@ impl HairBuilder {
         let r_out = clearance_m.max(0.0022);
         let r_in = (r_out - thickness_m.max(0.0018)).max(0.0005);
 
-        let top_out = self.push_vert([c[0], c[1] + ry + r_out, c[2]], col, [0.5, 0.0], [-1.0, 0.0, 0.0], j, w);
-        let top_in = self.push_vert([c[0], c[1] + ry + r_in, c[2]], col, [0.5, 0.0], [-1.0, 0.0, 0.0], j, w);
+        let top_r = (ha.scalp_point([0.0, 1.0, 0.0], 0.0)[1] - c[1]) * volume_scale;
+        let top_out = self.push_vert([c[0], c[1] + top_r + r_out, c[2]], col, [0.5, 0.0], [-1.0, 0.0, 0.0], j, w);
+        let top_in = self.push_vert([c[0], c[1] + top_r + r_in, c[2]], col, [0.5, 0.0], [-1.0, 0.0, 0.0], j, w);
 
         let mut out_rings: Vec<Vec<u32>> = Vec::with_capacity(nr);
         let mut in_rings: Vec<Vec<u32>> = Vec::with_capacity(nr);
@@ -1946,7 +2551,11 @@ impl HairBuilder {
         }
         let normals: Vec<V3> = norm_acc
             .into_iter()
-            .map(|n| {
+            .zip(&self.normals)
+            .map(|(n, explicit)| {
+                if let Some(e) = explicit {
+                    return *e;
+                }
                 let u = math3::normalize(n);
                 if math3::length(u) > 0.5 { canon(u) } else { [0.0, 1.0, 0.0] }
             })
@@ -2078,6 +2687,257 @@ fn jitter_color(base: [f32; 3], rng: &mut SplitMix) -> ([f32; 3], [f32; 3]) {
     (c0, c1)
 }
 
+/// The scalp cap's hairline: its polar angle (degrees from the skull's `+Y` pole, in the skull
+/// ellipsoid's normalised space) at azimuth `az_deg` (0 = front, `+Z`, 90 = the left side), read
+/// from the landmarks: through the trichion in front, the temple, just above the top of the ear at
+/// the side, and down towards the nape behind, as far as `drop_back` says (1 = the nape itself).
+fn hairline_theta(ha: &HumanAnchors, az_deg: f64, drop_back: f64) -> f64 {
+    let polar = |p: D3| -> (f64, f64) {
+        let (u, _) = ha.q_dir(p);
+        let (th, ph) = ScalpField::angles_of(u);
+        (th, if ph > 180.0 { 360.0 - ph } else { ph })
+    };
+    let (th_front, _) = polar(ha.trichion);
+    let (th_temple, az_temple) = polar(ha.temple_l);
+    let (th_ear, az_ear) = polar(ha.ear_top_l);
+    // The nape's hairline: on the back of the head at about the height of the ear's lobe, not as
+    // low as the neck's nape landmark.
+    let y_nape = ha.ear_bottom_l[1].max(ha.nape[1]);
+    let (th_nape, _) = polar([ha.skull_center[0], y_nape, ha.skull_center[2] - ha.skull_radii[2]]);
+    let th_ear = th_ear - 3.0;
+    let th_back = th_ear + (th_nape - th_ear) * (0.55 + 0.6 * drop_back).min(1.0);
+    let mut a = az_deg.rem_euclid(360.0);
+    if a > 180.0 {
+        a = 360.0 - a;
+    }
+    let keys = [
+        (0.0, th_front),
+        (az_temple.clamp(15.0, 70.0), th_temple.max(th_front)),
+        (az_ear.clamp(75.0, 110.0), th_ear),
+        (140.0, 0.35 * th_ear + 0.65 * th_back),
+        (160.0, th_back),
+        (180.0, th_back),
+    ];
+    let mut th = th_back;
+    for w in keys.windows(2) {
+        let ((a0, t0), (a1, t1)) = (w[0], w[1]);
+        if a <= a1 {
+            let f = ((a - a0) / (a1 - a0).max(1e-6)).clamp(0.0, 1.0);
+            let f = f * f * (3.0 - 2.0 * f);
+            th = t0 + (t1 - t0) * f;
+            break;
+        }
+    }
+    th.clamp(40.0, 165.0)
+}
+
+/// Scalp styles grown as one mass over the scalp (FORM_MEND 4): crop, bob, shoulder and long.
+const fn grows_as_mass(params: &HairParams) -> bool {
+    matches!(params.style, HairStyle::ShortCrop | HairStyle::Bob | HairStyle::ShoulderLayered | HairStyle::LongLayered)
+        && !matches!(params.morph, HairMorph::Anime)
+}
+
+/// Where no strand may go: the face below the brows (between the outer eye corners), and for a
+/// cut style the plane its ends are cut at.
+#[derive(Clone)]
+struct FaceGuard {
+    center_x: f64,
+    col_x: f64,
+    floor_y: f64,
+    chin_y: f64,
+    front_z: f64,
+    cut_y: Option<f64>,
+    shoulder_y: f64,
+    /// The guard's arch over the forehead for a parted style (FORM_MEND 4: the frame of the face
+    /// is an arch with its top at the part's front end), as `(height, exponent)`: the arch's top
+    /// stands `height` metres above the floor on the guard's middle, and at the fraction `t` of
+    /// that height above the floor the guard holds `half_width * cos(90 deg * t^exponent)` either
+    /// side of its middle: its side's own width at the floor (met upright, so no corner at the
+    /// brows), nothing at the top, where the two front strands leave the part outward and down at
+    /// the arch's own angle. A strand coming down inside it is carried out along it. `(0, _)`: a
+    /// square corner at the floor and nothing above it.
+    round: (f64, f64),
+}
+
+impl FaceGuard {
+    fn in_face_within(&self, q: D3, half_width: f64) -> bool {
+        q[2] > self.front_z && (q[0] - self.center_x).abs() < half_width && q[1] < self.floor_y && q[1] > self.chin_y
+    }
+
+    /// The half-width the guard holds at the height `y`, for a strand whose card is `half_width`
+    /// wide: its side under the floor, and over the floor its arch (none above it).
+    fn side_at(&self, y: f64, half_width: f64) -> Option<f64> {
+        let (h, a) = self.round;
+        if y < self.floor_y {
+            return Some(half_width);
+        }
+        if h <= 0.0 || y >= self.floor_y + h {
+            return None;
+        }
+        let t = (y - self.floor_y) / h;
+        let ta = if t > 0.0 { dmath::exp_f64(a * dmath::ln_f64(t)) } else { 0.0 };
+        let (_, c) = dmath::sin_cos_deg(90.0 * ta);
+        Some(half_width * c.max(0.0))
+    }
+
+    /// The arch's `(height, exponent)` ([`Self::round`]) whose top is at the height `top` and
+    /// which lies `drop` metres under it `across` metres either side of the middle, for a strand
+    /// whose card is `half_width` wide; and the angle (degrees below level) at which it leaves its
+    /// top. `None` when no such arch rises from the floor.
+    fn arch(&self, top: f64, across: f64, drop: f64, half_width: f64) -> Option<((f64, f64), f64)> {
+        let h = top - self.floor_y;
+        if h <= drop || across >= half_width || across <= 0.0 {
+            return None;
+        }
+        // cos(90 t^a) = across / half_width at t = 1 - drop / h.
+        let ta = dmath::acos_f64(across / half_width) / (0.5 * dmath::PI);
+        let a = dmath::ln_f64(ta) / dmath::ln_f64(1.0 - drop / h);
+        if !(a.is_finite() && a > 0.0) {
+            return None;
+        }
+        // At the top, x falls by half_width * 90 deg (in radians) * a per unit of t.
+        let tilt = dmath::atan2_f64(h, half_width * 0.5 * dmath::PI * a) * (180.0 / dmath::PI);
+        Some(((h, a), tilt))
+    }
+}
+
+/// Grows one strand over the scalp from `p0` along `flow`: on the scalp (`offset` metres out)
+/// while the head is beneath it, bending under its own weight as `bend(t)` says at the fraction `t` of its length (metres
+/// over which gravity turns it), hanging free where the head falls away beneath it, kept out of
+/// the face (pushed out sideways when it comes down the side of the face, stopped above the brows
+/// when it comes down over the forehead) and stopped at the style's cut. `offset(t)` is how far
+/// out from the scalp it lies at the fraction `t` of its length, about to step to `q`. Returns a
+/// fine polyline.
+#[allow(clippy::too_many_arguments)]
+fn grow_strand(ha: &HumanAnchors, guard: &FaceGuard, p0: D3, flow: D3, length: f64, offset: &dyn Fn(f64, D3) -> f64, bend: &dyn Fn(f64) -> f64, wave: (f64, f64, f64), half_w: f64, cling: bool) -> Vec<D3> {
+    const STEPS: usize = 64;
+    let ds = length / STEPS as f64;
+    let g = [0.0, -1.0, 0.0];
+    let mut p = p0;
+    let mut dir = flow;
+    let mut out = Vec::with_capacity(STEPS + 1);
+    out.push(p0);
+    let (amp, cycles, phase) = wave;
+    let side = unit(cross(flow, ellipsoid_normal(ha, p0)));
+    // A strand coming down the side of the face keeps its whole card outside the face.
+    let edge = guard.col_x + half_w;
+    let from_side = |p: D3| (p[0] - guard.center_x).abs() >= 0.55 * guard.col_x;
+    for step in 1..=STEPS {
+        let t = step as f64 / STEPS as f64;
+        let n = ellipsoid_normal(ha, p);
+        // Short hair clings to the head all round; longer hair only where the head is beneath it.
+        let on_head = cling || n[1] > -0.05;
+        // On the head the strand bends under its weight as its style says; where the head falls
+        // away beneath it, it hangs, turning straight down within a few centimetres.
+        let turn = if on_head { bend(t) } else { bend(t).min(0.025) };
+        dir = unit(add(dir, scale(g, ds / turn.max(1e-3))));
+        if on_head {
+            // Gravity holds the strand on the head: it may not leave the surface outwards.
+            let out_c = dot(dir, n).max(0.0);
+            dir = unit(sub(dir, scale(n, out_c)));
+        }
+        let mut q = add(p, scale(dir, ds));
+        if amp > 0.0 {
+            let (s1, _) = dmath::sin_cos_deg(phase + 360.0 * cycles * t);
+            let (s0, _) = dmath::sin_cos_deg(phase + 360.0 * cycles * (t - 1.0 / STEPS as f64));
+            q = add(q, scale(side, amp * (s1 - s0) * t.min(1.0)));
+        }
+        if q[1] < guard.shoulder_y {
+            // Over the shoulders: the hair slides back and a little out.
+            let over = guard.shoulder_y - q[1];
+            let k = over / (over + 0.03);
+            q[2] -= ds * 0.45 * k;
+            q[0] += (q[0] - guard.center_x).signum() * ds * 0.15 * k;
+        }
+        if guard.cut_y.is_some_and(|c| q[1] < c) {
+            break;
+        }
+        let off = offset(t, q);
+        if on_head || ha.inside_scalp(q, off) {
+            q = ha.scalp_point(ha.q_dir(q).0, off);
+        }
+        if guard.in_face_within(q, edge) {
+            if from_side(p) || guard.round.0 > 0.0 {
+                q[0] = guard.center_x + (p[0] - guard.center_x).signum() * edge;
+            } else {
+                break;
+            }
+        } else if q[2] > guard.front_z && q[1] >= guard.floor_y && (from_side(p) || guard.round.0 > 0.0) {
+            // Over the brows, the guard's rounded shoulder: carried out along it, round the head's
+            // upright axis (keeping its height), and laid on the head again.
+            for _ in 0..2 {
+                let Some(side) = guard.side_at(q[1], edge) else { break };
+                let dx = q[0] - guard.center_x;
+                if dx.abs() >= side {
+                    break;
+                }
+                let c = ha.skull_center;
+                let (cx, cz) = (q[0] - c[0], q[2] - c[2]);
+                let r = (cx * cx + cz * cz).sqrt();
+                let tx = guard.center_x + dx.signum() * side - c[0];
+                q[0] = c[0] + tx;
+                if tx.abs() < r && cz > 0.0 {
+                    q[2] = c[2] + (r * r - tx * tx).sqrt();
+                }
+                let off_q = offset(t, q);
+                if on_head || ha.inside_scalp(q, off_q) {
+                    q = ha.scalp_point(ha.q_dir(q).0, off_q);
+                }
+            }
+        }
+        if norm(sub(q, p)) < 1e-6 {
+            break;
+        }
+        dir = unit(sub(q, p));
+        p = q;
+        out.push(p);
+    }
+    out
+}
+
+/// The skull ellipsoid's outward normal at `p`.
+fn ellipsoid_normal(ha: &HumanAnchors, p: D3) -> D3 {
+    let c = ha.skull_center;
+    let r = ha.skull_radii;
+    unit([(p[0] - c[0]) / (r[0] * r[0]), (p[1] - c[1]) / (r[1] * r[1]), (p[2] - c[2]) / (r[2] * r[2])])
+}
+
+/// `n + 1` points along `poly`, the `k`-th at the fraction `at(k / n)` of its arc length (`at`
+/// rising from 0 to 1; the identity for equal arc lengths).
+fn resample_at(poly: &[D3], n: usize, at: impl Fn(f64) -> f64) -> Vec<D3> {
+    let mut acc = Vec::with_capacity(poly.len());
+    let mut total = 0.0;
+    acc.push(0.0);
+    for w in poly.windows(2) {
+        total += norm(sub(w[1], w[0]));
+        acc.push(total);
+    }
+    let mut out = Vec::with_capacity(n + 1);
+    let mut j = 0usize;
+    for k in 0..=n {
+        let target = total * at(k as f64 / n as f64);
+        while j + 2 < acc.len() && acc[j + 1] < target {
+            j += 1;
+        }
+        let span = (acc[j + 1] - acc[j]).max(1e-12);
+        let f = ((target - acc[j]) / span).clamp(0.0, 1.0);
+        out.push(lerp3(poly[j], poly[j + 1], f));
+    }
+    out
+}
+
+fn poly_length(poly: &[D3]) -> f64 {
+    poly.windows(2).map(|w| norm(sub(w[1], w[0]))).sum()
+}
+
+/// A card's root and tip colour: the hair's colour within ±1.5% (a card is never a patch of its own).
+fn soft_jitter(base: [f32; 3], rng: &mut SplitMix) -> ([f32; 3], [f32; 3]) {
+    let dj = rng.range(-0.015, 0.015) as f32;
+    let c0 = [0, 1, 2].map(|k| (base[k] * (1.0 + dj)).clamp(0.0, 1.0));
+    let c1 = [0, 1, 2].map(|k| (c0[k] * 1.05).clamp(0.0, 1.0));
+    (c0, c1)
+}
+
 /// Pushes a lock point outside the human skull ellipsoid by at least `clearance` metres so locks
 /// drape cleanly over the cranium and never clip inside the head.
 fn clear_skull(p: D3, ha: &HumanAnchors, clearance: f64) -> D3 {
@@ -2172,6 +3032,12 @@ fn build_human_scalp(
     };
 
     let use_cards = uses_cards(params);
+
+    // Crop, bob, shoulder and long hair: a solid volume with cards laid on it, at every level.
+    if grows_as_mass(params) {
+        massa::build(b, params, ha, lod, budget, base_col, head_b, bone_names, chain_bones, rng);
+        return;
+    }
 
     // LOD3: compact watertight sculpted helmet/silhouette volume (<= 220 tris).
     if lod >= 3 {
@@ -2282,7 +3148,7 @@ fn build_human_scalp(
     let cap_clear = match params.style {
         HairStyle::CurlyAfro => 0.0045 * s,
         HairStyle::Ponytail | HairStyle::Bun | HairStyle::ShortCrop => 0.0055 * s,
-        _ => 0.0032 * s,
+        _ => 0.0040 * s,
     };
     let cap_drop = match params.style {
         HairStyle::CurlyAfro => 0.78,
