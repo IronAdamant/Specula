@@ -19,12 +19,22 @@ use specula_gltf::{GlbCodec, GltfCodec};
 use specula_interchange::register_interchange_codecs;
 
 pub use geom::{JointOverride, PoseSpec};
+pub use passes::camera_framing::{frame_target_camera, ray_bundle_occlusion, FramedCamera};
+pub use passes::contour_sight::{evaluate_contours, ContourReport};
 pub use passes::diagnostic_board::{render_diagnostic_board, DiagnosticOptions, RealtimeFrame};
 pub use passes::diagnostic_caliper::{CaliperEntry, CaliperReport, HeatmapField};
 pub use passes::diagnostic_slice::{SliceData, SliceLayer, SlicePlane, SliceSegment};
 pub use passes::optical_audit::{
     audit_portrait_frame, audit_projected_portrait, audit_realtime_frame, check_camera_visibility,
     OpticalAuditReport,
+};
+pub use passes::regression_diff::{
+    default_human_rules, diff_calipers, MetricRule, RegressionAlert, RegressionReport,
+};
+pub use passes::seam_audit::{audit_character_seams, audit_part_pair, SeamPairReport};
+pub use passes::semantic_optical::{
+    audit_semantic_optical, classify_semantic_submesh, SemanticClass, SemanticOpticalReport,
+    SubmeshOpticalStats,
 };
 pub use raster::{Camera, Canvas, Projection, Rgba8, TURNAROUND_VIEWS};
 pub use turnaround::{

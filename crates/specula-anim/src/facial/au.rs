@@ -629,18 +629,18 @@ impl FaceBones {
         let (m25, m26, m27) = (st.mean(Au::Au25), st.mean(Au::Au26), st.mean(Au::Au27));
         if self.lip_up.is_some() {
             // Angry Shouting Man sheet: 5.0 mm taut upper-lip retraction hugging the maxillary
-            // dental arch so the full ~11 mm upper tooth row is cleanly exposed without beak pinch.
+            // dental arch so the full ~11 mm upper tooth row is cleanly exposed without hitting the nostrils.
             let taut = (0.55 * m10 + 0.30 * m20 + 0.25 * m27).clamp(0.0, 1.0);
             push_scaled(
                 out,
                 self.lip_up,
                 [
                     0.0,
-                    (0.0095 * m10 + 0.0018 * m9 + 0.0026 * m25 + 0.0016 * m27 - 0.0014 * m24 - 0.0010 * m23) * m,
-                    (0.0042 * m18 + 0.0046 * m22 - 0.0052 * m10 - 0.0026 * m20 - 0.0022 * m27 - 0.0020 * m24 - 0.0012 * m23) * m,
+                    (0.0078 * m10 + 0.0016 * m9 + 0.0022 * m25 + 0.0012 * m27 - 0.0014 * m24 - 0.0010 * m23) * m,
+                    (0.0042 * m18 + 0.0046 * m22 - 0.0048 * m10 - 0.0024 * m20 - 0.0020 * m27 - 0.0020 * m24 - 0.0012 * m23) * m,
                 ],
-                [-6.5 * m22 - 3.0 * m10 - 1.5 * m27 + 4.0 * m24, 0.0, 0.0],
-                [1.0 + 0.03 * m20, 1.0 - 0.12 * m10, 1.0 - 0.14 * taut],
+                [-6.5 * m22 - 2.5 * m10 - 1.2 * m27 + 4.0 * m24, 0.0, 0.0],
+                [1.0 + 0.03 * m20, 1.0 - 0.10 * m10, 1.0 - 0.14 * taut],
             );
         }
         if self.lip_lo.is_some() {
@@ -650,10 +650,10 @@ impl FaceBones {
                 self.lip_lo,
                 [
                     0.0,
-                    (-0.0138 * m16 + 0.0026 * m17 - 0.0042 * m25 - 0.0018 * m27 + 0.0016 * m24 + 0.0010 * m23) * m,
-                    (0.0042 * m18 + 0.0046 * m22 + 0.0016 * m17 - 0.0056 * m16 - 0.0026 * m20 - 0.0024 * m27 - 0.0018 * m24 - 0.0010 * m23) * m,
+                    (-0.0145 * m16 + 0.0026 * m17 - 0.0042 * m25 - 0.0020 * m27 + 0.0016 * m24 + 0.0010 * m23) * m,
+                    (0.0042 * m18 + 0.0046 * m22 + 0.0016 * m17 - 0.0052 * m16 - 0.0024 * m20 - 0.0022 * m27 - 0.0018 * m24 - 0.0010 * m23) * m,
                 ],
-                [4.0 * m16 + 6.5 * m22 + 1.5 * m27 - 5.0 * m17, 0.0, 0.0],
+                [4.5 * m16 + 6.5 * m22 + 1.5 * m27 - 5.0 * m17, 0.0, 0.0],
                 [1.0 + 0.03 * m20, 1.0 - 0.12 * m16, 1.0 - 0.14 * taut],
             );
         }
@@ -661,14 +661,14 @@ impl FaceBones {
             push(out, self.chin, [0.0, 0.0042 * m17 * m, 0.0018 * m17 * m], [0.0; 3]);
         }
         if self.tongue.is_some() && (m26 + m27) > 0.05 {
-            // Counter-pitch against jaw opening so the tongue rests horizontally on the oral floor
-            // right behind the mandibular incisors instead of tilting down into the throat!
+            // Gentle counter-pitch keeping the tongue resting low behind the lower incisors so the
+            // gleaming mandibular tooth row stays completely unobstructed in shouts!
             let open = (0.55 * m26 + 0.85 * m27).clamp(0.0, 1.0);
             push(
                 out,
                 self.tongue,
-                [0.0, 0.0022 * open * m, 0.0020 * open * m],
-                [-20.0 * open, 0.0, 0.0],
+                [0.0, -0.0012 * open * m, -0.0018 * open * m],
+                [-10.0 * open, 0.0, 0.0],
             );
         }
 

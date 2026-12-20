@@ -63,7 +63,7 @@ pub struct CaliperEntry {
 }
 
 /// Complete numerical evaluation returned alongside the diagnostic sight board PNG.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct CaliperReport {
     pub field_title: String,
     pub field_unit: String,

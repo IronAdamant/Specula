@@ -3597,12 +3597,12 @@ fn build_human_brows(
         // Seat brows cleanly ON TOP of the post-subdivision sculpted supraorbital brow ridge so
         // 100% of the continuous 52 mm arched eyebrow stays unobstructed with zero skin poke-through.
         let x_in = (0.0102 * s).max(ha.brow_in_l[0] * 0.94);
-        let x_out = (x_in + 0.0415 * s).min(ha.brow_out_l[0] + 0.0010 * s);
-        let z_in = ha.brow_in_l[2] + 0.0024 * s;
-        let z_out = ha.brow_out_l[2] + 0.0030 * s;
+        let x_out = (x_in + 0.0415 * s).min(ha.brow_out_l[0] + 0.0038 * s);
+        let z_in = ha.brow_in_l[2] + 0.0064 * s;
+        let z_out = ha.brow_out_l[2] + 0.0074 * s;
         let p_in = [x_in * side, ha.brow_in_l[1] - 0.0014 * s, z_in];
-        let p_pk = [ha.brow_peak_l[0] * side, ha.brow_peak_l[1] + 0.0002 * s, ha.brow_peak_l[2] + 0.0044 * s];
-        let p_out = [x_out * side, ha.brow_out_l[1] - 0.0026 * s, z_out];
+        let p_pk = [(ha.brow_peak_l[0] + 0.0016 * s) * side, ha.brow_peak_l[1] + 0.0002 * s, ha.brow_peak_l[2] + 0.0078 * s];
+        let p_out = [(x_out + 0.0028 * s) * side, ha.brow_out_l[1] - 0.0026 * s, z_out];
 
         let eval_brow = |t: f64| -> D3 {
             let u = 1.0 - t;

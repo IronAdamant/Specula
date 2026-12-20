@@ -2,6 +2,8 @@
 //! `xray_clearance`, `symmetry_diff`, `topo_texel`, `socket_sweep`, `distance_strip`, and the
 //! FEM-style unified 4-panel `diagnostic_board` with exact millimeter calipers & plane slices).
 
+pub mod camera_framing;
+pub mod contour_sight;
 pub mod diagnostic_anatomy3d;
 pub mod diagnostic_anthro;
 pub mod diagnostic_board;
@@ -11,6 +13,9 @@ pub mod distance_strip;
 pub mod optical_audit;
 pub mod pose_strain;
 pub mod region_id;
+pub mod regression_diff;
+pub mod seam_audit;
+pub mod semantic_optical;
 pub mod silhouette_diff;
 pub mod socket_sweep;
 pub mod symmetry_diff;

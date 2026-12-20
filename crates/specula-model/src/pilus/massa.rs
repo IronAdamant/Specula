@@ -214,14 +214,14 @@ fn hairline(ha: &HumanAnchors, ph: f64, drop: f64, phase: f64, crop: bool, prof:
         let az_e = az_e.clamp(75.0, 110.0);
         let (th_lobe, _) = polar(ha.ear_bottom_l);
         // The temporal peak & sideburn (matches Left/Right Profile reference sheets):
-        // sweeps forward into a crisp pre-auricular temple point and descends down to 82% of
+        // sweeps forward into a crisp pre-auricular temple point and descends down to 85% of
         // ear height right in front of the ear, closing the bare shaved temple gap seamlessly.
-        let th_sb = th_e + 0.82 * (th_lobe - th_e);
-        let w_sb = bump((x_abs - (az_e - 12.5)) / 13.5);
-        let th_tp = th_e + 0.34 * (th_lobe - th_e);
-        let w_tp = bump((x_abs - (az_e - 23.0)) / 12.0);
+        let th_sb = th_e + 0.85 * (th_lobe - th_e);
+        let w_sb = bump((x_abs - (az_e - 15.0)) / 16.0);
+        let th_tp = th_e + 0.56 * (th_lobe - th_e);
+        let w_tp = bump((x_abs - (az_e - 26.0)) / 15.0);
         th += (th_sb - th).max(0.0) * w_sb;
-        th += (th_tp - th).max(0.0) * w_tp * 0.72;
+        th += (th_tp - th).max(0.0) * w_tp * 0.86;
         // Behind the ear: down close behind it, then across the nape.
         if x_abs > az_e {
             let over = hairline_theta(ha, az_e, drop);

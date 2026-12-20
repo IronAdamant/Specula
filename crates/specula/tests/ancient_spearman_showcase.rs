@@ -786,21 +786,32 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
     // =========================================================================
     // SHEET 2: 6-Panel Close-Up 41-Bone FACS Expression + Jaw-Tracked Beard Test
     // =========================================================================
+    // Move the action warrior & spear aside and spawn a clean standing portrait actor at origin
+    // (zero idle sway or spear-grip torso twist) so Vulkan portraits align to the exact sub-pixel
+    // with `specula-sight` Pillar 1 (`audit_semantic_optical`).
     eng.setup_ancient_studio(0.2);
-    eng.ok(
-        "world_set",
-        Json::obj([
-            ("id", Json::from(man_id)),
-            ("anim", Json::obj([("clip", Json::from("idle")), ("speed", Json::from(0.0))])),
-        ]),
-    );
+    eng.ok("world_set", Json::obj([("id", Json::from(man_id)), ("position", v3([25.0, 0.0, 0.0]))]));
+    eng.ok("world_set", Json::obj([("id", Json::from(spear_id)), ("position", v3([25.0, 0.0, 0.0]))]));
+    let portrait_id = eng
+        .ok(
+            "world_spawn",
+            Json::obj([
+                ("name", Json::from("ancient_spearman_portrait")),
+                ("shape", Json::from("model")),
+                ("recipe", Json::from("recipes/ancient_spearman.json")),
+                ("position", v3([0.0, 0.0, 0.0])),
+            ]),
+        )
+        .get("id")
+        .and_then(Json::as_u64)
+        .expect("portrait id");
     let mut expr_tiles = Vec::new();
     let expressions: [(&str, Json); 6] = [
-        ("FOCUSED / STOIC (SHEET 13)", Json::obj([("id", Json::from(man_id)), ("preset", Json::from("focused")), ("intensity", Json::from(0.85))])),
+        ("FOCUSED / STOIC (SHEET 13)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("focused")), ("intensity", Json::from(0.85))])),
         (
             "SHOUTING RAGE (TEETH + JAW, SHEET 11)",
             Json::obj([
-                ("id", Json::from(man_id)),
+                ("id", Json::from(portrait_id)),
                 ("preset", Json::from("angry")),
                 ("intensity", Json::from(1.0)),
                 ("au_overrides", Json::obj([
@@ -816,16 +827,17 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
                 ])),
             ]),
         ),
-        ("DUCHENNE SMILE (TEETH + AU6, SHEET 10)", Json::obj([("id", Json::from(man_id)), ("preset", Json::from("happy")), ("intensity", Json::from(1.0)), ("veracity", Json::from("sincere"))])),
-        ("DECEPTIVE SMILE + ANGRY LEAK", Json::obj([("id", Json::from(man_id)), ("preset", Json::from("polite_smile")), ("intensity", Json::from(0.80)), ("veracity", Json::from("deceptive")), ("concealed_emotion", Json::from("angry")), ("tell_intensity", Json::from(0.95))])),
-        ("WIDE-EYED SURPRISE (SHEET 10)", Json::obj([("id", Json::from(man_id)), ("preset", Json::from("surprised")), ("intensity", Json::from(0.85))])),
-        ("CONTEMPT / SNEER (SHEET 11)", Json::obj([("id", Json::from(man_id)), ("preset", Json::from("contempt")), ("intensity", Json::from(1.0))])),
+        ("DUCHENNE SMILE (TEETH + AU6, SHEET 10)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("happy")), ("intensity", Json::from(1.0)), ("veracity", Json::from("sincere"))])),
+        ("DECEPTIVE SMILE + ANGRY LEAK", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("polite_smile")), ("intensity", Json::from(0.80)), ("veracity", Json::from("deceptive")), ("concealed_emotion", Json::from("angry")), ("tell_intensity", Json::from(0.95))])),
+        ("WIDE-EYED SURPRISE (SHEET 10)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("surprised")), ("intensity", Json::from(0.85))])),
+        ("CONTEMPT / SNEER (SHEET 11)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("contempt")), ("intensity", Json::from(1.0))])),
     ];
     for (lbl, args) in expressions {
         eng.ok("anim_expression", args);
-        let img = eng.render([0.14, 1.66, 0.62], [0.0, 1.62, 0.04], 24.0, 500, 480, Some(0.0));
+        let img = eng.render([0.14, 1.685, 0.65], [0.0, 1.645, 0.04], 25.0, 500, 480, Some(0.0));
         expr_tiles.push(Tile { label: lbl.into(), image: img });
     }
+    eng.ok("world_delete", Json::obj([("id", Json::from(portrait_id))]));
     save_contact_sheet(
         &out_dir.join("ancient_spearman_expressions.png"),
         "ANCIENT ERA 20YO SPEARMAN: 41-BONE FACS EXPRESSIONS + BROWS/LASHES + JAW-SKINNED BEARD",
@@ -838,9 +850,6 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
     // SHEET 2B: 4-Seed Hair & Beard Individuality Sheet (Fix 6: hairline type,
     //           temple asymmetry, whorl side/spin, clump variation, cheek beard)
     // =========================================================================
-    // Move warrior & spear out of studio origin so all 4 seeds share identical 3-point lighting.
-    eng.ok("world_set", Json::obj([("id", Json::from(man_id)), ("position", v3([25.0, 0.0, 0.0]))]));
-    eng.ok("world_set", Json::obj([("id", Json::from(spear_id)), ("position", v3([25.0, 0.0, 0.0]))]));
     let seed_set: [(u64, u64); 4] = [(17, 117), (42, 142), (103, 203), (289, 389)];
     let mut seed_front_tiles = Vec::new();
     let mut seed_back_tiles = Vec::new();
@@ -966,11 +975,12 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         },
         Tile {
             label: "CLAY GRIP :: PALMAR/RADIAL 3/4 (THUMB LOCK)".into(),
-            image: eng.render([-0.10, 1.16, 0.78], [-0.34, 1.07, 0.24], 26.0, 480, 520, Some(0.0)),
+            // Rotated `grip.handle` at `[-0.34, 0.0, 0.24]` with `rot=[10, 0, -5]` sits at `[-0.247, 1.060, 0.428]`.
+            image: eng.render([0.02, 1.14, 0.86], [-0.247, 1.060, 0.428], 22.0, 480, 520, Some(0.0)),
         },
         Tile {
             label: "CLAY GRIP :: DORSAL-RADIAL (KNUCKLES & NAILS)".into(),
-            image: eng.render([-0.58, 1.10, 0.64], [-0.34, 1.07, 0.24], 24.0, 480, 520, Some(0.0)),
+            image: eng.render([-0.64, 1.15, 0.72], [-0.247, 1.060, 0.428], 22.0, 480, 520, Some(0.0)),
         },
     ];
     save_contact_sheet(
@@ -1026,9 +1036,11 @@ fn emit_diagnostic_boards(
     use specula_model::recipe::{build, BuildParams};
     use specula_model::style::Style;
     use specula_sight::{
-        audit_projected_portrait, audit_realtime_frame, check_camera_visibility,
-        render_diagnostic_board, DiagnosticOptions, HeatmapField, JointOverride, PoseSpec,
-        RealtimeFrame, SlicePlane,
+        audit_character_seams, audit_projected_portrait, audit_realtime_frame,
+        audit_semantic_optical, check_camera_visibility, default_human_rules, diff_calipers,
+        evaluate_contours, frame_target_camera, render_diagnostic_board, CaliperEntry,
+        CaliperReport, DiagnosticOptions, HeatmapField, JointOverride, PoseSpec, RealtimeFrame,
+        SlicePlane,
     };
     use std::collections::BTreeMap;
 
@@ -1371,43 +1383,68 @@ fn emit_diagnostic_boards(
         let (p, _, _) = specula_sight::geom::resolve_socket_world(&ir, s);
         lm_world.insert(s.name.clone(), p);
     }
-    let opt_neutral = audit_projected_portrait(
-        RealtimeFrame {
-            rgba: &neutral_realtime.rgba,
-            width: neutral_realtime.width,
-            height: neutral_realtime.height,
-            caption: "NEUTRAL PORTRAIT",
-        },
-        [0.18, 1.69, 0.76],
-        [0.0, 1.65, 0.03],
-        26.0,
-        &lm_world,
-    );
-    let opt_shout = audit_projected_portrait(
-        RealtimeFrame {
-            rgba: &shout_realtime.rgba,
-            width: shout_realtime.width,
-            height: shout_realtime.height,
-            caption: "SHOUT PORTRAIT",
-        },
-        [0.18, 1.69, 0.76],
-        [0.0, 1.65, 0.03],
-        26.0,
-        &lm_world,
-    );
+    // Exact expression-sheet Vulkan camera (`[0.14, 1.685, 0.65] -> [0.0, 1.645, 0.04], fov=25.0`).
+    let expr_eye = [0.14f32, 1.685, 0.65];
+    let expr_tgt = [0.0f32, 1.645, 0.04];
+    let expr_fov = 25.0f32;
+    let neutral_rt_frame = RealtimeFrame {
+        rgba: &neutral_realtime.rgba,
+        width: neutral_realtime.width,
+        height: neutral_realtime.height,
+        caption: "NEUTRAL PORTRAIT",
+    };
+    let shout_rt_frame = RealtimeFrame {
+        rgba: &shout_realtime.rgba,
+        width: shout_realtime.width,
+        height: shout_realtime.height,
+        caption: "SHOUT PORTRAIT",
+    };
+    let opt_neutral = audit_projected_portrait(neutral_rt_frame, expr_eye, expr_tgt, expr_fov, &lm_world);
+    let opt_shout = audit_projected_portrait(shout_rt_frame, expr_eye, expr_tgt, expr_fov, &lm_world);
     let opt_back = audit_realtime_frame(RealtimeFrame {
         rgba: &back_realtime.rgba,
         width: back_realtime.width,
         height: back_realtime.height,
         caption: "BACK 3/4",
     });
-    let clay_dorsal_occluded_pct = check_camera_visibility(
-        &ir,
-        &ir.geometry.positions,
-        [-0.58, 1.10, 0.64],
-        [-0.34, 1.07, 0.24],
-        0.045,
-    );
+
+    // === ALL 5 UNIVERSAL EYESIGHT PILLARS ===
+    let shout_posed_all = specula_sight::geom::skin_positions(&shout_ir, &shout_pose);
+    // Pillar 1: Exact pixel-aligned Semantic ID + Depth optical audit paired with Vulkan RGBA8.
+    let sem_neutral = audit_semantic_optical(&ir, &ir.geometry.positions, neutral_rt_frame, expr_eye, expr_tgt, expr_fov);
+    let sem_shout = audit_semantic_optical(&shout_ir, &shout_posed_all, shout_rt_frame, expr_eye, expr_tgt, expr_fov);
+    // Pillar 2: Universal Inter-Part Seam Clearance & Penetration Matrix.
+    let seams_rest: Vec<Json> = audit_character_seams(&ir, &ir.geometry.positions)
+        .into_iter()
+        .map(|s| s.to_json())
+        .collect();
+    let seams_shout: Vec<Json> = audit_character_seams(&shout_ir, &shout_posed_all)
+        .into_iter()
+        .map(|s| s.to_json())
+        .collect();
+    // Pillar 3: Live-Posed Camera Visibility & Auto-Framing Solver on rotated grip `[-0.247, 1.060, 0.428]`.
+    let grip_tgt = [-0.247f32, 1.060, 0.428];
+    let clay_dorsal_occluded_pct = check_camera_visibility(&ir, &ir.geometry.positions, [-0.64, 1.15, 0.72], grip_tgt, 0.045);
+    let clay_palmar_occluded_pct = check_camera_visibility(&ir, &ir.geometry.positions, [0.02, 1.14, 0.86], grip_tgt, 0.045);
+    let framed_dorsal = frame_target_camera(&ir, &ir.geometry.positions, grip_tgt, 0.085, [-0.75, 0.18, 0.62], 22.0, 0.52);
+    // Pillar 4: Multi-Angle 2D Silhouette Curvature & Inflection Sight (Head & Full Body).
+    let contour_head = evaluate_contours(&ir, &ir.geometry.positions, Some(head_box), 28);
+    let contour_body = evaluate_contours(&ir, &ir.geometry.positions, None, 36);
+    // Pillar 5: Automated Metric Regression Guard against `default_human_rules()`.
+    let mut rest_cal_report = CaliperReport::default();
+    if let Some(cobj) = rest_board.metrics.get("calipers_report").and_then(|r| r.get("calipers")).and_then(Json::as_object) {
+        for (k, v) in cobj {
+            if let Some(m) = v.get("measured_mm").and_then(Json::as_f64) {
+                rest_cal_report.calipers.push(CaliperEntry {
+                    name: k.clone(),
+                    measured_mm: m as f32,
+                    target_mm: None,
+                    delta_mm: None,
+                });
+            }
+        }
+    }
+    let reg_report = diff_calipers(None, &rest_cal_report, &default_human_rules());
 
     let anthro_dump = Json::obj([
         ("rest_calipers", rest_board.metrics),
@@ -1416,7 +1453,16 @@ fn emit_diagnostic_boards(
         ("optical_audit_neutral_portrait", opt_neutral.to_json()),
         ("optical_audit_shout_portrait", opt_shout.to_json()),
         ("optical_audit_back_view", opt_back.to_json()),
-        ("clay_dorsal_grip_occluded_pct", Json::from(((clay_dorsal_occluded_pct * 100.0).round() / 100.0) as f64)),
+        ("pillar1_semantic_optical_neutral", sem_neutral.to_json()),
+        ("pillar1_semantic_optical_shout", sem_shout.to_json()),
+        ("pillar2_seams_rest", Json::arr(seams_rest)),
+        ("pillar2_seams_shout", Json::arr(seams_shout)),
+        ("pillar3_clay_dorsal_grip_occluded_pct", Json::from(((clay_dorsal_occluded_pct * 100.0).round() / 100.0) as f64)),
+        ("pillar3_clay_palmar_grip_occluded_pct", Json::from(((clay_palmar_occluded_pct * 100.0).round() / 100.0) as f64)),
+        ("pillar3_framed_dorsal_camera", framed_dorsal.to_json()),
+        ("pillar4_contour_head", contour_head.to_json()),
+        ("pillar4_contour_body", contour_body.to_json()),
+        ("pillar5_regression_guard", reg_report.to_json()),
         ("max_mouth_opening_mm", Json::from(((max_mouth_opening_mm * 100.0).round() / 100.0) as f64)),
         ("grip_pad_flatten_mm", Json::from(((grip_pad_flatten_mm * 100.0).round() / 100.0) as f64)),
         ("jaw_open_chin_path", Json::arr(jaw_path_json)),

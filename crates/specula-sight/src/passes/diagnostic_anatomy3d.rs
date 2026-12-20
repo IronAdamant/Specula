@@ -129,16 +129,18 @@ fn extract_face_3d_planes(
     let ala = lm.get("head.nose.ala_l").or_else(|| lm.get("head.nose.wing_l")).copied();
 
     // 1. Orbital socket depth & brow overhang at matched pupil X (`|x - ec.x| <= 4.5 mm`, zero lateral curve lie).
+    //    Clamp roof band strictly to external anterior surface (`p[2] > ec[2] - 0.008`, `ec.y + 9..14 mm`)
+    //    so internal conjunctival fornix vertices behind the upper lid never inflate the socket depth.
     if let Some(ec) = eye_c {
         let mut brow_z = f32::NEG_INFINITY;
         let mut roof_z = f32::INFINITY;
         for (i, &p) in pos.iter().enumerate() {
             if layers[i] != SliceLayer::Primary { continue; }
-            if (p[0] - ec[0]).abs() <= 0.0045 && p[2] > ec[2] - 0.025 {
+            if (p[0] - ec[0]).abs() <= 0.0045 && p[2] > ec[2] - 0.008 {
                 if p[1] >= ec[1] + 0.015 && p[1] <= ec[1] + 0.024 {
                     brow_z = brow_z.max(p[2]);
                 }
-                if p[1] >= ec[1] + 0.0065 && p[1] <= ec[1] + 0.0125 {
+                if p[1] >= ec[1] + 0.009 && p[1] <= ec[1] + 0.014 {
                     roof_z = roof_z.min(p[2]);
                 }
             }

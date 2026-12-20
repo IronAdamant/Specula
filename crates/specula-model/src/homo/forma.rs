@@ -1972,14 +1972,19 @@ fn apply_expression_weights(
 
         // Additive full-rig midline head-parented bone: central upper lip (`lip_up`).
         // Flat-top canine-to-canine plateau (`|x| <= 0.60 * m_corner_x` full weight, fading cleanly
-        // to 0 at `0.94 * m_corner_x`) so the entire anterior upper lip lifts & flattens evenly
-        // over the maxillary incisors without peaking at x=0 or bleeding into the cheeks.
+        // to 0 at `0.94 * m_corner_x`) centered halfway between `m_upper` and `stomion` so BOTH the
+        // outer vermilion AND inner lip roll (`m_roll`) peel cleanly off the maxillary incisors.
         if full && w_head > 0.50 {
-            let d_lu = ellip_dist(p, m_upper, 0.036 * s, 0.013 * s, 0.020 * s);
+            let lu_c = [0.0, 0.5 * (m_upper[1] + stomion[1]), m_upper[2] - 0.002 * s];
+            let d_lu = ellip_dist(p, lu_c, 0.036 * s, 0.017 * s, 0.025 * s);
             let lu_y = smoothstep_f64(stomion[1] - 0.004 * s, stomion[1] - 0.0005 * s, p[1])
                 * (1.0 - smoothstep_f64(subnasale[1] - 0.001 * s, nose_tip[1], p[1]));
             let lu_x = 1.0 - smoothstep_f64(0.60 * m_corner_x, 0.94 * m_corner_x, p[0].abs());
-            let f_lu = 0.88 * quartic_falloff(d_lu) * lu_y * lu_x;
+            let inner_up_y = smoothstep_f64(stomion[1] - 0.002 * s, stomion[1] + 0.0005 * s, p[1])
+                * (1.0 - smoothstep_f64(m_upper[1] + 0.001 * s, subnasale[1] - 0.002 * s, p[1]));
+            let inner_up_z = smoothstep_f64(stomion[2] - 0.018 * s, stomion[2] - 0.009 * s, p[2]);
+            let f_lu = (0.90 * quartic_falloff(d_lu) * lu_y * lu_x)
+                .max(0.92 * inner_up_y * inner_up_z * lu_x);
             if f_lu > 1e-6 {
                 raw[BONE_LIP_UP as usize] += w_head * f_lu;
                 head_taken += f_lu;
@@ -2010,12 +2015,20 @@ fn apply_expression_weights(
 
         // Additive full-rig jaw-parented bones: `lip_lo`, `chin`, and `tongue` (inner lower oral floor).
         if full && w_jaw > 1e-6 {
-            let d_ll = ellip_dist(p, m_lower, 0.036 * s, 0.013 * s, 0.020 * s);
+            let ll_c = [0.0, 0.5 * (m_lower[1] + stomion[1]), m_lower[2] - 0.002 * s];
+            let d_ll = ellip_dist(p, ll_c, 0.036 * s, 0.017 * s, 0.025 * s);
             let ll_y = (1.0 - smoothstep_f64(stomion[1] + 0.0005 * s, stomion[1] + 0.004 * s, p[1]))
                 * smoothstep_f64(sublab[1] - 0.002 * s, m_lower[1] - 0.002 * s, p[1]);
             let ll_x = 1.0 - smoothstep_f64(0.60 * m_corner_x, 0.94 * m_corner_x, p[0].abs());
-            let ll_z = smoothstep_f64(stomion[2] - 0.010 * s, stomion[2] - 0.002 * s, p[2]);
-            let f_ll = if w_jaw > 0.50 { 0.88 * quartic_falloff(d_ll) * ll_y * ll_x * ll_z } else { 0.0 };
+            let ll_z = smoothstep_f64(stomion[2] - 0.018 * s, stomion[2] - 0.008 * s, p[2]);
+            let inner_lo_y = (1.0 - smoothstep_f64(stomion[1] - 0.0005 * s, stomion[1] + 0.002 * s, p[1]))
+                * smoothstep_f64(sublab[1] + 0.001 * s, m_lower[1] - 0.001 * s, p[1]);
+            let f_ll = if w_jaw > 0.50 {
+                (0.90 * quartic_falloff(d_ll) * ll_y * ll_x * ll_z)
+                    .max(0.92 * inner_lo_y * ll_z * ll_x)
+            } else {
+                0.0
+            };
 
             let d_ch = ellip_dist(p, pogonion, 0.024 * s, 0.018 * s, 0.024 * s);
             let ch_y = 1.0 - smoothstep_f64(sublab[1] - 0.001 * s, m_lower[1], p[1]);

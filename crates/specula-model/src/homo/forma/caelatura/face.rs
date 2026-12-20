@@ -176,6 +176,8 @@ fn sculpt_face_positions(
     };
     let brow_pk = pt("head.brow_l.peak").unwrap_or([0.5 * (ei[0] + eo[0]), eu[1] + 0.015 * lm.face_scale, glab[2]]);
     let zygo = pt("head.face.zygion_l").unwrap_or([cheek[0] + 0.022 * lm.face_scale, cheek[1] + 0.004 * lm.face_scale, cheek[2] - 0.024 * lm.face_scale]);
+    let trag = pt("head.face.tragion_l").unwrap_or([zygo[0] + 0.004 * lm.face_scale, el[1] - 0.006 * lm.face_scale, gon[2] - 0.004 * lm.face_scale]);
+    let z_temp_mid = 0.5 * (eo[2] + trag[2]);
     let s = lm.face_scale.max(0.5);
 
     let y_min = lm.neck_bottom_y + 0.010 * s;
@@ -206,10 +208,11 @@ fn sculpt_face_positions(
 
         let mut d = 0.0f64;
 
-        // 1. Male supraorbital brow ridge shelf (+4.8 mm overhang), recessed upper orbital roof
-        //    (-4.6 mm deep-set socket), glabellar keystone plane, crisp lateral temporal line
-        //    crest (+2.4 mm), and cleanly recessed temporal fossa (-3.8 mm).
-        if p[1] >= el[1] - 0.015 * s && p[1] <= glab[1] + 0.088 * s && p[2] > eo[2] - 0.058 * s {
+        // 1. Male supraorbital brow ridge shelf (+3.0 mm overhang), recessed upper orbital roof
+        //    (-4.2 mm deep-set socket), glabellar keystone plane, crisp lateral temporal line
+        //    crest (+2.6 mm at eo.z), and true 3D concave temporal fossa (-6.6 mm centered at
+        //    z_mid = 0.5*(eo.z + trag.z), swinging `temporal_fossa_recess_mm` positive +3..+5 mm).
+        if p[1] >= el[1] - 0.015 * s && p[1] <= glab[1] + 0.088 * s && p[2] > trag[2] - 0.022 * s {
             let above_lid = smoothstep_f64(eu[1] - 0.002 * s, eu[1] + 0.008 * s, p[1]);
             let brow_shelf = gauss2(ax, p[1], brow_pk[0] * 0.88, brow_pk[1] + 0.0005 * s, 0.026 * s, 0.0090 * s)
                 * front_n
@@ -224,9 +227,16 @@ fn sculpt_face_positions(
             let glab_dip = gauss2(ax, p[1], 0.0, glab[1] - 0.003 * s, 0.0090 * s, 0.010 * s)
                 * front_n
                 * above_lid;
-            let temp_crest = gauss2(ax, p[1], eo[0] + 0.012 * s, glab[1] + 0.022 * s, 0.0075 * s, 0.025 * s)
+            let lat_n = smoothstep_f64(0.25, 0.72, n[0].abs());
+            let temp_crest = gauss2(p[2], p[1], eo[2] - 0.004 * s, glab[1] + 0.018 * s, 0.012 * s, 0.026 * s)
+                * smoothstep_f64(eo[0] + 0.002 * s, eo[0] + 0.016 * s, ax)
                 * above_lid;
-            let temp_hollow = gauss2(ax, p[1], eo[0] + 0.026 * s, glab[1] + 0.015 * s, 0.013 * s, 0.026 * s)
+            let temp_hollow = gauss2(p[2], p[1], z_temp_mid, glab[1] + 0.018 * s, 0.016 * s, 0.026 * s)
+                * smoothstep_f64(eo[0] + 0.006 * s, eo[0] + 0.022 * s, ax)
+                * lat_n
+                * above_lid;
+            let parietal_boss = gauss2(p[2], p[1], trag[2] + 0.004 * s, glab[1] + 0.020 * s, 0.016 * s, 0.028 * s)
+                * lat_n
                 * above_lid;
             // Subtle frontal eminence break so the forehead reads as structured bone planes.
             let front_plane = gauss2(ax, p[1], 0.022 * s, glab[1] + 0.036 * s, 0.018 * s, 0.014 * s) * front_n;
@@ -234,8 +244,9 @@ fn sculpt_face_positions(
                 - 0.0042 * socket_roof
                 - 0.0026 * med_socket
                 - 0.0016 * glab_dip
-                + 0.0022 * temp_crest
-                - 0.0034 * temp_hollow
+                + 0.0030 * temp_crest
+                - 0.0085 * temp_hollow
+                + 0.0022 * parietal_boss
                 + 0.0012 * front_plane)
                 * s
                 * eye_guard;
@@ -304,7 +315,7 @@ fn sculpt_face_positions(
         }
 
         if d.abs() > 1e-9 {
-            let mut moved = add(p, scale(n, (d * k).clamp(-0.0075 * s, 0.0070 * s)));
+            let mut moved = add(p, scale(n, (d * k).clamp(-0.0090 * s, 0.0070 * s)));
             if on_mid[vi] {
                 moved[0] = 0.0;
             }

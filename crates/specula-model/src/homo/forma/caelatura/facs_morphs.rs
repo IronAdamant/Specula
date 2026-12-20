@@ -470,13 +470,15 @@ pub(crate) fn build_facs_morphs(
 
         // 5. AU10: Squared levator-labii upper-lip snarl + anterior lip sleeking + deep nasolabial fold!
         //    Directly cures the LBS "thick/balloon upper lip" artifact in SHOUTING RAGE by
-        //    flattening the anterior upper-vermilion roll (-Z) and squaring the canine lift (+Y).
-        if p[1] >= stom[1] - 0.004 * s && p[1] <= sub[1] + 0.016 * s && ax <= mc[0] + 0.028 * s && p[2] > mc[2] - 0.010 * s {
-            // Canine-to-canine upper lip arch lift + anterior compression (taut thin snarling lip).
-            let ul_y_env = gauss(p[1], ul[1] + 0.001 * s, 0.0062 * s) * ss(stom[1] - 0.002 * s, stom[1] + 0.002 * s, p[1]);
-            let canine_band = (1.0 - ss(mc[0] * 0.78, mc[0] * 1.05, ax)) * front;
+        //    flattening the anterior upper-vermilion roll (-Z) and peeling the inner lip margin (+Y)
+        //    cleanly off the maxillary incisors (~11 mm exposure).
+        if p[1] >= stom[1] - 0.004 * s && p[1] <= sub[1] + 0.016 * s && ax <= mc[0] + 0.028 * s && p[2] > mc[2] - 0.014 * s {
+            let ul_y_env = gauss(p[1], 0.5 * (ul[1] + stom[1]) + 0.001 * s, 0.0068 * s)
+                * ss(stom[1] - 0.0025 * s, stom[1] + 0.0008 * s, p[1]);
+            let canine_band = 1.0 - ss(mc[0] * 0.78, mc[0] * 1.05, ax);
             let canine_peak = gauss(ax, 0.014 * s, 0.008 * s) * ul_y_env * front;
-            let lip_sleek = ul_y_env * canine_band;
+            let lip_sleek = ul_y_env * canine_band * front;
+            let lip_peel = ul_y_env * canine_band * ss(-0.35, 0.10, n[2]);
 
             // Nasolabial fold line from alar base (`ala.x * 1.08, sub.y + 5 mm`) down to `mc.x + 8 mm, stom.y - 2 mm`.
             let t_nl = ((sub[1] + 0.005 * s - p[1]) / (sub[1] + 0.005 * s - (stom[1] - 0.002 * s)).max(0.015 * s)).clamp(0.0, 1.0);
@@ -487,8 +489,8 @@ pub(crate) fn build_facs_morphs(
             let nl_groove = gauss(ax, nl_x, 0.0030 * s) * nl_env;
             let nl_cheek = gauss(ax, nl_x + 0.0075 * s, 0.0055 * s) * nl_env;
 
-            let dy = (0.0034 * canine_peak + 0.0030 * lip_sleek + 0.0018 * nl_cheek) * s;
-            let dz = (-0.0036 * lip_sleek - 0.0024 * nl_groove + 0.0018 * nl_cheek) * s;
+            let dy = (0.0026 * canine_peak + 0.0026 * lip_peel + 0.0018 * nl_cheek) * s;
+            let dz = (-0.0038 * lip_sleek - 0.0024 * nl_groove + 0.0018 * nl_cheek) * s;
             let dx = side * (0.0012 * canine_peak + 0.0010 * nl_cheek) * s;
             let nx = side * (0.28 * nl_cheek - 0.24 * nl_groove);
             push_d(5, [dx, dy, dz], [nx, 0.12 * lip_sleek, 0.0]);
@@ -512,13 +514,15 @@ pub(crate) fn build_facs_morphs(
             push_d(6, [dx, dy, dz], [side * 0.25 * (nl_cheek - nl_groove), 0.0, 0.0]);
         }
 
-        // 7. AU16+AU25: Taut lower-lip depression + sleek flattening (clean lower-incisor exposure).
-        if p[1] >= pog[1] - 0.004 * s && p[1] <= stom[1] + 0.003 * s && ax <= mc[0] * 1.15 && p[2] > mc[2] - 0.010 * s {
-            let ll_y = gauss(p[1], ll[1], 0.0058 * s) * (1.0 - ss(stom[1] - 0.001 * s, stom[1] + 0.0025 * s, p[1]));
-            let ll_x = (1.0 - ss(mc[0] * 0.72, mc[0] * 1.05, ax)) * front;
-            let w_ll = ll_y * ll_x;
-            let dy = -0.0028 * s * w_ll;
-            let dz = -0.0024 * s * w_ll;
+        // 7. AU16+AU25: Taut lower-lip depression + inner-margin peel (clean ~9 mm lower-incisor exposure).
+        if p[1] >= pog[1] - 0.004 * s && p[1] <= stom[1] + 0.003 * s && ax <= mc[0] * 1.15 && p[2] > mc[2] - 0.014 * s {
+            let ll_y = gauss(p[1], 0.5 * (ll[1] + stom[1]) - 0.001 * s, 0.0068 * s)
+                * (1.0 - ss(stom[1] - 0.0008 * s, stom[1] + 0.0025 * s, p[1]));
+            let ll_x = 1.0 - ss(mc[0] * 0.72, mc[0] * 1.05, ax);
+            let w_ll = ll_y * ll_x * front;
+            let w_peel = ll_y * ll_x * ss(-0.35, 0.10, n[2]);
+            let dy = -0.0052 * s * w_peel;
+            let dz = -0.0028 * s * w_ll;
             push_d(7, [0.0, dy, dz], [0.0, -0.14 * w_ll, 0.0]);
         }
     }

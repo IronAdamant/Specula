@@ -1306,31 +1306,30 @@ pub(crate) fn build_teeth(
 
     // Upper maxillary arch (head-skinned): biting edge sits cleanly behind closed lips while
     // exposing a full ~11 mm gleaming upper tooth row on wide shouts (Angry Shouting Man sheet).
-    push_arch(rx_up, rz_up, z_up, stom[1] - 0.0044 * fs, stom[1] + 0.0096 * fs, true, head_bone);
-    // Lower mandibular arch (jaw-skinned): tucked 1.8 mm behind upper incisors (Class I overjet),
-    // exposing a crisp ~9 mm lower tooth row cleanly above the depressed lower lip in shouts.
+    push_arch(rx_up, rz_up, z_up, stom[1] - 0.0038 * fs, stom[1] + 0.0074 * fs, true, head_bone);
+    // Lower mandibular arch (jaw-skinned): tucked 1.2 mm behind upper incisors (Class I overjet),
+    // standing ~12.4 mm tall so a crisp ~9 mm lower tooth row gleams cleanly in front of the tongue.
     let rx_lo = rx_up * 0.94;
-    let z_lo = z_up - 0.0018 * fs;
+    let z_lo = z_up - 0.0012 * fs;
     push_arch(
         rx_lo,
         rz_up * 0.93,
         z_lo,
-        stom[1] - 0.0102 * fs,
-        stom[1] + 0.0026 * fs,
+        stom[1] - 0.0086 * fs,
+        stom[1] + 0.0038 * fs,
         false,
         jaw_bone,
     );
 
     // Sculpted watertight recessed tongue (Sheet: ~50 mm visible width scaled inside mandibular
-    // arch, 22 mm apex curvature radius, subtle central median sulcus, resting horizontally on
-    // the oral floor right behind the lower incisors; counter-pitched by `BONE_TONGUE` on jaw open).
+    // arch, resting cleanly BEHIND the lower incisors so lower teeth remain fully visible in shouts).
     let t_nx = 10usize;
     let t_nz = 7usize;
-    let t_rx = (rx_lo - thick * 1.10).max(0.011 * fs);
-    let t_z_tip = z_lo - 0.0028 * fs;
-    let t_len = 0.028 * fs;
-    let t_y_floor = stom[1] - 0.0066 * fs;
-    let t_thick_max = 0.0086 * fs;
+    let t_rx = (rx_lo - thick * 1.15).max(0.011 * fs);
+    let t_z_tip = z_lo - 0.0068 * fs;
+    let t_len = 0.026 * fs;
+    let t_y_floor = stom[1] - 0.0092 * fs;
+    let t_thick_max = 0.0072 * fs;
     let push_tg_vert = |shape: &mut Shape, joints: &mut Vec<[u8; 4]>, weights: &mut Vec<[u8; 4]>, p: D3, col: Rgba, w_tg: u8| {
         shape.positions.push(canon([p[0] as f32, p[1] as f32, p[2] as f32]));
         shape.colors.push(col);
