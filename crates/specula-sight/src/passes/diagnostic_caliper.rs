@@ -13,6 +13,8 @@ use specula_core::Json;
 use specula_model::math3;
 
 use crate::geom::{bounds_of_positions, resolve_socket_world};
+use crate::passes::diagnostic_anatomy3d::{compute_normal_error_deg, extract_anatomy3d_calipers};
+use crate::passes::diagnostic_anthro::extract_anthro_calipers;
 use crate::passes::diagnostic_slice::{SliceData, SliceLayer};
 
 /// Which scalar quantity drives Panel 01's wireframe heatmap (`01 LAGRANGIAN MESH`).
@@ -24,6 +26,8 @@ pub enum HeatmapField {
     BoneWeight(String),
     /// Signed nearest-surface deviation (mm) against a reference mesh (`+` outward, `-` sunken).
     SignedErrorMm,
+    /// Per-vertex surface normal angle deviation (degrees) against a reference mesh.
+    NormalErrorDeg,
     /// Local mean-curvature / geometric detail magnitude (mm⁻¹ scaled) for unposed static meshes.
     SurfaceCurvature,
 }
@@ -34,6 +38,7 @@ impl HeatmapField {
             HeatmapField::DisplacementMm => "DISPLACEMENT MAGNITUDE".to_owned(),
             HeatmapField::BoneWeight(b) => format!("BONE WEIGHT: {}", b.to_ascii_uppercase()),
             HeatmapField::SignedErrorMm => "SIGNED ERROR VS REF".to_owned(),
+            HeatmapField::NormalErrorDeg => "NORMAL ERROR VS REF".to_owned(),
             HeatmapField::SurfaceCurvature => "SURFACE CURVATURE".to_owned(),
         }
     }
@@ -41,6 +46,7 @@ impl HeatmapField {
     pub fn unit(&self) -> &'static str {
         match self {
             HeatmapField::DisplacementMm | HeatmapField::SignedErrorMm => "mm",
+            HeatmapField::NormalErrorDeg => "deg",
             HeatmapField::BoneWeight(_) => "%",
             HeatmapField::SurfaceCurvature => "curv",
         }
@@ -73,6 +79,7 @@ pub struct CaliperReport {
     pub edge_p95_mm: f32,
     pub calipers: Vec<CaliperEntry>,
     pub ranked_deviations: Vec<CaliperEntry>,
+    pub missing_sensors: Vec<String>,
 }
 
 impl CaliperReport {
@@ -123,6 +130,10 @@ impl CaliperReport {
             ("edge_p95_mm", Json::from(round2(self.edge_p95_mm))),
             ("calipers", Json::obj(cal_map)),
             ("top_deviations", Json::arr(ranked)),
+            (
+                "missing_sensors",
+                Json::arr(self.missing_sensors.iter().map(|s| Json::from(s.as_str())).collect::<Vec<_>>()),
+            ),
         ])
     }
 }
@@ -198,6 +209,9 @@ pub fn evaluate_calipers(
                     }
                 }
             }
+        }
+        HeatmapField::NormalErrorDeg => {
+            values = compute_normal_error_deg(asset, posed_pos, reference, focus_box);
         }
         HeatmapField::SurfaceCurvature => {
             let mut sum = vec![[0.0f32; 3]; nv];
@@ -333,6 +347,11 @@ pub fn evaluate_calipers(
         raw_cals.insert("ear_projection_mm".into(), (er[0] - ef[0]).abs() * 1000.0);
     }
 
+    // Full-body, cephalometric, eyelid, hand & hair/beard anthropometric calipers.
+    extract_anthro_calipers(asset, rest_pos, posed_pos, &lm_map, &mut raw_cals);
+    // Dense 3D face-plane, hair-boundary, expression dental-wrap, back-relief & traced-trunk audit.
+    let missing_sensors = extract_anatomy3d_calipers(asset, rest_pos, posed_pos, &lm_map, &mut raw_cals);
+
     // Sagittal slice mouth/lip/teeth exact calipers when oral & primary layers exist.
     if let Some(sl) = slice {
         extract_sagittal_oral_calipers(sl, &mut raw_cals);
@@ -371,6 +390,7 @@ pub fn evaluate_calipers(
         edge_p95_mm,
         calipers,
         ranked_deviations,
+        missing_sensors,
     }
 }
 

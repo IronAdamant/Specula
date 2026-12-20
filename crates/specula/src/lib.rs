@@ -36,6 +36,7 @@ pub mod ask;
 pub mod anim;
 #[cfg(feature = "agent")]
 mod anim_tools;
+pub(crate) mod facial_deform;
 pub mod cameras;
 #[cfg(feature = "agent")]
 mod capture;

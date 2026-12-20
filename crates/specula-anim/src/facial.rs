@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use specula_core::Json;
 
-pub use au::{Au, AuState, BoneDelta, FaceBones, RigTier, SideMask};
+pub use au::{solve_morph_weights, solve_wrinkle_weights, Au, AuState, BoneDelta, FaceBones, RigTier, SideMask};
 pub use presets::{
     apply_micro_life, apply_speech_visemes, apply_veracity_modifiers, blink_rate_per_min,
     default_concealed_emotion, default_onset_s, hash_u01, kwon_blink_pulse, preset_au,

@@ -264,23 +264,24 @@ struct SkinTerms {
 fn skin_light(l: vec3, n: vec3, v: vec3, rough: f32, rough_tight: f32, sk: SkinTerms, shadow: f32) -> vec4 {
     let nl: f32 = dot(n, l);
     let ndl: f32 = max(nl, 0.0);
-    let w: f32 = 0.45 * sk.strength;
+    let w: f32 = 0.28 * sk.strength;
     let wrap: f32 = clamp((nl + w) / (1.0 + w), 0.0, 1.0);
-    let band: f32 = clamp(wrap - ndl, 0.0, 1.0) * (1.0 - 0.5 * ndl);
-    let soft: f32 = mix(shadow, 1.0, 0.25 * sk.strength);
+    let band: f32 = clamp(wrap - ndl, 0.0, 1.0) * (1.0 - 0.55 * ndl);
+    let soft: f32 = mix(shadow, 1.0, 0.14 * sk.strength);
     // Warm hemoglobin bleed right on a cast shadow's penumbra (0 in deep shadow and in full sun).
-    let shadow_edge: f32 = 4.0 * shadow * (1.0 - shadow) * 0.20 * sk.strength * ndl * sk.thickness;
+    let shadow_edge: f32 = 4.0 * shadow * (1.0 - shadow) * 0.18 * sk.strength * ndl * sk.thickness;
     // Backlit translucency through thin parts, strongest towards the silhouette.
     let back_h: vec3 = normalize(l + n * 0.35);
     let mut back: f32 = clamp(dot(v, -back_h), 0.0, 1.0);
     back = back * back * back;
     let rim: f32 = 1.0 - max(dot(n, v), 0.0);
-    back *= sk.strength * 0.35 * sk.thickness * (0.3 + 0.7 * rim * rim);
-    let diff_scale: f32 = 1.0 - 0.14 * sk.strength;
-    let diffuse: vec3 = vec3(ndl * shadow * diff_scale) + sk.scatter * (band * soft * sk.thickness * 0.85 + shadow_edge + back);
+    back *= sk.strength * 0.32 * sk.thickness * (0.3 + 0.7 * rim * rim);
+    let diff_scale: f32 = 1.0 - 0.10 * sk.strength;
+    let micro_ao: f32 = mix(1.0, sk.thickness, 0.52);
+    let diffuse: vec3 = (vec3(ndl * shadow * diff_scale) + sk.scatter * (band * soft * sk.thickness * 0.75 + shadow_edge + back)) * micro_ao;
     let mut spec: f32 = 0.0;
     if ndl > 0.0 && shadow > 0.0 {
-        spec = ndl * shadow * (ggx(n, v, l, rough) * (1.0 - 0.35 * sk.lobe) + ggx(n, v, l, rough_tight) * sk.lobe * 0.42);
+        spec = ndl * shadow * micro_ao * (ggx(n, v, l, rough) * (1.0 - 0.35 * sk.lobe) + ggx(n, v, l, rough_tight) * sk.lobe * 0.38);
     }
     // Packed: rgb the diffuse factor, w the specular factor (both times the light's colour).
     return vec4(diffuse.x, diffuse.y, diffuse.z, spec);
@@ -301,7 +302,7 @@ fn gather_light_skin(
     specular = vec3(0.0);
     let rough_tight: f32 = clamp(rough * 0.45, 0.14, 0.35);
     let l: vec3 = pc.frame.sun_dir.xyz;
-    let w: f32 = 0.45 * sk.strength;
+    let w: f32 = 0.28 * sk.strength;
     let mut shadow: f32 = 1.0;
     if SHADOWS && dot(n, l) + w > 0.0 {
         shadow = sun_shadow(p, n);
@@ -418,8 +419,9 @@ fn shade_lit() -> vec4 {
     let mut specular: vec3 = vec3(0.0);
     let flags: u32 = draw.ext.w;
     let orm: bool = (flags & EXT_ORM_AO) != 0u;
-    // Cavity occlusion darkens ambient light only: direct light is shadowed by the shadow map.
-    let ao: f32 = mix(1.0, cavity, 0.85);
+    // Micro-cavity occlusion darkens ambient strongly and damps direct light inside sub-texel
+    // anatomical cavities (eye sockets, lid creases, nostrils, alar folds, ear concha).
+    let ao: f32 = mix(1.0, cavity, 0.88);
     let amb_d: vec3 = if orm { amb * ao } else { amb };
     if (flags & EXT_SKIN_SSS) != 0u {
         let sk: SkinTerms = SkinTerms {
@@ -432,6 +434,11 @@ fn shade_lit() -> vec4 {
         gather_light_skin(v_world, n, v, rough, amb_d, sk, &mut diffuse, &mut specular);
     } else {
         gather_light(v_world, n, v, rough, amb_d, &mut diffuse, &mut specular);
+        if orm {
+            let direct_ao: f32 = mix(1.0, cavity, 0.42);
+            diffuse = amb_d + (diffuse - amb_d) * direct_ao;
+            specular *= direct_ao;
+        }
     }
     let mut c: vec3 = albedo * (1.0 - metallic) * diffuse;
     let mut ambient: vec3 = if SSAO { albedo * (1.0 - metallic) * amb_d } else { vec3(0.0) };

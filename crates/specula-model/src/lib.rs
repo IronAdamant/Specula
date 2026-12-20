@@ -112,6 +112,7 @@ pub mod lod;
 pub mod made;
 pub mod math3;
 pub mod mesh;
+pub mod morph;
 pub mod nervus;
 pub mod noise;
 pub mod pilus;

@@ -128,6 +128,19 @@ impl FaceMicro {
                 let lid_sss = dmath::exp(-(((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0055 * s)) * ((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0055 * s)))) * edge_fade;
                 a[0] = (a[0] * (1.0 + 0.055 * lid_sss)).clamp(0.0, 1.0);
                 a[2] = (a[2] * (1.0 - 0.035 * lid_sss)).clamp(0.0, 1.0);
+                // Deepened upper orbital socket roof & medial canthus hollow AO (gives genuine
+                // 3D socket recession right beneath the supraorbital brow overhang).
+                let y_roof = y_crease + 0.0065 * s;
+                let d_roof = (q[1] - y_roof) / (0.0068 * s);
+                let roof_ao = dmath::exp(-(d_roof * d_roof)) * edge_fade;
+                let med_x = (q[0] - (ei[0] - 0.002 * s)) / (0.0075 * s);
+                let med_y = (q[1] - (ei[1] + 0.004 * s)) / (0.0075 * s);
+                let med_hollow = dmath::exp(-(med_x * med_x + med_y * med_y));
+                let sock_ao = (0.30 * roof_ao + 0.34 * med_hollow).min(0.48);
+                dao -= sock_ao;
+                a[0] *= 1.0 - 0.14 * sock_ao;
+                a[1] *= 1.0 - 0.18 * sock_ao;
+                a[2] *= 1.0 - 0.16 * sock_ao;
             }
             // Very subtle youthful AU6 outer-canthus crease priming (20yo skin stays smooth at rest).
             if q[0] >= eo[0] + 0.002 * s && q[0] <= eo[0] + 0.013 * s && (q[1] - eo[1]).abs() < 0.008 * s && q[2] > eo[2] - 0.012 * s {
@@ -281,10 +294,10 @@ impl FaceMicro {
                 if self.stubble > 0.001 {
                     let y_hl = sel[1] + 0.056 * s - 0.012 * s * ss(0.026 * s, 0.060 * s, q[0]);
                     let front_hl = ss(y_hl - 0.0075 * s, y_hl + 0.0045 * s, q[1]) * ss(sel[2] - 0.060 * s, sel[2] - 0.006 * s, q[2]);
-                    let side_fade = ss(eo[0] + 0.012 * s, eo[0] + 0.028 * s, q[0])
-                        * ss(sel[1] - 0.018 * s, sel[1] + 0.016 * s, q[1])
-                        * (1.0 - ss(sel[2] - 0.032 * s, sel[2] - 0.006 * s, q[2]));
-                    let hl_mask = front_hl.max(side_fade * 0.54).clamp(0.0, 1.0);
+                    let side_fade = ss(eo[0] + 0.010 * s, eo[0] + 0.024 * s, q[0])
+                        * ss(sel[1] - 0.032 * s, sel[1] + 0.006 * s, q[1])
+                        * (1.0 - ss(sel[2] - 0.028 * s, sel[2] - 0.004 * s, q[2]));
+                    let hl_mask = front_hl.max(side_fade * 0.78).clamp(0.0, 1.0);
                     if hl_mask > 0.01 {
                         let cell = (0.0010 * s).max(1.6 * fp);
                         let (f1, _, _) = worley3(self.seed ^ 0x3a91, math3::scale(p_world, 1.0 / cell));
@@ -299,8 +312,29 @@ impl FaceMicro {
             }
         }
 
-        // 5. Organic sub-dermal skin chromatics (gentle warm/cool vascular & melanin mottling at 4 cm & 1.4 cm
-        //    so skin looks alive rather than uniform matte orange plastic).
+        // 5. Organic 3-zone facial skin chromatics (portrait dermatology color zones:
+        //    upper bony forehead golden-ochre, vascular midface cheeks/nose warm rosy-red,
+        //    lower third jaw/chin/upper-lip cool slate-olive) + fine vascular/melanin mottling.
+        if let (Some(sel), Some(sub), Some(men)) = (self.sellion, self.subnasale, self.menton) {
+            if q[1] >= men[1] - 0.030 * s && q[1] <= sel[1] + 0.110 * s && q[2] > sel[2] - 0.095 * s {
+                let upper_w = ss(sel[1] + 0.008 * s, sel[1] + 0.032 * s, q[1]);
+                let mid_w = ss(sub[1] - 0.010 * s, sub[1] + 0.012 * s, q[1])
+                    * (1.0 - ss(sel[1] + 0.004 * s, sel[1] + 0.026 * s, q[1]));
+                let lower_w = 1.0 - ss(sub[1] - 0.016 * s, sub[1] + 0.008 * s, q[1]);
+                // Upper bony forehead: slightly yellower/paler dermis over frontal bone.
+                a[0] *= 1.0 - 0.020 * upper_w;
+                a[1] *= 1.0 + 0.015 * upper_w;
+                a[2] *= 1.0 - 0.022 * upper_w;
+                // Vascular midface (cheeks, zygoma, nose): warm capillary hemoglobin flush.
+                a[0] *= 1.0 + 0.055 * mid_w;
+                a[1] *= 1.0 - 0.018 * mid_w;
+                a[2] *= 1.0 - 0.035 * mid_w;
+                // Lower third (jaw, chin, perioral): cooler slate/olive male undertone.
+                a[0] *= 1.0 - 0.075 * lower_w;
+                a[1] *= 1.0 - 0.015 * lower_w;
+                a[2] *= 1.0 + 0.055 * lower_w;
+            }
+        }
         let macro_var = fbm3(self.seed ^ 0x19a3, math3::scale(p_world, 1.0 / 0.045), 2);
         let micro_var = fbm3(self.seed ^ 0x71c5, math3::scale(p_world, 1.0 / 0.014), 2);
         let warm = 0.024 * macro_var + 0.016 * micro_var;

@@ -2212,10 +2212,23 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let (cs, sn) = (v0[0] / xy0, v0[1] / xy0);
         // The angle of the ring's own direction from the ball's axis.
         let theta0 = dmath::atan2_f64(xy0, v0[2]);
-        let r_lid = (norm(v0) - 0.0005 * fs).max(r_lid_min);
+        // Sourced lid margin thickness (PMC8770731): upper 1.36 ± 0.25 mm, lower 1.0 ± 0.23 mm;
+        // upper lid sits slightly thicker than lower lid, hugging the globe cleanly.
+        let is_upper_k = sn > 0.15;
+        let margin_t = if is_upper_k { 0.00135 * fs } else { 0.00100 * fs };
+        let r_lid = (norm(v0) - margin_t).max(r_lid_min);
         let r_sac = (r_lid + 0.0025 * fs).min(r_back);
-        let p_lid = on_ball(r_lid, theta0, cs, sn);
-        let c_lid = if k == canthus_in { lerp_c(skin_c, lip_c, 0.22) } else { lerp_c(skin_c, DEFAULT_SOCKET, 0.18) };
+        let mut p_lid = on_ball(r_lid, theta0, cs, sn);
+        // Medial canthus & caruncle (rounded inner corner with subtle warm pink tear-duct pad).
+        if k == canthus_in {
+            p_lid[0] += 0.0009 * fs;
+            p_lid[2] += 0.0006 * fs;
+        }
+        let c_lid = if k == canthus_in {
+            lerp_c(skin_c, lip_c, 0.44)
+        } else {
+            lerp_c(skin_c, lip_c, 0.14)
+        };
         eye_ring_lid[k] = mesh.push_vert(QVert::with_uv(p_lid, c_lid, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.25)));
         let theta_in = (theta0 + 0.45).min(1.95);
         let p_in = on_ball(r_sac, theta_in, cs, sn);

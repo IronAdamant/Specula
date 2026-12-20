@@ -105,15 +105,15 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
 
     let mut d = 0.0;
 
-    // ---- SUPERIOR TRAPEZIUS NECK-TO-SHOULDER SLOPE (Sheets 01 & 03, visible front & back) ----
-    // Lifts the horizontal shoulder-to-neck bridge into a natural ~26° diagonal athletic trapezius
-    // slope from acromion up onto the neck sides (eliminates flat coat-hanger shoulder silhouette).
-    if top_up > 1e-4 && y >= y_sh - 0.02 * s && y <= y_neck + 0.06 * s {
-        let trap_x = smoothstep_f64(0.032 * s, 0.068 * s, x)
-            * (1.0 - smoothstep_f64(half_sh * 0.48, half_sh * 0.90, x));
-        let trap_t = ((x - 0.045 * s) / (half_sh * 0.78).max(0.06 * s)).clamp(0.0, 1.0);
-        let trap_rise = (1.0 - trap_t) * (1.0 - 0.35 * trap_t);
-        d += 0.0110 * s * trap_x * trap_rise * top_up;
+    // ---- SUPERIOR TRAPEZIUS NECK-TO-SHOULDER SLOPE (Fix 3, visible front & back) ----
+    // Sweeps continuously from the mid-neck sides down to the acromion in a strong convex athletic
+    // trapezius slope (~26-30 deg), eliminating the flat coat-hanger shoulder silhouette.
+    if top_up > 1e-4 && y >= y_sh - 0.015 * s && y <= y_neck + 0.075 * s {
+        let trap_x = smoothstep_f64(0.026 * s, 0.058 * s, x)
+            * (1.0 - smoothstep_f64(half_sh * 0.56, half_sh * 0.96, x));
+        let trap_t = ((x - 0.038 * s) / (half_sh * 0.84).max(0.06 * s)).clamp(0.0, 1.0);
+        let trap_rise = (1.0 - trap_t) * (1.0 - 0.28 * trap_t);
+        d += 0.0165 * s * trap_x * trap_rise * top_up;
     }
 
     // ---- ANTERIOR TORSO (Sheet 03) ----
@@ -186,16 +186,17 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
                 * (1.0 - smoothstep_f64(0.11 * s, 0.14 * s, x));
         }
 
-        // Iliac / Apollo's belt V-furrow + external oblique flank fullness.
-        let v_y = y_pelv + 0.005 * s + 0.55 * (x - 0.035 * s).max(0.0);
-        let v_span = smoothstep_f64(0.030 * s, 0.065 * s, x) * (1.0 - smoothstep_f64(0.145 * s, 0.175 * s, x));
-        ant -= 0.0024 * s * gauss(y, v_y, 0.013 * s) * v_span;
-        ant += 0.0030 * s * gauss(y, v_y + 0.028 * s, 0.026 * s) * v_span;
+        // Iliac / Apollo's belt V-furrow + external oblique roll over the iliac crest (Fix 4:
+        // clearly visible above the loincloth waistband on both clay and PBR views).
+        let v_y = y_pelv + 0.008 * s + 0.56 * (x - 0.032 * s).max(0.0);
+        let v_span = smoothstep_f64(0.026 * s, 0.058 * s, x) * (1.0 - smoothstep_f64(0.140 * s, 0.172 * s, x));
+        ant -= 0.0044 * s * gauss(y, v_y, 0.013 * s) * v_span;
+        ant += 0.0052 * s * gauss(y, v_y + 0.030 * s, 0.024 * s) * v_span;
 
         d += ant * front;
     }
 
-    // ---- LATERAL RIBCAGE (Serratus anterior + External oblique) ----
+    // ---- LATERAL RIBCAGE, WAIST TAPER & EXTERNAL OBLIQUE SHELF (Fix 4) ----
     if side > 1e-4 {
         let mut lat = 0.0;
         let ser_env = smoothstep_f64(y_waist + 0.02 * s, y_waist + 0.07 * s, y)
@@ -207,6 +208,12 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
             let s3 = gauss(y, y_chest - 0.110 * s, 0.010 * s);
             lat += 0.0028 * s * (s1 + s2 + 0.85 * s3) * ser_env;
         }
+        // Athletic narrow waist pinch between lower costal arch and iliac crest (`waist_min`),
+        // transitioning smoothly into the rolled external oblique shelf above the iliac crest.
+        let waist_pinch_y = y_waist + 0.028 * s;
+        lat -= 0.0072 * s * gauss(y, waist_pinch_y, 0.042 * s) * smoothstep_f64(0.09 * s, 0.13 * s, x);
+        lat += 0.0046 * s * gauss(y, y_pelv + 0.055 * s, 0.024 * s)
+            * smoothstep_f64(-0.15, 0.55, nz + 0.30);
         d += lat * side;
     }
 
@@ -223,11 +230,11 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
         post += 0.0050 * s * gauss(x, 0.038 * s, 0.022 * s) * erector_env;
 
         // Upper trapezius shelf (neck base -> acromion) + mid/lower trapezius diamond.
-        let trap_t = ((x - 0.020 * s) / (half_sh * 0.85).max(0.06 * s)).clamp(0.0, 1.0);
-        let trap_y = (y_neck - 0.015 * s) - trap_t * (y_neck - y_sh + 0.010 * s);
-        post += 0.0058 * s * gauss(y, trap_y, 0.034 * s)
-            * smoothstep_f64(0.010 * s, 0.035 * s, x)
-            * (1.0 - smoothstep_f64(half_sh * 0.72, half_sh * 0.96, x));
+        let trap_t = ((x - 0.018 * s) / (half_sh * 0.90).max(0.06 * s)).clamp(0.0, 1.0);
+        let trap_y = (y_neck - 0.006 * s) - trap_t * (y_neck - y_sh + 0.008 * s);
+        post += 0.0088 * s * gauss(y, trap_y, 0.038 * s)
+            * smoothstep_f64(0.008 * s, 0.032 * s, x)
+            * (1.0 - smoothstep_f64(half_sh * 0.76, half_sh * 1.00, x));
 
         // Scapular spine & infraspinatus ridge (Sheet 03: scapular span 18.5 cm, height 15 cm).
         post += 0.0048 * s * gauss2(x, y, 0.095 * s, y_chest + 0.045 * s, 0.038 * s, 0.046 * s);
@@ -237,16 +244,55 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
         let lat_x = 0.115 * s + 0.045 * s * smoothstep_f64(y_waist, y_chest + 0.02 * s, y);
         post += 0.0072 * s * gauss2(x, y, lat_x, y_chest - 0.045 * s, 0.044 * s, 0.080 * s);
 
-        // Gluteal crease & lateral trochanteric dimple (Sheet 04).
-        let glute_y = y_pelv - 0.055 * s;
-        post -= 0.0052 * s * gauss2(x, y, 0.0, glute_y, 0.016 * s, 0.075 * s);
-        post += 0.0042 * s * gauss2(x, y, 0.072 * s, glute_y + 0.015 * s, 0.045 * s, 0.052 * s);
-        post -= 0.0036 * s * gauss2(x, y, 0.145 * s, glute_y - 0.005 * s, 0.026 * s, 0.038 * s);
+        // Rounded athletic glutes (gluteus maximus dome + upper medius shelf), crisp intergluteal
+        // cleft, lateral trochanteric dimple, and distinct subgluteal fold above the hamstring (Fix 4).
+        let glute_y = y_pelv - 0.046 * s;
+        post -= 0.0074 * s * gauss2(x, y, 0.0, glute_y, 0.016 * s, 0.076 * s);
+        post += 0.0058 * s * gauss2(x, y, 0.068 * s, glute_y + 0.004 * s, 0.048 * s, 0.056 * s);
+        post += 0.0042 * s * gauss2(x, y, 0.102 * s, y_pelv + 0.012 * s, 0.034 * s, 0.036 * s);
+        post -= 0.0054 * s * gauss2(x, y, 0.138 * s, glute_y - 0.008 * s, 0.026 * s, 0.042 * s);
+        let subglute_y = y_pelv - 0.106 * s + 0.020 * s * smoothstep_f64(0.030 * s, 0.115 * s, x);
+        let subglute_span = smoothstep_f64(0.010 * s, 0.030 * s, x)
+            * (1.0 - smoothstep_f64(0.110 * s, 0.145 * s, x));
+        post -= 0.0064 * s * gauss(y, subglute_y, 0.013 * s) * subglute_span;
 
         d += post * back;
     }
 
     d
+}
+
+/// Evaluates 3-head deltoid cap relief across the glenohumeral shoulder seam (active over both
+/// `upperarm_l` and the lateral shoulder portion of `chest` so the cap rounds smoothly over the
+/// acromion and holds its dome during arm elevation / spear-holding poses).
+fn deltoid_cap_relief(p: D3, ua: &LimbFrame, s: f64) -> f64 {
+    let (tu, fu, su, _) = ua.project(p);
+    if !(-0.14..=0.58).contains(&tu) {
+        return 0.0;
+    }
+    // Three distinct deltoid heads converging toward the deltoid tuberosity at `tu ≈ 0.46`
+    // (~50% of acromion-radiale):
+    // 1. Lateral (acromial) head: bold outer dome (`su > 0.25`, centered on `fu = 0`).
+    let lat_env = smoothstep_f64(0.18, 0.72, su) * gauss(fu, 0.0, 0.56);
+    let lat_head = 0.0108 * s * gauss(tu, 0.16, 0.155) * lat_env;
+    // 2. Anterior (clavicular) head: front-outer fan (`fu > 0.15`, `su > -0.25`).
+    let ant_env = smoothstep_f64(0.18, 0.78, fu) * smoothstep_f64(-0.35, 0.35, su);
+    let ant_head = 0.0105 * s * gauss(tu, 0.19, 0.145) * ant_env;
+    // 3. Posterior (spinal) head: back-outer fan (`fu < -0.15`, `su > -0.25`).
+    let post_env = smoothstep_f64(0.18, 0.78, -fu) * smoothstep_f64(-0.35, 0.35, su);
+    let post_head = 0.0100 * s * gauss(tu, 0.18, 0.145) * post_env;
+
+    // Shallow anatomical inter-head grooves separating anterior/lateral and lateral/posterior heads
+    // (clearly readable on neutral grey clay without looking cartoonish).
+    let groove_env = gauss(tu, 0.18, 0.115) * smoothstep_f64(0.10, 0.55, su);
+    let ant_lat_sep = -0.0024 * s * groove_env * gauss(fu, 0.62, 0.14);
+    let post_lat_sep = -0.0024 * s * groove_env * gauss(fu, -0.64, 0.14);
+
+    // Crisp deltoid insertion V-step (~50% acromion->radiale, `tu ≈ 0.46`) narrowing cleanly onto
+    // the lateral humerus shaft between biceps and triceps (`shoulder_cap_over_upper_arm > 1.15`).
+    let delt_v = -0.0052 * s * gauss(tu, 0.46, 0.072) * smoothstep_f64(-0.15, 0.55, su);
+
+    lat_head + ant_head + post_head + ant_lat_sep + post_lat_sep + delt_v
 }
 
 /// Evaluates upper-arm and forearm muscular relief in metres.
@@ -256,26 +302,22 @@ fn arm_relief(p: D3, ua: &LimbFrame, fa: &LimbFrame, s: f64) -> f64 {
     // Upper arm: u1 ≈ anterior (+Z), u2 ≈ superior/lateral.
     let (tu, fu, su, _) = ua.project(p);
     if (-0.12..=1.08).contains(&tu) {
-        // Sleek sculpted teardrop deltoid cap (tapers cleanly into upper arm without ballooning).
-        let delt = 0.0042 * s * gauss(tu, 0.16, 0.14) * smoothstep_f64(-0.55, 0.35, su);
-        let delt_v = -0.0028 * s * gauss(tu, 0.39, 0.065) * smoothstep_f64(-0.25, 0.45, su);
-
-        // Lean athletic biceps brachii (37.5 cm relaxed / 12.2 cm breadth) + brachialis lateral wedge.
+        // Lean athletic biceps brachii + brachialis lateral wedge below the deltoid insertion.
         let bic_dir = smoothstep_f64(0.12, 0.72, fu);
-        let bic = 0.0044 * s * gauss(tu, 0.58, 0.17) * bic_dir;
-        let brachialis = 0.0024 * s * gauss(tu, 0.74, 0.11) * smoothstep_f64(0.20, 0.85, su) * smoothstep_f64(-0.25, 0.45, fu);
-        let bic_sulc = -0.0024 * s * gauss(tu, 0.58, 0.18) * gauss(fu, 0.10, 0.24) * smoothstep_f64(-0.2, 0.6, su.abs());
+        let bic = 0.0044 * s * gauss(tu, 0.60, 0.16) * bic_dir;
+        let brachialis = 0.0022 * s * gauss(tu, 0.74, 0.11) * smoothstep_f64(0.20, 0.85, su) * smoothstep_f64(-0.25, 0.45, fu);
+        let bic_sulc = -0.0024 * s * gauss(tu, 0.60, 0.17) * gauss(fu, 0.10, 0.24) * smoothstep_f64(-0.2, 0.6, su.abs());
 
-        // Triceps brachii lateral & long head horseshoe (11.8 cm breadth) tapering into the
-        // 10.5 cm flat distal triceps tendon above the sculpted olecranon elbow tip (1.8 cm protrusion).
+        // Triceps brachii lateral & long head horseshoe tapering into the distal triceps tendon
+        // above the sculpted olecranon elbow tip.
         let tri_dir = smoothstep_f64(0.15, 0.75, -fu);
-        let tri = 0.0044 * s * gauss(tu, 0.48, 0.16) * tri_dir;
+        let tri = 0.0042 * s * gauss(tu, 0.52, 0.15) * tri_dir;
         let tri_tendon = -0.0028 * s * gauss(tu, 0.82, 0.09) * tri_dir;
         let olecranon = 0.0032 * s * gauss(tu, 0.99, 0.055) * smoothstep_f64(0.45, 0.90, -fu);
         // Cubital fossa (anterior elbow crease hollow, 7.8 cm width).
         let cubital = -0.0026 * s * gauss(tu, 0.96, 0.060) * smoothstep_f64(0.45, 0.90, fu);
 
-        d += delt + delt_v + bic + brachialis + bic_sulc + tri + tri_tendon + olecranon + cubital;
+        d += bic + brachialis + bic_sulc + tri + tri_tendon + olecranon + cubital;
     }
 
     // Forearm (25.8 cm): brachioradialis bulge (14.5 cm x 5.2 cm) sweeping from lateral distal
@@ -350,8 +392,8 @@ pub(in crate::homo::forma) fn apply_muscle(mesh: &mut BodyQuadMesh, sk: &Morphed
     let th = LimbFrame::new(sk.hip, sk.knee, [0.0, 0.0, 1.0]);
     let sh = LimbFrame::new(sk.knee, sk.ankle, [0.0, 0.0, 1.0]);
 
-    let min_disp = -0.0105 * s;
-    let max_disp = 0.0125 * s;
+    let min_disp = -0.0135 * s;
+    let max_disp = 0.0185 * s;
 
     for (i, v) in mesh.verts.iter_mut().enumerate() {
         let w = left_weights(v.pos, &v.weights);
@@ -365,10 +407,18 @@ pub(in crate::homo::forma) fn apply_muscle(mesh: &mut BodyQuadMesh, sk: &Morphed
         let w_trunk = (w[BONE_HIPS as usize] + w[BONE_SPINE as usize] + w[BONE_CHEST as usize]).min(1.0);
         let w_arm = (w[BONE_UPPERARM_L as usize] + w[BONE_FOREARM_L as usize]).min(1.0);
         let w_leg = (w[BONE_THIGH_L as usize] + w[BONE_SHIN_L as usize]).min(1.0);
+        // Seam-spanning shoulder weight so the 3-head deltoid cap domes continuously over the
+        // acromion seam (`BONE_CHEST` + `BONE_UPPERARM_L`).
+        let w_delt = (w[BONE_UPPERARM_L as usize]
+            + w[BONE_CHEST as usize] * smoothstep_f64(sk.shoulder[0] * 0.72, sk.shoulder[0] * 0.96, p[0]))
+            .min(1.0);
 
         let mut disp = 0.0;
         if w_trunk > 1e-4 {
             disp += w_trunk * trunk_relief(p, n_mir, sk, s);
+        }
+        if w_delt > 1e-4 {
+            disp += w_delt * deltoid_cap_relief(p, &ua, s);
         }
         if w_arm > 1e-4 {
             disp += w_arm * arm_relief(p, &ua, &fa, s);

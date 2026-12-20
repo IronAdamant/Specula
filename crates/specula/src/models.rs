@@ -4417,6 +4417,9 @@ pub(crate) struct GpuModel {
     /// Secondary animation chains (`pilus` hair/fur, `garment` cloak/belt/reins) simulated as a
     /// pure deterministic presentation pass on the GPU skinning palette.
     pub(crate) secondary_chains: Vec<specula_model::SecondaryChainMeta>,
+    /// Optional CPU base meshes + sparse FACS morph targets + 4-zone dynamic wrinkle maps
+    /// (retained only on human/character models that declare morphs or wrinkle atlases).
+    pub(crate) facial_assets: Option<Arc<crate::facial_deform::FacialGpuSource>>,
 }
 
 /// Pipeline variants a model's draws use.
@@ -5063,6 +5066,8 @@ pub struct GpuModels {
     pub(crate) terrain_cover: Vec<u64>,
     /// Animation state, written while drawing (drawing takes `&self`).
     anim: RefCell<AnimFrame>,
+    /// Per-entity live GPU morph meshes & dynamic wrinkle normal/ORM overrides (cached by quantized AU weights).
+    pub(crate) facial_cache: BTreeMap<u64, crate::facial_deform::EntityFacialGpu>,
     /// One entity whose draw a capture records where its level is chosen ([`Watched`]).
     pub(crate) watch: std::cell::Cell<Watched>,
     /// The GPU's pipeline variants as of the last sync: a model needing one not built yet (it is
@@ -5105,6 +5110,8 @@ impl GpuModels {
             if self.anim_sets_stale() {
                 self.sync_anim_sets(&lib, world, true);
             }
+            drop(lib);
+            self.sync_facial_deforms(gpu, world);
             return Vec::new();
         }
         self.synced = Some(key);
@@ -5194,11 +5201,84 @@ impl GpuModels {
             }
         }
         self.sync_anim_sets(&library.lock(), world, true);
+        self.sync_facial_deforms(gpu, world);
         if left {
             // Sync again next frame for the rest.
             self.synced = None;
         }
         errors
+    }
+
+    /// Updates per-entity GPU FACS blendshape meshes & dynamic 4-zone wrinkle normal/ORM textures
+    /// whenever an entity's live [`specula_anim::facial::FacialController`] AU weights change
+    /// (zero CPU/GPU work when quantized weights are unchanged).
+    pub(crate) fn sync_facial_deforms(&mut self, gpu: &mut Gpu, world: &World) {
+        let mut active: BTreeMap<u64, (u64, specula_anim::facial::AuState, [f32; 2])> = BTreeMap::new();
+        {
+            let a = self.anim.borrow();
+            let t = a.time;
+            for (&entity_id, ctrl) in &a.facial {
+                let Some(e) = world.get(entity_id) else { continue };
+                let Some(h) = e.resolved_model().map(|r| r.handle) else { continue };
+                let Some(build_id) = self.by_handle.get(h as usize).copied().flatten() else { continue };
+                if self.uploaded.get(&build_id).and_then(|m| m.facial_assets.as_ref()).is_none() {
+                    continue;
+                }
+                let flap = a.lip_flaps.get(&entity_id).copied().unwrap_or(0.0);
+                let au = ctrl.evaluate_au(t, flap);
+                active.insert(entity_id, (build_id, au, [0.0, 0.0]));
+            }
+        }
+        // Also enable live volar finger-pad flattening (`grip_pad_l` / `grip_pad_r`) on any entity
+        // carrying an active `InteractionContract::Grip` on that hand!
+        for e in world.entities() {
+            let mut gl = 0.0f32;
+            let mut gr = 0.0f32;
+            for c in &e.interactions {
+                if let crate::world::InteractionContract::Grip { hand, .. } = c {
+                    match hand {
+                        crate::world::HandSide::Left => gl = 1.0,
+                        crate::world::HandSide::Right => gr = 1.0,
+                    }
+                }
+            }
+            if gl <= 0.0 && gr <= 0.0 {
+                continue;
+            }
+            let Some(h) = e.resolved_model().map(|r| r.handle) else { continue };
+            let Some(build_id) = self.by_handle.get(h as usize).copied().flatten() else { continue };
+            if self.uploaded.get(&build_id).and_then(|m| m.facial_assets.as_ref()).is_none() {
+                continue;
+            }
+            active
+                .entry(e.id)
+                .and_modify(|(_, _, lr)| {
+                    lr[0] = lr[0].max(gl);
+                    lr[1] = lr[1].max(gr);
+                })
+                .or_insert((build_id, specula_anim::facial::AuState::default(), [gl, gr]));
+        }
+        let stale: Vec<u64> = self
+            .facial_cache
+            .keys()
+            .copied()
+            .filter(|id| !active.contains_key(id))
+            .collect();
+        for id in stale {
+            if let Some(old) = self.facial_cache.remove(&id) {
+                old.retire(gpu);
+            }
+        }
+        for (entity_id, (build_id, au, grip_lr)) in active {
+            let Some(src) = self.uploaded.get(&build_id).and_then(|m| m.facial_assets.clone()) else {
+                continue;
+            };
+            let mut slot = self.facial_cache.remove(&entity_id);
+            crate::facial_deform::sync_entity_facial(gpu, build_id, &src, &au, grip_lr, &mut slot);
+            if let Some(updated) = slot {
+                self.facial_cache.insert(entity_id, updated);
+            }
+        }
     }
 
     /// The anim set entities of `handle` play when drawn (the world's assets laid over the
@@ -6505,7 +6585,8 @@ impl GpuModels {
         let tint = m.color;
         let mut posed_lo = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
         let mut posed_hi = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-        for p in &model.lods[level] {
+        let facial_ov = if level == 0 { self.facial_cache.get(&m.id) } else { None };
+        for (part_idx, p) in model.lods[level].iter().enumerate() {
             if let Some(zb) = p.zone_bit {
                 if zb < 32 && (effective_hidden_zones & (1u32 << zb)) != 0 {
                     continue;
@@ -6522,12 +6603,27 @@ impl GpuModels {
                 let w = world.transform_point(Vec3::new(centre[0], centre[1], centre[2]));
                 [w.x, w.y, w.z, r * m.stretch]
             });
+            let mut mesh_id = p.mesh;
+            let mut surface = p.surface;
+            if let Some(fc) = facial_ov {
+                if let Some(&morphed_m) = fc.part_meshes.get(&part_idx) {
+                    mesh_id = morphed_m;
+                }
+                if surface.textures.normal.is_some() && matches!(surface.ext, MaterialExt::Skin(_)) {
+                    if let Some(nt) = fc.normal_tex {
+                        surface.textures.normal = Some(nt);
+                    }
+                    if let Some(mt) = fc.mr_tex {
+                        surface.textures.metallic_roughness = Some(mt);
+                    }
+                }
+            }
             out.push(DrawItem {
-                mesh: p.mesh,
+                mesh: mesh_id,
                 model: cols,
                 color: [p.color[0] * tint[0], p.color[1] * tint[1], p.color[2] * tint[2], p.color[3]],
                 material: p.material,
-                surface: p.surface,
+                surface,
                 skin,
                 bounds,
             });
@@ -6735,6 +6831,7 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
         textured: lods.iter().flatten().any(|p: &PartDraw| p.surface.textures != MaterialTextures::NONE),
     };
     let bytes = texture_bytes(built) + mesh_bytes;
+    let facial_assets = crate::facial_deform::build_facial_gpu_source(built);
     Ok(GpuModel {
         lods,
         center: (lo + hi) * 0.5,
@@ -6747,6 +6844,7 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
         bytes,
         masks_zones: model.extras.masks_zones,
         secondary_chains: model.extras.secondary_chains.clone(),
+        facial_assets,
     })
 }
 

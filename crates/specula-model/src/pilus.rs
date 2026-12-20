@@ -3583,8 +3583,8 @@ fn build_human_brows(
 
     let use_cards = uses_cards(params);
     let (per_side, n_seg, w_mult) = match lod {
-        0 => (36usize, 3usize, 0.92),
-        1 => (16, 2, 1.25),
+        0 => (46usize, 3usize, 0.88),
+        1 => (18, 2, 1.22),
         2 => (6, 2, 1.7),
         _ => (1, 2, 2.6),
     };
@@ -3594,24 +3594,20 @@ fn build_human_brows(
 
     for side in [1.0f64, -1.0f64] {
         let (b_in, b_out) = if side > 0.0 { (brow_in_l, brow_out_l) } else { (brow_in_r, brow_out_r) };
-        // Eyebrow Reference Sheet (20yo male): exact 20.0 mm glabella spacing (±10.0 mm),
-        // 52.0 mm total brow length extending past the outer eye corner, seated cleanly ON TOP of
-        // the sculpted supraorbital brow ridge (3 overlapping vertical hair tiers at LOD0).
-        let x_in = (0.0106 * s).max(ha.brow_in_l[0] * 0.94);
-        let x_out = (x_in + 0.0418 * s).min(ha.brow_out_l[0] + 0.0012 * s);
-        let z_in = ha.brow_in_l[2] + 0.0022 * s;
-        let z_out = ha.brow_out_l[2] + 0.0034 * s;
-        let p_in = [x_in * side, ha.brow_in_l[1] - 0.0020 * s, z_in];
-        let p_pk = [ha.brow_peak_l[0] * side, ha.brow_peak_l[1] - 0.0002 * s, ha.brow_peak_l[2] + 0.0038 * s];
-        let p_out = [x_out * side, ha.brow_out_l[1] - 0.0032 * s, z_out];
+        // Seat brows cleanly ON TOP of the post-subdivision sculpted supraorbital brow ridge so
+        // 100% of the continuous 52 mm arched eyebrow stays unobstructed with zero skin poke-through.
+        let x_in = (0.0102 * s).max(ha.brow_in_l[0] * 0.94);
+        let x_out = (x_in + 0.0415 * s).min(ha.brow_out_l[0] + 0.0010 * s);
+        let z_in = ha.brow_in_l[2] + 0.0024 * s;
+        let z_out = ha.brow_out_l[2] + 0.0030 * s;
+        let p_in = [x_in * side, ha.brow_in_l[1] - 0.0014 * s, z_in];
+        let p_pk = [ha.brow_peak_l[0] * side, ha.brow_peak_l[1] + 0.0002 * s, ha.brow_peak_l[2] + 0.0044 * s];
+        let p_out = [x_out * side, ha.brow_out_l[1] - 0.0026 * s, z_out];
 
         let eval_brow = |t: f64| -> D3 {
-            // Quadratic Bezier through inner -> peak -> outer brow landmarks, plus a convex
-            // forehead-curvature lift so the mid-body and outer tail never dip inside the
-            // sculpted supraorbital brow ridge.
             let u = 1.0 - t;
             let ctrl = [p_pk[0], 2.0 * p_pk[1] - 0.5 * (p_in[1] + p_out[1]), 2.0 * p_pk[2] - 0.5 * (p_in[2] + p_out[2])];
-            let skull_bow = 0.0016 * s * (4.0 * t * (1.0 - t));
+            let skull_bow = 0.0015 * s * (4.0 * t * (1.0 - t));
             [
                 u * u * p_in[0] + 2.0 * u * t * ctrl[0] + t * t * p_out[0],
                 u * u * p_in[1] + 2.0 * u * t * ctrl[1] + t * t * p_out[1],
@@ -3677,7 +3673,7 @@ fn build_human_brows(
             let tail_taper = (1.0 - 0.72 * ((frac - 0.44).max(0.0) / 0.56)).clamp(0.24, 1.0);
             let taper = head_ramp * tail_taper;
             if use_cards {
-                b.push_strand_card(&pts, &nrms, 0.0033 * s * vol * w_mult * taper, 0.00045 * s, c0, c1, &sk);
+                b.push_strand_card(&pts, &nrms, 0.0038 * s * vol * w_mult * taper, 0.00050 * s, c0, c1, &sk);
             } else {
                 b.push_closed_lock(&pts, &nrms, 0.0026 * s * vol * w_mult * taper, 0.0011 * s * vol * taper, c0, c1, &sk);
             }

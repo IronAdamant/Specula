@@ -1970,9 +1970,9 @@ fn solve_hand_digits(
             let cmc = model[t1].t;
             let (_, cmc_foot, _) = point_to_axis(cmc, cyl_center, cyl_axis);
             let axial_foot = index_mid_foot
-                .map(|f| math3::lerp(cmc_foot, f, 0.72))
-                .unwrap_or_else(|| math3::add(cmc_foot, math3::scale(cyl_axis, 0.010 / actor_scale)));
-            let opp_rad_raw = math3::add(math3::scale(f_rad, -0.68), math3::scale(cyl_fwd, 0.74));
+                .map(|f| math3::lerp(cmc_foot, f, 0.86))
+                .unwrap_or_else(|| math3::add(cmc_foot, math3::scale(cyl_axis, 0.012 / actor_scale)));
+            let opp_rad_raw = math3::add(math3::scale(f_rad, -0.78), math3::scale(cyl_fwd, 0.64));
             let opp_rad = unit_or(
                 math3::sub(opp_rad_raw, math3::scale(cyl_axis, math3::dot(opp_rad_raw, cyl_axis))),
                 math3::scale(f_rad, -1.0),

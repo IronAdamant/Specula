@@ -1211,10 +1211,10 @@ pub(crate) fn build_teeth(
     let fs = lm.face_scale;
     // Sheet: maxillary molar outer width 58 mm (half 29 mm), inter-canine 35 mm; scale cleanly
     // against mouth corner width so narrow/wide mouths never poke teeth outside the cheeks.
-    let rx_up = (corner[0].abs() * 0.88).clamp(0.019 * fs, 0.027 * fs);
-    let z_up = stom[2] - 0.0038 * fs;
-    let rz_up = 0.0170 * fs;
-    let thick = 0.0042 * fs;
+    let rx_up = (corner[0].abs() * 0.90).clamp(0.019 * fs, 0.0275 * fs);
+    let z_up = stom[2] - 0.0028 * fs;
+    let rz_up = 0.0175 * fs;
+    let thick = 0.0044 * fs;
 
     let mut shape = Shape::default();
     let mut joints: Vec<[u8; 4]> = Vec::new();
@@ -1230,8 +1230,8 @@ pub(crate) fn build_teeth(
     let mut push_arch = |rx: f64, rz: f64, z_front: f64, y_lo: f64, y_hi: f64, upper: bool, bone: u8| {
         let segs = 28usize;
         let base = shape.positions.len() as u32;
-        let enamel: Rgba = [0.94, 0.91, 0.85, 1.0];
-        let gum: Rgba = [0.74, 0.44, 0.42, 1.0];
+        let enamel: Rgba = [0.96, 0.94, 0.89, 1.0];
+        let gum: Rgba = [0.76, 0.42, 0.41, 1.0];
         // Visible anterior tooth count across the 135° arch: ~10 upper / ~12 lower crowns.
         let tooth_cycles = if upper { 5.0 } else { 6.0 };
         for i in 0..=segs {
@@ -1240,37 +1240,35 @@ pub(crate) fn build_teeth(
             let theta = t * 1.18; // ~135° horseshoe
             let (st, ct) = dmath::sin_cos_f64(theta);
             let at = t.abs();
-            // Subtle labial crown convexity + interdental embrasure grooves (sharpest anteriorly).
+            // Crisp labial crown convexity + interdental embrasure grooves (individual incisors/canines).
             let (sg, _) = dmath::sin_cos_f64(t * tooth_cycles * std::f64::consts::PI);
             let crown_bulge = 1.0 - sg * sg; // 1 at tooth center, 0 at embrasure
-            let ant_mask = (1.0 - ((at - 0.55) / 0.45).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-            let labial_relief = (0.00042 * (crown_bulge - 0.35)) * fs * ant_mask;
+            let ant_mask = (1.0 - ((at - 0.62) / 0.38).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            let labial_relief = (0.00058 * (crown_bulge - 0.35)) * fs * ant_mask;
             let x_out = rx * st + st * labial_relief;
             let z_out = z_front - rz * (1.0 - ct) + ct * labial_relief;
             let nx = st;
             let nz = ct;
             let x_in = x_out - nx * thick;
             let z_in = z_out - nz * thick;
-            // Subtle vertical incisal-edge contour: central incisors slightly longer, lateral
-            // incisors slightly recessed (0.35 mm), canines subtly pointed (+0.20 mm).
             let edge_delta = if upper {
-                let lat_recess = dmath::exp_f64(-((at - 0.22) / 0.08) * ((at - 0.22) / 0.08)) * 0.00040 * fs;
-                let canine_tip = dmath::exp_f64(-((at - 0.38) / 0.06) * ((at - 0.38) / 0.06)) * 0.00022 * fs;
+                let lat_recess = dmath::exp_f64(-((at - 0.22) / 0.08) * ((at - 0.22) / 0.08)) * 0.00045 * fs;
+                let canine_tip = dmath::exp_f64(-((at - 0.38) / 0.06) * ((at - 0.38) / 0.06)) * 0.00028 * fs;
                 lat_recess - canine_tip
             } else {
                 0.0
             };
             let y_lo_i = if upper { y_lo + edge_delta } else { y_lo };
             let y_hi_i = if upper { y_hi } else { y_hi - edge_delta };
-            // Interdental embrasure darkening + gentle lateral posterior falloff inside mouth shadow.
-            let lat_dim = (1.0 - 0.24 * at * at) as f32;
-            let embrasure = (1.0 - 0.14 * (1.0 - crown_bulge) * ant_mask) as f32;
+            // Clear interdental embrasure grooves & natural lateral buccal shadow.
+            let lat_dim = (1.0 - 0.22 * at * at) as f32;
+            let embrasure = (1.0 - 0.28 * (1.0 - crown_bulge) * ant_mask) as f32;
             let shade = embrasure * lat_dim;
             let c_edge = [enamel[0] * shade, enamel[1] * shade, enamel[2] * shade, 1.0];
             let c_root = [
-                (enamel[0] * 0.58 + gum[0] * 0.42) * shade,
-                (enamel[1] * 0.58 + gum[1] * 0.42) * shade,
-                (enamel[2] * 0.58 + gum[2] * 0.42) * shade,
+                (enamel[0] * 0.45 + gum[0] * 0.55) * shade,
+                (enamel[1] * 0.45 + gum[1] * 0.55) * shade,
+                (enamel[2] * 0.45 + gum[2] * 0.55) * shade,
                 1.0,
             ];
             let (c_lo, c_hi) = if upper { (c_edge, c_root) } else { (c_root, c_edge) };
@@ -1306,19 +1304,19 @@ pub(crate) fn build_teeth(
         push_quad(&mut shape, s1, s1 + 3, s1 + 2, s1 + 1);
     };
 
-    // Upper maxillary arch (head-skinned): biting edge sits cleanly behind the closed lip roll,
-    // exposing ~10.5 mm of bright anterior enamel on wide shouts and ~6.5 mm on smiles.
-    push_arch(rx_up, rz_up, z_up, stom[1] - 0.0022 * fs, stom[1] + 0.0094 * fs, true, head_bone);
-    // Lower mandibular arch (jaw-skinned): tucked 2.0 mm behind upper incisors (Class I overjet,
-    // 55/58 = 0.948 width ratio), seated slightly proud so ~8–9 mm gleams when the jaw opens wide.
+    // Upper maxillary arch (head-skinned): biting edge sits cleanly behind closed lips while
+    // exposing a full ~11 mm gleaming upper tooth row on wide shouts (Angry Shouting Man sheet).
+    push_arch(rx_up, rz_up, z_up, stom[1] - 0.0044 * fs, stom[1] + 0.0096 * fs, true, head_bone);
+    // Lower mandibular arch (jaw-skinned): tucked 1.8 mm behind upper incisors (Class I overjet),
+    // exposing a crisp ~9 mm lower tooth row cleanly above the depressed lower lip in shouts.
     let rx_lo = rx_up * 0.94;
-    let z_lo = z_up - 0.0020 * fs;
+    let z_lo = z_up - 0.0018 * fs;
     push_arch(
         rx_lo,
         rz_up * 0.93,
         z_lo,
-        stom[1] - 0.0096 * fs,
-        stom[1] + 0.0006 * fs,
+        stom[1] - 0.0102 * fs,
+        stom[1] + 0.0026 * fs,
         false,
         jaw_bone,
     );
@@ -1654,16 +1652,51 @@ fn polar_sphere_z(center: D3, radius: f64, segs: usize, rings: &[(f64, Rgba)]) -
 
     let mut ring_starts = Vec::new();
     let mut ring_vs = Vec::new();
-    for &(deg, col) in &rings[1..rings.len() - 1] {
+    for (ri, &(deg, col)) in rings[1..rings.len() - 1].iter().enumerate() {
         let (st, ct) = dmath::sin_cos_deg(deg);
         let start = s.positions.len() as u32;
         ring_starts.push(start);
         ring_vs.push((deg / 180.0) as f32);
+        // Rings 1..=3 are the iris/limbal bands; rings 4.. are sclera.
+        let is_iris = ri == 1 || ri == 2;
+        let is_sclera = ri >= 4;
         for i in 0..segs {
-            let (sp, cp) = dmath::sin_cos_deg(360.0 * i as f64 / segs as f64);
-            let p = [center[0] + radius * st * cp, center[1] + radius * st * sp, center[2] + radius * ct];
+            let phi_deg = 360.0 * i as f64 / segs as f64;
+            let (sp, cp) = dmath::sin_cos_deg(phi_deg);
+            let nx = st * cp;
+            let ny = st * sp;
+            let p = [center[0] + radius * nx, center[1] + radius * ny, center[2] + radius * ct];
             s.positions.push(canon([p[0] as f32, p[1] as f32, p[2] as f32]));
-            s.colors.push(col);
+
+            // Physically grounded eyeball shading:
+            // 1. Upper-eyelid cast shadow / AO band across superior globe (`ny > 0.05`) eliminates
+            //    unshadowed glassy-doll eyes (`sclera_upper_shadow_ratio ~ 0.62..0.72`).
+            // 2. Lower-iris corneal refraction caustic brightening + radial iris crypt variation.
+            // 3. Peripheral scleral vascular warmth toward medial/lateral canthi.
+            let mut c = col;
+            let lid_t = ((ny - 0.04) / 0.42).clamp(0.0, 1.0);
+            let lid_sh = lid_t * lid_t * (3.0 - 2.0 * lid_t);
+            if is_sclera {
+                let sh = (1.0 - 0.46 * lid_sh) as f32;
+                let corner = ((nx.abs() - 0.34) / 0.48).clamp(0.0, 1.0) as f32;
+                let lower_edge = ((-ny - 0.28) / 0.40).clamp(0.0, 1.0) as f32;
+                let rim_ao = 1.0 - 0.16 * corner - 0.18 * lower_edge;
+                c[0] = (c[0] * sh * rim_ao * (1.0 + 0.05 * corner)).clamp(0.0, 1.0);
+                c[1] = (c[1] * sh * rim_ao * (1.0 - 0.04 * corner)).clamp(0.0, 1.0);
+                c[2] = (c[2] * sh * rim_ao * (1.0 - 0.06 * corner)).clamp(0.0, 1.0);
+            } else if is_iris {
+                // Top-lit corneal refraction concentrates warm light on the lower iris hemisphere.
+                let (s7, _) = dmath::sin_cos_deg(phi_deg * 5.0);
+                let (s11, _) = dmath::sin_cos_deg(phi_deg * 9.0 + 37.0);
+                let fiber = (0.09 * s7 + 0.05 * s11) as f32;
+                let caustic = ((-ny - 0.02) / 0.36).clamp(0.0, 1.0) as f32;
+                let upper_sh = (1.0 - 0.38 * lid_sh) as f32;
+                let inner_ring = if ri == 1 { 1.18 } else { 0.94 };
+                c[0] = (c[0] * upper_sh * (inner_ring + 0.32 * caustic + fiber)).clamp(0.0, 1.0);
+                c[1] = (c[1] * upper_sh * (inner_ring + 0.22 * caustic + 0.8 * fiber)).clamp(0.0, 1.0);
+                c[2] = (c[2] * upper_sh * (inner_ring + 0.10 * caustic + 0.5 * fiber)).clamp(0.0, 1.0);
+            }
+            s.colors.push(c);
         }
     }
     let back_pole = s.positions.len() as u32;

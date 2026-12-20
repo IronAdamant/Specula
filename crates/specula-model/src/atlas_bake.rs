@@ -30,6 +30,7 @@ use crate::texgraph::TextureSet;
 
 mod facies_detail;
 mod layers;
+pub mod wrinkle;
 
 pub use crate::knobs::{SurfaceTier, ATLAS_SIZES};
 
@@ -420,6 +421,44 @@ fn mean_color(colors: &[Rgba]) -> Rgba {
     colors.iter().for_each(|c| (0..4).for_each(|i| m[i] += c[i]));
     let k = 1.0 / colors.len().max(1) as f32;
     if colors.is_empty() { [0.5, 0.5, 0.5, 1.0] } else { [m[0] * k, m[1] * k, m[2] * k, 1.0] }
+}
+
+/// Bakes the companion 4-zone procedural dynamic FACS wrinkle height atlas (`forehead`, `glabella`,
+/// `crowsfeet`, `nasolabial`) aligned 1:1 to a human skin UV atlas.
+pub fn bake_skin_wrinkle_atlas(
+    mesh: &AtlasMesh,
+    landmarks: &[AtlasLandmark],
+    cfg: &AtlasConfig,
+) -> Result<wrinkle::WrinkleAtlas, AtlasError> {
+    mesh.check()?;
+    let s = cfg.size as usize;
+    let mut g = rasterize(mesh, s, cfg.threads, [0.5, 0.5, 0.5, 1.0]);
+    for pass in 1..=GUTTER as u8 {
+        let src = g;
+        g = rows(s, cfg.threads, &|y, row: &mut [Texel]| layers::dilate_row(&src, s, y, pass, row));
+    }
+    let h = landmarks
+        .iter()
+        .find(|m| m.name == "head.face.vertex")
+        .zip(landmarks.iter().find(|m| m.name == "head.face.menton"))
+        .map_or(0.12f32, |(v, m)| ((v.pos[1] - m.pos[1]) * 0.52).clamp(0.06, 0.25));
+    let encoded: Vec<[u8; 4]> = rows(s, cfg.threads, &|y, row: &mut [[u8; 4]]| {
+        for (x, o) in row.iter_mut().enumerate() {
+            let t = &g[y * s + x];
+            if t.ring == 0 {
+                *o = [128, 128, 128, 128];
+            } else {
+                let q = [t.p[0].abs(), t.p[1], t.p[2]];
+                let n = [if t.p[0] < 0.0 { -t.n[0] } else { t.n[0] }, t.n[1], t.n[2]];
+                *o = wrinkle::WrinkleAtlas::encode(wrinkle::WrinkleAtlas::eval_point(landmarks, h, q, n));
+            }
+        }
+    });
+    let mut zones = Vec::with_capacity(s * s * 4);
+    for px in encoded {
+        zones.extend_from_slice(&px);
+    }
+    Ok(wrinkle::WrinkleAtlas { size: cfg.size, zones })
 }
 
 /// Rasterize, dilate, shade, derive normals, pack. `gain` scales micro height into slope.

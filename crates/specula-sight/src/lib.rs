@@ -22,6 +22,10 @@ pub use geom::{JointOverride, PoseSpec};
 pub use passes::diagnostic_board::{render_diagnostic_board, DiagnosticOptions, RealtimeFrame};
 pub use passes::diagnostic_caliper::{CaliperEntry, CaliperReport, HeatmapField};
 pub use passes::diagnostic_slice::{SliceData, SliceLayer, SlicePlane, SliceSegment};
+pub use passes::optical_audit::{
+    audit_portrait_frame, audit_projected_portrait, audit_realtime_frame, check_camera_visibility,
+    OpticalAuditReport,
+};
 pub use raster::{Camera, Canvas, Projection, Rgba8, TURNAROUND_VIEWS};
 pub use turnaround::{
     render_turnaround_bundle, render_turnaround_bundle_with, TurnaroundBundle, TurnaroundOptions,

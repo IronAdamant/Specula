@@ -17,6 +17,7 @@ use crate::passes::diagnostic_caliper::{evaluate_calipers, CaliperReport, Heatma
 use crate::passes::diagnostic_slice::{
     classify_submesh_layer, extract_slice, render_slice_panel, SliceLayer, SlicePlane,
 };
+use crate::passes::optical_audit::audit_realtime_frame;
 use crate::raster::{heatmap_bgr, Camera, Canvas, Rgba8};
 use crate::SightPassOutput;
 
@@ -238,14 +239,19 @@ pub fn render_diagnostic_board(asset: &AssetIR, opts: &DiagnosticOptions<'_>) ->
         bottom_h,
     );
 
-    let metrics = Json::obj([
+    let mut metric_fields = vec![
         ("asset_id", Json::from(asset.id.as_str())),
         ("pose", Json::from(opts.pose.map_or("rest", |p| p.name.as_str()))),
         ("board_width", Json::from(board_w)),
         ("board_height", Json::from(board_h)),
         ("calipers_report", report.to_json()),
         ("slice", slice.to_json()),
-    ]);
+    ];
+    if let Some(rt) = opts.realtime {
+        let opt = audit_realtime_frame(rt);
+        metric_fields.push(("optical_audit", opt.to_json()));
+    }
+    let metrics = Json::obj(metric_fields);
     SightPassOutput::from_canvas("diagnostic_board", &board, metrics)
 }
 
@@ -465,9 +471,39 @@ fn draw_telemetry_strip(
     let split = xi + (wi * 62) / 100;
     board.draw_line_2d(split, yi, split, yi + hi - 1, BORDER);
 
-    board.draw_text(xi + 12, yi + 8, "EXACT 3D MILLIMETER CALIPERS (MEASURED ON POSED MESH)", AMBER, 1);
+    board.draw_text(xi + 12, yi + 8, "EXACT 3D MILLIMETER CALIPERS (FOCUS-PRIORITIZED)", AMBER, 1);
     let col_w = ((split - xi - 24) / 2).max(160);
-    for (idx, cal) in report.calipers.iter().take(12).enumerate() {
+    // Prioritize high-signal expression, facial-plane, hair-clearance & back-reference calipers
+    // instead of dumping the first 12 alphabetically (which hid face calipers behind body stats).
+    const PRIORITY_KEYS: &[&str] = &[
+        "expr_mouth_aperture_height_mm",
+        "expr_mouth_aperture_width_mm",
+        "expr_upper_teeth_exposed_mm",
+        "expr_lower_teeth_exposed_mm",
+        "expr_lip_flare_over_teeth_mm",
+        "orbital_socket_depth_mm",
+        "temporal_fossa_recess_mm",
+        "brow_signed_clear_mm",
+        "mustache_signed_clear_mm",
+        "temple_bare_coverage_pct",
+        "back_edge_median_mm",
+        "trunk_back_ref_rms_mm",
+    ];
+    let mut display_cals: Vec<&crate::passes::diagnostic_caliper::CaliperEntry> = Vec::with_capacity(12);
+    for &k in PRIORITY_KEYS {
+        if let Some(c) = report.calipers.iter().find(|c| c.name == k) {
+            display_cals.push(c);
+        }
+    }
+    for c in &report.calipers {
+        if display_cals.len() >= 12 {
+            break;
+        }
+        if !display_cals.iter().any(|x| x.name == c.name) {
+            display_cals.push(c);
+        }
+    }
+    for (idx, cal) in display_cals.into_iter().take(12).enumerate() {
         let col = (idx / 6) as i32;
         let row = (idx % 6) as i32;
         let tx = xi + 12 + col * col_w;

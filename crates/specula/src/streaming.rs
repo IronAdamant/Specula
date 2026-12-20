@@ -2489,6 +2489,7 @@ pub(crate) fn upload_next_level(gpu: &mut Gpu, models: &mut GpuModels, library: 
                     bytes,
                     masks_zones: model.extras.masks_zones,
                     secondary_chains: model.extras.secondary_chains.clone(),
+                    facial_assets: None,
                 },
             );
         }

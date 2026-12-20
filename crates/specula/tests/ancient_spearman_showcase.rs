@@ -30,7 +30,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(240);
 const ANCIENT_STYLE_JSON: &str = r##"{
   "style": "ancient_spearman",
   "palette": {
-    "skin_tan": "#b27f60",
+    "skin_tan": "#b48a72",
     "linen_raw": "#b6a388",
     "linen_warp": "#9f8c72",
     "leather_hide": "#54361d",
@@ -39,11 +39,21 @@ const ANCIENT_STYLE_JSON: &str = r##"{
   },
   "materials": {
     "skin_warrior": {
-      "color": "#b27f60",
-      "roughness": 0.96,
-      "specular": 0.50,
+      "color": "#b48a72",
+      "roughness": 0.98,
+      "specular": 0.22,
       "micro_detail": { "preset": "skin", "size": 64, "seed": 29 },
-      "skin": { "preset": "fitzpatrick_3", "scatter_strength": 0.72, "dual_spec_lobe": 0.65 }
+      "skin": { "preset": "fitzpatrick_3", "scatter_strength": 0.45, "dual_spec_lobe": 0.20 }
+    },
+    "clay_neutral": {
+      "color": "#909090",
+      "roughness": 0.90,
+      "specular": 0.14
+    },
+    "clay_prop": {
+      "color": "#646464",
+      "roughness": 0.86,
+      "specular": 0.16
     },
     "hair_dark": {
       "color": "#211610",
@@ -123,33 +133,36 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
     "homo": {
       "sex": "male",
       "stature": 1.80,
-      "build": 0.45,
+      "build": -0.25,
       "age": 20,
       "traits": {
-        "shoulders": 0.92,
-        "chest": 1.05,
-        "waist": -1.10,
-        "biceps": 1.05,
-        "neck": 0.90,
-        "thighs": 1.05,
-        "calves": 1.00
+        "shoulders": 0.58,
+        "chest": 1.10,
+        "waist": -1.35,
+        "hips": -0.75,
+        "biceps": 1.15,
+        "neck": 0.85,
+        "thighs": 0.65,
+        "calves": 0.85
       },
       "overrides": {
+        "torso_waist": 0.91,
+        "torso_hips": 0.92,
         "eye.spacing": 0.064,
-        "eye.opening": 0.031,
-        "eye.height": 0.011,
+        "eye.opening": 0.0286,
+        "eye.height": 0.0098,
         "eye.tilt": 3.5,
         "nose.length": 0.054,
-        "nose.projection": 0.021,
+        "nose.projection": 0.0160,
         "nose.breadth": 0.035,
         "nose.root": 0.014,
         "mouth.breadth": 0.052,
         "mouth.red_upper": 0.0095,
         "mouth.red_lower": 0.0120,
-        "mouth.upper_protrusion": 0.0045,
-        "mouth.lower_protrusion": 0.0035,
-        "mouth.sulcus_depth": 0.0060,
-        "jaw.breadth": 0.122,
+        "mouth.upper_protrusion": 0.0067,
+        "mouth.lower_protrusion": 0.0030,
+        "mouth.sulcus_depth": 0.0052,
+        "jaw.breadth": 0.114,
         "brow.ridge": 0.009,
         "cheek.prominence": 0.013,
         "ear.length": 0.062,
@@ -169,33 +182,36 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
         "op": "homo_body",
         "sex": "male",
         "stature": 1.80,
-        "build": 0.45,
+        "build": -0.25,
         "age": 20,
         "traits": {
-          "shoulders": 0.92,
-          "chest": 1.05,
-          "waist": -1.10,
-          "biceps": 1.05,
-          "neck": 0.90,
-          "thighs": 1.05,
-          "calves": 1.00
+          "shoulders": 0.58,
+          "chest": 1.10,
+          "waist": -1.35,
+          "hips": -0.75,
+          "biceps": 1.15,
+          "neck": 0.85,
+          "thighs": 0.65,
+          "calves": 0.85
         },
         "overrides": {
+          "torso_waist": 0.91,
+          "torso_hips": 0.92,
           "eye.spacing": 0.064,
-          "eye.opening": 0.031,
-          "eye.height": 0.011,
+          "eye.opening": 0.0286,
+          "eye.height": 0.0098,
           "eye.tilt": 3.5,
           "nose.length": 0.054,
-          "nose.projection": 0.021,
+          "nose.projection": 0.0160,
           "nose.breadth": 0.035,
           "nose.root": 0.014,
           "mouth.breadth": 0.052,
           "mouth.red_upper": 0.0095,
           "mouth.red_lower": 0.0120,
-          "mouth.upper_protrusion": 0.0045,
-          "mouth.lower_protrusion": 0.0035,
-          "mouth.sulcus_depth": 0.0060,
-          "jaw.breadth": 0.122,
+          "mouth.upper_protrusion": 0.0067,
+          "mouth.lower_protrusion": 0.0030,
+          "mouth.sulcus_depth": 0.0052,
+          "jaw.breadth": 0.114,
           "brow.ridge": 0.009,
           "cheek.prominence": 0.013,
           "ear.length": 0.062,
@@ -287,6 +303,7 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
         "preset": "loincloth",
         "host": "body",
         "hem": 0.46,
+        "ease_m": 0.005,
         "fabric": "linen",
         "trim_color": "#54361d",
         "chains": true
@@ -610,12 +627,28 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         Json::obj([
             ("name", Json::from("rim_light")),
             ("shape", Json::from("group")),
-            ("position", v3([-1.8, 2.8, -2.2])),
+            ("position", v3([-1.8, 2.5, -2.0])),
             (
                 "light",
                 Json::obj([
-                    ("color", Json::from("#ffd6a4")),
-                    ("intensity", Json::from(1.35)),
+                    ("color", Json::from("#fff0dc")),
+                    ("intensity", Json::from(2.25)),
+                    ("range", Json::from(16.0)),
+                ]),
+            ),
+        ]),
+    );
+    eng.ok(
+        "world_spawn",
+        Json::obj([
+            ("name", Json::from("back_fill")),
+            ("shape", Json::from("group")),
+            ("position", v3([2.2, 1.5, -2.1])),
+            (
+                "light",
+                Json::obj([
+                    ("color", Json::from("#b8cef0")),
+                    ("intensity", Json::from(0.55)),
                     ("range", Json::from(16.0)),
                 ]),
             ),
@@ -709,7 +742,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         },
         Tile {
             label: "15-BONE OPPOSED-THUMB SPEAR GRIP".into(),
-            image: eng.render([-0.14, 1.17, 0.74], [-0.34, 1.07, 0.24], 24.0, 500, 560, Some(0.0)),
+            image: eng.render([-0.10, 1.16, 0.78], [-0.34, 1.07, 0.24], 26.0, 500, 560, Some(0.0)),
         },
     ];
 
@@ -778,8 +811,8 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
                     ("au16", Json::from(1.0)),
                     ("au20", Json::from(0.95)),
                     ("au25", Json::from(1.0)),
-                    ("au26", Json::from(0.35)),
-                    ("au27", Json::from(0.75)),
+                    ("au26", Json::from(0.75)),
+                    ("au27", Json::from(1.0)),
                 ])),
             ]),
         ),
@@ -802,10 +835,164 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
     .expect("save expressions sheet");
 
     // =========================================================================
+    // SHEET 2B: 4-Seed Hair & Beard Individuality Sheet (Fix 6: hairline type,
+    //           temple asymmetry, whorl side/spin, clump variation, cheek beard)
+    // =========================================================================
+    // Move warrior & spear out of studio origin so all 4 seeds share identical 3-point lighting.
+    eng.ok("world_set", Json::obj([("id", Json::from(man_id)), ("position", v3([25.0, 0.0, 0.0]))]));
+    eng.ok("world_set", Json::obj([("id", Json::from(spear_id)), ("position", v3([25.0, 0.0, 0.0]))]));
+    let seed_set: [(u64, u64); 4] = [(17, 117), (42, 142), (103, 203), (289, 389)];
+    let mut seed_front_tiles = Vec::new();
+    let mut seed_back_tiles = Vec::new();
+    for &(h_seed, b_seed) in &seed_set {
+        let rec_name = format!("spearman_seed_{h_seed}");
+        let rec_path = format!("recipes/{rec_name}.json");
+        let seeded_recipe = ANCIENT_SPEARMAN_RECIPE
+            .replace("\"name\": \"ancient_spearman\"", &format!("\"name\": \"{rec_name}\""))
+            .replace("\"seed\": 41", &format!("\"seed\": {h_seed}"))
+            .replace("\"seed\": 43", &format!("\"seed\": {b_seed}"));
+        write_file(&proj, &format!("assets/{rec_path}"), &seeded_recipe);
+        eng.ok("model_build", Json::obj([("recipe", Json::from(rec_path.as_str()))]));
+        let sid = eng
+            .ok("world_spawn", Json::obj([
+                ("name", Json::from(rec_name.as_str())),
+                ("shape", Json::from("model")),
+                ("recipe", Json::from(rec_path.as_str())),
+                ("position", v3([0.0, 0.0, 0.0])),
+            ]))
+            .get("id")
+            .and_then(Json::as_u64)
+            .expect("seed id");
+        let front_img = eng.render([0.18, 1.69, 0.76], [0.0, 1.65, 0.03], 26.0, 420, 420, Some(0.0));
+        let back_img = eng.render([-0.20, 1.82, -0.62], [0.0, 1.67, -0.02], 26.0, 420, 420, Some(0.0));
+        eng.ok("world_delete", Json::obj([("id", Json::from(sid))]));
+        seed_front_tiles.push(Tile {
+            label: format!("SEED {h_seed} / {b_seed} :: FRONT HAIRLINE & BEARD"),
+            image: front_img,
+        });
+        seed_back_tiles.push(Tile {
+            label: format!("SEED {h_seed} / {b_seed} :: CROWN WHORL & CLUMPS"),
+            image: back_img,
+        });
+    }
+    let mut seed_all_tiles = seed_front_tiles;
+    seed_all_tiles.extend(seed_back_tiles);
+    save_contact_sheet(
+        &out_dir.join("ancient_spearman_hair_beard_seeds.png"),
+        "FIX 6: 4-SEED PARAMETRIC HAIR & BEARD INDIVIDUALITY (HAIRLINE, WHORL, CLUMPS, CHEEK COVERAGE)",
+        4,
+        &seed_all_tiles,
+    )
+    .expect("save hair/beard seed variation sheet");
+
+    // =========================================================================
+    // SHEET 2C: Neutral Grey Clay Base-Model Sheet (Fix 7: pure sculpted form
+    //           in matte grey clay — body, deltoids, glutes, face, 2-angle grip)
+    // =========================================================================
+    let clay_recipe = ANCIENT_SPEARMAN_RECIPE
+        .replace("\"name\": \"ancient_spearman\"", "\"name\": \"ancient_spearman_clay\"")
+        .replace("\"material\": \"skin_warrior\"", "\"material\": \"clay_neutral\"")
+        .replace("\"material\": \"hair_dark\"", "\"material\": \"clay_neutral\"")
+        .replace("\"material\": \"beard_dark\"", "\"material\": \"clay_neutral\"")
+        .replace("\"material\": \"linen_loincloth\"", "\"material\": \"clay_prop\"")
+        .replace("\"texture\": \"woven_linen\",\n      \"uv_scale\": 0.10,\n      ", "")
+        .replace("\"surface_tier\": \"atlas\",\n        \"atlas_size\": 1024", "\"surface_tier\": \"parts\"")
+        .replace("\"stubble\": 0.72,", "\"stubble\": 0.0,")
+        .replace("\"trim_color\": \"#54361d\",", "\"trim_color\": \"#707070\",")
+        .replace("\"eumelanin\": 3.3,", "\"eumelanin\": 0.0,")
+        .replace("\"eumelanin\": 3.2,", "\"eumelanin\": 0.0,")
+        .replace("\"eumelanin\": 2.4,", "\"eumelanin\": 0.0,")
+        .replace("\"eumelanin\": 3.4,", "\"eumelanin\": 0.0,")
+        .replace("\"pheomelanin\": 0.08,", "\"pheomelanin\": 0.0,")
+        .replace("\"pheomelanin\": 0.09,", "\"pheomelanin\": 0.0,")
+        .replace("\"colors\": { \"skin\": \"#b58262\", \"lip\": \"#916250\", \"iris\": \"#3c2616\" },", "\"colors\": { \"skin\": \"#909090\", \"lip\": \"#888888\", \"iris\": \"#5a5a5a\" },");
+    let clay_spear_recipe = ANCIENT_SPEAR_RECIPE
+        .replace("\"name\": \"ancient_spear\"", "\"name\": \"ancient_spear_clay\"")
+        .replace("\"material\": \"ash_shaft\"", "\"material\": \"clay_prop\"")
+        .replace("\"material\": \"rawhide_leather\"", "\"material\": \"clay_prop\"")
+        .replace("\"material\": \"hammered_bronze\"", "\"material\": \"clay_prop\"");
+    write_file(&proj, "assets/recipes/ancient_spearman_clay.json", &clay_recipe);
+    write_file(&proj, "assets/recipes/ancient_spear_clay.json", &clay_spear_recipe);
+    eng.ok("model_build", Json::obj([("recipe", Json::from("recipes/ancient_spearman_clay.json"))]));
+    eng.ok("model_build", Json::obj([("recipe", Json::from("recipes/ancient_spear_clay.json"))]));
+    let clay_man_id = eng
+        .ok("world_spawn", Json::obj([
+            ("name", Json::from("warrior_clay")),
+            ("shape", Json::from("model")),
+            ("recipe", Json::from("recipes/ancient_spearman_clay.json")),
+            ("position", v3([0.0, 0.0, 0.0])),
+            ("anim", Json::obj([("clip", Json::from("idle")), ("speed", Json::from(1.0))])),
+        ]))
+        .get("id")
+        .and_then(Json::as_u64)
+        .expect("clay man id");
+    let clay_spear_id = eng
+        .ok("world_spawn", Json::obj([
+            ("name", Json::from("spear_clay")),
+            ("shape", Json::from("model")),
+            ("recipe", Json::from("recipes/ancient_spear_clay.json")),
+            ("position", v3([-0.34, 0.0, 0.24])),
+            ("rotation_deg", v3([10.0, 0.0, -5.0])),
+        ]))
+        .get("id")
+        .and_then(Json::as_u64)
+        .expect("clay spear id");
+    eng.ok("anim_interact", Json::obj([
+        ("id", Json::from(clay_man_id)),
+        ("kind", Json::from("grip")),
+        ("hand", Json::from("right")),
+        ("target_entity", Json::from(clay_spear_id)),
+        ("target_landmark", Json::from("grip.handle")),
+        ("grip_kind", Json::from("power")),
+        ("grip_radius_m", Json::from(0.0175)),
+        ("thumb_oppose", Json::from(true)),
+    ]));
+    let clay_tiles = vec![
+        Tile {
+            label: "CLAY FRONT FULL :: TAPER & DELTOIDS".into(),
+            image: eng.render([0.0, 1.05, 3.05], [-0.06, 0.96, 0.0], 38.0, 480, 520, Some(0.0)),
+        },
+        Tile {
+            label: "CLAY 3/4 TORSO :: 3-HEAD DELT & OBLIQUES".into(),
+            image: eng.render([-1.35, 1.28, 1.65], [-0.05, 1.18, 0.04], 34.0, 480, 520, Some(0.0)),
+        },
+        Tile {
+            label: "CLAY BACK 3/4 :: TRAPS, GLUTES & WHORL".into(),
+            image: eng.render([1.55, 1.18, -2.25], [-0.05, 0.98, 0.0], 38.0, 480, 520, Some(0.0)),
+        },
+        Tile {
+            label: "CLAY FACE 3/4 :: JAW, LIDS & HAIR FORM".into(),
+            image: eng.render([0.16, 1.67, 0.66], [0.0, 1.63, 0.03], 24.0, 480, 520, Some(0.0)),
+        },
+        Tile {
+            label: "CLAY GRIP :: PALMAR/RADIAL 3/4 (THUMB LOCK)".into(),
+            image: eng.render([-0.10, 1.16, 0.78], [-0.34, 1.07, 0.24], 26.0, 480, 520, Some(0.0)),
+        },
+        Tile {
+            label: "CLAY GRIP :: DORSAL-RADIAL (KNUCKLES & NAILS)".into(),
+            image: eng.render([-0.58, 1.10, 0.64], [-0.34, 1.07, 0.24], 24.0, 480, 520, Some(0.0)),
+        },
+    ];
+    save_contact_sheet(
+        &out_dir.join("ancient_spearman_clay_sheet.png"),
+        "FIX 7: NEUTRAL GREY CLAY BASE-MODEL SHEET (ZERO COLOR/SSS — PURE FORM VERIFICATION)",
+        3,
+        &clay_tiles,
+    )
+    .expect("save neutral grey clay sheet");
+    eng.ok("world_delete", Json::obj([("id", Json::from(clay_man_id))]));
+    eng.ok("world_delete", Json::obj([("id", Json::from(clay_spear_id))]));
+
+    // =========================================================================
     // SHEET 3: FEM-Style Diagnostic Sight Boards (Wireframe Heatmap + Bare Clay +
     //          10 mm Sagittal Slice + Exact Millimeter Calipers + Real-Time Vulkan PBR)
     // =========================================================================
-    emit_diagnostic_boards(&out_dir, &expr_tiles[1].image);
+    emit_diagnostic_boards(
+        &out_dir,
+        &expr_tiles[0].image,
+        &expr_tiles[1].image,
+        &action_tiles[2].image,
+    );
 
     let val_errs = eng.audit_validation();
     assert!(val_errs.is_empty(), "Vulkan validation errors: {val_errs:?}");
@@ -825,14 +1012,21 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
 }
 
 /// Builds the spearman's canonical `AssetIR`, evaluates the exact 41-bone `SHOUTING RAGE` FACS
-/// pose, and emits FEM-style 4-panel Diagnostic Sight Boards + exact millimeter caliper JSONs.
-fn emit_diagnostic_boards(out_dir: &Path, shout_realtime: &Image) {
+/// pose, and emits FEM-style 4-panel Diagnostic Sight Boards + exact millimeter caliper JSONs
+/// + real-time GPU optical audits.
+fn emit_diagnostic_boards(
+    out_dir: &Path,
+    neutral_realtime: &Image,
+    shout_realtime: &Image,
+    back_realtime: &Image,
+) {
     use specula_anim::facial::{preset_au, Au, FaceBones};
     use specula_anim::Skeleton;
     use specula_asset_ir::AssetIR;
     use specula_model::recipe::{build, BuildParams};
     use specula_model::style::Style;
     use specula_sight::{
+        audit_projected_portrait, audit_realtime_frame, check_camera_visibility,
         render_diagnostic_board, DiagnosticOptions, HeatmapField, JointOverride, PoseSpec,
         RealtimeFrame, SlicePlane,
     };
@@ -842,9 +1036,29 @@ fn emit_diagnostic_boards(out_dir: &Path, shout_realtime: &Image) {
     let built = build(ANCIENT_SPEARMAN_RECIPE, &BuildParams::new(&style)).expect("build spearman model");
     let skel: Option<Skeleton> = built.rig.as_ref().map(|r| Skeleton::from_rig(r).expect("build skeleton"));
     let ir = AssetIR::from_specula_model(&built, skel.as_ref()).expect("AssetIR bridge");
+    assert!(!built.extras.morphs.is_empty(), "homo_body must emit 8 procedural FACS morph targets");
+    assert!(!built.extras.wrinkle_maps.is_empty(), "human skin atlas must emit 4-zone dynamic wrinkle atlas");
 
-    // Solve exact 41-bone SHOUTING RAGE bone deltas into a `PoseSpec`.
+    // Helper: clones `ir` with exact AU-driven per-vertex FACS blendshapes baked in before LBS skinning
+    // (mirroring live `GpuModels::sync_facial_deforms` vertex-for-vertex).
+    let apply_facs_ir = |st: &specula_anim::facial::AuState| -> AssetIR {
+        let mut morphed = ir.clone();
+        let mw = specula_anim::facial::solve_morph_weights(st);
+        let mut wmap = BTreeMap::new();
+        for (i, &name) in specula_model::morph::FACS_MORPH_NAMES.iter().enumerate() {
+            if mw[i] > 1e-4 {
+                wmap.insert(name.to_owned(), mw[i]);
+            }
+        }
+        let mut nrms = morphed.geometry.normals.clone();
+        specula_model::morph::apply_morphs(&built.extras.morphs, &wmap, &mut morphed.geometry.positions, Some(&mut nrms));
+        morphed.geometry.normals = nrms;
+        morphed
+    };
+
+    // Solve exact 41-bone SHOUTING RAGE bone deltas + FACS morph weights.
     let mut shout_pose = PoseSpec { name: "shouting_rage".into(), overrides: BTreeMap::new() };
+    let mut shout_ir = ir.clone();
     if let Some(ref s) = skel {
         let fb = FaceBones::of(s);
         let mut st = preset_au("angry").expect("angry preset");
@@ -855,9 +1069,10 @@ fn emit_diagnostic_boards(out_dir: &Path, shout_realtime: &Image) {
         st.set(Au::Au16, 1.0);
         st.set(Au::Au20, 0.95);
         st.set(Au::Au25, 1.0);
-        st.set(Au::Au26, 0.35);
-        st.set(Au::Au27, 0.75);
+        st.set(Au::Au26, 0.75);
+        st.set(Au::Au27, 1.0);
         st.clamp_all();
+        shout_ir = apply_facs_ir(&st);
         let mut deltas = Vec::new();
         fb.solve(&st, None, &mut deltas);
         for d in deltas {
@@ -888,12 +1103,12 @@ fn emit_diagnostic_boards(out_dir: &Path, shout_realtime: &Image) {
         rgba: &shout_realtime.rgba,
         width: shout_realtime.width,
         height: shout_realtime.height,
-        caption: "RTX 4090 VULKAN PBR :: 41-BONE SHOUTING RAGE CLOSE-UP",
+        caption: "RTX 4090 VULKAN PBR :: 41-BONE + 8-FACS-MORPH + 4-ZONE WRINKLE SHOUT",
     };
 
     // Board 1: SHOUTING RAGE vertex displacement wireframe heatmap + bare clay + X=0 sagittal slice.
     let shout_board = render_diagnostic_board(
-        &ir,
+        &shout_ir,
         &DiagnosticOptions {
             width: 1536,
             pose: Some(&shout_pose),
@@ -912,10 +1127,10 @@ fn emit_diagnostic_boards(out_dir: &Path, shout_realtime: &Image) {
     write_file(out_dir, "ancient_spearman_diagnostic_shout.json", &shout_board.metrics.to_pretty());
 
     // Board 2: `lip_up` bone weight (%) wireframe heatmap exposing exact horizontal weight width.
-    let mut lip_targets = targets;
+    let mut lip_targets = targets.clone();
     lip_targets.insert("bone_ge50_width_mm".into(), 48.0);
     let lip_board = render_diagnostic_board(
-        &ir,
+        &shout_ir,
         &DiagnosticOptions {
             width: 1536,
             pose: Some(&shout_pose),
@@ -932,4 +1147,280 @@ fn emit_diagnostic_boards(out_dir: &Path, shout_realtime: &Image) {
     std::fs::write(out_dir.join("ancient_spearman_diagnostic_lip_weight.png"), &lip_board.png_bytes)
         .expect("write diagnostic lip weight png");
     write_file(out_dir, "ancient_spearman_diagnostic_lip_weight.json", &lip_board.metrics.to_pretty());
+
+    // Board 3 (Rest-pose full-body + craniofacial calipers) + Surprise fissure height + TMJ jaw path!
+    let rest_board = render_diagnostic_board(
+        &ir,
+        &DiagnosticOptions {
+            width: 1024,
+            pose: None,
+            field: HeatmapField::SurfaceCurvature,
+            focus_box: Some(head_box),
+            view_orbit_deg: (16.0, 4.0, 26.0),
+            slice_plane: Some(SlicePlane::SagittalX(0.0)),
+            reference: None,
+            targets_mm: targets.clone(),
+            realtime: None,
+            clay_hide_hair: true,
+        },
+    );
+
+    // Solve WIDE-EYED SURPRISE pose for `surprise_fissure_height_mm` (Fix 2 + AU5 morph).
+    let mut surprise_pose = PoseSpec { name: "wide_eyed_surprise".into(), overrides: BTreeMap::new() };
+    let mut surprise_ir = ir.clone();
+    let mut jaw_path_json = Vec::new();
+    let mut max_mouth_opening_mm = 0.0f32;
+    if let Some(ref s) = skel {
+        let fb = FaceBones::of(s);
+        let mut st_surp = preset_au("surprised").expect("surprised preset");
+        st_surp.scale_channels(0.85, 0.85);
+        st_surp.clamp_all();
+        surprise_ir = apply_facs_ir(&st_surp);
+        let mut d_surp = Vec::new();
+        fb.solve(&st_surp, None, &mut d_surp);
+        for d in d_surp {
+            if let Some(name) = s.names.get(d.bone) {
+                surprise_pose.overrides.insert(
+                    name.clone(),
+                    JointOverride { translation: d.mov, rotation_euler_deg: d.rot_deg, scale: d.scale },
+                );
+            }
+        }
+        // Sample `jaw_open_chin_path` at 5 openings (0, 25%, 50%, 75%, 100% of shout AU27) + measure
+        // exact MENTON ΔY/ΔZ and inter-incisal opening (mm) from the skinned mesh!
+        let menton_rest = ir
+            .sockets
+            .iter()
+            .find(|so| so.name == "head.face.menton")
+            .map(|so| specula_sight::geom::resolve_socket_world(&ir, so).0)
+            .unwrap_or([0.0, 1.56, 0.09]);
+        let jaw_idx = s.names.iter().position(|n| n == "jaw");
+        // Find rest mesh vertex nearest to menton and anterior upper/lower incisor edge vertices.
+        let mut menton_vi = 0usize;
+        let mut best_md = f32::INFINITY;
+        for (vi, &p) in ir.geometry.positions.iter().enumerate() {
+            let d = specula_model::math3::length(specula_model::math3::sub(p, menton_rest));
+            if d < best_md {
+                best_md = d;
+                menton_vi = vi;
+            }
+        }
+        // Collect anterior central incisor vertices (maxillary = head-skinned, mandibular = jaw-skinned)
+        // from the oral submesh, filtering strictly to anterior teeth (excluding rear tongue).
+        let mut upper_teeth_vi: Vec<usize> = Vec::new();
+        let mut lower_teeth_vi: Vec<usize> = Vec::new();
+        let head_idx = s.names.iter().position(|n| n == "head");
+        if let (Some(j_id), Some(h_id)) = (jaw_idx, head_idx) {
+            let mut oral_front_z = f32::NEG_INFINITY;
+            let mut oral_cand: Vec<(usize, f32, f32)> = Vec::new();
+            for sm in &ir.geometry.submeshes {
+                let mat_name = ir.materials.get(sm.material_index).map_or("", |m| m.name.as_str());
+                if specula_sight::passes::diagnostic_slice::classify_submesh_layer(&sm.name, mat_name)
+                    != specula_sight::SliceLayer::Oral
+                {
+                    continue;
+                }
+                let s0 = sm.first_index as usize;
+                let e0 = (s0 + sm.index_count as usize).min(ir.geometry.indices.len());
+                for &vi_u in &ir.geometry.indices[s0..e0] {
+                    let vi = vi_u as usize;
+                    let p = ir.geometry.positions[vi];
+                    if p[0].abs() > 0.015 { continue; }
+                    oral_front_z = oral_front_z.max(p[2]);
+                    let (w_jaw, w_head) = match &ir.geometry.skin {
+                        Some(specula_asset_ir::SkinWeightsIR::Four { joints, weights }) => (
+                            (0..4).filter(|&k| joints[vi][k] == j_id as u16).map(|k| weights[vi][k]).sum::<f32>(),
+                            (0..4).filter(|&k| joints[vi][k] == h_id as u16).map(|k| weights[vi][k]).sum::<f32>(),
+                        ),
+                        _ => (0.0, 0.0),
+                    };
+                    oral_cand.push((vi, w_jaw, w_head));
+                }
+            }
+            for (vi, w_jaw, w_head) in oral_cand {
+                if ir.geometry.positions[vi][2] >= oral_front_z - 0.010 {
+                    if w_jaw >= 0.85 {
+                        lower_teeth_vi.push(vi);
+                    } else if w_head >= 0.85 {
+                        upper_teeth_vi.push(vi);
+                    }
+                }
+            }
+        }
+        let measure_opening = |posed: &[[f32; 3]]| -> f32 {
+            // Exact inter-incisal edge distance: upper incisal edge (lowest Y of upper arch) minus
+            // lower incisal edge (highest Y of lower arch).
+            let up_edge_y = upper_teeth_vi.iter().map(|&i| posed[i][1]).fold(f32::INFINITY, f32::min);
+            let lo_edge_y = lower_teeth_vi.iter().map(|&i| posed[i][1]).fold(f32::NEG_INFINITY, f32::max);
+            if up_edge_y.is_finite() && lo_edge_y.is_finite() {
+                ((up_edge_y - lo_edge_y) * 1000.0).max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let rest_menton_p = ir.geometry.positions[menton_vi];
+        for step in 0..=4usize {
+            let frac = step as f32 / 4.0;
+            let mut st_j = specula_anim::facial::AuState::zero();
+            st_j.set(Au::Au25, frac);
+            st_j.set(Au::Au26, (frac * 1.4).min(1.0));
+            st_j.set(Au::Au27, (frac * 1.3 - 0.25).clamp(0.0, 1.0));
+            let mut dj = Vec::new();
+            fb.solve(&st_j, None, &mut dj);
+            let mut ps = PoseSpec { name: format!("jaw_step_{step}"), overrides: BTreeMap::new() };
+            for d in dj {
+                if let Some(name) = s.names.get(d.bone) {
+                    ps.overrides.insert(
+                        name.clone(),
+                        JointOverride { translation: d.mov, rotation_euler_deg: d.rot_deg, scale: d.scale },
+                    );
+                }
+            }
+            let posed = specula_sight::geom::skin_positions(&ir, &ps);
+            let mp = posed[menton_vi];
+            let open_mm = measure_opening(&posed);
+            jaw_path_json.push(Json::obj([
+                ("step", Json::from(step)),
+                ("inter_incisal_mm", Json::from(((open_mm * 100.0).round() / 100.0) as f64)),
+                ("menton_dy_mm", Json::from((((mp[1] - rest_menton_p[1]) * 1000.0 * 100.0).round() / 100.0) as f64)),
+                ("menton_dz_mm", Json::from((((mp[2] - rest_menton_p[2]) * 1000.0 * 100.0).round() / 100.0) as f64)),
+            ]));
+        }
+        let shout_posed = specula_sight::geom::skin_positions(&ir, &shout_pose);
+        max_mouth_opening_mm = measure_opening(&shout_posed);
+    }
+
+    let surprise_board = render_diagnostic_board(
+        &surprise_ir,
+        &DiagnosticOptions {
+            width: 1024,
+            pose: Some(&surprise_pose),
+            field: HeatmapField::DisplacementMm,
+            focus_box: Some(head_box),
+            view_orbit_deg: (12.0, 2.0, 22.0),
+            slice_plane: Some(SlicePlane::SagittalX(0.032)), // through left pupil!
+            reference: None,
+            targets_mm: targets,
+            realtime: None,
+            clay_hide_hair: true,
+        },
+    );
+
+    // Measure contact-side volar finger pad flattening (`grip_pad_flatten_mm`, Fix 5 target 0.5..2.0 mm est).
+    let grip_pad_flatten_mm = built
+        .extras
+        .morphs
+        .iter()
+        .find(|m| m.name == "grip_pad_r")
+        .map(|mt| {
+            let mut mags: Vec<f32> = mt
+                .deltas
+                .iter()
+                .map(|d| (d.dpos[0] * d.dpos[0] + d.dpos[1] * d.dpos[1] + d.dpos[2] * d.dpos[2]).sqrt() * 1000.0)
+                .collect();
+            mags.sort_by(f32::total_cmp);
+            // 90th-percentile volar contact apex compression (peak pad flattening at shaft contact).
+            if mags.is_empty() { 0.0 } else { mags[(mags.len() * 9) / 10] }
+        })
+        .unwrap_or(0.0);
+
+    // Evaluate Fix 6 hair calipers across all 4 individuality seeds (`17, 42, 103, 289`).
+    let mut seed_calipers_json = Vec::new();
+    for &(h_seed, b_seed) in &[(17u64, 117u64), (42, 142), (103, 203), (289, 389)] {
+        let seeded_recipe = ANCIENT_SPEARMAN_RECIPE
+            .replace("\"seed\": 41", &format!("\"seed\": {h_seed}"))
+            .replace("\"seed\": 43", &format!("\"seed\": {b_seed}"));
+        if let Ok(sb) = build(&seeded_recipe, &BuildParams::new(&style)) {
+            let sskel: Option<Skeleton> = sb.rig.as_ref().and_then(|r| Skeleton::from_rig(r).ok());
+            let Ok(sir) = AssetIR::from_specula_model(&sb, sskel.as_ref()) else { continue };
+            let sboard = render_diagnostic_board(
+                &sir,
+                &DiagnosticOptions {
+                    width: 512,
+                    pose: None,
+                    field: HeatmapField::SurfaceCurvature,
+                    focus_box: Some(head_box),
+                    view_orbit_deg: (14.0, 4.0, 22.0),
+                    slice_plane: None,
+                    reference: None,
+                    targets_mm: BTreeMap::new(),
+                    realtime: None,
+                    clay_hide_hair: false,
+                },
+            );
+            let cals = sboard.metrics.get("calipers_report").and_then(|r| r.get("calipers"));
+            let pick = |k: &str| {
+                cals.and_then(|c| c.get(k))
+                    .and_then(|v| v.get("measured_mm"))
+                    .and_then(Json::as_f64)
+                    .unwrap_or(0.0)
+            };
+            seed_calipers_json.push(Json::obj([
+                ("hair_seed", Json::from(h_seed as i64)),
+                ("beard_seed", Json::from(b_seed as i64)),
+                ("hairline_height_mm", Json::from(pick("hairline_height_mm"))),
+                ("hairline_asymmetry_mm", Json::from(pick("hairline_asymmetry_mm"))),
+                ("hair_shell_thickness_top_mm", Json::from(pick("hair_shell_thickness_top_mm"))),
+                ("hair_shell_thickness_side_mm", Json::from(pick("hair_shell_thickness_side_mm"))),
+            ]));
+        }
+    }
+
+    let mut lm_world: BTreeMap<String, [f32; 3]> = BTreeMap::new();
+    for s in &ir.sockets {
+        let (p, _, _) = specula_sight::geom::resolve_socket_world(&ir, s);
+        lm_world.insert(s.name.clone(), p);
+    }
+    let opt_neutral = audit_projected_portrait(
+        RealtimeFrame {
+            rgba: &neutral_realtime.rgba,
+            width: neutral_realtime.width,
+            height: neutral_realtime.height,
+            caption: "NEUTRAL PORTRAIT",
+        },
+        [0.18, 1.69, 0.76],
+        [0.0, 1.65, 0.03],
+        26.0,
+        &lm_world,
+    );
+    let opt_shout = audit_projected_portrait(
+        RealtimeFrame {
+            rgba: &shout_realtime.rgba,
+            width: shout_realtime.width,
+            height: shout_realtime.height,
+            caption: "SHOUT PORTRAIT",
+        },
+        [0.18, 1.69, 0.76],
+        [0.0, 1.65, 0.03],
+        26.0,
+        &lm_world,
+    );
+    let opt_back = audit_realtime_frame(RealtimeFrame {
+        rgba: &back_realtime.rgba,
+        width: back_realtime.width,
+        height: back_realtime.height,
+        caption: "BACK 3/4",
+    });
+    let clay_dorsal_occluded_pct = check_camera_visibility(
+        &ir,
+        &ir.geometry.positions,
+        [-0.58, 1.10, 0.64],
+        [-0.34, 1.07, 0.24],
+        0.045,
+    );
+
+    let anthro_dump = Json::obj([
+        ("rest_calipers", rest_board.metrics),
+        ("shout_calipers", shout_board.metrics),
+        ("surprise_calipers", surprise_board.metrics),
+        ("optical_audit_neutral_portrait", opt_neutral.to_json()),
+        ("optical_audit_shout_portrait", opt_shout.to_json()),
+        ("optical_audit_back_view", opt_back.to_json()),
+        ("clay_dorsal_grip_occluded_pct", Json::from(((clay_dorsal_occluded_pct * 100.0).round() / 100.0) as f64)),
+        ("max_mouth_opening_mm", Json::from(((max_mouth_opening_mm * 100.0).round() / 100.0) as f64)),
+        ("grip_pad_flatten_mm", Json::from(((grip_pad_flatten_mm * 100.0).round() / 100.0) as f64)),
+        ("jaw_open_chin_path", Json::arr(jaw_path_json)),
+        ("hair_seed_variations", Json::arr(seed_calipers_json)),
+    ]);
+    write_file(out_dir, "ancient_spearman_anthro_calipers.json", &anthro_dump.to_pretty());
 }

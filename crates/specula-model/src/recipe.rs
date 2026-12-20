@@ -1428,6 +1428,11 @@ pub struct ModelExtras {
     /// Optional skin subsurface-scattering metadata keyed by base material name (only populated
     /// for materials referenced by this model's parts that declare `"skin"` in the project style).
     pub skin_styles: std::collections::BTreeMap<String, crate::style::SkinStyleMeta>,
+    /// Procedural sparse per-vertex FACS blendshapes (aligned 1:1 with `lods[0]` vertices; empty
+    /// for non-human/prop models).
+    pub morphs: Vec<crate::morph::MorphTarget>,
+    /// Companion 4-zone procedural dynamic wrinkle atlases keyed by baked skin material key.
+    pub wrinkle_maps: std::collections::BTreeMap<String, std::sync::Arc<crate::atlas_bake::wrinkle::WrinkleAtlas>>,
     /// The first terrain a `terrain` generator made (heights for physics, navigation and a terrain
     /// renderer), in the part's space before its ops.
     pub terrain: Option<std::sync::Arc<crate::terrain::Terrain>>,
@@ -2019,6 +2024,12 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     if let (Some(a), Some(dna_id)) = (anatomy.as_mut(), &recipe.dna) {
         a.dna_id = Some(dna_id.clone());
     }
+    let morphs = crate::homo::forma::caelatura::facs_morphs::build_facs_morphs_for_model(
+        &lods[0],
+        &model_landmarks,
+        rig.as_ref().map(|(r, _)| r),
+    );
+    let wrinkle_maps = prebaked.wrinkle_maps;
     Ok(Model {
         name: recipe.name.clone(),
         bounds: lods[0].bounds(),
@@ -2037,6 +2048,8 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
             textures,
             hair_styles,
             skin_styles,
+            morphs,
+            wrinkle_maps,
             terrain,
             terrain_transform,
             stats,
@@ -3611,6 +3624,7 @@ pub(crate) use specula_core::hash::stream_seed;
 struct PrebakedExtras {
     textures: BTreeMap<String, std::sync::Arc<crate::texgraph::TextureSet>>,
     auto_skin_styles: BTreeMap<String, crate::style::SkinStyleMeta>,
+    wrinkle_maps: BTreeMap<String, std::sync::Arc<crate::atlas_bake::wrinkle::WrinkleAtlas>>,
 }
 
 impl PrebakedExtras {
@@ -3619,6 +3633,7 @@ impl PrebakedExtras {
         for (k, v) in other.auto_skin_styles {
             self.auto_skin_styles.entry(k).or_insert(v);
         }
+        self.wrinkle_maps.extend(other.wrinkle_maps);
     }
 }
 
@@ -3794,6 +3809,11 @@ fn bake_pending_atlases(
                 .map_err(|er| e(&path, ErrorCode::Geometry, er.to_string()))?;
                 let mat_key = format!("{base_material}+__atlas_skin_{part_name}_{:016x}", tex.hash);
                 prebaked.textures.insert(mat_key.clone(), tex);
+                if !style_anime {
+                    if let Ok(wm) = crate::atlas_bake::bake_skin_wrinkle_atlas(&am, &landmarks, &cfg) {
+                        prebaked.wrinkle_maps.insert(mat_key.clone(), std::sync::Arc::new(wm));
+                    }
+                }
                 prebaked
                     .auto_skin_styles
                     .entry(base_material)

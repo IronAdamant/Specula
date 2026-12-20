@@ -18,9 +18,12 @@ use super::{
     BONE_SPINE, BONE_THIGH_L, BONE_UPPERARM_L, COLS,
 };
 
+mod back;
 mod face;
+pub(crate) mod facs_morphs;
 mod muscle;
-pub(super) use face::apply_face_sculpture;
+pub(super) use back::apply_back_detail_shape;
+pub(super) use face::{apply_face_sculpture, apply_face_sculpture_shape};
 pub(super) use muscle::apply_muscle;
 
 /// What the relief reads of the cage (FORM_MEND_RELIEF 1.1): the four seams' rings as cage
