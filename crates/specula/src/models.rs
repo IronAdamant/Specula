@@ -743,7 +743,9 @@ fn procgen_textures(model: &Model, x: &mut Extras) {
     for (key, set) in &model.extras.textures {
         // Non-tiling UV atlases and alpha-tested strand cards MUST clamp at edges so `v = 1.0`
         // (hair tips) never wraps into `v = 0.0` (solid hair roots) under bilinear filtering!
-        let clamp = set.alpha_cutoff > 0.0 || key.contains("+__atlas_") || key.contains("+__pilus_cards_");
+        let clamp = (set.alpha_cutoff > 0.0 && !key.contains("+__pilus_mass_"))
+            || key.contains("+__atlas_")
+            || key.contains("+__pilus_cards_");
         let sampler = if clamp { clamp_sampler } else { repeat_sampler };
         let slots = *by_hash.entry((set.hash, clamp)).or_insert_with(|| {
             let n = set.size;
@@ -766,9 +768,9 @@ fn procgen_textures(model: &Model, x: &mut Extras) {
             Some(p) if p.emissive > 0.0 => ([p.color[0], p.color[1], p.color[2]], p.emissive),
             _ => ([0.0; 3], 0.0),
         };
-        let card_rough = if key.contains("+__pilus_cards_") {
-            // `pilus_card_texture` encodes per-fibre roughness centered around ~0.37 in `mr.g`;
-            // scale so `style.json`'s `roughness` actually controls glossy vs coarse matte coils.
+        let card_rough = if key.contains("+__pilus_cards_") || key.contains("+__pilus_mass_") {
+            // `pilus_card_texture` / `pilus_mass_texture` encode per-fibre roughness centered
+            // around ~0.37 in `mr.g`; scale so `style.json`'s `roughness` controls matte vs glossy.
             preset.map_or(1.0, |p| (p.roughness / 0.37).clamp(0.45, 2.55))
         } else {
             1.0

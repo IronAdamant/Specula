@@ -13,10 +13,15 @@
 //! (each step reads only the previous step's positions), fixed counts.
 
 use super::{
-    add, closest_on_seg, cross, dot, mirror_bone, norm, scale, smoothstep_f64, sub, unit, BodyQuadMesh, D3, BONE_CHEST,
-    BONE_COUNT, BONE_FOOT_L, BONE_FOOT_R, BONE_HAND_L, BONE_HAND_R, BONE_HEAD, BONE_HIPS, BONE_JAW, BONE_NECK, BONE_SHIN_L,
+    add, closest_on_seg, cross, dot, mirror_bone, norm, scale, smoothstep_f64, sub, unit, BodyQuadMesh, MorphedSkeleton, D3, BONE_CHEST,
+    BONE_COUNT, BONE_FOOT_L, BONE_FOOT_R, BONE_FOREARM_L, BONE_HAND_L, BONE_HAND_R, BONE_HEAD, BONE_HIPS, BONE_JAW, BONE_NECK, BONE_SHIN_L,
     BONE_SPINE, BONE_THIGH_L, BONE_UPPERARM_L, COLS,
 };
+
+mod face;
+mod muscle;
+pub(super) use face::apply_face_sculpture;
+pub(super) use muscle::apply_muscle;
 
 /// What the relief reads of the cage (FORM_MEND_RELIEF 1.1): the four seams' rings as cage
 /// vertex ids of the left (+X) half, which keep their ids at every level of subdivision, and the
@@ -96,9 +101,7 @@ fn head_share(w: &[f64; BONE_COUNT]) -> f64 {
     w[BONE_NECK as usize] + w[BONE_HEAD as usize] + w[BONE_JAW as usize]
 }
 
-/// The mask (1.2): 1 on the body, fading to 0 on the head, the hands and the feet. Build 1 has
-/// no form for it to multiply (1.5); the fairing bands have gates of their own (4.1).
-#[cfg_attr(not(test), allow(dead_code, reason = "build 2's forms multiply by it; build 1 has none"))]
+/// The mask (1.2): 1 on the body, fading to 0 on the head, the hands and the feet.
 fn mask(w: &[f64; BONE_COUNT]) -> f64 {
     let wh = w[BONE_HAND_L as usize] + w[BONE_HAND_R as usize];
     let wf = w[BONE_FOOT_L as usize] + w[BONE_FOOT_R as usize];

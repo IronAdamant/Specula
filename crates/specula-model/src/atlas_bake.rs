@@ -28,6 +28,7 @@ use crate::math3::{self, V3};
 use crate::shape::{Rgba, Shape, TAG_ORAL};
 use crate::texgraph::TextureSet;
 
+mod facies_detail;
 mod layers;
 
 pub use crate::knobs::{SurfaceTier, ATLAS_SIZES};
@@ -101,20 +102,22 @@ pub struct AtlasConfig {
     pub blush: f32,
     /// Pore size multiplier 0.25..4.
     pub pore_scale: f32,
+    /// Feathered facial beard/stubble follicle shadow intensity 0..1 (0.0 clean-shaven).
+    pub stubble: f32,
     pub coat_kind: CoatKind,
     pub threads: usize,
 }
 
 impl Default for AtlasConfig {
     fn default() -> Self {
-        AtlasConfig { tier: SurfaceTier::Auto, size: 512, seed: 0, freckles: 0.15, blush: 0.5, pore_scale: 1.0, coat_kind: CoatKind::Fur, threads: 1 }
+        AtlasConfig { tier: SurfaceTier::Auto, size: 512, seed: 0, freckles: 0.15, blush: 0.5, pore_scale: 1.0, stubble: 0.0, coat_kind: CoatKind::Fur, threads: 1 }
     }
 }
 
 impl AtlasConfig {
     pub fn validate(&self) -> Result<(), AtlasError> {
         check_size(self.size)?;
-        for (field, value, min, max) in [("freckles", self.freckles, 0.0, 1.0), ("blush", self.blush, 0.0, 1.0), ("pore_scale", self.pore_scale, 0.25, 4.0)] {
+        for (field, value, min, max) in [("freckles", self.freckles, 0.0, 1.0), ("blush", self.blush, 0.0, 1.0), ("pore_scale", self.pore_scale, 0.25, 4.0), ("stubble", self.stubble, 0.0, 1.0)] {
             if !(min..=max).contains(&value) {
                 return Err(AtlasError::Range { field, value, min, max });
             }
@@ -238,7 +241,7 @@ pub fn atlas_key(kind: &str, mesh: &AtlasMesh, look: Option<&SkinLook>, cfg: &At
     h.write_str(cfg.tier.name());
     h.write_u32(cfg.size);
     h.write_u64(cfg.seed);
-    [cfg.freckles, cfg.blush, cfg.pore_scale].iter().for_each(|&v| h.write_f32(v + 0.0));
+    [cfg.freckles, cfg.blush, cfg.pore_scale, cfg.stubble].iter().for_each(|&v| h.write_f32(v + 0.0));
     h.write_str(cfg.coat_kind.as_str());
     h.finish()
 }

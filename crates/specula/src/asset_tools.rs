@@ -43,7 +43,7 @@ pub const EXPORTS_PREFIX: &str = "assets/models/exports";
 /// Subfolder under the captures root for `asset_sight` outputs.
 pub const SIGHT_CAPTURE_SUBDIR: &str = "asset_sight";
 /// Supported diagnostic passes for `asset_sight`.
-const SIGHT_PASSES: [&str; 9] = [
+const SIGHT_PASSES: [&str; 10] = [
     "turnaround",
     "region_id",
     "pose_strain",
@@ -53,6 +53,7 @@ const SIGHT_PASSES: [&str; 9] = [
     "topo_texel",
     "socket_sweep",
     "distance_strip",
+    "diagnostic_board",
 ];
 /// Supported export formats for `asset_export_ir`.
 const EXPORT_FORMATS: [&str; 6] = ["glb", "gltf", "obj", "stl_bin", "stl_ascii", "usda"];

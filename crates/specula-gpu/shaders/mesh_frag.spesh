@@ -150,7 +150,18 @@ fn env_radiance(dir: vec3) -> vec3 {
     sun *= sun;
     sun *= sun;
     sun *= sun * sun;
-    return pc.frame.ambient.rgb * mix(0.35, 1.25, up) + pc.frame.sky.rgb * 0.25 * up + pc.frame.sun_color.rgb * 4.0 * sun;
+    // Key + cool-fill studio catchlight windows & horizon bounce: blends smoothly into ambient on
+    // matte materials while producing crisp living catchlights on wet corneas (`rough = 0.04`).
+    let key_d: vec3 = normalize(pc.frame.sun_dir.xyz);
+    let key_box: f32 = smoothstep(0.935, 0.975, dot(dir, key_d));
+    let fill_d: vec3 = normalize(vec3(-key_d.x * 0.85, max(key_d.y, 0.35) + 0.15, max(key_d.z, 0.35)));
+    let fill_box: f32 = smoothstep(0.955, 0.988, dot(dir, fill_d));
+    let horizon: f32 = 1.0 - abs(dir.y);
+    let hor_glow: f32 = horizon * horizon * horizon * 0.16;
+    return pc.frame.ambient.rgb * (mix(0.35, 1.25, up) + hor_glow)
+        + pc.frame.sky.rgb * 0.25 * up
+        + pc.frame.sun_color.rgb * (4.0 * sun + 3.0 * key_box)
+        + (pc.frame.sky.rgb + vec3(0.42, 0.50, 0.62)) * (1.20 * fill_box);
 }
 
 fn ggx(n: vec3, v: vec3, l: vec3, rough: f32) -> f32 {

@@ -1205,13 +1205,25 @@ impl Form {
             let band = smooth(lo - TEMPLE_FADE * s, lo, y) * (1.0 - smooth(hi, hi + TEMPLE_FADE * s, y));
             d[2] -= self.temple_d * across * band * front;
         }
-        // Cheekbone: a broad swell at the cheek's apex, drawn out toward the zygion.
+        // Cheekbone: a broad swell at the cheek's apex, drawn out toward the zygion, paired with a
+        // subtle submalar / buccal hollow beneath the zygomatic arch (Sheet 02: 1.5 cm cheek
+        // contour depth) so the cheekbone & gonial jawline read as sculpted facial planes rather
+        // than inflated baby cheeks (fading strictly to 0 at every pinned landmark).
         {
             let t = ((x - self.cheek[0]) / (self.zygion[0] - self.cheek[0]).max(0.01 * s)).clamp(-1.5, 1.2);
             let cy = lerp(self.cheek[1], self.zygion[1], t.max(0.0));
             let across = gauss(t / 0.9);
             let up = gauss((y - cy) / (0.016 * s));
             d[2] += self.cheek_h * across * up * front;
+
+            // Submalar buccal hollow below the cheekbone and lateral to the mouth corner:
+            let y_hollow = lerp(self.stom[1], self.cheek[1], 0.44);
+            let x_hollow = lerp(self.corner[0] * 1.45, self.gonion[0] * 0.90, 0.50);
+            let h_x = gauss((x - x_hollow) / (0.016 * s)) * smooth(self.corner[0] * 1.12, self.corner[0] * 1.40, x);
+            let h_y = gauss((y - y_hollow) / (0.014 * s)) * (1.0 - smooth(self.cheek[1] - 0.008 * s, self.cheek[1], y));
+            let hollow_d = 0.0024 * s * h_x * h_y * front;
+            d[2] -= hollow_d;
+            d[0] -= 0.45 * hollow_d;
         }
         // Socket: a hollow round the eye, to the lid's front at the eye's middle.
         {
@@ -2293,13 +2305,15 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     let e_back0 = [0.0, e_up[2], -e_up[1]];
     let hinge = [tragion[0], ear_c[1], ear_front[2]];
     let thk = lm.ear_thickness.max(0.002 * fs);
-    // The lead's ruling (2026-12-17): the crest of the back rim stands the measured protrusion out
-    // from the skull, the angle shared with `facies` (where the rim's landmark is placed).
+    // The lead's ruling (2026-12-17): share `facies::ear_lie` exactly with the `ear_l.rim` landmark
+    // (0 mm divergence across male/female/custom `ear.protrusion`), while sculpting the sleek 4.5 mm
+    // helix rim, 6.5 mm scapha groove, antihelix Y-ridge, 15 mm conchal bowl, and subtle lobule tuck.
     let lie = facies::ear_lie(dot(sub(ear_back, hinge), e_back0), facies::EAR_CREST * thk, lm.ear_protrusion);
     let (sa, ca) = dmath::sin_cos_f64(lie);
     let e_b = add(scale(e_back0, ca), [sa, 0.0, 0.0]);
     let e_n = add(scale(e_back0, -sa), [ca, 0.0, 0.0]);
     let b_mid = dot(sub(ear_c, hinge), e_back0);
+    let half_eh = (0.5 * lm.ear_length).max(0.015 * fs);
     let ear_q = |b: f64, u: f64, h: f64| add(hinge, add(add(scale(e_b, b), scale(e_up, u)), scale(e_n, h)));
     let ear_uv_c = lerp2(grid_uv(EAR_R0, EAR_C0), grid_uv(EAR_R1, EAR_C1), 0.5);
     let ear_r0: Vec<usize> = ear_ring0.iter().map(|&(r, c)| gid[r][c]).collect();
@@ -2313,17 +2327,26 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let d0 = sub(p0, hinge);
         let b0 = dot(d0, e_back0).max(0.0);
         let u0 = dot(d0, e_up);
+        let u_norm = (u0 / half_eh).clamp(-1.0, 1.0);
         let behind = smooth(b_mid * 0.6, b_mid * 1.4, b0);
-        // The crest stands a little off the plane; at the front edge it is the tragus' lip.
-        let p2 = ear_q(b0, u0, (facies::EAR_CREST + 0.35 * (1.0 - behind)) * thk);
+        // Anatomical frontal teardrop taper: lobule (u_norm < -0.15) tucks smoothly inward while
+        // staying within the 2.0 mm ear-bottom landmark envelope, and upper-anterior root hugs the skull.
+        let lobule_tuck = smooth(-0.15, -0.95, u_norm);
+        let top_tuck = smooth(0.55, 1.0, u_norm) * (1.0 - 0.65 * behind);
+        let b_eff = b0 * (1.0 - 0.09 * lobule_tuck) * (1.0 - 0.09 * top_tuck);
+        // Sleek 4.5 mm helix rim crest (tragus lip anteriorly; thinner fleshy lobule inferiorly).
+        let rim_h = (facies::EAR_CREST * (1.0 - 0.12 * lobule_tuck) + 0.18 * (1.0 - behind) * (1.0 - lobule_tuck)) * thk;
+        let p2 = ear_q(b_eff, u0, rim_h);
         let mut p1 = lerp3(p0, p2, 0.5);
-        p1[0] = p0[0] + 0.40 * (p2[0] - p0[0]);
-        let p3 = ear_q(b_mid + 0.80 * (b0 - b_mid), 0.80 * u0, -0.10 * thk);
-        let p4 = ear_q(b_mid + 0.56 * (b0 - b_mid), 0.56 * u0, lerp(-0.30, 0.40, behind) * thk);
+        p1[0] = p0[0] + 0.36 * (p2[0] - p0[0]);
+        // Crisp 6.5 mm scapha groove just inside the helical overhang.
+        let p3 = ear_q(b_mid + 0.83 * (b_eff - b_mid), 0.82 * u0, lerp(-0.22, -0.34, behind) * thk);
+        // Antihelix Y-ridge posteriorly rising cleanly above the deep conchal bowl anteriorly.
+        let p4 = ear_q(b_mid + 0.56 * (b_eff - b_mid), 0.58 * u0, lerp(-0.46, 0.30, behind) * thk);
         ear_r1[k] = mesh.push_vert(QVert::with_uv(p1, skin_c, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.14)));
         ear_r2[k] = mesh.push_vert(QVert::with_uv(p2, skin_c, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.30)));
-        ear_r3[k] = mesh.push_vert(QVert::with_uv(p3, lerp_c(skin_c, DEFAULT_SOCKET, 0.24), [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.52)));
-        ear_r4[k] = mesh.push_vert(QVert::with_uv(p4, lerp_c(skin_c, DEFAULT_SOCKET, lerp(0.40, 0.06, behind) as f32), [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.74)));
+        ear_r3[k] = mesh.push_vert(QVert::with_uv(p3, lerp_c(skin_c, DEFAULT_SOCKET, 0.28), [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.52)));
+        ear_r4[k] = mesh.push_vert(QVert::with_uv(p4, lerp_c(skin_c, DEFAULT_SOCKET, lerp(0.48, 0.08, behind) as f32), [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.74)));
     }
     for k in 0..n_ear {
         let kn = (k + 1) % n_ear;
@@ -2332,7 +2355,7 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         mesh.push_quad([ear_r2[k], ear_r2[kn], ear_r3[kn], ear_r3[k]]);
         mesh.push_quad([ear_r3[k], ear_r3[kn], ear_r4[kn], ear_r4[k]]);
     }
-    // The concha's floor: the patch's own grid inside ring 4, its middle sunk toward the skull.
+    // The concha's floor: deep 15 mm conchal bowl & dark 8 mm external auditory meatus anteriorly.
     {
         let (nc, nr) = (EAR_C1 - EAR_C0, EAR_R1 - EAR_R0);
         let mut eg = vec![vec![usize::MAX; nc + 1]; nr + 1];
@@ -2345,8 +2368,8 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
                 let b = mesh.verts[eg[j][nc]].clone();
                 let t = i as f64 / nc as f64;
                 let mut p = lerp3(a.pos, b.pos, t);
-                p = add(p, scale(e_n, -0.9 * thk * dmath::sin_cos_deg(180.0 * t).0));
-                let col = lerp_c(skin_c, DEFAULT_SOCKET, 0.36);
+                p = add(p, scale(e_n, -1.18 * thk * dmath::sin_cos_deg(180.0 * t).0));
+                let col = lerp_c(skin_c, DEFAULT_SOCKET, 0.46);
                 eg[j][i] = mesh.push_vert(QVert::with_uv(p, col, [0.0, 1.0, 0.0], lerp2(a.uv, b.uv, t)));
             }
         }

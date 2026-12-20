@@ -2806,6 +2806,7 @@ enum PendingAtlas {
         skin_base: Rgba,
         lip_color: Rgba,
         style_anime: bool,
+        stubble: f32,
         landmarks: Vec<crate::atlas_bake::AtlasLandmark>,
         size: u32,
         seed: u64,
@@ -2832,6 +2833,12 @@ enum PendingAtlas {
         part_name: String,
         base_material: String,
         spec: crate::pilus::CardTextureSpec,
+    },
+    PilusMass {
+        path: String,
+        part_name: String,
+        base_material: String,
+        spec: crate::pilus::MassTextureSpec,
     },
 }
 
@@ -3514,13 +3521,29 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
     for (k, (shape, info)) in parts.iter().enumerate() {
         let mut sub_entries: Vec<(MeshData, Vec<u16>, bool)> = Vec::new();
         if let Some(tuvs) = info.tri_uvs.as_ref() {
-            let (m, tri_zones) = if shape.tris.len() == tuvs.len() {
-                shape.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, tuvs, info.weld)
+            let full_uvs: Vec<[[f32; 2]; 3]>;
+            let active_uvs: &[[[f32; 2]; 3]] = if shape.tris.len() == tuvs.len() {
+                tuvs.as_slice()
             } else {
-                let transferred = transfer_tri_uvs_to_lod(&info.shape, tuvs, shape);
-                shape.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, &transferred, info.weld)
+                full_uvs = transfer_tri_uvs_to_lod(&info.shape, tuvs, shape);
+                &full_uvs
             };
-            sub_entries.push((m, tri_zones, true));
+            if let Some((outer_s, oral_s)) = partition_by_oral_tag(shape) {
+                let outer_uvs: Vec<[[f32; 2]; 3]> = shape
+                    .tris
+                    .iter()
+                    .enumerate()
+                    .filter(|(ti, _)| shape.tags.get(*ti).copied().unwrap_or(crate::shape::TAG_FACE) != crate::shape::TAG_ORAL)
+                    .map(|(ti, _)| active_uvs[ti])
+                    .collect();
+                let (m_outer, outer_zones) = outer_s.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, &outer_uvs, info.weld);
+                let (m_oral, oral_zones) = oral_s.finalize_welded_with_zones(info.smooth_angle, "__specula_oral", None, info.weld);
+                sub_entries.push((m_outer, outer_zones, true));
+                sub_entries.push((m_oral, oral_zones, false));
+            } else {
+                let (m, tri_zones) = shape.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, active_uvs, info.weld);
+                sub_entries.push((m, tri_zones, true));
+            }
         } else if info.uv_scale.is_some() {
             if let Some((outer_s, oral_s)) = partition_by_oral_tag(shape) {
                 let (m_outer, outer_zones) = outer_s.finalize_welded_with_zones(info.smooth_angle, &info.material, info.uv_scale, info.weld);
@@ -3681,6 +3704,17 @@ fn card_spec_cache_key(spec: &crate::pilus::CardTextureSpec) -> u64 {
     h.finish()
 }
 
+/// Content-hash cache key for a [`crate::pilus::MassTextureSpec`] bake.
+fn mass_spec_cache_key(spec: &crate::pilus::MassTextureSpec) -> u64 {
+    let mut h = StableHasher::with_seed(0x6d61_7373_5f6b_6579);
+    for c in spec.base_color.iter().chain(&spec.tip_color) {
+        h.write_f32(*c + 0.0);
+    }
+    h.write_u32(spec.size);
+    h.write_u64(spec.seed);
+    h.finish()
+}
+
 /// Estimates mipmapped GPU bytes for a 3-map (base + normal + ORM) RGBA8 texture set of edge `size`.
 fn est_prebaked_gpu_bytes(size: u32) -> u64 {
     let base = u64::from(size).saturating_mul(u64::from(size)).saturating_mul(12);
@@ -3730,6 +3764,7 @@ fn bake_pending_atlases(
                 skin_base,
                 lip_color,
                 style_anime,
+                stubble,
                 landmarks,
                 size,
                 seed,
@@ -3745,6 +3780,7 @@ fn bake_pending_atlases(
                     freckles: if style_anime { 0.0 } else { 0.14 },
                     blush: if style_anime { 0.35 } else { 0.50 },
                     pore_scale: 1.0,
+                    stubble: if style_anime { 0.0 } else { stubble.clamp(0.0, 1.0) },
                     coat_kind: crate::atlas_bake::CoatKind::Fur,
                     threads: bake_threads,
                 };
@@ -3791,6 +3827,7 @@ fn bake_pending_atlases(
                     freckles: 0.0,
                     blush: 0.0,
                     pore_scale: 1.0,
+                    stubble: 0.0,
                     coat_kind,
                     threads: bake_threads,
                 };
@@ -3819,6 +3856,21 @@ fn bake_pending_atlases(
                     .expect("pilus card bake is infallible");
                 let mat_key = format!("{base_material}+__pilus_cards_{part_name}_{:016x}", card_tex.hash);
                 prebaked.textures.insert(mat_key.clone(), card_tex);
+                piece.material = mat_key;
+            }
+            PendingAtlas::PilusMass { path, part_name, base_material, spec } => {
+                let key = mass_spec_cache_key(&spec);
+                let sz = spec
+                    .size
+                    .clamp(crate::texgraph::CARD_MIN_SIZE, crate::texgraph::CARD_MAX_SIZE)
+                    .next_power_of_two()
+                    .min(crate::texgraph::CARD_MAX_SIZE);
+                let raw_work = u64::from(sz) * u64::from(sz) * 32;
+                check_budget(&path, key, sz, raw_work, &mut seen_keys, &mut gpu_est)?;
+                let mass_tex = crate::atlas_bake::get_or_bake_shared(key, || Ok::<_, ()>(spec.bake()))
+                    .expect("pilus mass bake is infallible");
+                let mat_key = format!("{base_material}+__pilus_mass_{part_name}_{:016x}", mass_tex.hash);
+                prebaked.textures.insert(mat_key.clone(), mass_tex);
                 piece.material = mat_key;
             }
         }
@@ -4048,7 +4100,7 @@ fn build_parts_full(
                 ctx.paint.set(col);
                 let mut analytic_skin: Option<AnalyticSkin> = None;
                 let mut analytic_attrs: Option<AnalyticAttrs> = None;
-                let mut extra_sub_part: Option<BuiltPart> = None;
+                let mut extra_sub_parts: Vec<BuiltPart> = Vec::new();
                 let mut default_uv_scale: Option<f32> = None;
                 let mut part_tri_uvs: Option<std::sync::Arc<Vec<[[f32; 2]; 3]>>> = None;
                 let mut part_pending_atlas: Option<PendingAtlas> = None;
@@ -4099,6 +4151,7 @@ fn build_parts_full(
                     } else {
                         crate::knobs::DEFAULT_IRIS_RATIO_REALISTIC
                     }) as f32;
+                    let stubble = ctx.num(node, "stubble", 0.0)?.clamp(0.0, 1.0) as f32;
                     let (s, joints, weights) = if use_atlas {
                         let make_skin_pending = || PendingAtlas::HumanSkin {
                             path: node.path.clone(),
@@ -4107,6 +4160,7 @@ fn build_parts_full(
                             skin_base,
                             lip_color,
                             style_anime,
+                            stubble,
                             landmarks: part_landmarks
                                 .iter()
                                 .map(|l| crate::atlas_bake::AtlasLandmark { name: l.name.clone(), pos: l.pos, radius_m: l.radius_m })
@@ -4151,7 +4205,7 @@ fn build_parts_full(
                                 } else {
                                     None
                                 };
-                                extra_sub_part = Some(BuiltPart {
+                                extra_sub_parts.push(BuiltPart {
                                     shape: eye_shape,
                                     material: "__specula_eyes".into(),
                                     smooth_angle: smooth,
@@ -4197,7 +4251,7 @@ fn build_parts_full(
                                 } else {
                                     None
                                 };
-                                extra_sub_part = Some(BuiltPart {
+                                extra_sub_parts.push(BuiltPart {
                                     shape: eye_shape,
                                     material: "__specula_eyes".into(),
                                     smooth_angle: smooth,
@@ -4291,6 +4345,7 @@ fn build_parts_full(
                         } else {
                             crate::knobs::DEFAULT_IRIS_RATIO_REALISTIC
                         }) as f32;
+                        let stubble = ctx.num(node, "stubble", 0.0)?.clamp(0.0, 1.0) as f32;
                         let make_skin_pending = || PendingAtlas::HumanSkin {
                             path: node.path.clone(),
                             part_name: part.name.clone(),
@@ -4298,6 +4353,7 @@ fn build_parts_full(
                             skin_base,
                             lip_color,
                             style_anime,
+                            stubble,
                             landmarks: part_landmarks
                                 .iter()
                                 .map(|l| crate::atlas_bake::AtlasLandmark { name: l.name.clone(), pos: l.pos, radius_m: l.radius_m })
@@ -4342,7 +4398,7 @@ fn build_parts_full(
                                 } else {
                                     None
                                 };
-                                extra_sub_part = Some(BuiltPart {
+                                extra_sub_parts.push(BuiltPart {
                                     shape: eye_shape,
                                     material: "__specula_eyes".into(),
                                     smooth_angle: smooth,
@@ -4356,6 +4412,41 @@ fn build_parts_full(
                                     field: None,
                                     homo_skin: None,
                                     analytic_skin: eye_skin,
+                                    analytic_attrs: None,
+                                });
+                                let head_b = bone_names.iter().position(|n| n == "head").unwrap_or(0) as u8;
+                                let jaw_b = bone_names.iter().position(|n| n == "jaw").unwrap_or(head_b as usize) as u8;
+                                let tongue_b = bone_names.iter().position(|n| n == "tongue").unwrap_or(jaw_b as usize) as u8;
+                                let (teeth_s, teeth_j, teeth_w) =
+                                    crate::homo::caput::build_teeth(&built_body.head_landmarks, head_b, jaw_b, tongue_b);
+                                tally.grow(&node.path, 0, teeth_s.triangle_count())?;
+                                let teeth_skin = if recipe.rig.is_some() {
+                                    Some(AnalyticSkin {
+                                        source_bones: std::sync::Arc::clone(&bone_names),
+                                        source_parents: std::sync::Arc::clone(&bone_parents),
+                                        positions: std::sync::Arc::new(teeth_s.positions.clone()),
+                                        joints: std::sync::Arc::new(teeth_j),
+                                        weights: std::sync::Arc::new(teeth_w),
+                                        to_part: Affine::IDENTITY,
+                                        always_fold: false,
+                                    })
+                                } else {
+                                    None
+                                };
+                                extra_sub_parts.push(BuiltPart {
+                                    shape: teeth_s,
+                                    material: "__specula_oral".into(),
+                                    smooth_angle: 35.0,
+                                    lod_detail: 1.0,
+                                    bones: Vec::new(),
+                                    blend: None,
+                                    uv_scale: None,
+                                    tri_uvs: None,
+                                    pending_atlas: None,
+                                    weld: Default::default(),
+                                    field: None,
+                                    homo_skin: None,
+                                    analytic_skin: teeth_skin,
                                     analytic_attrs: None,
                                 });
                                 part_pending_atlas = Some(make_skin_pending());
@@ -4392,7 +4483,7 @@ fn build_parts_full(
                                 } else {
                                     None
                                 };
-                                extra_sub_part = Some(BuiltPart {
+                                extra_sub_parts.push(BuiltPart {
                                     shape: eye_shape,
                                     material: "__specula_eyes".into(),
                                     smooth_angle: smooth,
@@ -4498,7 +4589,7 @@ fn build_parts_full(
                                     } else {
                                         None
                                     };
-                                    extra_sub_part = Some(BuiltPart {
+                                    extra_sub_parts.push(BuiltPart {
                                         shape: extras_s,
                                         material: "__specula_creature_extras".into(),
                                         smooth_angle: smooth,
@@ -4562,6 +4653,14 @@ fn build_parts_full(
                     let cap_part = m_lod.parts.iter().find(|p| p.material == crate::pilus::PART_CAP);
                     let cards_part = m_lod.parts.iter().find(|p| p.material == crate::pilus::PART_CARDS);
                     let use_cards = !coarse && part.texture.is_none() && built_hair.card_texture.is_some() && cards_part.is_some();
+                    let mass_pending = (!coarse && part.texture.is_none()).then(|| {
+                        built_hair.mass_texture.map(|spec| PendingAtlas::PilusMass {
+                            path: node.path.clone(),
+                            part_name: part.name.clone(),
+                            base_material: material.clone(),
+                            spec,
+                        })
+                    }).flatten();
 
                     let mut chain_piece_indices = vec![out.len()];
                     let (s, uvs, tangents, joints, weights) = if let (true, Some(card_spec), Some(cp)) = (use_cards, built_hair.card_texture, cards_part) {
@@ -4596,7 +4695,7 @@ fn build_parts_full(
                             } else {
                                 None
                             };
-                            extra_sub_part = Some(BuiltPart {
+                            extra_sub_parts.push(BuiltPart {
                                 shape: cards_s,
                                 material: material.clone(),
                                 smooth_angle: smooth,
@@ -4613,14 +4712,17 @@ fn build_parts_full(
                                 analytic_attrs: cards_attrs,
                             });
                             chain_piece_indices.push(out.len() + 1);
+                            part_pending_atlas = mass_pending;
                             (cap_s, cap_uvs, cap_tans, cap_j, cap_w)
                         } else {
                             part_pending_atlas = Some(card_pending);
                             (cards_s, cards_uvs, cards_tans, cards_j, cards_w)
                         }
                     } else if lod == 0 {
+                        part_pending_atlas = mass_pending;
                         (built_hair.shape, built_hair.uvs, built_hair.tangents, built_hair.joints, built_hair.weights)
                     } else {
+                        part_pending_atlas = mass_pending;
                         (procgen::mesh_to_shape(m_lod), m_lod.uvs.clone(), m_lod.tangents.clone(), m_lod.joints.clone(), m_lod.weights.clone())
                     };
                     tally.grow(&node.path, 0, s.triangle_count())?;
@@ -4765,9 +4867,7 @@ fn build_parts_full(
                     (None, None)
                 };
                 let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, tri_uvs: part_tri_uvs, pending_atlas: part_pending_atlas, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }];
-                if let Some(sub_part) = extra_sub_part {
-                    out.push(sub_part);
-                }
+                out.extend(extra_sub_parts);
                 out
             }
             Source::Include { asset, params: inc_params } => {
@@ -5022,7 +5122,7 @@ fn follow_field(ctx: &Ctx, piece: &mut BuiltPart, ops: &[Node]) {
     }
     if piece.tri_uvs.as_ref().is_some_and(|u| u.len() != piece.shape.tris.len()) {
         piece.tri_uvs = None;
-        if !matches!(piece.pending_atlas, Some(PendingAtlas::PilusCards { .. })) {
+        if !matches!(piece.pending_atlas, Some(PendingAtlas::PilusCards { .. } | PendingAtlas::PilusMass { .. })) {
             piece.pending_atlas = None;
         }
     }

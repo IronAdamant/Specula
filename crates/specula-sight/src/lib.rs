@@ -19,6 +19,9 @@ use specula_gltf::{GlbCodec, GltfCodec};
 use specula_interchange::register_interchange_codecs;
 
 pub use geom::{JointOverride, PoseSpec};
+pub use passes::diagnostic_board::{render_diagnostic_board, DiagnosticOptions, RealtimeFrame};
+pub use passes::diagnostic_caliper::{CaliperEntry, CaliperReport, HeatmapField};
+pub use passes::diagnostic_slice::{SliceData, SliceLayer, SlicePlane, SliceSegment};
 pub use raster::{Camera, Canvas, Projection, Rgba8, TURNAROUND_VIEWS};
 pub use turnaround::{
     render_turnaround_bundle, render_turnaround_bundle_with, TurnaroundBundle, TurnaroundOptions,
@@ -62,10 +65,11 @@ pub enum PassKind {
     TopoTexel,
     SocketSweep,
     DistanceStrip,
+    DiagnosticBoard,
 }
 
 impl PassKind {
-    pub const ALL: [PassKind; 9] = [
+    pub const ALL: [PassKind; 10] = [
         PassKind::Turnaround,
         PassKind::RegionId,
         PassKind::PoseStrain,
@@ -75,6 +79,7 @@ impl PassKind {
         PassKind::TopoTexel,
         PassKind::SocketSweep,
         PassKind::DistanceStrip,
+        PassKind::DiagnosticBoard,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -88,6 +93,7 @@ impl PassKind {
             PassKind::TopoTexel => "topo_texel",
             PassKind::SocketSweep => "socket_sweep",
             PassKind::DistanceStrip => "distance_strip",
+            PassKind::DiagnosticBoard => "diagnostic_board",
         }
     }
 
@@ -102,13 +108,14 @@ impl PassKind {
             "topo_texel" => Some(PassKind::TopoTexel),
             "socket_sweep" => Some(PassKind::SocketSweep),
             "distance_strip" => Some(PassKind::DistanceStrip),
+            "diagnostic_board" => Some(PassKind::DiagnosticBoard),
             _ => None,
         }
     }
 }
 
 /// Runs any [`PassKind`] on `asset` at `size` (optional comparison `target` for `SilhouetteDiff`
-/// and optional `pose` for `PoseStrain`).
+/// / `DiagnosticBoard` and optional `pose` for `PoseStrain` / `DiagnosticBoard`).
 pub fn run_pass(
     kind: PassKind,
     asset: &AssetIR,
@@ -128,6 +135,7 @@ pub fn run_pass(
         PassKind::TopoTexel => passes::topo_texel::run(asset, size),
         PassKind::SocketSweep => passes::socket_sweep::run(asset, size),
         PassKind::DistanceStrip => passes::distance_strip::run(asset, size),
+        PassKind::DiagnosticBoard => passes::diagnostic_board::run(asset, target, pose, size),
     }
 }
 

@@ -261,6 +261,7 @@ pub(super) const HOMO_HEAD_FIELDS: &[Field] = &[
     o("colors", ColorMap),
     o("surface_tier", Choice(&["auto", "parts", "atlas"])),
     o("atlas_size", Int),
+    o("stubble", Num),
 ];
 /// Complete watertight parametric human body (`"op": "homo_body"`, [`crate::homo::forma`]):
 /// welded bald head, 5-finger hands, 5-toe feet, and eyeballs with analytic 19- or 29-bone skinning.
@@ -277,6 +278,9 @@ pub(super) const HOMO_BODY_FIELDS: &[Field] = &[
     o("expressions", Bool),
     o("expressions_full", Bool),
     o("hands", Bool),
+    o("muscle", Num),
+    o("head_detail", Bool),
+    o("stubble", Num),
     o("overrides", NumMap),
     o("colors", ColorMap),
     o("surface_tier", Choice(&["auto", "parts", "atlas"])),
@@ -1668,6 +1672,10 @@ impl Ctx<'_> {
         style.expressions_full = self.bool(n, "expressions_full", false);
         style.expressions = self.bool(n, "expressions", false) || style.expressions_full;
         style.hands = self.bool(n, "hands", false);
+        if op == "homo_body" {
+            style.muscle = self.num(n, "muscle", 0.0)?.clamp(0.0, 1.0);
+            style.head_detail = self.bool(n, "head_detail", false);
+        }
         let iris_default = if style_name == "anime" {
             crate::knobs::DEFAULT_IRIS_RATIO_ANIME
         } else {

@@ -107,7 +107,7 @@ pub fn parse_sight_args(rest: &[String]) -> Result<SightCliArgs, String> {
                     .ok_or("'--pass' needs a diagnostic pass name")?;
                 if PassKind::parse(val).is_none() {
                     return Err(format!(
-                        "unknown '--pass' '{val}' (expected: turnaround, region_id, pose_strain, silhouette_diff, xray_clearance, symmetry_diff, topo_texel, socket_sweep, distance_strip)"
+                        "unknown '--pass' '{val}' (expected: turnaround, region_id, pose_strain, silhouette_diff, xray_clearance, symmetry_diff, topo_texel, socket_sweep, distance_strip, diagnostic_board)"
                     ));
                 }
                 pass = Some(val.to_ascii_lowercase());

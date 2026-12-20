@@ -432,6 +432,110 @@ impl Canvas {
         self.draw_triangle_flat(cam, tri, c, None);
     }
 
+    /// Rasterizes a Z-buffered triangle with smooth barycentric per-vertex colours (FEM heatmap)
+    /// modulated by Lambert + hemisphere shading so 3D form remains readable beneath the field.
+    pub fn draw_triangle_heatmap_lit(
+        &mut self,
+        cam: &Camera,
+        tri: [[f32; 3]; 3],
+        v_colors: [Rgba8; 3],
+        light_dir: [f32; 3],
+    ) {
+        let n = math3::normalize(math3::tri_normal(tri[0], tri[1], tri[2]));
+        let l = math3::normalize(light_dir);
+        let ndl = math3::dot(n, l).abs();
+        let shade = (0.48 + 0.12 * (n[1] * 0.5 + 0.5) + 0.44 * ndl).clamp(0.35, 1.05);
+        let v0 = cam.to_view(tri[0]);
+        let v1 = cam.to_view(tri[1]);
+        let v2 = cam.to_view(tri[2]);
+        let near = cam.near();
+        if v0[2] < near || v1[2] < near || v2[2] < near {
+            // Near-plane clipped fallback: use centroid color safely.
+            let avg = [
+                ((u16::from(v_colors[0][0]) + u16::from(v_colors[1][0]) + u16::from(v_colors[2][0])) / 3) as u8,
+                ((u16::from(v_colors[0][1]) + u16::from(v_colors[1][1]) + u16::from(v_colors[2][1])) / 3) as u8,
+                ((u16::from(v_colors[0][2]) + u16::from(v_colors[1][2]) + u16::from(v_colors[2][2])) / 3) as u8,
+                255,
+            ];
+            self.draw_triangle_lit(cam, tri, avg, light_dir);
+            return;
+        }
+        let (Some(p0), Some(p1), Some(p2)) = (
+            cam.project_view(v0, self.width, self.height),
+            cam.project_view(v1, self.width, self.height),
+            cam.project_view(v2, self.width, self.height),
+        ) else {
+            return;
+        };
+        let area = edge_fn(p0.x, p0.y, p1.x, p1.y, p2.x, p2.y);
+        if area.abs() < 1e-6 || !area.is_finite() {
+            return;
+        }
+        let (a, b, c, ca, cb, cc, inv_area) = if area > 0.0 {
+            (p0, p1, p2, v_colors[0], v_colors[1], v_colors[2], 1.0 / area)
+        } else {
+            (p0, p2, p1, v_colors[0], v_colors[2], v_colors[1], -1.0 / area)
+        };
+        let min_x = dmath::floor(a.x.min(b.x).min(c.x)).max(0.0) as i32;
+        let max_x = dmath::ceil(a.x.max(b.x).max(c.x)).min((self.width as i32 - 1) as f32) as i32;
+        let min_y = dmath::floor(a.y.min(b.y).min(c.y)).max(0.0) as i32;
+        let max_y = dmath::ceil(a.y.max(b.y).max(c.y)).min((self.height as i32 - 1) as f32) as i32;
+        if min_x > max_x || min_y > max_y {
+            return;
+        }
+        for py in min_y..=max_y {
+            let fy = py as f32 + 0.5;
+            let row = py as usize * self.width as usize;
+            for px in min_x..=max_x {
+                let fx = px as f32 + 0.5;
+                let w0 = edge_fn(b.x, b.y, c.x, c.y, fx, fy);
+                let w1 = edge_fn(c.x, c.y, a.x, a.y, fx, fy);
+                let w2 = edge_fn(a.x, a.y, b.x, b.y, fx, fy);
+                if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                    let l0 = w0 * inv_area;
+                    let l1 = w1 * inv_area;
+                    let l2 = w2 * inv_area;
+                    let z = l0 * a.depth + l1 * b.depth + l2 * c.depth;
+                    let idx = row + px as usize;
+                    if z < self.depth[idx] {
+                        self.depth[idx] = z;
+                        let r = (l0 * f32::from(ca[0]) + l1 * f32::from(cb[0]) + l2 * f32::from(cc[0])) * shade;
+                        let g = (l0 * f32::from(ca[1]) + l1 * f32::from(cb[1]) + l2 * f32::from(cc[1])) * shade;
+                        let bl = (l0 * f32::from(ca[2]) + l1 * f32::from(cb[2]) + l2 * f32::from(cc[2])) * shade;
+                        self.put_pixel(
+                            px,
+                            py,
+                            [
+                                dmath::round(r).clamp(0.0, 255.0) as u8,
+                                dmath::round(g).clamp(0.0, 255.0) as u8,
+                                dmath::round(bl).clamp(0.0, 255.0) as u8,
+                                255,
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws a calibrated horizontal heatmap colorbar with min/max tick labels.
+    pub fn draw_colorbar(&mut self, x: i32, y: i32, w: i32, h: i32, lo_label: &str, hi_label: &str) {
+        if w <= 2 || h <= 1 {
+            return;
+        }
+        self.fill_rect(x - 1, y - 1, w + 2, h + 2, [14, 17, 24, 230]);
+        for dx in 0..w {
+            let t = dx as f32 / (w - 1).max(1) as f32;
+            let c = heatmap_bgr(t);
+            for dy in 0..h {
+                self.put_pixel(x + dx, y + dy, c);
+            }
+        }
+        self.draw_text(x, y + h + 3, lo_label, [180, 192, 210, 255], 1);
+        let hi_w = (hi_label.chars().count() as i32).saturating_mul(6);
+        self.draw_text(x + w - hi_w, y + h + 3, hi_label, [245, 200, 95, 255], 1);
+    }
+
     fn rasterize_screen_tri(
         &mut self,
         p0: ScreenPoint,

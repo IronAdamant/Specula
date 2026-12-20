@@ -7,6 +7,7 @@
 //! Micro relief (pores, lines, fibres, scales) is faded out where its feature would be smaller
 //! than about two texels (`fp`, metres per texel), so nothing aliases into noise.
 
+use super::facies_detail::FaceMicro;
 use super::{AtlasConfig, CoatKind, Shaded, SkinLook, Texel};
 use crate::dmath;
 use crate::math3::{self, V3};
@@ -68,6 +69,163 @@ struct Mouth {
     hl: f32,
 }
 
+/// Torso and limb bone landmarks (already mirrored to `|x| >= 0`) driving anatomical muscle relief
+/// and crevice AO on realistic `homo_body` bakes (Sheets 03–05 proportions).
+struct BodyAnatomy {
+    hips: V3,
+    spine: V3,
+    chest: V3,
+    neck: V3,
+    shoulder: V3,
+    upperarm: Option<V3>,
+    thigh: Option<V3>,
+    shin: Option<V3>,
+    foot: Option<V3>,
+    scale: f32,
+}
+
+impl BodyAnatomy {
+    /// Returns `(height_delta_m, ao_delta)` for a mirrored surface texel `(q, n)`.
+    /// Height is in metres (converted to tangent-space normal slope by `height_normal`),
+    /// and `ao_delta` is a gentle negative crevice term for anatomical sulci.
+    fn relief(&self, q: V3, n: V3) -> (f32, f32) {
+        let s = self.scale;
+        let torso_h = (self.neck[1] - self.hips[1]).max(0.25);
+        let front = ss(0.10, 0.55, n[2]);
+        let back = ss(0.10, 0.55, -n[2]);
+        let sh_x = self.shoulder[0].max(0.10 * s);
+        let mut h = 0.0f32;
+        let mut ao = 0.0f32;
+
+        // 1. Torso anterior (Sheet 03: clavicles, squared pectorals, sternum groove, linea alba,
+        //    rectus abdominis 6-pack divisions, external oblique / iliac V-line).
+        if front > 0.0 && q[1] >= self.hips[1] - 0.14 * torso_h && q[1] <= self.neck[1] + 0.08 * torso_h && q[0] <= sh_x * 1.45 {
+            let y_u = (q[1] - self.hips[1]) / torso_h;
+            let waist_u = ((self.spine[1] - self.hips[1]) / torso_h).clamp(0.18, 0.42);
+            let chest_u = ((self.chest[1] - self.hips[1]) / torso_h).clamp(0.48, 0.72);
+            // Clavicle ridge sloping gently outward from suprasternal notch toward acromion.
+            let clav_y = 0.91 + 0.045 * (q[0] / sh_x).clamp(0.0, 1.0);
+            let clav_g = dmath::exp(-((y_u - clav_y) / 0.032) * ((y_u - clav_y) / 0.032)) * ss(0.012 * s, 0.035 * s, q[0]) * (1.0 - ss(sh_x * 0.92, sh_x * 1.15, q[0]));
+            h += 0.0022 * s * clav_g * front;
+            // Suprasternal hollow + infraclavicular fossa.
+            let notch = dmath::exp(-((q[0] / (0.022 * s)) * (q[0] / (0.022 * s)) + ((y_u - 0.89) / 0.038) * ((y_u - 0.89) / 0.038)));
+            h -= 0.0024 * s * notch * front;
+            ao -= 0.10 * notch * front;
+
+            // Pectoralis major fine micro-detail aligned with `caelatura/muscle.rs` (5th-rib height,
+            // subtle enhancement only so 3D geometry & atlas stay synchronized with zero double-lines).
+            let pec_lo = (chest_u - 0.08).clamp(0.46, 0.58);
+            let pec_x = ss(0.012 * s, 0.042 * s, q[0]) * (1.0 - ss(sh_x * 0.82, sh_x * 1.08, q[0]));
+            let pec_y = ss(pec_lo, pec_lo + 0.08, y_u) * (1.0 - ss(0.84, 0.91, y_u));
+            h += 0.0014 * s * pec_x * pec_y * front;
+            let pec_sulcus = dmath::exp(-((y_u - pec_lo) / 0.028) * ((y_u - pec_lo) / 0.028)) * ss(0.015 * s, 0.040 * s, q[0]) * (1.0 - ss(sh_x * 0.78, sh_x * 1.02, q[0]));
+            h -= 0.0011 * s * pec_sulcus * front;
+            ao -= 0.045 * pec_sulcus * front;
+            // Subtle deltopectoral groove separating anterior deltoid from pectoralis major.
+            let dp_x = sh_x * (0.78 + 0.14 * ((y_u - 0.58) / 0.28).clamp(0.0, 1.0));
+            let dp_g = dmath::exp(-(((q[0] - dp_x) / (0.019 * s)) * ((q[0] - dp_x) / (0.019 * s)))) * ss(0.56, 0.66, y_u) * (1.0 - ss(0.86, 0.94, y_u));
+            h -= 0.0010 * s * dp_g * front;
+            ao -= 0.04 * dp_g * front;
+
+            // Central sternum & linea alba furrow (gentle fine detail).
+            let mid_x = dmath::exp(-((q[0] / (0.015 * s)) * (q[0] / (0.015 * s))));
+            let mid_y = ss(0.06, 0.16, y_u) * (1.0 - ss(0.82, 0.90, y_u));
+            h -= 0.0010 * s * mid_x * mid_y * front;
+            ao -= 0.038 * mid_x * mid_y * front;
+
+            // Subtle rectus abdominis fine micro-relief synchronized with 3D `caelatura` pads.
+            let ab_w = (0.060 * s).min(sh_x * 0.36);
+            let ab_x = ss(0.010 * s, 0.024 * s, q[0]) * (1.0 - ss(ab_w * 0.85, ab_w * 1.18, q[0]));
+            let ab_band = ss(0.08, 0.16, y_u) * (1.0 - ss(pec_lo - 0.04, pec_lo + 0.02, y_u));
+            if ab_band > 0.0 {
+                let mut ab_pad = 0.0f32;
+                for cy in [pec_lo - 0.09, waist_u + 0.05, waist_u - 0.08] {
+                    let dy = (y_u - cy) / 0.052;
+                    ab_pad = ab_pad.max(dmath::exp(-(dy * dy)));
+                }
+                h += 0.0009 * s * ab_x * ab_pad * ab_band * front;
+                for gy in [0.5 * (pec_lo - 0.09 + waist_u + 0.05), waist_u - 0.015] {
+                    let dy = (y_u - gy) / 0.018;
+                    let g = dmath::exp(-(dy * dy)) * ab_x;
+                    h -= 0.0006 * s * g * front;
+                    ao -= 0.022 * g * front;
+                }
+                let semi = dmath::exp(-(((q[0] - ab_w * 1.05) / (0.016 * s)) * ((q[0] - ab_w * 1.05) / (0.016 * s)))) * ab_band;
+                h -= 0.0008 * s * semi * front;
+                ao -= 0.030 * semi * front;
+            }
+            // Inguinal / Apollo's belt diagonal crease descending from iliac crest toward pubis.
+            let ing_y = 0.02 + 0.17 * ((q[0] - 0.025 * s) / (sh_x * 0.65)).clamp(0.0, 1.0);
+            let ing_g = dmath::exp(-(((y_u - ing_y) / 0.028) * ((y_u - ing_y) / 0.028))) * ss(0.022 * s, 0.048 * s, q[0]) * (1.0 - ss(sh_x * 0.72, sh_x * 0.92, q[0]));
+            h -= 0.0009 * s * ing_g * front;
+            ao -= 0.035 * ing_g * front;
+        }
+
+        // 2. Torso posterior (Sheet 03: C7-T12 spinal furrow, scapular spine/borders, latissimus).
+        if back > 0.0 && q[1] >= self.hips[1] - 0.12 * torso_h && q[1] <= self.neck[1] + 0.06 * torso_h && q[0] <= sh_x * 1.35 {
+            let y_u = (q[1] - self.hips[1]) / torso_h;
+            let spine_g = dmath::exp(-((q[0] / (0.017 * s)) * (q[0] / (0.017 * s)))) * ss(0.05, 0.16, y_u) * (1.0 - ss(0.88, 0.96, y_u));
+            h -= 0.0030 * s * spine_g * back;
+            ao -= 0.12 * spine_g * back;
+            // Erector spinae twin columns flanking the spinal furrow.
+            let erector = dmath::exp(-(((q[0] - 0.036 * s) / (0.024 * s)) * ((q[0] - 0.036 * s) / (0.024 * s)))) * ss(0.08, 0.22, y_u) * (1.0 - ss(0.75, 0.88, y_u));
+            h += 0.0020 * s * erector * back;
+            // Scapula pad + lower border groove.
+            let scap_x = sh_x * 0.56;
+            let scap = dmath::exp(-(((q[0] - scap_x) / (0.048 * s)) * ((q[0] - scap_x) / (0.048 * s)) + ((y_u - 0.74) / 0.11) * ((y_u - 0.74) / 0.11)));
+            h += 0.0022 * s * scap * back;
+            let scap_lo = dmath::exp(-(((q[0] - scap_x) / (0.042 * s)) * ((q[0] - scap_x) / (0.042 * s)) + ((y_u - 0.61) / 0.025) * ((y_u - 0.61) / 0.025)));
+            h -= 0.0018 * s * scap_lo * back;
+            ao -= 0.075 * scap_lo * back;
+        }
+
+        // 3. Legs (Sheets 04 & 05: quadriceps sweep, patella, gastrocnemius twin calf heads, Achilles hollows).
+        if let (Some(th), Some(sh)) = (self.thigh, self.shin) {
+            let thigh_len = (th[1] - sh[1]).max(0.20);
+            if q[1] >= sh[1] - 0.05 * s && q[1] <= th[1] + 0.03 * s {
+                let u = ((th[1] - q[1]) / thigh_len).clamp(0.0, 1.0);
+                // Quadriceps rectus femoris ridge + vastus medialis teardrop above patella.
+                let lx = q[0] - (th[0] * (1.0 - u) + sh[0] * u);
+                let quad_g = dmath::exp(-((lx / (0.032 * s)) * (lx / (0.032 * s)))) * ss(0.18, 0.35, u) * (1.0 - ss(0.76, 0.90, u));
+                h += 0.0020 * s * quad_g * front;
+                let iliotib = dmath::exp(-(((lx - 0.046 * s) / (0.018 * s)) * ((lx - 0.046 * s) / (0.018 * s)))) * ss(0.20, 0.35, u) * (1.0 - ss(0.80, 0.92, u));
+                h -= 0.0016 * s * iliotib * (1.0 - back);
+                ao -= 0.06 * iliotib * (1.0 - back);
+                // Patella crest & peripatellar hollows at knee (`u ~ 1.0`).
+                let pat = dmath::exp(-((lx / (0.024 * s)) * (lx / (0.024 * s)) + ((q[1] - sh[1]) / (0.028 * s)) * ((q[1] - sh[1]) / (0.028 * s))));
+                h += 0.0020 * s * pat * front;
+            }
+            if let Some(ft) = self.foot {
+                let shin_len = (sh[1] - ft[1]).max(0.20);
+                if q[1] >= ft[1] && q[1] <= sh[1] {
+                    let u = ((sh[1] - q[1]) / shin_len).clamp(0.0, 1.0);
+                    let lx = q[0] - (sh[0] * (1.0 - u) + ft[0] * u);
+                    // Anterior tibia shin crest.
+                    let tib = dmath::exp(-(((lx + 0.008 * s) / (0.014 * s)) * ((lx + 0.008 * s) / (0.014 * s)))) * ss(0.10, 0.25, u) * (1.0 - ss(0.82, 0.95, u));
+                    h += 0.0016 * s * tib * front;
+                    // Posterior gastrocnemius cleft + Achilles tendon flanking hollows (Sheet 05).
+                    let gastro_cleft = dmath::exp(-((lx / (0.011 * s)) * (lx / (0.011 * s)))) * ss(0.18, 0.30, u) * (1.0 - ss(0.48, 0.60, u));
+                    h -= 0.0018 * s * gastro_cleft * back;
+                    ao -= 0.075 * gastro_cleft * back;
+                    let ach_hollow = dmath::exp(-(((lx.abs() - 0.018 * s) / (0.010 * s)) * ((lx.abs() - 0.018 * s) / (0.010 * s)))) * ss(0.58, 0.72, u) * (1.0 - ss(0.90, 0.98, u));
+                    h -= 0.0020 * s * ach_hollow * back;
+                    ao -= 0.08 * ach_hollow * back;
+                }
+            }
+        }
+
+        // 4. Deltoid cap & upper-arm bicep/tricep separation.
+        if let Some(ua) = self.upperarm {
+            let d_del = math3::length(math3::sub(q, [ua[0] + 0.025 * s, ua[1] - 0.055 * s, ua[2]]));
+            let del_groove = dmath::exp(-(((d_del - 0.068 * s) / (0.016 * s)) * ((d_del - 0.068 * s) / (0.016 * s)))) * ss(ua[0] - 0.02 * s, ua[0] + 0.02 * s, q[0]);
+            h -= 0.0016 * s * del_groove;
+            ao -= 0.065 * del_groove;
+        }
+
+        (h, ao)
+    }
+}
+
 /// Landmark-driven human skin rules, prepared once per bake.
 pub(super) struct Skin {
     flush: Vec<(V3, f32, f32)>,
@@ -79,7 +237,10 @@ pub(super) struct Skin {
     under_eye: Vec<(V3, f32)>,
     caruncle: Vec<(V3, f32)>,
     nasolabial: Option<(V3, V3, f32)>,
+    cheek_hollow: Option<(V3, f32)>,
     mouth: Option<Mouth>,
+    body: Option<BodyAnatomy>,
+    face_micro: FaceMicro,
     lip: Rgba,
     melanin: f32,
     anime: bool,
@@ -142,7 +303,16 @@ impl Skin {
         }) {
             cav(Some((ab(m.pos), if m.radius_m > 0.0 { m.radius_m } else { 0.014 })), 0.22, false);
         }
-        let tzone = [("head.face.glabella", 0.3), ("head.face.sellion", 0.15), ("head.nose.tip", 0.18)].iter().filter_map(|&(n, f)| at(n, f)).chain(off("head.face.glabella", [0.0, 0.35, -0.05], 0.4)).collect();
+        let tzone = [
+            ("head.face.glabella", 0.28),
+            ("head.face.sellion", 0.16),
+            ("head.nose.tip", 0.19),
+            ("head.chin.pogonion", 0.17),
+        ]
+        .iter()
+        .filter_map(|&(n, f)| at(n, f))
+        .chain(off("head.face.glabella", [0.0, 0.34, -0.04], 0.38))
+        .collect();
         let face = [("head.nose.tip", 0.9), ("head.face.glabella", 0.8), ("head.chin.pogonion", 0.7)].iter().filter_map(|&(n, f)| at(n, f)).collect();
         let freckle_zone = at("head.cheek_l.apex", 0.4).or_else(|| at("head.cheek_l", 0.4)).into_iter().chain([("head.nose.tip", 0.3), ("head.face.sellion", 0.2)].iter().filter_map(|&(n, f)| at(n, f))).collect();
         let mouth = pt("head.mouth.stomion").map(|st| Mouth {
@@ -151,6 +321,30 @@ impl Skin {
             hu: pt("head.mouth.upper_mid").map_or(0.07 * h, |u| u[1] - st[1]).max(0.002),
             hl: pt("head.mouth.lower_mid").map_or(0.08 * h, |l| st[1] - l[1]).max(0.002),
         });
+        let body = pt("bone.hips")
+            .zip(pt("bone.spine"))
+            .zip(pt("bone.chest"))
+            .zip(pt("bone.neck"))
+            .map(|(((hips, spine), chest), neck)| {
+                let shoulder = pt("bone.shoulder_l").unwrap_or([0.16, chest[1] + 0.08, chest[2]]);
+                let scale = ((neck[1] - hips[1]) / 0.52).clamp(0.45, 1.8);
+                BodyAnatomy {
+                    hips,
+                    spine,
+                    chest,
+                    neck,
+                    shoulder,
+                    upperarm: pt("bone.upperarm_l"),
+                    thigh: pt("bone.thigh_l"),
+                    shin: pt("bone.shin_l"),
+                    foot: pt("bone.foot_l"),
+                    scale,
+                }
+            });
+        let cheek_hollow = pt("head.cheek_l.apex")
+            .or_else(|| pt("head.cheek_l"))
+            .zip(pt("head.jaw.gonion_l"))
+            .map(|(ch, gon)| (math3::lerp(ch, gon, 0.48), 0.20 * h));
         let b = look.skin_base;
         Skin {
             flush,
@@ -162,7 +356,10 @@ impl Skin {
             under_eye: off("head.eye_l.lower", [0.0, -0.04, 0.0], 0.08).into_iter().collect(),
             caruncle: at("head.eye_l.inner", 0.035).into_iter().collect(),
             nasolabial: pt("head.nose.ala_l").zip(pt("head.mouth.corner_l")).map(|(a, c)| (a, c, 0.05 * h)),
+            cheek_hollow,
             mouth,
+            body,
+            face_micro: FaceMicro::new(look.landmarks, h, if look.style_anime { 0.0 } else { cfg.stubble }, cfg.seed),
             lip: look.lip_color,
             melanin: (1.0 - (0.2126 * b[0] + 0.7152 * b[1] + 0.0722 * b[2])).clamp(0.0, 1.0),
             anime: look.style_anime,
@@ -221,9 +418,40 @@ impl Skin {
             ao -= 0.08 * w;
             a = mix(a, [a[0] * 0.96, a[1] * 0.95, a[2] * 0.95, 1.0], w);
         }
+        let mut anat_h = 0.0f32;
+        if !self.anime {
+            if let Some(ref body) = self.body {
+                let (dh, dao) = body.relief(q, n);
+                anat_h += dh;
+                ao += dao;
+                // Subtle anatomical areola/nipple placement (Sheet 03: inter-nipple ~21 cm,
+                // perched cleanly on the lower-outer corner of the pectoralis major).
+                let front_n = ss(0.25, 0.65, n[2]);
+                if front_n > 0.0 {
+                    let nx_c = (0.105 * body.scale).min(body.shoulder[0] * 0.54);
+                    let ny_c = body.chest[1] - 0.018 * body.scale;
+                    let dr = dmath::hypot(q[0] - nx_c, q[1] - ny_c);
+                    let areola = (1.0 - ss(0.0085 * body.scale, 0.0135 * body.scale, dr)) * front_n;
+                    if areola > 0.001 {
+                        let papilla = (1.0 - ss(0.0020 * body.scale, 0.0042 * body.scale, dr)) * front_n;
+                        let tint = [a[0] * 0.78, a[1] * 0.64, a[2] * 0.60, 1.0];
+                        a = mix(a, tint, 0.58 * areola);
+                        anat_h += (0.00035 * areola + 0.00095 * papilla) * body.scale;
+                    }
+                }
+            }
+            if let Some((cp, cr)) = self.cheek_hollow {
+                let ch = gauss(q, cp, cr);
+                ao -= 0.055 * ch;
+                anat_h -= 0.0008 * ch;
+            }
+            let (fdh, fdao) = self.face_micro.shade(q, t.p, n, t.fp.max(1e-7), &mut a);
+            anat_h += fdh;
+            ao += fdao;
+        }
         ao -= (t.cav * 1.5).clamp(0.0, 0.45);
         let (lip, crease, roll) = self.lips(q);
-        a = mix(a, self.lip, 0.90 * lip);
+        a = mix(a, self.lip, 0.82 * lip);
         a = mix(a, [a[0] * 0.50, a[1] * 0.44, a[2] * 0.46, 1.0], 0.52 * crease * lip.max(0.5));
         a = mix(a, [a[0] * 1.04, a[1] * 1.04, a[2] * 1.03, 1.0], roll);
         ao = (ao - 0.34 * crease * lip).clamp(0.15, 1.0);
@@ -231,14 +459,15 @@ impl Skin {
         a = [a[0] * dark, a[1] * dark, a[2] * dark, 1.0];
         let nlo = fbm3(self.seed ^ 0x51, math3::scale(t.p, 1.0 / 0.012), 2);
         let tz = Self::zone(&self.tzone, q);
-        // Melanin-rich skin (Fitzpatrick IV–VI, melanin > 0.45) ramps softly higher in roughness so
-        // dielectric Fresnel highlights read satin rather than oily on dark complexions, while
-        // fair/medium skin stays in the calibrated 0.48..0.58 cheek / 0.34..0.42 T-zone bands.
+        // Facial Skin Zones Sheet (20yo male): Specular T-zone (forehead, nose bridge/tip, chin)
+        // at 0.28..0.35 vs. matte zone (lateral cheeks, jaw, neck) at 0.48..0.60. Melanin-rich skin
+        // (Fitzpatrick IV–VI, melanin > 0.45) ramps softly higher so highlights read satin.
         let dark_skin = ss(0.45, 0.85, self.melanin);
-        let mut rough = 0.53 + 0.12 * dark_skin + 0.045 * nlo;
-        rough += (0.38 + 0.12 * dark_skin + 0.035 * nlo - rough) * tz * (1.0 - lip);
-        rough += (0.30 + 0.02 * nlo - rough) * lip;
-        let mut height = 0.0;
+        let mut rough = 0.53 + 0.08 * dark_skin + 0.040 * nlo;
+        rough += (0.31 + 0.11 * dark_skin + 0.030 * nlo - rough) * tz * (1.0 - lip);
+        rough += (0.29 + 0.02 * nlo - rough) * lip;
+        rough = rough.clamp(0.27, 0.59);
+        let mut height = anat_h;
         if !self.anime {
             let face = Self::zone(&self.face, q);
             let fp = t.fp.max(1e-7);
@@ -257,11 +486,16 @@ impl Skin {
             height += 0.000045 * lip * dmath::sin(TAU * t.p[0] / lip_wave);
         }
         if !self.anime && self.freckles > 0.0 {
-            let zone = 0.25 + 0.75 * Self::zone(&self.freckle_zone, q);
-            let (f1, _, id) = worley3(self.seed ^ 0xf3, math3::scale(t.p, 1.0 / 0.003));
-            let spot = if unit(id) < 0.5 * self.freckles * zone { 1.0 - ss(0.18, 0.42, f1) } else { 0.0 };
-            let mottle = 1.0 + 0.035 * self.freckles * fbm3(self.seed ^ 0x4d, math3::scale(t.p, 1.0 / 0.02), 2);
-            a = [a[0] * (1.0 - 0.22 * spot) * mottle, a[1] * (1.0 - 0.34 * spot) * mottle, a[2] * (1.0 - 0.42 * spot) * mottle, 1.0];
+            let zone = 0.20 + 0.80 * Self::zone(&self.freckle_zone, q);
+            let mel_fade = (1.0 - 0.65 * self.melanin).clamp(0.18, 1.0);
+            let (f1, _, id) = worley3(self.seed ^ 0xf3, math3::scale(t.p, 1.0 / 0.0022));
+            let spot = if unit(id) < 0.38 * self.freckles * zone {
+                (1.0 - ss(0.16, 0.40, f1)) * mel_fade
+            } else {
+                0.0
+            };
+            let mottle = 1.0 + 0.028 * self.freckles * fbm3(self.seed ^ 0x4d, math3::scale(t.p, 1.0 / 0.022), 2);
+            a = [a[0] * (1.0 - 0.10 * spot) * mottle, a[1] * (1.0 - 0.16 * spot) * mottle, a[2] * (1.0 - 0.21 * spot) * mottle, 1.0];
         }
         Shaded { albedo: a, height, ao, rough }
     }
@@ -294,30 +528,48 @@ pub(super) fn creature(t: &Texel, coat: CoatKind, seed: u64) -> Shaded {
 }
 
 /// One eye texel at polar `(u, v)`: shading and its analytic tangent-space normal.
+/// `sin(u * TAU) > 0` corresponds to the superior (`+Y`) hemisphere of the eyeball (`caput.rs:1554`),
+/// enabling realistic upper-eyelid ambient shadow and lower-iris caustic warmth.
 pub(super) fn eye(uv: (f32, f32), iris: Rgba, sclera: Rgba, iris_v: f32, seed: u64) -> (Shaded, [f32; 3]) {
     let (u, v) = uv;
-    let pv = iris_v * 0.42;
+    let pv = iris_v * 0.40;
     let ang = u * TAU;
+    let (s_ang, c_ang) = (dmath::sin(ang), dmath::cos(ang));
+    let y_sphere = s_ang * dmath::sin(v * std::f32::consts::PI);
     let r = ((v - pv) / (iris_v - pv)).clamp(0.0, 1.0);
     let fib = value3(seed, [u * 96.0, r * 3.0, 0.0]);
-    let fib2 = 0.5 + 0.5 * dmath::sin(ang * 53.0 + 6.0 * value3(seed ^ 1, [u * 20.0, r * 2.0, 1.0]));
-    let mut col = math3::scale([iris[0], iris[1], iris[2]], 0.65 + 0.2 * fib + 0.15 * fib2);
-    let warm = 0.35 * (1.0 - ss(0.2, 0.45, r));
-    col = math3::lerp(col, [iris[0] * 1.25 + 0.08, iris[1] * 0.95 + 0.04, iris[2] * 0.6], warm);
-    col = math3::scale(col, 1.0 + 0.18 * dmath::exp(-((r - 0.38) / 0.05) * ((r - 0.38) / 0.05)));
+    let fib2 = 0.5 + 0.5 * dmath::sin(ang * 57.0 + 6.5 * value3(seed ^ 1, [u * 20.0, r * 2.0, 1.0]));
+    let mut col = math3::scale([iris[0], iris[1], iris[2]], 0.62 + 0.22 * fib + 0.18 * fib2);
+    // Warm golden-amber collarette & lower-iris refracted caustic bounce (gives eyes living depth).
+    let warm = 0.42 * (1.0 - ss(0.18, 0.48, r));
+    col = math3::lerp(col, [iris[0] * 1.38 + 0.09, iris[1] * 1.02 + 0.05, iris[2] * 0.58], warm);
+    let caustic = 0.24 * ss(-0.02, 0.34, -y_sphere) * (1.0 - ss(0.70, 0.96, r));
+    col = math3::scale(col, 1.0 + caustic + 0.18 * dmath::exp(-((r - 0.36) / 0.055) * ((r - 0.36) / 0.055)));
     let (f1, _, id) = worley3(seed ^ 2, [u * 40.0, r * 5.0, 0.0]);
-    if unit(id) < 0.3 {
-        col = math3::scale(col, 1.0 - 0.25 * (1.0 - ss(0.15, 0.4, f1)));
+    if unit(id) < 0.32 {
+        col = math3::scale(col, 1.0 - 0.28 * (1.0 - ss(0.15, 0.40, f1)));
     }
-    col = math3::lerp(col, math3::scale([iris[0], iris[1], iris[2]], 0.22), 0.85 * ss(0.8, 1.0, r));
-    let mut sc = math3::scale([sclera[0], sclera[1], sclera[2]], 1.0 - 0.22 * ss(0.3, 0.85, v));
-    let c4 = dmath::cos(ang) * dmath::cos(ang) * dmath::cos(ang) * dmath::cos(ang);
-    let cap = c4 * ss(0.12, 0.3, v) * (1.0 - ss(0.4, 0.55, v)) * (0.4 + 0.6 * value3(seed ^ 3, [u * 60.0, v * 30.0, 2.0]));
-    sc = math3::lerp(sc, [0.85, 0.52, 0.48], 0.10 * cap);
-    let a = math3::lerp(math3::lerp([0.02, 0.018, 0.02], col, ss(pv - 0.006, pv + 0.006, v)), sc, ss(iris_v, iris_v + 0.012, v));
+    // Crisp dark limbal ring framing the outer iris boundary (Sheet 05: hallmark of youthful 20yo eye).
+    col = math3::lerp(col, math3::scale([iris[0], iris[1], iris[2]], 0.16), 0.90 * ss(0.76, 1.0, r));
+    // Warm ivory-white sclera with gentle pinkish conjunctival vascularity toward inner/outer canthi.
+    let warm_sc = [
+        (sclera[0] * 1.02).min(1.0),
+        sclera[1] * 0.99,
+        sclera[2] * 0.95,
+    ];
+    let mut sc = math3::scale(warm_sc, 1.0 - 0.24 * ss(0.28, 0.82, v));
+    let c4 = c_ang * c_ang * c_ang * c_ang;
+    let cap = c4 * ss(0.10, 0.28, v) * (1.0 - ss(0.42, 0.58, v)) * (0.45 + 0.55 * value3(seed ^ 3, [u * 60.0, v * 30.0, 2.0]));
+    sc = math3::lerp(sc, [0.84, 0.48, 0.44], 0.16 * cap);
+    let mut a = math3::lerp(math3::lerp([0.015, 0.014, 0.016], col, ss(pv - 0.005, pv + 0.006, v)), sc, ss(iris_v, iris_v + 0.011, v));
+    // Upper-eyelid ambient shadow across the visible superior arc of the iris & anterior sclera
+    // (v <= 0.36 covers the visible palpebral opening; seats eyes deeply inside the lids while
+    // keeping ORM at ao=1.0, metal=0.0 across the wet cornea/sclera).
+    let lid_sh = ss(0.04, 0.28, y_sphere) * (1.0 - ss(0.24, 0.37, v));
+    a = math3::scale(a, 1.0 - 0.44 * lid_sh);
     let rough = 0.04 + 0.10 * ss(iris_v + 0.005, iris_v + 0.03, v);
     let vc = iris_v * 1.15;
-    let ny = -0.25 * (v / vc).min(1.0) * (1.0 - ss(vc * 0.85, vc * 1.05, v));
+    let ny = -0.26 * (v / vc).min(1.0) * (1.0 - ss(vc * 0.85, vc * 1.05, v));
     let nx = 0.06 * (fib2 - 0.5) * (1.0 - ss(iris_v - 0.01, iris_v, v)) * ss(pv, pv + 0.01, v);
     (Shaded { albedo: [a[0], a[1], a[2], 1.0], height: 0.0, ao: 1.0, rough }, math3::normalize([nx, ny, 1.0]))
 }

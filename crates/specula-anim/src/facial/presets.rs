@@ -279,10 +279,12 @@ pub fn preset_au(name: &str) -> Option<AuState> {
         // ---- 18 Basic & Social Presets ----
         "neutral" => {}
         "happy" => {
-            // Genuine Duchenne smile: AU6 cheek/lower-lid raise + AU12 lip pull + slight AU25 part.
-            s.set(Au::Au6, 0.85);
-            s.set(Au::Au12, 0.98);
-            s.set(Au::Au25, 0.22);
+            // Genuine Duchenne smile (Sheet 10): AU6 cheek/lower-lid raise (+8 mm) + AU12 lip pull
+            // (+12 mm, 52->62 mm) + AU25/26 teeth-revealing lip part.
+            s.set(Au::Au6, 0.90);
+            s.set(Au::Au12, 1.00);
+            s.set(Au::Au25, 0.44);
+            s.set(Au::Au26, 0.14);
             s.set(Au::Au1, 0.14);
         }
         "polite_smile" => {
@@ -311,10 +313,12 @@ pub fn preset_au(name: &str) -> Option<AuState> {
             s.neck_deg = [0.0, 2.5, 2.0];
         }
         "contempt" => {
-            // CK+ Lucey 2010 Table 2: unilateral AU14 + ipsilateral AU10 + cool half-lid AU41.
-            s.set_lr(Au::Au14, 0.88, 0.06);
-            s.set_lr(Au::Au10, 0.35, 0.0);
-            s.set(Au::Au41, 0.32);
+            // CK+ Lucey 2010 Table 2 & Sheet 11 Sneer: unilateral AU14 + strong unilateral AU10
+            // (+7 mm upper lip lift) + ipsilateral AU7 eye squint + cool half-lid AU41.
+            s.set_lr(Au::Au14, 0.92, 0.06);
+            s.set_lr(Au::Au10, 0.82, 0.0);
+            s.set_lr(Au::Au7, 0.42, 0.12);
+            s.set(Au::Au41, 0.28);
             s.head_deg = [-2.5, -4.0, -2.0];
         }
         "angry" => {

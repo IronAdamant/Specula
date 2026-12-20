@@ -648,8 +648,24 @@ fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f
     // groove (the two sides of the curtain meet on the part).
     let a0 = part.map_or(0.0, |p| p.a);
     let inner_off = 0.0007;
-    // The top stands a little higher than the sides (`crown` of the thickness more).
-    let shell = |uy: f64| 1.0 + crown * smoothstep(0.45, 0.85, uy);
+    // The top stands higher than the sides (`crown` of the thickness more). On a crop
+    // (`cover.is_none()`), match Sheets 08 & 09 sagittal/coronal hair volume: fuller top/front
+    // crown lift (2.0–2.2 cm), sleeker parietal sides tapering smoothly toward the ears & sideburns
+    // (0.6–1.2 cm), and a clean close nape taper (0.4–1.5 cm) with zero mushroom overhang.
+    let is_crop = cover.is_none();
+    let shell = |u: D3| {
+        if is_crop {
+            let top = smoothstep(0.42, 0.86, u[1]);
+            let front = smoothstep(-0.10, 0.70, u[2]);
+            let back = smoothstep(-0.15, -0.75, u[2]);
+            let side_taper = 0.44 + 0.56 * smoothstep(0.18, 0.62, u[1]);
+            let nape_taper = 1.0 - 0.34 * back * (1.0 - smoothstep(0.05, 0.45, u[1]));
+            let top_lift = crown * top * (0.78 + 0.32 * front);
+            (side_taper * nape_taper + top_lift).max(0.28)
+        } else {
+            1.0 + crown * smoothstep(0.45, 0.85, u[1])
+        }
+    };
     let per_deg = 0.5 * (ha.skull_radii[0] + ha.skull_radii[2]) * dmath::PI / 180.0;
     let (curl_strength, curl_diam) = curl;
     let dome_curl_cycles = if curl_strength > 0.0 && cover.is_none() {
@@ -665,7 +681,20 @@ fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f
     let mut inn = Vec::with_capacity(nj);
     for j in 0..nj {
         let a = a0 + 360.0 * j as f64 / nj as f64;
-        let line = wh.reach(ha, a, drop);
+        let mut line = wh.reach(ha, a, drop);
+        if is_crop {
+            // Hairline Reference Sheet (20yo male): subtle organic lock-scalloping across the
+            // forehead edge + gentle 135° temporal peaks (~48° off midline) so the hairline reads
+            // natural instead of a smooth geometric bowl rim.
+            let da = ((a - 180.0 + 540.0).rem_euclid(360.0) - 180.0).abs();
+            let front_mask = 1.0 - smoothstep(32.0, 72.0, da);
+            let temple_peak = dmath::exp_f64(-((da - 48.0) / 11.0) * ((da - 48.0) / 11.0));
+            let (w1, _) = dmath::sin_cos_deg(a * 9.0 + 23.0);
+            let (w2, _) = dmath::sin_cos_deg(a * 17.0 + 61.0);
+            let scallop_m = (0.0015 * w1 + 0.0009 * w2) * ha.face_scale * front_mask
+                + 0.0042 * ha.face_scale * temple_peak;
+            line = (line + scallop_m / per_deg).max(8.0);
+        }
         let t_deg = (taper / per_deg).min(0.5 * line);
         let mut co = Vec::with_capacity(ni);
         let mut ci = Vec::with_capacity(ni);
@@ -690,9 +719,25 @@ fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f
             } else {
                 0.0
             };
-            // How thick the shell stands here (see `shell`), thinning to the hairline.
-            let full = thick * shell(u[1]) - dip + curl_bump;
-            co.push(ha.scalp_point(u, tapered(full, edge, dist, taper)));
+            // Subtle strictly-nonnegative macro lock-clump wave sculpting on ShortCrop (Sheets 08 & 09:
+            // swept 15° forward-diagonal clumps across crown/top, fading to zero at the hairline
+            // taper and whorl so scalp breakthrough stays 0 and hairline thickness stays smooth).
+            let crop_clump = if is_crop {
+                let f_along = at / line.max(1.0);
+                let fade = smoothstep(0.0, taper * 1.4, dist)
+                    * smoothstep(0.08, 0.30, f_along)
+                    * smoothstep(0.10, 0.55, u[1]);
+                let diag = u[0] * 0.966 + u[2] * 0.259; // 15° forward-diagonal sweep (Sheet 09)
+                let (w1, _) = dmath::sin_cos_deg(diag * 780.0 + u[2] * 140.0 + wh.phase);
+                let (w2, _) = dmath::sin_cos_deg(diag * 1520.0 - u[2] * 210.0 + 1.7 * wh.phase);
+                0.0019 * ha.face_scale * fade * (0.50 + 0.32 * w1 + 0.18 * w2)
+            } else {
+                0.0
+            };
+            // How thick the shell stands here (see `shell`), thinning smoothly to the hairline.
+            let local_taper = if is_crop && u[2] > 0.20 { taper * 1.65 } else { taper };
+            let full = thick * shell(u) - dip + curl_bump + crop_clump;
+            co.push(ha.scalp_point(u, tapered(full, edge, dist, local_taper)));
             ci.push(ha.scalp_point(u, inner_off));
         }
         out.push(co);
@@ -702,7 +747,7 @@ fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f
         keep_under(ha.skull_center, &mut out, &inn, cover, keep_floor);
     }
     let an = ha.mass_normal(ha.scalp_point(wh.w, 0.0));
-    let apex = (ha.scalp_point(wh.w, thick * shell(wh.w[1])), ha.scalp_point(wh.w, inner_off), an);
+    let apex = (ha.scalp_point(wh.w, thick * shell(wh.w)), ha.scalp_point(wh.w, inner_off), an);
     let mut s = Sheet { out, inn, nrm: Vec::new(), flow: Vec::new(), skin: vec![vec![head; ni]; nj], ring: true, apex: Some(apex), sign: 1.0, lip: Vec::new(), part_cols: 0, fold: if cover.is_some() { -1.0 } else { 0.0 }, cap: None };
     s.derive(ha);
     // In the taper the hair lies on the skin: it is lit as the head is there (the last full row's
@@ -1662,9 +1707,12 @@ pub(super) fn build(
         curtain(ha, &wh, &cs)
     });
     // The dome first (it is the volume's first shell), kept under the curtain where the curtain
-    // covers it; then the curtain.
-    let crown_loft = (if crop { 0.5 } else { 0.0 }) + if stylised { 0.08 } else { 0.0 };
-    let dome = dome(ha, &wh, dj, di, thick_dome_eff, edge_thick_eff, taper, drop, head, part.map(|a| Part::of(ha, &wh, a, drop)), crown_loft, (curl_str, curl_diam), curtain.as_ref(), if lod == 0 { 0.0005 } else { 0.0005 + dome_sag });
+    // covers it; then the curtain. On a crop with cards enabled, keep the under-cap sleeker so the
+    // multi-tiered alpha-feathered hair cards build the outer volume & hairline silhouette instead
+    // of a thick solid helmet rim.
+    let crop_shell_scale = if crop && use_cards { 0.64 } else { 1.0 };
+    let crown_loft = (if crop { 0.42 } else { 0.0 }) + if stylised { 0.08 } else { 0.0 };
+    let dome = dome(ha, &wh, dj, di, thick_dome_eff * crop_shell_scale, edge_thick_eff * crop_shell_scale, taper, drop, head, part.map(|a| Part::of(ha, &wh, a, drop)), crown_loft, (curl_str, curl_diam), curtain.as_ref(), if lod == 0 { 0.0005 } else { 0.0005 + dome_sag });
     dome.emit(b, base_col, inner_col);
     if let Some(c) = curtain.as_ref() {
         c.emit(b, base_col, inner_col);
@@ -1675,11 +1723,10 @@ pub(super) fn build(
     }
     // The cards: few and long, locks that leave the surface (FORM_MEND 4, second ruling): with a
     // part, a strand across it either way; a wisp at each temple; tips hanging a little past the
-    // hem; on a crop, a few short locks off the crown. None lies its whole length on the sheet,
-    // each fades in and out by its alpha, and on hair that hangs none is shorter than half its
-    // length.
+    // hem; on a crop, multi-tiered layered alpha-feathered locks (crown, sides/nape, hairline
+    // baby-hairs, and temple-to-sideburn fade) within `HUMAN_LOD_TRIS`.
     let lod = lod.min(2);
-    let n_seg = [8usize, 5, 3][lod];
+    let n_seg = if crop { [4usize, 3, 2][lod] } else { [8usize, 5, 3][lod] };
     let per = super::card_tris(n_seg);
     let mut room = budget.saturating_sub(b.tri_count()) / per;
     let half_w = 0.0065 * s * [1.0, 1.4, 2.0][lod] * if stylised { 1.20 } else { 1.0 };
@@ -1739,13 +1786,82 @@ pub(super) fn build(
             lay_lock(b, &st, &look, base_col, s, rng);
         }
     } else {
-        // A crop: a few short locks off the crown, lying back from the whorl and lifting a little.
-        let n_crown = take([6usize, 3, 0][lod]);
+        // Option B Pillar 3 — Multi-tiered layered alpha-feathered hero hair cards on `ShortCrop`
+        // (strictly inside `HUMAN_LOD_TRIS` and strictly above brows so `in_face_window == 0`).
         let last_d = (di - 1) as f64;
+        let az_lo = (lo - 18.0).max(95.0);
+        let az_hi = (hi + 18.0).min(265.0);
+
+        // Tier 1: Swept voluminous top/crown lock cards (2 staggered elevation rings).
+        let n_crown = take([52usize, 18, 6][lod]);
         for k in 0..n_crown {
-            let u = dj as f64 * (k as f64 + rng.range(0.2, 0.8)) / n_crown.max(1) as f64;
-            let st = line(&dome, u, last_d * rng.range(0.05, 0.15), last_d * rng.range(0.6, 0.75));
-            let look = LockLook { half_w: 0.8 * half_w, lift: (0.0006 * s, 0.003 * s), extend: 0.0, fade: (0.3, 0.4) };
+            let ring = (k % 2) as f64;
+            let u = dj as f64 * (k as f64 + rng.range(0.15, 0.85)) / n_crown.max(1) as f64;
+            let v0 = last_d * (0.04 + 0.14 * ring + rng.range(0.0, 0.06));
+            let v1 = last_d * (0.58 + 0.24 * ring + rng.range(0.0, 0.10)).min(0.95);
+            let st = line(&dome, u, v0, v1);
+            let look = LockLook {
+                half_w: (0.95 + 0.22 * ring) * half_w,
+                lift: ((0.0012 + 0.0018 * ring) * s, (0.0042 + 0.0032 * ring) * s),
+                extend: 0.0,
+                fade: (0.28, 0.44),
+            };
+            lay_lock(b, &st, &look, base_col, s, rng);
+        }
+
+        // Tier 2: Shingled parietal side & rear nape lock cards hugging smoothly along the sides.
+        let n_sides = take([36usize, 12, 0][lod]);
+        for k in 0..n_sides {
+            let frac = (k as f64 + rng.range(0.15, 0.85)) / n_sides.max(1) as f64;
+            let side_span = 360.0 - (az_hi - az_lo);
+            let az = (az_hi + frac * side_span).rem_euclid(360.0);
+            let u = (az / 360.0) * dj as f64;
+            let st = line(&dome, u, last_d * rng.range(0.32, 0.50), last_d * rng.range(0.86, 0.98));
+            let look = LockLook {
+                half_w: 0.82 * half_w,
+                lift: (0.0004 * s, 0.0012 * s),
+                extend: rng.range(0.0012, 0.0028) * s,
+                fade: (0.30, 0.48),
+            };
+            lay_lock(b, &st, &look, base_col, s, rng);
+        }
+
+        // Tier 3: Feathered forehead hairline & 135° temporal-peak wisps hugging flush to skin
+        // (zero outward-poking spikes against the backdrop).
+        let n_baby = take([32usize, 12, 0][lod]);
+        for k in 0..n_baby {
+            let frac = (k as f64 + 0.5) / n_baby.max(1) as f64;
+            let az = az_lo + (az_hi - az_lo) * frac + rng.range(-1.8, 1.8);
+            let u = (az.rem_euclid(360.0) / 360.0) * dj as f64;
+            let tier_b = (k % 2) as f64;
+            let st = line(&dome, u, last_d * (0.58 + 0.14 * tier_b), last_d);
+            let look = LockLook {
+                half_w: (0.72 - 0.14 * tier_b) * half_w,
+                lift: ((0.0001 + 0.0003 * tier_b) * s, (0.0002 + 0.0005 * tier_b) * s),
+                extend: rng.range(0.0028, 0.0046) * s,
+                fade: (0.36, 0.56),
+            };
+            lay_lock(b, &st, &look, base_col, s, rng);
+        }
+
+        // Tier 4: Temple-to-sideburn 18–22 mm fade wisps tucked flush against the temples.
+        let n_temple = take([16usize, 6, 0][lod]);
+        for k in 0..n_temple {
+            let right_side = k % 2 == 1;
+            let sub_f = ((k / 2) as f64 + 0.5) / (n_temple / 2).max(1) as f64;
+            let az = if right_side {
+                az_hi - 8.0 + sub_f * 26.0
+            } else {
+                az_lo + 8.0 - sub_f * 26.0
+            };
+            let u = (az.rem_euclid(360.0) / 360.0) * dj as f64;
+            let st = line(&dome, u, last_d * 0.64, last_d);
+            let look = LockLook {
+                half_w: 0.58 * half_w,
+                lift: (0.0001 * s, 0.0003 * s),
+                extend: rng.range(0.0020, 0.0036) * s,
+                fade: (0.36, 0.56),
+            };
             lay_lock(b, &st, &look, base_col, s, rng);
         }
     }

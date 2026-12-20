@@ -231,14 +231,33 @@ fn load_spec(spec: &str) -> Result<(AssetIR, String), String> {
         return Ok((ir, bare.to_owned()));
     }
     if let Some(recipe_path) = spec.strip_prefix("recipe:") {
-        let text = fs::read_to_string(recipe_path)
+        let path = Path::new(recipe_path);
+        let text = fs::read_to_string(path)
             .map_err(|e| format!("read recipe '{recipe_path}': {e}"))?;
-        let style = Style::default();
+        let mut style = path
+            .parent()
+            .and_then(|dir| {
+                [dir.join("style.json"), dir.join("../style.json")]
+                    .into_iter()
+                    .find(|p| p.is_file())
+            })
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|s| Style::parse(&s).ok())
+            .unwrap_or_default();
+        if let Ok(j) = Json::parse(&text) {
+            if let Some(parts) = j.get("parts").and_then(Json::as_array) {
+                for p in parts {
+                    if let Some(mat) = p.get("material").and_then(Json::as_str) {
+                        style.materials.entry(mat.to_owned()).or_insert_with(clay_preset);
+                    }
+                }
+            }
+        }
         let model = build(&text, &BuildParams::new(&style))
             .map_err(|e| format!("build recipe '{recipe_path}': {e}"))?;
         let ir = AssetIR::from_specula_model(&model, None)
             .map_err(|e| format!("convert recipe '{recipe_path}' to AssetIR: {e}"))?;
-        let stem = Path::new(recipe_path)
+        let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("recipe")

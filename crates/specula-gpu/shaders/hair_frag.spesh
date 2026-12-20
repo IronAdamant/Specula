@@ -244,14 +244,13 @@ fn hair_light(
     let medulla_col: vec3 = albedo * (0.25 + 0.75 * exp(-sigma_a * 0.25));
     let medulla_term: vec3 = medulla_col * (medulla * (0.35 + 0.65 * sin_tl) * (0.35 + 0.65 * n_wrap) * 0.45);
 
-    // Primary R highlight (shifted toward root, attenuated on rough/coarse coils so black afro hair
-    // stays rich jet-black instead of turning dusty grey, while smooth hair keeps Marschner's
-    // primary R lobe dominant over secondary TRT) & secondary melanin-tinted TRT (toward tip).
-    let front_gate: f32 = 0.2 + 0.8 * n_wrap;
+    // Primary R highlight (front-surface cuticle reflection: vanishes on the shadow side of the
+    // head so dark hair never develops a silver-grey specular sheet on the back of the skull).
+    let front_gate: f32 = smoothstep(-0.08, 0.30, dot(n, l));
     let rough_k: f32 = clamp((beta_r - 0.087266) / (0.261799 - 0.087266), 0.0, 1.0);
     let smooth_k: f32 = 1.0 - smoothstep(0.18, 0.78, rough_k);
-    let r_gain: f32 = mix(0.16, 2.4, smooth_k);
-    let r_tint: vec3 = mix(vec3(1.0), clamp(albedo * 2.5 + vec3(0.24), vec3(0.0), vec3(1.0)), 0.48);
+    let r_gain: f32 = mix(0.14, 2.2, smooth_k);
+    let r_tint: vec3 = mix(vec3(1.0), clamp(albedo * 2.6 + vec3(0.16), vec3(0.0), vec3(1.0)), 0.62);
     let r_phys: vec3 = r_tint * (fresnel * (0.35 + 0.65 * cos_h_phi) * m_r * inv_w * r_gain * spec_scale * front_gate);
     let cp: f32 = max(cos_phi, 0.0);
     let az_trt: f32 = 0.45 + 0.55 * (cp * cp * cp);
@@ -399,11 +398,15 @@ fn shade_hair() -> vec4 {
     let mut c: vec3 = ambient_term;
     let mut ambient_ssao: vec3 = if SSAO { ambient_term } else { vec3(0.0) };
 
-    // Sun contribution with shadows.
+    // Sun contribution with shadows (faces strictly away from the sun are self-shadowed).
     let l_sun: vec3 = pc.frame.sun_dir.xyz;
     let mut sun_vis: f32 = 1.0;
-    if SHADOWS && dot(n, l_sun) > -0.25 {
-        sun_vis = sun_shadow(v_world, n);
+    if SHADOWS {
+        if dot(n, l_sun) > -0.25 {
+            sun_vis = sun_shadow(v_world, n);
+        } else {
+            sun_vis = 0.0;
+        }
     }
     c += hair_light(
         n,

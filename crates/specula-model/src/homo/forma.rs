@@ -233,6 +233,14 @@ pub struct BodyStyleOverrides {
     /// smooth phalanx skin weights. Default `false` keeps every existing rig and its skinning
     /// bit-identical (owner decision 1A); the rest mesh is the same either way.
     pub hands: bool,
+    /// Optional 3D muscular & skeletal relief intensity (`0.0..=1.0`, default `0.0`). Applied by
+    /// `caelatura::apply_muscle` + `caelatura::apply_face_sculpture` on the subdivided mesh along
+    /// base normals. Default `0.0` keeps every existing body mesh bit-identical.
+    pub muscle: f64,
+    /// When true, applies one selective watertight Catmull-Clark refinement level across the head
+    /// & upper neck (keeping trunk/limbs at base `subdiv` via a 1-to-2 collar transition fan),
+    /// halving facial edge length (~2.6 mm) while staying strictly under `MAX_PART_TRIANGLES`.
+    pub head_detail: bool,
 }
 
 impl Default for BodyStyleOverrides {
@@ -248,6 +256,8 @@ impl Default for BodyStyleOverrides {
             expressions: false,
             expressions_full: false,
             hands: false,
+            muscle: 0.0,
+            head_detail: false,
         }
     }
 }
@@ -267,6 +277,8 @@ impl BodyStyleOverrides {
             expressions: false,
             expressions_full: false,
             hands: false,
+            muscle: 0.0,
+            head_detail: false,
         }
     }
 
@@ -305,6 +317,9 @@ impl BodyStyleOverrides {
             if !(value.is_finite() && (0.4..=2.0).contains(&value)) {
                 return Err(FormaError::InvalidScale { field, value });
             }
+        }
+        if !(self.muscle.is_finite() && (0.0..=1.0).contains(&self.muscle)) {
+            return Err(FormaError::InvalidScale { field: "muscle", value: self.muscle });
         }
         Ok(())
     }
@@ -764,7 +779,16 @@ fn build_staged_inner(
         },
     };
 
-    let (mut body, mut body_joints, mut body_weights, body_tri_uvs) = final_mesh.to_shape_and_skin();
+    if relief == Relief::On && style.muscle > 1e-4 {
+        caelatura::apply_muscle(&mut final_mesh, &sk, style.muscle);
+        caelatura::apply_face_sculpture(&mut final_mesh, &lm, style.muscle);
+    }
+
+    let (mut body, mut body_joints, mut body_weights, body_tri_uvs) = if style.head_detail && subdiv <= 1 {
+        final_mesh.to_shape_and_skin_head_refined(lm.neck_bottom_y + 0.015 * lm.face_scale.max(0.5))
+    } else {
+        final_mesh.to_shape_and_skin()
+    };
     let (mut eyes, eye_tri_uvs) = caput::build_eyeballs_styled(&lm, &style.head_style);
     eyes.zones = vec![crate::shape::AnatomicalZone::Eyes.id(); eyes.tris.len()];
     let expr = style.expressions || style.expressions_full;
@@ -1425,6 +1449,216 @@ impl BodyQuadMesh {
         }
         (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs)
     }
+
+    /// Selectively refines every quad in the head/upper-neck region (`y >= y_cut`) by one
+    /// watertight Catmull-Clark level while keeping the trunk/limbs at their current resolution via
+    /// a zero-T-junction collar transition fan (`open_edges == 0`, ~53k tris at `subdiv = 1`).
+    fn to_shape_and_skin_head_refined(&self, y_cut: f64) -> BodyShapeSkinUvs {
+        let nv0 = self.verts.len();
+        let nq = self.quads.len();
+        let is_head_quad: Vec<bool> = self
+            .quads
+            .iter()
+            .map(|q| q.iter().all(|&vi| self.verts[vi].pos[1] >= y_cut))
+            .collect();
+
+        // Compute smooth Catmull-Clark face centers & edge midpoints for head quads.
+        let mut verts = self.verts.clone();
+        let face_pt: Vec<Option<D3>> = self
+            .quads
+            .iter()
+            .enumerate()
+            .map(|(qi, &[a, b, c, d])| {
+                is_head_quad[qi].then(|| {
+                    scale(
+                        add(add(self.verts[a].pos, self.verts[b].pos), add(self.verts[c].pos, self.verts[d].pos)),
+                        0.25,
+                    )
+                })
+            })
+            .collect();
+
+        // Map canonical undirected edge `(min, max)` -> `(sum_face_centers, count, midpoint_vid)`.
+        let mut edge_faces: BTreeMap<(usize, usize), (D3, usize)> = BTreeMap::new();
+        for (qi, &q) in self.quads.iter().enumerate() {
+            let Some(fc) = face_pt[qi] else { continue };
+            for k in 0..4 {
+                let (u, v) = (q[k], q[(k + 1) % 4]);
+                let key = if u < v { (u, v) } else { (v, u) };
+                let e = edge_faces.entry(key).or_insert(([0.0; 3], 0));
+                e.0 = add(e.0, fc);
+                e.1 += 1;
+            }
+        }
+
+        // Smooth interior head vertices (all incident quads are head quads) by Catmull-Clark rule
+        // (excluding mouth/oral tags and midline X stays pinned at 0).
+        let mut vert_all_head = vec![true; nv0];
+        let mut vert_any_head = vec![false; nv0];
+        let mut vert_oral = vec![false; nv0];
+        let mut vert_face_sum = vec![[0.0; 3]; nv0];
+        let mut vert_face_cnt = vec![0usize; nv0];
+        for (qi, &q) in self.quads.iter().enumerate() {
+            let is_oral = self.quad_tags.get(qi).copied().unwrap_or(TAG_FACE) == crate::shape::TAG_ORAL;
+            for &vi in &q {
+                if is_oral {
+                    vert_oral[vi] = true;
+                }
+                if is_head_quad[qi] {
+                    vert_any_head[vi] = true;
+                    if let Some(fc) = face_pt[qi] {
+                        vert_face_sum[vi] = add(vert_face_sum[vi], fc);
+                        vert_face_cnt[vi] += 1;
+                    }
+                } else {
+                    vert_all_head[vi] = false;
+                }
+            }
+        }
+        let mut vert_edge_sum = vec![[0.0; 3]; nv0];
+        let mut vert_edge_cnt = vec![0usize; nv0];
+        for (&(u, v), &(_, cnt)) in &edge_faces {
+            if cnt == 2 {
+                let mid = scale(add(self.verts[u].pos, self.verts[v].pos), 0.5);
+                vert_edge_sum[u] = add(vert_edge_sum[u], mid);
+                vert_edge_cnt[u] += 1;
+                vert_edge_sum[v] = add(vert_edge_sum[v], mid);
+                vert_edge_cnt[v] += 1;
+            }
+        }
+        for vi in 0..nv0 {
+            if vert_any_head[vi] && vert_all_head[vi] && !vert_oral[vi] && vert_face_cnt[vi] >= 3 && vert_edge_cnt[vi] == vert_face_cnt[vi] {
+                let n = vert_face_cnt[vi] as f64;
+                let f = scale(vert_face_sum[vi], 1.0 / n);
+                let r = scale(vert_edge_sum[vi], 1.0 / n);
+                let p = self.verts[vi].pos;
+                // Gentle 55% Catmull-Clark pull preserves landmark pins (<0.6 mm) while eliminating 5.4 mm facets.
+                let cc = scale(add(add(f, scale(r, 2.0)), scale(p, n - 3.0)), 1.0 / n);
+                let mut blended = add(scale(p, 0.45), scale(cc, 0.55));
+                if self.verts[vi].on_midline {
+                    blended[0] = 0.0;
+                }
+                verts[vi].pos = blended;
+            }
+        }
+
+        // Emit unique edge-midpoint vertices for every head edge.
+        let mut edge_mid_vid: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        for (&(u, v), &(fsum, fcnt)) in &edge_faces {
+            let va = &self.verts[u];
+            let vb = &self.verts[v];
+            let linear = scale(add(va.pos, vb.pos), 0.5);
+            let mut pos = if fcnt == 2 && !vert_oral[u] && !vert_oral[v] {
+                let cc = scale(add(add(va.pos, vb.pos), fsum), 0.25);
+                add(scale(linear, 0.45), scale(cc, 0.55))
+            } else {
+                linear
+            };
+            let on_midline = va.on_midline && vb.on_midline;
+            if on_midline {
+                pos[0] = 0.0;
+            }
+            let mut w = [0.0f64; BONE_COUNT];
+            for k in 0..BONE_COUNT {
+                w[k] = 0.5 * (va.weights[k] + vb.weights[k]);
+            }
+            let col = [
+                0.5 * (va.color[0] + vb.color[0]),
+                0.5 * (va.color[1] + vb.color[1]),
+                0.5 * (va.color[2] + vb.color[2]),
+                0.5 * (va.color[3] + vb.color[3]),
+            ];
+            let vid = verts.len();
+            verts.push(BVert { pos, color: col, uv: [0.5 * (va.uv[0] + vb.uv[0]), 0.5 * (va.uv[1] + vb.uv[1])], on_midline, weights: w });
+            edge_mid_vid.insert((u, v), vid);
+        }
+
+        let mid_of = |u: usize, v: usize| -> Option<usize> {
+            let key = if u < v { (u, v) } else { (v, u) };
+            edge_mid_vid.get(&key).copied()
+        };
+
+        let mut tris = Vec::with_capacity(nq * 6);
+        let mut tri_uvs = Vec::with_capacity(nq * 6);
+        let mut tags = Vec::with_capacity(nq * 6);
+        let f2 = |u: [f64; 2]| [u[0] as f32, u[1] as f32];
+        let avg2 = |a: [f64; 2], b: [f64; 2]| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+        let push_quad = |tris: &mut Vec<[u32; 3]>, tri_uvs: &mut Vec<[[f32; 2]; 3]>, tags: &mut Vec<u8>, q: [usize; 4], uv: [[f64; 2]; 4], tag: u8| {
+            tris.push([q[0] as u32, q[1] as u32, q[2] as u32]);
+            tri_uvs.push([f2(uv[0]), f2(uv[1]), f2(uv[2])]);
+            tris.push([q[0] as u32, q[2] as u32, q[3] as u32]);
+            tri_uvs.push([f2(uv[0]), f2(uv[2]), f2(uv[3])]);
+            tags.push(tag);
+            tags.push(tag);
+        };
+
+        for (qi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
+            let tag = self.quad_tags.get(qi).copied().unwrap_or(TAG_FACE);
+            let m_ab = mid_of(a, b);
+            let m_bc = mid_of(b, c);
+            let m_cd = mid_of(c, d);
+            let m_da = mid_of(d, a);
+            if is_head_quad[qi] {
+                let (mab, mbc, mcd, mda) = (m_ab.unwrap(), m_bc.unwrap(), m_cd.unwrap(), m_da.unwrap());
+                let fc_pos = face_pt[qi].unwrap();
+                let mut w = [0.0f64; BONE_COUNT];
+                for k in 0..BONE_COUNT {
+                    w[k] = 0.25 * (self.verts[a].weights[k] + self.verts[b].weights[k] + self.verts[c].weights[k] + self.verts[d].weights[k]);
+                }
+                let col = [0, 1, 2, 3].map(|k| 0.25 * (self.verts[a].color[k] + self.verts[b].color[k] + self.verts[c].color[k] + self.verts[d].color[k]));
+                let fvid = verts.len();
+                verts.push(BVert { pos: fc_pos, color: col, uv: [0.0, 0.0], on_midline: false, weights: w });
+                let u_ab = avg2(ua, ub);
+                let u_bc = avg2(ub, uc);
+                let u_cd = avg2(uc, ud);
+                let u_da = avg2(ud, ua);
+                let u_fc = [0.25 * (ua[0] + ub[0] + uc[0] + ud[0]), 0.25 * (ua[1] + ub[1] + uc[1] + ud[1])];
+                push_quad(&mut tris, &mut tri_uvs, &mut tags, [a, mab, fvid, mda], [ua, u_ab, u_fc, u_da], tag);
+                push_quad(&mut tris, &mut tri_uvs, &mut tags, [mab, b, mbc, fvid], [u_ab, ub, u_bc, u_fc], tag);
+                push_quad(&mut tris, &mut tri_uvs, &mut tags, [fvid, mbc, c, mcd], [u_fc, u_bc, uc, u_cd], tag);
+                push_quad(&mut tris, &mut tri_uvs, &mut tags, [mda, fvid, mcd, d], [u_da, u_fc, u_cd, ud], tag);
+            } else if m_ab.is_none() && m_bc.is_none() && m_cd.is_none() && m_da.is_none() {
+                push_quad(&mut tris, &mut tri_uvs, &mut tags, [a, b, c, d], [ua, ub, uc, ud], tag);
+            } else {
+                // Collar transition quad: exact zero-T-junction fan from quad center to every boundary vertex/midpoint.
+                let fc_pos = scale(add(add(verts[a].pos, verts[b].pos), add(verts[c].pos, verts[d].pos)), 0.25);
+                let mut w = [0.0f64; BONE_COUNT];
+                for k in 0..BONE_COUNT {
+                    w[k] = 0.25 * (self.verts[a].weights[k] + self.verts[b].weights[k] + self.verts[c].weights[k] + self.verts[d].weights[k]);
+                }
+                let col = [0, 1, 2, 3].map(|k| 0.25 * (self.verts[a].color[k] + self.verts[b].color[k] + self.verts[c].color[k] + self.verts[d].color[k]));
+                let fvid = verts.len();
+                verts.push(BVert { pos: fc_pos, color: col, uv: [0.0, 0.0], on_midline: false, weights: w });
+                let u_fc = [0.25 * (ua[0] + ub[0] + uc[0] + ud[0]), 0.25 * (ua[1] + ub[1] + uc[1] + ud[1])];
+                let mut ring: Vec<(usize, [f64; 2])> = Vec::with_capacity(8);
+                let corners = [(a, ua, m_ab, b, ub), (b, ub, m_bc, c, uc), (c, uc, m_cd, d, ud), (d, ud, m_da, a, ua)];
+                for (c0, u0, m, _, u1) in corners {
+                    ring.push((c0, u0));
+                    if let Some(mv) = m {
+                        ring.push((mv, avg2(u0, u1)));
+                    }
+                }
+                for i in 0..ring.len() {
+                    let (v0, uv0) = ring[i];
+                    let (v1, uv1) = ring[(i + 1) % ring.len()];
+                    tris.push([fvid as u32, v0 as u32, v1 as u32]);
+                    tri_uvs.push([f2(u_fc), f2(uv0), f2(uv1)]);
+                    tags.push(tag);
+                }
+            }
+        }
+
+        let positions: Vec<V3> = verts.iter().map(|v| canon([v.pos[0] as f32, v.pos[1] as f32, v.pos[2] as f32])).collect();
+        let colors: Vec<Rgba> = verts.iter().map(|v| v.color).collect();
+        let mut joints = Vec::with_capacity(verts.len());
+        let mut weights = Vec::with_capacity(verts.len());
+        for v in &verts {
+            let (j, w) = quantize_weights_n(&v.weights);
+            joints.push(j);
+            weights.push(w);
+        }
+        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs)
+    }
 }
 
 /// Reduces up to `BONE_COUNT` weights to top 4 influences (root bone 0 always 0) and quantises by
@@ -1712,12 +1946,15 @@ fn apply_expression_weights(
         }
 
         // Additive full-rig midline head-parented bone: central upper lip (`lip_up`).
-        if full && w_head > 1e-6 {
-            let d_lu = ellip_dist(p, m_upper, 0.020 * s, 0.012 * s, 0.018 * s);
-            let lu_y = smoothstep_f64(stomion[1] + 0.0001 * s, m_upper[1] - 0.001 * s, p[1])
+        // Flat-top canine-to-canine plateau (`|x| <= 0.60 * m_corner_x` full weight, fading cleanly
+        // to 0 at `0.94 * m_corner_x`) so the entire anterior upper lip lifts & flattens evenly
+        // over the maxillary incisors without peaking at x=0 or bleeding into the cheeks.
+        if full && w_head > 0.50 {
+            let d_lu = ellip_dist(p, m_upper, 0.036 * s, 0.013 * s, 0.020 * s);
+            let lu_y = smoothstep_f64(stomion[1] - 0.004 * s, stomion[1] - 0.0005 * s, p[1])
                 * (1.0 - smoothstep_f64(subnasale[1] - 0.001 * s, nose_tip[1], p[1]));
-            let lu_x = 1.0 - smoothstep_f64(0.55 * m_corner_x, 0.96 * m_corner_x, p[0].abs());
-            let f_lu = 0.82 * quartic_falloff(d_lu) * lu_y * lu_x;
+            let lu_x = 1.0 - smoothstep_f64(0.60 * m_corner_x, 0.94 * m_corner_x, p[0].abs());
+            let f_lu = 0.88 * quartic_falloff(d_lu) * lu_y * lu_x;
             if f_lu > 1e-6 {
                 raw[BONE_LIP_UP as usize] += w_head * f_lu;
                 head_taken += f_lu;
@@ -1748,12 +1985,12 @@ fn apply_expression_weights(
 
         // Additive full-rig jaw-parented bones: `lip_lo`, `chin`, and `tongue` (inner lower oral floor).
         if full && w_jaw > 1e-6 {
-            let d_ll = ellip_dist(p, m_lower, 0.020 * s, 0.012 * s, 0.018 * s);
-            let ll_y = (1.0 - smoothstep_f64(m_lower[1] + 0.001 * s, stomion[1] - 0.0001 * s, p[1]))
+            let d_ll = ellip_dist(p, m_lower, 0.036 * s, 0.013 * s, 0.020 * s);
+            let ll_y = (1.0 - smoothstep_f64(stomion[1] + 0.0005 * s, stomion[1] + 0.004 * s, p[1]))
                 * smoothstep_f64(sublab[1] - 0.002 * s, m_lower[1] - 0.002 * s, p[1]);
-            let ll_x = 1.0 - smoothstep_f64(0.55 * m_corner_x, 0.96 * m_corner_x, p[0].abs());
+            let ll_x = 1.0 - smoothstep_f64(0.60 * m_corner_x, 0.94 * m_corner_x, p[0].abs());
             let ll_z = smoothstep_f64(stomion[2] - 0.010 * s, stomion[2] - 0.002 * s, p[2]);
-            let f_ll = 0.82 * quartic_falloff(d_ll) * ll_y * ll_x * ll_z;
+            let f_ll = if w_jaw > 0.50 { 0.88 * quartic_falloff(d_ll) * ll_y * ll_x * ll_z } else { 0.0 };
 
             let d_ch = ellip_dist(p, pogonion, 0.024 * s, 0.018 * s, 0.024 * s);
             let ch_y = 1.0 - smoothstep_f64(sublab[1] - 0.001 * s, m_lower[1], p[1]);

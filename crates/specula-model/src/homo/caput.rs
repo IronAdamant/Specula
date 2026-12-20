@@ -1195,6 +1195,216 @@ pub(crate) fn build_eyeballs_styled(lm: &HeadLandmarks, style: &StyleOverrides) 
     build_eyeballs(lm, sclera_c, iris_c, iris_ratio)
 }
 
+/// Builds closed, watertight upper (maxillary, skinned to `head_bone`) and lower (mandibular,
+/// skinned to `jaw_bone`) dental arches plus a sculpted, jaw/tongue-skinned recessed tongue
+/// (20yo male Teeth & Tongue reference sheet: `58 mm` maxillary / `55 mm` mandibular arch width,
+/// `2.0 mm` overjet, `8.5 / 6.5 / 7.5 mm` anterior tooth crown modulation, `50 mm` tongue dorsum
+/// with median sulcus), seated strictly behind the closed lip seam so closed lips never clip.
+pub(crate) fn build_teeth(
+    lm: &HeadLandmarks,
+    head_bone: u8,
+    jaw_bone: u8,
+    tongue_bone: u8,
+) -> (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>) {
+    let stom = lm.req_pt("head.mouth.stomion");
+    let corner = lm.req_pt("head.mouth.corner_l");
+    let fs = lm.face_scale;
+    // Sheet: maxillary molar outer width 58 mm (half 29 mm), inter-canine 35 mm; scale cleanly
+    // against mouth corner width so narrow/wide mouths never poke teeth outside the cheeks.
+    let rx_up = (corner[0].abs() * 0.88).clamp(0.019 * fs, 0.027 * fs);
+    let z_up = stom[2] - 0.0038 * fs;
+    let rz_up = 0.0170 * fs;
+    let thick = 0.0042 * fs;
+
+    let mut shape = Shape::default();
+    let mut joints: Vec<[u8; 4]> = Vec::new();
+    let mut weights: Vec<[u8; 4]> = Vec::new();
+
+    let push_quad = |s: &mut Shape, a: u32, b: u32, c: u32, d: u32| {
+        s.tris.push([a, b, c]);
+        s.tris.push([a, c, d]);
+    };
+
+    // Builds one watertight horseshoe dental arch prism between `[y_lo, y_hi]` with sculpted
+    // anterior tooth-crown relief, interdental embrasure shading, and natural gingival gradient.
+    let mut push_arch = |rx: f64, rz: f64, z_front: f64, y_lo: f64, y_hi: f64, upper: bool, bone: u8| {
+        let segs = 28usize;
+        let base = shape.positions.len() as u32;
+        let enamel: Rgba = [0.94, 0.91, 0.85, 1.0];
+        let gum: Rgba = [0.74, 0.44, 0.42, 1.0];
+        // Visible anterior tooth count across the 135° arch: ~10 upper / ~12 lower crowns.
+        let tooth_cycles = if upper { 5.0 } else { 6.0 };
+        for i in 0..=segs {
+            let u = i as f64 / segs as f64; // 0 (right -X) -> 1 (left +X)
+            let t = u * 2.0 - 1.0; // -1 .. +1
+            let theta = t * 1.18; // ~135° horseshoe
+            let (st, ct) = dmath::sin_cos_f64(theta);
+            let at = t.abs();
+            // Subtle labial crown convexity + interdental embrasure grooves (sharpest anteriorly).
+            let (sg, _) = dmath::sin_cos_f64(t * tooth_cycles * std::f64::consts::PI);
+            let crown_bulge = 1.0 - sg * sg; // 1 at tooth center, 0 at embrasure
+            let ant_mask = (1.0 - ((at - 0.55) / 0.45).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            let labial_relief = (0.00042 * (crown_bulge - 0.35)) * fs * ant_mask;
+            let x_out = rx * st + st * labial_relief;
+            let z_out = z_front - rz * (1.0 - ct) + ct * labial_relief;
+            let nx = st;
+            let nz = ct;
+            let x_in = x_out - nx * thick;
+            let z_in = z_out - nz * thick;
+            // Subtle vertical incisal-edge contour: central incisors slightly longer, lateral
+            // incisors slightly recessed (0.35 mm), canines subtly pointed (+0.20 mm).
+            let edge_delta = if upper {
+                let lat_recess = dmath::exp_f64(-((at - 0.22) / 0.08) * ((at - 0.22) / 0.08)) * 0.00040 * fs;
+                let canine_tip = dmath::exp_f64(-((at - 0.38) / 0.06) * ((at - 0.38) / 0.06)) * 0.00022 * fs;
+                lat_recess - canine_tip
+            } else {
+                0.0
+            };
+            let y_lo_i = if upper { y_lo + edge_delta } else { y_lo };
+            let y_hi_i = if upper { y_hi } else { y_hi - edge_delta };
+            // Interdental embrasure darkening + gentle lateral posterior falloff inside mouth shadow.
+            let lat_dim = (1.0 - 0.24 * at * at) as f32;
+            let embrasure = (1.0 - 0.14 * (1.0 - crown_bulge) * ant_mask) as f32;
+            let shade = embrasure * lat_dim;
+            let c_edge = [enamel[0] * shade, enamel[1] * shade, enamel[2] * shade, 1.0];
+            let c_root = [
+                (enamel[0] * 0.58 + gum[0] * 0.42) * shade,
+                (enamel[1] * 0.58 + gum[1] * 0.42) * shade,
+                (enamel[2] * 0.58 + gum[2] * 0.42) * shade,
+                1.0,
+            ];
+            let (c_lo, c_hi) = if upper { (c_edge, c_root) } else { (c_root, c_edge) };
+            let c_in = [c_edge[0] * 0.68, c_edge[1] * 0.64, c_edge[2] * 0.62, 1.0];
+            // 4 ring vertices per station: 0=out_lo, 1=out_hi, 2=in_hi, 3=in_lo
+            let pts = [
+                ([x_out, y_lo_i, z_out], c_lo),
+                ([x_out, y_hi_i, z_out], c_hi),
+                ([x_in, y_hi_i, z_in], c_in),
+                ([x_in, y_lo_i, z_in], c_in),
+            ];
+            for (p, col) in pts {
+                shape.positions.push(canon([p[0] as f32, p[1] as f32, p[2] as f32]));
+                shape.colors.push(col);
+                joints.push([bone, 0, 0, 0]);
+                weights.push([255, 0, 0, 0]);
+            }
+        }
+        // Connect adjacent stations (outward CCW):
+        for i in 0..segs as u32 {
+            let a = base + i * 4;
+            let b = base + (i + 1) * 4;
+            push_quad(&mut shape, a, b, b + 1, a + 1); // outer labial face (+Z)
+            push_quad(&mut shape, a + 1, b + 1, b + 2, a + 2); // top face (+Y)
+            push_quad(&mut shape, a + 2, b + 2, b + 3, a + 3); // inner lingual face (-Z)
+            push_quad(&mut shape, a + 3, b + 3, b, a); // bottom face (-Y)
+        }
+        // Right end cap (i = 0, facing -X / -Z): a0, a1, a2, a3
+        let s0 = base;
+        push_quad(&mut shape, s0, s0 + 1, s0 + 2, s0 + 3);
+        // Left end cap (i = segs, facing +X / -Z): e0, e3, e2, e1
+        let s1 = base + segs as u32 * 4;
+        push_quad(&mut shape, s1, s1 + 3, s1 + 2, s1 + 1);
+    };
+
+    // Upper maxillary arch (head-skinned): biting edge sits cleanly behind the closed lip roll,
+    // exposing ~10.5 mm of bright anterior enamel on wide shouts and ~6.5 mm on smiles.
+    push_arch(rx_up, rz_up, z_up, stom[1] - 0.0022 * fs, stom[1] + 0.0094 * fs, true, head_bone);
+    // Lower mandibular arch (jaw-skinned): tucked 2.0 mm behind upper incisors (Class I overjet,
+    // 55/58 = 0.948 width ratio), seated slightly proud so ~8–9 mm gleams when the jaw opens wide.
+    let rx_lo = rx_up * 0.94;
+    let z_lo = z_up - 0.0020 * fs;
+    push_arch(
+        rx_lo,
+        rz_up * 0.93,
+        z_lo,
+        stom[1] - 0.0096 * fs,
+        stom[1] + 0.0006 * fs,
+        false,
+        jaw_bone,
+    );
+
+    // Sculpted watertight recessed tongue (Sheet: ~50 mm visible width scaled inside mandibular
+    // arch, 22 mm apex curvature radius, subtle central median sulcus, resting horizontally on
+    // the oral floor right behind the lower incisors; counter-pitched by `BONE_TONGUE` on jaw open).
+    let t_nx = 10usize;
+    let t_nz = 7usize;
+    let t_rx = (rx_lo - thick * 1.10).max(0.011 * fs);
+    let t_z_tip = z_lo - 0.0028 * fs;
+    let t_len = 0.028 * fs;
+    let t_y_floor = stom[1] - 0.0066 * fs;
+    let t_thick_max = 0.0086 * fs;
+    let push_tg_vert = |shape: &mut Shape, joints: &mut Vec<[u8; 4]>, weights: &mut Vec<[u8; 4]>, p: D3, col: Rgba, w_tg: u8| {
+        shape.positions.push(canon([p[0] as f32, p[1] as f32, p[2] as f32]));
+        shape.colors.push(col);
+        if tongue_bone == jaw_bone || w_tg == 0 {
+            joints.push([jaw_bone, 0, 0, 0]);
+            weights.push([255, 0, 0, 0]);
+        } else {
+            joints.push([tongue_bone, jaw_bone, 0, 0]);
+            weights.push([w_tg, 255 - w_tg, 0, 0]);
+        }
+    };
+    let mut top_id = vec![vec![0u32; t_nz]; t_nx];
+    let mut bot_id = vec![vec![0u32; t_nz]; t_nx];
+    for r in 0..t_nz {
+        let vz = r as f64 / (t_nz - 1) as f64; // 0 = posterior root, 1 = anterior apex
+        let tp = (vz * 1.02 - 0.08).clamp(0.0, 1.0);
+        let tip_env = (1.0 - tp * tp * tp).max(0.22).sqrt();
+        let row_rx = t_rx * (0.94 - 0.08 * (1.0 - vz)) * tip_env;
+        let z = t_z_tip - t_len * (1.0 - vz);
+        let dome_z = (vz * (1.0 - vz) * 4.0).clamp(0.0, 1.0).sqrt();
+        let y_mid = t_y_floor + (0.0040 - 0.0026 * vz * vz) * fs;
+        let w_tg = dmath::round_f64((0.30 + 0.55 * vz) * 255.0).clamp(40.0, 220.0) as u8;
+        for c in 0..t_nx {
+            let ux = -1.0 + 2.0 * (c as f64) / (t_nx - 1) as f64; // -1..+1
+            let ax = ux.abs();
+            let edge_env = (1.0 - 0.88 * ax * ax).max(0.12).sqrt();
+            let sulcus = dmath::exp_f64(-(ax / 0.16) * (ax / 0.16)) * (1.0 - vz * 0.40);
+            let x = ux * row_rx;
+            let half_h = (0.0006 * fs + t_thick_max * 0.5 * edge_env * (0.35 + 0.65 * dome_z)).max(0.0006 * fs);
+            let y_top = y_mid + half_h - 0.0012 * fs * sulcus * edge_env;
+            let y_bot = y_mid - half_h * 0.70;
+            let depth_shade = (0.48 + 0.52 * vz) as f32;
+            let sulc_shade = (1.0 - 0.22 * sulcus) as f32;
+            let k = depth_shade * sulc_shade;
+            let col_top: Rgba = [0.62 * k, 0.28 * k, 0.27 * k, 1.0];
+            let col_bot: Rgba = [0.36 * depth_shade, 0.16 * depth_shade, 0.17 * depth_shade, 1.0];
+            let tid = shape.positions.len() as u32;
+            push_tg_vert(&mut shape, &mut joints, &mut weights, [x, y_top, z], col_top, w_tg);
+            top_id[c][r] = tid;
+            let bid = shape.positions.len() as u32;
+            push_tg_vert(&mut shape, &mut joints, &mut weights, [x, y_bot, z], col_bot, w_tg);
+            bot_id[c][r] = bid;
+        }
+    }
+    // Top (+Y outward CCW) and bottom (-Y outward CCW) grids.
+    for c in 0..(t_nx - 1) {
+        for r in 0..(t_nz - 1) {
+            push_quad(&mut shape, top_id[c][r], top_id[c][r + 1], top_id[c + 1][r + 1], top_id[c + 1][r]);
+            push_quad(&mut shape, bot_id[c][r], bot_id[c + 1][r], bot_id[c + 1][r + 1], bot_id[c][r + 1]);
+        }
+    }
+    // Four perimeter side walls closing the tongue into a strictly watertight 2-manifold solid.
+    for c in 0..(t_nx - 1) {
+        // Back wall (r = 0, facing -Z)
+        push_quad(&mut shape, bot_id[c][0], top_id[c][0], top_id[c + 1][0], bot_id[c + 1][0]);
+        // Front apex wall (r = t_nz - 1, facing +Z)
+        let rf = t_nz - 1;
+        push_quad(&mut shape, bot_id[c][rf], bot_id[c + 1][rf], top_id[c + 1][rf], top_id[c][rf]);
+    }
+    for r in 0..(t_nz - 1) {
+        // Right lateral wall (c = 0, facing -X)
+        push_quad(&mut shape, bot_id[0][r], bot_id[0][r + 1], top_id[0][r + 1], top_id[0][r]);
+        // Left lateral wall (c = t_nx - 1, facing +X)
+        let cf = t_nx - 1;
+        push_quad(&mut shape, bot_id[cf][r], top_id[cf][r], top_id[cf][r + 1], bot_id[cf][r + 1]);
+    }
+
+    shape.tags = vec![TAG_ORAL; shape.tris.len()];
+    shape.zones = vec![crate::shape::AnatomicalZone::Oral.id(); shape.tris.len()];
+    (shape, joints, weights)
+}
+
 /// The share of a midline pin's correction its first ring of cage vertices takes, and its second
 /// ring's (ESTIMATE, FORM_MEND 3.4: a smooth fall from the pin; see [`build_styled`]).
 const PIN_SHARE_1: f64 = 0.5;
