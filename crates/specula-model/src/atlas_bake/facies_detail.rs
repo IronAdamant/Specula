@@ -92,7 +92,8 @@ impl FaceMicro {
         let mut dh = 0.0f32;
         let mut dao = 0.0f32;
 
-        // 1. Sheet 05: Crisp 4.5 mm supratarsal upper eyelid fold + dark lashline margin + lower tarsal line.
+        // 1. Unified single subtle supratarsal upper eyelid crease (aligned with `caelatura/face.rs`
+        //    at `eu + 4.8 mm` so zero double-eyelid stripe appears!) + subtle natural lashline & socket depth.
         if let (Some(ei), Some(eo), Some(eu), Some(el)) = (self.eye_in, self.eye_out, self.eye_up, self.eye_lo) {
             let span_x = (eo[0] - ei[0]).max(0.015 * s);
             let tx = (q[0] - ei[0]) / span_x;
@@ -101,46 +102,44 @@ impl FaceMicro {
                 let arch = 4.0 * tc * (1.0 - tc);
                 let arch_p = arch.max(0.0).sqrt();
                 let y_lid_up = ei[1] * (1.0 - tc) + eo[1] * tc + (eu[1] - 0.5 * (ei[1] + eo[1])) * arch_p;
-                // Supratarsal upper eyelid crease 4.5 mm above upper lid margin (Sheet 05).
-                let y_crease = y_lid_up + (0.0042 * s) * (0.45 + 0.55 * arch_p);
-                let edge_fade = ss(-0.08, 0.12, tx) * (1.0 - ss(0.88, 1.12, tx));
-                let dy_c = (q[1] - y_crease) / (0.0014 * s);
+                // Single subtle supratarsal crease synchronized to exact 3D fold height (`4.8 mm`).
+                let y_crease = y_lid_up + (0.0048 * s) * (0.48 + 0.52 * arch_p);
+                let edge_fade = ss(-0.06, 0.14, tx) * (1.0 - ss(0.86, 1.10, tx));
+                let dy_c = (q[1] - y_crease) / (0.0021 * s);
                 let crease = dmath::exp(-(dy_c * dy_c)) * edge_fade;
-                dh -= 0.0014 * s * crease;
-                dao -= 0.34 * crease;
-                a[0] *= 1.0 - 0.14 * crease;
-                a[1] *= 1.0 - 0.16 * crease;
-                a[2] *= 1.0 - 0.16 * crease;
-                // Subtle dark upper lashline root rim (gives crisp eye definition at all distances).
-                let dy_lash = (q[1] - y_lid_up) / (0.0011 * s);
+                dh -= 0.00060 * s * crease;
+                dao -= 0.13 * crease;
+                a[0] *= 1.0 - 0.04 * crease;
+                a[1] *= 1.0 - 0.05 * crease;
+                a[2] *= 1.0 - 0.05 * crease;
+                // Gentle natural lash-root rim (3D lashes provide physical darkening; avoid thick eyeliner).
+                let dy_lash = (q[1] - y_lid_up) / (0.0012 * s);
                 let lash = dmath::exp(-(dy_lash * dy_lash)) * edge_fade;
-                a[0] *= 1.0 - 0.32 * lash;
-                a[1] *= 1.0 - 0.36 * lash;
-                a[2] *= 1.0 - 0.38 * lash;
-                dao -= 0.28 * lash;
-                // Gentle lower lid tarsal border (~3.5 mm below lower lid margin) + subtle warm
-                // eyelid SSS translucency (1.8 mm thin skin zone).
+                a[0] *= 1.0 - 0.15 * lash;
+                a[1] *= 1.0 - 0.18 * lash;
+                a[2] *= 1.0 - 0.20 * lash;
+                dao -= 0.14 * lash;
+                // Soft lower lid tarsal border (~3.2 mm below lower lid margin) + subtle warm eyelid SSS.
                 let y_lid_lo = ei[1] * (1.0 - tc) + eo[1] * tc + (el[1] - 0.5 * (ei[1] + eo[1])) * arch_p;
-                let dy_lo = (q[1] - (y_lid_lo - 0.0032 * s)) / (0.0018 * s);
+                let dy_lo = (q[1] - (y_lid_lo - 0.0032 * s)) / (0.0024 * s);
                 let lo_fold = dmath::exp(-(dy_lo * dy_lo)) * edge_fade;
-                dh -= 0.00055 * s * lo_fold;
-                dao -= 0.12 * lo_fold;
+                dh -= 0.00028 * s * lo_fold;
+                dao -= 0.055 * lo_fold;
                 let lid_sss = dmath::exp(-(((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0055 * s)) * ((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0055 * s)))) * edge_fade;
-                a[0] = (a[0] * (1.0 + 0.055 * lid_sss)).clamp(0.0, 1.0);
-                a[2] = (a[2] * (1.0 - 0.035 * lid_sss)).clamp(0.0, 1.0);
-                // Deepened upper orbital socket roof & medial canthus hollow AO (gives genuine
-                // 3D socket recession right beneath the supraorbital brow overhang).
-                let y_roof = y_crease + 0.0065 * s;
-                let d_roof = (q[1] - y_roof) / (0.0068 * s);
+                a[0] = (a[0] * (1.0 + 0.045 * lid_sss)).clamp(0.0, 1.0);
+                a[2] = (a[2] * (1.0 - 0.025 * lid_sss)).clamp(0.0, 1.0);
+                // Soft, organic upper orbital shadow & medial canthus depth (zero dark banded shelf).
+                let y_roof = y_crease + 0.0058 * s;
+                let d_roof = (q[1] - y_roof) / (0.0085 * s);
                 let roof_ao = dmath::exp(-(d_roof * d_roof)) * edge_fade;
-                let med_x = (q[0] - (ei[0] - 0.002 * s)) / (0.0075 * s);
-                let med_y = (q[1] - (ei[1] + 0.004 * s)) / (0.0075 * s);
+                let med_x = (q[0] - (ei[0] - 0.002 * s)) / (0.0090 * s);
+                let med_y = (q[1] - (ei[1] + 0.004 * s)) / (0.0085 * s);
                 let med_hollow = dmath::exp(-(med_x * med_x + med_y * med_y));
-                let sock_ao = (0.30 * roof_ao + 0.34 * med_hollow).min(0.48);
+                let sock_ao = (0.14 * roof_ao + 0.16 * med_hollow).min(0.24);
                 dao -= sock_ao;
-                a[0] *= 1.0 - 0.14 * sock_ao;
-                a[1] *= 1.0 - 0.18 * sock_ao;
-                a[2] *= 1.0 - 0.16 * sock_ao;
+                a[0] *= 1.0 - 0.06 * sock_ao;
+                a[1] *= 1.0 - 0.08 * sock_ao;
+                a[2] *= 1.0 - 0.07 * sock_ao;
             }
             // Very subtle youthful AU6 outer-canthus crease priming (20yo skin stays smooth at rest).
             if q[0] >= eo[0] + 0.002 * s && q[0] <= eo[0] + 0.013 * s && (q[1] - eo[1]).abs() < 0.008 * s && q[2] > eo[2] - 0.012 * s {
@@ -232,24 +231,24 @@ impl FaceMicro {
                 dao -= 0.09 * dimple;
             }
             if q[1] <= ll[1] && q[1] >= sublab[1] - 0.010 * s && q[0] <= 0.028 * s && q[2] > sublab[2] - 0.015 * s {
-                let mx = dmath::exp(-((q[0] / (0.016 * s)) * (q[0] / (0.016 * s))));
-                let my = dmath::exp(-(((q[1] - sublab[1]) / (0.0036 * s)) * ((q[1] - sublab[1]) / (0.0036 * s))));
+                let mx = dmath::exp(-((q[0] / (0.017 * s)) * (q[0] / (0.017 * s))));
+                let my = dmath::exp(-(((q[1] - sublab[1]) / (0.0048 * s)) * ((q[1] - sublab[1]) / (0.0048 * s))));
                 let mento = mx * my;
-                dh -= 0.0010 * s * mento;
-                dao -= 0.16 * mento;
+                dh -= 0.00045 * s * mento;
+                dao -= 0.07 * mento;
             }
         }
 
-        // 4. Sheet 02: Subtle submalar buccal hollow & mandibular jawline shadow (sculpts facial planes).
+        // 4. Sheet 02: Soft youthful athletic submalar plane transition (never gaunt/dark).
         if let (Some(ch), Some(gon), Some(st)) = (self.cheek, self.gonion, self.stomion) {
             if q[1] >= gon[1] - 0.025 * s && q[1] <= ch[1] + 0.015 * s && q[2] > gon[2] - 0.025 * s {
-                let y_h = st[1] + 0.44 * (ch[1] - st[1]);
+                let y_h = st[1] + 0.42 * (ch[1] - st[1]);
                 let x_h = 0.55 * ch[0] + 0.45 * gon[0];
-                let bx = (q[0] - x_h) / (0.020 * s);
-                let by = (q[1] - y_h) / (0.017 * s);
-                let buccal = dmath::exp(-(bx * bx + by * by)) * ss(0.025 * s, 0.042 * s, q[0]);
-                dh -= 0.0009 * s * buccal;
-                dao -= 0.09 * buccal;
+                let bx = (q[0] - x_h) / (0.024 * s);
+                let by = (q[1] - y_h) / (0.021 * s);
+                let buccal = dmath::exp(-(bx * bx + by * by)) * ss(0.026 * s, 0.044 * s, q[0]);
+                dh -= 0.00030 * s * buccal;
+                dao -= 0.030 * buccal;
             }
         }
 
@@ -269,25 +268,11 @@ impl FaceMicro {
                 let temple = dmath::exp(-(((q[0] - (eo[0] + 0.018 * s)) / (0.016 * s)) * ((q[0] - (eo[0] + 0.018 * s)) / (0.016 * s)) + ((q[1] - (sel[1] + 0.032 * s)) / (0.022 * s)) * ((q[1] - (sel[1] + 0.032 * s)) / (0.022 * s))));
                 dh += (0.00055 * brow_arch - 0.00045 * glab - 0.00014 * corr - 0.00055 * temple) * s;
                 dao -= 0.07 * glab + 0.025 * corr + 0.08 * temple;
-
-                // Soft feathered eyebrow hair-base shadow (20 mm glabella spacing, 52 mm length).
-                let bx0 = 0.0100 * s;
-                let bx1 = eo[0] + 0.0120 * s;
-                if q[0] >= bx0 - 0.005 * s && q[0] <= bx1 + 0.005 * s && q[2] > eo[2] - 0.018 * s {
-                    let bt = ((q[0] - bx0) / (bx1 - bx0).max(0.020 * s)).clamp(0.0, 1.0);
-                    let arch_y = eu[1] + (0.0102 + 0.0040 * (bt * (1.0 - bt) * 4.0) - 0.0020 * bt) * s;
-                    let half_h = (0.0048 * (1.0 - 0.50 * bt * bt)) * s;
-                    let dy = (q[1] - arch_y) / half_h.max(0.0014 * s);
-                    let ends = ss(bx0 - 0.003 * s, bx0 + 0.006 * s, q[0]) * (1.0 - ss(bx1 - 0.006 * s, bx1 + 0.004 * s, q[0]));
-                    let b_shadow = dmath::exp(-(dy * dy)) * ends;
-                    if b_shadow > 0.01 {
-                        let b_dark = 0.30 * b_shadow;
-                        a[0] *= 1.0 - b_dark * 0.90;
-                        a[1] *= 1.0 - b_dark * 0.96;
-                        a[2] *= 1.0 - b_dark;
-                        dao -= 0.10 * b_shadow;
-                    }
-                }
+                // Do NOT paint a static dark brow bar onto the upper eyelid (`eu + 10.2 mm`):
+                // real 3D eyebrow hair (`PART_BROWS`) sits above the supraorbital ridge and moves
+                // dynamically with AU1/AU2/AU4, whereas a static painted stripe beneath it creates
+                // an uncanny double-eyelid / double-eyebrow illusion in rest & surprise expressions!
+                let _ = eu;
 
                 // Hairline & Temple Reference Sheet: soft 5–7 mm vellus baby-hair transition zone
                 // right along the forehead hairline (~56 mm above sellion) & 18–22 mm temple-to-sideburn fade.
@@ -336,11 +321,15 @@ impl FaceMicro {
             }
         }
         let macro_var = fbm3(self.seed ^ 0x19a3, math3::scale(p_world, 1.0 / 0.045), 2);
-        let micro_var = fbm3(self.seed ^ 0x71c5, math3::scale(p_world, 1.0 / 0.014), 2);
-        let warm = 0.024 * macro_var + 0.016 * micro_var;
+        let micro_var = fbm3(self.seed ^ 0x71c5, math3::scale(p_world, 1.0 / 0.012), 2);
+        let pore_scale = (0.0030 * s).max(1.8 * fp);
+        let dermal_grain = fbm3(self.seed ^ 0x3d8b, math3::scale(p_world, 1.0 / pore_scale), 2);
+        let warm = 0.024 * macro_var + 0.022 * micro_var + 0.024 * dermal_grain;
         a[0] = (a[0] * (1.0 + warm)).clamp(0.0, 1.0);
-        a[1] = (a[1] * (1.0 + 0.35 * warm)).clamp(0.0, 1.0);
-        a[2] = (a[2] * (1.0 - 0.30 * warm)).clamp(0.0, 1.0);
+        a[1] = (a[1] * (1.0 + 0.48 * warm)).clamp(0.0, 1.0);
+        a[2] = (a[2] * (1.0 - 0.12 * warm)).clamp(0.0, 1.0);
+        dh += 0.000105 * s * dermal_grain;
+        dao -= 0.036 * dermal_grain.max(0.0);
 
         // 6. Sheets 08 & 12: Feathered facial beard-stubble / follicle shadow along the exact 28° cheek line,
         //    sideburns, upper lip, soul patch, jawline, chin, and submental neckline.

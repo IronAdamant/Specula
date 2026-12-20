@@ -1212,7 +1212,7 @@ pub(crate) fn build_teeth(
     // Sheet: maxillary molar outer width 58 mm (half 29 mm), inter-canine 35 mm; scale cleanly
     // against mouth corner width so narrow/wide mouths never poke teeth outside the cheeks.
     let rx_up = (corner[0].abs() * 0.90).clamp(0.019 * fs, 0.0275 * fs);
-    let z_up = stom[2] - 0.0028 * fs;
+    let z_up = stom[2] - 0.0025 * fs;
     let rz_up = 0.0175 * fs;
     let thick = 0.0044 * fs;
 
@@ -1228,10 +1228,11 @@ pub(crate) fn build_teeth(
     // Builds one watertight horseshoe dental arch prism between `[y_lo, y_hi]` with sculpted
     // anterior tooth-crown relief, interdental embrasure shading, and natural gingival gradient.
     let mut push_arch = |rx: f64, rz: f64, z_front: f64, y_lo: f64, y_hi: f64, upper: bool, bone: u8| {
-        let segs = 28usize;
+        let segs = 40usize;
         let base = shape.positions.len() as u32;
-        let enamel: Rgba = [0.96, 0.94, 0.89, 1.0];
-        let gum: Rgba = [0.76, 0.42, 0.41, 1.0];
+        // Natural warm bone-ivory human dentition (non-bleached ancient enamel) with grounded gingiva.
+        let enamel: Rgba = [0.85, 0.81, 0.73, 1.0];
+        let gum: Rgba = [0.56, 0.27, 0.27, 1.0];
         // Visible anterior tooth count across the 135° arch: ~10 upper / ~12 lower crowns.
         let tooth_cycles = if upper { 5.0 } else { 6.0 };
         for i in 0..=segs {
@@ -1240,39 +1241,40 @@ pub(crate) fn build_teeth(
             let theta = t * 1.18; // ~135° horseshoe
             let (st, ct) = dmath::sin_cos_f64(theta);
             let at = t.abs();
-            // Crisp labial crown convexity + interdental embrasure grooves (individual incisors/canines).
+            // Natural labial crown convexity + subtle organic interdental embrasures (no picket-fence stripes).
             let (sg, _) = dmath::sin_cos_f64(t * tooth_cycles * std::f64::consts::PI);
             let crown_bulge = 1.0 - sg * sg; // 1 at tooth center, 0 at embrasure
-            let ant_mask = (1.0 - ((at - 0.62) / 0.38).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-            let labial_relief = (0.00058 * (crown_bulge - 0.35)) * fs * ant_mask;
+            let ant_mask = (1.0 - ((at - 0.65) / 0.35).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            let labial_relief = (0.00050 * (crown_bulge - 0.38)) * fs * ant_mask;
             let x_out = rx * st + st * labial_relief;
             let z_out = z_front - rz * (1.0 - ct) + ct * labial_relief;
             let nx = st;
             let nz = ct;
             let x_in = x_out - nx * thick;
             let z_in = z_out - nz * thick;
+            let embrasure_notch = (1.0 - crown_bulge) * 0.00022 * fs * ant_mask;
             let edge_delta = if upper {
-                let lat_recess = dmath::exp_f64(-((at - 0.22) / 0.08) * ((at - 0.22) / 0.08)) * 0.00045 * fs;
-                let canine_tip = dmath::exp_f64(-((at - 0.38) / 0.06) * ((at - 0.38) / 0.06)) * 0.00028 * fs;
-                lat_recess - canine_tip
+                let lat_recess = dmath::exp_f64(-((at - 0.22) / 0.08) * ((at - 0.22) / 0.08)) * 0.00046 * fs;
+                let canine_tip = dmath::exp_f64(-((at - 0.38) / 0.06) * ((at - 0.38) / 0.06)) * 0.00032 * fs;
+                lat_recess - canine_tip + embrasure_notch
             } else {
-                0.0
+                embrasure_notch * 0.72
             };
             let y_lo_i = if upper { y_lo + edge_delta } else { y_lo };
             let y_hi_i = if upper { y_hi } else { y_hi - edge_delta };
-            // Clear interdental embrasure grooves & natural lateral buccal shadow.
-            let lat_dim = (1.0 - 0.22 * at * at) as f32;
-            let embrasure = (1.0 - 0.28 * (1.0 - crown_bulge) * ant_mask) as f32;
+            // Subtle organic interdental shadows & natural buccal-corridor corner falloff.
+            let lat_dim = (1.0 - 0.38 * at * at) as f32;
+            let embrasure = (1.0 - 0.24 * (1.0 - crown_bulge) * ant_mask) as f32;
             let shade = embrasure * lat_dim;
             let c_edge = [enamel[0] * shade, enamel[1] * shade, enamel[2] * shade, 1.0];
             let c_root = [
-                (enamel[0] * 0.45 + gum[0] * 0.55) * shade,
-                (enamel[1] * 0.45 + gum[1] * 0.55) * shade,
-                (enamel[2] * 0.45 + gum[2] * 0.55) * shade,
+                (enamel[0] * 0.36 + gum[0] * 0.64) * shade,
+                (enamel[1] * 0.36 + gum[1] * 0.64) * shade,
+                (enamel[2] * 0.36 + gum[2] * 0.64) * shade,
                 1.0,
             ];
             let (c_lo, c_hi) = if upper { (c_edge, c_root) } else { (c_root, c_edge) };
-            let c_in = [c_edge[0] * 0.68, c_edge[1] * 0.64, c_edge[2] * 0.62, 1.0];
+            let c_in = [c_edge[0] * 0.56, c_edge[1] * 0.52, c_edge[2] * 0.50, 1.0];
             // 4 ring vertices per station: 0=out_lo, 1=out_hi, 2=in_hi, 3=in_lo
             let pts = [
                 ([x_out, y_lo_i, z_out], c_lo),

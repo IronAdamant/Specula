@@ -93,9 +93,10 @@ struct OrbitRun {
 struct Taken {
     /// Warnings about the world as drawn (validation messages are added when it lands).
     warnings: Vec<Json>,
-    /// sight_frame: structured problems and the GI section.
+    /// sight_frame: structured problems, GI section, and optional live pose snapshot sidecar.
     problems: Vec<Json>,
     gi: Option<Json>,
+    pose_snapshot: Option<Json>,
     /// sight_compare mark: every entity id then; diff: which of the mark's subjects still existed.
     ids: Vec<u64>,
     tick: u64,
@@ -485,13 +486,16 @@ impl Engine {
         let wait = if matches!(p.job, Job::Frame(_)) { p.wait } else { CaptureWait { presented_at: None, parked_at: None, cut_by_deadline: false } };
         let building = if matches!(p.job, Job::Frame(_) | Job::Orbit(_)) { p.building } else { 0 };
         let warnings = if first && !matches!(p.job, Job::Query(_) | Job::Pick(_)) { self.capture_warnings(stats, two_d, dropped, wait, building, &p.views[at]) } else { Vec::new() };
-        let mut taken = Taken { warnings, problems: Vec::new(), gi: None, ids: Vec::new(), tick: self.clock.tick() };
+        let mut taken = Taken { warnings, problems: Vec::new(), gi: None, pose_snapshot: None, ids: Vec::new(), tick: self.clock.tick() };
         match &p.job {
             Job::Frame(spec) => {
                 taken.problems = self.luts.warning(self.world.env()).into_iter().chain(self.models.pipeline_failure_json()).collect();
                 // Only when the world has GI volumes: other worlds keep their packets as they were.
                 let lib = self.library.lock();
                 taken.gi = self.gi.packet_json(&self.world, &lib, spec.gi);
+                if spec.pose_snapshot {
+                    taken.pose_snapshot = Some(self.models.snapshot_frame_poses(&self.world));
+                }
             }
             // Every entity's id (to tell new entities from old ones at a diff).
             Job::Mark { .. } => taken.ids = self.world.entities().map(|e| e.id).collect(),
@@ -863,6 +867,7 @@ impl Engine {
         let filter = (subject_filter != SubjectFilter::All).then(|| subject_filter.name());
         let (subjects, drawn) = (r.subjects, r.drawn);
         let warnings = taken.warnings;
+        let pose_snapshot = taken.pose_snapshot;
         drop(packet_zone);
         let (rgba, feed) = (r.rgba, r.feed);
         let bytes = rgba.len() as u64;
@@ -892,6 +897,22 @@ impl Engine {
             let mut warnings = warnings;
             warnings.extend(more);
             let packet_path = saved.as_ref().map(|p| p.with_extension("json"));
+            let pose_path = saved.as_ref().map(|p| p.with_extension("pose.json"));
+            if let (Some(ps), Some(pp)) = (pose_snapshot, pose_path.as_ref()) {
+                let ent_n = ps.get("entities").and_then(Json::as_array).map_or(0, |a| a.len());
+                match write_packet(pp, ps.to_pretty()) {
+                    Ok(()) => {
+                        packet.set(
+                            "pose_snapshot",
+                            Json::obj([
+                                ("path", Json::from(pp.display().to_string())),
+                                ("entities", Json::from(ent_n)),
+                            ]),
+                        );
+                    }
+                    Err(e) => warnings.push(Json::from(format!("pose_snapshot not saved to disk: {e}"))),
+                }
+            }
             let show = |p: Option<&PathBuf>| -> Json { p.map(|p| p.display().to_string()).into() };
             let image = Json::obj([
                 ("width", Json::from(w)),

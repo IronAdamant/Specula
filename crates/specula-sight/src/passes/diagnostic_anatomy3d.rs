@@ -503,8 +503,8 @@ fn extract_expression_dental_wrap(
 
     // Use posed upper-teeth / lower-teeth midpoint as the true dynamic mouth split line!
     let split_y = if lo_y_hi.is_finite() { 0.5 * (up_y_lo + lo_y_hi) } else { up_y_lo - 0.004 };
-    let y_band_lo = if lo_y_lo.is_finite() { lo_y_lo - 0.018 } else { split_y - 0.025 };
-    let y_band_hi = up_y_hi + 0.014;
+    let y_band_lo = if lo_y_lo.is_finite() { lo_y_lo - 0.024 } else { split_y - 0.030 };
+    let y_band_hi = up_y_hi + 0.024;
 
     let mut lip_z_max = f32::NEG_INFINITY;
     let mut upper_lip_inner_y = f32::INFINITY;

@@ -523,12 +523,20 @@ impl FaceBones {
                 );
             }
 
-            // 2. Eyelids + orbital lid-gaze coupling: strong AU5 upper-lid retraction along the
-            //    globe curvature (`surprise_fissure_height_mm >= rest + 2.5 mm`) while keeping
-            //    lid margin hugging the cornea cleanly.
+            // 2. Eyelids + orbital lid-gaze coupling:
+            //    - AU45 blink closes upper lid 34.5° while lifting lower lid slightly (+4.5°), with
+            //      explicit +Z LBS chord-shrinkage compensation so the lid glides cleanly over the
+            //      cornea (0.0 mm penetration across the entire blink sweep!).
+            //    - AU5 wide-eyed surprise opens cleanly to ~11.8–13.0 mm (expressive, not bug-eyed).
+            //    - AU7 tightens & elevates the LOWER eyelid without drooping the upper lid into a
+            //      slit, preserving fierce eye glare, catchlight, and upper brow shadow in rage.
             let lid_gaze = st.gaze_deg[1] * 0.42;
-            let lid_pitch = (40.0 * close + 12.0 * au41 + 12.5 * au7 + 5.5 * au6 - 23.5 * au5 + lid_gaze).clamp(-26.0, 44.0);
-            let lid_lift = [0.0, 0.0022 * au5 * m, -0.0008 * au5 * m];
+            let lid_pitch = (34.5 * close + 11.5 * au41 + 1.5 * au7 + 3.2 * au6 - 12.5 * au5 + lid_gaze).clamp(-18.0, 38.0);
+            let lid_lift = [
+                0.0,
+                (0.0008 * au5) * m,
+                (0.00145 * close + 0.00045 * au7 + 0.00035 * au41 - 0.0004 * au5) * m,
+            ];
             push(out, lid_up, lid_lift, [lid_pitch, 0.0, 0.0]);
             if has_lo_lid {
                 push(
@@ -536,10 +544,10 @@ impl FaceBones {
                     lid_lo,
                     [
                         0.0,
-                        (0.0034 * au6 + 0.0038 * au7 + 0.0012 * close - 0.0018 * au5) * m,
-                        (0.0012 * au6 + 0.0010 * au7 - 0.0004 * au5) * m,
+                        (0.0028 * au6 + 0.0018 * au7 + 0.0018 * close - 0.0007 * au5) * m,
+                        (0.0010 * au6 + 0.0006 * au7 + 0.0005 * close - 0.0002 * au5) * m,
                     ],
-                    [-(7.0 * au6 + 9.5 * au7 + 3.0 * close) + 3.5 * au5, 0.0, 0.0],
+                    [-(6.5 * au6 + 5.0 * au7 + 4.5 * close) + 1.5 * au5, 0.0, 0.0],
                 );
             }
 
@@ -573,39 +581,40 @@ impl FaceBones {
             }
 
             // 5. Mouth corners (Angry Shouting Man reference sheet: stretched mouth width 68 mm,
-            //    mouth corner pull-back -12 mm taut along cheeks; AU12 +12 mm smile; AU15 -7 mm drop).
-            let lip_fb_y = if has_lips { 0.0072 * au10 } else { 0.0078 * au10 - 0.0024 * au16 };
+            //    corners stretch smoothly outward + wrap cylindrically backward around the dental
+            //    arch so shouts match the 68 mm x 42 mm athletic frame and smiles curve gracefully).
+            let lip_fb_y = if has_lips { 0.0024 * au10 } else { 0.0078 * au10 - 0.0024 * au16 };
             let chin_fb_y = if has_chin { 0.0 } else { 0.0018 * au17 };
             let mx = sx
-                * (0.0068 * au12 - 0.0028 * au14 - 0.0014 * au15 - 0.0060 * au18 + 0.0066 * au20
+                * (0.0066 * au12 - 0.0026 * au14 - 0.0014 * au15 - 0.0060 * au18 + 0.0068 * au20
                     - 0.0036 * au22
                     - 0.0022 * au23
                     - 0.0018 * au24
-                    - 0.0010 * au26
-                    - 0.0006 * au27
+                    - 0.0006 * au26
+                    + 0.0008 * au27
                     - if has_chin { 0.0 } else { 0.0008 * au17 })
                 * m;
-            let my = (0.0102 * au12 + 0.0016 * au14 - 0.0076 * au15 - 0.0006 * au18 + 0.0012 * au20
+            let my = (0.0074 * au12 + 0.0016 * au14 - 0.0072 * au15 - 0.0006 * au18 + 0.0008 * au20
                 - 0.0005 * au23
                 + 0.0004 * au24
-                - 0.0016 * au26
-                - 0.0018 * au27
+                - 0.0044 * au26
+                - 0.0072 * au27
                 + lip_fb_y
                 + chin_fb_y)
                 * m;
-            let mz = (-0.0046 * au12 - 0.0024 * au14 - 0.0012 * au15 + 0.0056 * au18 - 0.0105 * au20
+            let mz = (-0.0068 * au12 - 0.0026 * au14 - 0.0012 * au15 + 0.0056 * au18 - 0.0096 * au20
                 + 0.0044 * au22
                 - 0.0012 * au23
                 - 0.0020 * au24
-                - 0.0022 * au10
-                - 0.0012 * au26
-                - 0.0024 * au27
+                - 0.0018 * au10
+                - 0.0010 * au26
+                - 0.0020 * au27
                 + if has_chin { 0.0 } else { 0.0014 * au17 })
                 * m;
             let mrot = [
                 0.0,
-                sx * (-6.5 * au14 + 5.0 * au18),
-                sx * (11.0 * au12 + 5.0 * au14 - 12.0 * au15 + 6.0 * au10),
+                sx * (-6.0 * au14 + 5.0 * au18 - 5.0 * au12 - 4.0 * au20),
+                sx * (8.5 * au12 + 5.0 * au14 - 11.0 * au15 + 4.5 * au10),
             ];
             push(out, mouth, [mx, my, mz], mrot);
 
@@ -618,7 +627,13 @@ impl FaceBones {
         //    upper lip cleanly OFF the maxillary teeth); positive X-rotation swings +Z -> -Y (pulls
         //    lower lip cleanly DOWN off the mandibular teeth). Combined with -Z retraction this
         //    holds both vermilions flat/taut against the dental arches (0.0 mm outward puff).
-        let (m9, m10, m16, m17) = (st.mean(Au::Au9), st.mean(Au::Au10), st.mean(Au::Au16), st.mean(Au::Au17));
+        let (m9, m10, m12, m16, m17) = (
+            st.mean(Au::Au9),
+            st.mean(Au::Au10),
+            st.mean(Au::Au12),
+            st.mean(Au::Au16),
+            st.mean(Au::Au17),
+        );
         let (m18, m20, m22, m23, m24) = (
             st.mean(Au::Au18),
             st.mean(Au::Au20),
@@ -628,33 +643,34 @@ impl FaceBones {
         );
         let (m25, m26, m27) = (st.mean(Au::Au25), st.mean(Au::Au26), st.mean(Au::Au27));
         if self.lip_up.is_some() {
-            // Angry Shouting Man sheet: 5.0 mm taut upper-lip retraction hugging the maxillary
-            // dental arch so the full ~11 mm upper tooth row is cleanly exposed without hitting the nostrils.
-            let taut = (0.55 * m10 + 0.30 * m20 + 0.25 * m27).clamp(0.0, 1.0);
+            // Angry Shouting Man & Perioral Mechanics sheets (21/23): 5.0 mm taut upper-lip
+            // retraction gliding cleanly UP & CLEAR off the maxillary dental arch (~11 mm tooth
+            // row exposed, 0.0 mm mid-motion incisor clip during shout_1..shout_4).
+            let taut = (0.48 * m10 + 0.24 * m20 + 0.22 * m27).clamp(0.0, 1.0);
             push_scaled(
                 out,
                 self.lip_up,
                 [
                     0.0,
-                    (0.0078 * m10 + 0.0016 * m9 + 0.0022 * m25 + 0.0012 * m27 - 0.0014 * m24 - 0.0010 * m23) * m,
-                    (0.0042 * m18 + 0.0046 * m22 - 0.0048 * m10 - 0.0024 * m20 - 0.0020 * m27 - 0.0020 * m24 - 0.0012 * m23) * m,
+                    (0.0058 * m10 + 0.0016 * m12 + 0.0014 * m9 + 0.0018 * m25 + 0.0010 * m27 - 0.0014 * m24 - 0.0010 * m23) * m,
+                    (0.0042 * m18 + 0.0046 * m22 - 0.0008 * m10 - 0.0010 * m12 - 0.0008 * m20 + 0.0032 * m27 + 0.0038 * m25 - 0.0018 * m24 - 0.0012 * m23) * m,
                 ],
-                [-6.5 * m22 - 2.5 * m10 - 1.2 * m27 + 4.0 * m24, 0.0, 0.0],
-                [1.0 + 0.03 * m20, 1.0 - 0.10 * m10, 1.0 - 0.14 * taut],
+                [-6.5 * m22 - 1.8 * m10 - 1.0 * m27 + 4.0 * m24, 0.0, 0.0],
+                [1.0 + 0.04 * m20 + 0.03 * m12, 1.0 - 0.06 * m10, 1.0 - 0.08 * taut],
             );
         }
         if self.lip_lo.is_some() {
-            let taut = (0.55 * m16 + 0.30 * m20 + 0.25 * m27).clamp(0.0, 1.0);
+            let taut = (0.48 * m16 + 0.24 * m20 + 0.22 * m27).clamp(0.0, 1.0);
             push_scaled(
                 out,
                 self.lip_lo,
                 [
                     0.0,
-                    (-0.0145 * m16 + 0.0026 * m17 - 0.0042 * m25 - 0.0020 * m27 + 0.0016 * m24 + 0.0010 * m23) * m,
-                    (0.0042 * m18 + 0.0046 * m22 + 0.0016 * m17 - 0.0052 * m16 - 0.0024 * m20 - 0.0022 * m27 - 0.0018 * m24 - 0.0010 * m23) * m,
+                    (-0.0066 * m16 + 0.0026 * m17 + 0.0006 * m12 - 0.0022 * m25 - 0.0008 * m27 + 0.0016 * m24 + 0.0010 * m23) * m,
+                    (0.0042 * m18 + 0.0046 * m22 + 0.0016 * m17 - 0.0008 * m16 - 0.0008 * m20 + 0.0032 * m27 + 0.0038 * m25 - 0.0016 * m24 - 0.0010 * m23) * m,
                 ],
-                [4.5 * m16 + 6.5 * m22 + 1.5 * m27 - 5.0 * m17, 0.0, 0.0],
-                [1.0 + 0.03 * m20, 1.0 - 0.12 * m16, 1.0 - 0.14 * taut],
+                [3.0 * m16 + 6.5 * m22 + 1.0 * m27 - 5.0 * m17, 0.0, 0.0],
+                [1.0 + 0.04 * m20 + 0.02 * m12, 1.0 - 0.07 * m16, 1.0 - 0.08 * taut],
             );
         }
         if self.chin.is_some() {
@@ -683,18 +699,19 @@ impl FaceBones {
             .filter(|v| v.is_finite())
             .map(|v| v.clamp(-5.0, 45.0))
             .unwrap_or_else(|| {
-                (3.0 * m25 + 17.8 * m26 + 24.5 * m27 + 2.4 * m16 - 1.2 * m24).clamp(0.0, 35.0)
+                (2.6 * m25 + 16.5 * m26 + 21.5 * m27 + 2.0 * m16 - 1.2 * m24).clamp(0.0, 38.0)
             });
-        // Split raw opening demand into hinge angle + Phase 2 condylar translation past 12.0°.
-        let phase2 = ((raw_deg - 12.0) / 21.0).clamp(0.0, 1.35);
-        let phase2_s = phase2 * phase2 * (3.0 - 2.0 * phase2.min(1.0));
-        let jaw_hinge_deg = if raw_deg > 12.0 {
-            12.0 + (raw_deg - 12.0) * 0.50
+        // Split raw opening demand smoothly across the full 6°..38° range (eliminates both
+        // sudden frame-1 acceleration pops and hard clamping at 75% opening).
+        let phase2 = ((raw_deg - 6.0) / 32.0).clamp(0.0, 1.0);
+        let phase2_s = phase2 * phase2 * (3.0 - 2.0 * phase2);
+        let jaw_hinge_deg = if raw_deg > 6.0 {
+            6.0 + (raw_deg - 6.0) * 0.45
         } else {
             raw_deg
         };
-        let condyle_z = 0.0278 * m * phase2_s;
-        let condyle_y = -0.0155 * m * phase2_s;
+        let condyle_z = 0.0175 * m * phase2_s;
+        let condyle_y = -0.0092 * m * phase2_s;
         push(out, self.jaw, [0.0, condyle_y, condyle_z], [jaw_hinge_deg, 0.0, 0.0]);
 
         // 9. Head / Neck / Chest punctuation (never touches hips/legs/feet).

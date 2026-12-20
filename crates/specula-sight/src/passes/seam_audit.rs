@@ -11,7 +11,9 @@ use specula_core::dmath;
 use specula_core::Json;
 use specula_model::math3;
 
-/// Signed clearance & penetration summary for one `(part_a -> part_b)` seam pair.
+/// Signed clearance & penetration summary for one `(part_a -> part_b)` seam pair, separating
+/// true outer-shell burial (`dot(n_a, n_b) > 0.20`) from intentional watertight inner back-faces
+/// AND auditing reverse host poke-through (`part_b` poking outside `part_a`'s outer shell).
 #[derive(Clone, Debug, Default)]
 pub struct SeamPairReport {
     pub pair_name: String,
@@ -21,6 +23,13 @@ pub struct SeamPairReport {
     pub mean_signed_clear_mm: f32,
     pub p95_float_mm: f32,
     pub max_float_mm: f32,
+    pub outer_sample_count: usize,
+    pub inner_lining_count: usize,
+    pub outer_buried_pct: f32,
+    pub outer_max_penetration_mm: f32,
+    pub outer_mean_clear_mm: f32,
+    pub host_poking_out_pct: f32,
+    pub host_max_poke_mm: f32,
 }
 
 impl SeamPairReport {
@@ -33,6 +42,13 @@ impl SeamPairReport {
             ("mean_signed_clear_mm", Json::from(round2(self.mean_signed_clear_mm))),
             ("p95_float_mm", Json::from(round2(self.p95_float_mm))),
             ("max_float_mm", Json::from(round2(self.max_float_mm))),
+            ("outer_sample_count", Json::from(self.outer_sample_count)),
+            ("inner_lining_count", Json::from(self.inner_lining_count)),
+            ("outer_buried_pct", Json::from(round2(self.outer_buried_pct))),
+            ("outer_max_penetration_mm", Json::from(round2(self.outer_max_penetration_mm))),
+            ("outer_mean_clear_mm", Json::from(round2(self.outer_mean_clear_mm))),
+            ("host_poking_out_pct", Json::from(round2(self.host_poking_out_pct))),
+            ("host_max_poke_mm", Json::from(round2(self.host_max_poke_mm))),
         ])
     }
 }
@@ -116,14 +132,22 @@ where
     let stride_a = (a_ids.len() / 2000).max(1);
     let stride_b = (b_pts.len() / 4000).max(1);
     let mut vals = Vec::with_capacity(a_ids.len() / stride_a + 1);
+    let mut outer_pts: Vec<([f32; 3], [f32; 3])> = Vec::new();
     let mut sum = 0.0f64;
     let mut buried = 0usize;
     let mut max_pen = 0.0f32;
     let mut max_float = f32::NEG_INFINITY;
+    let mut outer_n = 0usize;
+    let mut inner_n = 0usize;
+    let mut outer_buried = 0usize;
+    let mut outer_max_pen = 0.0f32;
+    let mut outer_sum = 0.0f64;
 
     let mut ia = 0usize;
     while ia < a_ids.len() {
-        let p = posed_pos[a_ids[ia]];
+        let vi = a_ids[ia];
+        let p = posed_pos[vi];
+        let na = nrms[vi];
         let mut best_d2 = f32::INFINITY;
         let mut best_k = 0usize;
         let mut kb = 0usize;
@@ -146,6 +170,18 @@ where
                 max_pen = max_pen.max(-sc_mm);
             }
             max_float = max_float.max(sc_mm);
+            // Outer-surface vs. intentional watertight inner back-face classification.
+            if math3::dot(na, bn) > 0.20 {
+                outer_n += 1;
+                outer_sum += sc_mm as f64;
+                if sc_mm < -0.2 {
+                    outer_buried += 1;
+                    outer_max_pen = outer_max_pen.max(-sc_mm);
+                }
+                outer_pts.push((p, na));
+            } else {
+                inner_n += 1;
+            }
         }
         ia += stride_a;
     }
@@ -160,6 +196,74 @@ where
     rep.mean_signed_clear_mm = (sum / vals.len() as f64) as f32;
     rep.p95_float_mm = percentile(&vals, 0.95);
     rep.max_float_mm = if max_float.is_finite() { max_float } else { 0.0 };
+    rep.outer_sample_count = outer_n;
+    rep.inner_lining_count = inner_n;
+    if outer_n > 0 {
+        rep.outer_buried_pct = (outer_buried as f32 / outer_n as f32) * 100.0;
+        rep.outer_max_penetration_mm = outer_max_pen;
+        rep.outer_mean_clear_mm = (outer_sum / outer_n as f64) as f32;
+    }
+
+    // Reverse host poke-through audit: check whether host vertices (`part_b`) immediately beneath
+    // `part_a`'s outer shell protrude OUTSIDE `part_a` (`dot(p_b - p_a, n_a) > 0.4 mm`).
+    if !outer_pts.is_empty() {
+        let mut a_min = [f32::INFINITY; 3];
+        let mut a_max = [f32::NEG_INFINITY; 3];
+        for &(op, _) in &outer_pts {
+            a_min = math3::vmin(a_min, op);
+            a_max = math3::vmax(a_max, op);
+        }
+        let pad = 0.014f32;
+        let stride_o = (outer_pts.len() / 600).max(1);
+        let mut covered_host = 0usize;
+        let mut poked_host = 0usize;
+        let mut max_poke = 0.0f32;
+        let mut kb = 0usize;
+        while kb < b_pts.len() {
+            let (bp, bn) = b_pts[kb];
+            kb += stride_b;
+            if bp[0] < a_min[0] - pad || bp[0] > a_max[0] + pad
+                || bp[1] < a_min[1] - pad || bp[1] > a_max[1] + pad
+                || bp[2] < a_min[2] - pad || bp[2] > a_max[2] + pad
+            {
+                continue;
+            }
+            let mut best_d2 = f32::INFINITY;
+            let mut best_o = 0usize;
+            let mut ko = 0usize;
+            while ko < outer_pts.len() {
+                let d = math3::sub(bp, outer_pts[ko].0);
+                let d2 = math3::dot(d, d);
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_o = ko;
+                }
+                ko += stride_o;
+            }
+            if best_d2 <= 0.014 * 0.014 {
+                let (op, on) = outer_pts[best_o];
+                if math3::dot(bn, on) > 0.35 {
+                    let delta = math3::sub(bp, op);
+                    // Project along host's outward normal `bn` (not tilted card normal `on`), so
+                    // `dn > +0.4 mm` strictly means the host protrudes outward past the covering shell.
+                    let dn = math3::dot(delta, bn);
+                    let tangent_sq = (best_d2 - dn * dn).max(0.0);
+                    if tangent_sq <= 0.0045 * 0.0045 && dn.abs() <= 0.014 {
+                        covered_host += 1;
+                        let poke_mm = dn * 1000.0;
+                        if poke_mm > 0.4 {
+                            poked_host += 1;
+                            max_poke = max_poke.max(poke_mm);
+                        }
+                    }
+                }
+            }
+        }
+        if covered_host > 0 {
+            rep.host_poking_out_pct = (poked_host as f32 / covered_host as f32) * 100.0;
+            rep.host_max_poke_mm = max_poke;
+        }
+    }
     rep
 }
 

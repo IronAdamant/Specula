@@ -508,10 +508,17 @@ fn draw_telemetry_strip(
         let row = (idx % 6) as i32;
         let tx = xi + 12 + col * col_w;
         let ty = yi + 24 + row * 14;
-        let line = if let (Some(t), Some(d)) = (cal.target_mm, cal.delta_mm) {
-            format!("{:<24} {:6.1} MM (TGT {:5.1}, {:+5.1})", cal.name.to_ascii_uppercase(), cal.measured_mm, t, d)
+        let unit = if cal.name.ends_with("_pct") {
+            "%"
+        } else if cal.name.ends_with("_deg") {
+            "DEG"
         } else {
-            format!("{:<24} {:6.1} MM", cal.name.to_ascii_uppercase(), cal.measured_mm)
+            "MM"
+        };
+        let line = if let (Some(t), Some(d)) = (cal.target_mm, cal.delta_mm) {
+            format!("{:<24} {:6.1} {} (TGT {:5.1}, {:+5.1})", cal.name.to_ascii_uppercase(), cal.measured_mm, unit, t, d)
+        } else {
+            format!("{:<24} {:6.1} {}", cal.name.to_ascii_uppercase(), cal.measured_mm, unit)
         };
         let col_fg = match cal.delta_mm {
             Some(d) if d.abs() > 3.0 => [255, 110, 95, 255],

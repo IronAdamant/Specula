@@ -344,16 +344,26 @@ pub fn render_slice_panel(
         }
     }
 
-    // Plot nearby landmarks projected onto the slice plane with vertical collision staggering
-    // so dense oral/nasal landmarks never pile into unreadable text.
+    // Plot nearby landmarks projected onto the slice plane with bilateral deduplication on
+    // near-midline sagittal cuts and generous vertical staggering so every callout stays legible.
+    let is_mid_sagittal = matches!(slice.plane, SlicePlane::SagittalX(x0) if x0.abs() < 0.005);
+    let max_plane_dist = if is_mid_sagittal { 0.015 } else { 0.020 };
     let mut placed: Vec<(&str, i32, i32)> = Vec::new();
     for &(name, p) in landmarks_3d {
-        if slice.plane.signed_dist(p).abs() > 0.020 {
+        if slice.plane.signed_dist(p).abs() > max_plane_dist {
+            continue;
+        }
+        // Skip duplicate right-side landmarks on midline sagittal views (`_r` mirrors `_l`).
+        if is_mid_sagittal && (name.ends_with("_r") || name.contains("_r.")) {
             continue;
         }
         let uv = slice.plane.project_mm(p);
         let (lx, ly) = to_px(uv[0], uv[1]);
         if lx < pad_l || lx > width as i32 - pad_r || ly < pad_t || ly > height as i32 - pad_b {
+            continue;
+        }
+        // Skip duplicate labels landing on virtually the same projected pixel.
+        if placed.iter().any(|&(_, px, py)| (px - lx).abs() <= 3 && (py - ly).abs() <= 3) {
             continue;
         }
         c.fill_rect(lx - 2, ly - 2, 5, 5, [255, 95, 95, 255]);
@@ -363,16 +373,15 @@ pub fn render_slice_panel(
     placed.sort_by_key(|&(_, _, y)| y);
     let mut last_label_y = pad_t - 12;
     for (short, lx, ly) in placed {
-        let mut draw_y = (ly - 3).max(last_label_y + 9);
-        if draw_y > height as i32 - pad_b - 8 {
+        let draw_y = (ly - 3).max(last_label_y + 11);
+        if draw_y > height as i32 - pad_b - 9 {
             continue;
         }
         last_label_y = draw_y;
-        let tx = (lx + 6).min(width as i32 - pad_r - (short.len() as i32) * 6);
-        if (draw_y - (ly - 3)).abs() > 2 {
-            c.draw_line_2d(lx + 2, ly, tx - 2, draw_y + 3, [95, 110, 130, 255]);
+        let tx = (lx + 10).min(width as i32 - pad_r - (short.len() as i32) * 6 - 2).max(pad_l + 2);
+        if (draw_y - (ly - 3)).abs() > 2 || tx > lx + 4 {
+            c.draw_line_2d(lx + 2, ly, tx - 2, draw_y + 3, [95, 115, 138, 255]);
         }
-        draw_y = draw_y.clamp(pad_t, height as i32 - pad_b - 8);
         c.draw_text(tx, draw_y, short, [235, 210, 140, 255], 1);
     }
 

@@ -111,7 +111,7 @@ pub const DEFAULT_FIELDS: [&str; 6] = ["id", "path", "shape", "position", "tags"
 const DELETE_KEYS: &[&str] = &["id", "path", "name", "expect_version"];
 const QUERY_KEYS: &[&str] = &["limit", "fields", "path_prefix", "tags", "shape", "material", "created_by", "region", "cursor"];
 const FRAME_KEYS: &[&str] =
-    &["width", "height", "eye", "target", "fov_y_deg", "ortho", "view_2d", "max_subjects", "time_s", "include_ui", "lod"];
+    &["width", "height", "eye", "target", "fov_y_deg", "ortho", "view_2d", "max_subjects", "time_s", "include_ui", "lod", "pose_snapshot"];
 /// sight_frame's arguments beyond the view itself (cameras, overlays, subject filter).
 /// `sight_frame`'s own: a form view of the world (`sight_orbit` takes them too).
 pub(crate) const FRAME_FORM_KEYS: &[&str] = &["form", "form_scale"];
@@ -305,6 +305,9 @@ pub struct FrameSpec {
     pub gi: crate::gi::CaptureView,
     /// The world, or a form view of it (`form`), and the curvature view's scale when given.
     pub form: crate::sight_tools::Form,
+    /// Write a `.pose.json` sidecar beside the capture PNG carrying exact live world transforms,
+    /// Vulkan skinning palettes, and FACS/grip morph weights for 0.0 px semantic-sight alignment.
+    pub pose_snapshot: bool,
 }
 
 pub struct Request {
@@ -2125,6 +2128,7 @@ pub(crate) fn parse_frame(args: &Json) -> Result<FrameSpec, String> {
             None => crate::gi::CaptureView::Lit,
         },
         form: crate::sight_tools::form_arg(args)?,
+        pose_snapshot: bool_arg(args, "pose_snapshot")?.unwrap_or(false),
     })
     .and_then(|mut spec| {
         crate::sight_tools::frame_extras(args, &mut spec)?;
@@ -2704,6 +2708,13 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
                     (
                         "lod",
                         integer("Draw every model at this LOD (0 = full detail; clamped to each model's last) instead of by on-screen size"),
+                    ),
+                    (
+                        "pose_snapshot",
+                        boolean(
+                            "Write a .pose.json sidecar beside the PNG carrying live evaluated world transforms, \
+                             Vulkan bone skinning matrices, and active morph weights for pixel-exact semantic sight; default false",
+                        ),
                     ),
                 ]
                 .into_iter()

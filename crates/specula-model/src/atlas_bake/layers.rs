@@ -112,20 +112,27 @@ impl BodyAnatomy {
             h -= 0.0024 * s * notch * front;
             ao -= 0.10 * notch * front;
 
-            // Pectoralis major fine micro-detail aligned with `caelatura/muscle.rs` (5th-rib height,
-            // subtle enhancement only so 3D geometry & atlas stay synchronized with zero double-lines).
-            let pec_lo = (chest_u - 0.08).clamp(0.46, 0.58);
-            let pec_x = ss(0.012 * s, 0.042 * s, q[0]) * (1.0 - ss(sh_x * 0.82, sh_x * 1.08, q[0]));
-            let pec_y = ss(pec_lo, pec_lo + 0.08, y_u) * (1.0 - ss(0.84, 0.91, y_u));
-            h += 0.0014 * s * pec_x * pec_y * front;
-            let pec_sulcus = dmath::exp(-((y_u - pec_lo) / 0.028) * ((y_u - pec_lo) / 0.028)) * ss(0.015 * s, 0.040 * s, q[0]) * (1.0 - ss(sh_x * 0.78, sh_x * 1.02, q[0]));
-            h -= 0.0011 * s * pec_sulcus * front;
-            ao -= 0.045 * pec_sulcus * front;
-            // Subtle deltopectoral groove separating anterior deltoid from pectoralis major.
-            let dp_x = sh_x * (0.78 + 0.14 * ((y_u - 0.58) / 0.28).clamp(0.0, 1.0));
-            let dp_g = dmath::exp(-(((q[0] - dp_x) / (0.019 * s)) * ((q[0] - dp_x) / (0.019 * s)))) * ss(0.56, 0.66, y_u) * (1.0 - ss(0.86, 0.94, y_u));
-            h -= 0.0010 * s * dp_g * front;
-            ao -= 0.04 * dp_g * front;
+            // Pectoralis major fine micro-detail synchronized with curved `caelatura/muscle.rs`
+            // fan (rounded inferomedial arch + upward diagonal sweep into anterior axillary fold;
+            // zero flat horizontal bar or boxy corners).
+            let px_u = (q[0] / sh_x.max(0.14 * s)).clamp(0.0, 1.35);
+            let sternal_arch = 1.0 - ss(0.04, 0.34, px_u);
+            let axilla_sweep = ss(0.42, 0.98, px_u);
+            let pec_lo = (chest_u - 0.095 + 0.055 * sternal_arch * sternal_arch + 0.135 * axilla_sweep).clamp(0.44, 0.76);
+            let pec_hi = (clav_y - 0.035).max(pec_lo + 0.08);
+            let pec_v = (y_u - pec_lo) / (pec_hi - pec_lo);
+            let pec_u = ss(0.05, 0.25, px_u) * (1.0 - ss(0.76, 1.04, px_u));
+            let pec_band = ss(-0.18, 0.34, pec_v) * (1.0 - ss(0.62, 1.14, pec_v));
+            h += 0.0014 * s * pec_u * pec_band * front;
+            let sulcus_u = ss(0.18, 0.36, px_u) * (1.0 - ss(0.66, 0.88, px_u));
+            let pec_sulcus = dmath::exp(-((y_u - pec_lo) / 0.030) * ((y_u - pec_lo) / 0.030)) * sulcus_u;
+            h -= 0.0009 * s * pec_sulcus * front;
+            ao -= 0.038 * pec_sulcus * front;
+            // Subtle oblique deltopectoral groove separating anterior deltoid from pectoralis major.
+            let dp_x = sh_x * (0.76 + 0.14 * pec_v.clamp(0.0, 1.0));
+            let dp_g = dmath::exp(-(((q[0] - dp_x) / (0.020 * s)) * ((q[0] - dp_x) / (0.020 * s)))) * ss(pec_lo, pec_lo + 0.08, y_u) * (1.0 - ss(0.86, 0.94, y_u));
+            h -= 0.0009 * s * dp_g * front;
+            ao -= 0.035 * dp_g * front;
 
             // Central sternum & linea alba furrow (gentle fine detail).
             let mid_x = dmath::exp(-((q[0] / (0.015 * s)) * (q[0] / (0.015 * s))));
@@ -170,13 +177,13 @@ impl BodyAnatomy {
             // Erector spinae twin columns flanking the spinal furrow.
             let erector = dmath::exp(-(((q[0] - 0.036 * s) / (0.024 * s)) * ((q[0] - 0.036 * s) / (0.024 * s)))) * ss(0.08, 0.22, y_u) * (1.0 - ss(0.75, 0.88, y_u));
             h += 0.0020 * s * erector * back;
-            // Scapula pad + lower border groove.
+            // Soft scapular pad & organic lower transition (no harsh horizontal stencil stripe).
             let scap_x = sh_x * 0.56;
-            let scap = dmath::exp(-(((q[0] - scap_x) / (0.048 * s)) * ((q[0] - scap_x) / (0.048 * s)) + ((y_u - 0.74) / 0.11) * ((y_u - 0.74) / 0.11)));
-            h += 0.0022 * s * scap * back;
-            let scap_lo = dmath::exp(-(((q[0] - scap_x) / (0.042 * s)) * ((q[0] - scap_x) / (0.042 * s)) + ((y_u - 0.61) / 0.025) * ((y_u - 0.61) / 0.025)));
-            h -= 0.0018 * s * scap_lo * back;
-            ao -= 0.075 * scap_lo * back;
+            let scap = dmath::exp(-(((q[0] - scap_x) / (0.052 * s)) * ((q[0] - scap_x) / (0.052 * s)) + ((y_u - 0.74) / 0.12) * ((y_u - 0.74) / 0.12)));
+            h += 0.0016 * s * scap * back;
+            let scap_lo = dmath::exp(-(((q[0] - scap_x) / (0.048 * s)) * ((q[0] - scap_x) / (0.048 * s)) + ((y_u - 0.61) / 0.045) * ((y_u - 0.61) / 0.045)));
+            h -= 0.0007 * s * scap_lo * back;
+            ao -= 0.025 * scap_lo * back;
         }
 
         // 3. Legs (Sheets 04 & 05: quadriceps sweep, patella, gastrocnemius twin calf heads, Achilles hollows).
@@ -374,7 +381,7 @@ impl Skin {
         list.iter().fold(0.0f32, |m, &(p, r)| m.max(gauss(q, p, r)))
     }
 
-    /// Vermilion mask (feathered border, Cupid's bow), stomion crease and the white roll above.
+    /// Vermilion mask (softly feathered border, subtle Cupid's bow), gentle stomion crease, and subtle lip highlight.
     fn lips(&self, q: V3) -> (f32, f32, f32) {
         let Some(m) = &self.mouth else { return (0.0, 0.0, 0.0) };
         let dx = (q[0] - m.st[0]).abs() / m.w;
@@ -383,13 +390,13 @@ impl Skin {
         }
         let dy = q[1] - m.st[1];
         let prof = (1.0 - dx.min(1.0) * dx.min(1.0)).max(0.0).sqrt();
-        let bow = 0.9 + 0.2 * dmath::exp(-((dx - 0.3) / 0.14) * ((dx - 0.3) / 0.14));
+        let bow = 0.92 + 0.16 * dmath::exp(-((dx - 0.28) / 0.16) * ((dx - 0.28) / 0.16));
         let bound = (if dy >= 0.0 { m.hu * bow } else { m.hl } * prof).max(1e-5);
         let s = dy.abs() / bound;
-        let side = 1.0 - ss(0.88, 1.05, dx);
-        let lip = (1.0 - ss(0.82, 1.12, s)) * side;
-        let crease = dmath::exp(-(dy / (0.14 * m.hu.min(m.hl))) * (dy / (0.14 * m.hu.min(m.hl)))) * (1.0 - ss(0.8, 1.0, dx));
-        let roll = if dy > 0.0 { dmath::exp(-((s - 1.15) / 0.12) * ((s - 1.15) / 0.12)) * side } else { 0.0 };
+        let side = 1.0 - ss(0.82, 1.02, dx);
+        let lip = (1.0 - ss(0.62, 1.18, s)) * side;
+        let crease = dmath::exp(-(dy / (0.16 * m.hu.min(m.hl))) * (dy / (0.16 * m.hu.min(m.hl)))) * (1.0 - ss(0.75, 0.98, dx));
+        let roll = if dy > 0.0 { dmath::exp(-((s - 1.12) / 0.16) * ((s - 1.12) / 0.16)) * side } else { 0.0 };
         (lip, crease, roll)
     }
 
@@ -428,8 +435,8 @@ impl Skin {
                 // perched cleanly on the lower-outer corner of the pectoralis major).
                 let front_n = ss(0.25, 0.65, n[2]);
                 if front_n > 0.0 {
-                    let nx_c = (0.105 * body.scale).min(body.shoulder[0] * 0.54);
-                    let ny_c = body.chest[1] - 0.018 * body.scale;
+                    let nx_c = (0.104 * body.scale).min(body.shoulder[0] * 0.54);
+                    let ny_c = body.chest[1] - 0.022 * body.scale;
                     let dr = dmath::hypot(q[0] - nx_c, q[1] - ny_c);
                     let areola = (1.0 - ss(0.0085 * body.scale, 0.0135 * body.scale, dr)) * front_n;
                     if areola > 0.001 {
@@ -442,8 +449,8 @@ impl Skin {
             }
             if let Some((cp, cr)) = self.cheek_hollow {
                 let ch = gauss(q, cp, cr);
-                ao -= 0.055 * ch;
-                anat_h -= 0.0008 * ch;
+                ao -= 0.020 * ch;
+                anat_h -= 0.00025 * ch;
             }
             let (fdh, fdao) = self.face_micro.shade(q, t.p, n, t.fp.max(1e-7), &mut a);
             anat_h += fdh;
@@ -451,10 +458,10 @@ impl Skin {
         }
         ao -= (t.cav * 1.5).clamp(0.0, 0.45);
         let (lip, crease, roll) = self.lips(q);
-        a = mix(a, self.lip, 0.82 * lip);
-        a = mix(a, [a[0] * 0.50, a[1] * 0.44, a[2] * 0.46, 1.0], 0.52 * crease * lip.max(0.5));
-        a = mix(a, [a[0] * 1.04, a[1] * 1.04, a[2] * 1.03, 1.0], roll);
-        ao = (ao - 0.34 * crease * lip).clamp(0.15, 1.0);
+        a = mix(a, self.lip, 0.56 * lip);
+        a = mix(a, [a[0] * 0.72, a[1] * 0.65, a[2] * 0.66, 1.0], 0.22 * crease * lip);
+        a = mix(a, [a[0] * 1.02, a[1] * 1.02, a[2] * 1.015, 1.0], roll);
+        ao = (ao - 0.12 * crease * lip).clamp(0.15, 1.0);
         let dark = 0.65 + 0.35 * ao;
         a = [a[0] * dark, a[1] * dark, a[2] * dark, 1.0];
         let nlo = fbm3(self.seed ^ 0x51, math3::scale(t.p, 1.0 / 0.012), 2);
@@ -465,7 +472,7 @@ impl Skin {
         let dark_skin = ss(0.45, 0.85, self.melanin);
         let mut rough = 0.53 + 0.08 * dark_skin + 0.040 * nlo;
         rough += (0.31 + 0.11 * dark_skin + 0.030 * nlo - rough) * tz * (1.0 - lip);
-        rough += (0.29 + 0.02 * nlo - rough) * lip;
+        rough += (0.335 + 0.015 * nlo - rough) * lip;
         rough = rough.clamp(0.27, 0.59);
         let mut height = anat_h;
         if !self.anime {
@@ -475,13 +482,13 @@ impl Skin {
             let aa_fine = ss(0.45, 1.8, fine / fp);
             if aa_fine > 0.0 {
                 let (f1, _, _) = worley3(self.seed ^ 0x9e, math3::scale(t.p, 1.0 / fine));
-                height -= 0.000064 * (1.0 - ss(0.0, 0.42, f1)) * (0.45 + 0.55 * face) * aa_fine * (1.0 - lip);
+                height -= 0.000185 * (1.0 - ss(0.0, 0.42, f1)) * (0.50 + 0.50 * face) * aa_fine * (1.0 - lip);
             }
-            let grain = (0.0030 * self.pore_scale).max(1.8 * fp);
+            let grain = (0.0028 * self.pore_scale).max(1.8 * fp);
             let (g1, _, _) = worley3(self.seed ^ 0x6c, math3::scale(t.p, 1.0 / grain));
-            height -= 0.000046 * (1.0 - ss(0.0, 0.45, g1)) * (0.35 + 0.45 * face) * (1.0 - lip);
-            let line_scale = (0.0045 * self.pore_scale).max(2.0 * fp);
-            height += 0.000032 * fbm3(self.seed ^ 0x2b, math3::scale(t.p, 1.0 / line_scale), 2);
+            height -= 0.000140 * (1.0 - ss(0.0, 0.46, g1)) * (0.45 + 0.55 * face) * (1.0 - lip);
+            let line_scale = (0.0040 * self.pore_scale).max(2.0 * fp);
+            height += 0.000095 * fbm3(self.seed ^ 0x2b, math3::scale(t.p, 1.0 / line_scale), 2);
             let lip_wave = 0.0022f32.max(2.2 * fp);
             height += 0.000045 * lip * dmath::sin(TAU * t.p[0] / lip_wave);
         }

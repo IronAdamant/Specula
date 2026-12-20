@@ -2,8 +2,10 @@
 
 use specula_asset_ir::{AssetIR, GeometryIR, MaterialSlotIR, SubmeshIR};
 use specula_sight::{
-    audit_character_seams, audit_part_pair, audit_semantic_optical, default_human_rules,
-    diff_calipers, evaluate_contours, frame_target_camera, CaliperEntry, CaliperReport, MetricRule,
+    audit_character_seams, audit_live_scene_semantic_optical, audit_part_pair,
+    audit_semantic_optical, compare_against_reference, default_human_rules, diff_calipers,
+    evaluate_contours, evaluate_temporal_motion, frame_target_camera, parse_live_pose_snapshot,
+    skin_positions_live, CaliperEntry, CaliperReport, JointOverride, MetricRule, PoseSpec,
     RealtimeFrame,
 };
 
@@ -226,4 +228,199 @@ fn pillar5_regression_diff_flags_bound_and_drift_regressions() {
     assert!(!rep.passed);
     assert!(rep.alerts.len() >= 4, "expected min/max + drift alerts, got {:?}", rep.alerts);
     assert!(!default_human_rules().is_empty());
+}
+
+#[test]
+fn upgrade1_live_pose_snapshot_and_multi_actor_semantic_audit() {
+    let (p_body, i_body) = quad(0.0, 0.10, 0.14, 0.0, 0);
+    let mut body = AssetIR::new("hero");
+    body.materials.push(MaterialSlotIR { name: "skin".into(), ..MaterialSlotIR::default() });
+    body.geometry = GeometryIR {
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        positions: p_body,
+        indices: i_body,
+        submeshes: vec![SubmeshIR { name: "body".into(), material_index: 0, first_index: 0, index_count: 6, zone_bit: None }],
+        ..GeometryIR::default()
+    };
+    let (p_prop, i_prop) = quad(0.0, 0.03, 0.14, 0.0, 0);
+    let mut prop = AssetIR::new("spear");
+    prop.materials.push(MaterialSlotIR { name: "bronze".into(), ..MaterialSlotIR::default() });
+    prop.geometry = GeometryIR {
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        positions: p_prop,
+        indices: i_prop,
+        submeshes: vec![SubmeshIR { name: "spear_shaft".into(), material_index: 0, first_index: 0, index_count: 6, zone_bit: None }],
+        ..GeometryIR::default()
+    };
+
+    let snap = specula_core::Json::parse(r#"{
+      "schema": "specula.pose_snapshot.v1",
+      "time_s": 0.25,
+      "entities": [
+        { "id": 1, "name": "hero", "recipe": "recipes/hero.json", "world_mat": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1], "skin_matrices": [], "morph_weights": {} },
+        { "id": 2, "name": "spear", "recipe": "recipes/spear.json", "world_mat": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0.04,0,0.02,1], "skin_matrices": [], "morph_weights": {} }
+      ]
+    }"#).expect("parse pose snapshot");
+    let ents = parse_live_pose_snapshot(&snap);
+    assert_eq!(ents.len(), 2);
+    let wb = skin_positions_live(&body, &ents[0].skin_matrices, ents[0].world_mat);
+    let wp = skin_positions_live(&prop, &ents[1].skin_matrices, ents[1].world_mat);
+
+    let (w, h) = (96u32, 96u32);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let o = ((y * w + x) * 4) as usize;
+            // Textured skin pattern (checker micro-texture) vs glossy specular pixel highlight.
+            let tex = if (x + y) % 2 == 0 { 16 } else { 0 };
+            let r = (150 + tex).min(255) as u8;
+            let g = (112 + tex).min(255) as u8;
+            let b = (92 + tex).min(255) as u8;
+            rgba[o..o + 4].copy_from_slice(&[r, g, b, 255]);
+        }
+    }
+    let frame = RealtimeFrame { width: w, height: h, rgba: &rgba, caption: "live_multi" };
+    let rep = audit_live_scene_semantic_optical(&[(&body, &wb), (&prop, &wp)], frame, [0.0, 0.0, 0.45], [0.0, 0.0, 0.0], 45.0);
+    assert!(rep.skin_pixel_count > 400);
+    assert!(rep.prop_pixel_count > 100);
+    assert!(rep.skin_micro_texture > 8.0, "checker micro-texture must register > 8.0, got {}", rep.skin_micro_texture);
+    assert!(rep.skin_mean_saturation > 0.25, "skin sat={}", rep.skin_mean_saturation);
+}
+
+#[test]
+fn upgrade2_seam_audit_separates_inner_lining_and_detects_host_poke_through() {
+    // Skin at z=0 (+Z normal); outer cloth shell at z=-0.003 (host skin pokes +3 mm OUT through cloth!);
+    // plus an intentional inner lining face at z=-0.005 with -Z normal (reversed winding).
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+    let (p_skin, i_skin) = quad(0.0, 0.062, 0.062, 0.0, 0);
+    let (p_outer, i_outer) = quad(-0.003, 0.06, 0.06, 0.0, 4);
+    let (p_inner, _) = quad(-0.005, 0.06, 0.06, 0.0, 8);
+    // Reversed winding for inner lining -> -Z normal!
+    let i_inner = vec![8, 10, 9, 8, 11, 10];
+    positions.extend(p_skin);
+    positions.extend(p_outer);
+    positions.extend(p_inner);
+    indices.extend(i_skin);
+    indices.extend(i_outer);
+    indices.extend(i_inner);
+
+    let mut ir = AssetIR::new("lining_test");
+    ir.materials.push(MaterialSlotIR { name: "skin".into(), ..MaterialSlotIR::default() });
+    ir.materials.push(MaterialSlotIR { name: "cloth".into(), ..MaterialSlotIR::default() });
+    ir.geometry = GeometryIR {
+        normals: vec![[0.0, 0.0, 1.0]; positions.len()],
+        positions: positions.clone(),
+        indices,
+        submeshes: vec![
+            SubmeshIR { name: "body".into(), material_index: 0, first_index: 0, index_count: 6, zone_bit: None },
+            SubmeshIR { name: "loincloth".into(), material_index: 1, first_index: 6, index_count: 12, zone_bit: None },
+        ],
+        ..GeometryIR::default()
+    };
+
+    let rep = audit_part_pair(&ir, &positions, "cloth_over_skin", |sn, _| sn.contains("cloth"), |sn, _| sn == "body", None);
+    assert_eq!(rep.outer_sample_count, 4);
+    assert_eq!(rep.inner_lining_count, 4);
+    assert!(rep.outer_buried_pct > 90.0, "outer shell buried={}", rep.outer_buried_pct);
+    assert!(rep.host_poking_out_pct > 50.0, "host skin poking out={}", rep.host_poking_out_pct);
+    assert!(rep.host_max_poke_mm > 2.5, "host max poke={}", rep.host_max_poke_mm);
+}
+
+#[test]
+fn upgrade4_temporal_sight_catches_mid_motion_strain_and_acceleration_pop() {
+    use specula_asset_ir::{JointIR, SkeletonIR, SkinWeightsIR};
+    let (positions, indices) = quad(0.0, 0.05, 0.05, 0.0, 0);
+    let mut inv = [0.0f32; 16];
+    inv[0] = 1.0; inv[5] = 1.0; inv[10] = 1.0; inv[15] = 1.0;
+    let mut ir = AssetIR::new("temporal_test");
+    ir.materials.push(MaterialSlotIR { name: "skin".into(), ..MaterialSlotIR::default() });
+    ir.geometry = GeometryIR {
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        positions,
+        indices,
+        submeshes: vec![SubmeshIR { name: "body".into(), material_index: 0, first_index: 0, index_count: 6, zone_bit: None }],
+        skin: Some(SkinWeightsIR::Four {
+            joints: vec![[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; 4],
+        }),
+        ..GeometryIR::default()
+    };
+    ir.skeleton = Some(SkeletonIR {
+        joints: vec![
+            JointIR { name: "root".into(), parent: None, bind_translation: [0.0; 3], bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_scale: [1.0; 3], inverse_bind_matrix: inv, tail_hint: None },
+            JointIR { name: "top".into(), parent: Some(0), bind_translation: [0.0; 3], bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_scale: [1.0; 3], inverse_bind_matrix: inv, tail_hint: None },
+        ],
+    });
+    let mk_pose = |name: &str, dy: f32| {
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert("top".into(), JointOverride { translation: [0.0, dy, 0.0], rotation_euler_deg: [0.0; 3], scale: [1.0; 3] });
+        PoseSpec { name: name.into(), overrides }
+    };
+    // Frame 1 suddenly spikes +40 mm then snaps back at Frame 2 -> huge strain & acceleration pop!
+    let frames = vec![mk_pose("f0", 0.0), mk_pose("f1_pop", 0.040), mk_pose("f2", 0.0)];
+    let rep = evaluate_temporal_motion(&ir, &frames, None);
+    assert_eq!(rep.frame_count, 3);
+    assert!(rep.peak_edge_strain_pct > 30.0, "strain={}", rep.peak_edge_strain_pct);
+    assert!(rep.peak_vertex_accel_mm > 60.0, "accel pop={}", rep.peak_vertex_accel_mm);
+    assert_eq!(rep.worst_strain_frame, 1);
+    assert_eq!(rep.worst_accel_frame, 1);
+}
+
+#[test]
+fn upgrade5_reference_sight_scores_perfect_match_vs_widened_mismatch() {
+    let make_rect = |w: u32, h: u32, rx0: u32, rx1: u32, ry0: u32, ry1: u32, bg: [u8; 3], fg: [u8; 3]| {
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let o = ((y * w + x) * 4) as usize;
+                let c = if x >= rx0 && x <= rx1 && y >= ry0 && y <= ry1 { fg } else { bg };
+                rgba[o..o + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+        rgba
+    };
+    // Dark-studio render vs white-paper reference of identical silhouette proportions -> IoU ~ 1.0!
+    let dark_ren = make_rect(128, 128, 40, 88, 16, 112, [22, 24, 30], [180, 140, 115]);
+    let paper_ref = make_rect(160, 160, 50, 110, 20, 140, [252, 252, 252], [45, 45, 45]);
+    let wide_ren = make_rect(128, 128, 22, 106, 16, 112, [22, 24, 30], [180, 140, 115]);
+
+    let r_match = compare_against_reference(
+        RealtimeFrame { width: 128, height: 128, rgba: &dark_ren, caption: "ren" },
+        RealtimeFrame { width: 160, height: 160, rgba: &paper_ref, caption: "ref" },
+        Some(235.0),
+    );
+    let r_wide = compare_against_reference(
+        RealtimeFrame { width: 128, height: 128, rgba: &wide_ren, caption: "wide" },
+        RealtimeFrame { width: 160, height: 160, rgba: &paper_ref, caption: "ref" },
+        Some(235.0),
+    );
+    assert!(r_match.silhouette_iou > 0.92, "expected near-1.0 IoU across dark/white backgrounds, got {}", r_match.silhouette_iou);
+    assert!(r_match.hausdorff_p95_mm.unwrap_or(99.0) < 8.0);
+    assert!(r_wide.silhouette_iou < 0.72, "widened mismatch should drop IoU, got {}", r_wide.silhouette_iou);
+    assert!(r_wide.aspect_ratio_delta_pct > 50.0, "aspect delta={}", r_wide.aspect_ratio_delta_pct);
+
+    // Dual-tone studio (dark blue wall top half + brown floor bottom half) must segment ONLY the subject!
+    let mut dual_bg = vec![0u8; (128 * 128 * 4) as usize];
+    for y in 0..128usize {
+        for x in 0..128usize {
+            let o = (y * 128 + x) * 4;
+            let in_subj = (44..=84).contains(&x) && (16..=112).contains(&y);
+            let c = if in_subj {
+                [185u8, 140, 110]
+            } else if y < 78 {
+                [34, 40, 50]
+            } else {
+                [102, 84, 58]
+            };
+            dual_bg[o..o + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+        }
+    }
+    let r_dual = compare_against_reference(
+        RealtimeFrame { width: 128, height: 128, rgba: &dual_bg, caption: "dual" },
+        RealtimeFrame { width: 160, height: 160, rgba: &paper_ref, caption: "ref" },
+        Some(235.0),
+    );
+    assert!(r_dual.aspect_ratio_rendered < 0.55, "dual-tone studio leaked frame bg: aspect={}", r_dual.aspect_ratio_rendered);
+    assert!(r_dual.silhouette_iou > 0.78, "dual-tone IoU={}", r_dual.silhouette_iou);
 }

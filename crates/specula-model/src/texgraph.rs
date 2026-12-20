@@ -974,24 +974,26 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
     let n = size_u as usize;
     let shape = kind.shape();
     let seed = seed ^ (kind as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let count = (shape.strands as i32 + (pcg(seed as u32 ^ 0xC0FF_EE11) % 5) as i32 - 2).clamp(20, 38) as u32;
+    let count = (shape.strands as i32 + 4 + (pcg(seed as u32 ^ 0xC0FF_EE11) % 7) as i32 - 3).clamp(24, 38) as u32;
     let fibres: Vec<Fibre> = (0..count)
         .map(|i| {
             let r = |k: u32| card_rand(seed, i, k);
-            let slot = (i as f32 + 0.5 + (r(0) - 0.5) * 0.55) / count as f32;
-            // Cluster strands more tightly in the center of the lock so the tip tapers into
-            // cohesive overlapping wisps rather than isolated floating dots/splinters.
+            // Group fibres into 4 natural micro-wisps with visible inter-clump air slits so
+            // individual hair strands separate clearly instead of reading as one solid brown ribbon.
+            let raw_slot = (i as f32 + 0.5 + (r(0) - 0.5) * 0.48) / count as f32;
+            let clump_phase = raw_slot * 4.0 * std::f32::consts::TAU;
+            let slot = (raw_slot + 0.022 * crate::dmath::sin(clump_phase)).clamp(0.02, 0.98);
             let dist_from_center = (slot - 0.5).abs() * 2.0; // 0 at centre, 1 at edge
-            let len_cap = (0.96 - 0.24 * dist_from_center * dist_from_center).max(shape.min_len + 0.05);
+            let len_cap = (0.98 - 0.30 * dist_from_center * dist_from_center).max(shape.min_len + 0.05);
             Fibre {
-                root_u: 0.09 + 0.82 * slot,
-                half_w: 0.68 / count as f32 * (1.12 + 0.45 * r(1)),
-                len: shape.min_len + (len_cap - shape.min_len) * (0.25 + 0.75 * r(2)),
+                root_u: 0.06 + 0.88 * slot,
+                half_w: 0.48 / count as f32 * (0.92 + 0.48 * r(1)),
+                len: shape.min_len + (len_cap - shape.min_len) * (0.18 + 0.82 * r(2)),
                 phase: std::f32::consts::TAU * r(3),
-                wave_amp: shape.wave_amp * (0.55 + 0.65 * r(4)),
-                drift: (r(5) - 0.5) * 0.022,
-                melanin: 0.88 + 0.24 * r(6),
-                rough: 0.28 + 0.18 * r(7),
+                wave_amp: shape.wave_amp * (0.65 + 0.70 * r(4)),
+                drift: (r(5) - 0.5) * 0.028,
+                melanin: 0.76 + 0.46 * r(6),
+                rough: 0.24 + 0.26 * r(7),
                 depth: r(8),
             }
         })
@@ -1005,9 +1007,9 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
     let mut row: Vec<Option<(f32, f32, f32, f32)>> = Vec::with_capacity(fibres.len());
     for y in 0..n {
         let v = (y as f32 + 0.5) * px;
-        // Gently converge outer fibres inward toward the lock centerline along the tip half
-        // so wisps stay connected in cohesive tapered clumps.
-        let converge = 0.28 * smoothstep(0.35, 0.96, v);
+        // Subtle inward convergence along the tip third keeps tapered wisps natural while
+        // preserving distinct separated micro-strands along the lock body and edges.
+        let converge = 0.22 * smoothstep(0.45, 0.98, v);
         row.clear();
         for f in &fibres {
             let tl = v / f.len;
@@ -1020,18 +1022,18 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
             let c_p = fibre_center(f, &shape, v + px);
             let c_m = fibre_center(f, &shape, v - px);
             let slope = ((c_p + (0.5 - c_p) * converge) - (c_m + (0.5 - c_m) * converge)) / (2.0 * px);
-            let taper = (1.0 - tl * 0.88).max(0.0).sqrt() * (1.0 - 0.18 * tl);
-            let across = f.half_w * taper.max(0.24) * (1.0 + slope * slope).sqrt();
-            let fade = 1.0 - 0.72 * smoothstep(0.74, 1.0, tl);
+            let taper = (1.0 - tl * 0.90).max(0.0).sqrt() * (1.0 - 0.20 * tl);
+            let across = f.half_w * taper.max(0.20) * (1.0 + slope * slope).sqrt();
+            let fade = 1.0 - 0.76 * smoothstep(0.68, 1.0, tl);
             row.push(Some((c, across, slope, fade)));
         }
-        let grad = (1.0 - shape.root_dark) + (shape.root_dark + 0.12) * smoothstep(0.0, 1.0, v);
+        let grad = (1.0 - shape.root_dark) + (shape.root_dark + 0.14) * smoothstep(0.0, 1.0, v);
         let mix = smoothstep(0.15, 1.0, v);
         let tint = [0, 1, 2].map(|k| base_color[k] + (tip_color[k] - base_color[k]) * mix);
-        // Solid cohesive core through the upper lock body (v = 0..0.52) smoothly yielding to
-        // overlapping tapered tip clumps (v = 0.52..0.96) — eliminates mid-air splintering!
-        let root_fill = 0.96 * (1.0 - smoothstep(0.18, shape.fill_end, v));
-        let core_half_w = 0.44 * (1.0 - 0.48 * smoothstep(0.20, 0.76, v));
+        // Light root-only anchoring core (v = 0..0.28) fading early so v = 0.28..1.0 renders as
+        // crisp individually separated hair fibres with visible alpha gaps!
+        let root_fill = 0.56 * (1.0 - smoothstep(0.06, (shape.fill_end * 0.55).max(0.26), v));
+        let core_half_w = 0.36 * (1.0 - 0.65 * smoothstep(0.08, 0.38, v));
         let root_ao = 1.0 - shape.root_occl * (1.0 - smoothstep(0.0, 0.34, v));
         let tip_cut = if y + 1 == n { 0.0 } else { 1.0 - smoothstep(0.92, 0.985, v) };
         for x in 0..n {
@@ -1060,10 +1062,9 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
                 Some((_, i, d, slope)) => {
                     let f = &fibres[i];
                     let dome = (1.0 - d * d).max(0.0).sqrt();
-                    let k = grad * f.melanin * (0.86 + 0.14 * dome);
-                    // Cylinder across the fibre plus three fine grooves along it, turned with the
-                    // fibre's slope so the across axis stays perpendicular to the strand.
-                    let nx = 0.8 * d + 0.08 * crate::dmath::sin(std::f32::consts::PI * 3.0 * d + f.phase);
+                    let k = grad * f.melanin * (0.82 + 0.18 * dome);
+                    // Crisp cylinder across each individual fibre so highlights separate per strand.
+                    let nx = 0.88 * d + 0.08 * crate::dmath::sin(std::f32::consts::PI * 3.0 * d + f.phase);
                     let l = (1.0 + slope * slope).sqrt();
                     let (x_, y_) = (nx / l, nx * slope / l);
                     let z_ = (1.0 - x_ * x_ - y_ * y_).max(0.0).sqrt();

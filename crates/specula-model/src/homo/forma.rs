@@ -491,10 +491,9 @@ impl BuiltBody {
     }
 }
 
-/// Quads of the body's own `+X` half cage (torso, arms, legs, hands, feet), without the head
-/// (609 before the leg took a ring at the lower calf, FORM_MEND 2.4 (+12), and the girdle and arm
-/// took 30 more, FORM_MEND 2.6).
-const HALF_BODY_OWN_QUADS: usize = 651;
+/// Quads of the body's own `+X` half cage (torso, arms, legs, hands with sculpted knuckles,
+/// 3D curved fingernails, and interdigital web-collar rings, plus feet), without the head.
+const HALF_BODY_OWN_QUADS: usize = 821;
 /// Number of quads on the full mirrored base-style human body control cage: the body's own half
 /// and the open half-head it welds on, both halves.
 const FULL_BODY_CAGE_QUADS: usize = 2 * (HALF_BODY_OWN_QUADS + caput::OPEN_HALF_HEAD_QUADS);
@@ -1871,14 +1870,14 @@ fn apply_expression_weights(
             let ec = side_p(eyec_l);
             let el1 = closest_on_seg(p, ein, eup);
             let el2 = closest_on_seg(p, eup, eout);
-            let d_lid = ellip_dist(p, el1, 0.016 * s, 0.013 * s, 0.020 * s)
-                .min(ellip_dist(p, el2, 0.016 * s, 0.013 * s, 0.020 * s));
-            let lid_y_mask = smoothstep_f64(ec[1] + 0.0002 * s, eup[1] - 0.0018 * s, p[1])
+            let d_lid = ellip_dist(p, el1, 0.0170 * s, 0.0140 * s, 0.021 * s)
+                .min(ellip_dist(p, el2, 0.0170 * s, 0.0140 * s, 0.021 * s));
+            let lid_y_mask = smoothstep_f64(ec[1] - 0.0004 * s, eup[1] - 0.0014 * s, p[1])
                 * (1.0 - smoothstep_f64(brow_orb_l[1] - 0.001 * s, brow_pk_l[1], p[1]));
             let dx_eye = ((p[0] - ec[0]) / eye_half_open).abs();
-            let lid_canthus = quartic_falloff(dx_eye * 0.70);
+            let lid_canthus = quartic_falloff(dx_eye * 0.62);
             let lid_z_mask = smoothstep_f64(ec[2] - 0.002 * s, ec[2] + 0.003 * s, p[2]);
-            let f_lid_front = 0.96 * quartic_falloff(d_lid) * lid_y_mask * lid_canthus * lid_z_mask;
+            let f_lid_front = 0.94 * quartic_falloff(d_lid) * lid_y_mask * lid_canthus * lid_z_mask;
             // Smooth internal conjunctival-fornix follow weight (`z` between eyeball equator and
             // inner lid) so 40° AU45 blinks carry the superior fornix along the eyeball arc with
             // zero chord penetration, without affecting external brow/forehead skin.
@@ -1960,9 +1959,9 @@ fn apply_expression_weights(
 
             // 4. Oral commissure / lateral lips (AU12 smile, AU15 frown, AU18/22 pucker/speech).
             let mc = side_p(m_corner_l);
-            let d_mouth = ellip_dist(p, mc, 0.021 * s, 0.018 * s, 0.024 * s);
-            let mouth_side = smoothstep_f64(0.24 * m_corner_x, 0.62 * m_corner_x, x_s);
-            let f_mouth = 0.78 * quartic_falloff(d_mouth) * mouth_side;
+            let d_mouth = ellip_dist(p, mc, 0.022 * s, 0.019 * s, 0.024 * s);
+            let mouth_side = smoothstep_f64(0.36 * m_corner_x, 0.78 * m_corner_x, x_s);
+            let f_mouth = 0.76 * quartic_falloff(d_mouth) * mouth_side;
             if is_left {
                 mouth_l_share = f_mouth;
             } else {
@@ -1971,20 +1970,21 @@ fn apply_expression_weights(
         }
 
         // Additive full-rig midline head-parented bone: central upper lip (`lip_up`).
-        // Flat-top canine-to-canine plateau (`|x| <= 0.60 * m_corner_x` full weight, fading cleanly
-        // to 0 at `0.94 * m_corner_x`) centered halfway between `m_upper` and `stomion` so BOTH the
-        // outer vermilion AND inner lip roll (`m_roll`) peel cleanly off the maxillary incisors.
-        if full && w_head > 0.50 {
+        // Smooth continuous `head_dom` ramp + canine-to-commissure horizontal taper (`lu_x`)
+        // prevents any binary weight cliff at the oral commissure while cleanly peeling the
+        // central vermilion off the maxillary incisors in shouts & sneers.
+        let head_dom = smoothstep_f64(0.45, 0.78, w_head);
+        if full && head_dom > 1e-4 {
             let lu_c = [0.0, 0.5 * (m_upper[1] + stomion[1]), m_upper[2] - 0.002 * s];
-            let d_lu = ellip_dist(p, lu_c, 0.036 * s, 0.017 * s, 0.025 * s);
+            let d_lu = ellip_dist(p, lu_c, 0.042 * s, 0.018 * s, 0.026 * s);
             let lu_y = smoothstep_f64(stomion[1] - 0.004 * s, stomion[1] - 0.0005 * s, p[1])
                 * (1.0 - smoothstep_f64(subnasale[1] - 0.001 * s, nose_tip[1], p[1]));
-            let lu_x = 1.0 - smoothstep_f64(0.60 * m_corner_x, 0.94 * m_corner_x, p[0].abs());
+            let lu_x = 1.0 - smoothstep_f64(0.58 * m_corner_x, 0.94 * m_corner_x, p[0].abs());
             let inner_up_y = smoothstep_f64(stomion[1] - 0.002 * s, stomion[1] + 0.0005 * s, p[1])
                 * (1.0 - smoothstep_f64(m_upper[1] + 0.001 * s, subnasale[1] - 0.002 * s, p[1]));
             let inner_up_z = smoothstep_f64(stomion[2] - 0.018 * s, stomion[2] - 0.009 * s, p[2]);
-            let f_lu = (0.90 * quartic_falloff(d_lu) * lu_y * lu_x)
-                .max(0.92 * inner_up_y * inner_up_z * lu_x);
+            let f_lu = head_dom
+                * ((0.90 * quartic_falloff(d_lu) * lu_y * lu_x).max(0.92 * inner_up_y * inner_up_z * lu_x));
             if f_lu > 1e-6 {
                 raw[BONE_LIP_UP as usize] += w_head * f_lu;
                 head_taken += f_lu;
@@ -2016,19 +2016,16 @@ fn apply_expression_weights(
         // Additive full-rig jaw-parented bones: `lip_lo`, `chin`, and `tongue` (inner lower oral floor).
         if full && w_jaw > 1e-6 {
             let ll_c = [0.0, 0.5 * (m_lower[1] + stomion[1]), m_lower[2] - 0.002 * s];
-            let d_ll = ellip_dist(p, ll_c, 0.036 * s, 0.017 * s, 0.025 * s);
+            let d_ll = ellip_dist(p, ll_c, 0.042 * s, 0.018 * s, 0.026 * s);
             let ll_y = (1.0 - smoothstep_f64(stomion[1] + 0.0005 * s, stomion[1] + 0.004 * s, p[1]))
                 * smoothstep_f64(sublab[1] - 0.002 * s, m_lower[1] - 0.002 * s, p[1]);
-            let ll_x = 1.0 - smoothstep_f64(0.60 * m_corner_x, 0.94 * m_corner_x, p[0].abs());
+            let ll_x = 1.0 - smoothstep_f64(0.58 * m_corner_x, 0.94 * m_corner_x, p[0].abs());
             let ll_z = smoothstep_f64(stomion[2] - 0.018 * s, stomion[2] - 0.008 * s, p[2]);
             let inner_lo_y = (1.0 - smoothstep_f64(stomion[1] - 0.0005 * s, stomion[1] + 0.002 * s, p[1]))
                 * smoothstep_f64(sublab[1] + 0.001 * s, m_lower[1] - 0.001 * s, p[1]);
-            let f_ll = if w_jaw > 0.50 {
-                (0.90 * quartic_falloff(d_ll) * ll_y * ll_x * ll_z)
-                    .max(0.92 * inner_lo_y * ll_z * ll_x)
-            } else {
-                0.0
-            };
+            let jaw_dom = smoothstep_f64(0.45, 0.78, w_jaw);
+            let f_ll = jaw_dom
+                * ((0.90 * quartic_falloff(d_ll) * ll_y * ll_x * ll_z).max(0.92 * inner_lo_y * ll_z * ll_x));
 
             let d_ch = ellip_dist(p, pogonion, 0.024 * s, 0.018 * s, 0.024 * s);
             let ch_y = 1.0 - smoothstep_f64(sublab[1] - 0.001 * s, m_lower[1], p[1]);
@@ -2051,11 +2048,13 @@ fn apply_expression_weights(
             }
         }
 
-        // Apply mouth corner weight proportionally across `head` and `jaw` so upper & lower lips
-        // stay welded at the oral commissure without tearing during smiles or speech.
+        // Apply mouth corner weight proportionally across `head`, `jaw`, `lip_up`, and `lip_lo`
+        // so upper & lower lips weld smoothly at the oral commissure with low corner strain.
         let m_tot = (mouth_l_share + mouth_r_share).min(0.85);
         if m_tot > 1e-6 {
-            let pool = raw[BONE_HEAD as usize] + raw[BONE_JAW as usize];
+            let pool = raw[BONE_HEAD as usize]
+                + raw[BONE_JAW as usize]
+                + if full { raw[BONE_LIP_UP as usize] + raw[BONE_LIP_LO as usize] } else { 0.0 };
             if pool > 1e-6 {
                 let take = pool * m_tot;
                 let k_norm = m_tot / (mouth_l_share + mouth_r_share);
@@ -2064,6 +2063,10 @@ fn apply_expression_weights(
                 let keep = (pool - take) / pool;
                 raw[BONE_HEAD as usize] *= keep;
                 raw[BONE_JAW as usize] *= keep;
+                if full {
+                    raw[BONE_LIP_UP as usize] *= keep;
+                    raw[BONE_LIP_LO as usize] *= keep;
+                }
             }
         }
 
@@ -2130,9 +2133,9 @@ fn hand_digit_layout(hand: &manus::Hand, palm_hw_raw: f64, cc_arm: f64) -> HandD
         f_mcp[3] - 0.0020 * s_h,
     ];
     // Palm knuckle half-width pre-compensated for Catmull-Clark shrinkage so `hand_breadth_mm`
-    // hits ANSUR II `89 ± 4 mm` and leaves clean ~3 mm inter-finger air gap between Greiner PIPs.
-    let palm_hw_kn = (hand.breadth * 0.5).max(palm_hw_raw) * cc_arm * 1.055;
-    let finger_turns = [7.5, 1.5, -4.5, -10.5];
+    // hits ANSUR II `89 ± 4 mm` and leaves clean ~3 mm interdigital air space between fingers.
+    let palm_hw_kn = (hand.breadth * 0.5).max(palm_hw_raw) * cc_arm * 1.072;
+    let finger_turns = [8.0, 1.8, -4.5, -10.8];
 
     HandDigitLayout { palm_len, palm_hw_kn, along_col, thumb_segs, finger_segs, finger_turns }
 }
@@ -2170,7 +2173,7 @@ fn compute_hand_frame_l(sk: &MorphedSkeleton, hand: &manus::Hand, palm_hw_raw: f
         sk.wrist,
         add(
             scale(h_ax, knuckle_len * 0.25),
-            add(scale(h_fwd, palm_hw * 0.96), scale(h_out, palm_thick * 0.24)),
+            add(scale(h_fwd, palm_hw * 0.94), scale(h_out, palm_thick * 0.08)),
         ),
     );
     let [l_mc, l_px, l_ds] = lay.thumb_segs;
@@ -2223,7 +2226,10 @@ fn compute_hand_frame_l(sk: &MorphedSkeleton, hand: &manus::Hand, palm_hw_raw: f
         };
     }
 
-    let palm_center = add(sk.wrist, add(scale(h_ax, knuckle_len * 0.52), scale(h_out, 0.16 * palm_thick)));
+    // True distal palmar grip crease on the palmar skin surface (`0.74 * knuckle_len` distally,
+    // `-0.56 * palm_thick` along `+h_out` = flush on palmar skin) so cylindrical handles seat
+    // directly into the distal palm with zero shaft-through-palm penetration and tight finger wrap.
+    let palm_center = add(sk.wrist, add(scale(h_ax, knuckle_len * 0.74), scale(h_out, -0.56 * palm_thick)));
     HandFrame {
         wrist: sk.wrist,
         knuckle: sk.knuckle,
@@ -2310,9 +2316,11 @@ fn apply_hand_weights(
         } else {
             best_seg as f64 + best_u
         };
-        // Smooth C2 root transition across the knuckle web (`s_param` in `[-0.22, 0.22]`).
-        let root_lo = if best_di == 0 { -0.25 } else { -0.18 };
-        let root_hi = if best_di == 0 { 0.25 } else { 0.22 };
+        // Smooth C2 root transition across the knuckle web & thenar muscle: start thumb weights
+        // cleanly past the wrist-ring seam (`s_param >= 0.02`) so opposed-thumb flexion pivots
+        // smoothly out of the fleshy thenar pad instead of tearing against the forearm wrist ring!
+        let root_lo = if best_di == 0 { 0.02 } else { -0.16 };
+        let root_hi = if best_di == 0 { 0.48 } else { 0.20 };
         let alpha_digit = smoothstep_f64(root_lo, root_hi, s_param)
             * (1.0 - smoothstep_f64(1.45, 2.15, best_d_norm));
         if alpha_digit <= 1e-4 {
@@ -5103,10 +5111,10 @@ fn build_arm_and_hand(
     // Connect p_mid -> p_knuck (all 10 quads).
     push_limb_strip(mesh, p_mid, p_knuck, ARM_SEAM_K, ARM_U0, ARM_U1, 0.076, 0.052);
 
-    // Catmull-Clark longitudinal pre-compensation factors so PIP/DIP/IP knuckles match Greiner
-    // 1991 male breadths within ±1.5 mm while mid-phalanx shafts visibly pinch inward.
-    let cc_kn = if subdiv > 0 { 1.07 } else { 1.00 };
-    let cc_sh = if subdiv > 0 { 0.77 } else { 0.84 };
+    // Catmull-Clark longitudinal pre-compensation factors so PIP/DIP/IP knuckles stay anatomically
+    // sculpted while mid-phalanx shafts visibly separate with crisp interdigital air space.
+    let cc_kn = if subdiv > 0 { 1.03 } else { 0.98 };
+    let cc_sh = if subdiv > 0 { 0.72 } else { 0.80 };
     // Sourced male fingernail transverse curvature radii (mm -> m, scaled by hand breadth).
     let nail_scale = (hand.breadth / 0.0884).clamp(0.70, 1.30);
     let nail_color: Rgba = [
@@ -5139,7 +5147,7 @@ fn build_arm_and_hand(
             sk.wrist,
             add(
                 scale(h_ax, knuckle_len * 0.25),
-                add(scale(h_fwd, palm_hw * 0.96), scale(h_out, palm_thick * 0.24)),
+                add(scale(h_fwd, palm_hw * 0.94), scale(h_out, palm_thick * 0.08)),
             ),
         );
         let [l_mc, l_px, l_ds] = lay.thumb_segs;
@@ -5150,15 +5158,15 @@ fn build_arm_and_hand(
         let p_nf = add(p_ip, scale(t_dir_dist, l_ds * 0.28));
         let p_pad = add(p_ip, scale(t_dir_dist, l_ds * 0.74));
         let p_tip = add(p_ip, scale(t_dir_dist, l_ds));
-        let tr = th.breadth * 0.50;
-        let td = th.depth * 0.50;
+        let tr = th.breadth * 0.48;
+        let td = th.depth * 0.48;
         let rings = [
-            (p_r0, t_u0, t_v0, td * 1.24, tr * 1.22),
-            (add(p_mcp, scale(t_u0, -0.0005)), t_u0, t_v0, td * 1.06, tr * 1.04),
+            (p_r0, t_u0, t_v0, td * 1.18, tr * 1.16),
+            (add(p_mcp, scale(t_u0, -0.0005)), t_u0, t_v0, td * 1.04, tr * 1.02),
             (p_px_mid, t_u0, t_v0, td * cc_sh * 1.02, tr * cc_sh * 1.02),
-            (add(p_ip, scale(t_u0, -0.0006)), t_u0, t_v0, td * 1.04, tr * cc_kn),
-            (add(p_nf, scale(t_u_dist, 0.0004)), t_u_dist, t_v_dist, td * 0.90, tr * 0.90),
-            (p_pad, t_u_dist, t_v_dist, td * 0.78, tr * 0.80),
+            (add(p_ip, scale(t_u0, -0.0006)), t_u0, t_v0, td * 1.02, tr * cc_kn),
+            (add(p_nf, scale(t_u_dist, 0.0004)), t_u_dist, t_v_dist, td * 0.88, tr * 0.88),
+            (p_pad, t_u_dist, t_v_dist, td * 0.76, tr * 0.78),
             (p_tip, t_u_dist, t_v_dist, td * 0.42, tr * 0.44),
         ];
         extrude_quad_tube(mesh, thumb_q, &rings, skin_c, hw, [ARM_U0, ARM_U0 + 0.042], [0.050, 0.020]);
@@ -5207,30 +5215,36 @@ fn build_arm_and_hand(
 
         let q_mid = scale(add(add(mesh.verts[fq[0]].pos, mesh.verts[fq[1]].pos), add(mesh.verts[fq[2]].pos, mesh.verts[fq[3]].pos)), 0.25);
         let [l0, l1, l2] = lay.finger_segs[fi];
-        let p_px_mid = add(q_mid, scale(d0, l0 * 0.50));
+        // Recessed interdigital web-collar ring right past the MCP knuckle (l0 * 0.14) pulls the
+        // Catmull-Clark skin web cleanly into the anatomical interdigital saddle so all 4 fingers
+        // emerge with clear individual spacing instead of fused webbed bases.
+        let p_web = add(q_mid, scale(d0, l0 * 0.14));
+        let p_px_mid = add(q_mid, scale(d0, l0 * 0.54));
         let p_pip = add(q_mid, scale(d0, l0));
         let p_md_mid = add(p_pip, scale(d1, l1 * 0.50));
         let p_dip = add(p_pip, scale(d1, l1));
         let p_nf = add(p_dip, scale(d2, l2 * 0.28));
         let p_pad = add(p_dip, scale(d2, l2 * 0.74));
         let p_tip = add(p_dip, scale(d2, l2));
-        let rw_pip = fg.breadths[0] * 0.50;
-        let rd_pip = fg.depths[0] * 0.50;
-        let rw_dip = fg.breadths[1] * 0.50;
-        let rd_dip = fg.depths[1] * 0.50;
+        let rw_pip = fg.breadths[0] * 0.455;
+        let rd_pip = fg.depths[0] * 0.485;
+        let rw_dip = fg.breadths[1] * 0.465;
+        let rd_dip = fg.depths[1] * 0.485;
         let rings = [
+            // Interdigital web collar (narrows cleanly past the MCP saddle to open air space between digits)
+            (p_web, f_u, v0, rw_pip * 0.82, rd_pip * 0.88),
             // Proximal shaft waist (visibly narrower than MCP & PIP knuckles)
             (p_px_mid, f_u, v0, rw_pip * cc_sh, rd_pip * cc_sh),
-            // PIP knuckle flare (exact Greiner 1991 male breadth + subtle dorsal bony crest)
-            (add(p_pip, scale(v0, 0.0006)), f_u, v0, rw_pip * cc_kn, rd_pip * 1.04),
+            // PIP knuckle flare (anatomical breadth + subtle dorsal bony crest)
+            (add(p_pip, scale(v0, 0.0005)), f_u, v0, rw_pip * cc_kn, rd_pip * 1.03),
             // Middle shaft waist (visibly narrower than PIP & DIP knuckles)
             (p_md_mid, f_u, v1, rw_dip * cc_sh, rd_dip * cc_sh),
-            // DIP knuckle flare (exact Greiner 1991 male breadth + subtle dorsal crest)
-            (add(p_dip, scale(v1, 0.0004)), f_u, v1, rw_dip * cc_kn, rd_dip * 1.02),
+            // DIP knuckle flare (anatomical breadth + subtle dorsal crest)
+            (add(p_dip, scale(v1, 0.0003)), f_u, v1, rw_dip * cc_kn, rd_dip * 1.01),
             // Distal nail-fold collar (recessed dorsally to seat proximal nail fold)
-            (add(p_nf, scale(v2, -0.0004)), f_u, v2, rw_dip * 0.90, rd_dip * 0.88),
+            (add(p_nf, scale(v2, -0.0004)), f_u, v2, rw_dip * 0.88, rd_dip * 0.86),
             // Distal fingertip pad (fuller volar pulp, tapered tip)
-            (p_pad, f_u, v2, rw_dip * 0.80, rd_dip * 0.78),
+            (p_pad, f_u, v2, rw_dip * 0.78, rd_dip * 0.76),
             // Rounded fingertip apex
             (p_tip, f_u, v2, rw_dip * 0.42, rd_dip * 0.40),
         ];

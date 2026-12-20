@@ -5583,6 +5583,77 @@ impl GpuModels {
         self.anim.borrow_mut().bones = bones;
     }
 
+    /// Captures the exact live world transforms, Vulkan skinning bone palettes, and active
+    /// FACS/grip morph weights evaluated during the most recent `build_draws` frame (capped at 64
+    /// visible model entities) for 0.0 px pose-synced semantic optical auditing.
+    pub fn snapshot_frame_poses(&self, world: &World) -> Json {
+        let a = self.anim.borrow();
+        let t = a.time;
+        let m16_json = |m: [f32; 16]| -> Json {
+            Json::Arr(m.iter().map(|&v| Json::from(f64::from(v))).collect())
+        };
+        let mut out = Vec::new();
+        for e in world.entities() {
+            if out.len() >= 64 { break; }
+            let Some(m_ref) = e.model.as_ref() else { continue };
+            if !e.shown() { continue; }
+            let world_mat = a
+                .interaction_poses
+                .get(&e.id)
+                .map(|(m, _)| *m)
+                .unwrap_or_else(|| e.model())
+                .to_cols_array();
+            let mut skin_mats = Vec::new();
+            if let Some(fs) = a.frame_skin(e.id) {
+                let first = fs.first as usize;
+                let count = fs.skel.as_skeleton().len();
+                if first + count <= a.bones.len() {
+                    skin_mats.reserve(count);
+                    for &bm in &a.bones[first..first + count] {
+                        skin_mats.push(m16_json(bm));
+                    }
+                }
+            }
+            let mut mw_fields: Vec<(&str, Json)> = Vec::new();
+            let mut mw_owned: Vec<(String, f32)> = Vec::new();
+            if let Some(ctrl) = a.facial.get(&e.id) {
+                let flap = a.lip_flaps.get(&e.id).copied().unwrap_or(0.0);
+                let au = ctrl.evaluate_au(t, flap);
+                let mw = specula_anim::facial::solve_morph_weights(&au);
+                for (i, &name) in specula_model::morph::FACS_MORPH_NAMES.iter().enumerate() {
+                    if mw[i] > 1e-4 {
+                        mw_owned.push((name.to_owned(), mw[i]));
+                    }
+                }
+            }
+            for c in &e.interactions {
+                if let crate::world::InteractionContract::Grip { hand, .. } = c {
+                    match hand {
+                        crate::world::HandSide::Left => mw_owned.push(("grip_pad_l".into(), 1.0)),
+                        crate::world::HandSide::Right => mw_owned.push(("grip_pad_r".into(), 1.0)),
+                    }
+                }
+            }
+            for (k, v) in &mw_owned {
+                mw_fields.push((k.as_str(), Json::from(f64::from(*v))));
+            }
+            out.push(Json::obj([
+                ("id", Json::from(e.id)),
+                ("name", Json::from(e.name.as_str())),
+                ("recipe", Json::from(m_ref.recipe.as_str())),
+                ("world_mat", m16_json(world_mat)),
+                ("bone_count", Json::from(skin_mats.len())),
+                ("skin_matrices", Json::Arr(skin_mats)),
+                ("morph_weights", Json::obj(mw_fields)),
+            ]));
+        }
+        Json::obj([
+            ("schema", Json::from("specula.pose_snapshot.v1")),
+            ("time_s", Json::from(t)),
+            ("entities", Json::Arr(out)),
+        ])
+    }
+
     /// Takes the GPU's pipeline variants (a finished background build) without a full sync.
     pub fn refresh_ready(&mut self, gpu: &mut Gpu) {
         self.ready = gpu.pipeline_variants();

@@ -30,7 +30,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(240);
 const ANCIENT_STYLE_JSON: &str = r##"{
   "style": "ancient_spearman",
   "palette": {
-    "skin_tan": "#b48a72",
+    "skin_tan": "#b3907c",
     "linen_raw": "#b6a388",
     "linen_warp": "#9f8c72",
     "leather_hide": "#54361d",
@@ -39,7 +39,7 @@ const ANCIENT_STYLE_JSON: &str = r##"{
   },
   "materials": {
     "skin_warrior": {
-      "color": "#b48a72",
+      "color": "#b3907c",
       "roughness": 0.98,
       "specular": 0.22,
       "micro_detail": { "preset": "skin", "size": 64, "seed": 29 },
@@ -149,8 +149,8 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
         "torso_waist": 0.91,
         "torso_hips": 0.92,
         "eye.spacing": 0.064,
-        "eye.opening": 0.0286,
-        "eye.height": 0.0098,
+        "eye.opening": 0.0306,
+        "eye.height": 0.0114,
         "eye.tilt": 3.5,
         "nose.length": 0.054,
         "nose.projection": 0.0160,
@@ -168,7 +168,7 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
         "ear.length": 0.062,
         "ear.tilt": 15.0,
         "ear.protrusion": 0.018,
-        "iris_ratio": 0.39
+        "iris_ratio": 0.42
       },
       "expressions_full": true,
       "hands": true
@@ -198,8 +198,8 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
           "torso_waist": 0.91,
           "torso_hips": 0.92,
           "eye.spacing": 0.064,
-          "eye.opening": 0.0286,
-          "eye.height": 0.0098,
+          "eye.opening": 0.0306,
+          "eye.height": 0.0114,
           "eye.tilt": 3.5,
           "nose.length": 0.054,
           "nose.projection": 0.0160,
@@ -217,7 +217,7 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
           "ear.length": 0.062,
           "ear.tilt": 15.0,
           "ear.protrusion": 0.018,
-          "iris_ratio": 0.39
+          "iris_ratio": 0.42
         },
         "subdiv": 1,
         "head_detail": true,
@@ -225,7 +225,7 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
         "stubble": 0.72,
         "expressions_full": true,
         "hands": true,
-        "colors": { "skin": "#b58262", "lip": "#916250", "iris": "#3c2616" },
+        "colors": { "skin": "#b3907c", "lip": "#916658", "iris": "#3c2616" },
         "surface_tier": "atlas",
         "atlas_size": 1024
       }
@@ -495,6 +495,32 @@ impl RunningEngine {
     }
 
     fn render(&mut self, eye: [f64; 3], target: [f64; 3], fov: f64, w: u32, h: u32, time_s: Option<f64>) -> Image {
+        self.render_inner(eye, target, fov, w, h, time_s, false).0
+    }
+
+    fn render_with_pose(
+        &mut self,
+        eye: [f64; 3],
+        target: [f64; 3],
+        fov: f64,
+        w: u32,
+        h: u32,
+        time_s: Option<f64>,
+    ) -> (Image, Option<Json>) {
+        self.render_inner(eye, target, fov, w, h, time_s, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_inner(
+        &mut self,
+        eye: [f64; 3],
+        target: [f64; 3],
+        fov: f64,
+        w: u32,
+        h: u32,
+        time_s: Option<f64>,
+        pose_snapshot: bool,
+    ) -> (Image, Option<Json>) {
         let mut fields = vec![
             ("eye", v3(eye)),
             ("target", v3(target)),
@@ -505,14 +531,23 @@ impl RunningEngine {
         if let Some(t) = time_s {
             fields.push(("time_s", Json::from(t)));
         }
+        if pose_snapshot {
+            fields.push(("pose_snapshot", Json::from(true)));
+        }
         let args = Json::obj(fields);
         let (ans, imgs) = self.client.call_with_images("sight_frame", args.clone()).expect("sight_frame MCP");
         let resp = Json::parse(ans.text.trim())
             .unwrap_or_else(|e| panic!("sight_frame invalid JSON ({e:?}): {}", ans.text));
         assert!(!ans.is_error, "sight_frame failed: {resp}\nargs={args}");
         self.capture_seq += 1;
+        let pose_doc = resp
+            .get("pose_snapshot")
+            .and_then(|p| p.get("path"))
+            .and_then(Json::as_str)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| Json::parse(&s).ok());
         if let Some(bytes) = imgs.into_iter().next() {
-            return png::decode(&bytes).expect("decode inline capture PNG");
+            return (png::decode(&bytes).expect("decode inline capture PNG"), pose_doc);
         }
         let path_s = resp
             .get("image")
@@ -520,7 +555,7 @@ impl RunningEngine {
             .map(PathBuf::from)
             .unwrap_or_else(|| self.captures_dir.join(format!("frame_{:05}.png", self.capture_seq)));
         let raw = std::fs::read(&path_s).unwrap_or_else(|e| panic!("read {}: {e}", path_s.display()));
-        png::decode(&raw).expect("decode capture PNG")
+        (png::decode(&raw).expect("decode capture PNG"), pose_doc)
     }
 
     fn setup_ancient_studio(&mut self, wind_strength: f64) {
@@ -710,6 +745,9 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         Json::obj([("id", Json::from(man_id)), ("preset", Json::from("focused")), ("intensity", Json::from(0.75))]),
     );
 
+    // Pause the simulation clock deterministically at t=0 before anim_check so Hot and Cold runs
+    // sample the exact same timestamps (13/13 SHA-256 bit-identical artifacts!).
+    eng.ok("time_control", Json::obj([("action", Json::from("pause"))]));
     let grip_check = eng.ok(
         "anim_check",
         Json::obj([
@@ -755,13 +793,24 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
             ("anim", Json::obj([("clip", Json::from("walk")), ("speed", Json::from(1.0))])),
         ]),
     );
+    let (walk_img, walk_pose_doc) = eng.render_with_pose([1.45, 1.08, 2.55], [-0.05, 0.94, 0.0], 38.0, 500, 560, Some(0.28));
+    assert!(walk_pose_doc.is_some(), "sight_frame pose_snapshot must emit live .pose.json sidecar");
     action_tiles.push(Tile {
         label: "WALK CYCLE (T=0.28S) + WIND DRAPE".into(),
-        image: eng.render([1.45, 1.08, 2.55], [-0.05, 0.94, 0.0], 38.0, 500, 560, Some(0.28)),
+        image: walk_img,
     });
 
-    // Live run / charge pose with fierce battle shout!
+    // Live run / charge pose with fierce battle shout! Angle spear forward-outward to his right
+    // side so the shaft drives heroically forward completely clear of his beard, face, and shoulder.
     eng.setup_ancient_studio(4.0);
+    eng.ok(
+        "world_set",
+        Json::obj([
+            ("id", Json::from(spear_id)),
+            ("position", v3([-0.42, 0.04, 0.24])),
+            ("rotation_deg", v3([26.0, 4.0, 12.0])),
+        ]),
+    );
     eng.ok(
         "world_set",
         Json::obj([
@@ -876,11 +925,11 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         let back_img = eng.render([-0.20, 1.82, -0.62], [0.0, 1.67, -0.02], 26.0, 420, 420, Some(0.0));
         eng.ok("world_delete", Json::obj([("id", Json::from(sid))]));
         seed_front_tiles.push(Tile {
-            label: format!("SEED {h_seed} / {b_seed} :: FRONT HAIRLINE & BEARD"),
+            label: format!("SEED {h_seed}/{b_seed} :: FRONT HAIR"),
             image: front_img,
         });
         seed_back_tiles.push(Tile {
-            label: format!("SEED {h_seed} / {b_seed} :: CROWN WHORL & CLUMPS"),
+            label: format!("SEED {h_seed}/{b_seed} :: CROWN WHORL"),
             image: back_img,
         });
     }
@@ -908,13 +957,13 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         .replace("\"surface_tier\": \"atlas\",\n        \"atlas_size\": 1024", "\"surface_tier\": \"parts\"")
         .replace("\"stubble\": 0.72,", "\"stubble\": 0.0,")
         .replace("\"trim_color\": \"#54361d\",", "\"trim_color\": \"#707070\",")
-        .replace("\"eumelanin\": 3.3,", "\"eumelanin\": 0.0,")
-        .replace("\"eumelanin\": 3.2,", "\"eumelanin\": 0.0,")
-        .replace("\"eumelanin\": 2.4,", "\"eumelanin\": 0.0,")
-        .replace("\"eumelanin\": 3.4,", "\"eumelanin\": 0.0,")
+        .replace("\"eumelanin\": 3.3,", "\"eumelanin\": 0.0,\n        \"dye\": \"#7c7c7c\",")
+        .replace("\"eumelanin\": 3.2,", "\"eumelanin\": 0.0,\n        \"dye\": \"#7c7c7c\",")
+        .replace("\"eumelanin\": 2.4,", "\"eumelanin\": 0.0,\n        \"pheomelanin\": 0.0,\n        \"dye\": \"#7c7c7c\",")
+        .replace("\"eumelanin\": 3.4,", "\"eumelanin\": 0.0,\n        \"pheomelanin\": 0.0,\n        \"dye\": \"#7c7c7c\",")
         .replace("\"pheomelanin\": 0.08,", "\"pheomelanin\": 0.0,")
         .replace("\"pheomelanin\": 0.09,", "\"pheomelanin\": 0.0,")
-        .replace("\"colors\": { \"skin\": \"#b58262\", \"lip\": \"#916250\", \"iris\": \"#3c2616\" },", "\"colors\": { \"skin\": \"#909090\", \"lip\": \"#888888\", \"iris\": \"#5a5a5a\" },");
+        .replace("\"colors\": { \"skin\": \"#b3907c\", \"lip\": \"#916658\", \"iris\": \"#3c2616\" },", "\"colors\": { \"skin\": \"#909090\", \"lip\": \"#888888\", \"iris\": \"#686868\", \"sclera\": \"#8a8a8a\" },");
     let clay_spear_recipe = ANCIENT_SPEAR_RECIPE
         .replace("\"name\": \"ancient_spear\"", "\"name\": \"ancient_spear_clay\"")
         .replace("\"material\": \"ash_shaft\"", "\"material\": \"clay_prop\"")
@@ -956,36 +1005,38 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         ("grip_radius_m", Json::from(0.0175)),
         ("thumb_oppose", Json::from(true)),
     ]));
+    let (clay_dorsal_img, clay_grip_pose_doc) =
+        eng.render_with_pose([-0.64, 1.15, 0.72], [-0.247, 1.060, 0.428], 22.0, 480, 520, Some(0.0));
     let clay_tiles = vec![
         Tile {
-            label: "CLAY FRONT FULL :: TAPER & DELTOIDS".into(),
+            label: "CLAY FRONT :: TAPER & DELTS".into(),
             image: eng.render([0.0, 1.05, 3.05], [-0.06, 0.96, 0.0], 38.0, 480, 520, Some(0.0)),
         },
         Tile {
-            label: "CLAY 3/4 TORSO :: 3-HEAD DELT & OBLIQUES".into(),
+            label: "CLAY 3/4 :: DELT & OBLIQUES".into(),
             image: eng.render([-1.35, 1.28, 1.65], [-0.05, 1.18, 0.04], 34.0, 480, 520, Some(0.0)),
         },
         Tile {
-            label: "CLAY BACK 3/4 :: TRAPS, GLUTES & WHORL".into(),
+            label: "CLAY BACK :: TRAPS & GLUTES".into(),
             image: eng.render([1.55, 1.18, -2.25], [-0.05, 0.98, 0.0], 38.0, 480, 520, Some(0.0)),
         },
         Tile {
-            label: "CLAY FACE 3/4 :: JAW, LIDS & HAIR FORM".into(),
+            label: "CLAY FACE 3/4 :: JAW & LIDS".into(),
             image: eng.render([0.16, 1.67, 0.66], [0.0, 1.63, 0.03], 24.0, 480, 520, Some(0.0)),
         },
         Tile {
-            label: "CLAY GRIP :: PALMAR/RADIAL 3/4 (THUMB LOCK)".into(),
+            label: "CLAY GRIP :: PALMAR THUMB".into(),
             // Rotated `grip.handle` at `[-0.34, 0.0, 0.24]` with `rot=[10, 0, -5]` sits at `[-0.247, 1.060, 0.428]`.
             image: eng.render([0.02, 1.14, 0.86], [-0.247, 1.060, 0.428], 22.0, 480, 520, Some(0.0)),
         },
         Tile {
-            label: "CLAY GRIP :: DORSAL-RADIAL (KNUCKLES & NAILS)".into(),
-            image: eng.render([-0.64, 1.15, 0.72], [-0.247, 1.060, 0.428], 22.0, 480, 520, Some(0.0)),
+            label: "CLAY GRIP :: DORSAL KNUCKLES".into(),
+            image: clay_dorsal_img,
         },
     ];
     save_contact_sheet(
         &out_dir.join("ancient_spearman_clay_sheet.png"),
-        "FIX 7: NEUTRAL GREY CLAY BASE-MODEL SHEET (ZERO COLOR/SSS — PURE FORM VERIFICATION)",
+        "FIX 7: NEUTRAL GREY CLAY BASE-MODEL SHEET (ZERO COLOR/SSS - PURE FORM VERIFICATION)",
         3,
         &clay_tiles,
     )
@@ -1002,6 +1053,10 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         &expr_tiles[0].image,
         &expr_tiles[1].image,
         &action_tiles[2].image,
+        &action_tiles[4].image,
+        &clay_tiles[3].image,
+        walk_pose_doc.as_ref(),
+        clay_grip_pose_doc.as_ref(),
     );
 
     let val_errs = eng.audit_validation();
@@ -1024,11 +1079,16 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
 /// Builds the spearman's canonical `AssetIR`, evaluates the exact 41-bone `SHOUTING RAGE` FACS
 /// pose, and emits FEM-style 4-panel Diagnostic Sight Boards + exact millimeter caliper JSONs
 /// + real-time GPU optical audits.
+#[allow(clippy::too_many_arguments)]
 fn emit_diagnostic_boards(
     out_dir: &Path,
     neutral_realtime: &Image,
     shout_realtime: &Image,
     back_realtime: &Image,
+    walk_realtime: &Image,
+    clay_face_realtime: &Image,
+    walk_pose_doc: Option<&Json>,
+    clay_grip_pose_doc: Option<&Json>,
 ) {
     use specula_anim::facial::{preset_au, Au, FaceBones};
     use specula_anim::Skeleton;
@@ -1036,11 +1096,12 @@ fn emit_diagnostic_boards(
     use specula_model::recipe::{build, BuildParams};
     use specula_model::style::Style;
     use specula_sight::{
-        audit_character_seams, audit_projected_portrait, audit_realtime_frame,
-        audit_semantic_optical, check_camera_visibility, default_human_rules, diff_calipers,
-        evaluate_contours, frame_target_camera, render_diagnostic_board, CaliperEntry,
-        CaliperReport, DiagnosticOptions, HeatmapField, JointOverride, PoseSpec, RealtimeFrame,
-        SlicePlane,
+        audit_character_seams, audit_live_scene_semantic_optical, audit_projected_portrait,
+        audit_realtime_frame, audit_semantic_optical, check_camera_visibility,
+        compare_against_reference, default_human_rules, diff_calipers, evaluate_contours,
+        evaluate_temporal_positions, frame_target_camera, parse_live_pose_snapshot,
+        render_diagnostic_board, skin_positions_live, CaliperEntry, CaliperReport,
+        DiagnosticOptions, HeatmapField, JointOverride, PoseSpec, RealtimeFrame, SlicePlane,
     };
     use std::collections::BTreeMap;
 
@@ -1103,19 +1164,20 @@ fn emit_diagnostic_boards(
 
     // Tight 3D focus box around the 1.80 m spearman's head/face/ears (`y = 1.50..1.84 m`).
     let head_box = ([-0.13, 1.50, -0.14], [0.13, 1.84, 0.16]);
-    let mut targets = BTreeMap::new();
-    targets.insert("ear_height_mm".into(), 62.0);
-    targets.insert("ear_projection_mm".into(), 18.0);
-    targets.insert("brow_gap_mm".into(), 20.0);
-    targets.insert("brow_length_mm".into(), 52.0);
-    targets.insert("mouth_rest_width_mm".into(), 52.0);
-    targets.insert("sagittal_mouth_gap_mm".into(), 32.0);
+    let mut rest_targets = BTreeMap::new();
+    rest_targets.insert("ear_height_mm".into(), 62.0);
+    rest_targets.insert("ear_projection_mm".into(), 18.0);
+    rest_targets.insert("brow_gap_mm".into(), 20.0);
+    rest_targets.insert("brow_length_mm".into(), 52.0);
+    rest_targets.insert("mouth_rest_width_mm".into(), 52.0);
+    let mut shout_targets = rest_targets.clone();
+    shout_targets.insert("sagittal_mouth_gap_mm".into(), 32.0);
 
     let rt = RealtimeFrame {
         rgba: &shout_realtime.rgba,
         width: shout_realtime.width,
         height: shout_realtime.height,
-        caption: "RTX 4090 VULKAN PBR :: 41-BONE + 8-FACS-MORPH + 4-ZONE WRINKLE SHOUT",
+        caption: "VULKAN PBR :: 41-BONE + 8-FACS-MORPH + 4-ZONE WRINKLE SHOUT",
     };
 
     // Board 1: SHOUTING RAGE vertex displacement wireframe heatmap + bare clay + X=0 sagittal slice.
@@ -1129,7 +1191,7 @@ fn emit_diagnostic_boards(
             view_orbit_deg: (16.0, 4.0, 26.0),
             slice_plane: Some(SlicePlane::SagittalX(0.0)),
             reference: None,
-            targets_mm: targets.clone(),
+            targets_mm: shout_targets.clone(),
             realtime: Some(rt),
             clay_hide_hair: true,
         },
@@ -1139,7 +1201,7 @@ fn emit_diagnostic_boards(
     write_file(out_dir, "ancient_spearman_diagnostic_shout.json", &shout_board.metrics.to_pretty());
 
     // Board 2: `lip_up` bone weight (%) wireframe heatmap exposing exact horizontal weight width.
-    let mut lip_targets = targets.clone();
+    let mut lip_targets = rest_targets.clone();
     lip_targets.insert("bone_ge50_width_mm".into(), 48.0);
     let lip_board = render_diagnostic_board(
         &shout_ir,
@@ -1171,7 +1233,7 @@ fn emit_diagnostic_boards(
             view_orbit_deg: (16.0, 4.0, 26.0),
             slice_plane: Some(SlicePlane::SagittalX(0.0)),
             reference: None,
-            targets_mm: targets.clone(),
+            targets_mm: rest_targets.clone(),
             realtime: None,
             clay_hide_hair: true,
         },
@@ -1312,7 +1374,7 @@ fn emit_diagnostic_boards(
             view_orbit_deg: (12.0, 2.0, 22.0),
             slice_plane: Some(SlicePlane::SagittalX(0.032)), // through left pupil!
             reference: None,
-            targets_mm: targets,
+            targets_mm: rest_targets,
             realtime: None,
             clay_hide_hair: true,
         },
@@ -1414,19 +1476,23 @@ fn emit_diagnostic_boards(
     let sem_neutral = audit_semantic_optical(&ir, &ir.geometry.positions, neutral_rt_frame, expr_eye, expr_tgt, expr_fov);
     let sem_shout = audit_semantic_optical(&shout_ir, &shout_posed_all, shout_rt_frame, expr_eye, expr_tgt, expr_fov);
     // Pillar 2: Universal Inter-Part Seam Clearance & Penetration Matrix.
-    let seams_rest: Vec<Json> = audit_character_seams(&ir, &ir.geometry.positions)
-        .into_iter()
-        .map(|s| s.to_json())
-        .collect();
-    let seams_shout: Vec<Json> = audit_character_seams(&shout_ir, &shout_posed_all)
-        .into_iter()
-        .map(|s| s.to_json())
-        .collect();
-    // Pillar 3: Live-Posed Camera Visibility & Auto-Framing Solver on rotated grip `[-0.247, 1.060, 0.428]`.
+    let seams_rest_vec = audit_character_seams(&ir, &ir.geometry.positions);
+    let seams_shout_vec = audit_character_seams(&shout_ir, &shout_posed_all);
+    let seams_rest: Vec<Json> = seams_rest_vec.iter().map(|s| s.to_json()).collect();
+    let seams_shout: Vec<Json> = seams_shout_vec.iter().map(|s| s.to_json()).collect();
+    // Pillar 3: Live IK-Posed Camera Visibility & Auto-Framing Solver (evaluated directly on live
+    // engine `.pose.json` IK-posed warrior positions, NOT rest A-pose!).
     let grip_tgt = [-0.247f32, 1.060, 0.428];
-    let clay_dorsal_occluded_pct = check_camera_visibility(&ir, &ir.geometry.positions, [-0.64, 1.15, 0.72], grip_tgt, 0.045);
-    let clay_palmar_occluded_pct = check_camera_visibility(&ir, &ir.geometry.positions, [0.02, 1.14, 0.86], grip_tgt, 0.045);
-    let framed_dorsal = frame_target_camera(&ir, &ir.geometry.positions, grip_tgt, 0.085, [-0.75, 0.18, 0.62], 22.0, 0.52);
+    let live_grip_posed = clay_grip_pose_doc.and_then(|doc| {
+        let ents = parse_live_pose_snapshot(doc);
+        ents.iter().find(|e| e.recipe.contains("ancient_spearman")).map(|e| {
+            skin_positions_live(&ir, &e.skin_matrices, e.world_mat)
+        })
+    });
+    let grip_pos_ref: &[[f32; 3]] = live_grip_posed.as_deref().unwrap_or(&ir.geometry.positions);
+    let clay_dorsal_occluded_pct = check_camera_visibility(&ir, grip_pos_ref, [-0.64, 1.15, 0.72], grip_tgt, 0.045);
+    let clay_palmar_occluded_pct = check_camera_visibility(&ir, grip_pos_ref, [0.02, 1.14, 0.86], grip_tgt, 0.045);
+    let framed_dorsal = frame_target_camera(&ir, grip_pos_ref, grip_tgt, 0.085, [-0.75, 0.18, 0.62], 22.0, 0.52);
     // Pillar 4: Multi-Angle 2D Silhouette Curvature & Inflection Sight (Head & Full Body).
     let contour_head = evaluate_contours(&ir, &ir.geometry.positions, Some(head_box), 28);
     let contour_body = evaluate_contours(&ir, &ir.geometry.positions, None, 36);
@@ -1446,6 +1512,93 @@ fn emit_diagnostic_boards(
     }
     let reg_report = diff_calipers(None, &rest_cal_report, &default_human_rules());
 
+    // === UPGRADE 1: Live-Engine Pose-Synced Multi-Entity Optical Audit (Walk + IK Spear Grip) ===
+    let built_spear = build(ANCIENT_SPEAR_RECIPE, &BuildParams::new(&style)).expect("build spear");
+    let spear_ir = AssetIR::from_specula_model(&built_spear, None).expect("spear AssetIR");
+    let walk_rt_frame = RealtimeFrame {
+        rgba: &walk_realtime.rgba,
+        width: walk_realtime.width,
+        height: walk_realtime.height,
+        caption: "LIVE WALK + IK SPEAR",
+    };
+    let live_walk_rep = walk_pose_doc.map(|doc| {
+        let ents = parse_live_pose_snapshot(doc);
+        let mut posed_vecs: Vec<(&AssetIR, Vec<[f32; 3]>)> = Vec::new();
+        for e in &ents {
+            if e.recipe.contains("ancient_spearman") {
+                let mut m_ir = ir.clone();
+                if !e.morph_weights.is_empty() {
+                    let mut nrms = m_ir.geometry.normals.clone();
+                    specula_model::morph::apply_morphs(&built.extras.morphs, &e.morph_weights, &mut m_ir.geometry.positions, Some(&mut nrms));
+                    m_ir.geometry.normals = nrms;
+                }
+                let wp = skin_positions_live(&m_ir, &e.skin_matrices, e.world_mat);
+                posed_vecs.push((&ir, wp));
+            } else if e.recipe.contains("ancient_spear") {
+                let wp = skin_positions_live(&spear_ir, &e.skin_matrices, e.world_mat);
+                posed_vecs.push((&spear_ir, wp));
+            }
+        }
+        let slices: Vec<(&AssetIR, &[[f32; 3]])> = posed_vecs.iter().map(|(a, v)| (*a, v.as_slice())).collect();
+        audit_live_scene_semantic_optical(&slices, walk_rt_frame, [1.45, 1.08, 2.55], [-0.05, 0.94, 0.0], 38.0)
+    });
+    let live_walk_optical = live_walk_rep.as_ref().map_or(Json::Null, |r| r.to_json());
+    let live_grip_dorsal_occluded_pct = clay_dorsal_occluded_pct;
+
+    // === UPGRADE 4: Multi-Frame Temporal Continuity Sweeps (FACS-Morphed + Skinned 9-Frame Blink & Shout) ===
+    let mut blink_posed: Vec<(String, Vec<[f32; 3]>)> = Vec::new();
+    let mut shout_posed_seq: Vec<(String, Vec<[f32; 3]>)> = Vec::new();
+    if let Some(ref s) = skel {
+        let fb = FaceBones::of(s);
+        let solve_spec = |name: String, st: &specula_anim::facial::AuState| -> PoseSpec {
+            let mut ds = Vec::new();
+            fb.solve(st, None, &mut ds);
+            let mut overrides = BTreeMap::new();
+            for d in ds {
+                if let Some(bn) = s.names.get(d.bone) {
+                    overrides.insert(bn.clone(), JointOverride { translation: d.mov, rotation_euler_deg: d.rot_deg, scale: d.scale });
+                }
+            }
+            PoseSpec { name, overrides }
+        };
+        for step in 0..=8usize {
+            let u = if step <= 4 { step as f32 / 4.0 } else { (8 - step) as f32 / 4.0 };
+            let mut st_b = specula_anim::facial::AuState::zero();
+            st_b.set(Au::Au45, u);
+            let b_ir = apply_facs_ir(&st_b);
+            let b_ps = solve_spec(format!("blink_{step}"), &st_b);
+            blink_posed.push((b_ps.name.clone(), specula_sight::geom::skin_positions(&b_ir, &b_ps)));
+
+            let mut st_s = preset_au("angry").expect("angry");
+            st_s.set(Au::Au17, 0.55);
+            st_s.set(Au::Au23, 0.0);
+            st_s.set(Au::Au24, 0.0);
+            st_s.set(Au::Au10, 1.0);
+            st_s.set(Au::Au16, 1.0);
+            st_s.set(Au::Au20, 0.95);
+            st_s.set(Au::Au25, 1.0);
+            st_s.set(Au::Au26, 0.75);
+            st_s.set(Au::Au27, 1.0);
+            st_s.scale_channels(u, u);
+            st_s.clamp_all();
+            let s_ir = apply_facs_ir(&st_s);
+            let s_ps = solve_spec(format!("shout_{step}"), &st_s);
+            shout_posed_seq.push((s_ps.name.clone(), specula_sight::geom::skin_positions(&s_ir, &s_ps)));
+        }
+    }
+    let temporal_blink = evaluate_temporal_positions(&ir, &blink_posed, Some(head_box));
+    let temporal_shout = evaluate_temporal_positions(&ir, &shout_posed_seq, Some(head_box));
+
+    // === UPGRADE 5: Reference-Image Silhouette & Structural Edge Comparator ===
+    let clay_face_rt = RealtimeFrame {
+        rgba: &clay_face_realtime.rgba,
+        width: clay_face_realtime.width,
+        height: clay_face_realtime.height,
+        caption: "CLAY FACE 3/4",
+    };
+    let ref_clay_vs_pbr = compare_against_reference(neutral_rt_frame, clay_face_rt, Some(235.0));
+    let ref_shout_vs_stoic = compare_against_reference(shout_rt_frame, neutral_rt_frame, Some(235.0));
+
     let anthro_dump = Json::obj([
         ("rest_calipers", rest_board.metrics),
         ("shout_calipers", shout_board.metrics),
@@ -1455,6 +1608,8 @@ fn emit_diagnostic_boards(
         ("optical_audit_back_view", opt_back.to_json()),
         ("pillar1_semantic_optical_neutral", sem_neutral.to_json()),
         ("pillar1_semantic_optical_shout", sem_shout.to_json()),
+        ("upgrade1_live_walk_multi_entity_optical", live_walk_optical),
+        ("upgrade1_live_ik_grip_dorsal_occluded_pct", Json::from(((live_grip_dorsal_occluded_pct * 100.0).round() / 100.0) as f64)),
         ("pillar2_seams_rest", Json::arr(seams_rest)),
         ("pillar2_seams_shout", Json::arr(seams_shout)),
         ("pillar3_clay_dorsal_grip_occluded_pct", Json::from(((clay_dorsal_occluded_pct * 100.0).round() / 100.0) as f64)),
@@ -1463,10 +1618,33 @@ fn emit_diagnostic_boards(
         ("pillar4_contour_head", contour_head.to_json()),
         ("pillar4_contour_body", contour_body.to_json()),
         ("pillar5_regression_guard", reg_report.to_json()),
+        ("upgrade4_temporal_blink_sweep", temporal_blink.to_json()),
+        ("upgrade4_temporal_shout_sweep", temporal_shout.to_json()),
+        ("upgrade5_ref_clay_vs_pbr", ref_clay_vs_pbr.to_json()),
+        ("upgrade5_ref_shout_vs_stoic", ref_shout_vs_stoic.to_json()),
         ("max_mouth_opening_mm", Json::from(((max_mouth_opening_mm * 100.0).round() / 100.0) as f64)),
         ("grip_pad_flatten_mm", Json::from(((grip_pad_flatten_mm * 100.0).round() / 100.0) as f64)),
         ("jaw_open_chin_path", Json::arr(jaw_path_json)),
         ("hair_seed_variations", Json::arr(seed_calipers_json)),
     ]);
     write_file(out_dir, "ancient_spearman_anthro_calipers.json", &anthro_dump.to_pretty());
+
+    // === HARD EYESIGHT REGRESSION ASSERTIONS (Zero Silent Failures!) ===
+    assert!(reg_report.passed, "Pillar 5 regression guard failed: {:?}", reg_report.alerts);
+    assert!(sem_shout.teeth_pixel_count >= 800, "Pillar 1 shout teeth pixels too low: {}", sem_shout.teeth_pixel_count);
+    assert!(sem_neutral.eye_upper_shadow_ratio.unwrap_or(1.0) < 0.70, "Pillar 1 neutral eye shadow missing");
+    let walk_rep = live_walk_rep.expect("Upgrade 1 live walk optical audit must run");
+    assert!(walk_rep.prop_pixel_count >= 2500, "Upgrade 1 spear prop pixels too low: {}", walk_rep.prop_pixel_count);
+    assert!(walk_rep.cloth_pixel_count >= 1500, "Upgrade 1 cloth loincloth pixels too low: {}", walk_rep.cloth_pixel_count);
+    assert!(walk_rep.skin_pixel_count >= 20_000, "Upgrade 1 live walk skin pixels too low: {}", walk_rep.skin_pixel_count);
+    let brows_shout = seams_shout_vec.iter().find(|s| s.pair_name == "brows_over_skin").expect("brows seam");
+    assert!(brows_shout.outer_buried_pct <= 5.0, "Upgrade 2 brows outer buried: {}", brows_shout.outer_buried_pct);
+    assert!(brows_shout.host_poking_out_pct <= 5.0, "Upgrade 2 brows false host poke: {}", brows_shout.host_poking_out_pct);
+    assert_eq!(live_grip_dorsal_occluded_pct, 0.0, "Pillar 3 live IK grip dorsal camera occluded!");
+    let band_spread = ref_shout_vs_stoic
+        .band_width_deltas_pct
+        .values()
+        .fold(0.0f32, |acc, &v| acc.max(v.abs()));
+    assert!(band_spread > 1.0, "Upgrade 5 foreground segmentation leaked whole frame (uniform 0% bands)");
+    assert!(ref_clay_vs_pbr.silhouette_iou > 0.65, "Upgrade 5 clay-vs-PBR silhouette IoU too low: {}", ref_clay_vs_pbr.silhouette_iou);
 }

@@ -107,6 +107,29 @@ impl CapsuleCollider {
                 (l * 0.65).clamp(0.085, 0.145),
             ));
         }
+        // Tapered anatomical thigh capsules (`thigh_l`, `thigh_r`) so hanging loincloths, skirts,
+        // tunics, and cloaks physically deflect over swinging legs during walk and run cycles.
+        for name in ["thigh_l", "thigh_r"] {
+            if let Some(th) = skel.find(name) {
+                let d = skel.inverse_bind[th].apply_point(skel.tails[th]);
+                let l = math3::length(math3::sub(skel.tails[th], skel.heads[th])).max(0.15);
+                let p_prox_a = math3::scale(d, 0.06);
+                let p_prox_b = math3::scale(d, 0.52);
+                let p_dist_b = math3::scale(d, 0.90);
+                out.push(CapsuleCollider::new(
+                    Some(th),
+                    p_prox_a,
+                    p_prox_b,
+                    (l * 0.195).clamp(0.062, 0.090),
+                ));
+                out.push(CapsuleCollider::new(
+                    Some(th),
+                    p_prox_b,
+                    p_dist_b,
+                    (l * 0.152).clamp(0.048, 0.072),
+                ));
+            }
+        }
         out
     }
 

@@ -106,34 +106,30 @@ pub(in super::super) fn apply_back_detail_shape(
         let c7 = gauss2(ax, y, 0.0, y_neck - 0.022 * s, 0.011 * s, 0.012 * s);
         d += 0.0028 * s * c7;
 
-        // 2. Full Trapezius Diamond: mid-trapezius belly between scapulae + crisp lower-trapezius
-        //    V-apex descending smoothly to T12 (`y_chest - 0.095 * s`) with flanking fascial border.
+        // 2. Organic Trapezius Plane: smooth mid-to-lower trapezius fullness tapering gently to
+        //    T12 without any artificial carved border groove around the trapezius perimeter.
         let trap_lo = y_chest - 0.105 * s;
-        let trap_hi = y_sh + 0.025 * s;
-        if y >= trap_lo - 0.03 * s && y <= trap_hi + 0.02 * s {
+        let trap_hi = y_sh + 0.035 * s;
+        if y >= trap_lo - 0.04 * s && y <= trap_hi + 0.04 * s {
             let ty = ((y - trap_lo) / (trap_hi - trap_lo).max(0.08 * s)).clamp(0.0, 1.0);
-            // Diamond half-width narrows cleanly to a V point at T12 (`0.016 m -> 0.088 m`).
-            let v_hw = (0.016 + 0.072 * ty) * s;
-            let inside_v = (1.0 - smoothstep_f64(v_hw - 0.014 * s, v_hw + 0.014 * s, ax))
-                * smoothstep_f64(0.009 * s, 0.026 * s, ax)
-                * smoothstep_f64(trap_lo - 0.015 * s, trap_lo + 0.030 * s, y)
-                * (1.0 - smoothstep_f64(trap_hi - 0.020 * s, trap_hi + 0.015 * s, y));
-            let v_border = gauss(ax, v_hw + 0.008 * s, 0.011 * s)
-                * smoothstep_f64(trap_lo, trap_lo + 0.03 * s, y)
-                * (1.0 - smoothstep_f64(y_chest + 0.03 * s, trap_hi, y));
-            d += (0.0044 * inside_v - 0.0028 * v_border) * s;
+            let v_hw = (0.022 + 0.074 * ty) * s;
+            let inside_v = (1.0 - smoothstep_f64(v_hw - 0.024 * s, v_hw + 0.034 * s, ax))
+                * smoothstep_f64(0.010 * s, 0.030 * s, ax)
+                * smoothstep_f64(trap_lo - 0.030 * s, trap_lo + 0.045 * s, y)
+                * (1.0 - smoothstep_f64(trap_hi - 0.035 * s, trap_hi + 0.030 * s, y));
+            d += 0.0036 * s * inside_v;
         }
 
-        // 3. Diagonal Scapular Spine ridge -> acromion + Infraspinatus cushion + Teres Major
-        //    lateral shoulder-blade wedge + crisp medial scapular border groove.
+        // 3. Soft Diagonal Scapular Spine -> acromion + Infraspinatus cushion + Teres Major
+        //    lateral shoulder-blade wedge (organic muscular blending, zero stencil trenches).
         let sc_t = ((ax - 0.055 * s) / (half_sh * 0.88 - 0.055 * s).max(0.05 * s)).clamp(0.0, 1.0);
         let sc_spine_y = (y_chest + 0.048 * s) + 0.036 * s * sc_t;
-        let sc_span = smoothstep_f64(0.048 * s, 0.072 * s, ax) * (1.0 - smoothstep_f64(half_sh * 0.82, half_sh * 0.96, ax));
-        let sc_spine = gauss(y, sc_spine_y, 0.012 * s) * sc_span;
-        let infraspin = gauss2(ax, y, 0.102 * s, y_chest + 0.018 * s, 0.032 * s, 0.034 * s);
-        let teres_maj = gauss2(ax, y, half_sh * 0.78, y_chest - 0.012 * s, 0.028 * s, 0.028 * s);
-        let sc_medial_groove = gauss2(ax, y, 0.052 * s, y_chest + 0.024 * s, 0.012 * s, 0.044 * s);
-        d += (0.0042 * sc_spine + 0.0048 * infraspin + 0.0052 * teres_maj - 0.0034 * sc_medial_groove) * s;
+        let sc_span = smoothstep_f64(0.048 * s, 0.078 * s, ax) * (1.0 - smoothstep_f64(half_sh * 0.80, half_sh * 0.96, ax));
+        let sc_spine = gauss(y, sc_spine_y, 0.018 * s) * sc_span;
+        let infraspin = gauss2(ax, y, 0.102 * s, y_chest + 0.018 * s, 0.038 * s, 0.038 * s);
+        let teres_maj = gauss2(ax, y, half_sh * 0.78, y_chest - 0.012 * s, 0.032 * s, 0.032 * s);
+        let sc_medial_groove = gauss2(ax, y, 0.054 * s, y_chest + 0.024 * s, 0.022 * s, 0.048 * s);
+        d += (0.0030 * sc_spine + 0.0042 * infraspin + 0.0046 * teres_maj - 0.0014 * sc_medial_groove) * s;
 
         // 4. Crisp dorsal spinal furrow (C7-L5), twin lumbar erector spinae ("Christmas tree"
         //    columns), and sacral dimples of Venus (PSIS hollows) framing the sacral triangle.

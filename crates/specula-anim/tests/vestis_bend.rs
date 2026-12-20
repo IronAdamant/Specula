@@ -49,6 +49,7 @@ fn human_garments_preserve_watertight_bend_volume_and_zero_masked_skin_pokethrou
         ("pauldron", "metal"),
         ("belt", "leather"),
         ("cloak", "cloth"),
+        ("loincloth", "cloth"),
     ];
 
     for (label, sex, stature, build_sd, style_mode) in profiles {

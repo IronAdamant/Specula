@@ -107,13 +107,16 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
 
     // ---- SUPERIOR TRAPEZIUS NECK-TO-SHOULDER SLOPE (Fix 3, visible front & back) ----
     // Sweeps continuously from the mid-neck sides down to the acromion in a strong convex athletic
-    // trapezius slope (~26-30 deg), eliminating the flat coat-hanger shoulder silhouette.
-    if top_up > 1e-4 && y >= y_sh - 0.015 * s && y <= y_neck + 0.075 * s {
+    // trapezius slope (~26-30 deg) with a C1 vertical fade (eliminating any horizontal shelf line
+    // across the upper back while preserving the athletic neck-to-shoulder silhouette).
+    if top_up > 1e-4 && y >= y_sh - 0.055 * s && y <= y_neck + 0.085 * s {
+        let trap_y = smoothstep_f64(y_sh - 0.055 * s, y_sh + 0.020 * s, y)
+            * (1.0 - smoothstep_f64(y_neck + 0.035 * s, y_neck + 0.085 * s, y));
         let trap_x = smoothstep_f64(0.026 * s, 0.058 * s, x)
             * (1.0 - smoothstep_f64(half_sh * 0.56, half_sh * 0.96, x));
         let trap_t = ((x - 0.038 * s) / (half_sh * 0.84).max(0.06 * s)).clamp(0.0, 1.0);
         let trap_rise = (1.0 - trap_t) * (1.0 - 0.28 * trap_t);
-        d += 0.0165 * s * trap_x * trap_rise * top_up;
+        d += 0.0155 * s * trap_x * trap_y * trap_rise * top_up;
     }
 
     // ---- ANTERIOR TORSO (Sheet 03) ----
@@ -136,25 +139,42 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
         ant -= 0.0046 * s * gauss2(x, y, 0.0, y_neck - 0.048 * trunk_h, 0.018 * s, 0.015 * s);
         ant -= 0.0026 * s * gauss2(x, y, half_sh * 0.66, clav_y - 0.020 * s, 0.028 * s, 0.014 * s);
 
-        // Pectoralis major (Sheet 03): broad, flat-planed sweeping chest fan whose lower border
-        // sits cleanly at the 5th rib and sweeps upward-outward into the anterior axillary fold
-        // (avoids boxy inflated-pillow look).
-        let pec_lo = y_chest - 0.042 * s + 0.036 * s * smoothstep_f64(half_sh * 0.42, half_sh * 0.92, x);
+        // Pectoralis major (Sheet 03): curved sweeping anatomical chest fan (NEVER a Cartesian
+        // rectangle!). The lower border arches smoothly UP toward the sternum (rounded
+        // inferomedial corner over the xiphoid), dips fullest across the lower-mid chest, and
+        // sweeps diagonally UP-AND-OUTWARD into the rounded anterior axillary fold inserting into
+        // the humerus beneath the anterior deltoid.
+        let px = (x / half_sh.max(0.14 * s)).clamp(0.0, 1.35);
+        let sternal_arch = 1.0 - smoothstep_f64(0.04, 0.34, px);
+        let axilla_sweep = smoothstep_f64(0.42, 0.98, px);
+        let pec_lo = y_chest - 0.044 * s
+            + 0.026 * s * sternal_arch * sternal_arch
+            + 0.064 * s * axilla_sweep;
         let pec_hi = clav_y - 0.012 * s;
-        let pec_x = smoothstep_f64(0.012 * s, 0.038 * s, x) * (1.0 - smoothstep_f64(half_sh * 0.78, half_sh * 0.98, x));
-        let pec_y = smoothstep_f64(pec_lo - 0.016 * s, pec_lo + 0.024 * s, y)
-            * (1.0 - smoothstep_f64(pec_hi - 0.026 * s, pec_hi + 0.014 * s, y));
-        let pec_plane = 0.76 + 0.26 * gauss(y, pec_lo + 0.030 * s, 0.034 * s);
-        ant += 0.0056 * s * pec_x * pec_y * pec_plane;
-        // Soft natural inferior pectoral border, sternal cleft & deltopectoral separation.
-        ant -= 0.0025 * s * gauss(y, pec_lo - 0.009 * s, 0.011 * s) * pec_x;
-        ant -= 0.0032 * s * gauss(x, 0.0, 0.013 * s)
-            * smoothstep_f64(pec_lo - 0.012 * s, pec_lo + 0.016 * s, y)
-            * (1.0 - smoothstep_f64(pec_hi - 0.012 * s, pec_hi + 0.012 * s, y));
-        let dp_x = half_sh * 0.82 + 0.022 * s * ((y - pec_lo) / (pec_hi - pec_lo).max(0.04 * s));
-        ant -= 0.0024 * s * gauss(x, dp_x, 0.014 * s)
-            * smoothstep_f64(pec_lo, pec_lo + 0.03 * s, y)
-            * (1.0 - smoothstep_f64(clav_y - 0.01 * s, clav_y + 0.02 * s, y));
+        let pec_h = (pec_hi - pec_lo).max(0.036 * s);
+        let pec_v = (y - pec_lo) / pec_h;
+        // Smooth organic fan envelope: broad across sternocostal chest, tapering naturally into
+        // the anterior axillary tendon toward `px -> 1.0` with zero sharp 90° corners.
+        let pec_u = smoothstep_f64(0.05, 0.25, px) * (1.0 - smoothstep_f64(0.76, 1.04, px));
+        let pec_band = smoothstep_f64(-0.18, 0.34, pec_v) * (1.0 - smoothstep_f64(0.62, 1.14, pec_v));
+        // Broad convex sternocostal belly fullness (Sheet 03 side profile: smooth 3.5 cm chest
+        // protrusion tapering gracefully toward clavicle, sternum, and anterior axillary tendon).
+        let pec_belly = 0.62
+            + 0.48 * gauss(pec_v, 0.34, 0.34) * (0.65 + 0.35 * gauss(px, 0.44, 0.30));
+        ant += 0.0072 * s * pec_u * pec_band * pec_belly;
+        // Soft curved inferior pectoral shadow following `pec_lo(x)` only across the mid-outer
+        // belly (fades smoothly to zero at both sternum and armpit — zero stamped horizontal bar).
+        let sulcus_u = smoothstep_f64(0.18, 0.36, px) * (1.0 - smoothstep_f64(0.66, 0.88, px));
+        ant -= 0.0022 * s * gauss(y, pec_lo - 0.009 * s, 0.012 * s) * sulcus_u;
+        // Gentle rounded sternal valley between left and right pectoral heads.
+        ant -= 0.0028 * s * gauss(x, 0.0, 0.015 * s)
+            * smoothstep_f64(pec_lo - 0.014 * s, pec_lo + 0.022 * s, y)
+            * (1.0 - smoothstep_f64(pec_hi - 0.014 * s, pec_hi + 0.016 * s, y));
+        // Continuous oblique deltopectoral separation flowing smoothly into anterior deltoid.
+        let dp_x = half_sh * (0.76 + 0.14 * pec_v.clamp(0.0, 1.0));
+        ant -= 0.0021 * s * gauss(x, dp_x, 0.016 * s)
+            * smoothstep_f64(pec_lo, pec_lo + 0.032 * s, y)
+            * (1.0 - smoothstep_f64(clav_y - 0.010 * s, clav_y + 0.022 * s, y));
 
         // Rectus abdominis: lean, organic 20-year-old athletic tone (refined subtle pads rather than
         // deep comic-book bricks).
@@ -229,16 +249,16 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
             * (1.0 - smoothstep_f64(y_chest - 0.02 * s, y_chest + 0.05 * s, y));
         post += 0.0050 * s * gauss(x, 0.038 * s, 0.022 * s) * erector_env;
 
-        // Upper trapezius shelf (neck base -> acromion) + mid/lower trapezius diamond.
+        // Upper trapezius shelf (neck base -> acromion) blending organically into mid-back & scapulae.
         let trap_t = ((x - 0.018 * s) / (half_sh * 0.90).max(0.06 * s)).clamp(0.0, 1.0);
-        let trap_y = (y_neck - 0.006 * s) - trap_t * (y_neck - y_sh + 0.008 * s);
-        post += 0.0088 * s * gauss(y, trap_y, 0.038 * s)
-            * smoothstep_f64(0.008 * s, 0.032 * s, x)
-            * (1.0 - smoothstep_f64(half_sh * 0.76, half_sh * 1.00, x));
+        let trap_y = (y_neck - 0.008 * s) - trap_t * (y_neck - y_sh + 0.010 * s);
+        post += 0.0068 * s * gauss(y, trap_y, 0.052 * s)
+            * smoothstep_f64(0.008 * s, 0.034 * s, x)
+            * (1.0 - smoothstep_f64(half_sh * 0.74, half_sh * 1.00, x));
 
-        // Scapular spine & infraspinatus ridge (Sheet 03: scapular span 18.5 cm, height 15 cm).
-        post += 0.0048 * s * gauss2(x, y, 0.095 * s, y_chest + 0.045 * s, 0.038 * s, 0.046 * s);
-        post -= 0.0030 * s * gauss2(x, y, 0.050 * s, y_chest + 0.035 * s, 0.018 * s, 0.040 * s);
+        // Scapular spine & infraspinatus plane (smooth anatomical contour, no sharp medial trench).
+        post += 0.0044 * s * gauss2(x, y, 0.095 * s, y_chest + 0.045 * s, 0.044 * s, 0.050 * s);
+        post -= 0.0014 * s * gauss2(x, y, 0.052 * s, y_chest + 0.035 * s, 0.024 * s, 0.046 * s);
 
         // Latissimus dorsi V-taper flare (Sheet 03: lat breadth 31 cm, posterior axillary fold).
         let lat_x = 0.115 * s + 0.045 * s * smoothstep_f64(y_waist, y_chest + 0.02 * s, y);

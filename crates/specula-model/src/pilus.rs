@@ -51,7 +51,9 @@ pub const DEFAULT_CARD_TEXTURE_SIZE: u32 = 256;
 pub const MAX_HAIR_CHAIN_BONES: usize = 24;
 
 /// Strict per-LOD triangle ceilings for human scalp & facial hair styles (`LOD0..LOD3`).
-pub const HUMAN_LOD_TRIS: [usize; 4] = [4_800, 1_800, 650, 220];
+/// LOD0 accommodates multi-tiered individualised alpha-feathered lock cards (250–350 cards
+/// over a slim root-occlusion liner) while staying lightweight for low-end iGPUs.
+pub const HUMAN_LOD_TRIS: [usize; 4] = [14_400, 3_600, 1_200, 320];
 
 /// Strict per-LOD triangle ceilings for creature fur/mane/plume styles (`LOD0..LOD3`).
 pub const CREATURE_LOD_TRIS: [usize; 4] = [2_800, 1_200, 500, 200];
@@ -3583,10 +3585,10 @@ fn build_human_brows(
 
     let use_cards = uses_cards(params);
     let (per_side, n_seg, w_mult) = match lod {
-        0 => (46usize, 3usize, 0.88),
-        1 => (18, 2, 1.22),
-        2 => (6, 2, 1.7),
-        _ => (1, 2, 2.6),
+        0 => (76usize, 3usize, 0.78),
+        1 => (24, 2, 1.08),
+        2 => (6, 2, 1.6),
+        _ => (1, 2, 2.5),
     };
     let per_unit = if use_cards { card_tris(n_seg) } else { lock_tris(n_seg) };
     let max_per_side = (budget / (2 * per_unit.max(1))).max(1);
@@ -3594,20 +3596,21 @@ fn build_human_brows(
 
     for side in [1.0f64, -1.0f64] {
         let (b_in, b_out) = if side > 0.0 { (brow_in_l, brow_out_l) } else { (brow_in_r, brow_out_r) };
-        // Seat brows cleanly ON TOP of the post-subdivision sculpted supraorbital brow ridge so
-        // 100% of the continuous 52 mm arched eyebrow stays unobstructed with zero skin poke-through.
-        let x_in = (0.0102 * s).max(ha.brow_in_l[0] * 0.94);
-        let x_out = (x_in + 0.0415 * s).min(ha.brow_out_l[0] + 0.0038 * s);
-        let z_in = ha.brow_in_l[2] + 0.0064 * s;
-        let z_out = ha.brow_out_l[2] + 0.0074 * s;
-        let p_in = [x_in * side, ha.brow_in_l[1] - 0.0014 * s, z_in];
-        let p_pk = [(ha.brow_peak_l[0] + 0.0016 * s) * side, ha.brow_peak_l[1] + 0.0002 * s, ha.brow_peak_l[2] + 0.0078 * s];
-        let p_out = [(x_out + 0.0028 * s) * side, ha.brow_out_l[1] - 0.0026 * s, z_out];
+        // Seat full masculine eyebrows cleanly ON TOP of the post-subdivision supraorbital ridge
+        // (~5.2 mm clear, 0.0% buried & 0.0% host poke at rest AND under AU4 shout furrow) with
+        // full ~9 mm vertical feathered hair spread following Sheet 22's 3-zone flow.
+        let x_in = (0.0106 * s).max(ha.brow_in_l[0] * 0.95);
+        let x_out = (x_in + 0.0408 * s).min(ha.brow_out_l[0] + 0.0030 * s);
+        let z_in = ha.brow_in_l[2] + 0.0065 * s;
+        let z_out = ha.brow_out_l[2] + 0.0071 * s;
+        let p_in = [x_in * side, ha.brow_in_l[1] - 0.0012 * s, z_in];
+        let p_pk = [(ha.brow_peak_l[0] + 0.0014 * s) * side, ha.brow_peak_l[1] + 0.0002 * s, ha.brow_peak_l[2] + 0.0074 * s];
+        let p_out = [(x_out + 0.0022 * s) * side, ha.brow_out_l[1] - 0.0024 * s, z_out];
 
         let eval_brow = |t: f64| -> D3 {
             let u = 1.0 - t;
             let ctrl = [p_pk[0], 2.0 * p_pk[1] - 0.5 * (p_in[1] + p_out[1]), 2.0 * p_pk[2] - 0.5 * (p_in[2] + p_out[2])];
-            let skull_bow = 0.0015 * s * (4.0 * t * (1.0 - t));
+            let skull_bow = 0.0013 * s * (4.0 * t * (1.0 - t));
             [
                 u * u * p_in[0] + 2.0 * u * t * ctrl[0] + t * t * p_out[0],
                 u * u * p_in[1] + 2.0 * u * t * ctrl[1] + t * t * p_out[1],
@@ -3626,9 +3629,9 @@ fn build_human_brows(
                 sk.push(blend_skin(b_in, b_out, t));
             }
             if use_cards {
-                b.push_strand_card(&pts, &nrms, 0.0032 * s * vol, 0.0005 * s, base_col, base_col, &sk);
+                b.push_strand_card(&pts, &nrms, 0.0028 * s * vol, 0.0004 * s, base_col, base_col, &sk);
             } else {
-                b.push_closed_lock(&pts, &nrms, 0.0030 * s * vol, 0.0014 * s * vol, base_col, base_col, &sk);
+                b.push_closed_lock(&pts, &nrms, 0.0028 * s * vol, 0.0012 * s * vol, base_col, base_col, &sk);
             }
             continue;
         }
@@ -3636,46 +3639,57 @@ fn build_human_brows(
         let seg_len = params.length_m.clamp(0.006, 0.018) * s;
         for i in 0..count {
             let frac = i as f64 / (count - 1).max(1) as f64;
-            // 3-zone anatomical hair-flow (Eyebrow Reference Sheet):
+            // 3-zone anatomical hair-flow (Eyebrow Reference Sheet 22):
             //   Medial head (frac 0.00..0.24): 75°-85° upward flow (shorter horizontal span, strong +Y lift)
             //   Mid-body arch (frac 0.24..0.68): 35°-45° outward-upward flow across the dense crest
             //   Lateral tail (frac 0.68..1.00): 15°-20° downward-outward tapered flow
             let medial = (1.0 - frac / 0.26).clamp(0.0, 1.0);
             let lateral = ((frac - 0.62) / 0.38).clamp(0.0, 1.0);
-            let span = (0.16 + 0.08 * (1.0 - medial) - 0.02 * lateral).clamp(0.14, 0.24);
-            let t0 = frac * 0.80;
+            let span = (0.14 + 0.09 * (1.0 - medial) - 0.02 * lateral + rng.range(-0.02, 0.02)).clamp(0.11, 0.24);
+            let t0 = (frac * 0.82 + rng.range(-0.012, 0.012)).clamp(0.0, 0.88);
             let t1 = (t0 + span).min(1.0);
             let mut pts = Vec::with_capacity(n_seg + 1);
             let mut nrms = Vec::with_capacity(n_seg + 1);
             let mut sk = Vec::with_capacity(n_seg + 1);
-            let y_flow = (0.0052 * medial * medial + 0.0022 * (1.0 - medial) * (1.0 - lateral) - 0.0022 * lateral) * s;
-            let row_off = ((i % 2) as f64 - 0.5) * 0.0028 * s * (0.42 + 0.58 * (1.0 - (2.0 * frac - 1.0).abs()));
+            let y_flow = (0.0046 * medial * medial + 0.0020 * (1.0 - medial) * (1.0 - lateral) - 0.0020 * lateral
+                + rng.range(-0.0007, 0.0007)) * s;
+            let row_band = ((i % 3) as f64 - 1.0) * 0.0023 * s * (0.45 + 0.55 * (1.0 - (2.0 * frac - 1.0).abs()));
+            let row_off = row_band + rng.range(-0.0008, 0.0008) * s;
             for k in 0..=n_seg {
                 let f = k as f64 / n_seg as f64;
                 let t = t0 + (t1 - t0) * f;
                 let mut p = eval_brow(t);
-                p[1] += y_flow * f + row_off * (1.0 - 0.45 * f);
-                p[2] += 0.0005 * s * (1.0 - 0.55 * f);
+                p[1] += y_flow * f + row_off * (1.0 - 0.38 * f);
+                p[2] += (0.0004 + 0.0003 * (1.0 - f)) * s;
                 if k == n_seg {
                     let prev = pts[k - 1];
                     let d = sub(p, prev);
-                    if norm(d) < seg_len * 0.24 {
-                        p = add(prev, scale(unit(d), seg_len * 0.24));
+                    if norm(d) < seg_len * 0.22 {
+                        p = add(prev, scale(unit(d), seg_len * 0.22));
                     }
                 }
                 pts.push(p);
                 nrms.push(unit([side * (0.14 + 0.30 * frac), 0.14, 0.94 - 0.10 * frac]));
                 sk.push(blend_skin(b_in, b_out, t));
             }
-            let (c0, c1) = jitter_color(base_col, rng);
-            // Soft vertical feathered fade at medial glabella edge, dense arched mid-body, razor-tapered tail.
-            let head_ramp = (0.30 + 0.70 * (frac / 0.24).min(1.0)).min(1.0);
-            let tail_taper = (1.0 - 0.72 * ((frac - 0.44).max(0.0) / 0.56)).clamp(0.24, 1.0);
+            let (mut c0, mut c1) = jitter_color(base_col, rng);
+            // Warm natural chestnut-brown feathering (never stark ink-black pencil lines) with
+            // soft medial/tail fade into the brow skin.
+            let warm_mul = (1.24 + 0.22 * medial + 0.14 * lateral) as f32;
+            c0[0] = (c0[0] * warm_mul * 1.06).min(0.95);
+            c0[1] = (c0[1] * warm_mul * 1.02).min(0.95);
+            c0[2] = (c0[2] * warm_mul * 0.96).min(0.95);
+            let tip_m = medial as f32;
+            c1[0] = (c1[0] * (1.14 + 0.12 * tip_m)).min(0.95);
+            c1[1] = (c1[1] * (1.10 + 0.10 * tip_m)).min(0.95);
+            c1[2] = (c1[2] * (1.06 + 0.08 * tip_m)).min(0.95);
+            let head_ramp = (0.24 + 0.76 * (frac / 0.28).min(1.0)).min(1.0);
+            let tail_taper = (1.0 - 0.72 * ((frac - 0.42).max(0.0) / 0.58)).clamp(0.24, 1.0);
             let taper = head_ramp * tail_taper;
             if use_cards {
-                b.push_strand_card(&pts, &nrms, 0.0038 * s * vol * w_mult * taper, 0.00050 * s, c0, c1, &sk);
+                b.push_strand_card(&pts, &nrms, 0.0032 * s * vol * w_mult * taper, 0.00038 * s, c0, c1, &sk);
             } else {
-                b.push_closed_lock(&pts, &nrms, 0.0026 * s * vol * w_mult * taper, 0.0011 * s * vol * taper, c0, c1, &sk);
+                b.push_closed_lock(&pts, &nrms, 0.0024 * s * vol * w_mult * taper, 0.0010 * s * vol * taper, c0, c1, &sk);
             }
         }
     }
@@ -3742,24 +3756,25 @@ fn build_human_lashes(
         let strip_pts = [eval_lid(0.06), eval_lid(0.50), eval_lid(0.94)];
         let strip_nrms = [[0.0, 0.25, 0.97]; 3];
         if use_cards {
-            b.push_strand_card(&strip_pts, &strip_nrms, 0.0015 * s, 0.00035 * s, base_col, base_col, &sk);
+            b.push_strand_card(&strip_pts, &strip_nrms, 0.0012 * s, 0.00028 * s, base_col, base_col, &sk);
         } else {
-            b.push_closed_lock(&strip_pts, &strip_nrms, 0.0012 * s, 0.0008 * s, base_col, base_col, &sk);
+            b.push_closed_lock(&strip_pts, &strip_nrms, 0.0010 * s, 0.0006 * s, base_col, base_col, &sk);
         }
-        // 2) Overlapping feathery lash fans sweeping softly outward along the upper lid.
-        let fan_count = (count / 2).clamp(3, 6);
+        // 2) Fine, overlapping natural lash fringe hugging upper lid curvature (zero spiky lateral horns).
+        let fan_count = ((count * 3) / 4).clamp(6, 10);
+        let lash_len = (len * 0.58).clamp(0.0028 * s, 0.0056 * s);
         for i in 0..fan_count {
-            let t = 0.14 + 0.78 * (i as f64 / (fan_count - 1).max(1) as f64);
+            let t = 0.12 + 0.80 * (i as f64 / (fan_count - 1).max(1) as f64);
             let root = eval_lid(t);
-            let l_i = len * (0.48 + 0.44 * t);
-            let lat = side * (0.20 + 0.35 * t);
-            let p1 = [root[0] + lat * l_i * 0.45, root[1] + l_i * 0.16, root[2] + l_i * 0.48];
-            let p2 = [root[0] + lat * l_i * 0.88, root[1] + l_i * 0.48, root[2] + l_i * 0.72];
+            let l_i = lash_len * (0.55 + 0.45 * (t * (1.15 - 0.30 * t)).min(1.0));
+            let lat = side * (0.12 + 0.22 * t);
+            let p1 = [root[0] + lat * l_i * 0.40, root[1] + l_i * 0.08, root[2] + l_i * 0.55];
+            let p2 = [root[0] + lat * l_i * 0.78, root[1] + l_i * 0.24, root[2] + l_i * 0.82];
             let (c0, c1) = jitter_color(base_col, rng);
             if use_cards {
-                b.push_strand_card(&[root, p1, p2], &[[0.0, 0.75, 0.66]; 3], 0.0028 * s * w_mult, 0.00035 * s, c0, c1, &sk);
+                b.push_strand_card(&[root, p1, p2], &[[0.0, 0.72, 0.70]; 3], 0.0017 * s * w_mult, 0.00025 * s, c0, c1, &sk);
             } else {
-                b.push_closed_lock(&[root, p1, p2], &[[0.0, 0.75, 0.66]; 3], 0.0011 * s * w_mult, 0.0006 * s, c0, c1, &sk);
+                b.push_closed_lock(&[root, p1, p2], &[[0.0, 0.72, 0.70]; 3], 0.0008 * s * w_mult, 0.00045 * s, c0, c1, &sk);
             }
         }
     }

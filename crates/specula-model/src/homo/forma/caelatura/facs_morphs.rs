@@ -432,8 +432,8 @@ pub(crate) fn build_facs_morphs(
             let crease_y = eu[1] + (0.0055 + 0.0015 * arch) * s;
             let tuck = gauss(p[1], crease_y, 0.0032 * s) * env_x * front;
             let rim = gauss(p[1], eu[1] + 0.0012 * s, 0.0024 * s) * env_x * front;
-            let dy = (0.0022 * rim + 0.0014 * tuck) * s;
-            let dz = (-0.0014 * tuck - 0.0005 * rim) * s;
+            let dy = (0.0009 * rim + 0.0007 * tuck) * s;
+            let dz = (-0.0013 * tuck - 0.0003 * rim) * s;
             push_d(2, [0.0, dy, dz], [0.0, 0.16 * tuck, 0.0]);
         }
 
@@ -468,15 +468,13 @@ pub(crate) fn build_facs_morphs(
             push_d(4, [dx, dy, dz], [0.0, -0.18 * sw * bunny, 0.0]);
         }
 
-        // 5. AU10: Squared levator-labii upper-lip snarl + anterior lip sleeking + deep nasolabial fold!
-        //    Directly cures the LBS "thick/balloon upper lip" artifact in SHOUTING RAGE by
-        //    flattening the anterior upper-vermilion roll (-Z) and peeling the inner lip margin (+Y)
-        //    cleanly off the maxillary incisors (~11 mm exposure).
+        // 5. AU10: Broad squared levator-labii upper-lip retraction across incisors & canines +
+        //    anterior sleeking + natural nasolabial fold (squares the top of the shout opening!).
         if p[1] >= stom[1] - 0.004 * s && p[1] <= sub[1] + 0.016 * s && ax <= mc[0] + 0.028 * s && p[2] > mc[2] - 0.014 * s {
-            let ul_y_env = gauss(p[1], 0.5 * (ul[1] + stom[1]) + 0.001 * s, 0.0068 * s)
+            let ul_y_env = gauss(p[1], 0.5 * (ul[1] + stom[1]) + 0.001 * s, 0.0070 * s)
                 * ss(stom[1] - 0.0025 * s, stom[1] + 0.0008 * s, p[1]);
-            let canine_band = 1.0 - ss(mc[0] * 0.78, mc[0] * 1.05, ax);
-            let canine_peak = gauss(ax, 0.014 * s, 0.008 * s) * ul_y_env * front;
+            let canine_band = 1.0 - ss(mc[0] * 0.84, mc[0] * 1.08, ax);
+            let canine_peak = gauss(ax, 0.0165 * s, 0.0105 * s) * ul_y_env * front;
             let lip_sleek = ul_y_env * canine_band * front;
             let lip_peel = ul_y_env * canine_band * ss(-0.35, 0.10, n[2]);
 
@@ -486,44 +484,44 @@ pub(crate) fn build_facs_morphs(
             let nl_env = ss(stom[1] - 0.004 * s, stom[1] + 0.004 * s, p[1])
                 * (1.0 - ss(sub[1] + 0.004 * s, sub[1] + 0.014 * s, p[1]))
                 * front;
-            let nl_groove = gauss(ax, nl_x, 0.0030 * s) * nl_env;
-            let nl_cheek = gauss(ax, nl_x + 0.0075 * s, 0.0055 * s) * nl_env;
+            let nl_groove = gauss(ax, nl_x, 0.0038 * s) * nl_env;
+            let nl_cheek = gauss(ax, nl_x + 0.0080 * s, 0.0065 * s) * nl_env;
 
-            let dy = (0.0026 * canine_peak + 0.0026 * lip_peel + 0.0018 * nl_cheek) * s;
-            let dz = (-0.0038 * lip_sleek - 0.0024 * nl_groove + 0.0018 * nl_cheek) * s;
-            let dx = side * (0.0012 * canine_peak + 0.0010 * nl_cheek) * s;
-            let nx = side * (0.28 * nl_cheek - 0.24 * nl_groove);
-            push_d(5, [dx, dy, dz], [nx, 0.12 * lip_sleek, 0.0]);
+            let dy = (0.0028 * canine_peak + 0.0022 * lip_peel + 0.0014 * nl_cheek) * s;
+            let dz = (-0.0014 * lip_sleek - 0.0015 * nl_groove + 0.0015 * nl_cheek) * s;
+            let dx = side * (0.0016 * canine_peak + 0.0010 * nl_cheek) * s;
+            let nx = side * (0.20 * nl_cheek - 0.16 * nl_groove);
+            push_d(5, [dx, dy, dz], [nx, 0.10 * lip_sleek, 0.0]);
         }
 
-        // 6. AU12: Curved smile nasolabial fold + zygomatic cheek dimple + sleek stretched commissure.
+        // 6. AU12: Soft curved smile nasolabial fold + zygomatic cheek lift + cylindrical commissure arc.
         if p[1] >= stom[1] - 0.010 * s && p[1] <= cheek[1] + 0.006 * s && ax <= mc[0] + 0.032 * s && p[2] > mc[2] - 0.014 * s {
             let t_nl = ((sub[1] + 0.003 * s - p[1]) / (sub[1] + 0.003 * s - (stom[1] - 0.006 * s)).max(0.015 * s)).clamp(0.0, 1.0);
             let nl_x = (ala[0] * 1.10) * (1.0 - t_nl) + (mc[0] + 0.012 * s) * t_nl;
             let nl_env = ss(stom[1] - 0.008 * s, stom[1] + 0.002 * s, p[1])
                 * (1.0 - ss(sub[1] + 0.002 * s, sub[1] + 0.012 * s, p[1]))
                 * front;
-            let nl_groove = gauss(ax, nl_x, 0.0032 * s) * nl_env;
-            let nl_cheek = gauss(ax, nl_x + 0.0085 * s, 0.0065 * s) * nl_env;
-            let dimple = gauss2(ax, p[1], mc[0] + 0.014 * s, stom[1] + 0.002 * s, 0.0045 * s, 0.0055 * s) * front;
-            let corner_thin = gauss2(ax, p[1], mc[0], stom[1], 0.006 * s, 0.004 * s) * front;
+            let nl_groove = gauss(ax, nl_x, 0.0040 * s) * nl_env;
+            let nl_cheek = gauss(ax, nl_x + 0.0090 * s, 0.0072 * s) * nl_env;
+            let dimple = gauss2(ax, p[1], mc[0] + 0.015 * s, stom[1] + 0.002 * s, 0.0055 * s, 0.0065 * s) * front;
+            let corner_thin = gauss2(ax, p[1], mc[0], stom[1], 0.007 * s, 0.0045 * s) * front;
 
-            let dx = side * (0.0018 * nl_cheek + 0.0014 * corner_thin) * s;
-            let dy = (0.0026 * nl_cheek + 0.0018 * corner_thin) * s;
-            let dz = (-0.0018 * nl_groove - 0.0016 * dimple + 0.0020 * nl_cheek - 0.0012 * corner_thin) * s;
-            push_d(6, [dx, dy, dz], [side * 0.25 * (nl_cheek - nl_groove), 0.0, 0.0]);
+            let dx = side * (0.0016 * nl_cheek + 0.0014 * corner_thin) * s;
+            let dy = (0.0022 * nl_cheek + 0.0014 * corner_thin) * s;
+            let dz = (-0.0011 * nl_groove - 0.0010 * dimple + 0.0018 * nl_cheek - 0.0014 * corner_thin) * s;
+            push_d(6, [dx, dy, dz], [side * 0.18 * (nl_cheek - nl_groove), 0.0, 0.0]);
         }
 
-        // 7. AU16+AU25: Taut lower-lip depression + inner-margin peel (clean ~9 mm lower-incisor exposure).
-        if p[1] >= pog[1] - 0.004 * s && p[1] <= stom[1] + 0.003 * s && ax <= mc[0] * 1.15 && p[2] > mc[2] - 0.014 * s {
-            let ll_y = gauss(p[1], 0.5 * (ll[1] + stom[1]) - 0.001 * s, 0.0068 * s)
+        // 7. AU16+AU25: Broad taut lower-lip depression revealing lower dental arch in a wide U-curve.
+        if p[1] >= pog[1] - 0.004 * s && p[1] <= stom[1] + 0.003 * s && ax <= mc[0] * 1.18 && p[2] > mc[2] - 0.014 * s {
+            let ll_y = gauss(p[1], 0.5 * (ll[1] + stom[1]) - 0.001 * s, 0.0070 * s)
                 * (1.0 - ss(stom[1] - 0.0008 * s, stom[1] + 0.0025 * s, p[1]));
-            let ll_x = 1.0 - ss(mc[0] * 0.72, mc[0] * 1.05, ax);
+            let ll_x = 1.0 - ss(mc[0] * 0.80, mc[0] * 1.08, ax);
             let w_ll = ll_y * ll_x * front;
             let w_peel = ll_y * ll_x * ss(-0.35, 0.10, n[2]);
-            let dy = -0.0052 * s * w_peel;
-            let dz = -0.0028 * s * w_ll;
-            push_d(7, [0.0, dy, dz], [0.0, -0.14 * w_ll, 0.0]);
+            let dy = -0.0034 * s * w_peel;
+            let dz = -0.0012 * s * w_ll;
+            push_d(7, [0.0, dy, dz], [0.0, -0.11 * w_ll, 0.0]);
         }
     }
 

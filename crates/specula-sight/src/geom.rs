@@ -175,6 +175,106 @@ pub fn skin_positions(asset: &AssetIR, pose: &PoseSpec) -> Vec<[f32; 3]> {
     out
 }
 
+/// One live entity's evaluated world transform, Vulkan skinning palette, and active morph weights
+/// captured directly from `sight_frame { pose_snapshot: true }`.
+#[derive(Clone, Debug)]
+pub struct LivePoseEntity {
+    pub id: u64,
+    pub name: String,
+    pub recipe: String,
+    pub world_mat: [f32; 16],
+    pub skin_matrices: Vec<[f32; 16]>,
+    pub morph_weights: BTreeMap<String, f32>,
+}
+
+/// Parses a `sight_frame { pose_snapshot: true }` sidecar JSON into [`LivePoseEntity`] entries.
+pub fn parse_live_pose_snapshot(doc: &specula_core::Json) -> Vec<LivePoseEntity> {
+    let Some(arr) = doc.get("entities").and_then(specula_core::Json::as_array) else {
+        return Vec::new();
+    };
+    let read_m16 = |v: &specula_core::Json| -> Option<[f32; 16]> {
+        let a = v.as_array()?;
+        if a.len() != 16 { return None; }
+        let mut out = [0.0f32; 16];
+        for (i, x) in a.iter().enumerate() {
+            out[i] = x.as_f64()? as f32;
+        }
+        Some(out)
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(id) = item.get("id").and_then(specula_core::Json::as_u64) else { continue };
+        let name = item.get("name").and_then(specula_core::Json::as_str).unwrap_or("").to_owned();
+        let recipe = item.get("recipe").and_then(specula_core::Json::as_str).unwrap_or("").to_owned();
+        let world_mat = item.get("world_mat").and_then(read_m16).unwrap_or([
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]);
+        let mut skin_matrices = Vec::new();
+        if let Some(sm) = item.get("skin_matrices").and_then(specula_core::Json::as_array) {
+            for m in sm {
+                if let Some(mat) = read_m16(m) {
+                    skin_matrices.push(mat);
+                }
+            }
+        }
+        let mut morph_weights = BTreeMap::new();
+        if let Some(mw) = item.get("morph_weights").and_then(specula_core::Json::as_object) {
+            for (k, v) in mw {
+                if let Some(f) = v.as_f64() {
+                    morph_weights.insert(k.clone(), f as f32);
+                }
+            }
+        }
+        out.push(LivePoseEntity { id, name, recipe, world_mat, skin_matrices, morph_weights });
+    }
+    out
+}
+
+/// Skins `asset` using the exact column-major Vulkan `skin_matrices` palette (empty for rigid props)
+/// and transforms into world space via `world_mat` — 0.0 px drift against live `sight_frame` renders!
+pub fn skin_positions_live(
+    asset: &AssetIR,
+    skin_matrices: &[[f32; 16]],
+    world_mat: [f32; 16],
+) -> Vec<[f32; 3]> {
+    let mul_pt = |m: &[f32; 16], p: [f32; 3]| -> [f32; 3] {
+        [
+            m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+            m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+            m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+        ]
+    };
+    let positions = &asset.geometry.positions;
+    let mut out = Vec::with_capacity(positions.len());
+    let skin = (!skin_matrices.is_empty()).then_some(asset.geometry.skin.as_ref()).flatten();
+    for (vi, &p) in positions.iter().enumerate() {
+        let local = match skin {
+            Some(SkinWeightsIR::Four { joints, weights }) if vi < joints.len() => {
+                let js = joints[vi];
+                let ws = weights[vi];
+                let mut acc = [0.0f32; 3];
+                let mut wsum = 0.0f32;
+                for k in 0..4 {
+                    let w = ws[k];
+                    if w > 1e-6 {
+                        if let Some(m) = skin_matrices.get(js[k] as usize) {
+                            let q = mul_pt(m, p);
+                            acc[0] += q[0] * w;
+                            acc[1] += q[1] * w;
+                            acc[2] += q[2] * w;
+                            wsum += w;
+                        }
+                    }
+                }
+                if wsum > 1e-6 { math3::scale(acc, 1.0 / wsum) } else { p }
+            }
+            _ => p,
+        };
+        out.push(mul_pt(&world_mat, local));
+    }
+    out
+}
+
 /// Möller–Trumbore ray-triangle intersection returning positive hit distance `t >= t_min`.
 pub fn ray_triangle_intersect(
     orig: [f32; 3],

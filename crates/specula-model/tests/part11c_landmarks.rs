@@ -393,12 +393,21 @@ fn pilus_host_inherits_morphed_anime_head_and_rejects_invalid_hosts() {
 
     // Find hair material vertex max_y for both models and compare against morphed head.vertex.
     let hair_max_y = |m: &Model| -> f32 {
-        let p = m.lods[0].parts.iter().find(|p| p.material == "hair").expect("hair part");
-        let range = (p.first_index as usize)..((p.first_index + p.index_count) as usize);
-        m.lods[0].indices[range]
+        let mut found = false;
+        let mut max_y = f32::NEG_INFINITY;
+        for p in m.lods[0]
+            .parts
             .iter()
-            .map(|&vi| m.lods[0].positions[vi as usize][1])
-            .fold(f32::NEG_INFINITY, f32::max)
+            .filter(|p| p.material == "hair" || p.material.starts_with("hair+"))
+        {
+            found = true;
+            let range = (p.first_index as usize)..((p.first_index + p.index_count) as usize);
+            for &vi in &m.lods[0].indices[range] {
+                max_y = max_y.max(m.lods[0].positions[vi as usize][1]);
+            }
+        }
+        assert!(found, "hair part");
+        max_y
     };
     let vertex_y = find_lm(&m_hosted, "head.vertex").pos[1];
     let hy_hosted = hair_max_y(&m_hosted);

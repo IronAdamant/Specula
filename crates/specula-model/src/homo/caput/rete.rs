@@ -149,12 +149,12 @@ const MASS_Z: f64 = 0.35;
 const MASS_X: f64 = 0.0030;
 const MASS_RZ: f64 = 0.024;
 const MASS_RY: f64 = 0.030;
-const LIP_UP_TAPER: [f64; CORNER_C + 1] = [1.0, 1.12, 0.92, 0.62, 0.18];
-const LIP_UPV_TAPER: [f64; CORNER_C + 1] = [1.0, 1.0, 0.88, 0.60, 0.18];
-const LIP_LO_TAPER: [f64; CORNER_C + 1] = [1.0, 0.98, 0.88, 0.62, 0.18];
+const LIP_UP_TAPER: [f64; CORNER_C + 1] = [1.00, 1.12, 0.88, 0.56, 0.08];
+const LIP_UPV_TAPER: [f64; CORNER_C + 1] = [1.00, 1.04, 0.84, 0.52, 0.08];
+const LIP_LO_TAPER: [f64; CORNER_C + 1] = [1.00, 1.02, 0.86, 0.54, 0.08];
 const LIP_UP_ROLL: f64 = 0.0025;
 const LIP_LO_ROLL: f64 = 0.0022;
-const LIP_ROLL_W: f64 = 0.45;
+const LIP_ROLL_W: f64 = 0.48;
 
 /// The nose's shares (FORM_MEND 3.2; every one an ESTIMATE of ours, set by looking at the clay
 /// pictures beside the reference heads): the two rows under the tip, a share of the tip's rise
@@ -1174,14 +1174,18 @@ impl Form {
             let mc = self.corner[0].max(0.008 * s);
             let fade = 1.0 - smooth(0.50 * mc, 1.10 * mc, x);
             d[2] += (self.zf_mid.at(y) - self.zf.at(y)) * fade * front;
-            // Each lip a roll in front of the profile along the middle of its red, full across the
-            // middle of the mouth and thinning into the corner (the upper lip's skin runs straight
-            // down from the nose's base to its border: no groove there, which drew a shelf).
-            let lens = 1.0 - smooth(0.35 * mc, 1.05 * mc, x);
+            // Anatomical 3-lobe upper lip (central tubercle + Cupid's bow peaks tapering cleanly
+            // into the corners) and paired lower-lip cushions with a soft cylindrical corner tuck
+            // into the modiolus so the lips wrap around the dental arch instead of sitting flat.
+            let lens = 1.0 - smooth(0.32 * mc, 0.96 * mc, x);
             let (h_up, h_lo) = ((self.m_up[1] - self.stom[1]).max(0.003 * s), (self.stom[1] - self.m_lo[1]).max(0.003 * s));
             let (y_up, y_lo) = (lerp(self.stom[1], self.m_up[1], LIP_V_AT), lerp(self.stom[1], self.m_lo[1], LIP_V_AT));
-            d[2] += LIP_UP_ROLL * s * gauss((y - y_up) / (LIP_ROLL_W * h_up)) * lens * front;
-            d[2] += LIP_LO_ROLL * s * gauss((y - y_lo) / (LIP_ROLL_W * h_lo)) * lens * front;
+            let up_tubercle = 0.74 + 0.26 * gauss(x / (0.26 * mc)) + 0.14 * gauss((x - 0.40 * mc) / (0.24 * mc));
+            let lo_pillow = 0.80 + 0.24 * gauss((x - 0.24 * mc) / (0.36 * mc));
+            let corner_tuck = gauss((x - 0.98 * mc) / (0.22 * mc)) * gauss((y - self.corner[1]) / (0.0065 * s));
+            d[2] += LIP_UP_ROLL * s * up_tubercle * gauss((y - y_up) / (LIP_ROLL_W * h_up)) * lens * front;
+            d[2] += LIP_LO_ROLL * s * lo_pillow * gauss((y - y_lo) / (LIP_ROLL_W * h_lo)) * lens * front;
+            d[2] -= 0.0014 * s * corner_tuck * front;
         }
         // The masseter: a swell outward on the side of the face over the jaw's branch, fullest
         // between the mouth's and the ear's lobe's heights and a third of the way from the jaw's
@@ -1729,11 +1733,11 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
             if c == 0 || c == COLS - 1 {
                 p[0] = 0.0;
             }
-            // The upper lid between its margin and the fold under the brow lies on the ball at its
-            // radius plus the lid's thickness (ESTIMATE 6 mm, so the skin rises forward to the brow and does not tuck under it), so the lid reads as a shell over
-            // the ball, never behind the form there (the canthi's columns lie beside the ball and keep the form).
+            // The upper lid between its margin and the fold under the brow lies smoothly over the
+            // eyeball at its radius plus realistic lid tissue thickness (~4.2 mm, tapering gently
+            // toward the corners so no blocky shelf forms above the upper eyelid margin).
             if r == R_SELLION && (EYE_C0 + 1..EYE_C1).contains(&c) {
-                let rl = lm.eye_radius + 0.0060 * fs;
+                let rl = lm.eye_radius + 0.0042 * fs;
                 let (dx, dy) = (p[0] - form.eyec[0], p[1] - form.eyec[1]);
                 let under = rl * rl - dx * dx - dy * dy;
                 if under > 0.0 {
@@ -2040,7 +2044,9 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     // and every upper above it (no rest-pose self-intersection under Catmull-Clark's hull).
     let stom = form.stom;
     let corner = form.corner;
-    let gap = 0.0006 * fs;
+    // Tight 0.18 mm pre-subdiv mouth slit keeps closed stoic/neutral lips sealed cleanly with zero
+    // exposed white incisor strip while strictly preventing rest-pose Catmull-Clark self-intersection.
+    let gap = 0.00018 * fs;
     let seam_pad = 0.0004 * fs;
     let mut upper_seam = [0usize; CORNER_C + 1];
     upper_seam[CORNER_C] = gid[R_STOM][CORNER_C];

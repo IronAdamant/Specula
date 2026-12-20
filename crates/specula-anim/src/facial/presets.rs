@@ -279,12 +279,13 @@ pub fn preset_au(name: &str) -> Option<AuState> {
         // ---- 18 Basic & Social Presets ----
         "neutral" => {}
         "happy" => {
-            // Genuine Duchenne smile (Sheet 10): AU6 cheek/lower-lid raise (+8 mm) + AU12 lip pull
-            // (+12 mm, 52->62 mm) + AU25/26 teeth-revealing lip part.
-            s.set(Au::Au6, 0.90);
-            s.set(Au::Au12, 1.00);
-            s.set(Au::Au25, 0.44);
-            s.set(Au::Au26, 0.14);
+            // Genuine Duchenne smile (Sheet 10): AU6 cheek/lower-lid raise + smooth curved AU12
+            // smile arc + subtle AU10 upper-lip curve + AU25/26 teeth-revealing part.
+            s.set(Au::Au6, 0.88);
+            s.set(Au::Au12, 0.90);
+            s.set(Au::Au10, 0.14);
+            s.set(Au::Au25, 0.36);
+            s.set(Au::Au26, 0.09);
             s.set(Au::Au1, 0.14);
         }
         "polite_smile" => {
@@ -322,10 +323,10 @@ pub fn preset_au(name: &str) -> Option<AuState> {
             s.head_deg = [-2.5, -4.0, -2.0];
         }
         "angry" => {
-            // B3 Table 2 (Clark + CK+): AU4 furrow + AU5/7 stare/tighten + AU23+24 lip press + AU17 chin.
+            // B3 Table 2 (Clark + CK+): AU4 furrow + AU5/7 fierce glare/tighten + AU23+24 lip press + AU17 chin.
             s.set(Au::Au4, 0.96);
-            s.set(Au::Au5, 0.20);
-            s.set(Au::Au7, 0.78);
+            s.set(Au::Au5, 0.25);
+            s.set(Au::Au7, 0.68);
             s.set(Au::Au17, 0.48);
             s.set(Au::Au23, 0.78);
             s.set(Au::Au24, 0.72);
@@ -364,7 +365,7 @@ pub fn preset_au(name: &str) -> Option<AuState> {
             // B3 Table 2 & da Cruz 2004 (8.6 mm brow raise): AU1+2 + AU5 + AU25 + AU26 jaw drop.
             s.set(Au::Au1, 0.98);
             s.set(Au::Au2, 0.98);
-            s.set(Au::Au5, 0.92);
+            s.set(Au::Au5, 0.84);
             s.set(Au::Au25, 0.60);
             s.set(Au::Au26, 0.98);
             s.head_deg = [-3.5, 0.0, 0.0];
@@ -394,7 +395,8 @@ pub fn preset_au(name: &str) -> Option<AuState> {
         "focused" => {
             s.set(Au::Au4, 0.38);
             s.set(Au::Au7, 0.44);
-            s.set(Au::Au23, 0.22);
+            s.set(Au::Au23, 0.26);
+            s.set(Au::Au24, 0.28);
             s.head_deg = [2.5, 0.0, 0.0];
         }
         "blink" => {
