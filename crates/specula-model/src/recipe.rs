@@ -2869,6 +2869,8 @@ struct BuiltPart {
     uv_scale: Option<f32>,
     /// Face-varying seam-clean corner UVs aligned 1:1 with `shape.tris` (anatomical UV atlases).
     tri_uvs: Option<std::sync::Arc<Vec<[[f32; 2]; 3]>>>,
+    /// Per-triangle semantic anatomical loop provenance tags aligned 1:1 with `shape.tris`.
+    tri_loops: Option<std::sync::Arc<Vec<Option<String>>>>,
     /// Optional deferred atlas / strand-card bake resolved after `part.ops`, `finish`, and `apply_paint`.
     pending_atlas: Option<PendingAtlas>,
     /// How its points are joined when it is meshed (a tree's wood asks for the exact weld only).
@@ -3532,6 +3534,33 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
     let mut mesh = MeshData::default();
     let mut counts = Vec::with_capacity(parts.len());
     for (k, (shape, info)) in parts.iter().enumerate() {
+        let part_loops: Option<&[Option<String>]> = info
+            .tri_loops
+            .as_deref()
+            .filter(|v| v.len() == shape.tris.len())
+            .map(Vec::as_slice);
+        let split_loops = |loops: Option<&[Option<String>]>| -> (Vec<Option<String>>, Vec<Option<String>>) {
+            match loops {
+                Some(ls) => {
+                    let mut outer = Vec::new();
+                    let mut oral = Vec::new();
+                    for (ti, l) in ls.iter().enumerate() {
+                        if shape.tags.get(ti).copied().unwrap_or(crate::shape::TAG_FACE) == crate::shape::TAG_ORAL {
+                            oral.push(l.clone());
+                        } else {
+                            outer.push(l.clone());
+                        }
+                    }
+                    (outer, oral)
+                }
+                None => (Vec::new(), Vec::new()),
+            }
+        };
+        let attach_loops = |m: &mut MeshData, loops: Vec<Option<String>>| {
+            if !loops.is_empty() && loops.len() == m.triangle_count() {
+                m.tri_loops = loops;
+            }
+        };
         let mut sub_entries: Vec<(MeshData, Vec<u16>, bool)> = Vec::new();
         if let Some(tuvs) = info.tri_uvs.as_ref() {
             let full_uvs: Vec<[[f32; 2]; 3]>;
@@ -3549,24 +3578,36 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
                     .filter(|(ti, _)| shape.tags.get(*ti).copied().unwrap_or(crate::shape::TAG_FACE) != crate::shape::TAG_ORAL)
                     .map(|(ti, _)| active_uvs[ti])
                     .collect();
-                let (m_outer, outer_zones) = outer_s.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, &outer_uvs, info.weld);
-                let (m_oral, oral_zones) = oral_s.finalize_welded_with_zones(info.smooth_angle, "__specula_oral", None, info.weld);
+                let (outer_loops, oral_loops) = split_loops(part_loops);
+                let (mut m_outer, outer_zones) = outer_s.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, &outer_uvs, info.weld);
+                let (mut m_oral, oral_zones) = oral_s.finalize_welded_with_zones(info.smooth_angle, "__specula_oral", None, info.weld);
+                attach_loops(&mut m_outer, outer_loops);
+                attach_loops(&mut m_oral, oral_loops);
                 sub_entries.push((m_outer, outer_zones, true));
                 sub_entries.push((m_oral, oral_zones, false));
             } else {
-                let (m, tri_zones) = shape.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, active_uvs, info.weld);
+                let (mut m, tri_zones) = shape.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, active_uvs, info.weld);
+                if let Some(ls) = part_loops {
+                    attach_loops(&mut m, ls.to_vec());
+                }
                 sub_entries.push((m, tri_zones, true));
             }
         } else if info.uv_scale.is_some() {
             if let Some((outer_s, oral_s)) = partition_by_oral_tag(shape) {
-                let (m_outer, outer_zones) = outer_s.finalize_welded_with_zones(info.smooth_angle, &info.material, info.uv_scale, info.weld);
-                let (m_oral, oral_zones) = oral_s.finalize_welded_with_zones(info.smooth_angle, "__specula_oral", None, info.weld);
+                let (outer_loops, oral_loops) = split_loops(part_loops);
+                let (mut m_outer, outer_zones) = outer_s.finalize_welded_with_zones(info.smooth_angle, &info.material, info.uv_scale, info.weld);
+                let (mut m_oral, oral_zones) = oral_s.finalize_welded_with_zones(info.smooth_angle, "__specula_oral", None, info.weld);
+                attach_loops(&mut m_outer, outer_loops);
+                attach_loops(&mut m_oral, oral_loops);
                 sub_entries.push((m_outer, outer_zones, true));
                 sub_entries.push((m_oral, oral_zones, false));
             }
         }
         if sub_entries.is_empty() {
-            let (m, tri_zones) = shape.finalize_welded_with_zones(info.smooth_angle, &info.material, info.uv_scale, info.weld);
+            let (mut m, tri_zones) = shape.finalize_welded_with_zones(info.smooth_angle, &info.material, info.uv_scale, info.weld);
+            if let Some(ls) = part_loops {
+                attach_loops(&mut m, ls.to_vec());
+            }
             sub_entries.push((m, tri_zones, true));
         }
         let mut part_verts = 0usize;
@@ -4123,6 +4164,7 @@ fn build_parts_full(
                 let mut extra_sub_parts: Vec<BuiltPart> = Vec::new();
                 let mut default_uv_scale: Option<f32> = None;
                 let mut part_tri_uvs: Option<std::sync::Arc<Vec<[[f32; 2]; 3]>>> = None;
+                let mut part_tri_loops: Option<std::sync::Arc<Vec<Option<String>>>> = None;
                 let mut part_pending_atlas: Option<PendingAtlas> = None;
                 let skin_is_textured = part.texture.is_some() || params.style.micro_detail(&material).is_some();
                 let smooth = match &part.smooth_angle {
@@ -4201,6 +4243,7 @@ fn build_parts_full(
                             "head" => {
                                 part_pending_atlas = Some(make_skin_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_head.head_tri_uvs));
+                                part_tri_loops = Some(std::sync::Arc::new(built_head.head_tri_loops));
                                 (built_head.head, built_head.head_joints, built_head.head_weights)
                             }
                             "eyes" => {
@@ -4234,6 +4277,7 @@ fn build_parts_full(
                                     blend: None,
                                     uv_scale: None,
                                     tri_uvs: Some(std::sync::Arc::new(built_head.eye_tri_uvs)),
+                                    tri_loops: None,
                                     pending_atlas: Some(make_eye_pending()),
                                     weld: Default::default(),
                                     field: None,
@@ -4243,6 +4287,7 @@ fn build_parts_full(
                                 });
                                 part_pending_atlas = Some(make_skin_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_head.head_tri_uvs));
+                                part_tri_loops = Some(std::sync::Arc::new(built_head.head_tri_loops));
                                 (built_head.head, built_head.head_joints, built_head.head_weights)
                             }
                         }
@@ -4252,6 +4297,7 @@ fn build_parts_full(
                                 if skin_is_textured && part.texture.is_none() {
                                     default_uv_scale = Some(0.12);
                                 }
+                                part_tri_loops = Some(std::sync::Arc::new(built_head.head_tri_loops));
                                 (built_head.head, built_head.head_joints, built_head.head_weights)
                             }
                             "eyes" => (built_head.eyes, built_head.eye_joints, built_head.eye_weights),
@@ -4280,6 +4326,7 @@ fn build_parts_full(
                                     blend: None,
                                     uv_scale: None,
                                     tri_uvs: None,
+                                    tri_loops: None,
                                     pending_atlas: None,
                                     weld: Default::default(),
                                     field: None,
@@ -4290,11 +4337,15 @@ fn build_parts_full(
                                 if part.texture.is_none() {
                                     default_uv_scale = Some(0.12);
                                 }
+                                part_tri_loops = Some(std::sync::Arc::new(built_head.head_tri_loops));
                                 (built_head.head, built_head.head_joints, built_head.head_weights)
                             }
                             _ => {
                                 let mut s = built_head.head;
                                 s.merge(&built_head.eyes);
+                                let mut loops = built_head.head_tri_loops;
+                                loops.resize(s.tris.len(), None);
+                                part_tri_loops = Some(std::sync::Arc::new(loops));
                                 let mut j = built_head.head_joints;
                                 j.extend_from_slice(&built_head.eye_joints);
                                 let mut w = built_head.head_weights;
@@ -4394,6 +4445,7 @@ fn build_parts_full(
                             "body" => {
                                 part_pending_atlas = Some(make_skin_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_body.body_tri_uvs));
+                                part_tri_loops = Some(std::sync::Arc::new(built_body.body_tri_loops));
                                 (built_body.body, built_body.body_joints, built_body.body_weights)
                             }
                             "eyes" => {
@@ -4427,6 +4479,7 @@ fn build_parts_full(
                                     blend: None,
                                     uv_scale: None,
                                     tri_uvs: Some(std::sync::Arc::new(built_body.eye_tri_uvs)),
+                                    tri_loops: None,
                                     pending_atlas: Some(make_eye_pending()),
                                     weld: Default::default(),
                                     field: None,
@@ -4462,6 +4515,7 @@ fn build_parts_full(
                                     blend: None,
                                     uv_scale: None,
                                     tri_uvs: None,
+                                    tri_loops: None,
                                     pending_atlas: None,
                                     weld: Default::default(),
                                     field: None,
@@ -4471,6 +4525,7 @@ fn build_parts_full(
                                 });
                                 part_pending_atlas = Some(make_skin_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_body.body_tri_uvs));
+                                part_tri_loops = Some(std::sync::Arc::new(built_body.body_tri_loops));
                                 (built_body.body, built_body.body_joints, built_body.body_weights)
                             }
                         }
@@ -4480,6 +4535,7 @@ fn build_parts_full(
                                 if skin_is_textured && part.texture.is_none() {
                                     default_uv_scale = Some(0.12);
                                 }
+                                part_tri_loops = Some(std::sync::Arc::new(built_body.body_tri_loops));
                                 (built_body.body, built_body.body_joints, built_body.body_weights)
                             }
                             "eyes" => (built_body.eyes, built_body.eye_joints, built_body.eye_weights),
@@ -4512,6 +4568,7 @@ fn build_parts_full(
                                     blend: None,
                                     uv_scale: None,
                                     tri_uvs: None,
+                                    tri_loops: None,
                                     pending_atlas: None,
                                     weld: Default::default(),
                                     field: None,
@@ -4522,11 +4579,15 @@ fn build_parts_full(
                                 if part.texture.is_none() {
                                     default_uv_scale = Some(0.12);
                                 }
+                                part_tri_loops = Some(std::sync::Arc::new(built_body.body_tri_loops));
                                 (built_body.body, built_body.body_joints, built_body.body_weights)
                             }
                             _ => {
                                 let mut s = built_body.body;
                                 s.merge(&built_body.eyes);
+                                let mut loops = built_body.body_tri_loops;
+                                loops.resize(s.tris.len(), None);
+                                part_tri_loops = Some(std::sync::Arc::new(loops));
                                 let mut j = built_body.body_joints;
                                 j.extend_from_slice(&built_body.eye_joints);
                                 let mut w = built_body.body_weights;
@@ -4618,6 +4679,7 @@ fn build_parts_full(
                                         blend: None,
                                         uv_scale: None,
                                         tri_uvs: None,
+                                        tri_loops: None,
                                         pending_atlas: None,
                                         weld: Default::default(),
                                         field: None,
@@ -4724,6 +4786,7 @@ fn build_parts_full(
                                 blend: None,
                                 uv_scale: None,
                                 tri_uvs: None,
+                                tri_loops: None,
                                 pending_atlas: Some(card_pending),
                                 weld: Default::default(),
                                 field: None,
@@ -4886,7 +4949,7 @@ fn build_parts_full(
                 } else {
                     (None, None)
                 };
-                let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, tri_uvs: part_tri_uvs, pending_atlas: part_pending_atlas, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }];
+                let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, tri_uvs: part_tri_uvs, tri_loops: part_tri_loops, pending_atlas: part_pending_atlas, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }];
                 out.extend(extra_sub_parts);
                 out
             }

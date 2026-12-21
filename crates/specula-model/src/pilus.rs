@@ -974,6 +974,51 @@ impl HumanAnchors {
         }
         unit(g)
     }
+
+    /// Recovers the unmodified exact mesh surface normalised radius along unit direction `u` by
+    /// removing the analytic `over_the_nape` lift added to [`Self::skin`].
+    pub(super) fn raw_skin_rho(&self, u: D3) -> Option<f64> {
+        let f = self.skin.as_ref()?;
+        let r = self.head_frame[1];
+        let nape = 0.0045 * 3.0 / (r[0] + r[1] + r[2]);
+        let (th, ph) = ScalpField::angles_of(u);
+        let below = th - 90.0;
+        let x = ((below - 6.0) / 14.0).clamp(0.0, 1.0);
+        let w = x * x * (3.0 - 2.0 * x);
+        let az = if ph > 180.0 { 360.0 - ph } else { ph };
+        let a = ((az - 30.0) / 25.0).clamp(0.0, 1.0);
+        let wa = a * a * (3.0 - 2.0 * a);
+        Some((f.rho(u) - nape * w * wa).max(0.25))
+    }
+
+    /// Projects `p` horizontally around `skull_center` (at fixed `p[1]`) onto the exact host face
+    /// skin mesh plus `offset_m` metres outward. Converges in 5 damped iterations so steep cheek,
+    /// zygomatic, and sideburn curves stay seated accurately at the requested height.
+    pub(super) fn face_surface_at_y(&self, p: D3, offset_m: f64) -> Option<D3> {
+        self.skin.as_ref()?;
+        let c = self.skull_center;
+        let dx = p[0] - c[0];
+        let dz = p[2] - c[2];
+        let rh0 = (dx * dx + dz * dz).sqrt();
+        if rh0 < 1e-6 {
+            return None;
+        }
+        let ux = dx / rh0;
+        let uz = dz / rh0;
+        let mut rh = rh0;
+        for _ in 0..5 {
+            let q = [c[0] + rh * ux, p[1], c[2] + rh * uz];
+            let (u, l) = self.q_dir(q);
+            if l < 1e-6 {
+                return None;
+            }
+            let rho = self.raw_skin_rho(u)?;
+            let ratio = (rho / l).clamp(0.55, 1.75);
+            rh *= 0.45 + 0.55 * ratio;
+        }
+        let out_r = (rh + offset_m).max(0.005);
+        Some([c[0] + out_r * ux, p[1], c[2] + out_r * uz])
+    }
 }
 
 /// Creature anchor bundle extracted directly from a [`BodyPlanData`] + [`BuiltPlanBody`].
@@ -2667,6 +2712,7 @@ impl HairBuilder {
             weights: self.weights.clone(),
             uvs: self.uvs.clone(),
             tangents: self.tangents.clone(),
+            tri_loops: Vec::new(),
         }
     }
 }
@@ -3596,21 +3642,21 @@ fn build_human_brows(
 
     for side in [1.0f64, -1.0f64] {
         let (b_in, b_out) = if side > 0.0 { (brow_in_l, brow_out_l) } else { (brow_in_r, brow_out_r) };
-        // Seat full masculine eyebrows cleanly ON TOP of the post-subdivision supraorbital ridge
-        // (~5.2 mm clear, 0.0% buried & 0.0% host poke at rest AND under AU4 shout furrow) with
-        // full ~9 mm vertical feathered hair spread following Sheet 22's 3-zone flow.
+        // Seat full masculine eyebrows snugly onto the post-subdivision supraorbital ridge
+        // (~3.6..4.4 mm mean clear, <= 9.5 mm max float, 0.0% buried & <= 2.5% host poke at rest
+        // AND under AU4 shout furrow) with natural ~9 mm vertical feathered hair spread.
         let x_in = (0.0106 * s).max(ha.brow_in_l[0] * 0.95);
         let x_out = (x_in + 0.0408 * s).min(ha.brow_out_l[0] + 0.0030 * s);
-        let z_in = ha.brow_in_l[2] + 0.0065 * s;
-        let z_out = ha.brow_out_l[2] + 0.0071 * s;
+        let z_in = ha.brow_in_l[2] + 0.0052 * s;
+        let z_out = ha.brow_out_l[2] + 0.0055 * s;
         let p_in = [x_in * side, ha.brow_in_l[1] - 0.0012 * s, z_in];
-        let p_pk = [(ha.brow_peak_l[0] + 0.0014 * s) * side, ha.brow_peak_l[1] + 0.0002 * s, ha.brow_peak_l[2] + 0.0074 * s];
+        let p_pk = [(ha.brow_peak_l[0] + 0.0014 * s) * side, ha.brow_peak_l[1] + 0.0002 * s, ha.brow_peak_l[2] + 0.0058 * s];
         let p_out = [(x_out + 0.0022 * s) * side, ha.brow_out_l[1] - 0.0024 * s, z_out];
 
         let eval_brow = |t: f64| -> D3 {
             let u = 1.0 - t;
             let ctrl = [p_pk[0], 2.0 * p_pk[1] - 0.5 * (p_in[1] + p_out[1]), 2.0 * p_pk[2] - 0.5 * (p_in[2] + p_out[2])];
-            let skull_bow = 0.0013 * s * (4.0 * t * (1.0 - t));
+            let skull_bow = 0.0006 * s * (4.0 * t * (1.0 - t));
             [
                 u * u * p_in[0] + 2.0 * u * t * ctrl[0] + t * t * p_out[0],
                 u * u * p_in[1] + 2.0 * u * t * ctrl[1] + t * t * p_out[1],
@@ -3639,28 +3685,42 @@ fn build_human_brows(
         let seg_len = params.length_m.clamp(0.006, 0.018) * s;
         for i in 0..count {
             let frac = i as f64 / (count - 1).max(1) as f64;
-            // 3-zone anatomical hair-flow (Eyebrow Reference Sheet 22):
-            //   Medial head (frac 0.00..0.24): 75°-85° upward flow (shorter horizontal span, strong +Y lift)
-            //   Mid-body arch (frac 0.24..0.68): 35°-45° outward-upward flow across the dense crest
-            //   Lateral tail (frac 0.68..1.00): 15°-20° downward-outward tapered flow
-            let medial = (1.0 - frac / 0.26).clamp(0.0, 1.0);
+            // 3-zone anatomical hair-flow (Rajput 2021 / Eyebrow Reference Sheet 22):
+            //   Medial head (frac 0.00..0.28): staggered 70°-88° upward fan wisps (narrower 0.72×
+            //     tapered cards & ±1.2 mm root-height micro-stagger so medial tips feather out of skin
+            //     organically instead of forming a sharp rectangular ribbon bar)
+            //   Mid-body arch (frac 0.28..0.62): 35°-45° outward-upward flow across the dense crest
+            //   Lateral tail (frac 0.62..1.00): 15°-20° downward-outward tapered flow
+            let medial = (1.0 - frac / 0.28).clamp(0.0, 1.0);
+            let m_blend = medial * medial * (3.0 - 2.0 * medial);
             let lateral = ((frac - 0.62) / 0.38).clamp(0.0, 1.0);
-            let span = (0.14 + 0.09 * (1.0 - medial) - 0.02 * lateral + rng.range(-0.02, 0.02)).clamp(0.11, 0.24);
-            let t0 = (frac * 0.82 + rng.range(-0.012, 0.012)).clamp(0.0, 0.88);
+            let fan_deg = (70.0 + 14.0 * medial + rng.range(-3.5, 4.0)).clamp(70.0, 88.0);
+            let (sin_fan, cos_fan) = dmath::sin_cos_deg(fan_deg);
+            let medial_len = (0.0052 + 0.0020 * (1.0 - medial) + rng.range(-0.0007, 0.0007)) * s;
+            let medial_span = (medial_len * cos_fan / (0.043 * s)).clamp(0.012, 0.095);
+            let medial_y_rise = medial_len * sin_fan;
+            let body_span = (0.14 + 0.09 * (1.0 - medial) - 0.02 * lateral + rng.range(-0.02, 0.02)).clamp(0.11, 0.24);
+            let span = body_span + (medial_span - body_span) * m_blend;
+            let t0_jitter = if frac < 0.28 { rng.range(-0.020, 0.026) } else { rng.range(-0.012, 0.012) };
+            let t0 = (frac * 0.82 + t0_jitter).clamp(0.0, 0.88);
             let t1 = (t0 + span).min(1.0);
             let mut pts = Vec::with_capacity(n_seg + 1);
             let mut nrms = Vec::with_capacity(n_seg + 1);
             let mut sk = Vec::with_capacity(n_seg + 1);
-            let y_flow = (0.0046 * medial * medial + 0.0020 * (1.0 - medial) * (1.0 - lateral) - 0.0020 * lateral
-                + rng.range(-0.0007, 0.0007)) * s;
+            let body_y_flow = (0.0020 * (1.0 - lateral) - 0.0020 * lateral + rng.range(-0.0007, 0.0007)) * s;
+            let y_flow = body_y_flow + (medial_y_rise - body_y_flow) * m_blend;
             let row_band = ((i % 3) as f64 - 1.0) * 0.0023 * s * (0.45 + 0.55 * (1.0 - (2.0 * frac - 1.0).abs()));
-            let row_off = row_band + rng.range(-0.0008, 0.0008) * s;
+            let medial_root_stagger = if frac < 0.28 { rng.range(-0.0012, 0.0012) * s * (0.55 + 0.45 * medial) } else { 0.0 };
+            let row_off = row_band + rng.range(-0.0008, 0.0008) * s + medial_root_stagger;
             for k in 0..=n_seg {
                 let f = k as f64 / n_seg as f64;
                 let t = t0 + (t1 - t0) * f;
                 let mut p = eval_brow(t);
-                p[1] += y_flow * f + row_off * (1.0 - 0.38 * f);
-                p[2] += (0.0004 + 0.0003 * (1.0 - f)) * s;
+                let y_rise = y_flow * f;
+                p[1] += y_rise + row_off * (1.0 - 0.38 * f);
+                // Follow the gentle backward frontal slope on upward-fanning medial tips while
+                // keeping snug supraorbital Z-clearance (0% buried, <=2.5% host poke).
+                p[2] += (0.0002 + 0.00015 * (1.0 - f)) * s - 0.16 * y_rise.max(0.0) * m_blend;
                 if k == n_seg {
                     let prev = pts[k - 1];
                     let d = sub(p, prev);
@@ -3685,9 +3745,24 @@ fn build_human_brows(
             c1[2] = (c1[2] * (1.06 + 0.08 * tip_m)).min(0.95);
             let head_ramp = (0.24 + 0.76 * (frac / 0.28).min(1.0)).min(1.0);
             let tail_taper = (1.0 - 0.72 * ((frac - 0.42).max(0.0) / 0.58)).clamp(0.24, 1.0);
-            let taper = head_ramp * tail_taper;
+            let medial_w_mul = 1.0 - 0.28 * medial;
+            let taper = head_ramp * tail_taper * medial_w_mul;
             if use_cards {
-                b.push_strand_card(&pts, &nrms, 0.0032 * s * vol * w_mult * taper, 0.00038 * s, c0, c1, &sk);
+                let base_w = 0.0032 * s * vol * w_mult * taper;
+                let w_min = if frac < 0.28 { 0.00072 * s } else { 0.00110 * s };
+                let tip_narrow = 0.35 + 0.20 * medial;
+                let widths: Vec<f64> = (0..=n_seg)
+                    .map(|k| {
+                        let f = k as f64 / n_seg as f64;
+                        let st_taper = if f < 0.25 {
+                            0.94 + 0.24 * f
+                        } else {
+                            (1.0 - ((f - 0.25) / 0.75) * tip_narrow).max(0.42)
+                        };
+                        (base_w * st_taper).max(w_min)
+                    })
+                    .collect();
+                b.push_card_rings(&pts, &nrms, &widths, 0.00038 * s, c0, c1, &sk, false);
             } else {
                 b.push_closed_lock(&pts, &nrms, 0.0024 * s * vol * w_mult * taper, 0.0010 * s * vol * taper, c0, c1, &sk);
             }
@@ -4532,5 +4607,398 @@ mod regression_tests {
         params.validate().unwrap();
         let hair = build_hair(&params, &anchors).expect("short bob length_m=0.04 must not panic");
         assert!(hair.lod_meshes[0].triangle_count() > 0);
+    }
+
+    #[test]
+    fn phase3_hair_beard_brow_transitions_meet_caliper_bands() {
+        use crate::homo::caput::FaceOverrides;
+        use crate::homo::forma::{build_styled, BodyStyleOverrides};
+
+        let body = specula_corpus::Body::with_build(specula_corpus::Sex::Male, 1.80, -0.25).unwrap();
+        let man = crate::homo::Homo::new(&body, &crate::homo::SHAPING);
+        let mut style_ov = BodyStyleOverrides::default();
+        let face_ov = FaceOverrides::new()
+            .set("eye.spacing", 0.064)
+            .set("eye.opening", 0.0288)
+            .set("eye.height", 0.0104)
+            .set("eye.tilt", 3.5)
+            .set("nose.length", 0.054)
+            .set("nose.projection", 0.0160)
+            .set("nose.breadth", 0.035)
+            .set("nose.root", 0.014)
+            .set("mouth.breadth", 0.052)
+            .set("mouth.red_upper", 0.0095)
+            .set("mouth.red_lower", 0.0120)
+            .set("mouth.upper_protrusion", 0.0067)
+            .set("mouth.lower_protrusion", 0.0030)
+            .set("mouth.sulcus_depth", 0.0052)
+            .set("jaw.breadth", 0.114)
+            .set("brow.ridge", 0.009)
+            .set("brow.length", 0.0442)
+            .set("cheek.prominence", 0.013)
+            .set("ear.length", 0.0642)
+            .set("ear.tilt", 15.0)
+            .set("ear.protrusion", 0.018);
+        style_ov.head_style.face = face_ov;
+        let built_body = build_styled(&man, 1, &style_ov).expect("spearman homo_body");
+        let lm = &built_body.head_landmarks;
+        let skin_mesh = built_body.finalize(75.0);
+        let anchors = HairAnchorSet::from_head_landmarks(lm)
+            .with_head_mesh(&built_body.body.positions, &built_body.body.tris);
+
+        let glab = lm.pt("head.face.glabella").expect("glabella");
+        let ul = lm.pt("head.mouth.upper_mid").expect("upper_mid");
+        let cl = lm.pt("head.mouth.corner_l").expect("corner_l");
+        let cr = lm.pt("head.mouth.corner_r").expect("corner_r");
+        let stom = lm.pt("head.mouth.stomion").expect("stomion");
+        let bi_l = lm.pt("head.brow_l.inner").expect("brow_l.inner");
+        let bi_r = lm.pt("head.brow_r.inner").expect("brow_r.inner");
+        let bo_l = lm.pt("head.brow_l.outer").expect("brow_l.outer");
+
+        let skin_face: Vec<([f64; 3], [f64; 3])> = skin_mesh
+            .positions
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| f64::from(p[1]) >= glab[1] - 0.16 && f64::from(p[1]) <= glab[1] + 0.12)
+            .map(|(i, p)| {
+                let n = skin_mesh.normals[i];
+                ([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])], [f64::from(n[0]), f64::from(n[1]), f64::from(n[2])])
+            })
+            .collect();
+        let signed_clear_mm = |p: [f64; 3]| -> f64 {
+            let mut best_d2 = f64::INFINITY;
+            let mut best = ([0.0; 3], [0.0, 0.0, 1.0]);
+            for &(sp, sn) in &skin_face {
+                let dx = p[0] - sp[0];
+                let dy = p[1] - sp[1];
+                let dz = p[2] - sp[2];
+                let d2 = dx * dx + dy * dy + dz * dz;
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best = (sp, sn);
+                }
+            }
+            dot(sub(p, best.0), best.1) * 1000.0
+        };
+
+        // 1. Hairline height across ALL 4 individuality seeds (17, 42, 103, 289) + default seed 41.
+        for seed in [17u64, 42, 103, 289, 41] {
+            let mut hp = HairParams::for_style(HairStyle::ShortCrop);
+            hp.cards = Some(true);
+            hp.length_m = 0.055;
+            hp.curl_class = CurlClass::II;
+            hp.density = 1.35;
+            hp.volume = 1.05;
+            hp.seed = seed;
+            let h = build_hair(&hp, &anchors).expect("crop builds");
+            let m = h.lod(0);
+            let mut hl_mid: Option<[f64; 3]> = None;
+            let mut hl_l = f64::INFINITY;
+            let mut hl_r = f64::INFINITY;
+            for &pf in &m.positions {
+                let p = [f64::from(pf[0]), f64::from(pf[1]), f64::from(pf[2])];
+                if p[2] > glab[2] - 0.045 && p[1] > glab[1] + 0.044 {
+                    if p[0].abs() <= 0.014 {
+                        if hl_mid.is_none_or(|cur| p[1] < cur[1]) {
+                            hl_mid = Some(p);
+                        }
+                    } else if (0.032..=0.058).contains(&p[0]) {
+                        hl_l = hl_l.min(p[1]);
+                    } else if (-0.058..=-0.032).contains(&p[0]) {
+                        hl_r = hl_r.min(p[1]);
+                    }
+                }
+            }
+            let mp = hl_mid.expect("midline hairline vertex");
+            let h_mm = norm(sub(mp, glab)) * 1000.0;
+            let asym_mm = if hl_l.is_finite() && hl_r.is_finite() { (hl_l - hl_r).abs() * 1000.0 } else { 0.0 };
+            eprintln!("[seed {seed:3}] hairline_height_mm={h_mm:.2}, asym_mm={asym_mm:.2}, tris={}", m.triangle_count());
+            assert!(
+                (52.0..=64.0).contains(&h_mm),
+                "seed {seed}: hairline_height_mm={h_mm:.2} outside natural 52..64 mm band"
+            );
+        }
+
+        // 2. FullBeard 3-zone cheek transition: recessed opaque cheek core (<= 2.4 mm) &
+        //    seamless mustache-to-beard corner gap (<= 3.0 mm).
+        let hw = 0.5 * (cl[0] - cr[0]).abs();
+        let corner_z = 0.5 * (cl[2] + cr[2]);
+        for seed in [43u64, 117, 142, 203, 389] {
+            let mut bp = HairParams::for_style(HairStyle::FullBeard);
+            bp.cards = Some(true);
+            bp.length_m = 0.044;
+            bp.curl_class = CurlClass::III;
+            bp.density = 1.35;
+            bp.volume = 1.02;
+            bp.seed = seed;
+            let bd = build_hair(&bp, &anchors).expect("beard builds");
+            let m = bd.lod(0);
+            assert_eq!(m.open_edge_count(), 0, "beard seed {seed} watertight");
+            let mut cap_verts = vec![false; m.positions.len()];
+            for pt in m.parts.iter().filter(|p| p.material == PART_CAP) {
+                let s0 = pt.first_index as usize;
+                for &vi in &m.indices[s0..s0 + pt.index_count as usize] {
+                    cap_verts[vi as usize] = true;
+                }
+            }
+            let mut max_cheek_prot = 0.0f64;
+            let (mut st_z, mut bd_z) = (Vec::new(), Vec::new());
+            for (i, &pf) in m.positions.iter().enumerate() {
+                let p = [f64::from(pf[0]), f64::from(pf[1]), f64::from(pf[2])];
+                if cap_verts[i]
+                    && (0.042..=0.078).contains(&p[0].abs())
+                    && p[1] >= ul[1] - 0.020
+                    && p[1] <= ul[1] + 0.018
+                    && p[2] > ul[2] - 0.055
+                {
+                    max_cheek_prot = max_cheek_prot.max(signed_clear_mm(p).max(0.0));
+                }
+                let in_st = p[1] >= stom[1] - 0.004
+                    && p[1] <= stom[1] + 0.026
+                    && p[0].abs() <= hw + 0.008
+                    && p[2] >= corner_z - 0.018;
+                if in_st && p[0].abs() >= hw * 0.50 {
+                    st_z.push(p);
+                } else if !in_st && (p[0].abs() > hw + 0.009 || (p[1] < stom[1] - 0.006 && p[0].abs() > hw * 0.55)) {
+                    bd_z.push(p);
+                }
+            }
+            let mut gap_mm = 0.0f64;
+            for sgn in [1.0f64, -1.0f64] {
+                let ms: Vec<[f64; 3]> = st_z.iter().copied().filter(|p| p[0] * sgn >= -0.001).collect();
+                let bs: Vec<[f64; 3]> = bd_z.iter().copied().filter(|p| p[0] * sgn >= -0.001).collect();
+                let mut best_d2 = f64::INFINITY;
+                for &a in ms.iter().step_by((ms.len() / 600).max(1)) {
+                    for &b in bs.iter().step_by((bs.len() / 1200).max(1)) {
+                        let d = sub(a, b);
+                        best_d2 = best_d2.min(dot(d, d));
+                    }
+                }
+                gap_mm = gap_mm.max(best_d2.sqrt() * 1000.0);
+            }
+            eprintln!(
+                "[beard seed {seed:3}] cheek_opaque_prot_mm={max_cheek_prot:.2}, mustache_gap_mm={gap_mm:.2}, tris={}",
+                m.triangle_count()
+            );
+            assert!(
+                max_cheek_prot <= 2.4,
+                "beard seed {seed}: beard_cheek_opaque_protrusion_mm={max_cheek_prot:.2} > 2.4 mm"
+            );
+            assert!(
+                gap_mm <= 3.0,
+                "beard seed {seed}: mustache_to_beard_gap_mm={gap_mm:.2} > 3.0 mm"
+            );
+        }
+
+        // 3. Multi-angle feathered eyebrows: 0% buried, intact Z-clearance & landmarks.
+        let mut brp = HairParams::for_style(HairStyle::Brows);
+        brp.cards = Some(true);
+        brp.density = 1.35;
+        brp.volume = 0.92;
+        brp.seed = 47;
+        let br = build_hair(&brp, &anchors).expect("brows build");
+        let bm = br.lod(0);
+        assert_eq!(bm.open_edge_count(), 0, "brows watertight");
+        let mut buried = 0usize;
+        let mut sum_clear = 0.0f64;
+        for &pf in &bm.positions {
+            let sc = signed_clear_mm([f64::from(pf[0]), f64::from(pf[1]), f64::from(pf[2])]);
+            sum_clear += sc;
+            if sc < -0.2 {
+                buried += 1;
+            }
+        }
+        let buried_pct = (buried as f64 / bm.positions.len().max(1) as f64) * 100.0;
+        let mean_clear = sum_clear / bm.positions.len().max(1) as f64;
+        let brow_gap_mm = (bi_l[0] - bi_r[0]).abs() * 1000.0;
+        let brow_len_mm = norm(sub(bo_l, bi_l)) * 1000.0;
+        eprintln!(
+            "[brows] buried_pct={buried_pct:.2}%, mean_clear_mm={mean_clear:.2}, brow_gap_mm={brow_gap_mm:.2}, brow_len_mm={brow_len_mm:.2}, tris={}",
+            bm.triangle_count()
+        );
+        assert_eq!(buried, 0, "brows buried_pct={buried_pct:.2}% must be 0%");
+        assert!((1.0..=9.0).contains(&mean_clear), "unexpected brow clearance {mean_clear:.2} mm");
+    }
+
+    #[test]
+    fn spearman_head_detail_beard_and_brows_seams_stay_clean() {
+        use crate::homo::caput::FaceOverrides;
+        use crate::homo::forma::{build_styled, BodyStyleOverrides};
+
+        let body = specula_corpus::Body::with_build(specula_corpus::Sex::Male, 1.80, -0.25).unwrap();
+        let man = crate::homo::Homo::new(&body, &crate::homo::SHAPING);
+        let mut style_ov = BodyStyleOverrides::default().with_expressions_full(true);
+        style_ov.head_detail = true;
+        style_ov.head_style.face = FaceOverrides::new()
+            .set("eye.spacing", 0.064)
+            .set("eye.opening", 0.0288)
+            .set("eye.height", 0.0104)
+            .set("eye.tilt", 3.5)
+            .set("nose.length", 0.054)
+            .set("nose.projection", 0.0160)
+            .set("nose.breadth", 0.035)
+            .set("nose.root", 0.014)
+            .set("mouth.breadth", 0.052)
+            .set("mouth.red_upper", 0.0095)
+            .set("mouth.red_lower", 0.0120)
+            .set("mouth.upper_protrusion", 0.0067)
+            .set("mouth.lower_protrusion", 0.0030)
+            .set("mouth.sulcus_depth", 0.0052)
+            .set("jaw.breadth", 0.114)
+            .set("brow.ridge", 0.009)
+            .set("brow.length", 0.0442)
+            .set("cheek.prominence", 0.013)
+            .set("ear.length", 0.0642)
+            .set("ear.tilt", 15.0)
+            .set("ear.protrusion", 0.018);
+        let built_body = build_styled(&man, 1, &style_ov).expect("spearman head_detail");
+        let lm = &built_body.head_landmarks;
+        let skin_mesh = built_body.finalize(75.0);
+        let anchors = HairAnchorSet::from_head_landmarks(lm)
+            .with_head_mesh(&built_body.body.positions, &built_body.body.tris);
+
+        let glab = lm.pt("head.face.glabella").expect("glabella");
+        let ul = lm.pt("head.mouth.upper_mid").expect("upper_mid");
+        let cl = lm.pt("head.mouth.corner_l").expect("corner_l");
+
+        let skin_pts: Vec<([f64; 3], [f64; 3])> = skin_mesh
+            .positions
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| f64::from(p[1]) >= glab[1] - 0.18 && f64::from(p[1]) <= glab[1] + 0.14)
+            .map(|(i, p)| {
+                let n = skin_mesh.normals[i];
+                ([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])], [f64::from(n[0]), f64::from(n[1]), f64::from(n[2])])
+            })
+            .collect();
+
+        let seam_check = |label: &str, m: &MeshData| -> (f64, f64, f64, f64, f64) {
+            let mut vals = Vec::new();
+            let mut buried = 0usize;
+            let mut outer_pts = Vec::new();
+            let mut outer_buried = 0usize;
+            let stride = (m.positions.len() / 2000).max(1);
+            let mut ia = 0usize;
+            while ia < m.positions.len() {
+                let p = m.positions[ia].map(f64::from);
+                let na = m.normals[ia].map(f64::from);
+                let mut best_d2 = f64::INFINITY;
+                let mut best = ([0.0; 3], [0.0, 0.0, 1.0]);
+                for &(sp, sn) in &skin_pts {
+                    let d = sub(p, sp);
+                    let d2 = dot(d, d);
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best = (sp, sn);
+                    }
+                }
+                let sc = dot(sub(p, best.0), best.1) * 1000.0;
+                vals.push(sc);
+                if sc < -0.2 {
+                    buried += 1;
+                }
+                if dot(na, best.1) > 0.20 {
+                    outer_pts.push((p, na));
+                    if sc < -0.2 {
+                        outer_buried += 1;
+                    }
+                }
+                ia += stride;
+            }
+            vals.sort_by(f64::total_cmp);
+            let mean = vals.iter().sum::<f64>() / vals.len().max(1) as f64;
+            let max_f = vals.last().copied().unwrap_or(0.0);
+
+            let stride_o = (outer_pts.len() / 600).max(1);
+            let mut covered = 0usize;
+            let mut poked = 0usize;
+            for &(bp, bn) in &skin_pts {
+                let mut best_d2 = f64::INFINITY;
+                let mut best_o = 0usize;
+                let mut ko = 0usize;
+                while ko < outer_pts.len() {
+                    let d = sub(bp, outer_pts[ko].0);
+                    let d2 = dot(d, d);
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best_o = ko;
+                    }
+                    ko += stride_o;
+                }
+                if best_d2 <= 0.014 * 0.014 {
+                    let (op, on) = outer_pts[best_o];
+                    if dot(bn, on) > 0.35 {
+                        let delta = sub(bp, op);
+                        let dn = dot(delta, bn);
+                        let dn_o = dot(delta, on);
+                        let tan_sq = (best_d2 - dn * dn).max(0.0);
+                        if tan_sq <= 0.0045 * 0.0045 && dn.abs() <= 0.014 {
+                            covered += 1;
+                            if dn * 1000.0 > 0.4 && dn_o > 0.0002 {
+                                poked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            let b_pct = 100.0 * buried as f64 / vals.len().max(1) as f64;
+            let ob_pct = 100.0 * outer_buried as f64 / outer_pts.len().max(1) as f64;
+            let hp_pct = 100.0 * poked as f64 / covered.max(1) as f64;
+            eprintln!(
+                "[{label}] mean={mean:.2}mm max={max_f:.2}mm buried={b_pct:.1}% outer_buried={ob_pct:.1}% host_poke={hp_pct:.1}% ({poked}/{covered})"
+            );
+            (mean, max_f, b_pct, ob_pct, hp_pct)
+        };
+
+        let mut bp = HairParams::for_style(HairStyle::FullBeard);
+        bp.cards = Some(true);
+        bp.length_m = 0.044;
+        bp.curl_class = CurlClass::III;
+        bp.density = 1.35;
+        bp.volume = 1.02;
+        bp.seed = 43;
+        let bd = build_hair(&bp, &anchors).expect("beard");
+        let (_, _, b_bur, b_obur, b_hp) = seam_check("beard_43", bd.lod(0));
+        assert!(b_bur <= 3.0, "beard buried_pct={b_bur:.1}% > 3%");
+        assert!(b_obur <= 1.0, "beard outer_buried_pct={b_obur:.1}% > 1%");
+        assert!(b_hp <= 2.5, "beard host_poking_out_pct={b_hp:.1}% > 2.5%");
+
+        // Mustache outer corners stay tucked cleanly against the cheek contour (no sideways spikes).
+        let (mut ms, mut mb, mut mn, mut max_mx) = (0.0f64, 0usize, 0usize, 0.0f64);
+        for &pf in &bd.lod(0).positions {
+            let p = pf.map(f64::from);
+            if p[1] >= cl[1] - 0.015 && p[1] <= ul[1] + 0.015 && p[2] > cl[2] - 0.012 && p[0].abs() > cl[0] {
+                max_mx = max_mx.max(p[0].abs() * 1000.0);
+            }
+            if p[0].abs() <= 0.032 && p[1] >= ul[1] - 0.004 && p[1] <= ul[1] + 0.017 && p[2] > ul[2] - 0.020 {
+                let mut best_d2 = f64::INFINITY;
+                let mut best = ([0.0; 3], [0.0, 0.0, 1.0]);
+                for &(sp, sn) in &skin_pts {
+                    let d = sub(p, sp);
+                    let d2 = dot(d, d);
+                    if d2 < best_d2 { best_d2 = d2; best = (sp, sn); }
+                }
+                let sc = dot(sub(p, best.0), best.1) * 1000.0;
+                ms += sc;
+                if sc < -0.2 { mb += 1; }
+                mn += 1;
+            }
+        }
+        let m_mean = ms / mn.max(1) as f64;
+        assert_eq!(mb, 0, "mustache must stay 0% buried");
+        assert!((0.5..=6.0).contains(&m_mean), "mustache_signed_clear_mm={m_mean:.2} outside 0.5..=6.0");
+        assert!(max_mx <= 45.0, "mustache outer corner max_x={max_mx:.1} mm protrudes too far laterally");
+
+        // Brows sit snugly on the supraorbital ridge with 0% burial and <= 2.5% host poke.
+        let mut brp = HairParams::for_style(HairStyle::Brows);
+        brp.cards = Some(true);
+        brp.density = 1.35;
+        brp.volume = 0.92;
+        brp.seed = 47;
+        let br = build_hair(&brp, &anchors).expect("brows");
+        let (br_mean, br_max, br_bur, _, br_hp) = seam_check("brows_47", br.lod(0));
+        assert_eq!(br_bur, 0.0, "brows buried_pct={br_bur:.2}% must be 0%");
+        assert!(br_hp <= 2.5, "brows host_poking_out_pct={br_hp:.2}% > 2.5%");
+        assert!(br_mean <= 6.5 && br_max <= 11.2, "brows floating too far: mean={br_mean:.2}, max={br_max:.2}");
     }
 }

@@ -935,6 +935,20 @@ fn point_to_axis(p: V3, c: V3, axis: V3) -> (f32, V3, V3) {
     (math3::length(radial), foot, radial)
 }
 
+/// Exact minimum radial distance from finite segment `[a, b]` to the infinite cylinder axis `(c, axis)`.
+fn seg_min_dist_to_axis(a: V3, b: V3, c: V3, axis: V3) -> f32 {
+    let (_, _, ra) = point_to_axis(a, c, axis);
+    let (_, _, rb) = point_to_axis(b, c, axis);
+    let d = math3::sub(rb, ra);
+    let d2 = math3::dot(d, d);
+    let t = if d2 > 1e-12 {
+        (-math3::dot(ra, d) / d2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    math3::length(math3::add(ra, math3::scale(d, t)))
+}
+
 /// Exact closed-form single-phalanx rotation around `flex_axis` (in `[theta_min, theta_max]`, radians)
 /// placing the distal end of a bone of length `seg_len` onto cylinder radius `r_target` around
 /// `(cyl_center, cyl_axis)` without penetrating inside `r_target`.
@@ -1873,21 +1887,29 @@ fn solve_hand_digits(
                     lo_deg.to_radians(),
                     hi_deg.to_radians(),
                 );
-                // Ensure power grips achieve snug ~270–290° pole wrap enclosure without stopping
-                // halfway in a floating hook.
+                // Ensure power/rein/pinch grips adapt smoothly across all handle radii (7 mm cup ->
+                // 14 mm hammer -> 16 mm sword -> 17.5 mm spear) for flush volar wrap without stalling.
                 let min_wrap_deg = if matches!(grip_kind, GripKind::Power | GripKind::Rein) {
-                    let scale_r = (0.018 / handle_r_m.max(0.008)).clamp(0.70, 1.35);
+                    let scale_r = (0.018 / handle_r_m.max(0.005)).clamp(0.65, 1.45);
                     let base_deg = match k {
                         0 => 72.0,
                         1 => 84.0,
                         _ => 46.0,
                     };
                     (base_deg * scale_r + cascade_deg).clamp(lo_deg, hi_deg - 2.0)
+                } else if grip_kind == GripKind::Pinch {
+                    let scale_r = (0.014 / handle_r_m.max(0.005)).clamp(0.60, 1.35);
+                    let base_deg = match k {
+                        0 => 42.0,
+                        1 => 56.0,
+                        _ => 30.0,
+                    };
+                    (base_deg * scale_r + cascade_deg * 0.5).clamp(lo_deg, hi_deg - 2.0)
                 } else {
                     lo_deg
                 };
                 let mut chosen = raw_th.max(min_wrap_deg.to_radians()).min(hi_deg.to_radians());
-                // Guard against driving the joint tip or phalanx midpoint inside the pole.
+                // Guard against driving any point along the phalanx chord inside the cylinder.
                 let (_, _, r_vec0) = point_to_axis(j_pos, cyl_center, cyl_axis);
                 let dir_p = math3::sub(cur_dir, math3::scale(flex_axis, math3::dot(cur_dir, flex_axis)));
                 let lp = seg_len * math3::length(dir_p);
@@ -1895,9 +1917,13 @@ fn solve_hand_digits(
                     let e1 = math3::normalize(dir_p);
                     let e2 = math3::normalize(math3::cross(flex_axis, e1));
                     let (st, ct) = dmath::sin_cos(chosen);
-                    let tip_r = math3::length(math3::add(r_vec0, math3::add(math3::scale(e1, lp * ct), math3::scale(e2, lp * st))));
-                    let mid_r = math3::length(math3::add(r_vec0, math3::add(math3::scale(e1, 0.5 * lp * ct), math3::scale(e2, 0.5 * lp * st))));
-                    if tip_r < handle_r_m + pad_radii_m[k] * 0.55 || mid_r < handle_r_m + pad_radii_m[k] * 0.45 {
+                    let tip_r_v = math3::add(r_vec0, math3::add(math3::scale(e1, lp * ct), math3::scale(e2, lp * st)));
+                    let tip_r = math3::length(tip_r_v);
+                    let seg_d = math3::sub(tip_r_v, r_vec0);
+                    let seg_d2 = math3::dot(seg_d, seg_d);
+                    let t_min = if seg_d2 > 1e-12 { (-math3::dot(r_vec0, seg_d) / seg_d2).clamp(0.0, 1.0) } else { 0.0 };
+                    let min_seg_r = math3::length(math3::add(r_vec0, math3::scale(seg_d, t_min)));
+                    if tip_r < handle_r_m + pad_radii_m[k] * 0.55 || min_seg_r < handle_r_m + pad_radii_m[k] * 0.45 {
                         chosen = raw_th;
                     }
                 }
@@ -1906,13 +1932,16 @@ fn solve_hand_digits(
             let prev_rot = pose.local[b].r;
             turn_model(pose, model, b, qaxis_rad(flex_axis, theta));
             ik::fk_from(skel, pose, model, b);
-            // If actual 3D tip or midpoint after adduction + curl dipped inside `handle_r_m + 0.6 mm`,
-            // solve exact clearance around the cylinder so penetration stays 0.0 mm.
+            // Check exact closest distance along the ENTIRE phalanx segment `[j_pos, tip]` to the
+            // cylinder axis accounting for volar skin-pad thickness (`pad_radii_m[k] * 0.82` after
+            // soft-tissue pad compression) so EVERY digit's skin surface — including pinky — wraps
+            // flush around thin (7 mm cup) through thick (17.5 mm spear) handles with <= 1.2 mm pad
+            // contact compression and zero deep clipping.
+            let min_clear_m = handle_r_m + pad_radii_m[k] * 0.82;
             let mut tip = model[b].apply_point(tail_local);
-            let mut mid = math3::lerp(j_pos, tip, 0.5);
             let (mut d_tip, mut tip_foot, mut rad_tip) = point_to_axis(tip, cyl_center, cyl_axis);
-            let (mut d_mid, _, _) = point_to_axis(mid, cyl_center, cyl_axis);
-            if grip_kind != GripKind::Flat && (d_tip < handle_r_m + 0.0006 || d_mid < handle_r_m + 0.0006) {
+            let mut d_seg = seg_min_dist_to_axis(j_pos, tip, cyl_center, cyl_axis);
+            if grip_kind != GripKind::Flat && (d_tip < min_clear_m || d_seg < min_clear_m) {
                 pose.local[b].r = prev_rot;
                 ik::fk_from(skel, pose, model, b);
                 let safe_r = if k < 2 {
@@ -1920,7 +1949,7 @@ fn solve_hand_digits(
                 } else {
                     handle_r_m + pad_radii_m[k] * 0.90
                 };
-                let safe_th = solve_phalanx_wrap_angle(
+                let mut safe_th = solve_phalanx_wrap_angle(
                     j_pos,
                     cur_dir,
                     seg_len,
@@ -1934,13 +1963,38 @@ fn solve_hand_digits(
                 turn_model(pose, model, b, qaxis_rad(flex_axis, safe_th));
                 ik::fk_from(skel, pose, model, b);
                 tip = model[b].apply_point(tail_local);
-                mid = math3::lerp(j_pos, tip, 0.5);
+                d_seg = seg_min_dist_to_axis(j_pos, tip, cyl_center, cyl_axis);
+                // If thin-handle chord still clips at `safe_th`, bisect `[-15°, safe_th]` for exact 0 mm clearance.
+                if d_seg < min_clear_m {
+                    let (mut lo_th, mut hi_th) = ((-15.0f32).to_radians(), safe_th);
+                    let mut best_th = lo_th;
+                    for _ in 0..16 {
+                        let mid_th = 0.5 * (lo_th + hi_th);
+                        pose.local[b].r = prev_rot;
+                        ik::fk_from(skel, pose, model, b);
+                        turn_model(pose, model, b, qaxis_rad(flex_axis, mid_th));
+                        ik::fk_from(skel, pose, model, b);
+                        let cand_tip = model[b].apply_point(tail_local);
+                        if seg_min_dist_to_axis(j_pos, cand_tip, cyl_center, cyl_axis) >= min_clear_m {
+                            best_th = mid_th;
+                            lo_th = mid_th;
+                        } else {
+                            hi_th = mid_th;
+                        }
+                    }
+                    safe_th = best_th;
+                    pose.local[b].r = prev_rot;
+                    ik::fk_from(skel, pose, model, b);
+                    turn_model(pose, model, b, qaxis_rad(flex_axis, safe_th));
+                    ik::fk_from(skel, pose, model, b);
+                    tip = model[b].apply_point(tail_local);
+                    d_seg = seg_min_dist_to_axis(j_pos, tip, cyl_center, cyl_axis);
+                }
                 (d_tip, tip_foot, rad_tip) = point_to_axis(tip, cyl_center, cyl_axis);
-                (d_mid, _, _) = point_to_axis(mid, cyl_center, cyl_axis);
             }
             max_pen_m = max_pen_m
                 .max((handle_r_m - d_tip).max(0.0))
-                .max((handle_r_m - d_mid).max(0.0));
+                .max((handle_r_m - d_seg).max(0.0));
             if di == 1 && k == 1 {
                 index_mid_foot = Some(tip_foot);
             }
@@ -2014,15 +2068,15 @@ fn solve_hand_digits(
                 math3::sub(palmar_perp, math3::scale(opp_rad, math3::dot(palmar_perp, opp_rad))),
                 unit_or(math3::cross(cyl_axis, opp_rad), palmar_perp),
             );
-            let r_thumb_tip = handle_r_m + (0.0028 / actor_scale).min(0.0032);
-            let r_thumb_ip = dmath::hypot(handle_r_m + 0.0052 / actor_scale, 0.36 * l3);
+            let r_thumb_tip = handle_r_m + (0.0016 / actor_scale).min(0.0020);
+            let r_thumb_ip = dmath::hypot(handle_r_m + 0.0038 / actor_scale, 0.34 * l3);
             let target_tip = math3::add(axial_foot, math3::scale(opp_rad, r_thumb_tip));
 
             // Place IP joint (`t3` head) outside the pole along `-opp_tan` (toward ~2:30 o'clock
             // front-right edge) so `thumb_3` wraps cleanly across the front face of the pole.
             let ip_target_raw = math3::add(
                 math3::sub(target_tip, math3::scale(opp_tan, l3 * 0.88)),
-                math3::scale(opp_rad, 0.0030 / actor_scale),
+                math3::scale(opp_rad, 0.0018 / actor_scale),
             );
             let (d_ip, ip_foot, ip_rad) = point_to_axis(ip_target_raw, cyl_center, cyl_axis);
             let ip_target = if d_ip < r_thumb_ip {
@@ -2051,11 +2105,13 @@ fn solve_hand_digits(
             turn_model(pose, model, t3, qarc(cur_t3_dir, want_t3_dir));
             ik::fk_from(skel, pose, model, t3);
 
-            // Reachability refinement if thumb tip missed target surface by > 3.5 mm.
+            // Reachability & full-segment clearance refinement if thumb tip missed target surface
+            // or any thumb phalanx segment dipped inside the cylinder handle.
             let tip_now = model[t3].apply_point(tail3);
             let (d_tip_now, _, t_rad_now) = point_to_axis(tip_now, cyl_center, cyl_axis);
-            let (d_ip_now, _, _) = point_to_axis(model[t3].t, cyl_center, cyl_axis);
-            let (d_mcp_now, _, _) = point_to_axis(model[t2].t, cyl_center, cyl_axis);
+            let d_seg1_now = seg_min_dist_to_axis(model[t1].t, model[t2].t, cyl_center, cyl_axis);
+            let d_seg2_now = seg_min_dist_to_axis(model[t2].t, model[t3].t, cyl_center, cyl_axis);
+            let d_seg3_now = seg_min_dist_to_axis(model[t3].t, tip_now, cyl_center, cyl_axis);
             let dot_now = if d_tip_now > 1e-6 {
                 math3::dot(math3::scale(t_rad_now, 1.0 / d_tip_now), f_rad)
             } else {
@@ -2063,9 +2119,10 @@ fn solve_hand_digits(
             };
             if (d_tip_now - handle_r_m).abs() > 0.0035
                 || dot_now >= -0.15
-                || d_tip_now < handle_r_m + 0.0004
-                || d_ip_now < handle_r_m + 0.0004
-                || d_mcp_now < handle_r_m + 0.0004
+                || d_tip_now < handle_r_m + 0.0005
+                || d_seg1_now < handle_r_m + 0.0005
+                || d_seg2_now < handle_r_m + 0.0005
+                || d_seg3_now < handle_r_m + 0.0005
             {
                 let min_r = (l1 - l2).abs() + 0.002;
                 let max_r = (l1 + l2) * 0.985;
@@ -2112,12 +2169,13 @@ fn solve_hand_digits(
                         for u in u_cands {
                             let ip_cand = math3::add(cand_tip, math3::scale(u, l3));
                             let (d_ipc, _, _) = point_to_axis(ip_cand, cyl_center, cyl_axis);
-                            if d_ipc < handle_r_m + 0.0025 {
+                            if d_ipc < handle_r_m + 0.0018 {
                                 continue;
                             }
-                            let mid_cmc_ip = math3::lerp(cmc, ip_cand, 0.5);
-                            let (d_mid, _, _) = point_to_axis(mid_cmc_ip, cyl_center, cyl_axis);
-                            let mid_pen = (handle_r_m + 0.0020 - d_mid).max(0.0);
+                            let d_cmc_ip = seg_min_dist_to_axis(cmc, ip_cand, cyl_center, cyl_axis);
+                            let d_ip_tip = seg_min_dist_to_axis(ip_cand, cand_tip, cyl_center, cyl_axis);
+                            let mid_pen = (handle_r_m + 0.0014 - d_cmc_ip).max(0.0)
+                                + (handle_r_m + 0.0010 - d_ip_tip).max(0.0);
                             let ip_dist = math3::length(math3::sub(ip_cand, cmc));
                             let reach_err = (min_r - ip_dist).max(0.0) + (ip_dist - max_r).max(0.0);
                             let score = reach_err * 100.0 + mid_pen * 80.0 + back_pen + 0.002 * ang.abs() + 0.004 * dz.abs();
@@ -2141,17 +2199,56 @@ fn solve_hand_digits(
                 let want_t3 = unit_or(math3::sub(best_tip, p_ip_k), opp_tan);
                 turn_model(pose, model, t3, qarc(cur_t3, want_t3));
                 ik::fk_from(skel, pose, model, t3);
+
+                // Deterministic radial clearance pass: if any thumb phalanx chord still clips a thin
+                // handle (e.g. 7 mm cup handle), nudge `best_ip` / `best_tip` radially outward until
+                // all 3 thumb segments clear `handle_r_m + 0.6 mm` cleanly.
+                let min_th_clear = handle_r_m + (0.0006 / actor_scale);
+                let mut cur_ip = best_ip;
+                let mut cur_tip = best_tip;
+                for _ in 0..6 {
+                    let tf = model[t3].apply_point(tail3);
+                    let ds1 = seg_min_dist_to_axis(model[t1].t, model[t2].t, cyl_center, cyl_axis);
+                    let ds2 = seg_min_dist_to_axis(model[t2].t, model[t3].t, cyl_center, cyl_axis);
+                    let ds3 = seg_min_dist_to_axis(model[t3].t, tf, cyl_center, cyl_axis);
+                    let worst = ds1.min(ds2).min(ds3);
+                    if worst >= min_th_clear {
+                        break;
+                    }
+                    let push = (min_th_clear - worst) + (0.0008 / actor_scale);
+                    let (_, _, ip_rv) = point_to_axis(cur_ip, cyl_center, cyl_axis);
+                    let (_, _, tp_rv) = point_to_axis(cur_tip, cyl_center, cyl_axis);
+                    let ip_u = unit_or(ip_rv, opp_rad);
+                    let tp_u = unit_or(tp_rv, opp_rad);
+                    if ds1 < min_th_clear || ds2 < min_th_clear {
+                        cur_ip = math3::add(cur_ip, math3::scale(ip_u, push));
+                    }
+                    if ds3 < min_th_clear {
+                        cur_ip = math3::add(cur_ip, math3::scale(ip_u, push * 0.6));
+                        cur_tip = math3::add(cur_tip, math3::scale(tp_u, push));
+                    }
+                    if let Some(tc) = thumb_chain {
+                        let _ = two_bone_pole(skel, pose, model, &tc, cur_ip, best_pole, 1.0, None);
+                    }
+                    let p_ip_r = model[t3].t;
+                    let c3 = unit_or(math3::sub(model[t3].apply_point(tail3), p_ip_r), opp_tan);
+                    let w3 = unit_or(math3::sub(cur_tip, p_ip_r), opp_tan);
+                    turn_model(pose, model, t3, qarc(c3, w3));
+                    ik::fk_from(skel, pose, model, t3);
+                }
             }
 
-            // Record thumb wrap distance, opposite-hemisphere dot product, and penetration.
+            // Record thumb wrap distance, opposite-hemisphere dot product, and full-segment penetration.
             let tip_final = model[t3].apply_point(tail3);
             let (d_tip, _, t_rad_vec) = point_to_axis(tip_final, cyl_center, cyl_axis);
-            let (d_ip_final, _, _) = point_to_axis(model[t3].t, cyl_center, cyl_axis);
-            let (d_mcp_final, _, _) = point_to_axis(model[t2].t, cyl_center, cyl_axis);
+            let d_s1 = seg_min_dist_to_axis(model[t1].t, model[t2].t, cyl_center, cyl_axis);
+            let d_s2 = seg_min_dist_to_axis(model[t2].t, model[t3].t, cyl_center, cyl_axis);
+            let d_s3 = seg_min_dist_to_axis(model[t3].t, tip_final, cyl_center, cyl_axis);
             max_pen_m = max_pen_m
                 .max((handle_r_m - d_tip).max(0.0))
-                .max((handle_r_m - d_ip_final).max(0.0))
-                .max((handle_r_m - d_mcp_final).max(0.0));
+                .max((handle_r_m - d_s1).max(0.0))
+                .max((handle_r_m - d_s2).max(0.0))
+                .max((handle_r_m - d_s3).max(0.0));
             thumb_wrap_mm = Some((d_tip - handle_r_m).abs() * actor_scale * 1000.0);
             let t_rad_u = if d_tip > 1e-6 { math3::scale(t_rad_vec, 1.0 / d_tip) } else { opp_rad };
             thumb_finger_dot = Some(math3::dot(t_rad_u, f_rad));
@@ -2735,6 +2832,101 @@ mod tests {
         assert!(g.arm_ik_miss_mm <= 1.0, "arm miss {} mm", g.arm_ik_miss_mm);
         assert!(g.grip_thumb_wrap_mm.unwrap() <= 4.0, "thumb wrap {:?} mm > 4.0", g.grip_thumb_wrap_mm);
         assert!(g.thumb_finger_dot.unwrap() < 0.0, "thumb must oppose fingers: dot={:?}", g.thumb_finger_dot);
+    }
+
+    #[test]
+    fn grip_adapts_across_cup_hammer_sword_and_spear_radii_with_zero_penetration() {
+        let (skel, lms) = make_human_71_rig();
+        let cases: &[(&str, GripKind, f32)] = &[
+            ("cup_7mm_power", GripKind::Power, 0.0070),
+            ("cup_7mm_pinch", GripKind::Pinch, 0.0070),
+            ("hammer_14mm_power", GripKind::Power, 0.0140),
+            ("sword_16mm_power", GripKind::Power, 0.0160),
+            ("spear_17_5mm_power", GripKind::Power, 0.0175),
+        ];
+        let mut power_curls = Vec::new();
+        for &(label, kind, radius_m) in cases {
+            let prop_lms = vec![ModelLandmark {
+                name: "prop.grip".into(),
+                bone_idx: None,
+                pos: [0.0, 0.0, 0.0],
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m,
+            }];
+            let grip = vec![InteractionContract::Grip {
+                hand: HandSide::Right,
+                target_entity: 2,
+                target_landmark: "prop.grip".into(),
+                grip_kind: kind,
+                grip_radius_m: radius_m,
+                thumb_oppose: true,
+                pole_hint: None,
+            }];
+            let mut actors = vec![
+                InteractActor {
+                    entity_id: 1,
+                    world_transform: Affine::IDENTITY,
+                    skeleton: Some(&skel),
+                    base_pose: Some(skel.rest_pose()),
+                    landmarks: &lms,
+                    parent_socket: None,
+                    interactions: &grip,
+                    facial: None,
+                    time_s: 0.0,
+                    lip_flap: 0.0,
+                    secondary: None,
+                    wind: WindField::calm(),
+                    secondary_dt_s: 0.0,
+                },
+                InteractActor {
+                    entity_id: 2,
+                    world_transform: Affine::translate([-0.22, 1.05, 0.34]),
+                    skeleton: None,
+                    base_pose: None,
+                    landmarks: &prop_lms,
+                    parent_socket: None,
+                    interactions: &[],
+                    facial: None,
+                    time_s: 0.0,
+                    lip_flap: 0.0,
+                    secondary: None,
+                    wind: WindField::calm(),
+                    secondary_dt_s: 0.0,
+                },
+            ];
+            let res = solve_scene(&mut actors);
+            let g = &res.actors[&1].grips[0];
+            assert!(g.has_hand_bones && !g.missing_target, "{label}: {g:?}");
+            assert!(
+                g.grip_penetration_mm <= 0.05,
+                "{label}: handle penetration {:.3} mm must be ~0.0 mm",
+                g.grip_penetration_mm
+            );
+            assert!(g.grip_contact_mm <= 4.0, "{label}: palm contact {:.2} mm > 4.0", g.grip_contact_mm);
+            assert!(
+                g.grip_thumb_wrap_mm.unwrap() <= 4.5,
+                "{label}: thumb wrap {:?} mm > 4.5",
+                g.grip_thumb_wrap_mm
+            );
+            assert!(
+                g.thumb_finger_dot.unwrap() < 0.0,
+                "{label}: thumb must oppose fingers, dot={:?}",
+                g.thumb_finger_dot
+            );
+            if kind == GripKind::Power {
+                let mid2 = skel.find("middle_2_r").unwrap();
+                let ang = qangle_deg(res.actors[&1].pose.as_ref().unwrap().local[mid2].r);
+                power_curls.push((label, radius_m, ang));
+            }
+        }
+        // Smaller cup handle (7 mm) must curl noticeably tighter than thick spear shaft (17.5 mm).
+        assert!(
+            power_curls[0].2 > power_curls[3].2,
+            "expected 7mm cup grip ({:.1} deg) to curl tighter than 17.5mm spear ({:.1} deg): {:?}",
+            power_curls[0].2,
+            power_curls[3].2,
+            power_curls
+        );
     }
 
     #[test]

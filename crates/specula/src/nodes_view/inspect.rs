@@ -263,6 +263,7 @@ fn part_only_mesh(mesh: &MeshData, part_material: Option<&str>) -> MeshData {
         weights,
         uvs: Vec::new(),
         tangents: Vec::new(),
+        tri_loops: Vec::new(),
     }
 }
 

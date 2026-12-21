@@ -157,6 +157,7 @@ pub(crate) fn build_facs_morphs_for_model(
         }
     }
     let mut targets = build_facs_morphs(&mesh.positions, &mesh.normals, &lm);
+    super::elastic_face::relax_facs_morphs_elastic(mesh, &lm, rig, &is_skin_v, &mut targets);
     if let Some(r) = rig {
         targets.extend(build_grip_pad_morphs(mesh, r));
     }
@@ -364,13 +365,16 @@ pub(crate) fn build_facs_morphs(
 
     for (vi, &pf) in positions.iter().enumerate() {
         let p = [f64::from(pf[0]), f64::from(pf[1]), f64::from(pf[2])];
-        if p[1] < y_min || p[1] > y_max || p[2] < gon[2] - 0.010 * s {
+        if p[1] < y_min || p[1] > y_max || p[2] < gon[2] - 0.028 * s {
             continue;
         }
         let nf = normals.get(vi).copied().unwrap_or([0.0, 0.0, 1.0]);
         let n = [f64::from(nf[0]), f64::from(nf[1]), f64::from(nf[2])];
+        // Smooth spatial depth envelope (`z_env`) prevents cliffs on rolled lip/eyelid seams where
+        // vertex normals swing from +Z to -Z across a single < 1 mm edge!
         let front = ss(-0.15, 0.35, n[2]);
-        if front < 1e-4 {
+        let z_face = ss(gon[2] - 0.022 * s, gon[2] + 0.012 * s, p[2]);
+        if z_face < 1e-4 {
             continue;
         }
         let ax = p[0].abs();
@@ -393,10 +397,10 @@ pub(crate) fn build_facs_morphs(
         };
 
         // 0. AU1+AU2: Frontal brow raise + gentle 3-wave horizontal forehead furrows.
-        if p[1] >= brow_pk[1] + 0.002 * s && p[1] <= glab[1] + 0.068 * s && ax <= eo[0] + 0.025 * s {
-            let env = ss(brow_pk[1] + 0.002 * s, brow_pk[1] + 0.012 * s, p[1])
-                * (1.0 - ss(glab[1] + 0.045 * s, glab[1] + 0.066 * s, p[1]))
-                * (1.0 - ss(eo[0] * 0.72, eo[0] + 0.022 * s, ax))
+        if p[1] >= brow_pk[1] && p[1] <= glab[1] + 0.070 * s && ax <= eo[0] + 0.030 * s {
+            let env = ss(brow_pk[1] + 0.001 * s, brow_pk[1] + 0.012 * s, p[1])
+                * (1.0 - ss(glab[1] + 0.045 * s, glab[1] + 0.068 * s, p[1]))
+                * (1.0 - ss(eo[0] * 0.72, eo[0] + 0.026 * s, ax))
                 * front;
             if env > 1e-3 {
                 let y_rel = (p[1] - (brow_pk[1] + 0.010 * s)) / (0.011 * s);
@@ -408,125 +412,158 @@ pub(crate) fn build_facs_morphs(
             }
         }
 
-        // 1. AU4: Twin 8 mm vertical glabellar corrugator furrows (±4 mm) + horizontal procerus crease.
-        if p[1] >= sel[1] - 0.004 * s && p[1] <= glab[1] + 0.032 * s && ax <= 0.032 * s {
-            let gy = gauss(p[1], glab[1] + 0.004 * s, 0.011 * s) * front;
-            let groove = gauss(ax, 0.0040 * s, 0.0020 * s) * gy;
-            let mid_ridge = gauss(ax, 0.0, 0.0024 * s) * gy;
-            let outer_ridge = gauss(ax, 0.0095 * s, 0.0045 * s) * gy;
-            let proc_crease = gauss2(ax, p[1], 0.0, sel[1] + 0.003 * s, 0.011 * s, 0.0022 * s) * front;
-            let dz = (-0.0034 * groove + 0.0016 * mid_ridge + 0.0018 * outer_ridge - 0.0022 * proc_crease) * s;
-            let dx = -side * 0.0016 * s * outer_ridge;
-            let dy = -0.0020 * s * (groove + 0.65 * outer_ridge);
-            let nx = side * 0.28 * (outer_ridge - groove);
-            let ny = -0.22 * proc_crease;
+        // 1. AU4: Twin glabellar corrugator furrows (±4.5 mm) + horizontal procerus crease
+        //    (smooth C2 spatial decay prevents brow-ridge/forehead area collapse).
+        if p[1] >= sel[1] - 0.008 * s && p[1] <= glab[1] + 0.038 * s && ax <= 0.038 * s {
+            let xy_fade = (1.0 - ss(0.022 * s, 0.036 * s, ax))
+                * ss(sel[1] - 0.007 * s, sel[1] + 0.001 * s, p[1])
+                * (1.0 - ss(glab[1] + 0.022 * s, glab[1] + 0.036 * s, p[1]));
+            let gy = gauss(p[1], glab[1] + 0.004 * s, 0.012 * s) * front * xy_fade;
+            let groove = gauss(ax, 0.0045 * s, 0.0024 * s) * gy;
+            let mid_ridge = gauss(ax, 0.0, 0.0026 * s) * gy;
+            let outer_ridge = gauss(ax, 0.0100 * s, 0.0052 * s) * gy;
+            let proc_crease = gauss2(ax, p[1], 0.0, sel[1] + 0.003 * s, 0.012 * s, 0.0028 * s) * front * xy_fade;
+            let dz = (-0.0022 * groove + 0.0012 * mid_ridge + 0.0013 * outer_ridge - 0.0015 * proc_crease) * s;
+            let dx = -side * 0.0010 * s * outer_ridge;
+            let dy = -0.0011 * s * (groove + 0.55 * outer_ridge);
+            let nx = side * 0.24 * (outer_ridge - groove);
+            let ny = -0.20 * proc_crease;
             push_d(1, [dx, dy, dz], [nx, ny, 0.0]);
         }
 
-        // 2. AU5: Globe-hugging upper eyelid supratarsal tuck (retracts upper lid skin along ball).
-        if p[1] >= eu[1] - 0.002 * s && p[1] <= brow_pk[1] && ax >= ei[0] - 0.004 * s && ax <= eo[0] + 0.005 * s {
+        // 2. AU5: Globe-hugging upper eyelid supratarsal tuck (depth-gated so inner lid rim
+        //    moves smoothly with outer lid skin — zero 0.24 mm rim shear!).
+        if p[1] >= el[1] && p[1] <= brow_pk[1] + 0.006 * s && ax >= ei[0] - 0.010 * s && ax <= eo[0] + 0.012 * s {
+            let z_lid = ss(eye_c[2] - 0.006 * s, eye_c[2] + 0.006 * s, p[2]);
             let tx = ((ax - ei[0]) / (eo[0] - ei[0]).max(0.012 * s)).clamp(0.0, 1.0);
             let arch = (4.0 * tx * (1.0 - tx)).max(0.0).sqrt();
-            let env_x = ss(ei[0] - 0.003 * s, ei[0] + 0.004 * s, ax)
-                * (1.0 - ss(eo[0] - 0.003 * s, eo[0] + 0.005 * s, ax));
+            let env_x = ss(ei[0] - 0.007 * s, ei[0] + 0.004 * s, ax)
+                * (1.0 - ss(eo[0] - 0.002 * s, eo[0] + 0.010 * s, ax));
+            let env_y = ss(eu[1] - 0.005 * s, eu[1] + 0.001 * s, p[1])
+                * (1.0 - ss(brow_pk[1] - 0.003 * s, brow_pk[1] + 0.005 * s, p[1]));
             let crease_y = eu[1] + (0.0055 + 0.0015 * arch) * s;
-            let tuck = gauss(p[1], crease_y, 0.0032 * s) * env_x * front;
-            let rim = gauss(p[1], eu[1] + 0.0012 * s, 0.0024 * s) * env_x * front;
-            let dy = (0.0009 * rim + 0.0007 * tuck) * s;
-            let dz = (-0.0013 * tuck - 0.0003 * rim) * s;
-            push_d(2, [0.0, dy, dz], [0.0, 0.16 * tuck, 0.0]);
+            let tuck = gauss(p[1], crease_y, 0.0036 * s) * env_x * env_y * z_lid;
+            let rim = gauss(p[1], eu[1] + 0.0012 * s, 0.0028 * s) * env_x * env_y * z_lid;
+            let dy = (0.0008 * rim + 0.0006 * tuck) * s;
+            let dz = (-0.0011 * tuck - 0.0003 * rim) * s;
+            push_d(2, [0.0, dy, dz], [0.0, 0.15 * tuck, 0.0]);
         }
 
-        // 3. AU6: Cheek squint (lower-lid pretarsal roll + infraorbital cheek mound + crow's-feet).
-        if p[1] >= cheek[1] - 0.014 * s && p[1] <= eo[1] + 0.008 * s && ax >= ei[0] - 0.004 * s {
-            let cheek_mound = gauss2(ax, p[1], cheek[0] + 0.003 * s, cheek[1] + 0.004 * s, 0.020 * s, 0.013 * s) * front;
-            let lo_roll = gauss2(ax, p[1], eye_c[0], el[1] - 0.0032 * s, eye_rx * 0.90, 0.0032 * s) * front;
-            // Outer-canthus crow's-feet (-25°, 0°, +25° rays extending 14 mm laterally).
+        // 3. AU6: Cheek squint (depth-gated lower-lid pretarsal roll + infraorbital cheek mound +
+        //    crow's-feet; zero inner lower-lid rim cliff!).
+        if p[1] >= cheek[1] - 0.022 * s && p[1] <= eo[1] + 0.014 * s && ax >= ei[0] - 0.010 * s {
+            let z_eye = ss(eye_c[2] - 0.012 * s, eye_c[2] + 0.004 * s, p[2]);
+            let env_y = ss(cheek[1] - 0.020 * s, cheek[1] - 0.008 * s, p[1])
+                * (1.0 - ss(eo[1] + 0.004 * s, eo[1] + 0.013 * s, p[1]));
+            let env_x = ss(ei[0] - 0.009 * s, ei[0] + 0.002 * s, ax);
+            let cheek_mound = gauss2(ax, p[1], cheek[0] + 0.003 * s, cheek[1] + 0.004 * s, 0.022 * s, 0.015 * s) * z_eye * env_y * env_x;
+            let lo_roll = gauss2(ax, p[1], eye_c[0], el[1] - 0.0032 * s, eye_rx * 0.95, 0.0038 * s) * z_eye * env_y * env_x;
             let mut crow = 0.0f64;
-            if ax >= eo[0] + 0.001 * s && ax <= eo[0] + 0.016 * s {
+            if ax >= eo[0] && ax <= eo[0] + 0.018 * s {
                 let rx = ax - eo[0];
                 let ry = p[1] - eo[1];
-                let r_env = ss(0.001 * s, 0.004 * s, rx) * (1.0 - ss(0.011 * s, 0.016 * s, rx));
+                let r_env = ss(0.001 * s, 0.005 * s, rx) * (1.0 - ss(0.012 * s, 0.017 * s, rx));
                 for slope in [-0.466_f64, 0.0, 0.466] {
-                    crow = crow.max(gauss(ry, rx * slope, 0.0014 * s));
+                    crow = crow.max(gauss(ry, rx * slope, 0.0018 * s));
                 }
-                crow *= r_env * front;
+                crow *= r_env * front * z_eye;
             }
-            let dy = (0.0028 * cheek_mound + 0.0018 * lo_roll) * s;
-            let dz = (0.0018 * cheek_mound + 0.0011 * lo_roll - 0.0009 * crow) * s;
+            let dy = (0.0026 * cheek_mound + 0.0014 * lo_roll) * s;
+            let dz = (0.0016 * cheek_mound + 0.0008 * lo_roll - 0.0008 * crow) * s;
             push_d(3, [0.0, dy, dz], [0.0, 0.14 * lo_roll, 0.0]);
         }
 
         // 4. AU9: Nose wrinkle (nasalis oblique bunny lines + lateral alar flare).
-        if p[1] >= sub[1] - 0.002 * s && p[1] <= sel[1] + 0.004 * s && ax <= ala[0] * 1.8 {
-            let bunny = gauss2(ax, p[1], 0.009 * s, 0.5 * (tip[1] + sel[1]), 0.006 * s, 0.009 * s) * front;
-            let wing = gauss2(ax, p[1], ala[0], sub[1] + 0.005 * s, 0.006 * s, 0.006 * s) * front;
+        if p[1] >= sub[1] - 0.008 * s && p[1] <= sel[1] + 0.010 * s && ax <= ala[0] * 2.1 {
+            let env = ss(sub[1] - 0.007 * s, sub[1], p[1])
+                * (1.0 - ss(sel[1], sel[1] + 0.009 * s, p[1]))
+                * (1.0 - ss(ala[0] * 1.45, ala[0] * 2.05, ax))
+                * front;
+            let bunny = gauss2(ax, p[1], 0.009 * s, 0.5 * (tip[1] + sel[1]), 0.007 * s, 0.010 * s) * env;
+            let wing = gauss2(ax, p[1], ala[0], sub[1] + 0.005 * s, 0.007 * s, 0.007 * s) * env;
             let (sw, _) = dmath::sin_cos_f64(((p[1] - tip[1]) / (0.0065 * s)) * 2.0 * dmath::PI);
-            let dx = side * (0.0016 * wing) * s;
-            let dy = (0.0022 * wing + 0.0014 * bunny) * s;
-            let dz = (-0.0009 * sw * bunny + 0.0008 * wing) * s;
-            push_d(4, [dx, dy, dz], [0.0, -0.18 * sw * bunny, 0.0]);
+            let dx = side * (0.0014 * wing) * s;
+            let dy = (0.0018 * wing + 0.0012 * bunny) * s;
+            let dz = (-0.0008 * sw * bunny + 0.0007 * wing) * s;
+            push_d(4, [dx, dy, dz], [0.0, -0.16 * sw * bunny, 0.0]);
         }
 
-        // 5. AU10: Broad squared levator-labii upper-lip retraction across incisors & canines +
-        //    taut outer vermilion sleeking + deepened nasolabial fold (squares the top of the shout!).
-        if p[1] >= stom[1] - 0.004 * s && p[1] <= sub[1] + 0.016 * s && ax <= mc[0] + 0.028 * s && p[2] > mc[2] - 0.014 * s {
-            let ul_y_env = gauss(p[1], 0.5 * (ul[1] + stom[1]) + 0.001 * s, 0.0072 * s)
-                * ss(stom[1] - 0.0025 * s, stom[1] + 0.0008 * s, p[1]);
-            let canine_band = 1.0 - ss(mc[0] * 0.88, mc[0] * 1.12, ax);
-            let canine_peak = gauss(ax, 0.0195 * s, 0.0115 * s) * ul_y_env * front;
-            let outer_front = ss(0.35, 0.72, n[2]);
-            let lip_sleek = ul_y_env * canine_band * outer_front;
-            let lip_peel = ul_y_env * canine_band * ss(-0.35, 0.10, n[2]);
+        // 5. AU10: Broad squared levator-labii upper-lip retraction + smooth nasolabial tension +
+        //    elastic upper-buccal cheek recruitment (smooth C2 depth envelope — zero lip-roll or
+        //    cheek-boundary cliff!).
+        {
+            let z_mouth = ss(gon[2] - 0.010 * s, mc[2] - 0.004 * s, p[2]);
+            let z_lip = ss(stom[2] - 0.022 * s, stom[2] - 0.006 * s, p[2]);
+            let ul_y_env = gauss(p[1], 0.5 * (ul[1] + stom[1]), 0.0085 * s)
+                * ss(stom[1] - 0.0055 * s, stom[1] + 0.0020 * s, p[1])
+                * (1.0 - ss(sub[1] - 0.0035 * s, sub[1] + 0.004 * s, p[1]));
+            let canine_band = 1.0 - ss(mc[0] * 0.90, mc[0] * 1.45, ax);
+            let canine_peak = gauss(ax, 0.0195 * s, 0.0135 * s) * ul_y_env * z_lip;
+            let lip_sleek = ul_y_env * canine_band * z_lip;
 
-            // Nasolabial fold line from alar base (`ala.x * 1.08, sub.y + 5 mm`) down to `mc.x + 8 mm, stom.y - 2 mm`.
-            let t_nl = ((sub[1] + 0.005 * s - p[1]) / (sub[1] + 0.005 * s - (stom[1] - 0.002 * s)).max(0.015 * s)).clamp(0.0, 1.0);
+            // Smooth nasolabial fold line from alar base down past corner into upper buccal cheek.
+            let t_nl = ((sub[1] + 0.005 * s - p[1]) / (sub[1] + 0.005 * s - (stom[1] - 0.004 * s)).max(0.015 * s)).clamp(0.0, 1.0);
             let nl_x = (ala[0] * 1.08) * (1.0 - t_nl) + (mc[0] + 0.009 * s) * t_nl;
-            let nl_env = ss(stom[1] - 0.004 * s, stom[1] + 0.004 * s, p[1])
-                * (1.0 - ss(sub[1] + 0.004 * s, sub[1] + 0.014 * s, p[1]))
-                * front;
-            let nl_groove = gauss(ax, nl_x, 0.0038 * s) * nl_env;
-            let nl_cheek = gauss(ax, nl_x + 0.0080 * s, 0.0065 * s) * nl_env;
+            let nl_env = ss(stom[1] - 0.012 * s, stom[1] + 0.003 * s, p[1])
+                * (1.0 - ss(sub[1] + 0.004 * s, cheek[1] + 0.008 * s, p[1]))
+                * z_mouth;
+            let nl_groove = gauss(ax, nl_x, 0.0048 * s) * nl_env;
+            let nl_cheek = gauss(ax, nl_x + 0.0105 * s, 0.0105 * s) * nl_env;
+            // Smooth malar/upper-buccal cheek tension sharing the snarl lift across the cheek wall.
+            let upper_buccal = gauss2(ax, p[1], cheek[0] + 0.006 * s, 0.5 * (stom[1] + cheek[1]) + 0.004 * s, 0.026 * s, 0.018 * s)
+                * z_mouth;
 
-            let dy = (0.0038 * canine_peak + 0.0018 * lip_peel + 0.0018 * nl_cheek) * s;
-            let dz = (-0.0022 * lip_sleek - 0.0020 * nl_groove + 0.0018 * nl_cheek) * s;
-            let dx = side * (0.0030 * canine_peak + 0.0012 * nl_cheek) * s;
-            let nx = side * (0.24 * nl_cheek - 0.20 * nl_groove);
-            push_d(5, [dx, dy, dz], [nx, 0.12 * lip_sleek, 0.0]);
+            let dy = (0.0020 * canine_peak + 0.0009 * lip_sleek + 0.0014 * nl_cheek - 0.0010 * upper_buccal) * s;
+            let dz = (-0.0010 * lip_sleek - 0.0015 * nl_groove + 0.0014 * nl_cheek - 0.0008 * upper_buccal) * s;
+            let dx = side * (0.0018 * canine_peak + 0.0010 * nl_cheek - 0.0012 * upper_buccal) * s;
+            let nx = side * (0.20 * nl_cheek - 0.18 * nl_groove);
+            push_d(5, [dx, dy, dz], [nx, 0.10 * lip_sleek, 0.0]);
         }
 
         // 6. AU12: Soft curved smile nasolabial fold + zygomatic cheek lift + cylindrical commissure arc.
-        if p[1] >= stom[1] - 0.010 * s && p[1] <= cheek[1] + 0.006 * s && ax <= mc[0] + 0.032 * s && p[2] > mc[2] - 0.014 * s {
+        {
+            let z_mouth = ss(gon[2] - 0.010 * s, mc[2] - 0.004 * s, p[2]);
             let t_nl = ((sub[1] + 0.003 * s - p[1]) / (sub[1] + 0.003 * s - (stom[1] - 0.006 * s)).max(0.015 * s)).clamp(0.0, 1.0);
             let nl_x = (ala[0] * 1.10) * (1.0 - t_nl) + (mc[0] + 0.012 * s) * t_nl;
-            let nl_env = ss(stom[1] - 0.008 * s, stom[1] + 0.002 * s, p[1])
-                * (1.0 - ss(sub[1] + 0.002 * s, sub[1] + 0.012 * s, p[1]))
-                * front;
-            let nl_groove = gauss(ax, nl_x, 0.0040 * s) * nl_env;
-            let nl_cheek = gauss(ax, nl_x + 0.0090 * s, 0.0072 * s) * nl_env;
-            let dimple = gauss2(ax, p[1], mc[0] + 0.015 * s, stom[1] + 0.002 * s, 0.0055 * s, 0.0065 * s) * front;
-            let corner_thin = gauss2(ax, p[1], mc[0], stom[1], 0.007 * s, 0.0045 * s) * front;
+            let nl_env = ss(stom[1] - 0.014 * s, stom[1] + 0.002 * s, p[1])
+                * (1.0 - ss(sub[1] + 0.004 * s, cheek[1] + 0.010 * s, p[1]))
+                * z_mouth;
+            let nl_groove = gauss(ax, nl_x, 0.0048 * s) * nl_env;
+            let nl_cheek = gauss(ax, nl_x + 0.0105 * s, 0.0100 * s) * nl_env;
+            let dimple = gauss2(ax, p[1], mc[0] + 0.015 * s, stom[1] + 0.002 * s, 0.0065 * s, 0.0075 * s) * z_mouth;
+            let corner_thin = gauss2(ax, p[1], mc[0], stom[1], 0.009 * s, 0.0060 * s) * z_mouth;
 
-            let dx = side * (0.0016 * nl_cheek + 0.0014 * corner_thin) * s;
-            let dy = (0.0022 * nl_cheek + 0.0014 * corner_thin) * s;
-            let dz = (-0.0011 * nl_groove - 0.0010 * dimple + 0.0018 * nl_cheek - 0.0014 * corner_thin) * s;
+            let dx = side * (0.0015 * nl_cheek + 0.0012 * corner_thin) * s;
+            let dy = (0.0020 * nl_cheek + 0.0012 * corner_thin) * s;
+            let dz = (-0.0010 * nl_groove - 0.0009 * dimple + 0.0016 * nl_cheek - 0.0011 * corner_thin) * s;
             push_d(6, [dx, dy, dz], [side * 0.18 * (nl_cheek - nl_groove), 0.0, 0.0]);
         }
 
-        // 7. AU16+AU25: Broad squared lower-lip depression across mandibular incisors & canines
-        //    (squares the bottom of the shout opening wide & taut against lower teeth).
-        if p[1] >= pog[1] - 0.004 * s && p[1] <= stom[1] + 0.003 * s && ax <= mc[0] * 1.22 && p[2] > mc[2] - 0.014 * s {
-            let ll_y = gauss(p[1], 0.5 * (ll[1] + stom[1]) - 0.001 * s, 0.0072 * s)
-                * (1.0 - ss(stom[1] - 0.0008 * s, stom[1] + 0.0025 * s, p[1]));
-            let ll_x = 1.0 - ss(mc[0] * 0.86, mc[0] * 1.12, ax);
-            let ll_canine = gauss(ax, 0.0190 * s, 0.0110 * s) * ll_y * front;
-            let outer_front = ss(0.35, 0.72, n[2]);
-            let w_ll = ll_y * ll_x * outer_front;
-            let w_peel = ll_y * ll_x * ss(-0.35, 0.10, n[2]);
-            let dx = side * 0.0052 * s * ll_canine;
-            let dy = -(0.0020 * w_peel + 0.0046 * ll_canine) * s;
-            let dz = -0.0020 * s * w_ll;
-            push_d(7, [dx, dy, dz], [0.0, -0.12 * w_ll, 0.0]);
+        // 7. AU16+AU25: Broad squared lower-lip depression across mandibular incisors & canines +
+        //    elastic buccal-cheek membrane recruitment (draws the entire buccal cheek wall taut
+        //    downward and slightly inward over the open jaw ramus — zero frozen cheeks!).
+        {
+            let z_mouth = ss(gon[2] - 0.014 * s, mc[2] - 0.006 * s, p[2]);
+            let z_lip = ss(stom[2] - 0.022 * s, stom[2] - 0.006 * s, p[2]);
+            let ll_y = gauss(p[1], 0.5 * (ll[1] + stom[1]) - 0.001 * s, 0.0090 * s)
+                * (1.0 - ss(stom[1] - 0.0020 * s, stom[1] + 0.0050 * s, p[1]))
+                * ss(pog[1] - 0.010 * s, pog[1] + 0.002 * s, p[1]);
+            let ll_x = 1.0 - ss(mc[0] * 0.88, mc[0] * 1.45, ax);
+            let ll_canine = gauss(ax, 0.0205 * s, 0.0135 * s) * ll_y * z_lip;
+            let w_ll = ll_y * ll_x * z_lip;
+
+            // Elastic buccal cheek wall recruitment over the open jaw ramus:
+            let buccal_cx = 0.52 * mc[0] + 0.48 * gon[0];
+            let buccal_cy = 0.55 * stom[1] + 0.45 * cheek[1];
+            let buccal = gauss2(ax, p[1], buccal_cx, buccal_cy, 0.028 * s, 0.026 * s)
+                * ss(mc[0] * 0.65, mc[0] * 1.15, ax)
+                * (1.0 - ss(cheek[1] + 0.004 * s, el[1] - 0.004 * s, p[1]))
+                * z_mouth;
+
+            let dx = side * (0.0024 * ll_canine - 0.0028 * buccal) * s;
+            let dy = -(0.0014 * w_ll + 0.0026 * ll_canine + 0.0052 * buccal) * s;
+            let dz = (-0.0010 * w_ll - 0.0014 * buccal) * s;
+            push_d(7, [dx, dy, dz], [0.0, -0.10 * w_ll, 0.0]);
         }
     }
 

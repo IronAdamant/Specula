@@ -351,6 +351,7 @@ fn geometry_to_mesh(geom: &GeometryIR, materials: &[MaterialSlotIR]) -> Result<M
         weights,
         uvs,
         tangents: geom.tangents.clone(),
+        tri_loops: Vec::new(),
     })
 }
 
@@ -664,6 +665,15 @@ impl AssetIR {
             metadata.insert("specula.texture_sets".to_owned(), MetaValue::Array(tex_set_records));
         }
 
+        let provenance = model.lods.first().and_then(|m| {
+            if m.tri_loops.is_empty() {
+                None
+            } else {
+                let table = crate::provenance::ProvenanceTableIR::from_tri_loops(&m.tri_loops, &m.indices);
+                (!table.is_empty()).then_some(table)
+            }
+        });
+
         let mut ir = AssetIR {
             version: ASSET_IR_VERSION,
             id: model.name.clone(),
@@ -676,11 +686,42 @@ impl AssetIR {
             materials,
             textures,
             colliders,
-            provenance: None,
+            provenance,
             metadata,
         };
         ir.canonicalize();
         Ok(ir)
+    }
+
+    /// Converts a standalone [`MeshData`] into a canonical [`AssetIR`], automatically populating
+    /// [`AssetIR::provenance`] from [`MeshData::tri_loops`] when present.
+    pub fn from_mesh_data(id: impl Into<String>, mesh: &MeshData) -> AssetIR {
+        let mut materials = Vec::new();
+        let mut mat_index = BTreeMap::new();
+        let geometry = mesh_to_geometry(mesh, &mut materials, &mut mat_index);
+        let provenance = if mesh.tri_loops.is_empty() {
+            None
+        } else {
+            let table = crate::provenance::ProvenanceTableIR::from_tri_loops(&mesh.tri_loops, &mesh.indices);
+            (!table.is_empty()).then_some(table)
+        };
+        let mut ir = AssetIR {
+            version: ASSET_IR_VERSION,
+            id: id.into(),
+            coordinate_system: CoordinateSystem::RightHandedYUpMeters,
+            geometry,
+            lods: Vec::new(),
+            lod_ratios: vec![1.0],
+            skeleton: None,
+            sockets: Vec::new(),
+            materials,
+            textures: Vec::new(),
+            colliders: Vec::new(),
+            provenance,
+            metadata: BTreeMap::new(),
+        };
+        ir.canonicalize();
+        ir
     }
 
     /// Reconstructs an optional `specula_anim::Skeleton` from [`AssetIR::skeleton`].
@@ -709,7 +750,18 @@ impl AssetIR {
     /// Losslessly reconstructs a `specula_model::Model` from this [`AssetIR`].
     pub fn to_specula_model(&self) -> Result<Model, BridgeError> {
         let mut lods = Vec::with_capacity(1 + self.lods.len());
-        lods.push(geometry_to_mesh(&self.geometry, &self.materials)?);
+        let mut lod0 = geometry_to_mesh(&self.geometry, &self.materials)?;
+        if let Some(prov) = &self.provenance {
+            if !prov.loop_handles().is_empty() {
+                let tri_count = lod0.triangle_count();
+                lod0.tri_loops = prov
+                    .tri_to_loop_map(tri_count)
+                    .into_iter()
+                    .map(|opt| opt.map(str::to_owned))
+                    .collect();
+            }
+        }
+        lods.push(lod0);
         for lod in &self.lods {
             lods.push(geometry_to_mesh(lod, &self.materials)?);
         }

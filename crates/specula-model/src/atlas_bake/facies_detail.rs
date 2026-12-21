@@ -86,11 +86,18 @@ impl FaceMicro {
         }
     }
 
-    /// Evaluates high-resolution facial micro-relief `(dh_m, dao, albedo_mul)` on mirrored point `(q, n)`.
-    pub(super) fn shade(&self, q: V3, p_world: V3, n: V3, fp: f32, a: &mut Rgba) -> (f32, f32) {
+    /// Evaluates high-resolution facial micro-relief `(dh_m, dao, open_floor)` on mirrored `(q, n)`,
+    /// modulating `a` with Fitzpatrick-aware 3-zone dermal chromatics and feathered cheek stubble.
+    /// `open_floor` preserves high ORM openness/translucency on thin exposed anatomy (ears, nasal
+    /// alae, eyelid margins) while deep anatomical creases stay cleanly occluded.
+    pub(super) fn shade(&self, q: V3, p_world: V3, n: V3, fp: f32, melanin: f32, a: &mut Rgba) -> (f32, f32, f32) {
         let s = (self.h / 0.12).clamp(0.4, 2.5);
+        // Dermal hemoglobin/vascular visibility scales gracefully across Fitzpatrick I–VI so both
+        // light and melanin-rich skin stay alive without turning chalky, orange, or ashy.
+        let hb_vis = (1.0 - 0.52 * melanin).clamp(0.38, 1.0);
         let mut dh = 0.0f32;
         let mut dao = 0.0f32;
+        let mut open_floor = 0.0f32;
 
         // 1. Unified single subtle supratarsal upper eyelid crease (aligned with `caelatura/face.rs`
         //    at `eu + 4.8 mm` so zero double-eyelid stripe appears!) + subtle natural lashline & socket depth.
@@ -126,8 +133,19 @@ impl FaceMicro {
                 dh -= 0.00028 * s * lo_fold;
                 dao -= 0.055 * lo_fold;
                 let lid_sss = dmath::exp(-(((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0055 * s)) * ((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0055 * s)))) * edge_fade;
-                a[0] = (a[0] * (1.0 + 0.045 * lid_sss)).clamp(0.0, 1.0);
-                a[2] = (a[2] * (1.0 - 0.025 * lid_sss)).clamp(0.0, 1.0);
+                a[0] = (a[0] * (1.0 + 0.048 * hb_vis * lid_sss)).clamp(0.0, 1.0);
+                a[2] = (a[2] * (1.0 - 0.026 * hb_vis * lid_sss)).clamp(0.0, 1.0);
+                // Preserve thin pretarsal eyelid margin openness outside the lash root & crease trough.
+                let lid_thin = ss(0.20, 0.65, lid_sss) * (1.0 - ss(0.35, 0.80, crease.max(lash)));
+                open_floor = open_floor.max(0.84 * lid_thin);
+                // Periorbital lower-lid hollow (tear trough): subtle cool slate/vascular undertone
+                // strongest medially, ~6 mm below the lower lid margin.
+                let dy_tear = (q[1] - (y_lid_lo - 0.0062 * s)) / (0.0048 * s);
+                let tear_hollow = dmath::exp(-(dy_tear * dy_tear)) * edge_fade * (1.0 - 0.45 * tc);
+                let tear_cool = 0.055 * hb_vis * tear_hollow;
+                a[0] *= 1.0 - tear_cool;
+                a[1] *= 1.0 - 0.55 * tear_cool;
+                a[2] *= 1.0 + 0.38 * tear_cool;
                 // Soft, organic upper orbital shadow & medial canthus depth (zero dark banded shelf).
                 let y_roof = y_crease + 0.0058 * s;
                 let d_roof = (q[1] - y_roof) / (0.0085 * s);
@@ -192,32 +210,42 @@ impl FaceMicro {
                         dao -= 0.65 * naris;
                     }
                 }
-                // Warm nasal tip & alar rim SSS translucency (Skin Zones Sheet: 2.8 mm thin skin).
+                // Warm nasal bridge, tip & alar rim capillary translucency (Skin Zones Sheet: 2.8 mm thin skin).
                 let tip_d = math3::length(math3::sub(q, tip)) / (0.014 * s);
                 let ala_d = math3::length(math3::sub(q, ala)) / (0.011 * s);
-                let nose_sss = dmath::exp(-(tip_d * tip_d)).max(dmath::exp(-(ala_d * ala_d)));
-                a[0] = (a[0] * (1.0 + 0.075 * nose_sss)).clamp(0.0, 1.0);
-                a[1] = (a[1] * (1.0 + 0.010 * nose_sss)).clamp(0.0, 1.0);
-                a[2] = (a[2] * (1.0 - 0.040 * nose_sss)).clamp(0.0, 1.0);
+                let ala_glow = dmath::exp(-(ala_d * ala_d));
+                let bridge_x = q[0] / (0.010 * s);
+                let bridge_y = ss(tip[1], tip[1] + 0.006 * s, q[1]) * (1.0 - ss(sel[1] - 0.004 * s, sel[1] + 0.004 * s, q[1]));
+                let bridge_glow = dmath::exp(-(bridge_x * bridge_x)) * bridge_y;
+                let nose_sss = dmath::exp(-(tip_d * tip_d)).max(ala_glow).max(0.65 * bridge_glow);
+                a[0] = (a[0] * (1.0 + 0.082 * hb_vis * nose_sss)).clamp(0.0, 1.0);
+                a[1] = (a[1] * (1.0 - 0.012 * hb_vis * nose_sss)).clamp(0.0, 1.0);
+                a[2] = (a[2] * (1.0 - 0.042 * hb_vis * nose_sss)).clamp(0.0, 1.0);
+                // Outward-facing thin nasal ala wing stays open for SSS while deep alar crease & naris stay occluded.
+                let ala_open = ss(0.20, 0.65, ala_glow) * ss(-0.10, 0.25, n[1]) * (1.0 - ss(0.55, 0.90, alar));
+                open_floor = open_floor.max(0.88 * ala_open);
             }
         }
-        // Auricular Reference Sheets + Skin SSS Map: warm 4.5 mm ear-helix subsurface translucency
-        // + crisp conchal bowl (15 mm), scapha groove (6.5 mm), and triangular fossa micro-relief.
+        // Auricular Reference Sheets + Skin SSS Map: warm 4.5 mm ear-helix & lobule subsurface
+        // translucency + crisp conchal bowl (15 mm) micro-relief.
         if let Some(em) = self.ear_mid {
             let de = math3::length(math3::sub(q, em)) / (0.032 * s);
             if de < 1.35 {
                 let ear_w = dmath::exp(-(de * de)) * ss(0.052 * s, 0.070 * s, q[0]);
-                // Warm hemoglobin glow strongest on thin outer helix & lobule.
+                // Natural warm hemoglobin translucency on thin outer helix & lobule (never dark muddy red).
                 let rim_sss = ear_w * ss(0.068 * s, 0.088 * s, q[0]);
-                a[0] = (a[0] * (1.0 + 0.22 * ear_w + 0.10 * rim_sss)).clamp(0.0, 1.0);
-                a[1] = (a[1] * (1.0 + 0.04 * ear_w)).clamp(0.0, 1.0);
-                a[2] = (a[2] * (1.0 - 0.06 * ear_w)).clamp(0.0, 1.0);
+                a[0] = (a[0] * (1.0 + (0.11 * ear_w + 0.05 * rim_sss) * hb_vis)).clamp(0.0, 1.0);
+                a[1] = (a[1] * (1.0 + 0.03 * ear_w * hb_vis)).clamp(0.0, 1.0);
+                a[2] = (a[2] * (1.0 - 0.03 * ear_w * hb_vis)).clamp(0.0, 1.0);
                 // Deepened conchal bowl & external auditory meatus shadow centered slightly anterior/below ear_mid.
                 let dc_y = (q[1] - (em[1] - 0.003 * s)) / (0.011 * s);
                 let dc_z = (q[2] - (em[2] + 0.004 * s)) / (0.008 * s);
                 let concha = dmath::exp(-(dc_y * dc_y + dc_z * dc_z)) * ss(0.056 * s, 0.068 * s, q[0]) * (1.0 - ss(0.078 * s, 0.088 * s, q[0]));
                 dh -= 0.0011 * s * concha;
                 dao -= 0.30 * concha;
+                // Keep thin outer ear helix & lobule open in ORM.R (`sk.thickness`) outside conchal bowl.
+                let ear_thin = ss(0.15, 0.55, ear_w) * (1.0 - ss(0.25, 0.75, concha));
+                open_floor = open_floor.max(0.90 * ear_thin);
             }
         }
 
@@ -298,55 +326,95 @@ impl FaceMicro {
             }
         }
 
-        // 5. Organic 3-zone facial skin chromatics (portrait dermatology color zones:
-        //    upper bony forehead golden-ochre, vascular midface cheeks/nose warm rosy-red,
-        //    lower third jaw/chin/upper-lip cool slate-olive) + fine vascular/melanin mottling.
+        // 5. Living 3-zone physiological facial chromatics (scaled across Fitzpatrick I–VI):
+        //    - Upper third (forehead, temples, brow ridge): cooler golden-ochre bony undertone
+        //      + albedo-only 2.5 cm dermal melanin mottle (zero lumpy bump height!).
+        //    - Middle third (malar cheek apples, nasal bridge/tip, ear helix/lobe, upper-lip
+        //      vermilion halo): warm capillary hemoglobin rosiness (`cheek_vs_forehead_redness_delta > 0`).
+        //    - Lower third (jawline, chin, perioral): subtle cool slate/olive vascular undertone.
+        let mut upper_w = 0.0f32;
         if let (Some(sel), Some(sub), Some(men)) = (self.sellion, self.subnasale, self.menton) {
-            if q[1] >= men[1] - 0.030 * s && q[1] <= sel[1] + 0.110 * s && q[2] > sel[2] - 0.095 * s {
-                let upper_w = ss(sel[1] + 0.008 * s, sel[1] + 0.032 * s, q[1]);
-                let mid_w = ss(sub[1] - 0.010 * s, sub[1] + 0.012 * s, q[1])
-                    * (1.0 - ss(sel[1] + 0.004 * s, sel[1] + 0.026 * s, q[1]));
+            if q[1] >= men[1] - 0.030 * s && q[1] <= sel[1] + 0.115 * s && q[2] > sel[2] - 0.095 * s {
+                upper_w = ss(sel[1] + 0.005 * s, sel[1] + 0.028 * s, q[1]);
+                let mid_band = ss(sub[1] - 0.012 * s, sub[1] + 0.010 * s, q[1])
+                    * (1.0 - ss(sel[1] + 0.002 * s, sel[1] + 0.024 * s, q[1]));
+                let malar = self.cheek.map_or(0.0, |ch| {
+                    let dx = (q[0] - ch[0]) / (0.028 * s);
+                    let dy = (q[1] - ch[1]) / (0.022 * s);
+                    let dz = (q[2] - ch[2]) / (0.032 * s);
+                    dmath::exp(-(dx * dx + dy * dy + dz * dz))
+                });
+                let mid_w = (mid_band + 0.55 * malar).min(1.25);
                 let lower_w = 1.0 - ss(sub[1] - 0.016 * s, sub[1] + 0.008 * s, q[1]);
-                // Upper bony forehead: slightly yellower/paler dermis over frontal bone.
-                a[0] *= 1.0 - 0.020 * upper_w;
-                a[1] *= 1.0 + 0.015 * upper_w;
-                a[2] *= 1.0 - 0.022 * upper_w;
-                // Vascular midface (cheeks, zygoma, nose): warm capillary hemoglobin flush.
-                a[0] *= 1.0 + 0.055 * mid_w;
-                a[1] *= 1.0 - 0.018 * mid_w;
-                a[2] *= 1.0 - 0.035 * mid_w;
-                // Lower third (jaw, chin, perioral): cooler slate/olive male undertone.
-                a[0] *= 1.0 - 0.075 * lower_w;
-                a[1] *= 1.0 - 0.015 * lower_w;
-                a[2] *= 1.0 + 0.055 * lower_w;
+                // Upper bony forehead, temples & brow ridge: genuine golden-ochre warmth (-B, slight
+                // luminance tone-down so forehead stops reading as a bright pale plastic dome while
+                // keeping redness R-G cleanly below the rosy malar cheeks and warmth R-B above jaw).
+                a[0] *= (1.0 - 0.014 * hb_vis * upper_w) * (1.0 - 0.022 * upper_w);
+                a[1] *= (1.0 + 0.018 * hb_vis * upper_w) * (1.0 - 0.022 * upper_w);
+                a[2] *= (1.0 - 0.082 * hb_vis * upper_w) * (1.0 - 0.022 * upper_w);
+                // Vascular midface (malar apples, cheeks, nose): warm capillary hemoglobin rosiness.
+                a[0] *= 1.0 + 0.060 * hb_vis * mid_w;
+                a[1] *= 1.0 - 0.022 * hb_vis * mid_w;
+                a[2] *= 1.0 - 0.038 * hb_vis * mid_w;
+                // Lower third (jawline, chin, perioral): subtle cool slate/olive vascular undertone.
+                a[0] *= 1.0 - 0.062 * hb_vis * lower_w;
+                a[1] *= 1.0 - 0.010 * hb_vis * lower_w;
+                a[2] *= 1.0 + 0.044 * hb_vis * lower_w;
             }
         }
+        // Subtle warm capillary halo right above the upper-lip vermilion border.
+        if let (Some(ul), Some(mc)) = (self.upper_lip, self.mouth_corner) {
+            if q[2] > ul[2] - 0.020 * s && (q[1] - ul[1]).abs() < 0.018 * s && q[0] < mc[0] * 1.45 {
+                let ux = q[0] / (mc[0] * 1.12).max(0.016 * s);
+                let uy = (q[1] - (ul[1] + 0.0025 * s)) / (0.0055 * s);
+                let uz = (q[2] - ul[2]) / (0.014 * s);
+                let hw = 0.065 * hb_vis * dmath::exp(-(ux * ux * 0.9 + uy * uy + uz * uz));
+                a[0] *= 1.0 + hw;
+                a[1] *= 1.0 - 0.42 * hw;
+                a[2] *= 1.0 - 0.48 * hw;
+            }
+        }
+        // Low-frequency dermal melanin mottle (2.5 cm scale, purely albedo — zero `dh` bump height!)
+        // + fine pore grain breaks up flat uniform forehead/cheek shading across all Fitzpatrick tones.
+        let mel_mottle = fbm3(self.seed ^ 0x4b2f, math3::scale(p_world, 1.0 / (0.025 * s)), 2);
+        let mel_amp = (0.026 + 0.020 * upper_w) * (0.75 + 0.25 * melanin);
+        a[0] = (a[0] * (1.0 + 0.55 * mel_amp * mel_mottle)).clamp(0.0, 1.0);
+        a[1] = (a[1] * (1.0 + 0.85 * mel_amp * mel_mottle)).clamp(0.0, 1.0);
+        a[2] = (a[2] * (1.0 + 1.15 * mel_amp * mel_mottle)).clamp(0.0, 1.0);
+
         let macro_var = fbm3(self.seed ^ 0x19a3, math3::scale(p_world, 1.0 / 0.045), 2);
         let micro_var = fbm3(self.seed ^ 0x71c5, math3::scale(p_world, 1.0 / 0.012), 2);
-        let pore_scale = (0.0028 * s).max(1.8 * fp);
+        let pore_scale = (0.0024 * s).max(1.8 * fp);
         let dermal_grain = fbm3(self.seed ^ 0x3d8b, math3::scale(p_world, 1.0 / pore_scale), 2);
-        let warm = 0.016 * macro_var + 0.014 * micro_var + 0.012 * dermal_grain;
+        let warm = (0.018 * macro_var + 0.016 * micro_var + 0.015 * dermal_grain) * (0.65 + 0.35 * hb_vis);
         a[0] = (a[0] * (1.0 + warm)).clamp(0.0, 1.0);
         a[1] = (a[1] * (1.0 + 0.48 * warm)).clamp(0.0, 1.0);
         a[2] = (a[2] * (1.0 - 0.12 * warm)).clamp(0.0, 1.0);
-        dh += 0.000032 * s * dermal_grain;
-        dao -= 0.012 * dermal_grain.max(0.0);
+        dh += 0.000068 * s * dermal_grain;
+        dao -= 0.020 * dermal_grain.max(0.0);
 
-        // 6. Sheets 08 & 12: Feathered facial beard-stubble / follicle shadow along the exact 28° cheek line,
-        //    sideburns, upper lip, soul patch, jawline, chin, and submental neckline.
+        // 6. Sheets 08 & 12: Organic feathered facial beard-stubble / follicle shadow along the 28°
+        //    cheek line, sideburns, upper lip, soul patch, jawline, chin, and submental neckline,
+        //    with scattered dermal follicles feathering 10–14 mm past the cheek beard line.
         if self.stubble > 0.001 {
             if let (Some(sub), Some(st), Some(mc), Some(ll), Some(men), Some(gon)) =
                 (self.subnasale, self.stomion, self.mouth_corner, self.lower_lip, self.menton, self.gonion)
             {
                 let ear_y = self.ear_mid.map_or(sub[1] + 0.012 * s, |e| e[1] + 0.014 * s);
-                if q[1] >= men[1] - 0.030 * s && q[1] <= ear_y + 0.018 * s && q[2] > gon[2] - 0.030 * s {
-                    // 28° cheek-line upper boundary descending from sideburn (`gon[0]`) to mouth corner (`mc[0]`).
+                if q[1] >= men[1] - 0.030 * s && q[1] <= ear_y + 0.024 * s && q[2] > gon[2] - 0.030 * s {
+                    // Organic meandering 28° cheek-line boundary descending from sideburn to mouth corner.
                     let t_side = ((q[0] - mc[0]) / (gon[0] - mc[0]).max(0.02 * s)).clamp(0.0, 1.0);
-                    let y_cheek_line = (mc[1] + 0.004 * s) * (1.0 - t_side) + ear_y * t_side;
-                    let below_cheek = 1.0 - ss(y_cheek_line - 0.016 * s, y_cheek_line + 0.014 * s, q[1]);
-                    let above_neck = ss(men[1] - 0.026 * s, men[1] - 0.004 * s, q[1]);
+                    let line_jitter = fbm3(self.seed ^ 0x6f29, math3::scale(p_world, 1.0 / (0.018 * s)), 2) * (0.0032 * s);
+                    let y_line = (mc[1] + 0.004 * s) * (1.0 - t_side) + ear_y * t_side + line_jitter;
+                    // Core subcutaneous beard shadow tapers near the cheek line; sparse feathered
+                    // dermal follicles extend 10–14 mm (up to 13.5 mm) above it without a hard step.
+                    let below_core = 1.0 - ss(y_line - 0.007 * s, y_line + 0.004 * s, q[1]);
+                    let below_feather = 1.0 - ss(y_line - 0.003 * s, y_line + 0.0135 * s, q[1]);
+                    let neck_jitter = fbm3(self.seed ^ 0x2c71, math3::scale(p_world, 1.0 / (0.020 * s)), 2) * (0.0035 * s);
+                    let above_neck = ss(men[1] - 0.026 * s + neck_jitter, men[1] - 0.004 * s + neck_jitter, q[1]);
                     let front_of_ear = ss(gon[2] - 0.024 * s, gon[2] + 0.012 * s, q[2]);
-                    let lower_zone = below_cheek * above_neck * front_of_ear;
+                    let core_lower = below_core * above_neck * front_of_ear;
+                    let feather_lower = below_feather * above_neck * front_of_ear;
 
                     // Keep bare skin strictly around the vermilion lips (except soul patch center & mustache).
                     let dx_lip = q[0] / (mc[0] * 1.08).max(0.015 * s);
@@ -372,17 +440,27 @@ impl FaceMicro {
                         * (1.0 - ss(ll[1] - 0.003 * s, ll[1], q[1]))
                         * ss(ll[2] - 0.012 * s, ll[2], q[2]);
 
-                    let mask = (lower_zone * mouth_clear).max(must_zone).max(soul_zone).clamp(0.0, 1.0);
-                    if mask > 0.005 {
-                        // Fine follicle stipple (0.9 mm Worley cells, anti-aliased against texel footprint).
-                        let cell = (0.00095 * s).max(1.6 * fp);
-                        let (f1, _, _) = worley3(self.seed ^ 0x5b1d, math3::scale(p_world, 1.0 / cell));
-                        let dot = 1.0 - ss(0.18, 0.56, f1);
-                        let cover = self.stubble * mask * (0.48 + 0.52 * dot);
+                    let core_mask = (core_lower * mouth_clear).max(must_zone).max(soul_zone).clamp(0.0, 1.0);
+                    let feather_mask = (feather_lower * mouth_clear).max(must_zone).max(soul_zone).clamp(0.0, 1.0);
+                    if feather_mask > 0.005 {
+                        // Fine follicle stipple (0.75 mm Worley cells, anti-aliased against texel footprint).
+                        let cell = (0.00075 * s).max(1.6 * fp);
+                        let (f1, _, id) = worley3(self.seed ^ 0x5b1d, math3::scale(p_world, 1.0 / cell));
+                        let dot = 1.0 - ss(0.18, 0.62, f1);
+                        // Smooth organic density ramp: dense inside core beard, cleanly tapering
+                        // dermal follicles across the 10–14 mm cheek feather band (never dirty blotches).
+                        let cell_u = ((id >> 8) as f32) * (1.0 / 16_777_216.0);
+                        let falloff = feather_mask * feather_mask;
+                        let density = (0.24 + 0.76 * feather_mask).clamp(0.0, 1.0);
+                        let sparse = ss(cell_u - 0.08, cell_u + 0.08, density);
+                        let wash = 0.38 * core_mask + 0.10 * (1.0 - core_mask) * falloff;
+                        let stipple = 0.36 * dot * sparse * (core_mask + (1.0 - core_mask) * falloff);
+                        let cover = self.stubble * (wash + stipple).clamp(0.0, 1.0);
+                        let fol_vis = (0.58 + 0.42 * (1.0 - melanin)).clamp(0.55, 1.0);
                         // Realistic dark-brown/cool-slate follicle shadow tint (never harsh black).
-                        let dark_r = 1.0 - 0.52 * cover;
-                        let dark_g = 1.0 - 0.58 * cover;
-                        let dark_b = 1.0 - 0.62 * cover;
+                        let dark_r = 1.0 - 0.50 * fol_vis * cover;
+                        let dark_g = 1.0 - 0.56 * fol_vis * cover;
+                        let dark_b = 1.0 - 0.60 * fol_vis * cover;
                         a[0] *= dark_r;
                         a[1] *= dark_g;
                         a[2] *= dark_b;
@@ -393,6 +471,107 @@ impl FaceMicro {
             }
         }
 
-        (dh, dao)
+        (dh, dao, open_floor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_landmarks() -> Vec<AtlasLandmark> {
+        let mk = |name: &str, pos: V3| AtlasLandmark { name: name.to_owned(), pos, radius_m: 0.0 };
+        vec![
+            mk("head.eye_l.inner", [0.017, 0.025, 0.088]),
+            mk("head.eye_l.outer", [0.047, 0.026, 0.075]),
+            mk("head.eye_l.upper", [0.032, 0.031, 0.087]),
+            mk("head.eye_l.lower", [0.032, 0.020, 0.086]),
+            mk("head.face.sellion", [0.0, 0.026, 0.095]),
+            mk("head.nose.tip", [0.0, -0.008, 0.118]),
+            mk("head.nose.ala_l", [0.018, -0.014, 0.096]),
+            mk("head.face.subnasale", [0.0, -0.018, 0.098]),
+            mk("head.mouth.upper_mid", [0.0, -0.032, 0.098]),
+            mk("head.mouth.lower_mid", [0.0, -0.046, 0.095]),
+            mk("head.mouth.stomion", [0.0, -0.038, 0.097]),
+            mk("head.mouth.corner_l", [0.026, -0.038, 0.086]),
+            mk("head.mouth.sublabiale", [0.0, -0.056, 0.091]),
+            mk("head.face.menton", [0.0, -0.082, 0.078]),
+            mk("head.jaw.gonion_l", [0.058, -0.054, 0.022]),
+            mk("head.cheek_l.apex", [0.044, -0.002, 0.084]),
+            mk("head.ear_l.top", [0.076, 0.030, 0.002]),
+            mk("head.ear_l.bottom", [0.074, -0.030, 0.004]),
+        ]
+    }
+
+    fn redness_rg(c: Rgba) -> f32 {
+        (c[0] - c[1]) / (c[0] + c[1] + c[2]).max(1e-5)
+    }
+
+    fn warmth_rb(c: Rgba) -> f32 {
+        (c[0] - c[2]) / (c[0] + c[1] + c[2]).max(1e-5)
+    }
+
+    #[test]
+    fn three_zone_chromatics_hold_for_light_and_dark_fitzpatrick() {
+        let fm = FaceMicro::new(&sample_landmarks(), 0.12, 0.0, 17);
+        for (label, base) in [("fitzpatrick_2", [0.80f32, 0.62, 0.52, 1.0]), ("fitzpatrick_6", [0.28, 0.19, 0.14, 1.0])] {
+            let melanin = (1.0 - (0.2126 * base[0] + 0.7152 * base[1] + 0.0722 * base[2])).clamp(0.0, 1.0);
+            let eval = |p: V3| {
+                let mut c = base;
+                fm.shade(ab(p), p, [0.0, 0.0, 1.0], 0.0005, melanin, &mut c);
+                c
+            };
+            let forehead = eval([0.012, 0.068, 0.090]);
+            let cheek = eval([0.044, -0.002, 0.084]);
+            let jaw = eval([0.032, -0.064, 0.070]);
+            assert!(
+                redness_rg(cheek) > redness_rg(forehead) + 0.015,
+                "{label}: cheek redness {:.4} must exceed forehead {:.4}",
+                redness_rg(cheek),
+                redness_rg(forehead)
+            );
+            assert!(
+                warmth_rb(forehead) > warmth_rb(jaw) + 0.012,
+                "{label}: forehead warmth {:.4} must exceed jaw {:.4}",
+                warmth_rb(forehead),
+                warmth_rb(jaw)
+            );
+            assert!(jaw[0] > jaw[1] && jaw[1] > jaw[2], "{label}: jaw must stay natural warm umber, got {jaw:?}");
+        }
+    }
+
+    #[test]
+    fn cheek_stubble_feathers_smoothly_10_to_14mm_past_line_and_open_floor_preserves_thin_anatomy() {
+        let lms = sample_landmarks();
+        let bare = FaceMicro::new(&lms, 0.12, 0.0, 23);
+        let stub = FaceMicro::new(&lms, 0.12, 0.85, 23);
+        let base = [0.80, 0.62, 0.52, 1.0];
+        let melanin = 0.35;
+        let mean_drop = |dy_above_line: f32| -> f32 {
+            let mut sum = 0.0f32;
+            let n = 16;
+            for i in 0..n {
+                let x = 0.034 + (i as f32) * 0.0012;
+                let t = ((x - 0.026) / (0.058 - 0.026)).clamp(0.0, 1.0);
+                let y_line = (-0.038 + 0.004) * (1.0 - t) + (0.0 + 0.014) * t;
+                let p = [x, y_line + dy_above_line, 0.062];
+                let (mut a0, mut a1) = (base, base);
+                bare.shade(ab(p), p, [0.4, 0.0, 0.9], 0.0004, melanin, &mut a0);
+                stub.shade(ab(p), p, [0.4, 0.0, 0.9], 0.0004, melanin, &mut a1);
+                sum += a0[0] - a1[0];
+            }
+            sum / n as f32
+        };
+        let core = mean_drop(-0.012);
+        let feather = mean_drop(0.007);
+        let clean = mean_drop(0.022);
+        assert!(core > 0.12 && feather > 0.004 && feather < core * 0.55 && clean.abs() < 1e-6, "core={core:.4} feather={feather:.4} clean={clean:.4}");
+
+        let (mut c_ear, mut c_naris, mut c_ala) = (base, base, base);
+        let (_, _, ear_open) = bare.shade([0.078, 0.014, -0.006], [0.078, 0.014, -0.006], [1.0, 0.0, 0.0], 0.0004, melanin, &mut c_ear);
+        let (_, dao_naris, naris_open) = bare.shade([0.0076, -0.017, 0.102], [0.0076, -0.017, 0.102], [0.0, -0.9, 0.2], 0.0004, melanin, &mut c_naris);
+        let (_, _, ala_open) = bare.shade([0.017, -0.012, 0.098], [0.017, -0.012, 0.098], [0.8, 0.3, 0.5], 0.0004, melanin, &mut c_ala);
+        assert!(ear_open > 0.75 && ala_open > 0.70, "thin ear/ala must preserve openness: ear={ear_open:.3} ala={ala_open:.3}");
+        assert!(naris_open < 0.10 && dao_naris < -0.40, "recessed naris must keep deep AO: open={naris_open:.3} dao={dao_naris:.3}");
     }
 }

@@ -2703,7 +2703,7 @@ impl Gen<'_, '_> {
         if let Some(c) = colour {
             shape.set_color(c);
         }
-        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, tri_uvs: None, pending_atlas: None, weld: Default::default(), field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None }
+        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, tri_uvs: None, tri_loops: None, pending_atlas: None, weld: Default::default(), field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None }
     }
 
     pub(super) fn run(&mut self, n: &Node) -> Result<Vec<BuiltPart>, RecipeError> {
@@ -3193,7 +3193,7 @@ impl Gen<'_, '_> {
                 s.transform(&t);
                 match by_mat.iter_mut().find(|b| b.material == q.material && b.smooth_angle == q.smooth_angle && b.weld == q.weld) {
                     Some(b) => b.shape.merge(&s),
-                    None => by_mat.push(BuiltPart { shape: s, tri_uvs: None, pending_atlas: None, field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None, ..q.clone() }),
+                    None => by_mat.push(BuiltPart { shape: s, tri_uvs: None, tri_loops: None, pending_atlas: None, field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None, ..q.clone() }),
                 }
             }
         }

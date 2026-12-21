@@ -256,32 +256,47 @@ struct SkinTerms {
     strength: f32,   // 0..1: wrap width and translucency
     lobe: f32,       // 0..1: weight of the tight sebum lobe
     thickness: f32,  // baked cavity occlusion (1 = open, thin skin translucency kept)
+    curvature: f32,  // 0..1: screen-space surface curvature (0 = broad bony plane, 1 = thin curved rim)
 }
 
-// Skin light: diffuse wraps past the terminator into a red band (pre-integrated scattering,
-// Penner & Borshukov), shadow edges warm instead of greying, thin parts glow when backlit, and
-// specular is two lobes: the broad stratum corneum one and a tight oily (sebum) one.
-fn skin_light(l: vec3, n: vec3, v: vec3, rough: f32, rough_tight: f32, sk: SkinTerms, shadow: f32) -> vec4 {
-    let nl: f32 = dot(n, l);
+// Skin light: dual-normal pre-integrated scattering (Penner & Borshukov). Subsurface diffuse,
+// curvature-modulated hemoglobin wrap, penumbra warmth and backlit translucency evaluate on a
+// softer subsurface normal `n_diff` (`normalize(mix(n_macro, n_micro, 0.35))`) so light scatters
+// beneath fine pores instead of chalking, while dual-lobe GGX specular (broad stratum corneum +
+// tight oily sebum lobe) stays crisp on `n_micro`.
+fn skin_light(
+    l: vec3,
+    n_diff: vec3,
+    n_micro: vec3,
+    v: vec3,
+    rough: f32,
+    rough_tight: f32,
+    sk: SkinTerms,
+    shadow: f32,
+) -> vec4 {
+    let nl: f32 = dot(n_diff, l);
     let ndl: f32 = max(nl, 0.0);
-    let w: f32 = 0.28 * sk.strength;
+    let curv_mod: f32 = 0.55 + 0.65 * sk.curvature;
+    let w: f32 = 0.28 * sk.strength * curv_mod;
     let wrap: f32 = clamp((nl + w) / (1.0 + w), 0.0, 1.0);
     let band: f32 = clamp(wrap - ndl, 0.0, 1.0) * (1.0 - 0.55 * ndl);
     let soft: f32 = mix(shadow, 1.0, 0.14 * sk.strength);
     // Warm hemoglobin bleed right on a cast shadow's penumbra (0 in deep shadow and in full sun).
-    let shadow_edge: f32 = 4.0 * shadow * (1.0 - shadow) * 0.18 * sk.strength * ndl * sk.thickness;
-    // Backlit translucency through thin parts, strongest towards the silhouette.
-    let back_h: vec3 = normalize(l + n * 0.35);
+    let shadow_edge: f32 = 4.0 * shadow * (1.0 - shadow) * 0.18 * sk.strength * curv_mod * ndl * sk.thickness;
+    // Backlit translucency through thin curved parts (ears, nostrils, lips, eyelids, fingers),
+    // strongest towards the silhouette.
+    let back_h: vec3 = normalize(l + n_diff * 0.35);
     let mut back: f32 = clamp(dot(v, -back_h), 0.0, 1.0);
     back = back * back * back;
-    let rim: f32 = 1.0 - max(dot(n, v), 0.0);
-    back *= sk.strength * 0.32 * sk.thickness * (0.3 + 0.7 * rim * rim);
+    let rim: f32 = 1.0 - max(dot(n_diff, v), 0.0);
+    back *= sk.strength * 0.32 * sk.thickness * (0.85 + 0.45 * sk.curvature) * (0.3 + 0.7 * rim * rim);
     let diff_scale: f32 = 1.0 - 0.10 * sk.strength;
     let micro_ao: f32 = mix(1.0, sk.thickness, 0.52);
-    let diffuse: vec3 = (vec3(ndl * shadow * diff_scale) + sk.scatter * (band * soft * sk.thickness * 0.75 + shadow_edge + back)) * micro_ao;
+    let diffuse: vec3 = (vec3(ndl * shadow * diff_scale) + sk.scatter * (band * soft * sk.thickness * (0.85 * curv_mod) + shadow_edge + back)) * micro_ao;
+    let ndl_spec: f32 = max(dot(n_micro, l), 0.0);
     let mut spec: f32 = 0.0;
-    if ndl > 0.0 && shadow > 0.0 {
-        spec = ndl * shadow * micro_ao * (ggx(n, v, l, rough) * (1.0 - 0.35 * sk.lobe) + ggx(n, v, l, rough_tight) * sk.lobe * 0.38);
+    if ndl_spec > 0.0 && shadow > 0.0 {
+        spec = ndl_spec * shadow * micro_ao * (ggx(n_micro, v, l, rough) * (1.0 - 0.35 * sk.lobe) + ggx(n_micro, v, l, rough_tight) * sk.lobe * 0.38);
     }
     // Packed: rgb the diffuse factor, w the specular factor (both times the light's colour).
     return vec4(diffuse.x, diffuse.y, diffuse.z, spec);
@@ -290,7 +305,8 @@ fn skin_light(l: vec3, n: vec3, v: vec3, rough: f32, rough_tight: f32, sk: SkinT
 // `gather_light` for skin draws (`EXT_SKIN_SSS`); every other draw keeps `gather_light`.
 fn gather_light_skin(
     p: vec3,
-    n: vec3,
+    n_macro: vec3,
+    n_micro: vec3,
     v: vec3,
     rough: f32,
     ambient: vec3,
@@ -300,14 +316,16 @@ fn gather_light_skin(
 ) {
     diffuse = ambient;
     specular = vec3(0.0);
+    let n_diff: vec3 = normalize(mix(n_macro, n_micro, 0.58));
     let rough_tight: f32 = clamp(rough * 0.45, 0.14, 0.35);
     let l: vec3 = pc.frame.sun_dir.xyz;
-    let w: f32 = 0.28 * sk.strength;
+    let curv_mod: f32 = 0.55 + 0.65 * sk.curvature;
+    let w: f32 = 0.28 * sk.strength * curv_mod;
     let mut shadow: f32 = 1.0;
-    if SHADOWS && dot(n, l) + w > 0.0 {
-        shadow = sun_shadow(p, n);
+    if SHADOWS && (dot(n_diff, l) + w > 0.0 || dot(n_micro, l) > 0.0) {
+        shadow = sun_shadow(p, n_macro);
     }
-    let sun: vec4 = skin_light(l, n, v, rough, rough_tight, sk, shadow);
+    let sun: vec4 = skin_light(l, n_diff, n_micro, v, rough, rough_tight, sk, shadow);
     diffuse += pc.frame.sun_color.rgb * sun.xyz;
     specular += pc.frame.sun_color.rgb * sun.w;
     let count: i32 = i32(pc.frame.viewport.z);
@@ -323,7 +341,7 @@ fn gather_light_skin(
         let window: f32 = clamp(1.0 - x * x * x * x, 0.0, 1.0);
         let radiance: vec3 = pc.frame.lights[i].color.rgb * window * window / (d2 + 0.0025);
         let ld: vec3 = to_light / max(d, 1e-5);
-        let pt: vec4 = skin_light(ld, n, v, rough, rough_tight, sk, 1.0);
+        let pt: vec4 = skin_light(ld, n_diff, n_micro, v, rough, rough_tight, sk, 1.0);
         diffuse += radiance * pt.xyz;
         specular += radiance * pt.w;
     }
@@ -345,7 +363,9 @@ fn shade_lit() -> vec4 {
     #[cfg(not(TEXTURED))]
     let rough: f32 = clamp(draw.params.z, 0.02, 1.0);
     let spec_weight: f32 = draw.params.w;
-    let mut n: vec3 = normalize(v_normal);
+    let n_raw: vec3 = normalize(v_normal);
+    let mut n_macro: vec3 = n_raw;
+    let mut n: vec3 = n_raw;
     let v: vec3 = normalize(camera_pos() - v_world);
     #[cfg(TEXTURED)]
     let ext: uvec4 = draw.ext;
@@ -403,6 +423,9 @@ fn shade_lit() -> vec4 {
     if dot(n, v) < 0.0 {
         n = -n;
     }
+    if dot(n_macro, v) < 0.0 {
+        n_macro = -n_macro;
+    }
     #[cfg(TEXTURED)]
     {
         if (ext.w & (EXT_WIND | EXT_ALPHA_MASK)) == (EXT_WIND | EXT_ALPHA_MASK) {
@@ -424,14 +447,18 @@ fn shade_lit() -> vec4 {
     let ao: f32 = mix(1.0, cavity, 0.88);
     let amb_d: vec3 = if orm { amb * ao } else { amb };
     if (flags & EXT_SKIN_SSS) != 0u {
+        // Screen-space geometric surface curvature (m^-1 * 0.015, clamped to 0..1): high on thin
+        // curved anatomy (ears, nostrils, lips, eyelids, finger pads), low on broad bony planes.
+        let curv: f32 = clamp(length(fwidth(n_raw)) / max(length(fwidth(v_world)), 1e-4) * 0.015, 0.0, 1.0);
         let sk: SkinTerms = SkinTerms {
             // An emissive skin's color2 is its emission: the default tint (linear [0.92, 0.30, 0.16]).
             scatter: if (flags & EXT_EMISSIVE_COLOR) != 0u { vec3(0.8276, 0.0732, 0.0220) } else { draw.color2.rgb },
             strength: f32((flags >> 16u) & 255u) / 255.0,
             lobe: f32(flags >> 24u) / 255.0,
             thickness: if orm { cavity } else { 1.0 },
+            curvature: curv,
         };
-        gather_light_skin(v_world, n, v, rough, amb_d, sk, &mut diffuse, &mut specular);
+        gather_light_skin(v_world, n_macro, n, v, rough, amb_d, sk, &mut diffuse, &mut specular);
     } else {
         gather_light(v_world, n, v, rough, amb_d, &mut diffuse, &mut specular);
         if orm {

@@ -630,6 +630,9 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
     };
 
     eng.ok("agent_hello", Json::obj([("name", Json::from("ancient_builder"))]));
+    // Freeze the world simulation clock at t=0 BEFORE spawning any animated entities so
+    // `anim_check` starts from identical deterministic timestamps across cold & hot runs.
+    eng.ok("time_control", Json::obj([("action", Json::from("pause"))]));
     eng.setup_ancient_studio(0.4);
     eng.ok(
         "world_spawn",
@@ -685,7 +688,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
                 "light",
                 Json::obj([
                     ("color", Json::from("#b8cef0")),
-                    ("intensity", Json::from(0.55)),
+                    ("intensity", Json::from(1.15)),
                     ("range", Json::from(16.0)),
                 ]),
             ),
@@ -744,7 +747,12 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
     );
     eng.ok(
         "anim_expression",
-        Json::obj([("id", Json::from(man_id)), ("preset", Json::from("focused")), ("intensity", Json::from(0.75))]),
+        Json::obj([
+            ("id", Json::from(man_id)),
+            ("preset", Json::from("focused")),
+            ("intensity", Json::from(0.75)),
+            ("blend_s", Json::from(0.0)),
+        ]),
     );
 
     // Pause the simulation clock deterministically at t=0 before anim_check so Hot and Cold runs
@@ -803,14 +811,15 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
     });
 
     // Live run / charge pose with fierce battle shout! Angle spear forward-outward to his right
-    // side so the shaft drives heroically forward completely clear of his beard, face, and shoulder.
+    // side so `grip.handle` stays cleanly within arm reach (~0.53 m) while the shaft drives
+    // heroically forward completely clear of his right bicep, deltoid, shoulder, beard, and face.
     eng.setup_ancient_studio(4.0);
     eng.ok(
         "world_set",
         Json::obj([
             ("id", Json::from(spear_id)),
-            ("position", v3([-0.42, 0.04, 0.24])),
-            ("rotation_deg", v3([26.0, 4.0, 12.0])),
+            ("position", v3([-0.26, 0.36, -0.16])),
+            ("rotation_deg", v3([24.0, -8.0, 14.0])),
         ]),
     );
     eng.ok(
@@ -820,7 +829,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
             ("anim", Json::obj([("clip", Json::from("run")), ("speed", Json::from(1.0))])),
         ]),
     );
-    eng.ok("anim_expression", Json::obj([("id", Json::from(man_id)), ("preset", Json::from("angry")), ("intensity", Json::from(1.0))]));
+    eng.ok("anim_expression", Json::obj([("id", Json::from(man_id)), ("preset", Json::from("angry")), ("intensity", Json::from(1.0)), ("blend_s", Json::from(0.0))]));
     action_tiles.push(Tile {
         label: "RUN CHARGE (T=0.22S) + BATTLE SNARL".into(),
         image: eng.render([-1.65, 1.10, 2.40], [-0.05, 0.94, 0.05], 38.0, 500, 560, Some(0.22)),
@@ -858,13 +867,14 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         .expect("portrait id");
     let mut expr_tiles = Vec::new();
     let expressions: [(&str, Json); 6] = [
-        ("FOCUSED / STOIC (SHEET 13)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("focused")), ("intensity", Json::from(0.85))])),
+        ("FOCUSED / STOIC (SHEET 13)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("focused")), ("intensity", Json::from(0.85)), ("blend_s", Json::from(0.0))])),
         (
             "SHOUTING RAGE (TEETH + JAW, SHEET 11)",
             Json::obj([
                 ("id", Json::from(portrait_id)),
                 ("preset", Json::from("angry")),
                 ("intensity", Json::from(1.0)),
+                ("blend_s", Json::from(0.0)),
                 ("au_overrides", Json::obj([
                     ("au17", Json::from(0.55)),
                     ("au23", Json::from(0.0)),
@@ -878,10 +888,10 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
                 ])),
             ]),
         ),
-        ("DUCHENNE SMILE (TEETH + AU6, SHEET 10)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("happy")), ("intensity", Json::from(1.0)), ("veracity", Json::from("sincere"))])),
-        ("DECEPTIVE SMILE + ANGRY LEAK", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("polite_smile")), ("intensity", Json::from(0.80)), ("veracity", Json::from("deceptive")), ("concealed_emotion", Json::from("angry")), ("tell_intensity", Json::from(0.95))])),
-        ("WIDE-EYED SURPRISE (SHEET 10)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("surprised")), ("intensity", Json::from(0.85))])),
-        ("CONTEMPT / SNEER (SHEET 11)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("contempt")), ("intensity", Json::from(1.0))])),
+        ("DUCHENNE SMILE (TEETH + AU6, SHEET 10)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("happy")), ("intensity", Json::from(1.0)), ("veracity", Json::from("sincere")), ("blend_s", Json::from(0.0))])),
+        ("DECEPTIVE SMILE + ANGRY LEAK", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("polite_smile")), ("intensity", Json::from(0.80)), ("veracity", Json::from("deceptive")), ("concealed_emotion", Json::from("angry")), ("tell_intensity", Json::from(0.95)), ("blend_s", Json::from(0.0))])),
+        ("WIDE-EYED SURPRISE (SHEET 10)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("surprised")), ("intensity", Json::from(0.85)), ("blend_s", Json::from(0.0))])),
+        ("CONTEMPT / SNEER (SHEET 11)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("contempt")), ("intensity", Json::from(1.0)), ("blend_s", Json::from(0.0))])),
     ];
     for (lbl, args) in expressions {
         eng.ok("anim_expression", args);
@@ -959,13 +969,19 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         .replace("\"surface_tier\": \"atlas\",\n        \"atlas_size\": 1024", "\"surface_tier\": \"parts\"")
         .replace("\"stubble\": 0.72,", "\"stubble\": 0.0,")
         .replace("\"trim_color\": \"#54361d\",", "\"trim_color\": \"#707070\",")
-        .replace("\"eumelanin\": 3.3,", "\"eumelanin\": 0.0,\n        \"dye\": \"#7c7c7c\",")
-        .replace("\"eumelanin\": 3.2,", "\"eumelanin\": 0.0,\n        \"dye\": \"#7c7c7c\",")
-        .replace("\"eumelanin\": 2.4,", "\"eumelanin\": 0.0,\n        \"pheomelanin\": 0.0,\n        \"dye\": \"#7c7c7c\",")
+        .replace("\"eumelanin\": 2.45,", "\"eumelanin\": 0.0,\n        \"dye\": \"#7c7c7c\",")
+        .replace("\"eumelanin\": 2.35,", "\"eumelanin\": 0.0,\n        \"dye\": \"#7c7c7c\",")
+        .replace("\"eumelanin\": 2.15,", "\"eumelanin\": 0.0,\n        \"pheomelanin\": 0.0,\n        \"dye\": \"#7c7c7c\",")
         .replace("\"eumelanin\": 3.4,", "\"eumelanin\": 0.0,\n        \"pheomelanin\": 0.0,\n        \"dye\": \"#7c7c7c\",")
-        .replace("\"pheomelanin\": 0.08,", "\"pheomelanin\": 0.0,")
-        .replace("\"pheomelanin\": 0.09,", "\"pheomelanin\": 0.0,")
+        .replace("\"pheomelanin\": 0.12,", "\"pheomelanin\": 0.0,")
+        .replace("\"pheomelanin\": 0.13,", "\"pheomelanin\": 0.0,")
         .replace("\"colors\": { \"skin\": \"#b3907c\", \"lip\": \"#916658\", \"iris\": \"#3c2616\" },", "\"colors\": { \"skin\": \"#909090\", \"lip\": \"#888888\", \"iris\": \"#686868\", \"sclera\": \"#8a8a8a\" },");
+    assert!(
+        !clay_recipe.contains("\"eumelanin\": 2.")
+            && !clay_recipe.contains("\"eumelanin\": 3.")
+            && !clay_recipe.contains("\"pheomelanin\": 0.1"),
+        "clay_recipe must strip all dark melanin so hair/beard/brows/lashes render as pure neutral grey clay"
+    );
     let clay_spear_recipe = ANCIENT_SPEAR_RECIPE
         .replace("\"name\": \"ancient_spear\"", "\"name\": \"ancient_spear_clay\"")
         .replace("\"material\": \"ash_shaft\"", "\"material\": \"clay_prop\"")
@@ -1024,7 +1040,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         },
         Tile {
             label: "CLAY FACE 3/4 :: JAW & LIDS".into(),
-            image: eng.render([0.16, 1.67, 0.66], [0.0, 1.63, 0.03], 24.0, 480, 520, Some(0.0)),
+            image: eng.render([0.14, 1.685, 0.66], [0.0, 1.645, 0.04], 25.0, 480, 520, Some(0.0)),
         },
         Tile {
             label: "CLAY GRIP :: PALMAR THUMB".into(),
@@ -1098,12 +1114,13 @@ fn emit_diagnostic_boards(
     use specula_model::recipe::{build, BuildParams};
     use specula_model::style::Style;
     use specula_sight::{
-        audit_character_seams, audit_live_scene_semantic_optical, audit_projected_portrait,
-        audit_realtime_frame, audit_semantic_optical, check_camera_visibility,
-        compare_against_reference, default_human_rules, diff_calipers, evaluate_contours,
-        evaluate_temporal_positions, frame_target_camera, parse_live_pose_snapshot,
-        render_diagnostic_board, skin_positions_live, CaliperEntry, CaliperReport,
-        DiagnosticOptions, HeatmapField, JointOverride, PoseSpec, RealtimeFrame, SlicePlane,
+        audit_character_seams, audit_features_3d_and_pixels, audit_live_scene_semantic_optical,
+        audit_projected_portrait, audit_realtime_frame, audit_semantic_optical,
+        audit_skin_photometry, check_camera_visibility, compare_against_reference,
+        default_human_rules, diff_calipers, evaluate_contours, evaluate_temporal_positions,
+        frame_target_camera, parse_live_pose_snapshot, render_diagnostic_board,
+        skin_positions_live, CaliperEntry, CaliperReport, Camera, DiagnosticOptions, HeatmapField,
+        JointOverride, PoseSpec, Projection, RealtimeFrame, SlicePlane,
     };
     use std::collections::BTreeMap;
 
@@ -1477,6 +1494,45 @@ fn emit_diagnostic_boards(
     // Pillar 1: Exact pixel-aligned Semantic ID + Depth optical audit paired with Vulkan RGBA8.
     let sem_neutral = audit_semantic_optical(&ir, &ir.geometry.positions, neutral_rt_frame, expr_eye, expr_tgt, expr_fov);
     let sem_shout = audit_semantic_optical(&shout_ir, &shout_posed_all, shout_rt_frame, expr_eye, expr_tgt, expr_fov);
+    // Superhuman Sight Pillar 3 & 4 directly on real Vulkan PBR neutral & shout portrait renders!
+    let expr_cam = Camera::look_at(
+        expr_eye,
+        expr_tgt,
+        [0.0, 1.0, 0.0],
+        Projection::Perspective { fov_y_deg: expr_fov, near: 0.05, far: 100.0 },
+    );
+    let pbr_feat_neutral = audit_features_3d_and_pixels(
+        &ir,
+        &ir.geometry.positions,
+        &neutral_realtime.rgba,
+        neutral_realtime.width,
+        neutral_realtime.height,
+        &expr_cam,
+    );
+    let pbr_feat_shout = audit_features_3d_and_pixels(
+        &shout_ir,
+        &shout_posed_all,
+        &shout_realtime.rgba,
+        shout_realtime.width,
+        shout_realtime.height,
+        &expr_cam,
+    );
+    let pbr_photo_neutral = audit_skin_photometry(
+        &ir,
+        &ir.geometry.positions,
+        &neutral_realtime.rgba,
+        neutral_realtime.width,
+        neutral_realtime.height,
+        &expr_cam,
+    );
+    let pbr_photo_shout = audit_skin_photometry(
+        &shout_ir,
+        &shout_posed_all,
+        &shout_realtime.rgba,
+        shout_realtime.width,
+        shout_realtime.height,
+        &expr_cam,
+    );
     // Pillar 2: Universal Inter-Part Seam Clearance & Penetration Matrix.
     let seams_rest_vec = audit_character_seams(&ir, &ir.geometry.positions);
     let seams_shout_vec = audit_character_seams(&shout_ir, &shout_posed_all);
@@ -1610,6 +1666,10 @@ fn emit_diagnostic_boards(
         ("optical_audit_back_view", opt_back.to_json()),
         ("pillar1_semantic_optical_neutral", sem_neutral.to_json()),
         ("pillar1_semantic_optical_shout", sem_shout.to_json()),
+        ("pbr_feature_audit_neutral", pbr_feat_neutral.to_json()),
+        ("pbr_feature_audit_shout", pbr_feat_shout.to_json()),
+        ("pbr_photometric_audit_neutral", pbr_photo_neutral.to_json()),
+        ("pbr_photometric_audit_shout", pbr_photo_shout.to_json()),
         ("upgrade1_live_walk_multi_entity_optical", live_walk_optical),
         ("upgrade1_live_ik_grip_dorsal_occluded_pct", Json::from(((live_grip_dorsal_occluded_pct * 100.0).round() / 100.0) as f64)),
         ("pillar2_seams_rest", Json::arr(seams_rest)),
@@ -1649,4 +1709,20 @@ fn emit_diagnostic_boards(
         .fold(0.0f32, |acc, &v| acc.max(v.abs()));
     assert!(band_spread > 1.0, "Upgrade 5 foreground segmentation leaked whole frame (uniform 0% bands)");
     assert!(ref_clay_vs_pbr.silhouette_iou > 0.65, "Upgrade 5 clay-vs-PBR silhouette IoU too low: {}", ref_clay_vs_pbr.silhouette_iou);
+    assert!(
+        pbr_feat_neutral.passed_neutral_eye_gate,
+        "PBR neutral eye gate failed: superior_sclera_show_px={} iris_fill={}",
+        pbr_feat_neutral.superior_sclera_show_px,
+        pbr_feat_neutral.iris_vertical_fill_ratio
+    );
+    assert!(
+        pbr_feat_neutral.passed_beard_continuity_gate,
+        "PBR neutral beard continuity gate failed: gap={:.2} mm",
+        pbr_feat_neutral.mustache_to_beard_gap_mm
+    );
+    assert!(
+        pbr_photo_neutral.cheek_vs_forehead_redness_delta > 0.0,
+        "PBR neutral cheek_vs_forehead_redness_delta must be > 0.0, got {:.5}",
+        pbr_photo_neutral.cheek_vs_forehead_redness_delta
+    );
 }

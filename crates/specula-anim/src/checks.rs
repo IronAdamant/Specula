@@ -2092,27 +2092,27 @@ pub fn check_interactions(
                 acc.missing = true;
             }
             acc.has_hand_bones |= g.has_hand_bones;
-            if g.grip_contact_mm >= acc.worst_contact_mm {
+            if g.grip_contact_mm > acc.worst_contact_mm + 1e-5 {
                 acc.worst_contact_mm = g.grip_contact_mm;
                 acc.worst_contact_at = rel_t;
             }
             if let Some(tw) = g.grip_thumb_wrap_mm {
-                if acc.worst_thumb_mm.is_none_or(|w| tw >= w) {
+                if acc.worst_thumb_mm.is_none_or(|w| tw > w + 1e-5) {
                     acc.worst_thumb_mm = Some(tw);
                     acc.worst_thumb_at = rel_t;
                 }
             }
             if let Some(dot) = g.thumb_finger_dot {
                 // Worst (largest, i.e. least opposed) dot product across frames.
-                if acc.worst_thumb_dot.is_none_or(|w| dot > w) {
+                if acc.worst_thumb_dot.is_none_or(|w| dot > w + 1e-5) {
                     acc.worst_thumb_dot = Some(dot);
                 }
             }
-            if g.grip_penetration_mm >= acc.worst_pen_mm {
+            if g.grip_penetration_mm > acc.worst_pen_mm + 1e-5 {
                 acc.worst_pen_mm = g.grip_penetration_mm;
                 acc.worst_pen_at = rel_t;
             }
-            if g.arm_ik_miss_mm >= acc.worst_arm_mm {
+            if g.arm_ik_miss_mm > acc.worst_arm_mm + 1e-5 {
                 acc.worst_arm_mm = g.arm_ik_miss_mm;
                 acc.worst_arm_at = rel_t;
             }

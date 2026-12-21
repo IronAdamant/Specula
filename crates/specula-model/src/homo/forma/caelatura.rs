@@ -19,6 +19,7 @@ use super::{
 };
 
 mod back;
+mod elastic_face;
 mod face;
 pub(crate) mod facs_morphs;
 mod muscle;

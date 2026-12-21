@@ -1,0 +1,72 @@
+{
+  "date": "2026-12-21",
+  "time": "22:38",
+  "date_source": "",
+  "approximate": false,
+  "milestone": "M6",
+  "commit": "",
+  "subject": "assets",
+  "topic": "3D asset",
+  "title": "Superhuman Sight (Phase 0-0D) & Human Realism Checkpoint: Elastic Face, 8-Sided Hands, Living Skin & 16/16 Bit-Determinism",
+  "note": "Major milestone combining Phase 0 Superhuman Sight (42 semantic loop::* provenance handles, sub-second JSON loop overrides, elastic/hand/feature/photometric sensors, 12-swatch visible-frustum loop overlays, and Phase 0D index-invariant surface-to-surface retopo diffing verified at 0.0000 mm under full 85k-vertex permutation) with Phases 1-4 realism upgrades, audited by independent Blind Hot and Blind Cold E2E runs with 16/16 byte-identical SHA-256 artifacts. Phase 1: coupled multi-phase (u=0.5/0.75/1.0) Jacobi PBD elastic tissue + curved dental-arch sliding cut peak shout strain from 557.6% to 68.60%, lifted min triangle area from 0.016 to 0.386 (0.360 mid-shout), restored buccal cheek recruitment (7.67 mm, ratio 2.04x vs 16.64x), and eliminated the contempt lip-corner spike. Phase 2: upgraded all 5 digits from 4-sided boxes to 8-sided (16 post-subdiv) anatomical loops with smooth 1.16x knuckles, muscular thumb-web saddle (0.738), and multi-prop grip passing both 17.5 mm spear (28.69% contact, 2.00 mm thumb gap) and 7.0 mm cup handles. Phase 3-4: sleeker 4.80 mm cheek-beard shell with 1.72 mm mustache continuity, 12.26 px feathered hairline, snug AU4 shout brows (1.19% outer buried), dual-normal curvature-driven SSS with positive 3-zone skin chromatics (cheek redness +0.0805, forehead warmth +0.0097, SSS terminator +0.0812), and 0.853 clay-vs-PBR silhouette IoU (0.968 edge F1).",
+  "source": "crates/specula/tests/ancient_spearman_showcase.rs",
+  "adapter": "discrete",
+  "images": [
+    {
+      "file": "01-ancient-spearman-full-action.jpg",
+      "caption": "Full body, heel-clear heroic run charge, lit back traps/lats and 8-sided 15-bone opposed-thumb spear grip (RTX 4090)",
+      "original": "ancient_spearman_full_action.png",
+      "width": 640,
+      "height": 514,
+      "bytes": 42917
+    },
+    {
+      "file": "02-ancient-spearman-clay-sheet.jpg",
+      "caption": "True neutral grey clay audit (0.853 IoU vs PBR): athletic torso/back, unclipped face and smooth 8-sided palmar/dorsal grip",
+      "original": "ancient_spearman_clay_sheet.png",
+      "width": 640,
+      "height": 500,
+      "bytes": 44159
+    },
+    {
+      "file": "03-ancient-spearman-expressions.jpg",
+      "caption": "41-bone FACS expressions: 68.6% elastic shout, crisp PBR glabellar wrinkles, 3-zone living skin and spike-free contempt sneer",
+      "original": "ancient_spearman_expressions.png",
+      "width": 640,
+      "height": 447,
+      "bytes": 50751
+    },
+    {
+      "file": "04-ancient-spearman-hair-beard-seeds.jpg",
+      "caption": "4-seed hairline (53.4-61.1 mm, 12.26 px fade) and crown-whorl variation with sleek 4.80 mm cheek-beard core and 1.72 mm mustache join",
+      "original": "ancient_spearman_hair_beard_seeds.png",
+      "width": 640,
+      "height": 353,
+      "bytes": 37765
+    },
+    {
+      "file": "05-ancient-spearman-diagnostic-shout.jpg",
+      "caption": "FEM Diagnostic Sight board (SHOUTING RAGE): displacement wireframe, bare clay + nodes, sagittal slice, calipers and Vulkan PBR",
+      "original": "ancient_spearman_diagnostic_shout.png",
+      "width": 640,
+      "height": 540,
+      "bytes": 38280
+    },
+    {
+      "file": "06-face-shout-loops.jpg",
+      "caption": "Phase 0 Superhuman Sight: 42 semantic loop::* handles, concentric face loop boundaries, visible poles and strain hotspots",
+      "original": "face_shout_loops.png",
+      "width": 640,
+      "height": 640,
+      "bytes": 72566
+    },
+    {
+      "file": "07-hand-grip-loops.jpg",
+      "caption": "Phase 0 Superhuman Sight: 8-sided (16 post-subdiv) anatomical digit loops, muscular thumb-web saddle and zero grip hotspots",
+      "original": "hand_grip_loops.png",
+      "width": 640,
+      "height": 640,
+      "bytes": 60008
+    }
+  ]
+}

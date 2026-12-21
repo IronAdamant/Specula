@@ -149,9 +149,9 @@ const MASS_Z: f64 = 0.35;
 const MASS_X: f64 = 0.0030;
 const MASS_RZ: f64 = 0.024;
 const MASS_RY: f64 = 0.030;
-const LIP_UP_TAPER: [f64; CORNER_C + 1] = [1.00, 1.12, 0.88, 0.56, 0.08];
-const LIP_UPV_TAPER: [f64; CORNER_C + 1] = [1.00, 1.04, 0.84, 0.52, 0.08];
-const LIP_LO_TAPER: [f64; CORNER_C + 1] = [1.00, 1.02, 0.86, 0.54, 0.08];
+const LIP_UP_TAPER: [f64; CORNER_C + 1] = [1.00, 1.12, 0.94, 0.74, 0.56];
+const LIP_UPV_TAPER: [f64; CORNER_C + 1] = [1.00, 1.04, 0.88, 0.68, 0.46];
+const LIP_LO_TAPER: [f64; CORNER_C + 1] = [1.00, 1.02, 0.90, 0.72, 0.54];
 const LIP_UP_ROLL: f64 = 0.0025;
 const LIP_LO_ROLL: f64 = 0.0022;
 const LIP_ROLL_W: f64 = 0.48;
@@ -1882,27 +1882,30 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let az2 = 0.5 * (az + az_about_neck(gpos[R_SUB][head_of_neck[j]]));
         gpos[R_THROAT][j] = throat_pt(if edge { az } else { az2 });
         gwgt[0][j] = [1.0, 0.0, 0.0];
-        gwgt[1][j] = [0.80, 0.20, 0.0];
-        let jw = 0.50 * (1.0 - smooth(45.0, 105.0, az));
-        gwgt[R_THROAT][j] = [0.34, (1.0 - 0.34 - jw).max(0.0), jw];
+        let jw1 = 0.14 * (1.0 - smooth(45.0, 95.0, az));
+        gwgt[1][j] = [0.80 - 0.5 * jw1, 0.20 - 0.5 * jw1, jw1];
+        let jw = 0.52 * (1.0 - smooth(50.0, 115.0, az));
+        gwgt[R_THROAT][j] = [0.30, (1.0 - 0.30 - jw).max(0.0), jw];
     }
 
     // --- Weights [neck, head, jaw]: the jaw carries the face below the mouth to its angle,
-    // tapering laterally as rows rise from the mandibular border (`R_MENTON`) toward the cheek
-    // and ear lobe, and fading smoothly across the continuous cheek rows outside the mouth corner.
-    const JAW_MENTON: [f64; COLS] = [0.98, 0.98, 0.98, 0.94, 0.86, 0.76, 0.64, 0.52, 0.40, 0.28, 0.18, 0.08, 0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    const JAW_POG: [f64; COLS] = [0.98, 0.98, 0.96, 0.92, 0.82, 0.72, 0.60, 0.48, 0.35, 0.22, 0.12, 0.05, 0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    const JAW_SUBLAB: [f64; COLS] = [0.99, 0.98, 0.96, 0.88, 0.76, 0.64, 0.50, 0.36, 0.24, 0.14, 0.06, 0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    const JAW_LOWER: [f64; COLS] = [0.99, 0.98, 0.94, 0.84, 0.72, 0.58, 0.44, 0.30, 0.18, 0.09, 0.04, 0.02, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    const JAW_LOWER_V_LIP: [f64; CORNER_C] = [1.0, 0.98, 0.94, 0.85];
-    const JAW_UPPER_V_LIP: [f64; CORNER_C] = [0.0, 0.02, 0.07, 0.15];
-    const JAW_UPPER_LIP: [f64; CORNER_C] = [0.0, 0.0, 0.02, 0.06];
-    const JAW_CORNER: f64 = 0.44;
+    // tapering smoothly across the entire buccal cheek wall (`face.cheek_buccal`), nasolabial
+    // fold (`face.nasolabial`), oral commissure (`face.mouth_commissure`), and submental throat
+    // transition so opening the jaw elastically recruits the whole cheek wall without tearing.
+    const JAW_MENTON: [f64; COLS] = [0.98, 0.98, 0.97, 0.94, 0.89, 0.82, 0.74, 0.65, 0.55, 0.44, 0.30, 0.16, 0.06, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_POG: [f64; COLS] = [0.98, 0.98, 0.96, 0.92, 0.86, 0.79, 0.71, 0.62, 0.51, 0.39, 0.25, 0.12, 0.04, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_SUBLAB: [f64; COLS] = [0.99, 0.98, 0.96, 0.90, 0.82, 0.74, 0.65, 0.55, 0.44, 0.33, 0.20, 0.09, 0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_LOWER: [f64; COLS] = [0.99, 0.98, 0.94, 0.86, 0.76, 0.68, 0.59, 0.49, 0.39, 0.28, 0.17, 0.07, 0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    const JAW_LOWER_V_LIP: [f64; CORNER_C] = [1.0, 0.97, 0.89, 0.74];
+    const JAW_UPPER_V_LIP: [f64; CORNER_C] = [0.0, 0.03, 0.10, 0.24];
+    const JAW_UPPER_LIP: [f64; CORNER_C] = [0.0, 0.01, 0.05, 0.14];
+    const JAW_CORNER: f64 = 0.48;
     for (r, row) in gwgt.iter_mut().enumerate().skip(R_SUB) {
         for (c, w) in row.iter_mut().enumerate().take(COLS) {
             let jw = if c < CORNER_C {
                 match r {
-                    R_SUB | R_MENTON => JAW_MENTON[c],
+                    R_SUB => 0.76 * JAW_MENTON[c],
+                    R_MENTON => JAW_MENTON[c],
                     R_POG => JAW_POG[c],
                     R_SUBLAB | 6 => JAW_SUBLAB[c],
                     R_LOWER => JAW_LOWER[c],
@@ -1913,36 +1916,43 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
                     _ => 0.0,
                 }
             } else {
+                let alar_damp = if c == CORNER_C { 0.55 } else { 1.0 };
                 match r {
-                    R_SUB | R_MENTON => JAW_MENTON[c],
+                    R_SUB => 0.76 * JAW_MENTON[c],
+                    R_MENTON => JAW_MENTON[c],
                     R_POG => JAW_POG[c],
                     6 => 0.5 * (JAW_POG[c] + JAW_SUBLAB[c]),
                     R_SUBLAB => JAW_SUBLAB[c],
                     R_LOWER => JAW_LOWER[c],
-                    R_LOWER_V => 0.76 * JAW_LOWER[c],
+                    R_LOWER_V => 0.82 * JAW_LOWER[c],
                     R_STOM => (JAW_CORNER / JAW_LOWER[CORNER_C]) * JAW_LOWER[c],
-                    R_UPPER_V => 0.28 * JAW_LOWER[c],
-                    R_UPPER => 0.14 * JAW_LOWER[c],
-                    R_PHIL => 0.08 * JAW_LOWER[c],
-                    R_SUBNAS => 0.05 * JAW_LOWER[c],
-                    15..=17 => 0.02 * JAW_LOWER[c],
-                    R_CHEEK..=20 => 0.01 * JAW_LOWER[c],
+                    R_UPPER_V => 0.50 * JAW_LOWER[c],
+                    R_UPPER => 0.40 * JAW_LOWER[c],
+                    R_PHIL => 0.34 * alar_damp * JAW_LOWER[c],
+                    R_SUBNAS => 0.28 * alar_damp * JAW_LOWER[c],
+                    R_NOS_LO => 0.23 * alar_damp * JAW_LOWER[c],
+                    R_NOS_HI => 0.18 * alar_damp * JAW_LOWER[c],
+                    R_TIP => 0.13 * alar_damp * JAW_LOWER[c],
+                    R_CHEEK => 0.08 * alar_damp * JAW_LOWER[c],
+                    R_ZYG => 0.04 * alar_damp * JAW_LOWER[c],
                     _ => 0.0,
                 }
             };
-            let nw = if r <= R_POG && c > EAR_C0 { 0.12 } else { 0.0 };
+            let sub_neck = if r == R_SUB { 0.12 * (1.0 - smooth(5.0, 13.0, c as f64)) } else { 0.0 };
+            let nw = sub_neck + if r <= R_POG && c > EAR_C0 { 0.12 } else { 0.0 };
             *w = [nw, (1.0 - nw - jw).max(0.0), jw];
         }
     }
 
-    // --- Colours: the lips' red fades to the corner (the paint lane re-seats the rest).
+    // --- Colours: the lips' red fades cleanly to the corner while concentric loops keep full width.
     for c in 0..=CORNER_C {
         let t = c as f64 / CORNER_C as f64;
-        gcol[R_LOWER][c] = lerp_c(skin_c, lip_c, (0.62 * (1.0 - 0.7 * t)) as f32);
-        gcol[R_LOWER_V][c] = lerp_c(skin_c, lip_c, (0.95 * (1.0 - 0.5 * t)) as f32);
-        gcol[R_STOM][c] = lerp_c(skin_c, lip_c, (1.0 - 0.8 * t * t) as f32);
-        gcol[R_UPPER_V][c] = lerp_c(skin_c, lip_c, (0.90 * (1.0 - 0.5 * t)) as f32);
-        gcol[R_UPPER][c] = lerp_c(skin_c, lip_c, (0.46 * (1.0 - 0.6 * t)) as f32);
+        let tip_fade = 1.0 - t * t;
+        gcol[R_LOWER][c] = lerp_c(skin_c, lip_c, (0.62 * tip_fade) as f32);
+        gcol[R_LOWER_V][c] = lerp_c(skin_c, lip_c, (0.95 * (1.0 - 0.82 * t * t)) as f32);
+        gcol[R_STOM][c] = lerp_c(skin_c, lip_c, (1.0 - 0.82 * t * t) as f32);
+        gcol[R_UPPER_V][c] = lerp_c(skin_c, lip_c, (0.90 * (1.0 - 0.82 * t * t)) as f32);
+        gcol[R_UPPER][c] = lerp_c(skin_c, lip_c, (0.46 * tip_fade) as f32);
     }
     gcol[R_SUBNAS][0] = lerp_c(skin_c, DEFAULT_SOCKET, 0.10);
     gcol[R_SUBNAS][1] = lerp_c(skin_c, DEFAULT_SOCKET, 0.09);
@@ -2056,17 +2066,26 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let lo = gid[R_STOM][c];
         let p = mesh.verts[lo].pos;
         mesh.verts[lo].pos[1] = y_seam - gap * (1.0 - 0.15 * t);
-        let jw_lo = 1.0 - (1.0 - JAW_CORNER) * pw(t, 1.6);
+        let jw_lo = 1.0 - (1.0 - JAW_CORNER) * pw(t, 1.45);
         mesh.verts[lo].weights = [0.0, 1.0 - jw_lo, jw_lo];
-        let jw_up = JAW_CORNER * pw(t, 1.8);
+        let jw_up = JAW_CORNER * pw(t, 1.55);
         let uv = grid_uv(R_STOM, c);
         upper_seam[c] = mesh.push_vert(QVert::with_uv([p[0], y_seam + gap * (1.0 - 0.15 * t), p[2]], lip_c, [0.0, 1.0 - jw_up, jw_up], [uv[0], uv[1] - 0.004]));
     }
 
     // --- Grid quads: the neck's bands, the reductions, the head's bands (less the patches).
+    let l_neck = mesh.intern_loop("face.neck");
+    let l_cranium = mesh.intern_loop("face.cranium");
+    let l_nose = mesh.intern_loop("face.nose");
+    let l_eye_up = mesh.intern_loop("face.eyelid_upper");
+    let l_eye_lo = mesh.intern_loop("face.eyelid_lower");
+    let l_lip_up = mesh.intern_loop("face.mouth_upper_lip");
+    let l_lip_lo = mesh.intern_loop("face.mouth_lower_lip");
+    let l_commissure = mesh.intern_loop("face.mouth_commissure");
+    let l_ear = mesh.intern_loop("face.ear");
     for r in 0..R_THROAT {
         for c in 0..NECK_COLS - 1 {
-            mesh.push_quad([gid[r][c], gid[r][c + 1], gid[r + 1][c + 1], gid[r + 1][c]]);
+            mesh.push_quad([gid[r][c], gid[r][c + 1], gid[r + 1][c + 1], gid[r + 1][c]], l_neck);
         }
     }
     {
@@ -2075,7 +2094,7 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let mut h = 0;
         for (j, &n) in REDUCE.iter().enumerate() {
             if n == 1 {
-                mesh.push_quad([lo[j], lo[j + 1], up[h + 1], up[h]]);
+                mesh.push_quad([lo[j], lo[j + 1], up[h + 1], up[h]], l_neck);
             } else {
                 let (b0, b1) = (lo[j], lo[j + 1]);
                 let t = [up[h], up[h + 1], up[h + 2], up[h + 3]];
@@ -2092,10 +2111,10 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
                 };
                 let n1 = mk(t[1], 0.30);
                 let n2 = mk(t[2], 0.70);
-                mesh.push_quad([b0, n1, t[1], t[0]]);
-                mesh.push_quad([n1, n2, t[2], t[1]]);
-                mesh.push_quad([n2, b1, t[3], t[2]]);
-                mesh.push_quad([b0, b1, n2, n1]);
+                mesh.push_quad([b0, n1, t[1], t[0]], l_neck);
+                mesh.push_quad([n1, n2, t[2], t[1]], l_neck);
+                mesh.push_quad([n2, b1, t[3], t[2]], l_neck);
+                mesh.push_quad([b0, b1, n2, n1], l_neck);
             }
             h += n;
         }
@@ -2109,7 +2128,8 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
                 continue;
             }
             let (v00, v10) = if r == R_STOM && c < CORNER_C { (upper_seam[c], upper_seam[c + 1]) } else { (gid[r][c], gid[r][c + 1]) };
-            mesh.push_quad([v00, v10, gid[r + 1][c + 1], gid[r + 1][c]]);
+            let lp = mesh.intern_loop(head_grid_loop(r, c));
+            mesh.push_quad([v00, v10, gid[r + 1][c + 1], gid[r + 1][c]], lp);
         }
     }
 
@@ -2143,10 +2163,10 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         }
         for k in 0..4 {
             let kn = (k + 1) % 4;
-            mesh.push_quad([outer[k], outer[kn], n_rim[kn], n_rim[k]]);
-            mesh.push_quad([n_rim[k], n_rim[kn], n_deep[kn], n_deep[k]]);
+            mesh.push_quad([outer[k], outer[kn], n_rim[kn], n_rim[k]], l_nose);
+            mesh.push_quad([n_rim[k], n_rim[kn], n_deep[kn], n_deep[k]], l_nose);
         }
-        mesh.push_quad(n_deep);
+        mesh.push_quad(n_deep, l_nose);
     }
 
     // --- Crown cap (a strip of midline vertices over the crown ring) and the neck's bottom cap.
@@ -2161,11 +2181,11 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let y = y_ring + (vert_y - y_ring) * (0.35 + 0.65 * arch);
         *slot = mesh.push_vert(QVert::with_uv([0.0, y, z], skin_c, [0.0, 1.0, 0.0], [0.50 + 0.50 * t, 0.02]));
     }
-    mesh.push_quad([gid[top][0], gid[top][1], gid[top][2], crown_mid[2]]);
+    mesh.push_quad([gid[top][0], gid[top][1], gid[top][2], crown_mid[2]], l_cranium);
     for i in 2..(COLS - 3) {
-        mesh.push_quad([gid[top][i], gid[top][i + 1], crown_mid[i + 1], crown_mid[i]]);
+        mesh.push_quad([gid[top][i], gid[top][i + 1], crown_mid[i + 1], crown_mid[i]], l_cranium);
     }
-    mesh.push_quad([gid[top][COLS - 3], gid[top][COLS - 2], gid[top][COLS - 1], crown_mid[COLS - 3]]);
+    mesh.push_quad([gid[top][COLS - 3], gid[top][COLS - 2], gid[top][COLS - 1], crown_mid[COLS - 3]], l_cranium);
     if cap_neck_bottom {
         let mut neck_mid = [0usize; NECK_COLS];
         for (i, slot) in neck_mid.iter_mut().enumerate().take(NECK_COLS - 2).skip(2) {
@@ -2173,11 +2193,11 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
             let z = gpos[0][0][2] * (1.0 - t) + gpos[0][NECK_COLS - 1][2] * t;
             *slot = mesh.push_vert(QVert::with_uv([0.0, neck_bot_y, z], skin_c, [1.0, 0.0, 0.0], [0.50 + 0.50 * t, 0.99]));
         }
-        mesh.push_quad([gid[0][2], gid[0][1], gid[0][0], neck_mid[2]]);
+        mesh.push_quad([gid[0][2], gid[0][1], gid[0][0], neck_mid[2]], l_neck);
         for i in 2..(NECK_COLS - 3) {
-            mesh.push_quad([gid[0][i + 1], gid[0][i], neck_mid[i], neck_mid[i + 1]]);
+            mesh.push_quad([gid[0][i + 1], gid[0][i], neck_mid[i], neck_mid[i + 1]], l_neck);
         }
-        mesh.push_quad([gid[0][NECK_COLS - 1], gid[0][NECK_COLS - 2], gid[0][NECK_COLS - 3], neck_mid[NECK_COLS - 3]]);
+        mesh.push_quad([gid[0][NECK_COLS - 1], gid[0][NECK_COLS - 2], gid[0][NECK_COLS - 3], neck_mid[NECK_COLS - 3]], l_neck);
     }
 
     // --- Feature 1: the recessed socket with its rolled lid margin, on the 12-vertex ring.
@@ -2251,13 +2271,15 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     let eye_back = mesh.push_vert(QVert::with_uv([eyec[0], eyec[1], eyec[2] - r_back], DEFAULT_SOCKET, [0.0, 1.0, 0.0], eye_uv_c));
     for k in 0..n_eye {
         let kn = (k + 1) % n_eye;
-        mesh.push_quad([eye_ring0[k], eye_ring0[kn], eye_ring_lid[kn], eye_ring_lid[k]]);
-        mesh.push_quad([eye_ring_lid[k], eye_ring_lid[kn], eye_ring_inner[kn], eye_ring_inner[k]]);
-        mesh.push_quad([eye_ring_inner[k], eye_ring_inner[kn], eye_ring2[kn], eye_ring2[k]]);
-        mesh.push_quad([eye_ring2[k], eye_ring2[kn], eye_ring3[kn], eye_ring3[k]]);
+        let lp = if k < 5 || k == n_eye - 1 { l_eye_lo } else { l_eye_up };
+        mesh.push_quad([eye_ring0[k], eye_ring0[kn], eye_ring_lid[kn], eye_ring_lid[k]], lp);
+        mesh.push_quad([eye_ring_lid[k], eye_ring_lid[kn], eye_ring_inner[kn], eye_ring_inner[k]], lp);
+        mesh.push_quad([eye_ring_inner[k], eye_ring_inner[kn], eye_ring2[kn], eye_ring2[k]], lp);
+        mesh.push_quad([eye_ring2[k], eye_ring2[kn], eye_ring3[kn], eye_ring3[k]], lp);
     }
     for i in 0..n_eye / 2 {
-        mesh.push_quad([eye_ring3[2 * i], eye_ring3[2 * i + 1], eye_ring3[(2 * i + 2) % n_eye], eye_back]);
+        let lp = if 2 * i < 5 { l_eye_lo } else { l_eye_up };
+        mesh.push_quad([eye_ring3[2 * i], eye_ring3[2 * i + 1], eye_ring3[(2 * i + 2) % n_eye], eye_back], lp);
     }
 
     // --- Feature 2: openable rolled lips and the closed oral pocket, round the open seam
@@ -2288,13 +2310,13 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         // The lower lip turns back level at its edge (0.6 mm under the seam, matching `m_open`) so
         // the closed mouth reads as one line without an upward lip-roll ridge that folds when the
         // jaw opens; the upper lip rolls up and back as before.
-        let (k_roll, k1) = if lower { (0.0006, 0.0020) } else { (0.0022, 0.0044) };
-        let p_roll = [x0, y_base + sign * k_roll * fall * fs, p[2] - 0.0032 * fs];
-        let p1 = [x1, y_base + sign * k1 * fall * fs, p_roll[2] - 0.0054 * fs];
-        let p2_z = (stom[2] - 0.024 * fs).min(p1[2] - 0.006 * fs);
+        let (k_roll, k1) = if lower { (0.0008, 0.0022) } else { (0.0024, 0.0046) };
+        let p_roll = [x0, y_base + sign * k_roll * fall * fs, p[2] - 0.0040 * fs];
+        let p1 = [x1, y_base + sign * k1 * fall * fs, p_roll[2] - 0.0056 * fs];
+        let p2_z = (stom[2] - 0.025 * fs).min(p1[2] - 0.006 * fs);
         min_p2_z = min_p2_z.min(p2_z);
-        let p2 = [x2, y_base + sign * 0.0076 * fall * fs, p2_z];
-        let jw = if at_corner { JAW_CORNER } else if lower { 1.0 - (1.0 - JAW_CORNER) * pw(t, 1.6) } else { JAW_CORNER * pw(t, 1.8) };
+        let p2 = [x2, y_base + sign * 0.0078 * fall * fs, p2_z];
+        let jw = if at_corner { JAW_CORNER } else if lower { 1.0 - (1.0 - JAW_CORNER) * pw(t, 1.45) } else { JAW_CORNER * pw(t, 1.55) };
         let w_roll = [0.0, 1.0 - jw, jw];
         let jw2 = lerp(jw, JAW_CORNER, 0.35);
         m_roll[k] = mesh.push_vert(QVert::with_uv(p_roll, lerp_c(lip_c, DEFAULT_ORAL, 0.22), w_roll, lerp2(uvo, mouth_uv_c, 0.15)));
@@ -2304,12 +2326,20 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     let throat_z = (stom[2] - 0.030 * fs).min(min_p2_z - 0.005 * fs);
     let throat_back = mesh.push_vert(QVert::with_uv([0.0, stom[1], throat_z], DEFAULT_ORAL, [0.0, 1.0 - JAW_CORNER, JAW_CORNER], mouth_uv_c));
     for k in 0..n_m - 1 {
-        mesh.push_quad([m_open[k], m_open[k + 1], m_roll[k + 1], m_roll[k]]);
-        mesh.push_quad_tag([m_roll[k], m_roll[k + 1], m_r1[k + 1], m_r1[k]], TAG_ORAL);
-        mesh.push_quad_tag([m_r1[k], m_r1[k + 1], m_r2[k + 1], m_r2[k]], TAG_ORAL);
+        let lp = if k == CORNER_C - 1 || k == CORNER_C {
+            l_commissure
+        } else if k < CORNER_C {
+            l_lip_lo
+        } else {
+            l_lip_up
+        };
+        mesh.push_quad([m_open[k], m_open[k + 1], m_roll[k + 1], m_roll[k]], lp);
+        mesh.push_quad_tag([m_roll[k], m_roll[k + 1], m_r1[k + 1], m_r1[k]], TAG_ORAL, lp);
+        mesh.push_quad_tag([m_r1[k], m_r1[k + 1], m_r2[k + 1], m_r2[k]], TAG_ORAL, lp);
     }
     for i in 0..CORNER_C {
-        mesh.push_quad_tag([m_r2[2 * i], m_r2[2 * i + 1], m_r2[2 * i + 2], throat_back], TAG_ORAL);
+        let lp = if i < CORNER_C / 2 { l_lip_lo } else { l_lip_up };
+        mesh.push_quad_tag([m_r2[2 * i], m_r2[2 * i + 1], m_r2[2 * i + 2], throat_back], TAG_ORAL, lp);
     }
 
     // --- Feature 3: the ear, its plane lying back along the head. Its front edge stays on the
@@ -2369,10 +2399,10 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     }
     for k in 0..n_ear {
         let kn = (k + 1) % n_ear;
-        mesh.push_quad([ear_r0[k], ear_r0[kn], ear_r1[kn], ear_r1[k]]);
-        mesh.push_quad([ear_r1[k], ear_r1[kn], ear_r2[kn], ear_r2[k]]);
-        mesh.push_quad([ear_r2[k], ear_r2[kn], ear_r3[kn], ear_r3[k]]);
-        mesh.push_quad([ear_r3[k], ear_r3[kn], ear_r4[kn], ear_r4[k]]);
+        mesh.push_quad([ear_r0[k], ear_r0[kn], ear_r1[kn], ear_r1[k]], l_ear);
+        mesh.push_quad([ear_r1[k], ear_r1[kn], ear_r2[kn], ear_r2[k]], l_ear);
+        mesh.push_quad([ear_r2[k], ear_r2[kn], ear_r3[kn], ear_r3[k]], l_ear);
+        mesh.push_quad([ear_r3[k], ear_r3[kn], ear_r4[kn], ear_r4[k]], l_ear);
     }
     // The concha's floor: deep 15 mm conchal bowl & dark 8 mm external auditory meatus anteriorly.
     {
@@ -2394,7 +2424,7 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         }
         for j in 0..nr {
             for i in 0..nc {
-                mesh.push_quad([eg[j][i], eg[j][i + 1], eg[j + 1][i + 1], eg[j + 1][i]]);
+                mesh.push_quad([eg[j][i], eg[j][i + 1], eg[j + 1][i + 1], eg[j + 1][i]], l_ear);
             }
         }
     }
@@ -2460,6 +2490,59 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         #[cfg(test)]
         fit: form.fit.clone(),
     }
+}
+
+/// Classifies a main head-grid quad `(r, c)` (`r in R_SUB..ROWS-1`, `c in 0..COLS-1`) into one of
+/// the canonical anatomical face/head loop names propagated through Catmull-Clark subdivision.
+fn head_grid_loop(r: usize, c: usize) -> &'static str {
+    if c >= RING_C {
+        return if r <= R_SUB { "face.neck" } else { "face.cranium" };
+    }
+    if r >= R_FORE + 2 {
+        return "face.cranium";
+    }
+    if r >= R_BROW {
+        return "face.forehead";
+    }
+    if r == R_ORBIT {
+        return if c <= 8 { "face.brow_ridge" } else { "face.forehead" };
+    }
+    if ((R_SUBNAS..=R_TIP).contains(&r) && c < 4)
+        || ((R_CHEEK..=R_EYE_UP).contains(&r) && c < 3)
+        || (r == R_SELLION && c < 2)
+    {
+        return "face.nose";
+    }
+    if ((r == R_EYE_UP || r == R_SELLION) && (EYE_C0..EYE_C1).contains(&c))
+        || (r == R_SELLION && c == EYE_C0 - 1)
+    {
+        return "face.eyelid_upper";
+    }
+    if r == R_ZYG && (EYE_C0..EYE_C1).contains(&c) {
+        return "face.eyelid_lower";
+    }
+    if (R_LOWER..=R_UPPER).contains(&r) && (c == CORNER_C - 1 || c == CORNER_C) {
+        return "face.mouth_commissure";
+    }
+    if (R_STOM..=R_PHIL).contains(&r) && c < CORNER_C {
+        return "face.mouth_upper_lip";
+    }
+    if (R_SUBLAB..R_STOM).contains(&r) && c < CORNER_C {
+        return "face.mouth_lower_lip";
+    }
+    if ((R_PHIL..=R_TIP).contains(&r) && c == 4)
+        || ((R_SUBLAB..=R_PHIL).contains(&r) && c == 5)
+        || (r == R_SUBLAB && c == 4)
+    {
+        return "face.nasolabial";
+    }
+    if (R_MENTON..R_SUBLAB).contains(&r) && c < CORNER_C {
+        return "face.chin";
+    }
+    if r == R_SUB || (R_MENTON..R_SUBLAB).contains(&r) {
+        return "face.jaw_border";
+    }
+    "face.cheek_buccal"
 }
 
 #[cfg(test)]

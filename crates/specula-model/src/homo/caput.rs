@@ -373,8 +373,12 @@ pub fn predict_work(subdiv: u32) -> u64 {
     (predict_triangles(subdiv, "whole") as u64).saturating_mul(crate::work::TIER1_SUBDIVIDE)
 }
 
+/// Sentinel loop id on [`QuadMesh`] / [`BodyQuadMesh`] meaning untagged.
+pub(crate) const LOOP_NONE: u16 = u16::MAX;
+
 /// The built head, separate eyeballs, 3-bone `[neck, head, jaw]` rig, per-vertex skin weights,
-/// and seam-clean face-varying triangle UVs (for deterministic tangents on finalize).
+/// seam-clean face-varying triangle UVs (for deterministic tangents on finalize), and per-triangle
+/// semantic anatomical loop provenance tags.
 #[derive(Clone, Debug)]
 pub struct BuiltHead {
     pub head: Shape,
@@ -388,14 +392,24 @@ pub struct BuiltHead {
     pub head_tri_uvs: Vec<[[f32; 2]; 3]>,
     /// Face-varying `(u, v)` per triangle corner of `eyes` (back-pole seam).
     pub eye_tri_uvs: Vec<[[f32; 2]; 3]>,
+    /// Per-triangle anatomical loop provenance tags for `head` (aligned 1:1 with `head.tris`).
+    pub head_tri_loops: Vec<Option<String>>,
 }
 
 impl BuiltHead {
     /// Finalizes `head` (`"skin"`) and `eyes` (`"eyes"`) into one render-ready, skinned [`MeshData`]
     /// with deterministic seam-clean UVs and orthogonal tangent frames (`[tx, ty, tz, w]`).
     pub fn finalize(&self, smooth_angle_deg: f32) -> MeshData {
-        let mut skin = finalize_skinned(&self.head, &self.head_joints, &self.head_weights, &self.head_tri_uvs, smooth_angle_deg, "skin");
-        let eyes = finalize_skinned(&self.eyes, &self.eye_joints, &self.eye_weights, &self.eye_tri_uvs, smooth_angle_deg, "eyes");
+        let mut skin = finalize_skinned(
+            &self.head,
+            &self.head_joints,
+            &self.head_weights,
+            &self.head_tri_uvs,
+            &self.head_tri_loops,
+            smooth_angle_deg,
+            "skin",
+        );
+        let eyes = finalize_skinned(&self.eyes, &self.eye_joints, &self.eye_weights, &self.eye_tri_uvs, &[], smooth_angle_deg, "eyes");
         let base_v = skin.positions.len() as u32;
         let first_i = skin.indices.len() as u32;
         skin.positions.extend_from_slice(&eyes.positions);
@@ -406,6 +420,9 @@ impl BuiltHead {
         skin.uvs.extend_from_slice(&eyes.uvs);
         skin.tangents.extend_from_slice(&eyes.tangents);
         skin.indices.extend(eyes.indices.iter().map(|&i| i + base_v));
+        if !skin.tri_loops.is_empty() {
+            skin.tri_loops.resize(skin.triangle_count(), None);
+        }
         if !eyes.indices.is_empty() {
             skin.parts.push(Part { material: "eyes".into(), first_index: first_i, index_count: eyes.indices.len() as u32, zone_bit: None });
         }
@@ -609,28 +626,42 @@ struct QuadMesh {
     quad_uvs: Vec<[[f64; 2]; 4]>,
     /// Per-quad surface tag (`TAG_FACE` or `TAG_ORAL`), preserved across mirroring and subdivision.
     quad_tags: Vec<u8>,
+    /// Per-quad anatomical loop id indexing into `loop_names` (or [`LOOP_NONE`]), propagated to all 4 children on subdivision.
+    quad_loops: Vec<u16>,
+    /// Interned anatomical loop names referenced by `quad_loops`.
+    loop_names: Vec<String>,
 }
 
-type ShapeSkinUvs = (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<[[f32; 2]; 3]>);
+type ShapeSkinUvs = (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<[[f32; 2]; 3]>, Vec<Option<String>>);
 type FinalizeVertKey = (u32, [u32; 3], [u8; 4], [u32; 2]);
 pub(crate) type HalfHeadVert = ([f64; 3], Rgba, [f64; 3], [f64; 2], bool);
 
 impl QuadMesh {
+    fn intern_loop(&mut self, name: &str) -> u16 {
+        if let Some(i) = self.loop_names.iter().position(|n| n == name) {
+            return i as u16;
+        }
+        let id = self.loop_names.len() as u16;
+        self.loop_names.push(name.to_owned());
+        id
+    }
+
     fn push_vert(&mut self, v: QVert) -> usize {
         let id = self.verts.len();
         self.verts.push(v);
         id
     }
 
-    fn push_quad(&mut self, q: [usize; 4]) {
-        self.push_quad_tag(q, TAG_FACE);
+    fn push_quad(&mut self, q: [usize; 4], loop_id: u16) {
+        self.push_quad_tag(q, TAG_FACE, loop_id);
     }
 
-    fn push_quad_tag(&mut self, q: [usize; 4], tag: u8) {
+    fn push_quad_tag(&mut self, q: [usize; 4], tag: u8, loop_id: u16) {
         let uvs = [self.verts[q[0]].uv, self.verts[q[1]].uv, self.verts[q[2]].uv, self.verts[q[3]].uv];
         self.quads.push(q);
         self.quad_uvs.push(uvs);
         self.quad_tags.push(tag);
+        self.quad_loops.push(loop_id);
     }
 
     /// Mirrors a `+X` half-mesh across `X = 0`, sharing every midline vertex (`on_midline == true`),
@@ -652,9 +683,11 @@ impl QuadMesh {
         let mir_uv = |uv: [f64; 2]| [1.0 - uv[0], uv[1]];
         for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
             let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
+            let lp = self.quad_loops.get(fi).copied().unwrap_or(LOOP_NONE);
             out.quads.push([mirror_of[a], mirror_of[d], mirror_of[c], mirror_of[b]]);
             out.quad_uvs.push([mir_uv(ua), mir_uv(ud), mir_uv(uc), mir_uv(ub)]);
             out.quad_tags.push(tag);
+            out.quad_loops.push(lp);
         }
         (out, mirror_of)
     }
@@ -766,9 +799,11 @@ impl QuadMesh {
         let mut quads = Vec::with_capacity(nf * 4);
         let mut quad_uvs = Vec::with_capacity(nf * 4);
         let mut quad_tags = Vec::with_capacity(nf * 4);
+        let mut quad_loops = Vec::with_capacity(nf * 4);
         let mid2 = |a: [f64; 2], b: [f64; 2]| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
         for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
             let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
+            let lp = self.quad_loops.get(fi).copied().unwrap_or(LOOP_NONE);
             let f = nv + fi;
             let eab = edge_idx[&(a.min(b), a.max(b))];
             let ebc = edge_idx[&(b.min(c), b.max(c))];
@@ -788,8 +823,9 @@ impl QuadMesh {
             quads.push([eda, f, ecd, d]);
             quad_uvs.push([uda, uf, ucd, ud]);
             quad_tags.extend_from_slice(&[tag; 4]);
+            quad_loops.extend_from_slice(&[lp; 4]);
         }
-        QuadMesh { verts, quads, quad_uvs, quad_tags }
+        QuadMesh { verts, quads, quad_uvs, quad_tags, quad_loops, loop_names: self.loop_names.clone() }
     }
 
     fn subdivide(&self, levels: u32) -> QuadMesh {
@@ -1031,9 +1067,16 @@ impl QuadMesh {
         let mut tris = Vec::with_capacity(self.quads.len() * 2);
         let mut tri_uvs = Vec::with_capacity(self.quads.len() * 2);
         let mut tags = Vec::with_capacity(self.quads.len() * 2);
+        let mut tri_loops = Vec::with_capacity(self.quads.len() * 2);
         let uv32 = |uv: [f64; 2]| [(uv[0] as f32) + 0.0, (uv[1] as f32) + 0.0];
         for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
             let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
+            let loop_name = self
+                .quad_loops
+                .get(fi)
+                .copied()
+                .and_then(|id| self.loop_names.get(id as usize))
+                .cloned();
             let (pa, pb, pc, pd) = (self.verts[a].pos, self.verts[b].pos, self.verts[c].pos, self.verts[d].pos);
             let dac = dot(sub(pa, pc), sub(pa, pc));
             let dbd = dot(sub(pb, pd), sub(pb, pd));
@@ -1059,6 +1102,8 @@ impl QuadMesh {
             }
             tags.push(tag);
             tags.push(tag);
+            tri_loops.push(loop_name.clone());
+            tri_loops.push(loop_name);
         }
         let mut joints = Vec::with_capacity(self.verts.len());
         let mut weights = Vec::with_capacity(self.verts.len());
@@ -1067,7 +1112,7 @@ impl QuadMesh {
             joints.push(j);
             weights.push(w);
         }
-        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs)
+        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs, tri_loops)
     }
 }
 
@@ -1123,6 +1168,10 @@ pub(crate) struct OpenHalfHead {
     pub quad_uvs: Vec<[[f64; 2]; 4]>,
     /// Per-quad surface tags (`TAG_FACE` or `TAG_ORAL`, aligned 1-to-1 with `quads`).
     pub quad_tags: Vec<u8>,
+    /// Per-quad anatomical loop ids indexing into `loop_names` (aligned 1-to-1 with `quads`).
+    pub quad_loops: Vec<u16>,
+    /// Interned anatomical loop names referenced by `quad_loops`.
+    pub loop_names: Vec<String>,
     /// The 11 bottom neck-ring vertices (`c = 0` front midline .. `c = 10` back midline).
     pub collar: [usize; HEAD_COLLAR_COLS],
     /// Landmark pins `(local_vid, target_pos)` on the `+X` half.
@@ -1173,6 +1222,8 @@ pub(crate) fn build_half_head_open(lm: &HeadLandmarks, style: &StyleOverrides, c
         quads: built.mesh.quads,
         quad_uvs: built.mesh.quad_uvs,
         quad_tags: built.mesh.quad_tags,
+        quad_loops: built.mesh.quad_loops,
+        loop_names: built.mesh.loop_names,
         collar: built.collar,
         pins: built.pins,
         zones: built.zones,
@@ -1607,7 +1658,7 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
 
     // Pure Catmull-Clark subdivided output — zero post-subdivision vertex snapping!
     let final_mesh = full_cage.subdivide(subdiv);
-    let (mut head, head_joints, head_weights, head_tri_uvs) = final_mesh.to_shape_and_skin();
+    let (mut head, head_joints, head_weights, head_tri_uvs, head_tri_loops) = final_mesh.to_shape_and_skin();
     head.zones = head
         .tags
         .iter()
@@ -1636,7 +1687,18 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
             RigBone { name: "jaw".into(), parent: Some(1), head: f3(jaw_pivot), tail: f3(menton) },
         ],
     };
-    BuiltHead { head, eyes, rig, head_joints, head_weights, eye_joints, eye_weights, head_tri_uvs, eye_tri_uvs }
+    BuiltHead {
+        head,
+        eyes,
+        rig,
+        head_joints,
+        head_weights,
+        eye_joints,
+        eye_weights,
+        head_tri_uvs,
+        eye_tri_uvs,
+        head_tri_loops,
+    }
 }
 
 /// Builds two closed `+Z`-oriented polar eyeball spheres with crisp pupil, iris, limbal ring and
@@ -1850,6 +1912,7 @@ fn finalize_skinned(
     joints: &[[u8; 4]],
     weights: &[[u8; 4]],
     tri_uvs: &[[[f32; 2]; 3]],
+    tri_loops: &[Option<String>],
     smooth_angle_deg: f32,
     material: &str,
 ) -> MeshData {
@@ -1900,6 +1963,9 @@ fn finalize_skinned(
         out.indices.extend_from_slice(&tri);
     }
     out.tangents = compute_tangents(&out.positions, &out.normals, &out.uvs, &out.indices);
+    if tri_loops.len() == out.triangle_count() {
+        out.tri_loops = tri_loops.to_vec();
+    }
     if !out.indices.is_empty() {
         out.parts.push(Part { material: material.into(), first_index: 0, index_count: out.indices.len() as u32, zone_bit: None });
     }
@@ -2090,6 +2156,46 @@ mod tests {
             assert_eq!(predict_triangles(subdiv, "head"), built.head.triangle_count(), "subdiv={subdiv} head");
             assert_eq!(predict_triangles(subdiv, "eyes"), built.eyes.triangle_count(), "subdiv={subdiv} eyes");
             assert_eq!(predict_triangles(subdiv, "whole"), built.head.triangle_count() + built.eyes.triangle_count(), "subdiv={subdiv} whole");
+        }
+    }
+
+    #[test]
+    fn semantic_loop_provenance_covers_all_15_face_tags_across_subdivision() {
+        use std::collections::BTreeSet;
+        let expected: [&str; 15] = [
+            "face.mouth_upper_lip",
+            "face.mouth_lower_lip",
+            "face.mouth_commissure",
+            "face.cheek_buccal",
+            "face.nasolabial",
+            "face.eyelid_upper",
+            "face.eyelid_lower",
+            "face.brow_ridge",
+            "face.nose",
+            "face.jaw_border",
+            "face.chin",
+            "face.forehead",
+            "face.ear",
+            "face.cranium",
+            "face.neck",
+        ];
+        let body = Body::typical(Sex::Male);
+        let man = Homo::new(&body, &super::super::SHAPING);
+        let lm = HeadLandmarks::of_default(&man).unwrap();
+        for subdiv in 0..=1u32 {
+            let built = build(&lm, subdiv);
+            assert_eq!(built.head_tri_loops.len(), built.head.triangle_count());
+            assert!(
+                built.head_tri_loops.iter().all(Option::is_some),
+                "subdiv={subdiv}: every head triangle must have a semantic loop tag"
+            );
+            let present: BTreeSet<&str> = built.head_tri_loops.iter().filter_map(|o| o.as_deref()).collect();
+            for tag in expected {
+                assert!(present.contains(tag), "subdiv={subdiv}: missing expected head loop tag '{tag}'");
+            }
+            let mesh = built.finalize(75.0);
+            mesh.validate().expect("finalized head mesh validates");
+            assert_eq!(mesh.tri_loops.len(), mesh.triangle_count());
         }
     }
 }

@@ -102,6 +102,9 @@ impl ProvenanceEntry {
     }
 }
 
+/// Canonical handle prefix for anatomical loop provenance entries (`DrivenBy("loop::<name>")`).
+pub const LOOP_HANDLE_PREFIX: &str = "loop::";
+
 /// Deterministic table of provenance regions attached to an [`AssetIR`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProvenanceTableIR {
@@ -123,6 +126,119 @@ impl ProvenanceTableIR {
 
     pub fn handle_names(&self) -> Vec<&str> {
         self.entries.iter().map(|e| e.handle.as_str()).collect()
+    }
+
+    /// Deterministically builds a [`ProvenanceTableIR`] from per-triangle anatomical loop tags
+    /// (`tri_loops[ti]`) and triangle `indices`. Each non-`None`, non-empty loop name is stored
+    /// under `HandleKind::DrivenBy(format!("loop::{name}"))` with compressed sorted ranges.
+    pub fn from_tri_loops(tri_loops: &[Option<String>], indices: &[u32]) -> ProvenanceTableIR {
+        let tris = indices.as_chunks::<3>().0;
+        let tri_count = tris.len().min(tri_loops.len());
+        if tri_count == 0 {
+            return ProvenanceTableIR::default();
+        }
+        let mut regions: BTreeMap<HandleKind, (BTreeSet<u32>, BTreeSet<u32>)> = BTreeMap::new();
+        for ti in 0..tri_count {
+            let Some(raw_name) = tri_loops[ti].as_deref() else {
+                continue;
+            };
+            let clean = raw_name.strip_prefix(LOOP_HANDLE_PREFIX).unwrap_or(raw_name);
+            if clean.is_empty() {
+                continue;
+            }
+            let handle = HandleKind::DrivenBy(format!("{LOOP_HANDLE_PREFIX}{clean}"));
+            let entry = regions.entry(handle).or_default();
+            entry.0.insert(ti as u32);
+            let [a, b, c] = tris[ti];
+            entry.1.insert(a);
+            entry.1.insert(b);
+            entry.1.insert(c);
+        }
+        let entries = regions
+            .into_iter()
+            .map(|(handle, (tset, vset))| ProvenanceEntry::from_sets(handle, &tset, &vset))
+            .collect();
+        ProvenanceTableIR { entries }
+    }
+
+    /// Deterministically merges `other` into `self` without duplicating existing handles.
+    /// Entries sharing a [`HandleKind`] have their triangle and vertex ranges merged and
+    /// re-compressed, and the resulting table is canonically ordered by [`HandleKind`].
+    pub fn merge_entries(&mut self, other: ProvenanceTableIR) {
+        if other.entries.is_empty() {
+            return;
+        }
+        type RangePair = (Vec<(u32, u32)>, Vec<(u32, u32)>);
+        let mut by_handle: BTreeMap<HandleKind, RangePair> = BTreeMap::new();
+        for entry in self.entries.drain(..).chain(other.entries) {
+            let slot = by_handle.entry(entry.handle).or_default();
+            slot.0.extend_from_slice(&entry.triangle_ranges);
+            slot.1.extend_from_slice(&entry.vertex_ranges);
+        }
+        self.entries = by_handle
+            .into_iter()
+            .map(|(handle, (mut tr, mut vr))| {
+                let triangle_count = merge_ranges(&mut tr);
+                let vertex_count = merge_ranges(&mut vr);
+                ProvenanceEntry {
+                    handle,
+                    triangle_ranges: tr,
+                    vertex_ranges: vr,
+                    triangle_count,
+                    vertex_count,
+                }
+            })
+            .collect();
+    }
+
+    /// Returns all provenance entries whose handle starts with `"loop::"`.
+    pub fn loop_handles(&self) -> Vec<&ProvenanceEntry> {
+        self.entries
+            .iter()
+            .filter(|e| e.handle.as_str().starts_with(LOOP_HANDLE_PREFIX))
+            .collect()
+    }
+
+    /// O(N) lookup mapping each triangle index `0..tri_count` to its `"loop::..."` name
+    /// (with the `"loop::"` prefix stripped), or `None` if untagged.
+    pub fn tri_to_loop_map(&self, tri_count: usize) -> Vec<Option<&str>> {
+        let mut out = vec![None; tri_count];
+        for entry in self.loop_handles() {
+            let Some(name) = entry.handle.as_str().strip_prefix(LOOP_HANDLE_PREFIX) else {
+                continue;
+            };
+            for &(start, end) in &entry.triangle_ranges {
+                let s = (start as usize).min(tri_count);
+                let e = (end as usize).min(tri_count);
+                for slot in &mut out[s..e] {
+                    if slot.is_none() {
+                        *slot = Some(name);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// O(N) lookup mapping each vertex index `0..vert_count` to its `"loop::..."` name
+    /// (with the `"loop::"` prefix stripped), or `None` if untagged.
+    pub fn vert_to_loop_map(&self, vert_count: usize) -> Vec<Option<&str>> {
+        let mut out = vec![None; vert_count];
+        for entry in self.loop_handles() {
+            let Some(name) = entry.handle.as_str().strip_prefix(LOOP_HANDLE_PREFIX) else {
+                continue;
+            };
+            for &(start, end) in &entry.vertex_ranges {
+                let s = (start as usize).min(vert_count);
+                let e = (end as usize).min(vert_count);
+                for slot in &mut out[s..e] {
+                    if slot.is_none() {
+                        *slot = Some(name);
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub fn hash_into(&self, h: &mut StableHasher) {
@@ -340,10 +456,94 @@ fn compress_ranges(items: &BTreeSet<u32>) -> Vec<(u32, u32)> {
     out
 }
 
+fn merge_ranges(ranges: &mut Vec<(u32, u32)>) -> usize {
+    ranges.retain(|&(a, b)| a < b);
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    let mut count = 0usize;
+    for &(s, e) in ranges.iter() {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                if e > last.1 {
+                    count += (e - last.1) as usize;
+                    last.1 = e;
+                }
+                continue;
+            }
+        }
+        count += (e - s) as usize;
+        merged.push((s, e));
+    }
+    *ranges = merged;
+    count
+}
+
 fn sanitize_id(name: &str) -> String {
     let clean: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
         .collect();
     if clean.is_empty() { "unnamed".to_owned() } else { clean }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_tri_loops_maps_and_deterministic_hash() {
+        let indices: Vec<u32> = vec![0, 1, 2, 1, 3, 2, 4, 5, 6, 6, 7, 8, 2, 3, 9];
+        let tri_loops = vec![
+            Some("face.nose".into()),
+            Some("loop::face.nose".into()),
+            None,
+            Some("face.chin".into()),
+            Some("face.nose".into()),
+        ];
+        let table = ProvenanceTableIR::from_tri_loops(&tri_loops, &indices);
+        assert_eq!(table.handle_names(), vec!["loop::face.chin", "loop::face.nose"]);
+        assert_eq!(table.loop_handles().len(), 2);
+        let chin = table.find_handle("loop::face.chin").unwrap();
+        assert_eq!((&chin.handle, &chin.triangle_ranges, &chin.vertex_ranges, chin.triangle_count, chin.vertex_count),
+            (&HandleKind::DrivenBy("loop::face.chin".into()), &vec![(3, 4)], &vec![(6, 9)], 1, 3));
+        let nose = table.find_handle("loop::face.nose").unwrap();
+        assert_eq!((&nose.triangle_ranges, &nose.vertex_ranges, nose.triangle_count, nose.vertex_count),
+            (&vec![(0, 2), (4, 5)], &vec![(0, 4), (9, 10)], 3, 5));
+        assert_eq!(table.tri_to_loop_map(5), vec![Some("face.nose"), Some("face.nose"), None, Some("face.chin"), Some("face.nose")]);
+        let vmap = table.vert_to_loop_map(10);
+        assert_eq!((vmap[0], vmap[4], vmap[6], vmap[9]), (Some("face.nose"), None, Some("face.chin"), Some("face.nose")));
+        assert_eq!(table.tri_to_loop_map(2), vec![Some("face.nose"); 2]);
+        assert_eq!(table.vert_to_loop_map(3), vec![Some("face.nose"); 3]);
+        assert_eq!(table.content_hash(), ProvenanceTableIR::from_tri_loops(&tri_loops, &indices).content_hash());
+    }
+
+    #[test]
+    fn merge_entries_deduplicates_handles_and_is_order_independent() {
+        let mk = |h: HandleKind, tr: Vec<(u32, u32)>, vr: Vec<(u32, u32)>, tc: usize, vc: usize| ProvenanceEntry {
+            handle: h, triangle_ranges: tr, vertex_ranges: vr, triangle_count: tc, vertex_count: vc,
+        };
+        let a = ProvenanceTableIR {
+            entries: vec![
+                mk(HandleKind::DrivenBy("loop::face.nose".into()), vec![(0, 2)], vec![(0, 4)], 2, 4),
+                mk(HandleKind::SyntheticRegion("import::submesh_0".into()), vec![(0, 6)], vec![(0, 12)], 6, 12),
+            ],
+        };
+        let b = ProvenanceTableIR {
+            entries: vec![
+                mk(HandleKind::DrivenBy("loop::face.nose".into()), vec![(1, 4)], vec![(4, 7)], 3, 3),
+                mk(HandleKind::DrivenBy("loop::hand.palm".into()), vec![(4, 6)], vec![(7, 12)], 2, 5),
+            ],
+        };
+        let (mut ab, mut ba) = (a.clone(), b.clone());
+        ab.merge_entries(b);
+        ba.merge_entries(a);
+        assert_eq!(ab, ba);
+        assert_eq!(ab.content_hash(), ba.content_hash());
+        assert_eq!(ab.len(), 3);
+        let loop_names: Vec<&str> = ab.loop_handles().iter().map(|e| e.handle.as_str()).collect();
+        assert_eq!(loop_names, vec!["loop::face.nose", "loop::hand.palm"]);
+        let nose = ab.find_handle("loop::face.nose").unwrap();
+        assert_eq!((&nose.triangle_ranges, &nose.vertex_ranges, nose.triangle_count, nose.vertex_count),
+            (&vec![(0, 4)], &vec![(0, 7)], 4, 7));
+    }
 }

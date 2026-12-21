@@ -51,6 +51,9 @@ pub struct MeshData {
     pub weights: Vec<[u8; 4]>,
     pub uvs: Vec<[f32; 2]>,
     pub tangents: Vec<[f32; 4]>,
+    /// Optional per-triangle semantic anatomical loop provenance tags (1:1 with
+    /// `indices.len() / 3`, or empty when untagged).
+    pub tri_loops: Vec<Option<String>>,
 }
 
 /// Axis-aligned bounds.
@@ -193,6 +196,13 @@ impl MeshData {
         if !(self.tangents.is_empty() || self.tangents.len() == n) {
             return Err(err(MeshErrorCode::LengthMismatch, None, format!("{n} positions, {} tangents", self.tangents.len())));
         }
+        if !(self.tri_loops.is_empty() || self.tri_loops.len() == self.triangle_count()) {
+            return Err(err(
+                MeshErrorCode::LengthMismatch,
+                None,
+                format!("{} triangles, {} tri_loops", self.triangle_count(), self.tri_loops.len()),
+            ));
+        }
         if let Some(i) = self.tangents.iter().position(|t| t.iter().any(|v| !v.is_finite())) {
             return Err(err(MeshErrorCode::NonFinite, Some(i), format!("vertex {i}: tangent {:?}", self.tangents[i])));
         }
@@ -294,6 +304,16 @@ impl MeshData {
                 self.weights.extend(std::iter::repeat_n(rigid.1, other.positions.len()));
             }
         }
+        let self_tris = self.triangle_count();
+        let other_tris = other.triangle_count();
+        if !self.tri_loops.is_empty() || !other.tri_loops.is_empty() {
+            self.tri_loops.resize(self_tris, None);
+            if other.tri_loops.len() == other_tris {
+                self.tri_loops.extend(other.tri_loops.iter().cloned());
+            } else {
+                self.tri_loops.resize(self_tris + other_tris, None);
+            }
+        }
         let ibase = self.indices.len() as u32;
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
@@ -313,13 +333,19 @@ impl MeshData {
                 order.push(key);
             }
         }
+        let has_loops = self.tri_loops.len() == self.triangle_count();
         let mut indices = Vec::with_capacity(self.indices.len());
+        let mut tri_loops = if has_loops { Vec::with_capacity(self.tri_loops.len()) } else { Vec::new() };
         let mut parts = Vec::with_capacity(order.len());
         for (m, zb) in &order {
             let first = indices.len() as u32;
             for p in self.parts.iter().filter(|p| &p.material == m && p.zone_bit == *zb) {
                 let r = p.first_index as usize..(p.first_index + p.index_count) as usize;
                 indices.extend_from_slice(&self.indices[r]);
+                if has_loops {
+                    let tr = (p.first_index as usize / 3)..((p.first_index + p.index_count) as usize / 3);
+                    tri_loops.extend(self.tri_loops[tr].iter().cloned());
+                }
             }
             let count = indices.len() as u32 - first;
             if count > 0 {
@@ -328,6 +354,9 @@ impl MeshData {
         }
         self.indices = indices;
         self.parts = parts;
+        if has_loops {
+            self.tri_loops = tri_loops;
+        }
     }
 
     /// Partitions a single-part [`MeshData`] into contiguous per-zone [`Part`]s using per-triangle
@@ -342,28 +371,41 @@ impl MeshData {
             return;
         }
         let material = self.parts[0].material.clone();
-        let mut by_zone: std::collections::BTreeMap<Option<u8>, Vec<u32>> = std::collections::BTreeMap::new();
+        let has_loops = self.tri_loops.len() == self.triangle_count();
+        type ZoneBucket = (Vec<u32>, Vec<Option<String>>);
+        let mut by_zone: std::collections::BTreeMap<Option<u8>, ZoneBucket> =
+            std::collections::BTreeMap::new();
         for (ti, &z) in tri_zones.iter().enumerate() {
             let zb = if z != crate::shape::ZONE_NONE && z < 32 { Some(z as u8) } else { None };
             let entry = by_zone.entry(zb).or_default();
             let base = ti * 3;
-            entry.push(self.indices[base]);
-            entry.push(self.indices[base + 1]);
-            entry.push(self.indices[base + 2]);
+            entry.0.push(self.indices[base]);
+            entry.0.push(self.indices[base + 1]);
+            entry.0.push(self.indices[base + 2]);
+            if has_loops {
+                entry.1.push(self.tri_loops[ti].clone());
+            }
         }
         let mut new_indices = Vec::with_capacity(self.indices.len());
+        let mut new_tri_loops = if has_loops { Vec::with_capacity(self.tri_loops.len()) } else { Vec::new() };
         let mut new_parts = Vec::with_capacity(by_zone.len());
-        for (zb, tris) in by_zone {
+        for (zb, (tris, loops)) in by_zone {
             if tris.is_empty() {
                 continue;
             }
             let first = new_indices.len() as u32;
             let count = tris.len() as u32;
             new_indices.extend_from_slice(&tris);
+            if has_loops {
+                new_tri_loops.extend(loops);
+            }
             new_parts.push(Part { material: material.clone(), first_index: first, index_count: count, zone_bit: zb });
         }
         self.indices = new_indices;
         self.parts = new_parts;
+        if has_loops {
+            self.tri_loops = new_tri_loops;
+        }
     }
 
     /// Volume enclosed (positive when faces point outward; only meaningful for closed meshes).
@@ -589,5 +631,44 @@ mod tests {
         assert_eq!(uv.validate().unwrap_err().code, MeshErrorCode::LengthMismatch);
         uv.uvs.push([f32::NAN, 0.0]);
         assert_eq!(uv.validate().unwrap_err().code, MeshErrorCode::NonFinite);
+    }
+
+    #[test]
+    fn tri_loops_preserve_alignment_through_merge_group_and_zone_partition() {
+        let mut a = tetra();
+        a.tri_loops = vec![
+            Some("face.nose".into()),
+            Some("face.chin".into()),
+            Some("face.nose".into()),
+            Some("face.forehead".into()),
+        ];
+        a.validate().unwrap();
+        let mut b = tetra();
+        b.parts[0].material = "b".into();
+        let mut merged = a.clone();
+        merged.merge(&b);
+        merged.validate().unwrap();
+        assert_eq!(merged.tri_loops.len(), 8);
+        assert_eq!(merged.tri_loops[0].as_deref(), Some("face.nose"));
+        assert_eq!(merged.tri_loops[4], None);
+        merged.group_by_material();
+        merged.validate().unwrap();
+        assert_eq!(merged.tri_loops.len(), 8);
+
+        let mut zoned = a.clone();
+        zoned.partition_by_zones(&[2, 0, 2, 0]);
+        zoned.validate().unwrap();
+        // Zone 0 tris (1, 3) come before zone 2 tris (0, 2) in BTreeMap order.
+        assert_eq!(
+            zoned.tri_loops,
+            vec![
+                Some("face.chin".into()),
+                Some("face.forehead".into()),
+                Some("face.nose".into()),
+                Some("face.nose".into()),
+            ]
+        );
+        zoned.tri_loops.pop();
+        assert_eq!(zoned.validate().unwrap_err().code, MeshErrorCode::LengthMismatch);
     }
 }

@@ -237,6 +237,7 @@ impl BodyAnatomy {
 pub(super) struct Skin {
     flush: Vec<(V3, f32, f32)>,
     cavity: Vec<(V3, f32, f32, bool)>,
+    finger_webs: Vec<(V3, f32)>,
     tzone: Vec<(V3, f32)>,
     face: Vec<(V3, f32)>,
     freckle_zone: Vec<(V3, f32)>,
@@ -296,19 +297,26 @@ impl Skin {
         }
         let mut cavity: Vec<(V3, f32, f32, bool)> = Vec::new();
         let mut cav = |c: Option<(V3, f32)>, depth: f32, under: bool| cavity.extend(c.map(|(p, r)| (p, r, depth, under)));
-        cav(at("head.eye_l.upper", 0.065), 0.42, false);
-        cav(at("head.eye_l.lower", 0.052), 0.28, false);
-        cav(off("head.eye_l.upper", [0.0, 0.055, -0.02], 0.075), 0.28, false);
+        // Tight orbital/conchal/nostril cavities keep deep creases crisp while leaving thin
+        // translucent outer anatomy (eyelid margins, outer ear helix/lobule, nasal alae) open.
+        cav(at("head.eye_l.upper", 0.045), 0.26, false);
+        cav(at("head.eye_l.lower", 0.038), 0.18, false);
+        cav(off("head.eye_l.upper", [0.0, 0.055, -0.02], 0.068), 0.26, false);
         cav(off("head.brow_l.peak", [0.0, -0.05, 0.0], 0.10), 0.16, true);
         let nostril = pt("head.nose.ala_l").zip(pt("head.face.subnasale")).map(|(a, s)| ([a[0] * 0.55, 0.5 * (a[1] + s[1]), 0.5 * (a[2] + s[2])], 0.05 * h));
         cav(nostril, 0.55, true);
-        cav(ear.map(|p| (p, 0.35 * ear_half)), 0.45, false);
+        let s_head = (h / 0.12).clamp(0.4, 2.5);
+        cav(ear.map(|p| (math3::add(p, [0.0, -0.003 * s_head, 0.004 * s_head]), 0.24 * ear_half)), 0.42, false);
         cav(off("head.face.menton", [0.0, -0.06, -0.15], 0.25), 0.32, true);
+        let mut finger_webs: Vec<(V3, f32)> = Vec::new();
         for m in look.landmarks.iter().filter(|m| {
             is_primary_side(&m.name)
                 && ["index_1_", "middle_1_", "ring_1_", "pinky_1_"].iter().any(|k| m.name.contains(k))
         }) {
-            cav(Some((ab(m.pos), if m.radius_m > 0.0 { m.radius_m } else { 0.014 })), 0.22, false);
+            let p = ab(m.pos);
+            let r = if m.radius_m > 0.0 { m.radius_m } else { 0.012 };
+            cav(Some((p, r * 0.85)), 0.15, true);
+            finger_webs.push((p, r));
         }
         let tzone = [
             ("head.face.glabella", 0.28),
@@ -356,6 +364,7 @@ impl Skin {
         Skin {
             flush,
             cavity,
+            finger_webs,
             tzone,
             face,
             freckle_zone,
@@ -408,8 +417,10 @@ impl Skin {
         let mut a = [t.c[0], t.c[1], t.c[2], 1.0];
         let f = self.flush.iter().fold(0.0, |s, &(p, r, k)| s + k * gauss(q, p, r)).min(1.0) * self.blush * (1.0 - 0.55 * self.melanin);
         a = [a[0] * (1.0 + 0.12 * f), a[1] * (1.0 - 0.10 * f), a[2] * (1.0 - 0.08 * f), 1.0];
-        let cool = Self::zone(&self.cool, q) * (1.0 - self.melanin);
-        a = [a[0] * (1.0 - 0.02 * cool), a[1], a[2] * (1.0 + 0.03 * cool), 1.0];
+        // Upper forehead bony undertone (aligned golden-ochre rather than blue-shifted so
+        // forehead warmth stays above lower-third jaw while staying less red than vascular cheeks).
+        let cool = Self::zone(&self.cool, q) * (1.0 - 0.55 * self.melanin);
+        a = [a[0] * (1.0 - 0.015 * cool), a[1] * (1.0 + 0.010 * cool), a[2] * (1.0 - 0.012 * cool), 1.0];
         let ue = Self::zone(&self.under_eye, q) * (0.03 + 0.05 * self.melanin);
         a = [a[0] * (1.0 - ue), a[1] * (1.0 - ue), a[2] * (1.0 - ue), 1.0];
         a = mix(a, [0.85, 0.45, 0.45, 1.0], 0.3 * Self::zone(&self.caruncle, q));
@@ -426,6 +437,7 @@ impl Skin {
             a = mix(a, [a[0] * 0.96, a[1] * 0.95, a[2] * 0.95, 1.0], w);
         }
         let mut anat_h = 0.0f32;
+        let mut open_floor = 0.0f32;
         if !self.anime {
             if let Some(ref body) = self.body {
                 let (dh, dao) = body.relief(q, n);
@@ -452,16 +464,20 @@ impl Skin {
                 ao -= 0.020 * ch;
                 anat_h -= 0.00025 * ch;
             }
-            let (fdh, fdao) = self.face_micro.shade(q, t.p, n, t.fp.max(1e-7), &mut a);
+            let (fdh, fdao, face_open) = self.face_micro.shade(q, t.p, n, t.fp.max(1e-7), self.melanin, &mut a);
             anat_h += fdh;
             ao += fdao;
+            open_floor = open_floor.max(face_open);
+            // Thin translucent finger webs preserve openness outside deep palmar flexion creases.
+            let web = Self::zone(&self.finger_webs, q) * (1.0 - ss(0.14, 0.30, t.cav));
+            open_floor = open_floor.max(0.86 * web);
         }
         ao -= (t.cav * 1.5).clamp(0.0, 0.45);
         let (lip, crease, roll) = self.lips(q);
         a = mix(a, self.lip, 0.56 * lip);
         a = mix(a, [a[0] * 0.72, a[1] * 0.65, a[2] * 0.66, 1.0], 0.22 * crease * lip);
         a = mix(a, [a[0] * 1.02, a[1] * 1.02, a[2] * 1.015, 1.0], roll);
-        ao = (ao - 0.12 * crease * lip).clamp(0.15, 1.0);
+        ao = (ao - 0.12 * crease * lip).max(open_floor).clamp(0.15, 1.0);
         let dark = 0.65 + 0.35 * ao;
         a = [a[0] * dark, a[1] * dark, a[2] * dark, 1.0];
         let nlo = fbm3(self.seed ^ 0x51, math3::scale(t.p, 1.0 / 0.012), 2);

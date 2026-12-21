@@ -119,11 +119,13 @@ pub const HAND_BONE_NAMES: [&str; HAND_BONE_COUNT] = [
 ];
 
 /// One digit's 3-phalanx joint chain in rest model space (`[CMC, MCP, IP, tip]` for thumb;
-/// `[MCP, PIP, DIP, tip]` for index/middle/ring/pinky) plus its mean cross-section radius.
+/// `[MCP, PIP, DIP, tip]` for index/middle/ring/pinky), its mean cross-section radius, and its
+/// unit volar (palmar) normal for volume-preserving dorsal-vs-volar flexion skinning.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DigitChain {
     pub joints: [[f64; 3]; 4],
     pub radius_m: f64,
+    pub volar_dir: [f64; 3],
 }
 
 impl DigitChain {
@@ -131,6 +133,7 @@ impl DigitChain {
         Self {
             joints: self.joints.map(|p| [-p[0], p[1], p[2]]),
             radius_m: self.radius_m,
+            volar_dir: [-self.volar_dir[0], self.volar_dir[1], self.volar_dir[2]],
         }
     }
 }
@@ -326,7 +329,8 @@ impl BodyStyleOverrides {
 }
 
 /// Complete built human figure: welded body+head shell, separate closed eyeballs, rig,
-/// per-vertex skin weights summing to 255, face-varying seam-clean UVs, and morphed head landmarks.
+/// per-vertex skin weights summing to 255, face-varying seam-clean UVs, per-triangle semantic
+/// anatomical loop provenance tags, and morphed head landmarks.
 #[derive(Clone, Debug)]
 pub struct BuiltBody {
     pub body: Shape,
@@ -338,6 +342,8 @@ pub struct BuiltBody {
     pub eye_weights: Vec<[u8; 4]>,
     pub body_tri_uvs: Vec<[[f32; 2]; 3]>,
     pub eye_tri_uvs: Vec<[[f32; 2]; 3]>,
+    /// Per-triangle anatomical loop provenance tags for `body` (aligned 1:1 with `body.tris`).
+    pub body_tri_loops: Vec<Option<String>>,
     pub head_landmarks: HeadLandmarks,
     /// Left-hand rest-pose frame and 5 Greiner (1991) digit chains (mirror via [`HandFrame::mirrored`] for right).
     pub hand_l: HandFrame,
@@ -352,6 +358,7 @@ impl BuiltBody {
             &self.body_joints,
             &self.body_weights,
             &self.body_tri_uvs,
+            &self.body_tri_loops,
             smooth_angle_deg,
             "skin",
         );
@@ -360,6 +367,7 @@ impl BuiltBody {
             &self.eye_joints,
             &self.eye_weights,
             &self.eye_tri_uvs,
+            &[],
             smooth_angle_deg,
             "eyes",
         );
@@ -373,6 +381,9 @@ impl BuiltBody {
         skin.joints.extend_from_slice(&eyes.joints);
         skin.weights.extend_from_slice(&eyes.weights);
         skin.indices.extend(eyes.indices.iter().map(|&i| i + base_v));
+        if !skin.tri_loops.is_empty() {
+            skin.tri_loops.resize(skin.triangle_count(), None);
+        }
         if !eyes.indices.is_empty() {
             skin.parts.push(Part { material: "eyes".into(), first_index: first_i, index_count: eyes.indices.len() as u32, zone_bit: None });
         }
@@ -387,6 +398,7 @@ impl BuiltBody {
             &self.body_joints,
             &self.body_weights,
             &self.body_tri_uvs,
+            &self.body_tri_loops,
             smooth_angle_deg,
             "skin",
         )
@@ -491,9 +503,10 @@ impl BuiltBody {
     }
 }
 
-/// Quads of the body's own `+X` half cage (torso, arms, legs, hands with sculpted knuckles,
-/// 3D curved fingernails, and interdigital web-collar rings, plus feet), without the head.
-const HALF_BODY_OWN_QUADS: usize = 821;
+/// Quads of the body's own `+X` half cage (torso, arms, legs, hands with 8-sided anatomical
+/// digits, multi-quad muscular thenar/1st-interosseous web saddle, 3D curved fingernails, and
+/// interdigital web-collar rings, plus feet), without the head.
+const HALF_BODY_OWN_QUADS: usize = 937;
 /// Number of quads on the full mirrored base-style human body control cage: the body's own half
 /// and the open half-head it welds on, both halves.
 const FULL_BODY_CAGE_QUADS: usize = 2 * (HALF_BODY_OWN_QUADS + caput::OPEN_HALF_HEAD_QUADS);
@@ -787,7 +800,7 @@ fn build_staged_inner(
         }
     }
 
-    let (mut body, mut body_joints, mut body_weights, body_tri_uvs) = if refine_head {
+    let (mut body, mut body_joints, mut body_weights, body_tri_uvs, body_tri_loops) = if refine_head {
         let torso_box = refine_torso.then(|| {
             let s_h = (sk.vertex[1] / 1.75).clamp(0.5, 1.8);
             (sk.pelvis[1] - 0.14 * s_h, sk.shoulder[0] + 0.025 * s_h, sk.pelvis[2] + 0.035 * s_h)
@@ -842,6 +855,7 @@ fn build_staged_inner(
         eye_weights,
         body_tri_uvs,
         eye_tri_uvs,
+        body_tri_loops,
         head_landmarks: lm,
         hand_l,
     };
@@ -991,31 +1005,45 @@ struct BodyQuadMesh {
     quads: Vec<[usize; 4]>,
     quad_uvs: Vec<[[f64; 2]; 4]>,
     quad_tags: Vec<u8>,
+    /// Per-quad anatomical loop id indexing into `loop_names` (or `caput::LOOP_NONE`), propagated to all 4 children on subdivision.
+    quad_loops: Vec<u16>,
+    /// Interned anatomical loop names referenced by `quad_loops`.
+    loop_names: Vec<String>,
 }
 
-type BodyShapeSkinUvs = (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<[[f32; 2]; 3]>);
+type BodyShapeSkinUvs = (Shape, Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<[[f32; 2]; 3]>, Vec<Option<String>>);
 type BodyVertKey = (u32, [u32; 3], [u8; 4], [u32; 2]);
 
 impl BodyQuadMesh {
+    fn intern_loop(&mut self, name: &str) -> u16 {
+        if let Some(i) = self.loop_names.iter().position(|n| n == name) {
+            return i as u16;
+        }
+        let id = self.loop_names.len() as u16;
+        self.loop_names.push(name.to_owned());
+        id
+    }
+
     fn push_vert(&mut self, v: BVert) -> usize {
         let id = self.verts.len();
         self.verts.push(v);
         id
     }
 
-    fn push_quad(&mut self, q: [usize; 4]) {
+    fn push_quad(&mut self, q: [usize; 4], loop_id: u16) {
         let uvs = [self.verts[q[0]].uv, self.verts[q[1]].uv, self.verts[q[2]].uv, self.verts[q[3]].uv];
-        self.push_quad_uv_tag(q, uvs, TAG_FACE);
+        self.push_quad_uv_tag(q, uvs, TAG_FACE, loop_id);
     }
 
-    fn push_quad_uv(&mut self, q: [usize; 4], uvs: [[f64; 2]; 4]) {
-        self.push_quad_uv_tag(q, uvs, TAG_FACE);
+    fn push_quad_uv(&mut self, q: [usize; 4], uvs: [[f64; 2]; 4], loop_id: u16) {
+        self.push_quad_uv_tag(q, uvs, TAG_FACE, loop_id);
     }
 
-    fn push_quad_uv_tag(&mut self, q: [usize; 4], uvs: [[f64; 2]; 4], tag: u8) {
+    fn push_quad_uv_tag(&mut self, q: [usize; 4], uvs: [[f64; 2]; 4], tag: u8, loop_id: u16) {
         self.quads.push(q);
         self.quad_uvs.push(uvs);
         self.quad_tags.push(tag);
+        self.quad_loops.push(loop_id);
     }
 
     /// Mirrors the `+X` half-body across `X = 0`, sharing midline vertices, reversing `-X` quad
@@ -1058,10 +1086,12 @@ impl BodyQuadMesh {
         let mir_uv = |uv: [f64; 2]| [1.0 - uv[0], uv[1]];
         for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
             let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
+            let lp = self.quad_loops.get(fi).copied().unwrap_or(caput::LOOP_NONE);
             out.push_quad_uv_tag(
                 [mirror_of[a], mirror_of[d], mirror_of[c], mirror_of[b]],
                 [mir_uv(ua), mir_uv(ud), mir_uv(uc), mir_uv(ub)],
                 tag,
+                lp,
             );
         }
         (out, mirror_of)
@@ -1176,9 +1206,11 @@ impl BodyQuadMesh {
         let mut quads = Vec::with_capacity(nf * 4);
         let mut quad_uvs = Vec::with_capacity(nf * 4);
         let mut quad_tags = Vec::with_capacity(nf * 4);
+        let mut quad_loops = Vec::with_capacity(nf * 4);
         let mid2 = |x: [f64; 2], y: [f64; 2]| [0.5 * (x[0] + y[0]), 0.5 * (x[1] + y[1])];
         for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
             let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
+            let lp = self.quad_loops.get(fi).copied().unwrap_or(caput::LOOP_NONE);
             let f = nv + fi;
             let eab = edge_idx[&(a.min(b), a.max(b))];
             let ebc = edge_idx[&(b.min(c), b.max(c))];
@@ -1198,8 +1230,9 @@ impl BodyQuadMesh {
             quads.push([eda, f, ecd, d]);
             quad_uvs.push([uda, uf, ucd, ud]);
             quad_tags.extend_from_slice(&[tag; 4]);
+            quad_loops.extend_from_slice(&[lp; 4]);
         }
-        BodyQuadMesh { verts, quads, quad_uvs, quad_tags }
+        BodyQuadMesh { verts, quads, quad_uvs, quad_tags, quad_loops, loop_names: self.loop_names.clone() }
     }
 
     fn subdivide(&self, levels: u32) -> BodyQuadMesh {
@@ -1430,9 +1463,16 @@ impl BodyQuadMesh {
         let mut tris = Vec::with_capacity(self.quads.len() * 2);
         let mut tri_uvs = Vec::with_capacity(self.quads.len() * 2);
         let mut tags = Vec::with_capacity(self.quads.len() * 2);
+        let mut tri_loops = Vec::with_capacity(self.quads.len() * 2);
         let f2 = |u: [f64; 2]| [u[0] as f32, u[1] as f32];
         for (fi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
             let tag = self.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
+            let loop_name = self
+                .quad_loops
+                .get(fi)
+                .copied()
+                .and_then(|id| self.loop_names.get(id as usize))
+                .cloned();
             let (pa, pb, pc, pd) = (self.verts[a].pos, self.verts[b].pos, self.verts[c].pos, self.verts[d].pos);
             let dac = dot(sub(pa, pc), sub(pa, pc));
             let dbd = dot(sub(pb, pd), sub(pb, pd));
@@ -1456,6 +1496,8 @@ impl BodyQuadMesh {
             }
             tags.push(tag);
             tags.push(tag);
+            tri_loops.push(loop_name.clone());
+            tri_loops.push(loop_name);
         }
         let mut joints = Vec::with_capacity(self.verts.len());
         let mut weights = Vec::with_capacity(self.verts.len());
@@ -1464,7 +1506,7 @@ impl BodyQuadMesh {
             joints.push(j);
             weights.push(w);
         }
-        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs)
+        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs, tri_loops)
     }
 
     /// Selectively refines every quad in the head/upper-neck region (`y >= y_cut`) by one
@@ -1605,19 +1647,35 @@ impl BodyQuadMesh {
         let mut tris = Vec::with_capacity(nq * 6);
         let mut tri_uvs = Vec::with_capacity(nq * 6);
         let mut tags = Vec::with_capacity(nq * 6);
+        let mut tri_loops = Vec::with_capacity(nq * 6);
         let f2 = |u: [f64; 2]| [u[0] as f32, u[1] as f32];
         let avg2 = |a: [f64; 2], b: [f64; 2]| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
-        let push_quad = |tris: &mut Vec<[u32; 3]>, tri_uvs: &mut Vec<[[f32; 2]; 3]>, tags: &mut Vec<u8>, q: [usize; 4], uv: [[f64; 2]; 4], tag: u8| {
+        let push_quad = |tris: &mut Vec<[u32; 3]>,
+                         tri_uvs: &mut Vec<[[f32; 2]; 3]>,
+                         tags: &mut Vec<u8>,
+                         tri_loops: &mut Vec<Option<String>>,
+                         q: [usize; 4],
+                         uv: [[f64; 2]; 4],
+                         tag: u8,
+                         lp: &Option<String>| {
             tris.push([q[0] as u32, q[1] as u32, q[2] as u32]);
             tri_uvs.push([f2(uv[0]), f2(uv[1]), f2(uv[2])]);
             tris.push([q[0] as u32, q[2] as u32, q[3] as u32]);
             tri_uvs.push([f2(uv[0]), f2(uv[2]), f2(uv[3])]);
             tags.push(tag);
             tags.push(tag);
+            tri_loops.push(lp.clone());
+            tri_loops.push(lp.clone());
         };
 
         for (qi, (&[a, b, c, d], &[ua, ub, uc, ud])) in self.quads.iter().zip(&self.quad_uvs).enumerate() {
             let tag = self.quad_tags.get(qi).copied().unwrap_or(TAG_FACE);
+            let loop_name = self
+                .quad_loops
+                .get(qi)
+                .copied()
+                .and_then(|id| self.loop_names.get(id as usize))
+                .cloned();
             let m_ab = mid_of(a, b);
             let m_bc = mid_of(b, c);
             let m_cd = mid_of(c, d);
@@ -1637,12 +1695,12 @@ impl BodyQuadMesh {
                 let u_cd = avg2(uc, ud);
                 let u_da = avg2(ud, ua);
                 let u_fc = [0.25 * (ua[0] + ub[0] + uc[0] + ud[0]), 0.25 * (ua[1] + ub[1] + uc[1] + ud[1])];
-                push_quad(&mut tris, &mut tri_uvs, &mut tags, [a, mab, fvid, mda], [ua, u_ab, u_fc, u_da], tag);
-                push_quad(&mut tris, &mut tri_uvs, &mut tags, [mab, b, mbc, fvid], [u_ab, ub, u_bc, u_fc], tag);
-                push_quad(&mut tris, &mut tri_uvs, &mut tags, [fvid, mbc, c, mcd], [u_fc, u_bc, uc, u_cd], tag);
-                push_quad(&mut tris, &mut tri_uvs, &mut tags, [mda, fvid, mcd, d], [u_da, u_fc, u_cd, ud], tag);
+                push_quad(&mut tris, &mut tri_uvs, &mut tags, &mut tri_loops, [a, mab, fvid, mda], [ua, u_ab, u_fc, u_da], tag, &loop_name);
+                push_quad(&mut tris, &mut tri_uvs, &mut tags, &mut tri_loops, [mab, b, mbc, fvid], [u_ab, ub, u_bc, u_fc], tag, &loop_name);
+                push_quad(&mut tris, &mut tri_uvs, &mut tags, &mut tri_loops, [fvid, mbc, c, mcd], [u_fc, u_bc, uc, u_cd], tag, &loop_name);
+                push_quad(&mut tris, &mut tri_uvs, &mut tags, &mut tri_loops, [mda, fvid, mcd, d], [u_da, u_fc, u_cd, ud], tag, &loop_name);
             } else if m_ab.is_none() && m_bc.is_none() && m_cd.is_none() && m_da.is_none() {
-                push_quad(&mut tris, &mut tri_uvs, &mut tags, [a, b, c, d], [ua, ub, uc, ud], tag);
+                push_quad(&mut tris, &mut tri_uvs, &mut tags, &mut tri_loops, [a, b, c, d], [ua, ub, uc, ud], tag, &loop_name);
             } else {
                 // Collar transition quad: exact zero-T-junction fan from quad center to every boundary vertex/midpoint.
                 let fc_pos = scale(add(add(verts[a].pos, verts[b].pos), add(verts[c].pos, verts[d].pos)), 0.25);
@@ -1668,6 +1726,7 @@ impl BodyQuadMesh {
                     tris.push([fvid as u32, v0 as u32, v1 as u32]);
                     tri_uvs.push([f2(u_fc), f2(uv0), f2(uv1)]);
                     tags.push(tag);
+                    tri_loops.push(loop_name.clone());
                 }
             }
         }
@@ -1681,7 +1740,7 @@ impl BodyQuadMesh {
             joints.push(j);
             weights.push(w);
         }
-        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs)
+        (Shape { positions, colors, tris, tags, bevel_tint: None, owners: Vec::new(), zones: Vec::new() }, joints, weights, tri_uvs, tri_loops)
     }
 }
 
@@ -2132,9 +2191,10 @@ fn hand_digit_layout(hand: &manus::Hand, palm_hw_raw: f64, cc_arm: f64) -> HandD
         0.5 * (f_mcp[2] + f_mcp[3]),
         f_mcp[3] - 0.0020 * s_h,
     ];
-    // Palm knuckle half-width pre-compensated for Catmull-Clark shrinkage so `hand_breadth_mm`
-    // hits ANSUR II `89 ± 4 mm` and leaves clean ~3 mm interdigital air space between fingers.
-    let palm_hw_kn = (hand.breadth * 0.5).max(palm_hw_raw) * cc_arm * 1.072;
+    // Palm knuckle half-width calibrated for the multi-quad palm (`p_web_palm -> p_knuck`) and
+    // 8-sided finger collars so `hand_breadth_mm` hits ANSUR II `89 ± 4 mm` dead-on with clean
+    // ~3 mm interdigital air space between fingers.
+    let palm_hw_kn = (hand.breadth * 0.5).max(palm_hw_raw) * cc_arm * 0.969;
     let finger_turns = [8.0, 1.8, -4.5, -10.8];
 
     HandDigitLayout { palm_len, palm_hw_kn, along_col, thumb_segs, finger_segs, finger_turns }
@@ -2185,6 +2245,7 @@ fn compute_hand_frame_l(sk: &MorphedSkeleton, hand: &manus::Hand, palm_hw_raw: f
     let thumb_chain = DigitChain {
         joints: [t_base, p_mcp, p_ip, p_tip],
         radius_m: 0.5 * (tr + td),
+        volar_dir: t_u0,
     };
 
     // Knuckle ring centers for the 4 fingers (matching `p_knuck` in `build_arm_and_hand`).
@@ -2220,9 +2281,12 @@ fn compute_hand_frame_l(sk: &MorphedSkeleton, hand: &manus::Hand, palm_hw_raw: f
         let p_tip = add(p_dip, scale(d2, l2));
         let rw0 = fg.breadths[0] * 0.50;
         let rd0 = fg.depths[0] * 0.50;
+        let f_u_loc = unit(cross(h_out, f_plane));
+        let v_volar = unit(scale(cross(d0, f_u_loc), -1.0));
         digits[fi + 1] = DigitChain {
             joints: [q_mid, p_pip, p_dip, p_tip],
             radius_m: 0.5 * (rw0 + rd0),
+            volar_dir: v_volar,
         };
     }
 
@@ -2277,14 +2341,22 @@ fn apply_hand_weights(
         let _ = is_left;
         let p = [f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])];
 
-        // Find the closest digit chain to `p` (normalized by digit cross-section radius so thumb
-        // vs index webs partition cleanly without cross-digit bleed).
+        // Find the closest AND second-closest digit chains to `p` (normalized by digit radius)
+        // so inter-digit webs (especially the 1st dorsal interosseous thumb-index saddle) fade
+        // smoothly through `hand` instead of jumping across a hard Voronoi skin-weight cliff.
         let mut best_di = 0usize;
         let mut best_d_norm = f64::INFINITY;
         let mut best_seg = 0usize;
         let mut best_u = 0.0f64;
+        let mut best_q = p;
+        let mut second_di = 0usize;
+        let mut second_d_norm = f64::INFINITY;
         for (di, dc) in hf.digits.iter().enumerate() {
             let rad = dc.radius_m.max(0.005);
+            let mut d_min = f64::INFINITY;
+            let mut s_min = 0usize;
+            let mut u_min = 0.0f64;
+            let mut q_min = p;
             for s in 0..3 {
                 let a = dc.joints[s];
                 let b = dc.joints[s + 1];
@@ -2293,12 +2365,24 @@ fn apply_hand_weights(
                 let t = (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0);
                 let q = add(a, scale(ab, t));
                 let d_norm = norm(sub(p, q)) / rad;
-                if d_norm < best_d_norm {
-                    best_d_norm = d_norm;
-                    best_di = di;
-                    best_seg = s;
-                    best_u = t;
+                if d_norm < d_min {
+                    d_min = d_norm;
+                    s_min = s;
+                    u_min = t;
+                    q_min = q;
                 }
+            }
+            if d_min < best_d_norm {
+                second_di = best_di;
+                second_d_norm = best_d_norm;
+                best_d_norm = d_min;
+                best_di = di;
+                best_seg = s_min;
+                best_u = u_min;
+                best_q = q_min;
+            } else if d_min < second_d_norm {
+                second_di = di;
+                second_d_norm = d_min;
             }
         }
 
@@ -2316,20 +2400,58 @@ fn apply_hand_weights(
         } else {
             best_seg as f64 + best_u
         };
-        // Smooth C2 root transition across the knuckle web & thenar muscle: start thumb weights
-        // cleanly past the wrist-ring seam (`s_param >= 0.02`) so opposed-thumb flexion pivots
-        // smoothly out of the fleshy thenar pad instead of tearing against the forearm wrist ring!
-        let root_lo = if best_di == 0 { 0.02 } else { -0.16 };
-        let root_hi = if best_di == 0 { 0.48 } else { 0.20 };
+        // Compute signed volar coordinate (`+1` palmar pad, `-1` dorsal knuckle) first so both
+        // root transitions (MCP/CMC) and phalanx joints (PIP/DIP/IP) preserve dorsal bony ridges
+        // while distributing volar flexion compression smoothly without pinching the web or crease.
+        let rad = dc.radius_m.max(0.005);
+        let volar_s = (dot(sub(p, best_q), dc.volar_dir) / rad).clamp(-1.0, 1.0);
+        let t_volar = smoothstep_f64(-0.6, 0.6, volar_s);
+
+        // Smooth C2 root transition across the knuckle web & muscular thenar pad:
+        // - Thumb (`best_di == 0`) ramps progressively across the thenar metacarpal (wider on the
+        //   volar/web side) so opposition rolls organically out of the palm without web collapse.
+        // - Fingers (`best_di >= 1`) keep a crisp dorsal MCP knuckle (`-0.14..0.24`) while using a
+        //   wider volar palmar-crease ramp (`-0.52..0.68`) so 60–90° MCP flexion never crushes
+        //   volar collar edges inside the thumb-index web sphere.
+        // - Near the 1st dorsal interosseous thumb-index web saddle (`{best_di, second_di} == {0, 1}`),
+        //   damp `alpha_digit` smoothly and CONTINUOUSLY (zero step cutoff!) toward `0` at the
+        //   Voronoi midline so adjacent web vertices never jump across a single edge.
+        let (root_lo, root_hi) = if best_di == 0 {
+            (0.08 + 0.08 * t_volar, 0.80 + 0.16 * t_volar)
+        } else {
+            (-0.40 - 0.08 * t_volar, 0.54 + 0.08 * t_volar)
+        };
+        let web_sep = if best_di == 0 && second_di == 1 {
+            let near_root = 1.0 - smoothstep_f64(0.45, 1.25, s_param);
+            let damp = smoothstep_f64(0.12, 1.25, second_d_norm - best_d_norm);
+            1.0 - near_root * (1.0 - damp)
+        } else if best_di == 1 && second_di == 0 {
+            let near_root = 1.0 - smoothstep_f64(0.08, 0.78, s_param);
+            let damp = smoothstep_f64(0.12, 1.15, second_d_norm - best_d_norm);
+            1.0 - near_root * (1.0 - damp)
+        } else {
+            1.0
+        };
         let alpha_digit = smoothstep_f64(root_lo, root_hi, s_param)
-            * (1.0 - smoothstep_f64(1.45, 2.15, best_d_norm));
+            * (1.0 - smoothstep_f64(1.45, 2.15, best_d_norm))
+            * web_sep;
         if alpha_digit <= 1e-4 {
             continue;
         }
 
-        // Smooth C2 phalanx weights across the 3 joints (`0->1`, `1->2`, `2->3`) with ±0.24 phalanx blend.
-        let w12 = smoothstep_f64(0.76, 1.24, s_param);
-        let w23 = smoothstep_f64(1.76, 2.24, s_param);
+        // Volume-preserving asymmetric C2 phalanx weights at MCP/PIP/DIP/IP:
+        // On the dorsal side (`volar_s < 0`), a tighter joint transition (`±0.11..0.13`) shifted
+        // slightly distally (`+0.03`) anchors the bony dorsal knuckle head to the proximal phalanx
+        // condyle, holding crisp bony knuckle breaks during 70–90° flexion without collapse.
+        // On the volar side (`volar_s > 0`), a wider smooth crease blend (`±0.24`) folds cleanly.
+        let hw_j = if best_di == 0 {
+            0.11 + 0.17 * t_volar
+        } else {
+            0.13 + 0.11 * t_volar
+        };
+        let j_shift = 0.03 * (1.0 - t_volar);
+        let w12 = smoothstep_f64(1.0 + j_shift - hw_j, 1.0 + j_shift + hw_j, s_param);
+        let w23 = smoothstep_f64(2.0 + j_shift - hw_j, 2.0 + j_shift + hw_j, s_param);
         let f0 = 1.0 - w12;
         let f1 = w12 * (1.0 - w23);
         let f2 = w23;
@@ -3228,9 +3350,20 @@ fn build_half_body(
         v.on_midline = on_mid;
         head_vmap.push(mesh.push_vert(v));
     }
+    let head_loop_map: Vec<u16> = open_head
+        .loop_names
+        .iter()
+        .map(|name| mesh.intern_loop(name))
+        .collect();
     for (fi, (&q, &quv)) in open_head.quads.iter().zip(&open_head.quad_uvs).enumerate() {
         let tag = open_head.quad_tags.get(fi).copied().unwrap_or(TAG_FACE);
-        mesh.push_quad_uv_tag(q.map(|id| head_vmap[id]), quv.map(map_head_uv), tag);
+        let lp = open_head
+            .quad_loops
+            .get(fi)
+            .copied()
+            .and_then(|id| head_loop_map.get(id as usize).copied())
+            .unwrap_or(caput::LOOP_NONE);
+        mesh.push_quad_uv_tag(q.map(|id| head_vmap[id]), quv.map(map_head_uv), tag, lp);
     }
     let collar: [usize; COLS] = open_head.collar.map(|id| head_vmap[id]);
     // Smooth collar seam weight: blend neck (4) with chest (3) slightly at the lower collar.
@@ -4104,16 +4237,20 @@ fn build_half_body(
 
     // Emit torso quads (skipping 2x3 armhole c=4..6, r=7..10), and stitch row 12 -> caput collar!
     let in_armhole = |c: usize, r: usize| (4..6).contains(&c) && (7..10).contains(&r);
+    let l_neck = mesh.intern_loop("face.neck");
+    let l_abdomen = mesh.intern_loop("torso.abdomen");
+    let l_glute = mesh.intern_loop("torso.glute");
     for r in 0..(TORSO_ROWS - 1) {
         for c in 0..(COLS - 1) {
             if in_armhole(c, r) {
                 continue;
             }
-            mesh.push_quad([tgid[r][c], tgid[r][c + 1], tgid[r + 1][c + 1], tgid[r + 1][c]]);
+            let lp = mesh.intern_loop(torso_grid_loop(r, c));
+            mesh.push_quad([tgid[r][c], tgid[r][c + 1], tgid[r + 1][c + 1], tgid[r + 1][c]], lp);
         }
     }
     for c in 0..(COLS - 1) {
-        mesh.push_quad([tgid[TORSO_ROWS - 1][c], tgid[TORSO_ROWS - 1][c + 1], collar[c + 1], collar[c]]);
+        mesh.push_quad([tgid[TORSO_ROWS - 1][c], tgid[TORSO_ROWS - 1][c + 1], collar[c + 1], collar[c]], l_neck);
     }
 
     // --- 3. Crotch / Perineum Curved Anatomical Saddle -> 12-Vertex Left Thigh Loop ---
@@ -4130,10 +4267,10 @@ fn build_half_body(
     let t_m = mesh.push_vert(BVert::new_uv(th_m, skin_c, &[(BONE_HIPS, 0.66), (BONE_THIGH_L, 0.34)], [0.54, 0.31]));
     let t_b = mesh.push_vert(BVert::new_uv(th_b, skin_c, &[(BONE_HIPS, 0.64), (BONE_THIGH_L, 0.36)], [0.95, 0.32]));
 
-    mesh.push_quad([tgid[0][1], tgid[0][0], c_f, t_f]);
-    mesh.push_quad([t_f, c_f, c_m, t_m]);
-    mesh.push_quad([t_m, c_m, c_b, t_b]);
-    mesh.push_quad([tgid[0][10], tgid[0][9], t_b, c_b]);
+    mesh.push_quad([tgid[0][1], tgid[0][0], c_f, t_f], l_abdomen);
+    mesh.push_quad([t_f, c_f, c_m, t_m], l_abdomen);
+    mesh.push_quad([t_m, c_m, c_b, t_b], l_glute);
+    mesh.push_quad([tgid[0][10], tgid[0][9], t_b, c_b], l_glute);
 
     let leg_r0: [usize; 12] = [
         t_f, t_m, t_b,
@@ -4221,6 +4358,56 @@ fn build_half_body(
     Ok(HalfBodyCage { mesh, zones, pins, seam_y_bounds, hand_l, places, trunk })
 }
 
+/// Classifies a torso grid quad `(r, c)` (`r in 0..12`, `c in 0..10`) into its canonical
+/// anatomical torso loop name.
+fn torso_grid_loop(r: usize, c: usize) -> &'static str {
+    match r {
+        11 => "torso.trapezius",
+        10 => {
+            if c == 4 || c == 5 {
+                "torso.deltoid"
+            } else {
+                "torso.trapezius"
+            }
+        }
+        7..=9 => {
+            if c < 4 {
+                "torso.pectoral"
+            } else {
+                "torso.scapula"
+            }
+        }
+        6 => {
+            if c <= 4 {
+                "torso.pectoral"
+            } else {
+                "torso.latissimus"
+            }
+        }
+        5 => {
+            if c <= 4 {
+                "torso.abdomen"
+            } else {
+                "torso.latissimus"
+            }
+        }
+        3..=4 => {
+            if c <= 5 {
+                "torso.abdomen"
+            } else {
+                "torso.lumbar"
+            }
+        }
+        _ => {
+            if c <= 4 {
+                "torso.abdomen"
+            } else {
+                "torso.glute"
+            }
+        }
+    }
+}
+
 /// Emits a quad strip connecting two closed `N`-vertex limb rings with a clean longitudinal UV seam
 /// placed strictly at vertex index `seam_k` (`u ∈ [u0, u1]`, `v` from `v_prev` to `v_cur`).
 #[allow(clippy::too_many_arguments)]
@@ -4233,6 +4420,7 @@ fn push_limb_strip<const N: usize>(
     u1: f64,
     v_prev: f64,
     v_cur: f64,
+    loop_id: u16,
 ) {
     let inv = 1.0 / N as f64;
     for k in 0..N {
@@ -4242,7 +4430,7 @@ fn push_limb_strip<const N: usize>(
         let t1 = (idx0 + 1) as f64 * inv;
         let ua = u0 + (u1 - u0) * t0;
         let ub = u0 + (u1 - u0) * t1;
-        mesh.push_quad_uv([prev[k], prev[kn], cur[kn], cur[k]], [[ua, v_prev], [ub, v_prev], [ub, v_cur], [ua, v_cur]]);
+        mesh.push_quad_uv([prev[k], prev[kn], cur[kn], cur[k]], [[ua, v_prev], [ub, v_prev], [ub, v_cur], [ua, v_cur]], loop_id);
     }
 }
 
@@ -4571,6 +4759,9 @@ fn build_leg_and_foot(
     // (ESTIMATE, FORM_MEND 2.4: from the side
     // the thigh's front convex, its back flatter, and the buttock standing behind it).
     let t0_c = [0.5 * (x_out + x_in), t0[2] + 0.0 * b0];
+    let l_thigh = mesh.intern_loop("limb.thigh");
+    let l_calf = mesh.intern_loop("limb.calf");
+    let l_foot = mesh.intern_loop("limb.foot");
     let mut prev = r0;
     let mut v_prev = 0.295;
     {
@@ -4587,7 +4778,7 @@ fn build_leg_and_foot(
             let wgt: &[(u8, f64)] = if k < 3 { &[(BONE_HIPS, 0.46), (BONE_THIGH_L, 0.54)] } else if k >= 10 { &[(BONE_HIPS, 0.40), (BONE_THIGH_L, 0.60)] } else { &[(BONE_HIPS, 0.30), (BONE_THIGH_L, 0.70)] };
             cur[k] = mesh.push_vert(BVert::new_uv([x, t0[1], z], skin_c, wgt, [leg_u(k), v_cur]));
         }
-        push_limb_strip(mesh, prev, cur, LEG_SEAM_K, LEG_U0, LEG_U1, v_prev, v_cur);
+        push_limb_strip(mesh, prev, cur, LEG_SEAM_K, LEG_U0, LEG_U1, v_prev, v_cur, l_thigh);
         prev = cur;
         v_prev = v_cur;
     }
@@ -4607,14 +4798,15 @@ fn build_leg_and_foot(
         if i == KNEE_STATION {
             knee_ring = cur;
         }
-        push_limb_strip(mesh, prev, cur, LEG_SEAM_K, LEG_U0, LEG_U1, v_prev, st.v);
+        let strip_lp = if i <= KNEE_STATION { l_thigh } else { l_calf };
+        push_limb_strip(mesh, prev, cur, LEG_SEAM_K, LEG_U0, LEG_U1, v_prev, st.v, strip_lp);
         prev = cur;
         v_prev = st.v;
     }
     {
         let v_cur = 0.096;
         let cur = push_ring(mesh, [sk.ankle[0], sk.ankle[2]], sk.ankle[1], &mal_pts, true, &[(BONE_SHIN_L, 0.45), (BONE_FOOT_L, 0.55)], v_cur);
-        push_limb_strip(mesh, prev, cur, LEG_SEAM_K, LEG_U0, LEG_U1, v_prev, v_cur);
+        push_limb_strip(mesh, prev, cur, LEG_SEAM_K, LEG_U0, LEG_U1, v_prev, v_cur, l_calf);
         prev = cur;
         v_prev = v_cur;
     }
@@ -4711,7 +4903,7 @@ fn build_leg_and_foot(
     };
 
     for (cur, v_cur) in [(f_heel, 0.078), (f_arch, 0.060), (f_ball, 0.044)] {
-        push_limb_strip(mesh, prev, cur, LEG_SEAM_K, LEG_U0, LEG_U1, v_prev, v_cur);
+        push_limb_strip(mesh, prev, cur, LEG_SEAM_K, LEG_U0, LEG_U1, v_prev, v_cur, l_foot);
         prev = cur;
         v_prev = v_cur;
     }
@@ -4752,7 +4944,7 @@ fn build_leg_and_foot(
         ];
         let tu0 = LEG_U0 + (LEG_U1 - LEG_U0) * (k as f64 / 5.0);
         let tu1 = LEG_U0 + (LEG_U1 - LEG_U0) * ((k + 1) as f64 / 5.0);
-        extrude_quad_tube(mesh, base_q, &rings, skin_c, fw, [tu0, tu1], [0.042, 0.020]);
+        extrude_quad_tube(mesh, base_q, &rings, skin_c, fw, [tu0, tu1], [0.042, 0.020], |_| l_foot);
     }
     (knee_ring, thigh_top)
 }
@@ -4987,6 +5179,21 @@ fn build_arm_and_hand(
         deltoid_lat = deltoid_at(next_out0(ctrl[0]));
     }
 
+    let l_deltoid = mesh.intern_loop("torso.deltoid");
+    let l_upper_arm = mesh.intern_loop("limb.upper_arm");
+    let l_forearm = mesh.intern_loop("limb.forearm");
+    let l_palm = mesh.intern_loop("hand.palm");
+    let l_thenar_web = mesh.intern_loop("hand.thenar_web");
+    let l_thumb_mcp = mesh.intern_loop("hand.thumb_mcp");
+    let l_thumb_ip = mesh.intern_loop("hand.thumb_ip");
+    let l_thumb_dist = mesh.intern_loop("hand.thumb_dist");
+    let finger_loops: [(u16, u16); 4] = [
+        (mesh.intern_loop("hand.index_pip"), mesh.intern_loop("hand.index_dip")),
+        (mesh.intern_loop("hand.middle_pip"), mesh.intern_loop("hand.middle_dip")),
+        (mesh.intern_loop("hand.ring_pip"), mesh.intern_loop("hand.ring_dip")),
+        (mesh.intern_loop("hand.little_pip"), mesh.intern_loop("hand.little_dip")),
+    ];
+
     let mut prev = r0;
     let mut v_prev = 0.295;
     {
@@ -5003,7 +5210,7 @@ fn build_arm_and_hand(
                 *p = sub(*p, scale(ax, 0.30 * biceps_r * s));
             }
         }
-        push_limb_strip(mesh, prev, cur, ARM_SEAM_K, ARM_U0, ARM_U1, v_prev, 0.268);
+        push_limb_strip(mesh, prev, cur, ARM_SEAM_K, ARM_U0, ARM_U1, v_prev, 0.268, l_deltoid);
         prev = cur;
         v_prev = 0.268;
     }
@@ -5033,7 +5240,14 @@ fn build_arm_and_hand(
             let u = ARM_U0 + (ARM_U1 - ARM_U0) * (((k + 10 - ARM_SEAM_K) % 10) as f64 / 10.0);
             cur[k] = mesh.push_vert(BVert::new_uv(p, skin_c, st.wgt, [u, st.v]));
         }
-        push_limb_strip(mesh, prev, cur, ARM_SEAM_K, ARM_U0, ARM_U1, v_prev, st.v);
+        let strip_lp = if i == 0 {
+            l_deltoid
+        } else if i <= 4 {
+            l_upper_arm
+        } else {
+            l_forearm
+        };
+        push_limb_strip(mesh, prev, cur, ARM_SEAM_K, ARM_U0, ARM_U1, v_prev, st.v, strip_lp);
         prev = cur;
         v_prev = st.v;
     }
@@ -5049,32 +5263,90 @@ fn build_arm_and_hand(
     const DORS_IDX: [usize; 5] = [8, 7, 6, 5, 4];
     let palm_u = |k: usize| ARM_U0 + (ARM_U1 - ARM_U0) * (((k + 10 - ARM_SEAM_K) % 10) as f64 / 10.0);
 
-    // Mid-palm ring (`p_mid`): plump radial thenar eminence (`i=0,1`), central palmar hollow (`i=2`),
-    // hypothenar pad (`i=4`), and dorsal transverse metacarpal arch.
+    // Carpal / CMC heel ring (`p_cmc`, t = 0.14): cushions wrist-to-palm transition so the thumb
+    // CMC saddle emerges cleanly out of the thenar heel instead of pulling on the forearm wrist ring.
+    let p_cmc = {
+        let mut r = [0usize; 10];
+        let v_cmc = 0.090;
+        let along_cmc = knuckle_len * 0.14;
+        let hw_cmc = palm_hw * 0.80;
+        let ht_cmc = palm_thick * 1.06;
+        for i in 0..5 {
+            let u = 1.0 - 2.0 * (i as f64 / 4.0);
+            let base = add(sk.wrist, scale(h_ax, along_cmc));
+            let dome = 1.0 - 0.12 * u * u;
+            let arch_dor = 0.14 * ht_cmc * (1.0 - u * u);
+            let pal_bulge = match i {
+                0 => 0.44 * ht_cmc,
+                1 => 0.24 * ht_cmc,
+                2 => -0.10 * ht_cmc,
+                3 => 0.06 * ht_cmc,
+                _ => 0.28 * ht_cmc,
+            };
+            let p_pal = add(base, add(scale(h_fwd, hw_cmc * u), scale(h_out, -(ht_cmc * dome + pal_bulge) + 0.22 * ht_cmc)));
+            let p_dor = add(base, add(scale(h_fwd, hw_cmc * u), scale(h_out, ht_cmc * dome + arch_dor + 0.22 * ht_cmc)));
+            r[PALM_IDX[i]] = mesh.push_vert(BVert::new_uv(p_pal, skin_c, hw, [palm_u(PALM_IDX[i]), v_cmc]));
+            r[DORS_IDX[i]] = mesh.push_vert(BVert::new_uv(p_dor, skin_c, hw, [palm_u(DORS_IDX[i]), v_cmc]));
+        }
+        r
+    };
+
+    // Mid-palm ring (`p_mid`, t = 0.44, radial edge i=0 at 0.39): centers the CMC thumb socket
+    // squarely behind `t_base` (0.25) so the 4-to-8 thenar collar extrudes cleanly forward/outward
+    // with zero backward fold, while sculpting the plump radial thenar eminence (`i=0,1`), central
+    // palmar hollow (`i=2`), hypothenar pad (`i=4`), and dorsal transverse metacarpal arch.
     let p_mid = {
         let mut r = [0usize; 10];
         let v_mid = 0.076;
-        let along_mid = knuckle_len * 0.48;
-        let hw_mid = palm_hw * 0.96;
-        let ht_mid = palm_thick * 1.04;
+        let hw_mid = palm_hw * 0.94;
+        let ht_mid = palm_thick * 1.05;
         for i in 0..5 {
             let u = 1.0 - 2.0 * (i as f64 / 4.0); // +1 (radial/thumb) -> -1 (ulnar/pinky)
-            let base = add(sk.wrist, scale(h_ax, along_mid));
+            let along_i = knuckle_len * if i == 0 { 0.39 } else if i == 1 { 0.44 } else { 0.47 };
+            let base = add(sk.wrist, scale(h_ax, along_i));
             let dome = 1.0 - 0.14 * u * u;
-            let arch_dor = 0.18 * ht_mid * (1.0 - u * u);
-            // Plump muscular thenar eminence at the thumb base (i=0,1, ~22 mm thickness) +
-            // central palmar hollow (i=2) + hypothenar pad (i=4).
+            let arch_dor = 0.20 * ht_mid * (1.0 - u * u);
             let pal_bulge = match i {
-                0 => 0.74 * ht_mid,
-                1 => 0.48 * ht_mid,
-                2 => -0.20 * ht_mid,
+                0 => 0.72 * ht_mid,
+                1 => 0.50 * ht_mid,
+                2 => -0.22 * ht_mid,
                 3 => 0.06 * ht_mid,
-                _ => 0.24 * ht_mid,
+                _ => 0.26 * ht_mid,
             };
             let p_pal = add(base, add(scale(h_fwd, hw_mid * u), scale(h_out, -(ht_mid * dome + pal_bulge) + 0.34 * ht_mid)));
             let p_dor = add(base, add(scale(h_fwd, hw_mid * u), scale(h_out, ht_mid * dome + arch_dor + 0.34 * ht_mid)));
             r[PALM_IDX[i]] = mesh.push_vert(BVert::new_uv(p_pal, skin_c, hw, [palm_u(PALM_IDX[i]), v_mid]));
             r[DORS_IDX[i]] = mesh.push_vert(BVert::new_uv(p_dor, skin_c, hw, [palm_u(DORS_IDX[i]), v_mid]));
+        }
+        r
+    };
+
+    // Distal palmar / 1st dorsal interosseous web-saddle ring (`p_web_palm`, t = 0.72, radial i=0
+    // at 0.68): creates a smooth multi-quad muscular thumb-index web saddle (`k=7,8,9`) evenly
+    // bridging `p_mid` (0.39) to `p_knuck` (0.98) plus the distal transverse palmar crease mound.
+    let p_web_palm = {
+        let mut r = [0usize; 10];
+        let v_web = 0.064;
+        let hw_web = palm_hw * 0.99;
+        let ht_web = palm_thick * 0.96;
+        for i in 0..5 {
+            let u = 1.0 - 2.0 * (i as f64 / 4.0);
+            let along_i = knuckle_len * if i == 0 { 0.68 } else { 0.74 };
+            let base = add(sk.wrist, scale(h_ax, along_i));
+            let dome = 1.0 - 0.15 * u * u;
+            let arch_dor = 0.24 * ht_web * (1.0 - u * u);
+            let pal_bulge = match i {
+                0 => 0.42 * ht_web, // distal slope of thenar / adductor pollicis cushion
+                1 => 0.20 * ht_web,
+                2 => -0.06 * ht_web,
+                3 => 0.08 * ht_web,
+                _ => 0.14 * ht_web,
+            };
+            let dor_belly = if i == 0 { 0.18 * ht_web } else { 0.0 }; // 1st dorsal interosseous muscle belly
+            let p_pal = add(base, add(scale(h_fwd, hw_web * u), scale(h_out, -(ht_web * dome + pal_bulge) + 0.34 * ht_web)));
+            let p_dor = add(base, add(scale(h_fwd, hw_web * u), scale(h_out, ht_web * dome + arch_dor + dor_belly + 0.34 * ht_web)));
+            r[PALM_IDX[i]] = mesh.push_vert(BVert::new_uv(p_pal, skin_c, hw, [palm_u(PALM_IDX[i]), v_web]));
+            r[DORS_IDX[i]] = mesh.push_vert(BVert::new_uv(p_dor, skin_c, hw, [palm_u(DORS_IDX[i]), v_web]));
         }
         r
     };
@@ -5098,7 +5370,16 @@ fn build_arm_and_hand(
         r
     };
 
-    // Connect wrist -> p_mid, SKIPPING radial quad k=8 (edges 8->9) to extrude the THUMB!
+    // Connect wrist -> p_cmc (all 10 quads: wrist heel cushion, no pull on wrist seam).
+    for k in 0..10 {
+        let kn = (k + 1) % 10;
+        let idx0 = (k + 10 - ARM_SEAM_K) % 10;
+        let ua = ARM_U0 + (ARM_U1 - ARM_U0) * (idx0 as f64 / 10.0);
+        let ub = ARM_U0 + (ARM_U1 - ARM_U0) * ((idx0 + 1) as f64 / 10.0);
+        let lp = if k == 8 { l_thenar_web } else { l_palm };
+        mesh.push_quad_uv([prev[k], prev[kn], p_cmc[kn], p_cmc[k]], [[ua, v_prev], [ub, v_prev], [ub, 0.090], [ua, 0.090]], lp);
+    }
+    // Connect p_cmc -> p_mid, SKIPPING radial quad k=8 (edges 8->9) for the muscular CMC thumb socket!
     for k in 0..10 {
         let kn = (k + 1) % 10;
         if k == 8 {
@@ -5107,16 +5388,34 @@ fn build_arm_and_hand(
         let idx0 = (k + 10 - ARM_SEAM_K) % 10;
         let ua = ARM_U0 + (ARM_U1 - ARM_U0) * (idx0 as f64 / 10.0);
         let ub = ARM_U0 + (ARM_U1 - ARM_U0) * ((idx0 + 1) as f64 / 10.0);
-        mesh.push_quad_uv([prev[k], prev[kn], p_mid[kn], p_mid[k]], [[ua, v_prev], [ub, v_prev], [ub, 0.076], [ua, 0.076]]);
+        let lp = if k == 7 || k == 9 { l_thenar_web } else { l_palm };
+        mesh.push_quad_uv([p_cmc[k], p_cmc[kn], p_mid[kn], p_mid[k]], [[ua, 0.090], [ub, 0.090], [ub, 0.076], [ua, 0.076]], lp);
     }
-    // Connect p_mid -> p_knuck (all 10 quads).
-    push_limb_strip(mesh, p_mid, p_knuck, ARM_SEAM_K, ARM_U0, ARM_U1, 0.076, 0.052);
+    // Connect p_mid -> p_web_palm (all 10 quads: radial 1st dorsal interosseous web saddle!).
+    for k in 0..10 {
+        let kn = (k + 1) % 10;
+        let idx0 = (k + 10 - ARM_SEAM_K) % 10;
+        let ua = ARM_U0 + (ARM_U1 - ARM_U0) * (idx0 as f64 / 10.0);
+        let ub = ARM_U0 + (ARM_U1 - ARM_U0) * ((idx0 + 1) as f64 / 10.0);
+        let lp = if k == 7 || k == 8 || k == 9 { l_thenar_web } else { l_palm };
+        mesh.push_quad_uv([p_mid[k], p_mid[kn], p_web_palm[kn], p_web_palm[k]], [[ua, 0.076], [ub, 0.076], [ub, 0.064], [ua, 0.064]], lp);
+    }
+    // Connect p_web_palm -> p_knuck (all 10 quads: distal palmar crease into MCP heads).
+    for k in 0..10 {
+        let kn = (k + 1) % 10;
+        let idx0 = (k + 10 - ARM_SEAM_K) % 10;
+        let ua = ARM_U0 + (ARM_U1 - ARM_U0) * (idx0 as f64 / 10.0);
+        let ub = ARM_U0 + (ARM_U1 - ARM_U0) * ((idx0 + 1) as f64 / 10.0);
+        let lp = if k == 8 || k == 9 { l_thenar_web } else { l_palm };
+        mesh.push_quad_uv([p_web_palm[k], p_web_palm[kn], p_knuck[kn], p_knuck[k]], [[ua, 0.064], [ub, 0.064], [ub, 0.052], [ua, 0.052]], lp);
+    }
 
-    // Catmull-Clark radial & longitudinal pre-compensation factors so PIP/DIP/IP knuckles hit
-    // Greiner (1991) male breadths (23.0, 22.5, 21.4, 19.2 mm) after 4-sided tube subdivision
-    // (~0.85 radial contraction), while mid-phalanx shafts keep crisp interdigital air space.
-    let cc_kn = if subdiv > 0 { 1.12 } else { 1.01 };
-    let cc_sh = if subdiv > 0 { 0.74 } else { 0.78 };
+    // 8-sided Catmull-Clark radial pre-compensation (~0.94 radial contraction vs ~0.85 on 4-sided boxes)
+    // calibrated so PIP/DIP/IP knuckles stay within +-0.8 mm of Greiner (1991) male breadths while
+    // mid-phalanx shafts preserve clean interdigital air space and a natural athletic 1.12..=1.17
+    // knuckle-to-shaft flare (avoiding bulbous bead-string joints).
+    let cc_kn = if subdiv > 0 { 1.085 } else { 1.015 };
+    let cc_sh = 0.940;
     // Sourced male fingernail transverse curvature radii (mm -> m, scaled by hand breadth).
     let nail_scale = (hand.breadth / 0.0884).clamp(0.70, 1.30);
     let nail_color: Rgba = [
@@ -5126,9 +5425,11 @@ fn build_arm_and_hand(
         1.0,
     ];
 
-    // --- True Volar-Opposed & Pronated Rest-Thumb with Sculpted Knuckles & 3D Curved Nail ---
+    // --- True Volar-Opposed & Pronated 8-Sided Rest-Thumb with Muscular CMC Saddle & 3D Curved Nail ---
     {
-        let thumb_q = [prev[8], prev[9], p_mid[9], p_mid[8]];
+        // Cyclically shift the skipped k=8 CMC socket so edge `b0->b1` (`p_cmc[9]->p_mid[9]`) is
+        // PALMAR and `b2->b3` (`p_mid[8]->p_cmc[8]`) is DORSAL, matching the 4 fingers identically.
+        let thumb_q = [p_cmc[9], p_mid[9], p_mid[8], p_cmc[8]];
         let th = &hand.thumb;
         let (sa, ca) = dmath::sin_cos_deg(th.turn.clamp(28.0, 48.0));
         let in_plane = unit(add(scale(h_ax, ca), scale(h_fwd, sa)));
@@ -5140,10 +5441,12 @@ fn build_arm_and_hand(
         let (sp, cp) = dmath::sin_cos_deg(manus::REST_THUMB_PRONATION_DEG);
         let t_u0 = unit(add(scale(b_palm, cp), scale(b_dist, sp))); // palmar (+t_u0) / dorsal (-t_u0)
         let t_v0 = unit(add(scale(b_dist, cp), scale(b_palm, -sp))); // nail-breadth axis
+        let t_dor0 = scale(t_u0, -1.0); // dorsal (+v_ax) so -v_ax = broad flat palmar thumb pad
         let (sc, cc) = dmath::sin_cos_deg(4.0);
         let t_dir_dist = unit(add(scale(t_dir0, cc), scale(t_u0, sc)));
         let t_u_dist = unit(sub(t_u0, scale(t_dir_dist, dot(t_u0, t_dir_dist))));
         let t_v_dist = unit(cross(t_dir_dist, t_u_dist));
+        let t_dor_dist = scale(t_u_dist, -1.0);
 
         let t_base = add(
             sk.wrist,
@@ -5153,34 +5456,51 @@ fn build_arm_and_hand(
             ),
         );
         let [l_mc, l_px, l_ds] = lay.thumb_segs;
-        let p_r0 = add(t_base, scale(t_dir0, l_mc * 0.44));
+        let p_r0 = add(t_base, scale(t_dir0, l_mc * 0.34));
+        let p_mc_mid = add(t_base, scale(t_dir0, l_mc * 0.64));
         let p_mcp = add(t_base, scale(t_dir0, l_mc));
         let p_px_mid = add(p_mcp, scale(t_dir0, l_px * 0.50));
         let p_ip = add(p_mcp, scale(t_dir0, l_px));
-        let p_nf = add(p_ip, scale(t_dir_dist, l_ds * 0.28));
-        let p_pad = add(p_ip, scale(t_dir_dist, l_ds * 0.74));
-        let p_tip = add(p_ip, scale(t_dir_dist, l_ds));
-        let tr = th.breadth * 0.48;
-        let td = th.depth * 0.48;
+        let p_nf = add(p_ip, scale(t_dir_dist, l_ds * 0.30));
+        let p_pad = add(p_ip, scale(t_dir_dist, l_ds * 0.76));
+        let tr = th.breadth * 0.495;
+        let td = th.depth * 0.495;
         let rings = [
-            (p_r0, t_u0, t_v0, td * 1.18, tr * 1.16),
-            (add(p_mcp, scale(t_u0, -0.0005)), t_u0, t_v0, td * 1.06, tr * 1.08),
-            (p_px_mid, t_u0, t_v0, td * 0.74, tr * 0.76),
-            (add(p_ip, scale(t_u0, -0.0006)), t_u0, t_v0, td * 1.04, tr * cc_kn),
-            (add(p_nf, scale(t_u_dist, 0.0004)), t_u_dist, t_v_dist, td * 0.90, tr * 0.90),
-            (p_pad, t_u_dist, t_v_dist, td * 0.78, tr * 0.80),
-            (p_tip, t_u_dist, t_v_dist, td * 0.42, tr * 0.44),
+            // Muscular CMC/thenar saddle collar (cleanly forward/outside thumb_q, proximal to 0.50*l_mc)
+            OctaRing::new(p_r0, t_v0, t_dor0, tr * 1.10, td * 1.06, manus::DigitRingKind::WebCollar),
+            // Mid-metacarpal shaft (plump thenar pad palmarly, clean dorsal extensor contour)
+            OctaRing::new(p_mc_mid, t_v0, t_dor0, tr * 0.96, td * 0.94, manus::DigitRingKind::Shaft),
+            // Thumb MCP knuckle dome (subtle natural bony dorsal contour & volume preservation)
+            OctaRing::new(p_mcp, t_v0, t_dor0, tr * 1.05, td * 1.05, manus::DigitRingKind::Knuckle),
+            // Proximal phalanx shaft (muscular taper without deep hourglass waist pinch)
+            OctaRing::new(p_px_mid, t_v0, t_dor0, tr * cc_sh, td * 0.90, manus::DigitRingKind::Shaft),
+            // Thumb IP knuckle flare (tamed muscular IP breadth ~22.6 mm, natural non-knobby contour)
+            OctaRing::new(p_ip, t_v0, t_dor0, tr * (cc_kn * 0.970), td * 1.01, manus::DigitRingKind::Knuckle),
+            // Distal nail-fold bed (recessed dorsally to cradle curved thumbnail)
+            OctaRing::new(p_nf, t_v_dist, t_dor_dist, tr * 0.94, td * 0.94, manus::DigitRingKind::NailFold),
+            // Broad fleshy thumb pulp pad + smooth rounded fingertip dome reaching `1.00 * l_ds`
+            OctaRing::tip(p_pad, t_v_dist, t_dor_dist, tr * 0.84, td * 0.84, t_dir_dist, l_ds * 0.27),
         ];
-        extrude_quad_tube(mesh, thumb_q, &rings, skin_c, hw, [ARM_U0, ARM_U0 + 0.042], [0.050, 0.020]);
-        // 3D curved thumbnail (`R = 11.4 mm` men) set into dorsal distal nail fold (`-t_u_dist`).
+        extrude_octa_digit(mesh, thumb_q, &rings, skin_c, hw, [ARM_U0, ARM_U0 + 0.042], [0.050, 0.020], |step| {
+            if step == 0 {
+                l_thenar_web
+            } else if step <= 3 {
+                l_thumb_mcp
+            } else if step <= 5 {
+                l_thumb_ip
+            } else {
+                l_thumb_dist
+            }
+        });
+        // 3D curved thumbnail (`R = 11.4 mm` men) set into recessed dorsal distal nail fold (`-t_u_dist`).
         emit_nail_plate(
             mesh,
             p_ip,
             t_dir_dist,
             t_v_dist,
-            scale(t_u_dist, -1.0),
+            t_dor_dist,
             l_ds,
-            td * 0.78,
+            td * 0.84,
             th.breadth * 0.62,
             0.0114 * nail_scale,
             nail_color,
@@ -5190,8 +5510,9 @@ fn build_arm_and_hand(
         );
     }
 
-    // --- 4 Fingers (index, middle, ring, little): Buryanov & Kotiuk (2010) ratios, Greiner 1991
-    // flared MCP/PIP/DIP knuckles, slender mid-phalanx shafts, and 3D curved nails in nail folds ---
+    // --- 4 Fingers (index, middle, ring, little): 8-sided anatomical digit loops with Buryanov &
+    // Kotiuk (2010) ratios, Greiner (1991) PIP/DIP breadths, joint-crease edge rings, broad flat
+    // palmar pads, crisp arched dorsal knuckles, and 3D curved fingernails in recessed nail folds ---
     let finger_quads: [[usize; 4]; 4] = [
         [p_knuck[9], p_knuck[0], p_knuck[7], p_knuck[8]], // index
         [p_knuck[0], p_knuck[1], p_knuck[6], p_knuck[7]], // middle
@@ -5217,42 +5538,42 @@ fn build_arm_and_hand(
 
         let q_mid = scale(add(add(mesh.verts[fq[0]].pos, mesh.verts[fq[1]].pos), add(mesh.verts[fq[2]].pos, mesh.verts[fq[3]].pos)), 0.25);
         let [l0, l1, l2] = lay.finger_segs[fi];
-        // Recessed interdigital web-collar ring right past the MCP knuckle (l0 * 0.14) pulls the
-        // Catmull-Clark skin web cleanly into the anatomical interdigital saddle so all 4 fingers
-        // emerge with clear individual spacing instead of fused webbed bases.
-        let p_web = add(q_mid, scale(d0, l0 * 0.14));
-        let p_px_mid = add(q_mid, scale(d0, l0 * 0.54));
+        let p_web = add(q_mid, scale(d0, l0 * 0.18));
+        let p_px_mid = add(q_mid, scale(d0, l0 * 0.53));
+        let p_pip_cr = add(q_mid, scale(d0, l0 * 0.84));
         let p_pip = add(q_mid, scale(d0, l0));
-        let p_md_mid = add(p_pip, scale(d1, l1 * 0.50));
+        let p_md_mid = add(p_pip, scale(d1, l1 * 0.48));
         let p_dip = add(p_pip, scale(d1, l1));
-        let p_nf = add(p_dip, scale(d2, l2 * 0.28));
-        let p_pad = add(p_dip, scale(d2, l2 * 0.74));
-        let p_tip = add(p_dip, scale(d2, l2));
+        let p_nf = add(p_dip, scale(d2, l2 * 0.30));
+        let p_pad = add(p_dip, scale(d2, l2 * 0.76));
         let rw_pip = fg.breadths[0] * 0.495;
         let rd_pip = fg.depths[0] * 0.495;
         let rw_dip = fg.breadths[1] * 0.495;
         let rd_dip = fg.depths[1] * 0.495;
         let rings = [
-            // Interdigital web collar (narrows cleanly past the MCP saddle to open air space between digits)
-            (p_web, f_u, v0, rw_pip * 0.76, rd_pip * 0.86),
-            // Proximal shaft waist (visibly narrower than MCP & PIP knuckles)
-            (p_px_mid, f_u, v0, rw_pip * cc_sh, rd_pip * cc_sh),
-            // PIP knuckle flare (anatomical breadth + subtle dorsal bony crest)
-            (add(p_pip, scale(v0, 0.0006)), f_u, v0, rw_pip * cc_kn, rd_pip * 1.06),
-            // Middle shaft waist (visibly narrower than PIP & DIP knuckles)
-            (p_md_mid, f_u, v1, rw_dip * cc_sh, rd_dip * cc_sh),
-            // DIP knuckle flare (anatomical breadth + subtle dorsal crest)
-            (add(p_dip, scale(v1, 0.0004)), f_u, v1, rw_dip * cc_kn, rd_dip * 1.04),
-            // Distal nail-fold collar (recessed dorsally to seat proximal nail fold)
-            (add(p_nf, scale(v2, -0.0004)), f_u, v2, rw_dip * 0.88, rd_dip * 0.86),
-            // Distal fingertip pad (fuller volar pulp, tapered tip)
-            (p_pad, f_u, v2, rw_dip * 0.78, rd_dip * 0.76),
-            // Rounded fingertip apex
-            (p_tip, f_u, v2, rw_dip * 0.42, rd_dip * 0.40),
+            // Interdigital web collar (4-to-8 transition opening crisp air gap past MCP saddle)
+            OctaRing::new(p_web, f_u, v0, rw_pip * 0.82, rd_pip * 0.90, manus::DigitRingKind::WebCollar),
+            // Proximal shaft (broad flattened fleshy palmar pad, smooth athletic contour without waist pinch)
+            OctaRing::new(p_px_mid, f_u, v0, rw_pip * cc_sh, rd_pip * 0.90, manus::DigitRingKind::Shaft),
+            // Proximal PIP joint-crease ring (brackets PIP for clean volar fold & smooth dorsal transition)
+            OctaRing::new(p_pip_cr, f_u, v0, rw_pip * 0.96, rd_pip * 0.95, manus::DigitRingKind::JointCrease),
+            // PIP knuckle apex (Greiner 1991 male PIP breadth + subtle natural dorsal bony dome)
+            OctaRing::new(p_pip, f_u, v0, rw_pip * cc_kn, rd_pip * 1.02, manus::DigitRingKind::Knuckle),
+            // Middle shaft (smooth anatomical transition between PIP and DIP)
+            OctaRing::new(p_md_mid, f_u, v1, rw_dip * cc_sh, rd_dip * 0.90, manus::DigitRingKind::Shaft),
+            // DIP knuckle apex (Greiner 1991 DIP breadth + subtle dorsal bony dome)
+            OctaRing::new(p_dip, f_u, v1, rw_dip * cc_kn, rd_dip * 1.00, manus::DigitRingKind::Knuckle),
+            // Distal nail-fold bed (recessed dorsally to cradle curved 3D fingernail)
+            OctaRing::new(p_nf, f_u, v2, rw_dip * 0.94, rd_dip * 0.94, manus::DigitRingKind::NailFold),
+            // Fleshy distal fingertip pad + smooth 3-quad rounded dome reaching `1.00 * l2`
+            OctaRing::tip(p_pad, f_u, v2, rw_dip * 0.82, rd_dip * 0.82, d2, l2 * 0.27),
         ];
         let fu0 = ARM_U0 + 0.042 + (ARM_U1 - ARM_U0 - 0.042) * (fi as f64 / 4.0);
         let fu1 = ARM_U0 + 0.042 + (ARM_U1 - ARM_U0 - 0.042) * ((fi + 1) as f64 / 4.0);
-        extrude_quad_tube(mesh, fq, &rings, skin_c, hw, [fu0, fu1], [0.050, 0.020]);
+        let (l_pip, l_dip) = finger_loops[fi];
+        extrude_octa_digit(mesh, fq, &rings, skin_c, hw, [fu0, fu1], [0.050, 0.020], |step| {
+            if step <= 4 { l_pip } else { l_dip }
+        });
         // 3D curved fingernail set into recessed dorsal distal nail fold.
         emit_nail_plate(
             mesh,
@@ -5261,7 +5582,7 @@ fn build_arm_and_hand(
             f_u,
             v2,
             l2,
-            rd_dip * 0.82,
+            rd_dip * 0.84,
             fg.breadths[1] * 0.62,
             finger_nail_r_m[fi] * nail_scale,
             nail_color,
@@ -5271,6 +5592,158 @@ fn build_arm_and_hand(
         );
     }
     compute_hand_frame_l(sk, hand, palm_hw_raw, subdiv)
+}
+
+/// One 8-vertex anatomical cross-section ring specification for [`extrude_octa_digit`].
+#[derive(Clone, Copy)]
+struct OctaRing {
+    center: D3,
+    u_ax: D3,
+    v_ax: D3,
+    hu: f64,
+    hv: f64,
+    kind: manus::DigitRingKind,
+    tip_dir: D3,
+    tip_proj: f64,
+}
+
+impl OctaRing {
+    fn new(center: D3, u_ax: D3, v_ax: D3, hu: f64, hv: f64, kind: manus::DigitRingKind) -> Self {
+        Self { center, u_ax, v_ax, hu, hv, kind, tip_dir: [0.0; 3], tip_proj: 0.0 }
+    }
+
+    fn tip(center: D3, u_ax: D3, v_ax: D3, hu: f64, hv: f64, tip_dir: D3, tip_proj: f64) -> Self {
+        Self { center, u_ax, v_ax, hu, hv, kind: manus::DigitRingKind::Fingertip, tip_dir, tip_proj }
+    }
+}
+
+/// Replaces an open 4-vertex palm socket `base_q` (oriented outward CCW with `b0->b1` palmar and
+/// `b2->b3` dorsal) with a strictly watertight pure-quad 4-to-8 transition collar (10 quads, zero
+/// T-junctions), a sequence of 8-vertex sculpted anatomical digit rings (`8` quads per strip), and
+/// a 3-quad rounded dome fingertip cap.
+#[allow(clippy::too_many_arguments)]
+fn extrude_octa_digit(
+    mesh: &mut BodyQuadMesh,
+    base_q: [usize; 4],
+    rings: &[OctaRing],
+    color: Rgba,
+    wgt: &[(u8, f64)],
+    u_band: [f64; 2],
+    v_band: [f64; 2],
+    loop_for_step: impl Fn(usize) -> u16,
+) {
+    assert!(!rings.is_empty(), "extrude_octa_digit requires at least one ring");
+    let qpos = base_q.map(|id| mesh.verts[id].pos);
+    let e01 = sub(qpos[1], qpos[0]);
+    let e03 = sub(qpos[3], qpos[0]);
+    let q_out = unit(cross(e01, e03));
+    let [u0, u1] = u_band;
+    let [v_start, v_end] = v_band;
+    let total_steps = rings.len() as f64;
+    let ring_u = |k: usize| u0 + (u1 - u0) * (k as f64 / 8.0);
+    let ring_uv = |k: usize, v: f64| -> [f64; 2] { [ring_u(k), v] };
+
+    let emit_ring = |mesh: &mut BodyQuadMesh, r: &OctaRing, v_cur: f64| -> [usize; 8] {
+        // Align local (u, v) signs to base quad edges `e01` (palmar breadth) and `e03` (palmar->dorsal)
+        // so `-v` is always palmar and `+v` is always dorsal with zero twist.
+        let u = if dot(r.u_ax, e01) >= 0.0 { r.u_ax } else { scale(r.u_ax, -1.0) };
+        let mut v = if dot(r.v_ax, e03) >= 0.0 { r.v_ax } else { scale(r.v_ax, -1.0) };
+        if dot(cross(u, v), q_out) < 0.0 {
+            v = scale(v, -1.0);
+        }
+        let prof = manus::digit_ring_profile(r.kind);
+        let mut ids = [0usize; 8];
+        for (k, &[su, sv]) in prof.iter().enumerate() {
+            let mut p = add(r.center, add(scale(u, su * r.hu), scale(v, sv * r.hv)));
+            if r.tip_proj > 0.0 {
+                p = add(p, scale(r.tip_dir, r.tip_proj * manus::DIGIT_TIP_AXIAL_PROJ[k]));
+            }
+            ids[k] = mesh.push_vert(BVert::new_uv(p, color, wgt, ring_uv(k, v_cur)));
+        }
+        ids
+    };
+
+    // Ring 0 + symmetric 10-quad pure-quad 4-to-8 transition collar (splits palmar `b0->b1` 1->3
+    // and dorsal `b2->b3` 1->3 while keeping lateral flanks `b1->b2` and `b3->b0` clean 1->1).
+    let v_r0 = v_start + (v_end - v_start) * (1.0 / (total_steps + 0.5));
+    let r0 = emit_ring(mesh, &rings[0], v_r0);
+    let r0p = r0.map(|id| mesh.verts[id].pos);
+    let q_ctr = scale(add(add(qpos[0], qpos[1]), add(qpos[2], qpos[3])), 0.25);
+    let collar_loft = scale(q_out, 0.06 * norm(sub(rings[0].center, q_ctr)));
+    let v_mid = 0.55 * v_start + 0.45 * v_r0;
+    let mp1 = mesh.push_vert(BVert::new_uv(
+        add(lerp3(lerp3(qpos[0], qpos[1], 0.32), r0p[1], 0.48), collar_loft),
+        color,
+        wgt,
+        [ring_u(1), v_mid],
+    ));
+    let mp2 = mesh.push_vert(BVert::new_uv(
+        add(lerp3(lerp3(qpos[0], qpos[1], 0.68), r0p[2], 0.48), collar_loft),
+        color,
+        wgt,
+        [ring_u(2), v_mid],
+    ));
+    let md1 = mesh.push_vert(BVert::new_uv(
+        add(lerp3(lerp3(qpos[2], qpos[3], 0.32), r0p[5], 0.48), collar_loft),
+        color,
+        wgt,
+        [ring_u(5), v_mid],
+    ));
+    let md2 = mesh.push_vert(BVert::new_uv(
+        add(lerp3(lerp3(qpos[2], qpos[3], 0.68), r0p[6], 0.48), collar_loft),
+        color,
+        wgt,
+        [ring_u(6), v_mid],
+    ));
+    let lp0 = loop_for_step(0);
+    let [b0, b1, b2, b3] = base_q;
+    let ub0 = [ring_u(0), v_start];
+    let ub1 = [ring_u(3), v_start];
+    let ub2 = [ring_u(4), v_start];
+    let ub3 = [ring_u(7), v_start];
+    let ump1 = [ring_u(1), v_mid];
+    let ump2 = [ring_u(2), v_mid];
+    let umd1 = [ring_u(5), v_mid];
+    let umd2 = [ring_u(6), v_mid];
+    let ur = |k: usize| [ring_u(k), v_r0];
+    // Palmar 1->3 fan (4 quads)
+    mesh.push_quad_uv([b0, b1, mp2, mp1], [ub0, ub1, ump2, ump1], lp0);
+    mesh.push_quad_uv([b0, mp1, r0[1], r0[0]], [ub0, ump1, ur(1), ur(0)], lp0);
+    mesh.push_quad_uv([mp1, mp2, r0[2], r0[1]], [ump1, ump2, ur(2), ur(1)], lp0);
+    mesh.push_quad_uv([mp2, b1, r0[3], r0[2]], [ump2, ub1, ur(3), ur(2)], lp0);
+    // Ulnar flank (1 quad)
+    mesh.push_quad_uv([b1, b2, r0[4], r0[3]], [ub1, ub2, ur(4), ur(3)], lp0);
+    // Dorsal 1->3 fan (4 quads)
+    mesh.push_quad_uv([b2, b3, md2, md1], [ub2, ub3, umd2, umd1], lp0);
+    mesh.push_quad_uv([b2, md1, r0[5], r0[4]], [ub2, umd1, ur(5), ur(4)], lp0);
+    mesh.push_quad_uv([md1, md2, r0[6], r0[5]], [umd1, umd2, ur(6), ur(5)], lp0);
+    mesh.push_quad_uv([md2, b3, r0[7], r0[6]], [umd2, ub3, ur(7), ur(6)], lp0);
+    // Radial flank (1 quad)
+    mesh.push_quad_uv([b3, b0, r0[0], r0[7]], [ub3, ub0, [u1, v_r0], ur(7)], lp0);
+
+    // Extrude remaining 8-sided anatomical rings (`8` quads per strip).
+    let mut prev = r0;
+    let mut v_prev = v_r0;
+    for (ri, ring) in rings.iter().enumerate().skip(1) {
+        let v_cur = v_start + (v_end - v_start) * ((ri as f64 + 1.0) / (total_steps + 0.5)).min(1.0);
+        let cur = emit_ring(mesh, ring, v_cur);
+        let lp = loop_for_step(ri);
+        for k in 0..8 {
+            let kn = (k + 1) % 8;
+            let ua = ring_u(k);
+            let ub = ring_u(k + 1);
+            mesh.push_quad_uv([prev[k], prev[kn], cur[kn], cur[k]], [[ua, v_prev], [ub, v_prev], [ub, v_cur], [ua, v_cur]], lp);
+        }
+        prev = cur;
+        v_prev = v_cur;
+    }
+
+    // 3-quad rounded anatomical dome tip cap (zero extraordinary poles, strictly manifold CCW).
+    let lp_tip = loop_for_step(rings.len());
+    let u_cap = |k: usize| [ring_u(k), v_prev];
+    mesh.push_quad_uv([prev[7], prev[0], prev[1], prev[6]], [u_cap(7), u_cap(0), u_cap(1), u_cap(6)], lp_tip);
+    mesh.push_quad_uv([prev[6], prev[1], prev[2], prev[5]], [u_cap(6), u_cap(1), u_cap(2), u_cap(5)], lp_tip);
+    mesh.push_quad_uv([prev[5], prev[2], prev[3], prev[4]], [u_cap(5), u_cap(2), u_cap(3), u_cap(4)], lp_tip);
 }
 
 /// Emits one strictly watertight (`open_edges == 0`, `non_manifold == 0`, outward-CCW) 3D curved
@@ -5292,8 +5765,8 @@ fn emit_nail_plate(
     u_band: [f64; 2],
     v_band: [f64; 2],
 ) {
-    const NC: usize = 4;
-    const NR: usize = 3;
+    const NC: usize = 3;
+    const NR: usize = 2;
     let hw = (0.5 * nail_w).max(0.003);
     let r = transverse_r_m.max(hw * 1.15);
     let t0 = dist_len * 0.24;
@@ -5327,12 +5800,13 @@ fn emit_nail_plate(
     }
 
     // Ensure outward CCW orientation (`cross(u_ax, d_ax)` aligns with `+v_ax`).
+    let l_nails = mesh.intern_loop("hand.nails");
     let flip = dot(cross(u_ax, d_ax), v_ax) < 0.0;
     let push_q = |mesh: &mut BodyQuadMesh, q: [usize; 4], uv: [[f64; 2]; 4]| {
         if flip {
-            mesh.push_quad_uv([q[0], q[3], q[2], q[1]], [uv[0], uv[3], uv[2], uv[1]]);
+            mesh.push_quad_uv([q[0], q[3], q[2], q[1]], [uv[0], uv[3], uv[2], uv[1]], l_nails);
         } else {
-            mesh.push_quad_uv(q, uv);
+            mesh.push_quad_uv(q, uv, l_nails);
         }
     };
     let uv_at = |c: usize, row: usize| [
@@ -5375,6 +5849,7 @@ fn emit_nail_plate(
 /// Replaces an open 4-vertex quad hole `base_q` (oriented outward CCW) with a cleanly inset root
 /// loop, a sequence of oriented 4-vertex tube rings, and a 1-quad tip cap (100% pure quads), with
 /// clean cylindrical strip UVs inside `u_band × v_band`.
+#[allow(clippy::too_many_arguments)]
 fn extrude_quad_tube(
     mesh: &mut BodyQuadMesh,
     base_q: [usize; 4],
@@ -5383,6 +5858,7 @@ fn extrude_quad_tube(
     wgt: &[(u8, f64)],
     u_band: [f64; 2],
     v_band: [f64; 2],
+    loop_for_step: impl Fn(usize) -> u16,
 ) {
     let qpos = base_q.map(|id| mesh.verts[id].pos);
     let q_center = scale(add(add(qpos[0], qpos[1]), add(qpos[2], qpos[3])), 0.25);
@@ -5393,12 +5869,12 @@ fn extrude_quad_tube(
     let [v_start, v_end] = v_band;
     let total_steps = (rings.len() + 1) as f64;
     let ring_uv = |k: usize, v: f64| -> [f64; 2] { [u0 + (u1 - u0) * (k as f64 * 0.25), v] };
-    let push_tube_strip = |mesh: &mut BodyQuadMesh, a_ring: [usize; 4], b_ring: [usize; 4], va: f64, vb: f64| {
+    let push_tube_strip = |mesh: &mut BodyQuadMesh, a_ring: [usize; 4], b_ring: [usize; 4], va: f64, vb: f64, loop_id: u16| {
         for k in 0..4 {
             let kn = (k + 1) % 4;
             let ua = u0 + (u1 - u0) * (k as f64 * 0.25);
             let ub = u0 + (u1 - u0) * ((k + 1) as f64 * 0.25);
-            mesh.push_quad_uv([a_ring[k], a_ring[kn], b_ring[kn], b_ring[k]], [[ua, va], [ub, va], [ub, vb], [ua, vb]]);
+            mesh.push_quad_uv([a_ring[k], a_ring[kn], b_ring[kn], b_ring[k]], [[ua, va], [ub, va], [ub, vb], [ua, vb]], loop_id);
         }
     };
 
@@ -5411,7 +5887,7 @@ fn extrude_quad_tube(
         let p = add(lerp3(q_center, qp, 0.72), scale(q_out, 0.13 * base_edge));
         *slot = mesh.push_vert(BVert::new_uv(p, color, wgt, ring_uv(k, v_web)));
     }
-    push_tube_strip(mesh, base_q, prev, v_start, v_web);
+    push_tube_strip(mesh, base_q, prev, v_start, v_web, loop_for_step(0));
     let mut v_prev = v_web;
 
     // Match local (u, v) signs to base quad edges `e01` and `e03` so the tube has zero twist.
@@ -5432,7 +5908,7 @@ fn extrude_quad_tube(
         for (k, (slot, &c)) in cur.iter_mut().zip(&corners).enumerate() {
             *slot = mesh.push_vert(BVert::new_uv(c, color, wgt, ring_uv(k, v_cur)));
         }
-        push_tube_strip(mesh, prev, cur, v_prev, v_cur);
+        push_tube_strip(mesh, prev, cur, v_prev, v_cur, loop_for_step(ri + 1));
         prev = cur;
         v_prev = v_cur;
     }
@@ -5448,6 +5924,7 @@ fn extrude_quad_tube(
             [um + u_pad, v_prev - v_pad],
             [um - u_pad, v_prev - v_pad],
         ],
+        loop_for_step(rings.len() + 1),
     );
 }
 
@@ -5458,6 +5935,7 @@ fn finalize_skinned(
     joints: &[[u8; 4]],
     weights: &[[u8; 4]],
     tri_uvs: &[[[f32; 2]; 3]],
+    tri_loops: &[Option<String>],
     smooth_angle_deg: f32,
     material: &str,
 ) -> MeshData {
@@ -5513,6 +5991,9 @@ fn finalize_skinned(
         out.indices.extend_from_slice(&tri);
     }
     out.tangents = caput::compute_tangents(&out.positions, &out.normals, &out.uvs, &out.indices);
+    if tri_loops.len() == out.triangle_count() {
+        out.tri_loops = tri_loops.to_vec();
+    }
     if !out.indices.is_empty() {
         out.parts.push(Part { material: material.into(), first_index: 0, index_count: out.indices.len() as u32, zone_bit: None });
     }
@@ -5640,5 +6121,237 @@ mod tests {
         ] {
             assert_eq!(counts[l as usize], counts[r as usize], "asymmetric facial skin binding for bone {l}/{r}");
         }
+    }
+
+    #[test]
+    fn semantic_loop_provenance_covers_all_42_anatomical_tags_across_subdivision() {
+        use std::collections::BTreeSet;
+        let expected: [&str; 42] = [
+            "face.mouth_upper_lip", "face.mouth_lower_lip", "face.mouth_commissure",
+            "face.cheek_buccal", "face.nasolabial", "face.eyelid_upper", "face.eyelid_lower",
+            "face.brow_ridge", "face.nose", "face.jaw_border", "face.chin", "face.forehead",
+            "face.ear", "face.cranium", "face.neck",
+            "hand.palm", "hand.thenar_web", "hand.thumb_mcp", "hand.thumb_ip", "hand.thumb_dist",
+            "hand.index_pip", "hand.index_dip", "hand.middle_pip", "hand.middle_dip",
+            "hand.ring_pip", "hand.ring_dip", "hand.little_pip", "hand.little_dip", "hand.nails",
+            "torso.pectoral", "torso.abdomen", "torso.deltoid", "torso.trapezius",
+            "torso.scapula", "torso.latissimus", "torso.lumbar", "torso.glute",
+            "limb.upper_arm", "limb.forearm", "limb.thigh", "limb.calf", "limb.foot",
+        ];
+        let body = Body::typical(Sex::Male);
+        let man = Homo::new(&body, &super::super::SHAPING);
+
+        for subdiv in 0..=1u32 {
+            let built = build(&man, subdiv).unwrap();
+            assert_eq!(built.body_tri_loops.len(), built.body.triangle_count());
+            assert!(
+                built.body_tri_loops.iter().all(Option::is_some),
+                "subdiv={subdiv}: every body triangle must carry a semantic loop tag"
+            );
+            let present: BTreeSet<&str> = built.body_tri_loops.iter().filter_map(|o| o.as_deref()).collect();
+            for tag in expected {
+                assert!(present.contains(tag), "subdiv={subdiv}: missing expected loop tag '{tag}'");
+            }
+            let mesh = built.finalize(75.0);
+            mesh.validate().expect("finalized mesh with tri_loops validates");
+            assert_eq!(mesh.tri_loops.len(), mesh.triangle_count());
+        }
+
+        // Verify selective head_detail refinement propagates loop tags cleanly with 100% coverage.
+        let refined = build_styled(
+            &man,
+            1,
+            &BodyStyleOverrides { head_detail: true, ..BodyStyleOverrides::default() },
+        )
+        .unwrap();
+        assert_eq!(refined.body_tri_loops.len(), refined.body.triangle_count());
+        assert!(refined.body_tri_loops.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn hand_8sided_calipers_hold_greiner_pip_breadths_and_ansur_hand_breadth() {
+        let body = Body::with_build(Sex::Male, 1.80, -0.25).unwrap();
+        let man = Homo::new(&body, &super::super::SHAPING);
+        let style = BodyStyleOverrides { hands: true, ..BodyStyleOverrides::default() };
+        let built = build_styled(&man, 1, &style).unwrap();
+        let hl = &built.hand_l;
+        let hand_b = BONE_HAND_L;
+        let hand_base = built.rig.bones.len() - HAND_BONE_COUNT;
+        let pos = &built.body.positions;
+        let jts = &built.body_joints;
+        let wts = &built.body_weights;
+        let wsum = |vi: usize, targets: &[u8]| -> f64 {
+            jts[vi]
+                .iter()
+                .zip(&wts[vi])
+                .filter(|(b, _)| targets.contains(b))
+                .map(|(_, &w)| f64::from(w) / 255.0)
+                .sum()
+        };
+        let to3 = |p: V3| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])];
+        let wrist = hl.wrist;
+        let mid1 = hl.digits[2].joints[0];
+        let idx1 = hl.digits[1].joints[0];
+        let pnk1 = hl.digits[4].joints[0];
+        let hand_ax = unit(sub(mid1, wrist));
+        let across = unit(sub(idx1, pnk1));
+        let palm_len = dot(sub(mid1, wrist), hand_ax);
+        let mut hb_lo = f64::INFINITY;
+        let mut hb_hi = f64::NEG_INFINITY;
+        let mut all_f_bones = vec![hand_b];
+        for di in 1..5 {
+            let b0 = (hand_base + di * 3) as u8;
+            all_f_bones.extend_from_slice(&[b0, b0 + 1, b0 + 2]);
+        }
+        for (vi, &p32) in pos.iter().enumerate() {
+            if wsum(vi, &all_f_bones) < 0.45 || wsum(vi, &[hand_b]) < 0.40 {
+                continue;
+            }
+            let d = sub(to3(p32), wrist);
+            let along = dot(d, hand_ax);
+            if (along - palm_len).abs() <= 0.014 {
+                let a = dot(d, across);
+                hb_lo = hb_lo.min(a);
+                hb_hi = hb_hi.max(a);
+            }
+        }
+        let hand_breadth_mm = (hb_hi - hb_lo) * 1000.0;
+        eprintln!("[hand_calipers] hand_breadth_mm={hand_breadth_mm:.2} (target 89 +- 4)");
+
+        // Greiner (1991) male PIP breadths scaled to this body's `hand_breadth`: ~23.0, 22.5, 21.4, 19.2 mm.
+        let hand_data = manus::Hand::of(&man).unwrap();
+        let names = ["index", "middle", "ring", "little"];
+        let mut pip_errs = Vec::new();
+        for fi in 0..4 {
+            let b0 = (hand_base + (fi + 1) * 3) as u8;
+            let f_bones = [b0, b0 + 1, b0 + 2];
+            let dc = &hl.digits[fi + 1];
+            let ax0 = unit(sub(dc.joints[1], dc.joints[0]));
+            let u0 = unit(sub(across, scale(ax0, dot(across, ax0))));
+            let slice_w = |center: D3, half_l: f64| -> f64 {
+                let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                for (vi, &p32) in pos.iter().enumerate() {
+                    if wsum(vi, &f_bones) < 0.45 {
+                        continue;
+                    }
+                    let d = sub(to3(p32), center);
+                    if dot(d, ax0).abs() > half_l {
+                        continue;
+                    }
+                    let u = dot(d, u0);
+                    lo = lo.min(u);
+                    hi = hi.max(u);
+                }
+                (hi - lo) * 1000.0
+            };
+            let pip_mm = slice_w(dc.joints[1], 0.0035);
+            let sh_mm = slice_w(lerp3(dc.joints[0], dc.joints[1], 0.5), 0.0035);
+            let want_pip = hand_data.fingers[fi].breadths[0] * 1000.0;
+            eprintln!(
+                "[hand_calipers] {}: pip={pip_mm:.2} mm (want {want_pip:.2} +- 1.5), shaft={sh_mm:.2} mm, flare={:.3}",
+                names[fi],
+                pip_mm / sh_mm.max(1.0)
+            );
+            pip_errs.push((names[fi], pip_mm, want_pip, sh_mm));
+        }
+
+        // X-ray diagnose thumb-index web edge compression under spear/cup flexion pose!
+        let mut rots = Vec::new();
+        let curl = 85.7f64;
+        for fi in 0..4usize {
+            let b0 = (hand_base + 15 + (fi + 1) * 3) as u8;
+            rots.push((b0, [curl * 0.72, 0.0, 0.0]));
+            rots.push((b0 + 1, [curl, 0.0, 0.0]));
+            rots.push((b0 + 2, [curl * 0.62, 0.0, 0.0]));
+        }
+        let tb0 = (hand_base + 15) as u8;
+        rots.push((tb0, [24.0, -32.0, -18.0]));
+        rots.push((tb0 + 1, [36.0, 0.0, 0.0]));
+        rots.push((tb0 + 2, [32.0, 0.0, 0.0]));
+        let posed = built.pose(&rots);
+        let hr = hl.mirrored();
+        let th_mcp = hr.digits[0].joints[1];
+        let ix_mcp = hr.digits[1].joints[0];
+        let wc = lerp3(th_mcp, ix_mcp, 0.5);
+        let wr = (0.65 * norm(sub(ix_mcp, th_mcp))).max(0.015);
+        let mut worst_edges: Vec<(f64, f64, f64, String, usize, usize)> = Vec::new();
+        for (ti, &t) in built.body.tris.iter().enumerate() {
+            let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+            let cent = scale(add(add(to3(pos[a]), to3(pos[b])), to3(pos[c])), 1.0 / 3.0);
+            if norm(sub(cent, wc)) > wr {
+                continue;
+            }
+            let lp = built.body_tri_loops.get(ti).and_then(|o| o.clone()).unwrap_or_default();
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let l0 = norm(sub(to3(pos[u]), to3(pos[v])));
+                if l0 > 1e-4 {
+                    let l1 = norm(sub(to3(posed.body.positions[u]), to3(posed.body.positions[v])));
+                    worst_edges.push((l1 / l0, l0 * 1000.0, l1 * 1000.0, lp.clone(), u, v));
+                }
+            }
+        }
+        worst_edges.sort_by(|x, y| x.0.total_cmp(&y.0));
+        for (idx, (rat, l0, l1, lp, u, v)) in worst_edges.iter().take(8).enumerate() {
+            let fmt_w = |vi: usize| -> String {
+                jts[vi]
+                    .iter()
+                    .zip(&wts[vi])
+                    .filter(|(_, &w)| w > 0)
+                    .map(|(&b, &w)| format!("{}:{:.2}", built.rig.bones[b as usize].name, f64::from(w) / 255.0))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            eprintln!(
+                "[web_xray #{idx}] ratio={rat:.3} ({l0:.2}->{l1:.2}mm) loop={lp} u=({}) v=({})",
+                fmt_w(*u),
+                fmt_w(*v)
+            );
+        }
+
+        // Thumb IP breadth (matching `diagnostic_anthro.rs::joint_breadth_thumb_ip_mm`).
+        let tb0 = hand_base as u8;
+        let t_bones = [tb0, tb0 + 1, tb0 + 2];
+        let th_dc = &hl.digits[0];
+        let t_ax = unit(sub(th_dc.joints[2], th_dc.joints[1]));
+        let palm_n = unit(cross(hand_ax, across));
+        let tu = unit(cross(t_ax, palm_n));
+        let (mut t_lo, mut t_hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (vi, &p32) in pos.iter().enumerate() {
+            if wsum(vi, &t_bones) < 0.45 {
+                continue;
+            }
+            let d = sub(to3(p32), th_dc.joints[2]);
+            if dot(d, t_ax).abs() > 0.0040 {
+                continue;
+            }
+            let u = dot(d, tu);
+            t_lo = t_lo.min(u);
+            t_hi = t_hi.max(u);
+        }
+        let thumb_ip_mm = (t_hi - t_lo) * 1000.0;
+        let mean_flare = pip_errs.iter().map(|(_, pip, _, sh)| pip / sh.max(1.0)).sum::<f64>() / pip_errs.len() as f64;
+        eprintln!("[hand_calipers] thumb_ip={thumb_ip_mm:.2} mm, knuckle_over_shaft_ratio={mean_flare:.3} (target 1.12..=1.18)");
+
+        assert!((85.0..=93.0).contains(&hand_breadth_mm), "hand_breadth_mm={hand_breadth_mm:.2} out of 89 +- 4");
+        for (name, pip_mm, want_pip, sh_mm) in pip_errs {
+            assert!(
+                (pip_mm - want_pip).abs() <= 1.2,
+                "{name} PIP breadth {pip_mm:.2} mm deviates from Greiner target {want_pip:.2} mm (> 1.2 mm)"
+            );
+            assert!(pip_mm > sh_mm * 1.04, "{name} PIP ({pip_mm:.2}) should flare over shaft ({sh_mm:.2})");
+        }
+        assert!(
+            (1.12..=1.18).contains(&mean_flare),
+            "knuckle_over_shaft_ratio={mean_flare:.3} outside natural athletic 1.12..=1.18 band"
+        );
+        assert!(
+            (21.5..=23.2).contains(&thumb_ip_mm),
+            "thumb_ip_mm={thumb_ip_mm:.2} outside natural muscular 21.5..=23.2 mm band"
+        );
+        let min_web_ratio = worst_edges.first().map_or(1.0, |e| e.0);
+        assert!(
+            min_web_ratio >= 0.55,
+            "thumb-index web min edge ratio {min_web_ratio:.3} < 0.55 under deep 85.7 deg cup flexion"
+        );
     }
 }

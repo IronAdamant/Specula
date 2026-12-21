@@ -218,6 +218,106 @@ pub const REST_THUMB_PRONATION_DEG: f64 = 28.0;
 /// Gentle relaxed rest-hand flexion cascade (degrees, index -> little, 8–16°) used when
 /// sculpting neutral base hands in [`super::forma`].
 pub const REST_FINGER_CASCADE_DEG: [f64; 4] = [8.0, 10.0, 12.0, 14.0];
+/// Vertex count of each anatomical digit cross-section ring (`extrude_octa_digit` in [`super::forma`]).
+///
+/// Ordered CCW in `(u, v)` where `-v` is palmar/volar, `+v` is dorsal, `-u` is radial, `+u` is ulnar:
+/// - indices `0, 1, 2, 3`: broad flattened fleshy volar pad (`1–2` plateau + `0, 3` pad shoulders),
+/// - edges `3->4` and `7->0`: flat medial/lateral interdigital flank walls,
+/// - indices `4, 5, 6, 7`: arched dorsal bone/extensor-tendon dome (or recessed dorsal nail bed).
+pub const DIGIT_RING_VERTS: usize = 8;
+
+/// Anatomical cross-section profile along an 8-sided sculpted digit loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DigitRingKind {
+    /// Interdigital web / muscular CMC base collar transitioning out of the palm.
+    WebCollar,
+    /// Mid-phalanx shaft: broad flattened fleshy palmar pad, crisp flat flanks, arched dorsal tendon dome.
+    Shaft,
+    /// Tight joint-crease bracket ring proximal to PIP/IP: subtle volar fold tuck with intact dorsal dome.
+    JointCrease,
+    /// Knuckle apex (MCP/PIP/DIP/IP): full Greiner condyle breadth + crisp arched dorsal bony crest.
+    Knuckle,
+    /// Distal nail-fold bed: plump volar pulp + recessed flattened dorsal bed seating the curved nail plate.
+    NailFold,
+    /// Distal fingertip dome: flanks sit slightly proximal while central pad projects to fingertip apex.
+    Fingertip,
+}
+
+/// Returns the 8 normalized `(u, v)` cross-section ring coordinates for `kind` (`-v` palmar, `+v` dorsal).
+///
+/// Every profile keeps corner radii near unit magnitude (`rho ≈ 0.98..1.03`) so the 4-fold
+/// boxiness harmonic `h4` stays near zero (`< 0.015`, true rounded 8-gon cross-section) while
+/// preserving a broad flattened fleshy palmar plateau (`0-1-2-3`), crisp lateral interdigital
+/// flanks (`3-4`, `7-0`), and an arched dorsal bone/extensor-tendon dome (`4-5-6-7`).
+pub const fn digit_ring_profile(kind: DigitRingKind) -> [[f64; 2]; DIGIT_RING_VERTS] {
+    match kind {
+        DigitRingKind::WebCollar => [
+            [-0.93, -0.44],
+            [-0.42, -0.92],
+            [0.42, -0.92],
+            [0.93, -0.44],
+            [0.90, 0.42],
+            [0.36, 0.96],
+            [-0.36, 0.96],
+            [-0.90, 0.42],
+        ],
+        DigitRingKind::Shaft => [
+            [-0.94, -0.46],
+            [-0.44, -0.93],
+            [0.44, -0.93],
+            [0.94, -0.46],
+            [0.88, 0.42],
+            [0.34, 0.97],
+            [-0.34, 0.97],
+            [-0.88, 0.42],
+        ],
+        DigitRingKind::JointCrease => [
+            [-0.94, -0.42],
+            [-0.42, -0.84],
+            [0.42, -0.84],
+            [0.94, -0.42],
+            [0.90, 0.44],
+            [0.32, 1.00],
+            [-0.32, 1.00],
+            [-0.90, 0.44],
+        ],
+        DigitRingKind::Knuckle => [
+            [-0.98, -0.44],
+            [-0.44, -0.90],
+            [0.44, -0.90],
+            [0.98, -0.44],
+            [0.92, 0.42],
+            [0.28, 1.035],
+            [-0.28, 1.035],
+            [-0.92, 0.42],
+        ],
+        DigitRingKind::NailFold => [
+            [-0.94, -0.46],
+            [-0.46, -0.98],
+            [0.46, -0.98],
+            [0.94, -0.46],
+            [0.86, 0.40],
+            [0.44, 0.80],
+            [-0.44, 0.80],
+            [-0.86, 0.40],
+        ],
+        DigitRingKind::Fingertip => [
+            [-0.86, -0.42],
+            [-0.36, -0.80],
+            [0.36, -0.80],
+            [0.86, -0.42],
+            [0.78, 0.34],
+            [0.30, 0.62],
+            [-0.30, 0.62],
+            [-0.78, 0.34],
+        ],
+    }
+}
+
+/// Axial projection share along the distal tip axis for each of the 8 vertices of
+/// [`DigitRingKind::Fingertip`]: lateral flanks (`0, 3, 4, 7`) stay at the distal pad base while
+/// the central volar/dorsal apex (`1, 2, 5, 6`) projects forward to form a smooth rounded fingertip dome.
+pub const DIGIT_TIP_AXIAL_PROJ: [f64; DIGIT_RING_VERTS] = [0.0, 1.0, 1.0, 0.0, 0.0, 0.92, 0.92, 0.0];
 /// The nail along the distal from the DIP, a share of it (section 6, the engine's own).
 const NAIL_AT: f64 = 0.6;
 /// The nail's width, a share of the DIP breadth, and its length, a share of the distal link

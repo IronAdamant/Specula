@@ -380,6 +380,7 @@ fn skinning_bind_pose_is_the_rest_mesh() {
         positions,
         uvs: Vec::new(),
         tangents: Vec::new(),
+        tri_loops: Vec::new(),
     };
     mesh.validate().unwrap();
     let (mut model, mut sk) = (Vec::new(), Vec::new());

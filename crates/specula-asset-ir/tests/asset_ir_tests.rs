@@ -55,6 +55,7 @@ fn unit_cube_mesh() -> MeshData {
         weights,
         uvs,
         tangents,
+        tri_loops: Vec::new(),
     }
 }
 
@@ -568,4 +569,51 @@ fn codec_limits_validate_ir_rejects_non_finite_coords() {
     let mut bad_col = base();
     bad_col.colliders.push(ColliderIR::Capsule { a: [0.0; 3], b: [0.0, 1.0, 0.0], radius: f32::NAN });
     assert_eq!(limits.validate_ir(&bad_col).unwrap_err().code, CodecErrorCode::ValidationFailed);
+}
+
+#[test]
+fn bridge_populates_and_roundtrips_loop_provenance_from_mesh_data() {
+    let (mut model, skel) = sample_model();
+    let tri_count = model.lods[0].triangle_count();
+    model.lods[0].tri_loops = (0..tri_count)
+        .map(|ti| Some(if ti < 6 { "torso.pectoral".to_owned() } else { "torso.abdomen".to_owned() }))
+        .collect();
+
+    let ir = AssetIR::from_specula_model(&model, Some(&skel)).expect("bridge with loops");
+    let prov = ir.provenance.as_ref().expect("provenance populated from tri_loops");
+    assert_eq!(prov.handle_names(), vec!["loop::torso.abdomen", "loop::torso.pectoral"]);
+    assert_eq!(prov.loop_handles().len(), 2);
+    assert_eq!(prov.tri_to_loop_map(tri_count)[0], Some("torso.pectoral"));
+    assert_eq!(prov.tri_to_loop_map(tri_count)[6], Some("torso.abdomen"));
+
+    // Standalone MeshData -> AssetIR bridge also populates provenance identically.
+    let direct_ir = AssetIR::from_mesh_data("direct_cube", &model.lods[0]);
+    assert_eq!(direct_ir.provenance.as_ref().unwrap().content_hash(), prov.content_hash());
+
+    // Round-trip AssetIR -> Model -> AssetIR preserves tri_loops and provenance hash identically.
+    let restored = ir.to_specula_model().expect("to Model");
+    assert_eq!(restored.lods[0].tri_loops, model.lods[0].tri_loops);
+    let ir2 = AssetIR::from_specula_model(&restored, Some(&skel)).expect("re-bridge");
+    assert_eq!(
+        ir2.provenance.as_ref().unwrap().content_hash(),
+        prov.content_hash()
+    );
+
+    // End-to-end live LoopOverrideSet driven from ProvenanceTableIR::vert_to_loop_map.
+    let vmap: Vec<Option<String>> = prov
+        .vert_to_loop_map(ir.geometry.vertex_count())
+        .into_iter()
+        .map(|o| o.map(str::to_owned))
+        .collect();
+    let mut pos = ir.geometry.positions.clone();
+    let overrides = specula_model::homo::loop_control::LoopOverrideSet {
+        adjustments: vec![specula_model::homo::loop_control::LoopAdjustment {
+            loop_prefix: "torso.pectoral".to_owned(),
+            normal_offset_mm: 5.0,
+            ..Default::default()
+        }],
+    };
+    let moved = overrides.apply_to_mesh(&mut pos, &ir.geometry.normals, &vmap, 1.0);
+    assert!(moved > 0);
+    assert_ne!(pos, ir.geometry.positions);
 }

@@ -241,40 +241,42 @@ fn sculpt_face_positions(
                 * above_lid;
             // Subtle frontal eminence break so the forehead reads as structured bone planes.
             let front_plane = gauss2(ax, p[1], 0.022 * s, glab[1] + 0.036 * s, 0.020 * s, 0.015 * s) * front_n;
-            d += (0.0028 * brow_shelf
-                - 0.0024 * socket_roof
-                - 0.0018 * med_socket
-                - 0.0013 * glab_dip
-                + 0.0026 * temp_crest
+            d += (0.0033 * brow_shelf
+                - 0.0026 * socket_roof
+                - 0.0019 * med_socket
+                - 0.0014 * glab_dip
+                + 0.0028 * temp_crest
                 - 0.0062 * temp_hollow
                 + 0.0020 * parietal_boss
-                + 0.0010 * front_plane)
+                + 0.0011 * front_plane)
                 * s
                 * eye_guard;
         }
 
-        // 2. Anatomical upper supratarsal eyelid crease (-1.4 mm at eu + 6.4 mm, matching 7.5 ± 1.5 mm),
-        //    palpable pretarsal lower-lid orbicularis roll (+1.3 mm) blending smoothly into the malar
-        //    cheek, and subtle tear-trough contour (Fix 2: eliminates flat cut-out slit look in clay!).
+        // 2. Sculpted upper supratarsal eyelid crease (-2.0 mm crisp fold at eu + 6.4 mm), subtle
+        //    upper pretarsal shelf (+1.0 mm), palpable pretarsal lower-lid orbicularis margin
+        //    bevel (+1.7 mm), and clean tear-trough separation (sculpted plane-breaks in clay!).
         if p[1] >= cheek[1] - 0.010 * s && p[1] <= brow_pk[1] + 0.004 * s && p[2] > eo[2] - 0.025 * s {
             let tx_eye = ((ax - ei[0]) / (eo[0] - ei[0]).max(0.015 * s)).clamp(0.0, 1.0);
             let arch_eye = (4.0 * tx_eye * (1.0 - tx_eye)).max(0.0).sqrt();
             let eye_x_env = smoothstep_f64(ei[0] - 0.003 * s, ei[0] + 0.004 * s, ax)
                 * (1.0 - smoothstep_f64(eo[0] - 0.004 * s, eo[0] + 0.006 * s, ax));
             let crease_y = eu[1] + (0.0056 + 0.0014 * arch_eye) * s;
-            let crease_recess = gauss(p[1], crease_y, 0.0022 * s) * eye_x_env * front_n;
-            let lo_roll_y = el[1] - (0.0024 + 0.0005 * arch_eye) * s;
-            let lo_roll = gauss(p[1], lo_roll_y, 0.0024 * s) * eye_x_env * front_n;
-            let trough_y = el[1] - 0.0076 * s - 0.0022 * s * smoothstep_f64(ei[0], eo[0], ax);
-            let trough = gauss2(ax, p[1], eye_c[0], trough_y, eye_rx * 1.05, 0.0052 * s) * front_n;
-            d += (-0.0014 * crease_recess + 0.0013 * lo_roll - 0.0008 * trough) * s * eye_guard;
+            let crease_recess = gauss(p[1], crease_y, 0.0017 * s) * eye_x_env * front_n;
+            let up_tarsal_y = eu[1] + (0.0024 + 0.0007 * arch_eye) * s;
+            let up_tarsal = gauss(p[1], up_tarsal_y, 0.0016 * s) * eye_x_env * front_n;
+            let lo_roll_y = el[1] - (0.0023 + 0.0005 * arch_eye) * s;
+            let lo_roll = gauss(p[1], lo_roll_y, 0.0018 * s) * eye_x_env * front_n;
+            let trough_y = el[1] - 0.0074 * s - 0.0022 * s * smoothstep_f64(ei[0], eo[0], ax);
+            let trough = gauss2(ax, p[1], eye_c[0], trough_y, eye_rx * 1.05, 0.0046 * s) * front_n;
+            d += (-0.0020 * crease_recess + 0.0010 * up_tarsal + 0.0017 * lo_roll - 0.0010 * trough) * s * eye_guard;
         }
 
-        // 3. Smooth youthful 20yo malar cheek fullness (+2.2 mm broad), gentle athletic submalar
-        //    taper (-1.1 mm wide, never gaunt/pinched!), crisp masculine mandibular angle & masseter.
+        // 3. Sculpted youthful 20yo malar cheek plane (+2.6 mm), subtle athletic submalar taper
+        //    (-1.2 mm wide, never gaunt/pinched!), crisp masculine mandibular angle & masseter.
         if p[1] >= gon[1] - 0.025 * s && p[1] <= eo[1] + 0.010 * s {
-            let malar = gauss2(ax, p[1], cheek[0] + 0.004 * s, cheek[1] + 0.001 * s, 0.025 * s, 0.016 * s);
-            let arch = gauss2(ax, p[1], zygo[0], zygo[1], 0.016 * s, 0.013 * s)
+            let malar = gauss2(ax, p[1], cheek[0] + 0.004 * s, cheek[1] + 0.001 * s, 0.023 * s, 0.013 * s);
+            let arch = gauss2(ax, p[1], zygo[0], zygo[1], 0.015 * s, 0.012 * s)
                 * smoothstep_f64(gon[2] - 0.005 * s, cheek[2], p[2]);
             let buccal_y = stom[1] + 0.40 * (cheek[1] - stom[1]);
             let buccal_x = 0.56 * cheek[0] + 0.44 * gon[0];
@@ -286,7 +288,7 @@ fn sculpt_face_positions(
                 * gauss(p[2], gon[2] + 0.024 * s, 0.019 * s);
             let sub_gon_tuck = gauss2(ax, p[1], gon[0] - 0.008 * s, gon[1] - 0.010 * s, 0.018 * s, 0.012 * s)
                 * gauss(p[2], gon[2] + 0.002 * s, 0.018 * s);
-            d += (0.0022 * malar + 0.0018 * arch - 0.0011 * buccal + 0.0028 * jaw_corner + 0.0024 * masseter - 0.0030 * sub_gon_tuck) * s * eye_guard;
+            d += (0.0026 * malar + 0.0020 * arch - 0.0012 * buccal + 0.0030 * jaw_corner + 0.0025 * masseter - 0.0030 * sub_gon_tuck) * s * eye_guard;
         }
 
         // 4. Sculpted 16 mm nasal dorsum bevel (+2.0 mm), flat lateral nasal walls (-2.2 mm),
@@ -310,20 +312,29 @@ fn sculpt_face_positions(
             let chin_mid = gauss2(ax, p[1], 0.0, pog[1] + 0.001 * s, 0.019 * s, 0.0115 * s) * front_n;
             let chin_pad = gauss2(ax, p[1], 0.012 * s, pog[1] + 0.002 * s, 0.015 * s, 0.0100 * s) * front_n;
             let mento = gauss2(ax, p[1], 0.0, sublab[1], 0.020 * s, 0.0052 * s) * front_n;
-            let py = smoothstep_f64(ul[1] + 0.001 * s, ul[1] + 0.004 * s, p[1])
+            let py = smoothstep_f64(ul[1] + 0.0005 * s, ul[1] + 0.0035 * s, p[1])
                 * (1.0 - smoothstep_f64(sub[1] - 0.003 * s, sub[1], p[1]));
-            let phil_col = gauss(ax, 0.0055 * s, 0.0022 * s) * py * front_n;
-            let phil_dip = gauss(ax, 0.0, 0.0028 * s) * py * front_n;
-            d += (0.0044 * chin_mid + 0.0028 * chin_pad - 0.0014 * mento + 0.0010 * phil_col - 0.0011 * phil_dip) * s * mouth_guard;
+            let phil_col = gauss(ax, 0.0052 * s, 0.0017 * s) * py * front_n;
+            let phil_dip = gauss(ax, 0.0, 0.0022 * s) * py * front_n;
+            d += (0.0044 * chin_mid + 0.0028 * chin_pad - 0.0016 * mento + 0.0015 * phil_col - 0.0016 * phil_dip) * s * mouth_guard;
 
-            // Subtle 3D vermilion volume (Cupid's bow upper lip ridge + paired lower-lip cushions)
-            // strictly outside the pinned stomion closure line so clay lips never look like a flat slit.
+            // Sculpted 3D vermilion volume + crisp anatomical white roll along the Cupid's bow
+            // upper border & lower vermilion edge, strictly outside the pinned stomion closure seam.
             let lip_x_env = 1.0 - smoothstep_f64(mc[0] * 0.72, mc[0] * 0.96, ax);
-            let up_bow_peak = gauss2(ax, p[1], 0.0045 * s, 0.5 * (stom[1] + ul[1]) + 0.0012 * s, 0.0052 * s, 0.0026 * s) * front_n;
-            let up_tubercle = gauss2(ax, p[1], 0.0, stom[1] + 0.0038 * s, 0.0045 * s, 0.0024 * s) * front_n;
-            let lo_cushion = gauss2(ax, p[1], 0.0072 * s, stom[1] - 0.0052 * s, 0.0080 * s, 0.0034 * s) * front_n;
-            let lo_mid_dip = gauss2(ax, p[1], 0.0, stom[1] - 0.0048 * s, 0.0032 * s, 0.0028 * s) * front_n;
-            d += (0.0009 * up_bow_peak + 0.0008 * up_tubercle + 0.0013 * lo_cushion - 0.0003 * lo_mid_dip)
+            let bow_t = (ax / (mc[0] * 0.85).max(0.010 * s)).clamp(0.0, 1.0);
+            let bow_y = ul[1] - 0.0014 * s * bow_t * bow_t
+                + 0.0009 * s * gauss(ax, 0.0048 * s, 0.0032 * s)
+                - 0.0007 * s * gauss(ax, 0.0, 0.0024 * s);
+            let white_roll_up = gauss(p[1], bow_y, 0.0015 * s) * front_n;
+            let white_roll_trough = gauss(p[1], bow_y + 0.0024 * s, 0.0015 * s) * front_n;
+            let lo_border_y = stom[1] - (stom[1] - sublab[1]).max(0.012 * s) * 0.56 + 0.0018 * s * bow_t * bow_t;
+            let white_roll_lo = gauss(p[1], lo_border_y, 0.0017 * s) * front_n;
+            let up_bow_peak = gauss2(ax, p[1], 0.0045 * s, 0.5 * (stom[1] + ul[1]) + 0.0010 * s, 0.0050 * s, 0.0024 * s) * front_n;
+            let up_tubercle = gauss2(ax, p[1], 0.0, stom[1] + 0.0036 * s, 0.0042 * s, 0.0022 * s) * front_n;
+            let lo_cushion = gauss2(ax, p[1], 0.0072 * s, stom[1] - 0.0050 * s, 0.0078 * s, 0.0030 * s) * front_n;
+            let lo_mid_dip = gauss2(ax, p[1], 0.0, stom[1] - 0.0046 * s, 0.0030 * s, 0.0026 * s) * front_n;
+            d += (0.0011 * white_roll_up - 0.0005 * white_roll_trough + 0.0009 * white_roll_lo
+                + 0.0010 * up_bow_peak + 0.0009 * up_tubercle + 0.0015 * lo_cushion - 0.0004 * lo_mid_dip)
                 * s
                 * lip_x_env
                 * stom_seam_guard;

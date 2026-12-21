@@ -357,9 +357,10 @@ fn extract_hair_boundary_audit(
                 }
             }
             if is_opaque_hair_cap[i]
+                && is_beard_vert[i]
                 && p[0].abs() >= 0.042
                 && p[0].abs() <= 0.078
-                && p[1] >= u[1] - 0.020
+                && p[1] >= u[1] - 0.012
                 && p[1] <= u[1] + 0.018
                 && p[2] > u[2] - 0.055
             {

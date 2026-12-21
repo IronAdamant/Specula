@@ -99,8 +99,8 @@ impl CropProfile {
                 // M-shaped: classic youthful male widow's peak with sculpted temples (never balding).
                 (1u8, r.range(4.2, 6.8), r.range(2.2, 3.8))
             } else {
-                // Round: soft lush arched youthful hairline with fuller forward locks.
-                (2u8, r.range(0.5, 1.6), r.range(-1.8, -0.6))
+                // Round: soft lush arched youthful hairline with higher organic arch.
+                (2u8, r.range(0.5, 1.6), r.range(-2.6, -1.2))
             }
         } else if u_hl < 0.459 {
             (0u8, r.range(2.6, 4.6), r.range(-0.4, 0.6))
@@ -109,9 +109,14 @@ impl CropProfile {
         } else {
             (2u8, r.range(1.4, 3.0), r.range(-1.4, -0.3))
         };
-        // Youthful 20yo mid-frontal hairline in the sourced 66 ± 12 mm glabella-to-hairline band
-        // (Sheets 09/10/20: higher natural forehead opening with distinct Linear/M/Round variation).
-        let frontal_lift_deg = if use_cards { -r.range(14.5, 20.0) } else { -r.range(7.4, 9.6) };
+        // Youthful 20yo mid-frontal hairline in the sourced 52–64 mm glabella-to-hairline band
+        // (Sheets 09/10/20: higher natural forehead opening across Linear/M-shaped/Round styles).
+        let base_frontal_lift = if use_cards { -r.range(14.5, 20.0) } else { -r.range(7.4, 9.6) };
+        let frontal_lift_deg = if use_cards && hairline_kind == 2 {
+            base_frontal_lift - 2.4
+        } else {
+            base_frontal_lift
+        };
         // Natural temple asymmetry (left vs right ~1.2..5.5 mm, strictly inside 0..8 mm estimate).
         let asym_sign = if r.next_f64() < 0.5 { 1.0 } else { -1.0 };
         let temple_asym_deg = asym_sign * r.range(0.9, 2.2);
@@ -136,12 +141,13 @@ impl CropProfile {
         let clump_count = r.range(14.0, 24.0);
         let clump_var = r.range(0.32, 0.62);
         // Distinct per-style forehead fringe length: crisp feathered roots for Linear & M-shaped
-        // hairlines (revealing true 54–66 mm forehead height) vs textured swept fringe for Round.
+        // hairlines and balanced organic feathered tips for Round so every seed stays cleanly
+        // inside the natural 52–64 mm male hairline height band.
         let fringe_extend_m = if use_cards {
             match hairline_kind {
                 0 => r.range(0.0022, 0.0046),
                 1 => r.range(0.0026, 0.0056),
-                _ => r.range(0.0085, 0.0145),
+                _ => r.range(0.0032, 0.0068),
             }
         } else {
             0.0
@@ -223,7 +229,7 @@ fn hairline(ha: &HumanAnchors, ph: f64, drop: f64, phase: f64, crop: bool, prof:
             let asym_recess = side_sign * prof.temple_asym_deg * bump((x - 0.68) / 0.34);
             let base_front = th_f + prof.frontal_lift_deg - prof.cap_recess_deg;
             let corner_recess = prof.recess_deg * bump((x - 0.64) / 0.32);
-            let round_arch = if prof.hairline_kind == 2 { 2.2 * x * x } else { 0.0 };
+            let round_arch = if prof.hairline_kind == 2 { 1.4 * x * x } else { 0.0 };
             base_front
                 + (th_t - base_front) * smoothstep(0.74, 1.0, x)
                 - corner_recess
@@ -910,8 +916,9 @@ fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f
             } else {
                 0.0
             };
-            // How thick the shell stands here (see `shell`), thinning smoothly to the hairline.
-            let local_taper = if is_crop && u[2] > 0.20 { taper * 1.95 } else { taper };
+            // How thick the shell stands here (see `shell`), thinning smoothly to the hairline
+            // without sinking below post-subdivision forehead/temple skin (`local_taper = 1.35×`).
+            let local_taper = if is_crop && u[2] > 0.20 { taper * 1.35 } else { taper };
             let full = thick * shell(u) - dip + curl_bump + crop_clump;
             co.push(ha.scalp_point(u, tapered(full, edge, dist, local_taper)));
             ci.push(ha.scalp_point(u, inner_off));
@@ -1927,9 +1934,14 @@ pub(super) fn build(
     // On a crop with cards enabled, size the opaque `PART_CAP` dome (~4.5 mm root-occlusion liner)
     // so zero pale scalp pokes through at the crown whorl or temples, while 250+ multi-tiered
     // individualised 3D lock cards sit above it to form the outer textured silhouette & hairline!
-    let crop_shell_scale = if crop && use_cards { 0.48 } else { 1.0 };
+    let crop_shell_scale = if crop && use_cards { 0.56 } else { 1.0 };
     let crown_loft = (if crop && use_cards { 0.28 } else if crop { 0.30 } else { 0.0 }) + if stylised { 0.08 } else { 0.0 };
-    let dome = dome(ha, &wh, dj, di, thick_dome_eff * crop_shell_scale, edge_thick_eff * crop_shell_scale, taper, drop, head, part.map(|a| Part::of(ha, &wh, a, drop)), crown_loft, (curl_str, curl_diam), curtain.as_ref(), if lod == 0 { 0.0005 } else { 0.0005 + dome_sag });
+    let dome_edge = if crop && use_cards {
+        (edge_thick_eff * crop_shell_scale).max(0.0016 * ha.face_scale)
+    } else {
+        edge_thick_eff * crop_shell_scale
+    };
+    let dome = dome(ha, &wh, dj, di, thick_dome_eff * crop_shell_scale, dome_edge, taper, drop, head, part.map(|a| Part::of(ha, &wh, a, drop)), crown_loft, (curl_str, curl_diam), curtain.as_ref(), if lod == 0 { 0.0005 } else { 0.0005 + dome_sag });
     dome.emit(b, base_col, inner_col);
     if let Some(c) = curtain.as_ref() {
         c.emit(b, base_col, inner_col);
@@ -2039,6 +2051,11 @@ pub(super) fn build(
             };
             let w_var = 1.0 + crop_prof.clump_var * rng.range(-0.48, 0.52);
             let brow_mid = 1.0 - smoothstep(0.30, 0.50, (frac - 0.5).abs());
+            // Organic multi-tuft modulation breaks up any straight horizontal hairline edge
+            // while keeping frontal fringe card extensions bounded in the natural 52–64 mm band.
+            let (tuft_w1, _) = dmath::sin_cos_deg(frac * 360.0 * 3.5 + crop_prof.phase);
+            let (tuft_w2, _) = dmath::sin_cos_deg(frac * 360.0 * 7.0 + 1.9 * crop_prof.phase);
+            let tuft_mod = (1.0 + 0.14 * tuft_w1 + 0.08 * tuft_w2).clamp(0.76, 1.20);
             let roll = rng.range(-20.0, 20.0);
             let look = if is_fringe {
                 LockLook {
@@ -2049,7 +2066,7 @@ pub(super) fn build(
                     ),
                     arch_m: 0.0018 * s * loft_m * brow_mid,
                     roll_deg: roll,
-                    extend: crop_prof.fringe_extend_m * s * (0.35 + 0.65 * brow_mid) * rng.range(0.68, 1.32),
+                    extend: crop_prof.fringe_extend_m * s * (0.35 + 0.65 * brow_mid) * tuft_mod * rng.range(0.62, 1.24),
                     fade: (0.24, 0.56),
                 }
             } else {
@@ -2058,7 +2075,7 @@ pub(super) fn build(
                     lift: (0.0006 * s, 0.0014 * s),
                     arch_m: 0.0007 * s,
                     roll_deg: roll * 0.6,
-                    extend: rng.range(0.0018, 0.0042) * s * (0.45 + 0.55 * brow_mid),
+                    extend: rng.range(0.0016, 0.0040) * s * (0.45 + 0.55 * brow_mid) * tuft_mod,
                     fade: (0.32, 0.62),
                 }
             };

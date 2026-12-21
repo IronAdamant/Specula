@@ -314,10 +314,11 @@ pub fn preset_au(name: &str) -> Option<AuState> {
             s.neck_deg = [0.0, 2.5, 2.0];
         }
         "contempt" => {
-            // CK+ Lucey 2010 Table 2 & Sheet 11 Sneer: unilateral AU14 + strong unilateral AU10
-            // (+7 mm upper lip lift) + ipsilateral AU7 eye squint + cool half-lid AU41.
-            s.set_lr(Au::Au14, 0.92, 0.06);
-            s.set_lr(Au::Au10, 0.82, 0.0);
+            // CK+ Lucey 2010 Table 2 & Sheet 11 Sneer: clean unilateral AU14 dimpler + AU10
+            // upper-lip sneer + gentle ipsilateral AU12 lift (keeps mouth corner clear of canine).
+            s.set_lr(Au::Au14, 0.72, 0.06);
+            s.set_lr(Au::Au10, 0.56, 0.0);
+            s.set_lr(Au::Au12, 0.22, 0.0);
             s.set_lr(Au::Au7, 0.42, 0.12);
             s.set(Au::Au41, 0.28);
             s.head_deg = [-2.5, -4.0, -2.0];

@@ -624,6 +624,7 @@ pub mod caput;
 pub mod facies;
 pub mod forma;
 pub mod junctura;
+pub mod loop_control;
 pub mod manus;
 pub mod pes;
 pub mod plan_data;

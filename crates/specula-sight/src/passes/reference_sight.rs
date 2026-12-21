@@ -175,28 +175,60 @@ fn extract_normalized(frame: RealtimeFrame<'_>) -> NormSubject {
         [frame.rgba[o] as f32, frame.rgba[o + 1] as f32, frame.rgba[o + 2] as f32]
     };
     // Dual-tone & gradient-safe foreground segmentation via 4-edge border flood-fill:
-    // compares each border-connected pixel against its row's left/right border colors and the
-    // nearest top/bottom border color so dark-wall + brown-floor studios AND white-paper artist
-    // sheets segment cleanly without classifying the entire frame as foreground!
+    // uses the top corners (`(0,0)`, `(w-1,0)`) and uniform left/right studio margin rows as
+    // background references — NEVER sampling `(w/2, 0)` or `(w/2, h-1)` which can hit the
+    // centered subject's head or chest in tight portraits (especially neutral-grey clay!).
     let mut is_bg = vec![false; w * h];
     let mut queue: Vec<(usize, usize)> = Vec::with_capacity(2 * (w + h));
+    let row_l: Vec<[f32; 3]> = (0..h).map(|y| rgb(0, y)).collect();
+    let row_r: Vec<[f32; 3]> = (0..h).map(|y| rgb(w - 1, y)).collect();
+    let tl_c = rgb(0, 0);
+    let tr_c = rgb(w - 1, 0);
+    let l1 = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs();
+    // A row's left/right border is studio background when both margins agree (wall, floor, or
+    // white paper) OR when a margin matches the top-sky corner (handles asymmetric silhouettes).
+    let row_l_bg: Vec<bool> = (0..h)
+        .map(|y| l1(row_l[y], row_r[y]) < 24.0 || l1(row_l[y], tl_c).min(l1(row_l[y], tr_c)) < 28.0)
+        .collect();
+    let row_r_bg: Vec<bool> = (0..h)
+        .map(|y| l1(row_l[y], row_r[y]) < 24.0 || l1(row_r[y], tl_c).min(l1(row_r[y], tr_c)) < 28.0)
+        .collect();
+    let bot_bg_ref: Option<[f32; 3]> = (0..h).rev().find_map(|y| {
+        if l1(row_l[y], row_r[y]) < 24.0 {
+            Some([
+                0.5 * (row_l[y][0] + row_r[y][0]),
+                0.5 * (row_l[y][1] + row_r[y][1]),
+                0.5 * (row_l[y][2] + row_r[y][2]),
+            ])
+        } else {
+            None
+        }
+    });
     for x in 0..w {
-        for y in [0, h - 1] {
-            let i = y * w + x;
-            if !is_bg[i] { is_bg[i] = true; queue.push((x, y)); }
+        let tc = rgb(x, 0);
+        if l1(tc, tl_c).min(l1(tc, tr_c)) < 28.0 {
+            is_bg[x] = true;
+            queue.push((x, 0));
+        }
+        if let Some(bc) = bot_bg_ref {
+            let p = rgb(x, h - 1);
+            if l1(p, bc) < 28.0 {
+                let i = (h - 1) * w + x;
+                is_bg[i] = true;
+                queue.push((x, h - 1));
+            }
         }
     }
     for y in 1..(h - 1) {
-        for x in [0, w - 1] {
-            let i = y * w + x;
-            if !is_bg[i] { is_bg[i] = true; queue.push((x, y)); }
+        if row_l_bg[y] {
+            let i = y * w;
+            if !is_bg[i] { is_bg[i] = true; queue.push((0, y)); }
+        }
+        if row_r_bg[y] {
+            let i = y * w + (w - 1);
+            if !is_bg[i] { is_bg[i] = true; queue.push((w - 1, y)); }
         }
     }
-    let row_l: Vec<[f32; 3]> = (0..h).map(|y| rgb(0, y)).collect();
-    let row_r: Vec<[f32; 3]> = (0..h).map(|y| rgb(w - 1, y)).collect();
-    let top_c = rgb(w / 2, 0);
-    let bot_c = rgb(w / 2, h - 1);
-    let l1 = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs();
     let mut head = 0usize;
     while head < queue.len() {
         let (cx, cy) = queue[head];
@@ -213,7 +245,10 @@ fn extract_normalized(frame: RealtimeFrame<'_>) -> NormSubject {
             let ni = ny * w + nx;
             if is_bg[ni] { continue; }
             let nc = rgb(nx, ny);
-            let near_border = l1(nc, row_l[ny]).min(l1(nc, row_r[ny])).min(l1(nc, top_c)).min(l1(nc, bot_c));
+            let mut near_border = l1(nc, tl_c).min(l1(nc, tr_c));
+            if row_l_bg[ny] { near_border = near_border.min(l1(nc, row_l[ny])); }
+            if row_r_bg[ny] { near_border = near_border.min(l1(nc, row_r[ny])); }
+            if let Some(bc) = bot_bg_ref { near_border = near_border.min(l1(nc, bc)); }
             if near_border < 28.0 && l1(nc, cc) < 24.0 {
                 is_bg[ni] = true;
                 queue.push((nx, ny));

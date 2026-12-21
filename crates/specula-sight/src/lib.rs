@@ -24,13 +24,27 @@ pub use passes::contour_sight::{evaluate_contours, ContourReport};
 pub use passes::diagnostic_board::{render_diagnostic_board, DiagnosticOptions, RealtimeFrame};
 pub use passes::diagnostic_caliper::{CaliperEntry, CaliperReport, HeatmapField};
 pub use passes::diagnostic_slice::{SliceData, SliceLayer, SlicePlane, SliceSegment};
+pub use passes::elastic_audit::{
+    audit_facial_elasticity, ElasticAuditReport, RegionElasticStats, StrainHotspot,
+};
+pub use passes::feature_audit::{audit_features_3d_and_pixels, FeatureContinuityReport};
+pub use passes::hand_audit::{
+    audit_hand_grip, CylinderHandle, DigitFlexionMetrics, HandAuditReport,
+};
+pub use passes::loop_overlay::{render_loop_overlay, LoopOverlayOptions, LoopOverlaySummary};
 pub use passes::optical_audit::{
     audit_portrait_frame, audit_projected_portrait, audit_realtime_frame, check_camera_visibility,
     OpticalAuditReport,
 };
+pub use passes::photometric_audit::{
+    audit_skin_photometry, PhotometricAuditReport, ZoneColorStats,
+};
 pub use passes::reference_sight::{compare_against_reference, ReferenceCompareReport};
 pub use passes::regression_diff::{
     default_human_rules, diff_calipers, MetricRule, RegressionAlert, RegressionReport,
+};
+pub use passes::retopo_diff::{
+    diff_retopo_surface, PoleZoneFinding, RegionSurfaceDelta, RetopoDiffReport,
 };
 pub use passes::seam_audit::{audit_character_seams, audit_part_pair, SeamPairReport};
 pub use passes::semantic_optical::{
