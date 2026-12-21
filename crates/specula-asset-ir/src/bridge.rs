@@ -22,8 +22,8 @@ use specula_model::{
 
 use crate::ir::{
     canon_f32, canon_quat, AlphaModeIR, AssetIR, ColliderIR, CoordinateSystem, GeometryIR, JointIR,
-    MaterialSlotIR, MetaValue, SkeletonIR, SkinWeightsIR, SocketIR, SubmeshIR, TextureColorSpace,
-    TextureIR, TextureSemantic, ASSET_IR_VERSION,
+    MaterialSlotIR, MetaValue, MorphDeltaIR, MorphTargetIR, SkeletonIR, SkinWeightsIR, SocketIR,
+    SubmeshIR, TextureColorSpace, TextureIR, TextureSemantic, ASSET_IR_VERSION,
 };
 
 /// Error returned when converting between `specula_model` / `specula_anim` types and [`AssetIR`].
@@ -674,6 +674,21 @@ impl AssetIR {
             }
         });
 
+        let morph_targets: Vec<MorphTargetIR> = model
+            .extras
+            .morphs
+            .iter()
+            .map(|m| MorphTargetIR {
+                name: m.name.clone(),
+                deltas: m
+                    .deltas
+                    .iter()
+                    .map(|d| MorphDeltaIR { vert: d.vert, dpos: d.dpos, dnrm: d.dnrm })
+                    .collect(),
+                default_weight: 0.0,
+            })
+            .collect();
+
         let mut ir = AssetIR {
             version: ASSET_IR_VERSION,
             id: model.name.clone(),
@@ -681,6 +696,7 @@ impl AssetIR {
             geometry,
             lods,
             lod_ratios: model.lod_ratios.clone(),
+            morph_targets,
             skeleton: skel_ir,
             sockets,
             materials,
@@ -712,6 +728,7 @@ impl AssetIR {
             geometry,
             lods: Vec::new(),
             lod_ratios: vec![1.0],
+            morph_targets: Vec::new(),
             skeleton: None,
             sockets: Vec::new(),
             materials,
@@ -824,7 +841,23 @@ impl AssetIR {
             }
         };
 
-        let mut extras = ModelExtras { landmarks, ..ModelExtras::default() };
+        let morphs: Vec<specula_model::morph::MorphTarget> = self
+            .morph_targets
+            .iter()
+            .map(|mt| specula_model::morph::MorphTarget {
+                name: mt.name.clone(),
+                deltas: mt
+                    .deltas
+                    .iter()
+                    .map(|d| specula_model::morph::MorphDelta {
+                        vert: d.vert,
+                        dpos: d.dpos,
+                        dnrm: d.dnrm,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let mut extras = ModelExtras { landmarks, morphs, ..ModelExtras::default() };
         if let Some(MetaValue::Array(records)) = self.metadata.get("specula.texture_sets") {
             for rec in records {
                 if let MetaValue::Map(map) = rec {
@@ -928,4 +961,101 @@ fn rebuild_texture_set(
             work,
         },
     ))
+}
+
+#[cfg(test)]
+mod morph_bridge_tests {
+    use super::*;
+    use crate::codec::{CodecErrorCode, CodecLimits};
+    use specula_model::morph::{MorphDelta, MorphTarget};
+
+    #[test]
+    fn morph_target_ir_canonicalizes_hashes_validates_and_bridges_losslessly() {
+        let mesh = MeshData {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 4],
+            colors: vec![[200, 180, 160, 255]; 4],
+            indices: vec![0, 1, 2, 1, 3, 2],
+            parts: vec![Part { material: "skin".into(), first_index: 0, index_count: 6, zone_bit: None }],
+            ..MeshData::default()
+        };
+        let extras = ModelExtras {
+            morphs: vec![
+                MorphTarget {
+                    name: "mouthSmileL".into(),
+                    deltas: vec![
+                        MorphDelta { vert: 3, dpos: [0.004, 0.006, 0.002], dnrm: [0.02, 0.03, -0.01] },
+                        MorphDelta { vert: 1, dpos: [0.002, 0.003, -0.0], dnrm: [-0.0, 0.01, 0.0] },
+                    ],
+                },
+                MorphTarget {
+                    name: "eyeBlinkL".into(),
+                    deltas: vec![MorphDelta { vert: 2, dpos: [0.0, -0.008, 0.001], dnrm: [0.0, -0.05, 0.02] }],
+                },
+            ],
+            ..ModelExtras::default()
+        };
+        let model = Model {
+            name: "face_morph_unit".into(),
+            bounds: mesh.bounds(),
+            open_edges: mesh.open_edge_count(),
+            lods: vec![mesh],
+            lod_ratios: vec![1.0],
+            collider: Collider::None,
+            materials: vec![(
+                "skin".into(),
+                MaterialPreset {
+                    kind: MaterialKind::Standard,
+                    color: [0.8, 0.7, 0.6, 1.0],
+                    roughness: 0.55,
+                    metallic: 0.0,
+                    emissive: 0.0,
+                    specular: 0.25,
+                    opacity: 1.0,
+                },
+            )],
+            hash: 0,
+            params: Vec::new(),
+            seed: 1,
+            budget: (None, None),
+            notes: Vec::new(),
+            rig: None,
+            extras,
+            wind: None,
+        };
+
+        let ir = AssetIR::from_specula_model(&model, None).expect("model -> IR");
+        assert_eq!(ir.morph_targets.len(), 2);
+        assert_eq!(ir.morph_targets[0].name, "mouthSmileL");
+        assert_eq!(ir.morph_targets[0].default_weight, 0.0);
+        // Canonicalization sorts deltas ascending by vertex index and normalizes -0.0 -> +0.0.
+        assert_eq!(ir.morph_targets[0].deltas.iter().map(|d| d.vert).collect::<Vec<_>>(), vec![1, 3]);
+        assert_eq!(ir.morph_targets[0].deltas[0].dpos[2].to_bits(), 0.0f32.to_bits());
+        assert_eq!(ir.morph_targets[1].name, "eyeBlinkL");
+        assert_eq!(ir.morph_targets[1].deltas.len(), 1);
+
+        // Content hash changes when a morph delta or default weight changes.
+        let mut ir_mod = ir.clone();
+        ir_mod.morph_targets[0].default_weight = 0.25;
+        assert_ne!(ir.content_hash(), ir_mod.content_hash());
+
+        // Round-trip IR -> Model preserves morphs losslessly.
+        let restored = ir.to_specula_model().expect("IR -> model");
+        assert_eq!(restored.extras.morphs.len(), 2);
+        assert_eq!(restored.extras.morphs[0].name, "mouthSmileL");
+        assert_eq!(restored.extras.morphs[0].deltas.len(), 2);
+        assert_eq!(restored.extras.morphs[0].deltas[1].dpos, [0.004, 0.006, 0.002]);
+        assert_eq!(restored.extras.morphs[0].deltas[1].dnrm, [0.02, 0.03, -0.01]);
+        assert_eq!(restored.extras.morphs[1].name, "eyeBlinkL");
+
+        // CodecLimits::validate_ir rejects out-of-range vertex indices and non-finite weights/deltas.
+        let limits = CodecLimits::default();
+        limits.validate_ir(&ir).expect("valid morph IR passes");
+        let mut oob = ir.clone();
+        oob.morph_targets[0].deltas[0].vert = 99;
+        assert_eq!(limits.validate_ir(&oob).unwrap_err().code, CodecErrorCode::ValidationFailed);
+        let mut nan_w = ir.clone();
+        nan_w.morph_targets[0].default_weight = f32::NAN;
+        assert_eq!(limits.validate_ir(&nan_w).unwrap_err().code, CodecErrorCode::ValidationFailed);
+    }
 }

@@ -23,7 +23,7 @@ mod elastic_face;
 mod face;
 pub(crate) mod facs_morphs;
 mod muscle;
-pub(super) use back::apply_back_detail_shape;
+pub(super) use back::{apply_back_detail_shape, apply_torso_detail_shape};
 pub(super) use face::{apply_face_sculpture, apply_face_sculpture_shape};
 pub(super) use muscle::apply_muscle;
 

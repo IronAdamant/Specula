@@ -11,8 +11,9 @@ use crate::format::{BackendKind, ShaderTarget};
 use crate::frame_plan::{BackgroundFault, ContentHint, PipelineVariants, Readbacks};
 use crate::{
     AdapterInfo, CpuTiming, CustomShaderKind, Environment, FlashGrid, FrameDesc, FramePath, FrameStats, GiQuality,
-    GpuError, GpuOptions, GraphInfo, IdCounts, IdImage, MemoryStats, MeshId, MeshStreams, Reflection, TargetId,
-    TextureFormat, TextureId, TextureSampler, UploadStats, ValidationMessage, Vertex,
+    GpuError, GpuOptions, GraphInfo, IdCounts, IdImage, MemoryStats, MeshId, MeshStreams, MorphDeltaInput,
+    MorphSourceId, Reflection, TargetId, TextureFormat, TextureId, TextureSampler, UploadStats, ValidationMessage,
+    Vertex,
 };
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -36,6 +37,19 @@ pub(crate) trait RenderBackend {
     // Meshes
     fn upload_mesh(&mut self, vertices: &[Vertex], indices: &[u32], streams: &MeshStreams) -> Result<MeshId, GpuError>;
     fn destroy_mesh(&mut self, mesh: MeshId);
+
+    // GPU blendshapes
+    fn upload_morph_source(
+        &mut self,
+        base: &[Vertex],
+        indices: &[u32],
+        streams: &MeshStreams<'_>,
+        deltas_per_vert: &[&[MorphDeltaInput]],
+    ) -> Result<MorphSourceId, GpuError>;
+    fn alloc_morphed_mesh(&mut self, src: MorphSourceId) -> Result<MeshId, GpuError>;
+    fn dispatch_morph(&mut self, src: MorphSourceId, dst: MeshId, weights: &[f32]) -> Result<(), GpuError>;
+    fn retire_morph_source(&mut self, src: MorphSourceId);
+    fn read_morphed_vertices(&mut self, mesh: MeshId) -> Result<Vec<Vertex>, GpuError>;
 
     // Streaming uploads & deferred retirements
     fn queue_mesh(&mut self, vertices: &[Vertex], indices: &[u32], streams: &MeshStreams) -> Result<MeshId, GpuError>;

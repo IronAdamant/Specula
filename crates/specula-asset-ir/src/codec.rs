@@ -132,6 +132,29 @@ impl CodecLimits {
                 "non-finite LOD ratio",
             ));
         }
+        let lod0_verts = asset.geometry.vertex_count();
+        for (ti, mt) in asset.morph_targets.iter().enumerate() {
+            if !mt.default_weight.is_finite() {
+                return Err(CodecError::validation_failed(
+                    format!("morph_targets[{ti}].default_weight"),
+                    "non-finite morph target default_weight",
+                ));
+            }
+            for (di, d) in mt.deltas.iter().enumerate() {
+                if (d.vert as usize) >= lod0_verts {
+                    return Err(CodecError::validation_failed(
+                        format!("morph_targets[{ti}].deltas[{di}].vert"),
+                        format!("morph delta vertex {} out of bounds ({lod0_verts})", d.vert),
+                    ));
+                }
+                if !d.dpos.iter().all(|v| v.is_finite()) || !d.dnrm.iter().all(|v| v.is_finite()) {
+                    return Err(CodecError::validation_failed(
+                        format!("morph_targets[{ti}].deltas[{di}]"),
+                        "non-finite morph target delta",
+                    ));
+                }
+            }
+        }
         if let Some(skel) = &asset.skeleton {
             for (ji, j) in skel.joints.iter().enumerate() {
                 if !j.bind_translation.iter().all(|v| v.is_finite())

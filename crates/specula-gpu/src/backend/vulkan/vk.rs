@@ -146,6 +146,7 @@ pub const ST_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO: VkStructureType = 25;
 pub const ST_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO: VkStructureType = 26;
 pub const ST_PIPELINE_DYNAMIC_STATE_CREATE_INFO: VkStructureType = 27;
 pub const ST_GRAPHICS_PIPELINE_CREATE_INFO: VkStructureType = 28;
+pub const ST_COMPUTE_PIPELINE_CREATE_INFO: VkStructureType = 29;
 pub const ST_PIPELINE_LAYOUT_CREATE_INFO: VkStructureType = 30;
 pub const ST_COMMAND_POOL_CREATE_INFO: VkStructureType = 39;
 pub const ST_COMMAND_BUFFER_ALLOCATE_INFO: VkStructureType = 40;
@@ -240,6 +241,7 @@ pub const VK_BLEND_FACTOR_DST_COLOR: i32 = 4;
 pub const VK_BLEND_FACTOR_DST_ALPHA: i32 = 8;
 pub const VK_BLEND_OP_ADD: i32 = 0;
 pub const VK_PIPELINE_BIND_POINT_GRAPHICS: i32 = 0;
+pub const VK_PIPELINE_BIND_POINT_COMPUTE: i32 = 1;
 pub const VK_DYNAMIC_STATE_VIEWPORT: i32 = 0;
 pub const VK_DYNAMIC_STATE_SCISSOR: i32 = 1;
 pub const VK_DYNAMIC_STATE_DEPTH_BIAS: i32 = 3;
@@ -272,6 +274,7 @@ pub const VK_PIPELINE_CACHE_HEADER_VERSION_ONE: u32 = 1;
 
 // Flags
 pub const VK_QUEUE_GRAPHICS_BIT: VkFlags = 0x1;
+pub const VK_QUEUE_COMPUTE_BIT: VkFlags = 0x2;
 pub const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: VkFlags = 0x1;
 pub const VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT: VkFlags = 0x2;
 pub const VK_MEMORY_PROPERTY_HOST_COHERENT_BIT: VkFlags = 0x4;
@@ -301,6 +304,7 @@ pub const VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT: VkFlags = 0x1;
 pub const VK_FENCE_CREATE_SIGNALED_BIT: VkFlags = 0x1;
 pub const VK_SHADER_STAGE_VERTEX_BIT: VkFlags = 0x1;
 pub const VK_SHADER_STAGE_FRAGMENT_BIT: VkFlags = 0x10;
+pub const VK_SHADER_STAGE_COMPUTE_BIT: VkFlags = 0x20;
 pub const VK_CULL_MODE_NONE: VkFlags = 0;
 pub const VK_CULL_MODE_FRONT_BIT: VkFlags = 1;
 pub const VK_COLOR_COMPONENT_RGBA: VkFlags = 0xf;
@@ -1118,6 +1122,17 @@ pub struct VkGraphicsPipelineCreateInfo {
 }
 
 #[repr(C)]
+pub struct VkComputePipelineCreateInfo {
+    pub s_type: VkStructureType,
+    pub p_next: *const c_void,
+    pub flags: VkFlags,
+    pub stage: VkPipelineShaderStageCreateInfo,
+    pub layout: VkPipelineLayout,
+    pub base_pipeline_handle: VkPipeline,
+    pub base_pipeline_index: i32,
+}
+
+#[repr(C)]
 pub struct VkCommandPoolCreateInfo {
     pub s_type: VkStructureType,
     pub p_next: *const c_void,
@@ -1618,6 +1633,8 @@ fn_table! {
         destroy_pipeline_layout = c"vkDestroyPipelineLayout": fn(VkDevice, VkPipelineLayout, *const c_void);
         create_graphics_pipelines = c"vkCreateGraphicsPipelines":
             fn(VkDevice, u64, u32, *const VkGraphicsPipelineCreateInfo, *const c_void, *mut VkPipeline) -> VkResult;
+        create_compute_pipelines = c"vkCreateComputePipelines":
+            fn(VkDevice, VkPipelineCache, u32, *const VkComputePipelineCreateInfo, *const c_void, *mut VkPipeline) -> VkResult;
         destroy_pipeline = c"vkDestroyPipeline": fn(VkDevice, VkPipeline, *const c_void);
         create_command_pool = c"vkCreateCommandPool":
             fn(VkDevice, *const VkCommandPoolCreateInfo, *const c_void, *mut VkCommandPool) -> VkResult;
@@ -1687,6 +1704,7 @@ fn_table! {
         cmd_bind_descriptor_sets = c"vkCmdBindDescriptorSets":
             fn(VkCommandBuffer, i32, VkPipelineLayout, u32, u32, *const VkDescriptorSet, u32, *const u32);
         cmd_draw = c"vkCmdDraw": fn(VkCommandBuffer, u32, u32, u32, u32);
+        cmd_dispatch = c"vkCmdDispatch": fn(VkCommandBuffer, u32, u32, u32);
         cmd_set_depth_bias = c"vkCmdSetDepthBias": fn(VkCommandBuffer, f32, f32, f32);
         cmd_set_depth_compare_op = c"vkCmdSetDepthCompareOp": fn(VkCommandBuffer, i32);
         cmd_copy_buffer_to_image = c"vkCmdCopyBufferToImage":
@@ -1775,6 +1793,7 @@ mod tests {
             VkPushConstantRange => 12, 4;
             VkPipelineLayoutCreateInfo => 48, 8;
             VkGraphicsPipelineCreateInfo => 144, 8;
+            VkComputePipelineCreateInfo => 96, 8;
             VkPipelineShaderStageCreateInfo => 48, 8;
             VkVertexInputBindingDescription => 12, 4;
             VkVertexInputAttributeDescription => 16, 4;

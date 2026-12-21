@@ -253,6 +253,46 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
     }
     let attributes = Json::obj(attrs);
 
+    // Morph targets (LOD 0 only, where `model.extras.morphs` aligns 1:1 with vertex indices).
+    let mut morph_targets_json: Vec<Json> = Vec::new();
+    let mut morph_weights: Vec<f32> = Vec::new();
+    let mut morph_target_names: Vec<String> = Vec::new();
+    if input.lod == 0 && !model.extras.morphs.is_empty() {
+        for mt in &model.extras.morphs {
+            let mut dpos = vec![0.0f32; n * 3];
+            let mut dnrm = vec![0.0f32; n * 3];
+            for d in &mt.deltas {
+                let vi = d.vert as usize;
+                if vi >= n {
+                    return Err(gerr(
+                        C::InvalidData,
+                        "morphs",
+                        format!("morph target '{}' vertex {} out of range ({n})", mt.name, d.vert),
+                    ));
+                }
+                if !d.dpos.iter().all(|v| v.is_finite()) || !d.dnrm.iter().all(|v| v.is_finite()) {
+                    return Err(gerr(
+                        C::InvalidData,
+                        "morphs",
+                        format!("morph target '{}' vertex {} has non-finite delta", mt.name, d.vert),
+                    ));
+                }
+                for k in 0..3 {
+                    dpos[vi * 3 + k] += d.dpos[k];
+                    dnrm[vi * 3 + k] += d.dnrm[k];
+                }
+            }
+            let pos_acc = out.floats(&dpos, 3, "VEC3", Some(ARRAY_BUFFER), true);
+            let nrm_acc = out.floats(&dnrm, 3, "VEC3", Some(ARRAY_BUFFER), false);
+            morph_targets_json.push(Json::obj([
+                ("POSITION", Json::from(pos_acc)),
+                ("NORMAL", Json::from(nrm_acc)),
+            ]));
+            morph_weights.push(0.0);
+            morph_target_names.push(mt.name.clone());
+        }
+    }
+
     // Indices: one view, one accessor per part.
     let wide = n >= 65535;
     let ibytes: Vec<u8> = if wide { mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect() } else { mesh.indices.iter().flat_map(|&i| (i as u16).to_le_bytes()).collect() };
@@ -305,6 +345,9 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
         };
         let acc = out.accessor(iview, p.first_index as usize * isz, if wide { 5125 } else { 5123 }, p.index_count as usize, "SCALAR", false, None);
         let mut prim = vec![("attributes", attributes.clone()), ("indices", Json::from(acc)), ("material", Json::from(mi)), ("mode", Json::from(4u32))];
+        if !morph_targets_json.is_empty() {
+            prim.push(("targets", Json::Arr(morph_targets_json.clone())));
+        }
         if let Some(bit) = p.zone_bit.filter(|&b| b < 32) {
             prim.push(("extras", Json::obj([("specula", Json::obj([("zone_bit", Json::from(u32::from(bit)))]))])));
         }
@@ -414,11 +457,21 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
     root.push(("scenes", Json::arr([Json::obj([("name", Json::Str(model.name.clone())), ("nodes", Json::Arr(scene_nodes))])])));
     root.push(("nodes", Json::Arr(nodes)));
     let mut mesh_json = vec![("name", Json::Str(model.name.clone())), ("primitives", Json::Arr(primitives))];
+    if !morph_weights.is_empty() {
+        mesh_json.push(("weights", Json::arr(morph_weights.into_iter().map(Json::from))));
+    }
+    let mut mesh_extras = Vec::new();
     // The wind term (foliage): this engine's own, kept for the way back (other programs
     // ignore extras).
     if let Some(w) = model.wind {
         let wind = Json::obj([("amount", Json::from(w.amount)), ("height", Json::from(w.height)), ("painted", Json::Bool(w.painted))]);
-        mesh_json.push(("extras", Json::obj([("specula", Json::obj([("wind", wind)]))])));
+        mesh_extras.push(("specula", Json::obj([("wind", wind)])));
+    }
+    if !morph_target_names.is_empty() {
+        mesh_extras.push(("targetNames", Json::arr(morph_target_names.into_iter().map(Json::Str))));
+    }
+    if !mesh_extras.is_empty() {
+        mesh_json.push(("extras", Json::obj(mesh_extras)));
     }
     root.push(("meshes", Json::arr([Json::obj(mesh_json)])));
     root.push(("materials", Json::Arr(materials)));
@@ -598,4 +651,156 @@ pub fn export_gltf(input: &ExportInput, bin_uri: Option<&str>) -> Result<(String
     };
     json.set("buffers", Json::arr([Json::obj([("byteLength", Json::from(bin.len())), ("uri", Json::Str(uri))])]));
     Ok((json.to_pretty(), if bin_uri.is_some() { bin } else { Vec::new() }))
+}
+
+#[cfg(test)]
+mod morph_roundtrip_tests {
+    use super::*;
+    use crate::{import_bytes, ImportOptions};
+    use specula_model::morph::{MorphDelta, MorphTarget};
+    use specula_model::{Collider, MeshData, ModelExtras, Part};
+
+    fn morphed_two_part_model() -> Model {
+        let mesh = MeshData {
+            positions: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.5, 0.5, 0.25],
+            ],
+            normals: vec![[0.0, 0.0, 1.0]; 5],
+            colors: vec![[210, 175, 150, 255]; 5],
+            indices: vec![0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4],
+            parts: vec![
+                Part { material: "skin".into(), first_index: 0, index_count: 6, zone_bit: None },
+                Part { material: "lip".into(), first_index: 6, index_count: 6, zone_bit: None },
+            ],
+            ..MeshData::default()
+        };
+        let extras = ModelExtras {
+            morphs: vec![
+                MorphTarget {
+                    name: "mouthSmileL".into(),
+                    deltas: vec![
+                        MorphDelta { vert: 1, dpos: [0.012, 0.018, -0.005], dnrm: [0.08, -0.04, 0.02] },
+                        MorphDelta { vert: 4, dpos: [0.006, 0.010, 0.004], dnrm: [-0.03, 0.05, 0.01] },
+                    ],
+                },
+                MorphTarget {
+                    name: "jawOpen".into(),
+                    deltas: vec![
+                        MorphDelta { vert: 0, dpos: [0.0, -0.035, -0.008], dnrm: [0.0, -0.12, 0.04] },
+                        MorphDelta { vert: 1, dpos: [0.0, -0.035, -0.008], dnrm: [0.0, -0.12, 0.04] },
+                        MorphDelta { vert: 4, dpos: [0.0, -0.015, -0.002], dnrm: [0.0, -0.06, 0.02] },
+                    ],
+                },
+            ],
+            ..ModelExtras::default()
+        };
+        let preset = |c: [f32; 4]| MaterialPreset {
+            kind: MaterialKind::Standard,
+            color: c,
+            roughness: 0.5,
+            metallic: 0.0,
+            emissive: 0.0,
+            specular: 0.25,
+            opacity: 1.0,
+        };
+        Model {
+            name: "morphed_face".into(),
+            bounds: mesh.bounds(),
+            open_edges: mesh.open_edge_count(),
+            lods: vec![mesh],
+            lod_ratios: vec![1.0],
+            collider: Collider::None,
+            materials: vec![
+                ("skin".into(), preset([0.82, 0.68, 0.58, 1.0])),
+                ("lip".into(), preset([0.75, 0.42, 0.40, 1.0])),
+            ],
+            hash: 0,
+            params: Vec::new(),
+            seed: 7,
+            budget: (None, None),
+            notes: Vec::new(),
+            rig: None,
+            extras,
+            wind: None,
+        }
+    }
+
+    #[test]
+    fn model_morph_targets_roundtrip_glb_and_gltf_spec_compliant() {
+        let model = morphed_two_part_model();
+        let input = ExportInput::new(&model);
+
+        // 1. Verify glTF JSON spec compliance (targets, exact POSITION min/max, weights, targetNames).
+        let (gltf_text, bin) = export_gltf(&input, None).expect("export embedded glTF");
+        assert!(bin.is_empty());
+        let doc = Json::parse(&gltf_text).expect("valid glTF JSON");
+        let mesh0 = &doc.get("meshes").and_then(Json::as_array).unwrap()[0];
+        let weights = mesh0.get("weights").and_then(Json::as_array).expect("mesh.weights");
+        assert_eq!(weights.len(), 2);
+        let tnames: Vec<&str> = mesh0
+            .get("extras")
+            .and_then(|e| e.get("targetNames"))
+            .and_then(Json::as_array)
+            .expect("extras.targetNames")
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(tnames, vec!["mouthSmileL", "jawOpen"]);
+        let prims = mesh0.get("primitives").and_then(Json::as_array).unwrap();
+        assert_eq!(prims.len(), 2);
+        let accs = doc.get("accessors").and_then(Json::as_array).unwrap();
+        for pr in prims {
+            let tgts = pr.get("targets").and_then(Json::as_array).expect("primitive.targets");
+            assert_eq!(tgts.len(), 2);
+            for tgt in tgts {
+                let pa = tgt.get("POSITION").and_then(Json::as_u64).expect("target POSITION") as usize;
+                let na = tgt.get("NORMAL").and_then(Json::as_u64).expect("target NORMAL") as usize;
+                assert_eq!(accs[pa].get("type").and_then(Json::as_str), Some("VEC3"));
+                assert_eq!(accs[pa].get("componentType").and_then(Json::as_u64), Some(5126));
+                assert!(accs[pa].get("min").is_some() && accs[pa].get("max").is_some(), "glTF 2.0 requires min/max on morph POSITION");
+                assert_eq!(accs[na].get("type").and_then(Json::as_str), Some("VEC3"));
+            }
+        }
+        // Check exact min/max bounds on target 0 (mouthSmileL) POSITION accessor.
+        let pa0 = prims[0].get("targets").unwrap().as_array().unwrap()[0].get("POSITION").unwrap().as_u64().unwrap() as usize;
+        let lo0: Vec<f32> = accs[pa0].get("min").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+        let hi0: Vec<f32> = accs[pa0].get("max").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
+        assert!((lo0[0] - 0.0).abs() < 1e-6 && (lo0[1] - 0.0).abs() < 1e-6 && (lo0[2] - (-0.005)).abs() < 1e-6);
+        assert!((hi0[0] - 0.012).abs() < 1e-6 && (hi0[1] - 0.018).abs() < 1e-6 && (hi0[2] - 0.004).abs() < 1e-6);
+
+        // 2. Round-trip through BOTH GLB and embedded glTF: zero warnings, bit-accurate deltas (< 1e-5).
+        let glb = export_glb(&input).expect("export GLB");
+        for (label, payload) in [("glb", glb.as_slice()), ("gltf", gltf_text.as_bytes())] {
+            let imp = import_bytes(payload, None, &ImportOptions::default())
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert!(imp.warnings.is_empty(), "{label} warnings: {:?}", imp.warnings);
+            assert_eq!(imp.morph_targets.len(), 2, "{label}");
+            assert_eq!(imp.model.extras.morphs.len(), 2, "{label}");
+            for (src, (dst_ir, dst_m)) in model
+                .extras
+                .morphs
+                .iter()
+                .zip(imp.morph_targets.iter().zip(&imp.model.extras.morphs))
+            {
+                assert_eq!(dst_ir.name, src.name, "{label}");
+                assert_eq!(dst_m.name, src.name, "{label}");
+                assert_eq!(dst_ir.deltas.len(), src.deltas.len(), "{label}/{}", src.name);
+                assert_eq!(dst_m.deltas.len(), src.deltas.len(), "{label}/{}", src.name);
+                for (sd, (dd_ir, dd_m)) in src.deltas.iter().zip(dst_ir.deltas.iter().zip(&dst_m.deltas)) {
+                    assert_eq!(dd_ir.vert, sd.vert, "{label}/{}", src.name);
+                    assert_eq!(dd_m.vert, sd.vert, "{label}/{}", src.name);
+                    for k in 0..3 {
+                        assert!((dd_ir.dpos[k] - sd.dpos[k]).abs() < 1e-5, "{label}/{} dpos", src.name);
+                        assert!((dd_ir.dnrm[k] - sd.dnrm[k]).abs() < 1e-5, "{label}/{} dnrm", src.name);
+                        assert!((dd_m.dpos[k] - sd.dpos[k]).abs() < 1e-5, "{label}/{} model dpos", src.name);
+                        assert!((dd_m.dnrm[k] - sd.dnrm[k]).abs() < 1e-5, "{label}/{} model dnrm", src.name);
+                    }
+                }
+            }
+        }
+    }
 }

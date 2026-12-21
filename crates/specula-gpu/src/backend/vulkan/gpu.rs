@@ -7,6 +7,7 @@ use super::glyphs_vk::GlyphBuffer;
 use super::graph_vk::{TransientPool, VkFrameGraph};
 use super::idbuffer_vk::IdResources;
 use super::instance::Instance;
+use super::morph_vk::{MorphHost, MorphSource, MorphedMeshInfo};
 use super::overlay_vk::{vk_format, Texture, Textures};
 use super::pipelines::{CacheIdentity, Pipelines};
 use super::record::{prepare_graph, prepare_vulkan_frame, record_frame, FrameContext, FrameUpload, Mesh};
@@ -28,7 +29,7 @@ use crate::post::PostMode;
 use crate::shadow::shadow_desc;
 use crate::{
     AdapterInfo, AdapterKind, AdapterPreference, CpuTiming, ErrorReason, FrameDesc, FramePath, FrameStats, GpuError, GpuOptions,
-    MemoryKind, MeshId, MeshStream, MeshStreams, SkinVertex, TargetId, TextureFormat, TextureId, TextureSampler, ValidationMessage,
+    MemoryKind, MeshId, MeshStream, MeshStreams, MorphDeltaInput, MorphSourceId, SkinVertex, TargetId, TextureFormat, TextureId, TextureSampler, ValidationMessage,
     Vertex,
 };
 use std::collections::HashMap;
@@ -141,6 +142,8 @@ pub struct GpuInner {
     colour_record: std::cell::RefCell<ColourRecord>,
     /// Queued uploads and deferred frees (`stream.rs`): submitted before each frame.
     uploads: Uploads,
+    /// GPU blendshape compute host (`morph_vk.rs`).
+    morph: MorphHost,
     /// The resident baked GI volumes (`gi_vk.rs`).
     gi: GiBuffer,
     /// The resident glyph store of in-world text (`glyphs_vk.rs`).
@@ -312,6 +315,7 @@ impl GpuInner {
             last_window: FrameStats::default(),
             colour_record: Default::default(),
             uploads: Uploads::default(),
+            morph: MorphHost::default(),
             gi: GiBuffer::default(),
             glyphs: GlyphBuffer::default(),
             hint_offscreen: None,
@@ -503,12 +507,240 @@ impl GpuInner {
         if shared_mesh(mesh) {
             return;
         }
+        self.morph.forget_mesh(mesh);
         if let Some(m) = self.meshes.remove(&mesh.0) {
             self.uploads.retire(match m.pooled {
                 Some((block, at, size)) => stream::Retired::Range(block, at, size),
                 None => stream::Retired::Buffer(m.buffer),
             });
         }
+    }
+
+    pub fn upload_morph_source(
+        &mut self,
+        base: &[Vertex],
+        indices: &[u32],
+        streams: &MeshStreams<'_>,
+        deltas_per_vert: &[&[MorphDeltaInput]],
+    ) -> Result<MorphSourceId, GpuError> {
+        let layout = mesh_layout(base, indices, streams)?;
+        let csr = crate::morph::pack_morph_csr(base.len(), deltas_per_vert)?;
+        self.morph.ensure_pipeline(&self.device)?;
+
+        let total = layout.total;
+        let staging = self.device.create_buffer(
+            total,
+            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            0,
+            MemoryKind::Staging,
+            "morph base staging",
+        )?;
+        // SAFETY: `staging.mapped` holds at least `total` bytes of coherent host memory.
+        unsafe { layout.write(staging.mapped as *mut u8, base, indices) };
+        let base_buffer = match self.device.create_buffer(
+            total,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+                | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            0,
+            MemoryKind::Meshes,
+            "morph base",
+        ) {
+            Ok(b) => b,
+            Err(e) => {
+                self.device.destroy_buffer(&staging);
+                return Err(e);
+            }
+        };
+        let copied = self.run_sync(|dev, cmd| {
+            let region = VkBufferCopy { src_offset: 0, dst_offset: 0, size: total };
+            // SAFETY: recording; both buffers are live and at least `total` bytes.
+            unsafe { (dev.fns.cmd_copy_buffer)(cmd, staging.handle, base_buffer.handle, 1, &region) };
+            dev.barrier(
+                cmd,
+                &[buffer_barrier(
+                    base_buffer.handle,
+                    VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT,
+                )],
+                &[],
+            );
+        });
+        self.device.destroy_buffer(&staging);
+        if let Err(e) = copied {
+            self.device.destroy_buffer(&base_buffer);
+            return Err(e);
+        }
+        let base_address = self.device.buffer_address(&base_buffer);
+
+        let (cmd_h, fence_h) = (self.sync_cmd, self.sync_fence);
+        let (ranges_buffer, ranges_address) = match MorphHost::upload_device_storage(
+            &self.device,
+            &csr.ranges,
+            16,
+            "morph ranges",
+            |dev, rec| run_sync(dev, cmd_h, fence_h, |d, c| rec(d, c)).map(|_| ()),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                self.device.destroy_buffer(&base_buffer);
+                return Err(e);
+            }
+        };
+        let (deltas_buffer, deltas_address) = match MorphHost::upload_device_storage(
+            &self.device,
+            &csr.deltas,
+            32,
+            "morph deltas",
+            |dev, rec| run_sync(dev, cmd_h, fence_h, |d, c| rec(d, c)).map(|_| ()),
+        ) {
+            Ok(d) => d,
+            Err(e) => {
+                self.device.destroy_buffer(&ranges_buffer);
+                self.device.destroy_buffer(&base_buffer);
+                return Err(e);
+            }
+        };
+
+        if layout.skin.is_some() || layout.surface.is_some() {
+            let formats = self.formats();
+            let want = Variants {
+                skinned: layout.skin.is_some(),
+                textured: layout.surface.is_some(),
+                ..Variants::default()
+            };
+            self.pipelines.request_variants(&self.device, want, &formats);
+        }
+        let bounds = crate::morph::expand_bounds(mesh_bounds(base), csr.max_displacement);
+        let id = self.next_id();
+        self.morph.sources.insert(
+            id,
+            MorphSource {
+                base_buffer,
+                base_address,
+                ranges_buffer,
+                ranges_address,
+                deltas_buffer,
+                deltas_address,
+                vert_count: base.len() as u32,
+                index_count: indices.len() as u32,
+                joints: layout.joints,
+                skin_offset: layout.skin.as_ref().map(|_| layout.skin_offset),
+                surface_offset: layout.surface.as_ref().map(|_| layout.surface_offset),
+                index_offset: layout.index_offset,
+                total_bytes: total,
+                bounds,
+            },
+        );
+        Ok(MorphSourceId(id))
+    }
+
+    pub fn alloc_morphed_mesh(&mut self, src: MorphSourceId) -> Result<MeshId, GpuError> {
+        let Some(s) = self.morph.sources.get(&src.0) else {
+            return Err(GpuError::unknown(crate::IdKind::MorphSource, src.0, " in alloc_morphed_mesh"));
+        };
+        let (src_handle, total, vert_count, index_count, joints, skin_offset, surface_offset, index_offset, bounds) = (
+            s.base_buffer.handle,
+            s.total_bytes,
+            s.vert_count,
+            s.index_count,
+            s.joints,
+            s.skin_offset,
+            s.surface_offset,
+            s.index_offset,
+            s.bounds,
+        );
+        let buffer = self.device.create_buffer(
+            total,
+            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+                | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+                | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+                | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+            0,
+            MemoryKind::Meshes,
+            "morphed mesh",
+        )?;
+        let copied = self.run_sync(|dev, cmd| {
+            let region = VkBufferCopy { src_offset: 0, dst_offset: 0, size: total };
+            // SAFETY: recording; both buffers are live and at least `total` bytes.
+            unsafe { (dev.fns.cmd_copy_buffer)(cmd, src_handle, buffer.handle, 1, &region) };
+            dev.barrier(
+                cmd,
+                &[buffer_barrier(
+                    buffer.handle,
+                    VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT
+                        | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT
+                        | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT
+                        | VK_ACCESS_2_INDEX_READ_BIT
+                        | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                )],
+                &[],
+            );
+        });
+        if let Err(e) = copied {
+            self.device.destroy_buffer(&buffer);
+            return Err(e);
+        }
+        let dst_address = self.device.buffer_address(&buffer);
+        let id = self.next_id();
+        self.meshes.insert(
+            id,
+            Mesh {
+                buffer,
+                base: 0,
+                pooled: None,
+                index_offset,
+                index_count,
+                bounds,
+                skin_offset,
+                surface_offset,
+                joints,
+            },
+        );
+        self.morph.morphed.insert(id, MorphedMeshInfo { src: src.0, dst_address, vert_count });
+        Ok(MeshId(id))
+    }
+
+    pub fn dispatch_morph(&mut self, src: MorphSourceId, dst: MeshId, weights: &[f32]) -> Result<(), GpuError> {
+        if !self.meshes.contains_key(&dst.0) {
+            return Err(GpuError::unknown(crate::IdKind::Mesh, dst.0, " in dispatch_morph"));
+        }
+        self.morph.queue_dispatch(src, dst, weights)
+    }
+
+    pub fn retire_morph_source(&mut self, src: MorphSourceId) {
+        self.morph.retire_source(&self.device, &mut self.uploads, src);
+    }
+
+    pub fn read_morphed_vertices(&mut self, mesh: MeshId) -> Result<Vec<Vertex>, GpuError> {
+        self.settle_offscreen(true)?;
+        self.flush_uploads()?;
+        self.uploads.finish(&self.device)?;
+        for slot in self.uploads.take_freed_slots() {
+            self.descriptors.free_slot(slot);
+        }
+        let Some(&info) = self.morph.morphed.get(&mesh.0) else {
+            return Err(GpuError::unknown(crate::IdKind::Mesh, mesh.0, " in read_morphed_vertices"));
+        };
+        let Some(m) = self.meshes.get(&mesh.0) else {
+            return Err(GpuError::unknown(crate::IdKind::Mesh, mesh.0, " in read_morphed_vertices"));
+        };
+        let handle = m.buffer.handle;
+        let (cmd_h, fence_h) = (self.sync_cmd, self.sync_fence);
+        MorphHost::read_vertices(&self.device, handle, info.vert_count, |dev, rec| {
+            run_sync(dev, cmd_h, fence_h, |d, c| rec(d, c)).map(|_| ())
+        })
     }
 
     /// Frees a texture once no submitted frame can read it, without waiting.
@@ -520,6 +752,9 @@ impl GpuInner {
 
     /// Submits the upload batch (and retirements) now, and frees what finished batches release.
     pub fn flush_uploads(&mut self) -> Result<(), GpuError> {
+        if self.morph.has_pending() {
+            self.morph.record_pending(&self.device, &mut self.uploads)?;
+        }
         let flushed = self.uploads.flush(&self.device);
         for slot in self.uploads.take_freed_slots() {
             self.descriptors.free_slot(slot);
@@ -783,6 +1018,7 @@ impl GpuInner {
         if shared_mesh(mesh) {
             return; // the shared sprite quad lives as long as the GPU
         }
+        self.morph.forget_mesh(mesh);
         self.settle_upload_of(mesh.0);
         if self.pending.is_some() {
             // An asynchronous offscreen render in flight may read it: freed in queue order
@@ -1537,7 +1773,8 @@ impl GpuInner {
         if ids.is_some() {
             self.hint_offscreen = Some(ContentHint::of(frame, &self.scratch));
         }
-        let shadow = (env.shadow.enabled && self.scratch.shadow.data.count > 0).then(|| shadow_desc(&env.shadow));
+        let want_shadow = env.shadow.enabled && (frame.form == crate::FormView::World || frame.form.is_lit_aov());
+        let shadow = (want_shadow && self.scratch.shadow.data.count > 0).then(|| shadow_desc(&env.shadow));
         let features = frame_features(frame, &self.scratch, shadow.is_some());
         let mode = PostMode::of(env).fit(extent);
         let zpl = specula_core::profile::zone("gpu.pipelines");
@@ -1906,6 +2143,7 @@ impl Drop for GpuInner {
         dev.wait_idle();
         self.pending = None;
         self.uploads.destroy(dev);
+        self.morph.destroy(dev);
         if let Some(mut w) = self.window.take() {
             w.destroy(&self.instance, dev, self.cmd_pool);
         }

@@ -1,18 +1,20 @@
 #![forbid(unsafe_code)]
 
-//! Fast per-zone Phase 0 Superhuman Sight diagnostic runner (~5–10s CPU-only, zero GPU needed).
+//! Fast per-zone Phase 0 + Phase 6 Superhuman Sight v2 diagnostic runner (~5–15s CPU-only, zero GPU).
 //!
 //! Verifies end-to-end semantic loop provenance (`loop::*`), live loop-space dynamic adjustment
-//! (`LoopOverrideSet`), elastic facial strain & buccal recruitment (`audit_facial_elasticity`),
-//! real `solve_scene` multi-prop hand grip (`audit_hand_grip`), clean neutral-portrait feature
-//! continuity (`audit_features_3d_and_pixels`) & skin photometry (`audit_skin_photometry`),
-//! real 85k-vert packing-order invariance (`diff_retopo_surface`), and color-coded visible-frustum
-//! loop & hotspot wireframe overlays (`render_loop_overlay`).
+//! (`LoopOverrideSet`), 73-shape split L/R `BlendshapeLibrary` (`eval_library_cpu` + `FaceBones` +
+//! `skin_positions_live`), topology flow & pole-zone gate (`audit_topo_flow`), discrete curvature &
+//! zebra fairness (`render_curvature_zebra_sheet` + `audit_curvature_fairness`), 5-angle blueprint
+//! (`render_five_angle_blueprint`), 10-pose facial deformation envelope matrix
+//! (`audit_deformation_envelope`), 4-diameter multi-prop hand grip (`audit_hand_grip` at 14/24/28/32 mm),
+//! neutral feature continuity & photometry, real packing-order invariance (`diff_retopo_surface`),
+//! and quad-valence pole + hotspot loop overlays (`render_loop_overlay`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use specula_anim::facial::{preset_au, Au, FaceBones};
+use specula_anim::facial::{preset_au, solve_blendshape_weights, Au, AuState, FaceBones, SideMask};
 use specula_anim::interact::{solve_scene, GripKind, HandSide, InteractActor, InteractionContract};
 use specula_anim::math::Affine;
 use specula_anim::secondary::WindField;
@@ -21,14 +23,17 @@ use specula_asset_ir::{linear_to_srgb8, AlphaModeIR, AssetIR};
 use specula_core::{dmath, Json};
 use specula_model::homo::loop_control::{LoopAdjustment, LoopOverrideSet, LoopSide};
 use specula_model::math3;
+use specula_model::morph::{BlendshapeLibrary, MorphTarget};
 use specula_model::recipe::{build, BuildParams};
 use specula_model::style::Style;
 use specula_model::ModelLandmark;
-use specula_sight::geom::{skin_positions, skin_positions_live};
+use specula_sight::geom::skin_positions_live;
 use specula_sight::{
-    audit_facial_elasticity, audit_features_3d_and_pixels, audit_hand_grip, audit_skin_photometry,
-    diff_retopo_surface, render_loop_overlay, Camera, Canvas, CylinderHandle, JointOverride,
-    LoopOverlayOptions, PoseSpec, Projection,
+    audit_curvature_fairness, audit_deformation_envelope, audit_facial_elasticity,
+    audit_features_3d_and_pixels, audit_hand_grip, audit_skin_photometry, audit_topo_flow,
+    diff_retopo_surface, render_curvature_zebra_sheet, render_five_angle_blueprint,
+    render_loop_overlay, BlueprintOptions, Camera, Canvas, CurvatureSheetOptions, CylinderHandle,
+    EnvelopePoseRow, LoopOverlayOptions, Projection, DEFAULT_FACIAL_ENVELOPE_TARGETS,
 };
 
 const STYLE_JSON: &str = r##"{
@@ -214,54 +219,115 @@ const SPEARMAN_RECIPE: &str = r##"{
   ]
 }"##;
 
-fn build_shout_pose(
-    ir: &AssetIR,
-    morphs: &[specula_model::morph::MorphTarget],
-    skel: &Skeleton,
-) -> (AssetIR, Vec<[f32; 3]>) {
-    let fb = FaceBones::of(skel);
-    let mut st = preset_au("angry").expect("angry preset");
-    st.set(Au::Au17, 0.55);
-    st.set(Au::Au23, 0.0);
-    st.set(Au::Au24, 0.0);
-    st.set(Au::Au10, 1.0);
-    st.set(Au::Au16, 1.0);
-    st.set(Au::Au20, 0.95);
-    st.set(Au::Au25, 1.0);
-    st.set(Au::Au26, 0.75);
-    st.set(Au::Au27, 1.0);
-    st.clamp_all();
-
-    let mut morphed = ir.clone();
-    let mw = specula_anim::facial::solve_morph_weights(&st);
-    let mut wmap = BTreeMap::new();
-    for (i, &name) in specula_model::morph::FACS_MORPH_NAMES.iter().enumerate() {
-        if mw[i] > 1e-4 {
-            wmap.insert(name.to_owned(), mw[i]);
+fn canonical_facial_pose_au(pose_name: &str) -> AuState {
+    let mut st = match pose_name {
+        "neutral" => AuState::zero(),
+        "blink" => {
+            let mut s = AuState::zero();
+            s.set(Au::Au45, 1.0);
+            s
         }
-    }
+        "squint" => {
+            let mut s = AuState::zero();
+            s.set(Au::Au6, 0.75);
+            s.set(Au::Au7, 0.90);
+            s
+        }
+        "duchenne_smile" => preset_au("happy").expect("happy preset"),
+        "shouting_rage" => {
+            let mut s = preset_au("angry").expect("angry preset");
+            s.set(Au::Au17, 0.55);
+            s.set(Au::Au23, 0.0);
+            s.set(Au::Au24, 0.0);
+            s.set(Au::Au10, 1.0);
+            s.set(Au::Au16, 1.0);
+            s.set(Au::Au20, 0.95);
+            s.set(Au::Au25, 1.0);
+            s.set(Au::Au26, 0.75);
+            s.set(Au::Au27, 1.0);
+            s
+        }
+        "surprise" => preset_au("surprised").expect("surprised preset"),
+        "sneer_left" => {
+            let mut s = AuState::zero();
+            s.set_masked(Au::Au9, SideMask::Left, 0.85);
+            s.set_masked(Au::Au10, SideMask::Left, 0.95);
+            s.set_masked(Au::Au14, SideMask::Left, 0.45);
+            s
+        }
+        "frown" => {
+            let mut s = AuState::zero();
+            s.set(Au::Au4, 0.90);
+            s.set(Au::Au15, 0.85);
+            s.set(Au::Au17, 0.45);
+            s
+        }
+        "pucker" => {
+            let mut s = AuState::zero();
+            s.set(Au::Au18, 0.95);
+            s.set(Au::Au22, 0.55);
+            s
+        }
+        "jaw_wide" => {
+            let mut s = AuState::zero();
+            s.set(Au::Au25, 0.90);
+            s.set(Au::Au26, 0.80);
+            s.set(Au::Au27, 1.0);
+            s
+        }
+        other => panic!("unknown canonical facial pose '{other}'"),
+    };
+    st.clamp_all();
+    st
+}
+
+fn pose_face_with_blendshapes(
+    ir: &AssetIR,
+    blend_lib: Option<&BlendshapeLibrary>,
+    fallback_morphs: &[MorphTarget],
+    skel: &Skeleton,
+    st: &AuState,
+) -> (AssetIR, Vec<[f32; 3]>) {
+    let mut morphed = ir.clone();
     let mut nrms = morphed.geometry.normals.clone();
-    specula_model::morph::apply_morphs(morphs, &wmap, &mut morphed.geometry.positions, Some(&mut nrms));
+    if let Some(lib) = blend_lib {
+        let bw = solve_blendshape_weights(st, [0.0; 2], [0.0; 2]);
+        let wmap = bw.to_weight_map(1e-4);
+        lib.eval_library_cpu(&wmap, &mut morphed.geometry.positions, Some(&mut nrms));
+    } else {
+        let mw = specula_anim::facial::solve_morph_weights(st);
+        let mut wmap = BTreeMap::new();
+        for (i, &name) in specula_model::morph::FACS_MORPH_NAMES.iter().enumerate() {
+            if mw[i] > 1e-4 {
+                wmap.insert(name.to_owned(), mw[i]);
+            }
+        }
+        specula_model::morph::apply_morphs(fallback_morphs, &wmap, &mut morphed.geometry.positions, Some(&mut nrms));
+    }
     morphed.geometry.normals = nrms;
 
-    let mut pose = PoseSpec { name: "shouting_rage".into(), overrides: BTreeMap::new() };
+    let fb = FaceBones::of(skel);
     let mut deltas = Vec::new();
-    fb.solve(&st, None, &mut deltas);
-    for d in deltas {
-        if let Some(name) = skel.names.get(d.bone) {
-            pose.overrides.insert(
-                name.clone(),
-                JointOverride { translation: d.mov, rotation_euler_deg: d.rot_deg, scale: d.scale },
-            );
-        }
+    if blend_lib.is_some() {
+        fb.solve_hybrid(st, None, &mut deltas);
+    } else {
+        fb.solve(st, None, &mut deltas);
     }
-    let posed = skin_positions(&morphed, &pose);
+    let mut pose = skel.rest_pose();
+    FaceBones::apply_to_pose(&deltas, &mut pose);
+    let mut model_bones = Vec::with_capacity(skel.len());
+    skel.model_space(&pose, &mut model_bones);
+    let mut skin_aff = Vec::with_capacity(skel.len());
+    skel.skin_matrices(&model_bones, &mut skin_aff);
+    let skin_mats: Vec<[f32; 16]> = skin_aff.iter().map(|m| m.to_cols_array()).collect();
+    let posed = skin_positions_live(&morphed, &skin_mats, Affine::IDENTITY.to_cols_array());
     (morphed, posed)
 }
 
 fn solve_real_hand_grip(
     ir: &AssetIR,
-    morphs: &[specula_model::morph::MorphTarget],
+    blend_lib: Option<&BlendshapeLibrary>,
+    fallback_morphs: &[MorphTarget],
     skel: &Skeleton,
     landmarks: &[ModelLandmark],
     radius_m: f32,
@@ -321,13 +387,19 @@ fn solve_real_hand_grip(
     let g = &actor.grips[0];
     assert!(g.has_hand_bones && !g.missing_target, "real hand grip failed: {g:?}");
 
-    // Mirror live engine `models.rs` by enabling contact-side volar pad flattening (`grip_pad_r`)
-    // before linear blend skinning.
+    // Mirror live engine hand PSD (`handGripPadR` + `thumbOpposeWebR` + `corr_gripR_thumbR`)
+    // via the 73-shape `BlendshapeLibrary` before linear blend skinning.
     let mut morphed = ir.clone();
-    let mut wmap = BTreeMap::new();
-    wmap.insert("grip_pad_r".to_owned(), 1.0f32);
     let mut nrms = morphed.geometry.normals.clone();
-    specula_model::morph::apply_morphs(morphs, &wmap, &mut morphed.geometry.positions, Some(&mut nrms));
+    if let Some(lib) = blend_lib {
+        let bw = solve_blendshape_weights(&AuState::zero(), [0.0, 1.0], [0.0, 1.0]);
+        let wmap = bw.to_weight_map(1e-4);
+        lib.eval_library_cpu(&wmap, &mut morphed.geometry.positions, Some(&mut nrms));
+    } else {
+        let mut wmap = BTreeMap::new();
+        wmap.insert("grip_pad_r".to_owned(), 1.0f32);
+        specula_model::morph::apply_morphs(fallback_morphs, &wmap, &mut morphed.geometry.positions, Some(&mut nrms));
+    }
     morphed.geometry.normals = nrms;
 
     let mut skin_aff = Vec::with_capacity(skel.len());
@@ -495,6 +567,18 @@ fn superhuman_sight_zones_report_and_overlays() {
     let skel = Skeleton::from_rig(built.rig.as_ref().expect("rig")).expect("skel");
     let ir = AssetIR::from_specula_model(&built, Some(&skel)).expect("AssetIR");
 
+    let blend_lib = built
+        .extras
+        .blendshapes
+        .as_ref()
+        .expect("homo_body must populate 73-shape BlendshapeLibrary");
+    assert_eq!(
+        blend_lib.shape_count(),
+        73,
+        "expected 60 atomic + 13 corrective = 73 shapes, got {}",
+        blend_lib.shape_count()
+    );
+
     let prov = ir.provenance.as_ref().expect("AssetIR provenance table populated");
     let loop_handles = prov.loop_handles();
     assert!(
@@ -523,18 +607,27 @@ fn superhuman_sight_zones_report_and_overlays() {
     let moved = ov.apply_to_mesh(&mut adj_pos, &ir.geometry.normals, &v_loops, 1.0);
     assert!(moved > 20, "expected cheek_buccal loop adjustment to touch >20 verts, got {moved}");
 
-    // 2. Zone 1: Elastic facial shout audit + loop wireframe overlay.
-    let (shout_ir, shout_pos) = build_shout_pose(&ir, &built.extras.morphs, &skel);
+    // 2. Zone 1: Elastic facial shout audit (driven by 73-shape BlendshapeLibrary) + loop wireframe overlay.
+    let shout_au = canonical_facial_pose_au("shouting_rage");
+    let (shout_ir, shout_pos) =
+        pose_face_with_blendshapes(&ir, Some(blend_lib), &built.extras.morphs, &skel, &shout_au);
     let elastic = audit_facial_elasticity(&shout_ir, &ir.geometry.positions, &shout_pos);
     assert!(!elastic.top_hotspots.is_empty(), "elastic audit must report strain hotspots");
 
-    // 3. Zone 2: Real `solve_scene` multi-prop hand grip audit across spear (17.5 mm) & cup (7 mm).
-    let (hand_spear_pos, spear_cyl, hand_center) =
-        solve_real_hand_grip(&ir, &built.extras.morphs, &skel, &built.extras.landmarks, 0.0175);
-    let hand_spear = audit_hand_grip(&ir, &ir.geometry.positions, &hand_spear_pos, "r", Some(spear_cyl));
+    // 3. Zone 2: Real `solve_scene` multi-prop hand grip audit across ALL 4 handle diameters:
+    //    14 mm cup (r=7 mm), 24 mm spear (r=12 mm), 28 mm hammer (r=14 mm), 32 mm sword (r=16 mm).
     let (hand_cup_pos, cup_cyl, _) =
-        solve_real_hand_grip(&ir, &built.extras.morphs, &skel, &built.extras.landmarks, 0.0070);
+        solve_real_hand_grip(&ir, Some(blend_lib), &built.extras.morphs, &skel, &built.extras.landmarks, 0.0070);
     let hand_cup = audit_hand_grip(&ir, &ir.geometry.positions, &hand_cup_pos, "r", Some(cup_cyl));
+    let (hand_spear_pos, spear_cyl, hand_center) =
+        solve_real_hand_grip(&ir, Some(blend_lib), &built.extras.morphs, &skel, &built.extras.landmarks, 0.0120);
+    let hand_spear = audit_hand_grip(&ir, &ir.geometry.positions, &hand_spear_pos, "r", Some(spear_cyl));
+    let (hand_hammer_pos, hammer_cyl, _) =
+        solve_real_hand_grip(&ir, Some(blend_lib), &built.extras.morphs, &skel, &built.extras.landmarks, 0.0140);
+    let hand_hammer = audit_hand_grip(&ir, &ir.geometry.positions, &hand_hammer_pos, "r", Some(hammer_cyl));
+    let (hand_sword_pos, sword_cyl, _) =
+        solve_real_hand_grip(&ir, Some(blend_lib), &built.extras.morphs, &skel, &built.extras.landmarks, 0.0160);
+    let hand_sword = audit_hand_grip(&ir, &ir.geometry.positions, &hand_sword_pos, "r", Some(sword_cyl));
 
     // 4. Zone 3 & 4: Clean neutral CPU portrait (zero header/wireframe corruption) + framed loop overlays.
     let head_h = skel.heads[skel.find("head").expect("head")];
@@ -583,7 +676,7 @@ fn superhuman_sight_zones_report_and_overlays() {
             height: 640,
             camera: head_cam,
             highlight_tris: hot_tris,
-            title: "PHASE 0 SIGHT :: FACE SHOUT LOOPS & STRAIN HOTSPOTS".into(),
+            title: "SIGHT V2 :: FACE SHOUT LOOPS, QUAD POLES & HOTSPOTS".into(),
             hide_hair_cards: true,
         },
     );
@@ -605,7 +698,7 @@ fn superhuman_sight_zones_report_and_overlays() {
             height: 640,
             camera: hand_cam,
             highlight_tris: Vec::new(),
-            title: "PHASE 0 SIGHT :: RIGHT HAND LOOPS & FLEXION".into(),
+            title: "SIGHT V2 :: RIGHT HAND 24MM SPEAR LOOPS & QUAD POLES".into(),
             hide_hair_cards: false,
         },
     );
@@ -615,21 +708,98 @@ fn superhuman_sight_zones_report_and_overlays() {
         hand_overlay_sum.visible_loop_counts
     );
 
-    // 5. Real full-mesh spearman E2E `diff_retopo_surface` packing-order invariance proof.
+    // 5. Phase 6C: Topology flow, density-cliff ratio, edge-flow alignment & pole-zone hard gate.
+    let topo_flow = audit_topo_flow(&ir, &ir.geometry.positions);
+
+    // 6. Phase 6B: Curvature & Zebra-Stripe Surface Fairness boards (Face + Hand) + JSON audit.
+    let curv_fairness_rest = audit_curvature_fairness(&ir, &ir.geometry.positions);
+    let (curv_face_canvas, curv_face_rep) = render_curvature_zebra_sheet(
+        &ir,
+        &ir.geometry.positions,
+        &CurvatureSheetOptions {
+            panel_size: 448,
+            camera: neutral_cam,
+            title: "PHASE 6B SIGHT V2 :: FACE CURVATURE & ZEBRA FAIRNESS".into(),
+            zebra_frequency: 12.0,
+            hide_hair_cards: true,
+        },
+    );
+    assert_eq!(curv_fairness_rest, curv_face_rep, "curvature sheet report must match audit_curvature_fairness");
+    let (curv_hand_canvas, curv_hand_rep) = render_curvature_zebra_sheet(
+        &ir,
+        &hand_spear_pos,
+        &CurvatureSheetOptions {
+            panel_size: 448,
+            camera: hand_cam,
+            title: "PHASE 6B SIGHT V2 :: HAND CURVATURE & ZEBRA FAIRNESS".into(),
+            zebra_frequency: 12.0,
+            hide_hair_cards: false,
+        },
+    );
+
+    // 7. Phase 6E: 5-Angle Orthographic Blueprint (Front, L/R Profile, 3/4 Ogee, Overhead + Submental).
+    let head_box = (
+        [-0.135, head_mid[1] - 0.165, head_mid[2] - 0.185],
+        [0.135, head_mid[1] + 0.175, head_mid[2] + 0.115],
+    );
+    let five_angle_canvas = render_five_angle_blueprint(
+        &ir,
+        &ir.geometry.positions,
+        &BlueprintOptions {
+            tile_size: 320,
+            focus_box: Some(head_box),
+            title: "PHASE 6E SIGHT V2 :: 5-ANGLE HEAD BLUEPRINT (FRONT | L/R | 3/4 OGEE | OVER/SUB)".into(),
+            hide_hair_cards: true,
+        },
+    );
+
+    // 8. Phase 6E: Full 10-Pose Facial Deformation Envelope Matrix via BlendshapeLibrary + FaceBones + skin_positions_live.
+    let mut env_posed: Vec<(&str, Vec<[f32; 3]>, f32, f32)> =
+        Vec::with_capacity(DEFAULT_FACIAL_ENVELOPE_TARGETS.len());
+    for &(pose_name, max_strain, min_area) in &DEFAULT_FACIAL_ENVELOPE_TARGETS {
+        let st = canonical_facial_pose_au(pose_name);
+        let (_, posed) = pose_face_with_blendshapes(&ir, Some(blend_lib), &built.extras.morphs, &skel, &st);
+        env_posed.push((pose_name, posed, max_strain, min_area));
+    }
+    let env_rows: Vec<EnvelopePoseRow<'_>> = env_posed
+        .iter()
+        .map(|(n, p, ms, ma)| EnvelopePoseRow::new(n, p, *ms, *ma))
+        .collect();
+    let deformation_envelope = audit_deformation_envelope(&ir, &ir.geometry.positions, &env_rows);
+    assert_eq!(deformation_envelope.total_count, 10, "envelope must audit all 10 canonical facial poses");
+
+    // 9. Real full-mesh spearman E2E `diff_retopo_surface` packing-order invariance proof.
     let (permuted_ir, permuted_pos) = build_permuted_ir(&ir);
     let retopo_perm = diff_retopo_surface(&ir, &ir.geometry.positions, &permuted_ir, &permuted_pos);
     assert!(
         retopo_perm.is_surface_equivalent
             && retopo_perm.rms_surface_delta_mm == 0.0
+            && retopo_perm.hausdorff_max_mm == 0.0
             && retopo_perm.pole_count_a == retopo_perm.pole_count_b,
         "retopo packing-order invariance failed: {}",
         retopo_perm.to_json().to_pretty()
     );
 
     let report = Json::obj([
+        ("blendshape_library_shapes", Json::from(blend_lib.shape_count())),
+        ("blendshape_atomic_shapes", Json::from(blend_lib.atomic.len())),
+        ("blendshape_corrective_shapes", Json::from(blend_lib.correctives.len())),
         ("loop_handle_count", Json::from(loop_handles.len())),
         ("loop_override_moved_verts", Json::from(moved)),
         ("elastic_shout", elastic.to_json()),
+        ("topo_flow_audit", topo_flow.to_json()),
+        ("curvature_fairness_rest", curv_fairness_rest.to_json()),
+        ("curvature_fairness_grip", curv_hand_rep.to_json()),
+        ("deformation_envelope", deformation_envelope.to_json()),
+        (
+            "hand_grips",
+            Json::obj([
+                ("cup_14mm_r", hand_cup.to_json()),
+                ("spear_24mm_r", hand_spear.to_json()),
+                ("hammer_28mm_r", hand_hammer.to_json()),
+                ("sword_32mm_r", hand_sword.to_json()),
+            ]),
+        ),
         ("hand_spear_r", hand_spear.to_json()),
         ("hand_cup_r", hand_cup.to_json()),
         ("feature_continuity", feat.to_json()),
@@ -639,25 +809,137 @@ fn superhuman_sight_zones_report_and_overlays() {
         ("retopo_permutation_invariance", retopo_perm.to_json()),
     ]);
 
-    if let Ok(out_str) = std::env::var("SPECULA_SIGHT_ZONES_OUT") {
-        let out_dir = PathBuf::from(out_str);
-        std::fs::create_dir_all(&out_dir).expect("create sight zones out dir");
-        std::fs::write(out_dir.join("face_shout_loops.png"), shout_canvas.to_png()).expect("write face overlay");
-        std::fs::write(out_dir.join("hand_grip_loops.png"), hand_canvas.to_png()).expect("write hand overlay");
-        std::fs::write(out_dir.join("sight_zones_report.json"), report.to_pretty()).expect("write report");
+    let out_dir = match std::env::var("SPECULA_SIGHT_ZONES_OUT") {
+        Ok(s) if !s.trim().is_empty() => PathBuf::from(s),
+        _ => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("ancient-spearman")
+            .join("sight_zones"),
+    };
+    std::fs::create_dir_all(&out_dir).expect("create sight zones out dir");
+    std::fs::write(out_dir.join("face_shout_loops.png"), shout_canvas.to_png()).expect("write face overlay");
+    std::fs::write(out_dir.join("hand_grip_loops.png"), hand_canvas.to_png()).expect("write hand overlay");
+    std::fs::write(out_dir.join("curvature_zebra_face.png"), curv_face_canvas.to_png()).expect("write face curvature");
+    std::fs::write(out_dir.join("curvature_zebra_hand.png"), curv_hand_canvas.to_png()).expect("write hand curvature");
+    std::fs::write(out_dir.join("five_angle_blueprint.png"), five_angle_canvas.to_png()).expect("write 5-angle blueprint");
+    std::fs::write(out_dir.join("sight_zones_report.json"), report.to_pretty()).expect("write report");
+
+    println!("=== SUPERHUMAN SIGHT V2 CPU REPORT ({}) ===", out_dir.display());
+    println!(
+        "  Blendshapes: {} total ({} atomic + {} corrective) | loops={} | override_moved={}",
+        blend_lib.shape_count(),
+        blend_lib.atomic.len(),
+        blend_lib.correctives.len(),
+        loop_handles.len(),
+        moved
+    );
+    println!(
+        "  Topo-Flow:   adj_ratio={:.3} (<=2.2:{}) | align={:.4} (>=0.78:{}) | max_val={} | crit_poles={} | neck_poles={} | gate={}",
+        topo_flow.max_adjacent_edge_ratio,
+        topo_flow.passed_density_cliff_gate,
+        topo_flow.mean_alignment_score,
+        topo_flow.passed_edge_flow_gate,
+        topo_flow.pole_zone_audit.max_organic_skin_valence,
+        topo_flow.pole_zone_audit.poles_on_critical_margins,
+        topo_flow.pole_zone_audit.neck_collar_pole_count,
+        topo_flow.passed_topo_flow_gate
+    );
+    println!(
+        "  Curvature:   slab_ratio={:.4} | H_p99={:.2} | pole_H_p99={:.2} | K_p95={:.2} | gate={}",
+        curv_fairness_rest.flat_slab_facet_ratio,
+        curv_fairness_rest.mean_curvature_spike_p99,
+        curv_fairness_rest.pole_curvature_spike_p99,
+        curv_fairness_rest.gaussian_curvature_p95,
+        curv_fairness_rest.passed_fairness_gate
+    );
+    println!(
+        "  Envelope:    {}/{} passed | worst={} ({:.2}% strain)",
+        deformation_envelope.passed_count,
+        deformation_envelope.total_count,
+        deformation_envelope.worst_pose,
+        deformation_envelope.worst_strain_pct
+    );
+    for row in &deformation_envelope.rows {
+        println!(
+            "    - {:<15} strain={:6.2}% (<= {:4.1}%) | min_area={:.3} (>= {:.2}) | dental_clip={:.2}mm | worst={} [{}]",
+            row.pose_name,
+            row.max_edge_strain_pct,
+            row.target_max_strain_pct,
+            row.min_tri_area_ratio,
+            row.target_min_area_ratio,
+            row.dental_arch_clip_mm,
+            row.worst_loop_id,
+            if row.passed { "PASS" } else { "FAIL" }
+        );
     }
+    for (lbl, rep) in [
+        ("cup_14mm", &hand_cup),
+        ("spear_24mm", &hand_spear),
+        ("hammer_28mm", &hand_hammer),
+        ("sword_32mm", &hand_sword),
+    ] {
+        println!(
+            "  Hand {:<11}: ring={} | pinch={:.3} | break={:.1}deg | web={:.3} | contact={:.1}% | pen={:.2}mm [{}]",
+            lbl,
+            rep.min_digit_ring_verts,
+            rep.mean_volar_pinch_ratio,
+            rep.mean_dorsal_knuckle_break_deg,
+            rep.thumb_web_min_edge_ratio,
+            rep.overall_prop_contact_pct,
+            rep.max_prop_penetration_mm,
+            if rep.passed_anatomical_hand_gate { "PASS" } else { "FAIL" }
+        );
+    }
+    println!(
+        "  Features:    neutral_eye={} (sup_sclera={}px iris_fill={:.3}) | beard_gap={:.2}mm (pass={})",
+        feat.passed_neutral_eye_gate,
+        feat.superior_sclera_show_px,
+        feat.iris_vertical_fill_ratio,
+        feat.mustache_to_beard_gap_mm,
+        feat.passed_beard_continuity_gate
+    );
+    println!(
+        "  Overlays:    face_poles={} (high>=6:{}) | hand_poles={} (high>=6:{}) | retopo_rms={:.4}mm hausdorff={:.4}mm",
+        shout_overlay_sum.visible_pole_count,
+        shout_overlay_sum.visible_high_valence_pole_count,
+        hand_overlay_sum.visible_pole_count,
+        hand_overlay_sum.visible_high_valence_pole_count,
+        retopo_perm.rms_surface_delta_mm,
+        retopo_perm.hausdorff_max_mm
+    );
 
     if std::env::var("SPECULA_ENFORCE_PHASE_GATES").is_ok() {
         assert!(elastic.passed_strain_gate, "Phase 1 elastic gate failed: {}", elastic.to_json().to_pretty());
+        assert!(topo_flow.passed_topo_flow_gate, "Phase 6C topo-flow gate failed: {}", topo_flow.to_json().to_pretty());
         assert!(
-            hand_spear.passed_anatomical_hand_gate,
-            "Phase 2 spear hand gate failed: {}",
-            hand_spear.to_json().to_pretty()
+            curv_fairness_rest.passed_fairness_gate,
+            "Phase 6B curvature fairness gate failed: {}",
+            curv_fairness_rest.to_json().to_pretty()
         );
         assert!(
-            hand_cup.passed_anatomical_hand_gate,
-            "Phase 2 cup hand gate failed: {}",
-            hand_cup.to_json().to_pretty()
+            deformation_envelope.all_passed,
+            "Phase 6E deformation envelope gate failed: {}",
+            deformation_envelope.to_json().to_pretty()
+        );
+        for (lbl, rep) in [
+            ("cup_14mm", &hand_cup),
+            ("spear_24mm", &hand_spear),
+            ("hammer_28mm", &hand_hammer),
+            ("sword_32mm", &hand_sword),
+        ] {
+            assert!(
+                rep.passed_anatomical_hand_gate,
+                "Phase 2/8 {lbl} hand gate failed: {}",
+                rep.to_json().to_pretty()
+            );
+        }
+        assert!(
+            feat.passed_neutral_eye_gate,
+            "Phase 9A neutral eye gate failed: superior_sclera_show_px={} iris_fill={}",
+            feat.superior_sclera_show_px,
+            feat.iris_vertical_fill_ratio
         );
         assert!(feat.passed_beard_continuity_gate, "Phase 3 beard continuity gate failed: {}", feat.mustache_to_beard_gap_mm);
         assert!(

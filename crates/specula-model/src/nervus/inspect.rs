@@ -539,12 +539,15 @@ pub fn measure_eye_clearance_mm(skin: &Shape, eyes: &Shape) -> f64 {
     }
     let half = n / 2;
     let mut best = f64::INFINITY;
-    // `caput::build_eyeballs` builds two identical polar spheres back-to-back (`0..half` left,
-    // `half..n` right) with antipodal front pole at index 0 and back pole at index `half - 1`.
-    // Their midpoint is invariant under arbitrary rigid gaze/head rotations.
+    // `caput::build_eyeballs` builds two identical eye halves back-to-back (`0..half` left,
+    // `half..n` right), each starting with the polar eyeball globe (`EYEBALL_GLOBE_VERTS` verts:
+    // antipodal front pole at index 0 and back pole at index `globe_end - 1`), followed by the
+    // medial lacrimal caruncle and lower tear-line meniscus. Using `globe_end - 1` reads the true
+    // eyeball sphere center/radius cleanly across arbitrary rigid gaze/head/blink poses.
+    let globe_end = caput::EYEBALL_GLOBE_VERTS.min(half);
     for slice in [&eyes.positions[..half], &eyes.positions[half..]] {
         let p_front = slice[0].map(f64::from);
-        let p_back = slice[slice.len() - 1].map(f64::from);
+        let p_back = slice[globe_end - 1].map(f64::from);
         let center = scale(add(p_front, p_back), 0.5);
         let radius = 0.5 * norm(sub(p_front, p_back));
         if let Ok(nearest) = prox.nearest(center) {

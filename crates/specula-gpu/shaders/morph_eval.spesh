@@ -1,0 +1,94 @@
+// Specula GPU Blendshape Compute Kernel (CSR per-vertex delta evaluation, zero atomics).
+//
+// Specification matching `crates/specula-gpu/src/morph.rs::morph_eval_spirv()` word-for-word
+// (SPIR-V 1.6 GLCompute, PhysicalStorageBuffer64, LocalSize = (64, 1, 1)).
+//
+// Buffer ABI (`std430`, 4-byte word arrays via buffer device address):
+// - `base_verts`: 7 u32 words per `Vertex` (pos.xyz f32, nrm.xyz f32, color u32; stride 28 bytes).
+// - `dst_verts`:  7 u32 words per `Vertex` (written directly into target `MeshId` vertex buffer).
+// - `ranges`:     2 u32 words per vertex (`start`, `count`) indexing into `deltas`.
+// - `deltas`:     8 u32 words per `MorphDeltaGpu` (`dpos.xyz` f32, `shape` u32, `dnrm.xyz` f32, `pad` u32; stride 32 bytes).
+// - `weights`:    1 f32 word per shape (`0..weight_count`, up to `MAX_MORPH_SHAPES = 256`).
+//
+// Determinism guarantee:
+// Each invocation owns exactly one vertex `v = global_invocation_id().x`, reads its CSR slice
+// `start..start+count` in fixed sequential order, accumulates `pos += w * dpos` and
+// `nrm += w * dnrm`, re-normalizes `nrm` via `1.0 / sqrt(dot(nrm, nrm))` when `len2 > 1e-20`,
+// and copies `color` verbatim. Zero atomics, 100% deterministic across GPUs.
+
+#[buffer(readonly, align = 4)]
+struct U32ReadBuf {
+    data: [u32],
+}
+
+#[buffer(align = 4)]
+struct U32WriteBuf {
+    data: [u32],
+}
+
+#[push]
+struct MorphPush {
+    base_verts: U32ReadBuf, // offset 0
+    dst_verts: U32WriteBuf, // offset 8
+    ranges: U32ReadBuf,     // offset 16
+    deltas: U32ReadBuf,     // offset 24
+    weights: U32ReadBuf,    // offset 32
+    vert_count: u32,        // offset 40
+    weight_count: u32,      // offset 44
+}
+
+#[stage(compute)]
+#[workgroup(64, 1, 1)]
+fn main() {
+    let v: u32 = global_invocation_id().x;
+    if v >= pc.vert_count {
+        return;
+    }
+    let base_idx: u32 = v * 7u;
+    let mut px: f32 = bitcast_f32(pc.base_verts.data[base_idx + 0u]);
+    let mut py: f32 = bitcast_f32(pc.base_verts.data[base_idx + 1u]);
+    let mut pz: f32 = bitcast_f32(pc.base_verts.data[base_idx + 2u]);
+    let mut nx: f32 = bitcast_f32(pc.base_verts.data[base_idx + 3u]);
+    let mut ny: f32 = bitcast_f32(pc.base_verts.data[base_idx + 4u]);
+    let mut nz: f32 = bitcast_f32(pc.base_verts.data[base_idx + 5u]);
+    let col: u32 = pc.base_verts.data[base_idx + 6u];
+
+    let r_idx: u32 = v * 2u;
+    let start: u32 = pc.ranges.data[r_idx + 0u];
+    let count: u32 = pc.ranges.data[r_idx + 1u];
+    let end: u32 = start + count;
+
+    let mut i: u32 = start;
+    while i < end {
+        let d_idx: u32 = i * 8u;
+        let shape: u32 = pc.deltas.data[d_idx + 3u];
+        if shape < pc.weight_count {
+            let w: f32 = bitcast_f32(pc.weights.data[shape]);
+            if w != 0.0 {
+                px += w * bitcast_f32(pc.deltas.data[d_idx + 0u]);
+                py += w * bitcast_f32(pc.deltas.data[d_idx + 1u]);
+                pz += w * bitcast_f32(pc.deltas.data[d_idx + 2u]);
+                nx += w * bitcast_f32(pc.deltas.data[d_idx + 4u]);
+                ny += w * bitcast_f32(pc.deltas.data[d_idx + 5u]);
+                nz += w * bitcast_f32(pc.deltas.data[d_idx + 6u]);
+            }
+        }
+        i += 1u;
+    }
+
+    let len2: f32 = nx * nx + ny * ny + nz * nz;
+    if len2 > 1e-20 {
+        let inv: f32 = 1.0 / sqrt(len2);
+        nx *= inv;
+        ny *= inv;
+        nz *= inv;
+    }
+
+    pc.dst_verts.data[base_idx + 0u] = bitcast_u32(px);
+    pc.dst_verts.data[base_idx + 1u] = bitcast_u32(py);
+    pc.dst_verts.data[base_idx + 2u] = bitcast_u32(pz);
+    pc.dst_verts.data[base_idx + 3u] = bitcast_u32(nx);
+    pc.dst_verts.data[base_idx + 4u] = bitcast_u32(ny);
+    pc.dst_verts.data[base_idx + 5u] = bitcast_u32(nz);
+    pc.dst_verts.data[base_idx + 6u] = col;
+}

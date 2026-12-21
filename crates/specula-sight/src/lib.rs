@@ -19,19 +19,41 @@ use specula_gltf::{GlbCodec, GltfCodec};
 use specula_interchange::register_interchange_codecs;
 
 pub use geom::{parse_live_pose_snapshot, skin_positions_live, JointOverride, LivePoseEntity, PoseSpec};
+pub use passes::aov_audit::{
+    audit_aov_channels, compose_aov_sheet, AovAuditReport, AovChannelSet,
+};
 pub use passes::camera_framing::{frame_target_camera, ray_bundle_occlusion, FramedCamera};
 pub use passes::contour_sight::{evaluate_contours, ContourReport};
+pub use passes::curvature_sight::{
+    audit_curvature_fairness, compute_vertex_curvature, render_curvature_zebra_sheet,
+    CurvatureAuditReport, CurvatureSheetOptions, VertexCurvatureField,
+};
 pub use passes::diagnostic_board::{render_diagnostic_board, DiagnosticOptions, RealtimeFrame};
 pub use passes::diagnostic_caliper::{CaliperEntry, CaliperReport, HeatmapField};
 pub use passes::diagnostic_slice::{SliceData, SliceLayer, SlicePlane, SliceSegment};
 pub use passes::elastic_audit::{
     audit_facial_elasticity, ElasticAuditReport, RegionElasticStats, StrainHotspot,
 };
+pub use passes::envelope_audit::{
+    audit_deformation_envelope, render_five_angle_blueprint, BlueprintOptions,
+    EnvelopeAuditReport, EnvelopePoseRow, EnvelopeRowResult, DEFAULT_FACIAL_ENVELOPE_TARGETS,
+};
 pub use passes::feature_audit::{audit_features_3d_and_pixels, FeatureContinuityReport};
+pub use passes::frequency_audit::{
+    audit_spatial_frequency, FrequencyAuditReport, FrequencyTargetBand,
+};
 pub use passes::hand_audit::{
     audit_hand_grip, CylinderHandle, DigitFlexionMetrics, HandAuditReport,
 };
 pub use passes::loop_overlay::{render_loop_overlay, LoopOverlayOptions, LoopOverlaySummary};
+pub use passes::macro_audit::{
+    audit_eye_macro, audit_hairline_brow_macro, audit_hand_knuckle_macro, audit_mouth_teeth_macro,
+    compose_macro_quad_sheet, frame_all_macro_cameras, frame_eye_macro_camera,
+    frame_hairline_brow_macro_camera, frame_hand_knuckle_macro_camera,
+    frame_mouth_teeth_macro_camera, EyeMacroReport, HairlineBrowMacroReport,
+    HandKnuckleMacroReport, MacroAuditSuite, MacroCameraRig, MacroQuadFrames,
+    MouthTeethMacroReport,
+};
 pub use passes::optical_audit::{
     audit_portrait_frame, audit_projected_portrait, audit_realtime_frame, check_camera_visibility,
     OpticalAuditReport,
@@ -53,6 +75,10 @@ pub use passes::semantic_optical::{
 };
 pub use passes::temporal_sight::{
     evaluate_temporal_motion, evaluate_temporal_positions, TemporalFrameMetrics, TemporalReport,
+};
+pub use passes::topo_flow_audit::{
+    audit_topo_flow, AdjacentEdgeRatio, LoopFlowAlignment, PoleZoneAudit, TopoFlowAuditReport,
+    TopoPoleFinding,
 };
 pub use raster::{Camera, Canvas, Projection, Rgba8, TURNAROUND_VIEWS};
 pub use turnaround::{

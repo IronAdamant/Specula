@@ -130,6 +130,10 @@ pub const FEAT_GI: u32 = 512;
 pub const FEAT_GI_PIXEL: u32 = 1024;
 /// A form view (`FrameDesc::form`).
 pub const FEAT_FORM: u32 = 4096;
+/// Material AOV form view (`FormView::Albedo..=Specular`, modes `5..=9`): routes `Material::Hair`
+/// draws to `hair_frag.spesh` instead of `mesh_form.frag` while keeping `1..=4` bit-identical.
+/// CPU-side routing flag only (masked off before shader specialization / pipeline keys).
+pub const FEAT_FORM_AOV: u32 = 8192;
 
 /// Bits of the tonemap pass's specialization constant (`shaders/composite.frag`).
 pub const COMPOSITE_GRADING: u32 = 1;
@@ -1297,6 +1301,19 @@ pub fn prepare_frame(
 
 /// The scene features a frame prepared in `scratch` uses, given whether it renders a shadow map.
 pub fn frame_features(frame: &FrameDesc, scratch: &FrameScratch, have_shadow_map: bool) -> u32 {
+    if frame.form != crate::FormView::World {
+        let mut f = FEAT_FORM;
+        if frame.form as u8 >= crate::FormView::Albedo as u8 {
+            f |= FEAT_FORM_AOV;
+        }
+        if have_shadow_map && scratch.shadow.data.count > 0 {
+            f |= FEAT_SHADOWS;
+        }
+        if frame.environment.ssao.enabled {
+            f |= FEAT_SSAO;
+        }
+        return f;
+    }
     let mut f = 0;
     if have_shadow_map && scratch.shadow.data.count > 0 {
         f |= FEAT_SHADOWS;
@@ -1312,9 +1329,6 @@ pub fn frame_features(frame: &FrameDesc, scratch: &FrameScratch, have_shadow_map
         if scratch.gi.quality.per_pixel() {
             f |= FEAT_GI_PIXEL;
         }
-    }
-    if frame.form != crate::FormView::World {
-        f |= FEAT_FORM;
     }
     f
 }

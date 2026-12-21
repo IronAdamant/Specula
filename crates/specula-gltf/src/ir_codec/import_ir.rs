@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use specula_asset_ir::codec::{CodecError, CodecWarning, ImportOptions, ImportOutcome};
 use specula_asset_ir::ir::{
     AlphaModeIR, AssetIR, ColliderIR, CoordinateSystem, GeometryIR, JointIR, MaterialSlotIR,
-    MaterialSwapRef, MetaValue, SkeletonIR, SkinWeightsIR, SocketIR, SubmeshIR, SweepEnvelope,
-    TextureColorSpace, TextureIR, TextureSemantic, ASSET_IR_VERSION,
+    MaterialSwapRef, MetaValue, MorphDeltaIR, MorphTargetIR, SkeletonIR, SkinWeightsIR, SocketIR,
+    SubmeshIR, SweepEnvelope, TextureColorSpace, TextureIR, TextureSemantic, ASSET_IR_VERSION,
 };
 use specula_asset_ir::provenance::ProvenanceTableIR;
 use specula_core::{base64, png, Json};
@@ -172,6 +172,32 @@ fn validate_accessor_span(
     Ok(total_elems)
 }
 
+fn read_f32_elem(raw: &[u8], p: usize, ctype: u64, norm: bool, acc_idx: usize) -> Result<f32, CodecError> {
+    let val = match ctype {
+        5126 => {
+            let b = raw.get(p..p + 4).ok_or_else(|| CodecError::invalid_data("accessors", "oob f32"))?;
+            f32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        }
+        5121 => {
+            let b = *raw.get(p).ok_or_else(|| CodecError::invalid_data("accessors", "oob u8"))?;
+            if norm { f32::from(b) / 255.0 } else { f32::from(b) }
+        }
+        5123 => {
+            let b = raw.get(p..p + 2).ok_or_else(|| CodecError::invalid_data("accessors", "oob u16"))?;
+            let u = u16::from_le_bytes([b[0], b[1]]);
+            if norm { f32::from(u) / 65535.0 } else { f32::from(u) }
+        }
+        _ => return Err(CodecError::invalid_data("accessors", format!("unsupported float componentType {ctype}"))),
+    };
+    if !val.is_finite() {
+        return Err(CodecError::invalid_data(
+            format!("accessors[{acc_idx}]"),
+            "non-finite float in accessor",
+        ));
+    }
+    Ok(val)
+}
+
 fn read_accessor_f32(
     root: &Json,
     buffers: &[BufferData<'_>],
@@ -184,52 +210,99 @@ fn read_accessor_f32(
         .and_then(Json::as_array)
         .and_then(|a| a.get(acc_idx))
         .ok_or_else(|| CodecError::invalid_data("accessors", format!("missing accessor {acc_idx}")))?;
-    let view_idx = a
-        .get("bufferView")
-        .and_then(Json::as_u64)
-        .ok_or_else(|| CodecError::invalid_data("accessors", "accessor missing bufferView"))? as usize;
     let count = a.get("count").and_then(Json::as_u64).unwrap_or(0) as usize;
-    let off = a.get("byteOffset").and_then(Json::as_u64).unwrap_or(0) as usize;
     let ctype = a.get("componentType").and_then(Json::as_u64).unwrap_or(0);
     let norm = a.get("normalized").and_then(Json::as_bool).unwrap_or(false);
-    let raw = view_slice(root, buffers, view_idx)?;
-    let v = &root.get("bufferViews").and_then(Json::as_array).unwrap()[view_idx];
     let csize = match ctype {
         5126 => 4,
         5121 => 1,
         5123 => 2,
         _ => return Err(CodecError::invalid_data("accessors", format!("unsupported float componentType {ctype}"))),
     };
-    let stride = v.get("byteStride").and_then(Json::as_u64).map_or(dims * csize, |s| s as usize);
-    let total_elems = validate_accessor_span(count, off, dims, csize, stride, raw.len(), max_count)?;
-    let mut out = Vec::with_capacity(total_elems);
-    for i in 0..count {
-        let base = off + i * stride;
-        for k in 0..dims {
-            let p = base + k * csize;
-            let val = match ctype {
-                5126 => {
-                    let b = raw.get(p..p + 4).ok_or_else(|| CodecError::invalid_data("accessors", "oob f32"))?;
-                    f32::from_le_bytes([b[0], b[1], b[2], b[3]])
-                }
-                5121 => {
-                    let b = *raw.get(p).ok_or_else(|| CodecError::invalid_data("accessors", "oob u8"))?;
-                    if norm { f32::from(b) / 255.0 } else { f32::from(b) }
-                }
-                5123 => {
-                    let b = raw.get(p..p + 2).ok_or_else(|| CodecError::invalid_data("accessors", "oob u16"))?;
-                    let u = u16::from_le_bytes([b[0], b[1]]);
-                    if norm { f32::from(u) / 65535.0 } else { f32::from(u) }
-                }
+    let mut out = if let Some(view_idx) = a.get("bufferView").and_then(Json::as_u64).map(|v| v as usize) {
+        let off = a.get("byteOffset").and_then(Json::as_u64).unwrap_or(0) as usize;
+        let raw = view_slice(root, buffers, view_idx)?;
+        let v = &root.get("bufferViews").and_then(Json::as_array).unwrap()[view_idx];
+        let stride = v.get("byteStride").and_then(Json::as_u64).map_or(dims * csize, |s| s as usize);
+        let total_elems = validate_accessor_span(count, off, dims, csize, stride, raw.len(), max_count)?;
+        let mut buf = Vec::with_capacity(total_elems);
+        for i in 0..count {
+            let base = off + i * stride;
+            for k in 0..dims {
+                buf.push(read_f32_elem(raw, base + k * csize, ctype, norm, acc_idx)?);
+            }
+        }
+        buf
+    } else if a.get("sparse").is_some() {
+        if count > max_count {
+            return Err(CodecError::limit_exceeded(
+                "accessors",
+                format!("accessor count {count} exceeds limit {max_count}"),
+            ));
+        }
+        let total_elems = count
+            .checked_mul(dims)
+            .ok_or_else(|| CodecError::invalid_data("accessors", "element count overflow"))?;
+        vec![0.0f32; total_elems]
+    } else {
+        return Err(CodecError::invalid_data("accessors", "accessor missing bufferView"));
+    };
+
+    if let Some(sp) = a.get("sparse") {
+        let scount = sp.get("count").and_then(Json::as_u64).unwrap_or(0) as usize;
+        if scount > count {
+            return Err(CodecError::invalid_data(
+                format!("accessors[{acc_idx}].sparse.count"),
+                format!("sparse count {scount} exceeds accessor count {count}"),
+            ));
+        }
+        let idx_obj = sp
+            .get("indices")
+            .ok_or_else(|| CodecError::invalid_data(format!("accessors[{acc_idx}].sparse"), "missing indices"))?;
+        let val_obj = sp
+            .get("values")
+            .ok_or_else(|| CodecError::invalid_data(format!("accessors[{acc_idx}].sparse"), "missing values"))?;
+        let iv = idx_obj
+            .get("bufferView")
+            .and_then(Json::as_u64)
+            .ok_or_else(|| CodecError::invalid_data("accessors.sparse.indices", "missing bufferView"))? as usize;
+        let ioff = idx_obj.get("byteOffset").and_then(Json::as_u64).unwrap_or(0) as usize;
+        let ictype = idx_obj.get("componentType").and_then(Json::as_u64).unwrap_or(0);
+        let icsize = match ictype {
+            5121 => 1,
+            5123 => 2,
+            5125 => 4,
+            _ => return Err(CodecError::invalid_data("accessors.sparse.indices", format!("unsupported componentType {ictype}"))),
+        };
+        let iraw = view_slice(root, buffers, iv)?;
+        validate_accessor_span(scount, ioff, 1, icsize, icsize, iraw.len(), count)?;
+
+        let vv = val_obj
+            .get("bufferView")
+            .and_then(Json::as_u64)
+            .ok_or_else(|| CodecError::invalid_data("accessors.sparse.values", "missing bufferView"))? as usize;
+        let voff = val_obj.get("byteOffset").and_then(Json::as_u64).unwrap_or(0) as usize;
+        let vraw = view_slice(root, buffers, vv)?;
+        validate_accessor_span(scount, voff, dims, csize, dims * csize, vraw.len(), count)?;
+
+        for s in 0..scount {
+            let ip = ioff + s * icsize;
+            let idx = match ictype {
+                5121 => usize::from(iraw[ip]),
+                5123 => usize::from(u16::from_le_bytes([iraw[ip], iraw[ip + 1]])),
+                5125 => u32::from_le_bytes([iraw[ip], iraw[ip + 1], iraw[ip + 2], iraw[ip + 3]]) as usize,
                 _ => unreachable!(),
             };
-            if !val.is_finite() {
+            if idx >= count {
                 return Err(CodecError::invalid_data(
-                    format!("accessors[{acc_idx}]"),
-                    "non-finite float in accessor",
+                    format!("accessors[{acc_idx}].sparse.indices"),
+                    format!("sparse index {idx} out of range ({count})"),
                 ));
             }
-            out.push(val);
+            let vp = voff + s * dims * csize;
+            for k in 0..dims {
+                out[idx * dims + k] = read_f32_elem(vraw, vp + k * csize, ctype, norm, acc_idx)?;
+            }
         }
     }
     Ok(out)
@@ -390,6 +463,7 @@ struct PrimAttrKey {
     weights0: Option<usize>,
     joints1: Option<usize>,
     weights1: Option<usize>,
+    targets: Vec<(Option<usize>, Option<usize>)>,
 }
 
 pub(crate) fn import_asset(
@@ -607,9 +681,26 @@ pub(crate) fn import_asset(
         }
     }
 
-    // 3. Geometry from mesh 0 primitives (keyed by full attribute-accessor tuple; padding missing attrs).
+    // 3. Geometry & morph targets from mesh 0 primitives (keyed by full attribute-accessor tuple; padding missing attrs).
     let mut geom = GeometryIR::default();
+    let mut morph_targets: Vec<MorphTargetIR> = Vec::new();
     if let Some(mesh0) = root.get("meshes").and_then(Json::as_array).and_then(|m| m.first()) {
+        let mesh_weights: Vec<f32> = match mesh0.get("weights").and_then(Json::as_array) {
+            Some(ws) => {
+                let mut out = Vec::with_capacity(ws.len());
+                for (wi, wv) in ws.iter().enumerate() {
+                    out.push(json_f32_checked(Some(wv), 0.0, &format!("meshes[0].weights[{wi}]"))?);
+                }
+                out
+            }
+            None => Vec::new(),
+        };
+        let mesh_target_names: Vec<String> = mesh0
+            .get("extras")
+            .and_then(|e| e.get("targetNames"))
+            .and_then(Json::as_array)
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
         if let Some(prims) = mesh0.get("primitives").and_then(Json::as_array) {
             if prims.len() > options.limits.max_submeshes {
                 return Err(CodecError::limit_exceeded(
@@ -634,6 +725,43 @@ pub(crate) fn import_asset(
                 };
                 let pos_acc = get_attr("POSITION")
                     .ok_or_else(|| CodecError::invalid_data("primitives", "missing POSITION"))?;
+                let prim_target_names: Vec<String> = prim
+                    .get("extras")
+                    .and_then(|e| e.get("targetNames"))
+                    .and_then(Json::as_array)
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default();
+                let mut prim_targets: Vec<(usize, Option<usize>, Option<usize>)> = Vec::new();
+                if let Some(t_arr) = prim.get("targets").and_then(Json::as_array) {
+                    for (ti, t_obj) in t_arr.iter().enumerate() {
+                        let Some(tpairs) = t_obj.as_object() else {
+                            return Err(CodecError::invalid_data(
+                                format!("meshes[0].primitives[{pi}].targets[{ti}]"),
+                                "morph target must be an object",
+                            ));
+                        };
+                        let tpos = tpairs.iter().find(|(k, _)| k == "POSITION").and_then(|(_, v)| v.as_u64()).map(|v| v as usize);
+                        let tnrm = tpairs.iter().find(|(k, _)| k == "NORMAL").and_then(|(_, v)| v.as_u64()).map(|v| v as usize);
+                        if tpos.is_none() && tnrm.is_none() {
+                            warnings.push(CodecWarning::new(
+                                "morph_targets_ignored",
+                                format!("meshes[0].primitives[{pi}].targets[{ti}]"),
+                                "morph target has no POSITION or NORMAL attribute; ignored",
+                            ));
+                            continue;
+                        }
+                        for (k, _) in tpairs {
+                            if k != "POSITION" && k != "NORMAL" {
+                                warnings.push(CodecWarning::new(
+                                    "morph_target_attribute_ignored",
+                                    format!("meshes[0].primitives[{pi}].targets[{ti}].{k}"),
+                                    format!("morph target attribute '{k}' is ignored (POSITION and NORMAL are supported)"),
+                                ));
+                            }
+                        }
+                        prim_targets.push((ti, tpos, tnrm));
+                    }
+                }
                 let attr_key = PrimAttrKey {
                     position: pos_acc,
                     normal: get_attr("NORMAL"),
@@ -649,6 +777,7 @@ pub(crate) fn import_asset(
                     weights0: get_attr("WEIGHTS_0"),
                     joints1: get_attr("JOINTS_1"),
                     weights1: get_attr("WEIGHTS_1"),
+                    targets: prim_targets.iter().map(|&(_, p, n)| (p, n)).collect(),
                 };
                 let (base_v, prim_vcount) = if let Some(&existing) = attr_key_base.get(&attr_key) {
                     existing
@@ -802,6 +931,55 @@ pub(crate) fn import_asset(
                     let base_u32 = u32::try_from(base).map_err(|_| {
                         CodecError::limit_exceeded("geometry.positions", "vertex count exceeds u32")
                     })?;
+                    for &(ti, tpos_opt, tnrm_opt) in &prim_targets {
+                        let dpos_f = match tpos_opt {
+                            Some(pa) => {
+                                let pf = read_accessor_f32(&root, &buffers, pa, 3, vc)?;
+                                if pf.len() != vc * 3 {
+                                    return Err(CodecError::invalid_data(
+                                        format!("meshes[0].primitives[{pi}].targets[{ti}].POSITION"),
+                                        "morph target POSITION count mismatch",
+                                    ));
+                                }
+                                Some(pf)
+                            }
+                            None => None,
+                        };
+                        let dnrm_f = match tnrm_opt {
+                            Some(na) => {
+                                let nf = read_accessor_f32(&root, &buffers, na, 3, vc)?;
+                                if nf.len() != vc * 3 {
+                                    return Err(CodecError::invalid_data(
+                                        format!("meshes[0].primitives[{pi}].targets[{ti}].NORMAL"),
+                                        "morph target NORMAL count mismatch",
+                                    ));
+                                }
+                                Some(nf)
+                            }
+                            None => None,
+                        };
+                        let tname = mesh_target_names
+                            .get(ti)
+                            .or_else(|| prim_target_names.get(ti))
+                            .cloned()
+                            .unwrap_or_else(|| format!("target_{ti}"));
+                        let default_weight = mesh_weights.get(ti).copied().unwrap_or(0.0);
+                        let slot = if let Some(idx) = morph_targets.iter().position(|m| m.name == tname) {
+                            idx
+                        } else {
+                            let idx = morph_targets.len();
+                            morph_targets.push(MorphTargetIR { name: tname, deltas: Vec::new(), default_weight });
+                            idx
+                        };
+                        let deltas = &mut morph_targets[slot].deltas;
+                        for v in 0..vc {
+                            let dpos = dpos_f.as_ref().map_or([0.0; 3], |f| [f[v * 3], f[v * 3 + 1], f[v * 3 + 2]]);
+                            let dnrm = dnrm_f.as_ref().map_or([0.0; 3], |f| [f[v * 3], f[v * 3 + 1], f[v * 3 + 2]]);
+                            if dpos != [0.0; 3] || dnrm != [0.0; 3] {
+                                deltas.push(MorphDeltaIR { vert: base_u32 + v as u32, dpos, dnrm });
+                            }
+                        }
+                    }
                     attr_key_base.insert(attr_key, (base_u32, vc));
                     (base_u32, vc)
                 };
@@ -1071,6 +1249,7 @@ pub(crate) fn import_asset(
         geometry: geom,
         lods: Vec::new(),
         lod_ratios: Vec::new(),
+        morph_targets,
         skeleton,
         sockets,
         materials,

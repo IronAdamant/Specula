@@ -120,6 +120,7 @@ mod graph;
 mod hair;
 mod idbuffer;
 mod material;
+mod morph;
 mod overlay;
 mod post;
 mod shadow;
@@ -147,6 +148,10 @@ pub use hair::{HairStyle, HAIR_PRESETS};
 pub use idbuffer::{IdCounts, IdCoverage, IdImage};
 pub use skin::{SkinStyle, SKIN_PRESETS};
 pub use material::{generate_mips, generate_mips_owned, generate_tangents, mip_count, preserve_alpha_coverage};
+pub use morph::{
+    eval_morph_cpu, morph_eval_spirv, pack_morph_csr, MorphDeltaGpu, MorphDeltaInput, MorphPush, MorphRangeGpu,
+    MorphSourceId, PackedMorphCsr, MAX_MORPH_SHAPES, MORPH_WORKGROUP_SIZE,
+};
 pub use specula_shader::ast::CustomShaderKind;
 pub use specula_shader::ir::Reflection;
 pub use sprite::{sprite_sphere, text_sphere, tiles_sphere, view_2d, Billboard, Draw2d, GlyphInstance, ShapeDraw, Sprite, SpriteBlend, TextFrame, TextRun, TileChunk, View2d};
@@ -310,6 +315,7 @@ pub enum IdKind {
     Mesh,
     Texture,
     Target,
+    MorphSource,
 }
 
 /// Why an argument was rejected (machine-readable; `message` says the same in words).
@@ -418,6 +424,7 @@ impl GpuError {
             IdKind::Mesh => "mesh",
             IdKind::Texture => "texture",
             IdKind::Target => "target",
+            IdKind::MorphSource => "morph source",
         };
         GpuError::rejected(ErrorReason::UnknownId { kind, id }, format!("unknown {name} id {id}{context}"))
     }
@@ -1356,17 +1363,56 @@ pub enum FormView {
     /// The stripes a room of level bands would lay on a mirror of this shape, unlit: even
     /// bands on an even surface, a kink in them where the surface has one.
     Stripes,
+    /// Unlit linear base colour after texture sampling (GPU AOV channel 5).
+    Albedo,
+    /// Greyscale effective roughness after ORM texture sampling (GPU AOV channel 6).
+    Roughness,
+    /// Greyscale baked ORM cavity ambient occlusion (GPU AOV channel 7).
+    CavityAo,
+    /// Isolated direct + ambient diffuse and skin subsurface scattering with zero specular (GPU AOV channel 8).
+    DiffuseSss,
+    /// Isolated direct GGX + Fresnel environment specular reflection with zero diffuse (GPU AOV channel 9).
+    Specular,
 }
 
 impl FormView {
-    pub const NAMES: [&'static str; 5] = ["world", "clay", "normals", "curvature", "stripes"];
+    pub const NAMES: [&'static str; 10] = [
+        "world",
+        "clay",
+        "normals",
+        "curvature",
+        "stripes",
+        "albedo",
+        "roughness",
+        "cavity_ao",
+        "diffuse_sss",
+        "specular",
+    ];
 
     pub fn name(self) -> &'static str {
         Self::NAMES[self as usize]
     }
 
     pub fn parse(name: &str) -> Option<FormView> {
-        [FormView::World, FormView::Clay, FormView::Normals, FormView::Curvature, FormView::Stripes].into_iter().find(|v| v.name() == name)
+        [
+            FormView::World,
+            FormView::Clay,
+            FormView::Normals,
+            FormView::Curvature,
+            FormView::Stripes,
+            FormView::Albedo,
+            FormView::Roughness,
+            FormView::CavityAo,
+            FormView::DiffuseSss,
+            FormView::Specular,
+        ]
+        .into_iter()
+        .find(|v| v.name() == name)
+    }
+
+    /// True for lit material AOVs (`DiffuseSss`, `Specular`) that evaluate scene lighting/shadows.
+    pub fn is_lit_aov(self) -> bool {
+        matches!(self, FormView::DiffuseSss | FormView::Specular)
     }
 }
 
@@ -1537,6 +1583,44 @@ impl Gpu {
     /// Unknown ids are ignored. Waits for in-flight window frames that may still use the mesh.
     pub fn destroy_mesh(&mut self, mesh: MeshId) {
         self.inner.destroy_mesh(mesh)
+    }
+
+    /// Upload an immutable blendshape morph source: base vertices, indices, optional skin/UV
+    /// streams, and per-vertex sparse morph deltas `(shape_id, dpos, dnrm)` packed into a
+    /// deterministic CSR storage buffer on the GPU (zero atomics, up to [`MAX_MORPH_SHAPES`]).
+    pub fn upload_morph_source(
+        &mut self,
+        base: &[Vertex],
+        indices: &[u32],
+        streams: &MeshStreams<'_>,
+        deltas_per_vert: &[&[MorphDeltaInput]],
+    ) -> Result<MorphSourceId, GpuError> {
+        self.inner.upload_morph_source(base, indices, streams, deltas_per_vert)
+    }
+
+    /// Allocate a per-entity morphed [`MeshId`] initialized to `src`'s rest pose and sharing its
+    /// index/skin/UV layout. Can be drawn directly in lit, shadow, AOV, and ID passes.
+    pub fn alloc_morphed_mesh(&mut self, src: MorphSourceId) -> Result<MeshId, GpuError> {
+        self.inner.alloc_morphed_mesh(src)
+    }
+
+    /// Queue a deterministic GPU compute blendshape evaluation from `src` into `dst` with
+    /// `weights`. Executes in queue order before the next frame's shadow, scene, and ID passes
+    /// with zero CPU vertex cloning and zero frame stalls.
+    pub fn dispatch_morph(&mut self, src: MorphSourceId, dst: MeshId, weights: &[f32]) -> Result<(), GpuError> {
+        self.inner.dispatch_morph(src, dst, weights)
+    }
+
+    /// Retire an uploaded morph source without waiting; its GPU buffers are freed once every
+    /// queued compute dispatch reading them has completed. Unknown ids are ignored.
+    pub fn retire_morph_source(&mut self, src: MorphSourceId) {
+        self.inner.retire_morph_source(src)
+    }
+
+    /// Read back a morphed mesh's vertex stream (flushing any pending morph dispatches first).
+    /// Intended for deterministic GPU-vs-CPU verification tests.
+    pub fn read_morphed_vertices(&mut self, mesh: MeshId) -> Result<Vec<Vertex>, GpuError> {
+        self.inner.read_morphed_vertices(mesh)
     }
 
     /// [`Gpu::upload_mesh_with`] for streaming: **never waits**. The data is copied into a

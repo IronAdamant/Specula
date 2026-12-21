@@ -127,7 +127,7 @@ pub fn audit_facial_elasticity(
 
     let (mut all_s, mut hotspots, mut reg_map) = (Vec::new(), Vec::new(), BTreeMap::<String, RegAcc>::new());
     let (mut max_s, mut min_a, mut max_a) = (0.0f32, f32::INFINITY, 0.0f32);
-    let mut skin_mask = vec![false; nv];
+    let (mut perioral_mask, mut oral_cavity_mask) = (vec![false; nv], vec![false; nv]);
 
     for (ti, &t) in tris.iter().enumerate() {
         if !(tri_cls[ti] == SemanticClass::Skin || (!has_skin && tri_cls[ti] == SemanticClass::Other)) { continue; }
@@ -143,7 +143,6 @@ pub fn audit_facial_elasticity(
         let rn_raw = math3::cross(math3::sub(r1, r0), math3::sub(r2, r0));
         let r_area = 0.5 * math3::length(rn_raw);
         if re[0] <= 1e-5 || re[1] <= 1e-5 || re[2] <= 1e-5 || r_area <= 1e-10 { continue; }
-        skin_mask[a] = true; skin_mask[b] = true; skin_mask[c] = true;
 
         let (p0, p1, p2) = (posed_pos[a], posed_pos[b], posed_pos[c]);
         let pe = [elen(p0, p1), elen(p1, p2), elen(p2, p0)];
@@ -157,6 +156,12 @@ pub fn audit_facial_elasticity(
         let disp_mm = math3::length(disp) * 1000.0;
         let slide_mm = math3::length(math3::sub(disp, math3::scale(rn, math3::dot(disp, rn)))) * 1000.0;
         let region = loop_map[ti].clone().unwrap_or_else(|| classify_region_geom(c_rest, &lm).to_owned());
+        let rlow = region.to_ascii_lowercase();
+        if rlow.contains("oral_cavity") || rlow.contains("oral") || rlow.contains("mucosa") {
+            oral_cavity_mask[a] = true; oral_cavity_mask[b] = true; oral_cavity_mask[c] = true;
+        } else if is_perioral_dental_region(&rlow) {
+            perioral_mask[a] = true; perioral_mask[b] = true; perioral_mask[c] = true;
+        }
 
         all_s.push(tri_s);
         max_s = max_s.max(tri_s); min_a = min_a.min(ar); max_a = max_a.max(ar);
@@ -204,7 +209,8 @@ pub fn audit_facial_elasticity(
     let comm_ratio = if comm_max <= 0.0 { 0.0 } else { comm_max / cheek_p95.max(1.0) };
     hotspots.sort_by(|a, b| b.edge_strain_pct.total_cmp(&a.edge_strain_pct).then_with(|| a.tri_idx.cmp(&b.tri_idx)));
     hotspots.truncate(5);
-    let (dental_clip, dental_clear) = measure_dental_clearance(posed_pos, tris, &vert_cls, &skin_mask);
+    let dental_skin_mask: Vec<bool> = (0..nv).map(|i| perioral_mask[i] && !oral_cavity_mask[i]).collect();
+    let (dental_clip, dental_clear) = measure_dental_clearance(posed_pos, tris, &vert_cls, &dental_skin_mask);
 
     ElasticAuditReport {
         max_edge_strain_pct: max_s, p95_edge_strain_pct: p95,
@@ -307,6 +313,12 @@ fn classify_region_geom(c: [f32; 3], lm: &BTreeMap<&str, [f32; 3]>) -> &'static 
     "face.other"
 }
 
+fn is_perioral_dental_region(low: &str) -> bool {
+    low.contains("mouth_upper_lip") || low.contains("mouth_lower_lip")
+        || low.contains("mouth_commissure") || low.contains("cheek_buccal")
+        || low.contains("nasolabial") || low.contains("lip")
+}
+
 fn measure_dental_clearance(
     posed: &[[f32; 3]], tris: &[[u32; 3]], vert_cls: &[SemanticClass], skin_mask: &[bool],
 ) -> (f32, f32) {
@@ -322,39 +334,68 @@ fn measure_dental_clearance(
     }
     let (mut tmin, mut tmax, mut sum_x) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3], 0.0f64);
     for &ti in &teeth_ids { tmin = math3::vmin(tmin, posed[ti]); tmax = math3::vmax(tmax, posed[ti]); sum_x += posed[ti][0] as f64; }
-    let (arch_cx, z_cut) = ((sum_x / teeth_ids.len() as f64) as f32, tmin[2] + 0.30 * (tmax[2] - tmin[2]));
-    let mut labial = Vec::new();
-    for &ti in &teeth_ids {
-        let p = posed[ti];
-        let radial = math3::normalize([p[0] - arch_cx, 0.0, p[2] - (tmin[2] - 0.010)]);
-        let vn = math3::normalize(nrms[ti]);
-        let has_vn = math3::length(vn) > 0.5;
-        if p[2] < z_cut && (!has_vn || math3::dot(vn, radial) < 0.15) { continue; }
-        labial.push((p, if has_vn && math3::dot(vn, radial) > 0.25 { vn } else { radial }));
+    let (arch_cx, z_cut) = ((sum_x / teeth_ids.len() as f64) as f32, tmin[2] + 0.35 * (tmax[2] - tmin[2]));
+    type LabialTri = ([[f32; 3]; 3], [f32; 3]);
+    let mut labial_tris: Vec<LabialTri> = Vec::new();
+    for &t in tris {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if a >= vert_cls.len() || b >= vert_cls.len() || c >= vert_cls.len() { continue; }
+        if vert_cls[a] != SemanticClass::Teeth || vert_cls[b] != SemanticClass::Teeth || vert_cls[c] != SemanticClass::Teeth { continue; }
+        let (pa, pb, pc) = (posed[a], posed[b], posed[c]);
+        let tn = math3::normalize(math3::cross(math3::sub(pb, pa), math3::sub(pc, pa)));
+        if math3::length(tn) < 0.5 || tn[2] < 0.15 { continue; }
+        let ctr = math3::scale(math3::add(math3::add(pa, pb), pc), 1.0 / 3.0);
+        let radial = math3::normalize([ctr[0] - arch_cx, 0.0, ctr[2] - (tmin[2] - 0.010)]);
+        if ctr[2] < z_cut && math3::dot(tn, radial) < 0.25 { continue; }
+        if math3::dot(tn, radial) < 0.15 { continue; }
+        labial_tris.push(([pa, pb, pc], tn));
     }
-    if labial.is_empty() { return (0.0, 0.0); }
+    if labial_tris.is_empty() { return (0.0, 0.0); }
 
     let (mut max_clip, mut clear_sum, mut clear_n) = (0.0f32, 0.0f64, 0usize);
     for (si, &is_skin) in skin_mask.iter().enumerate() {
         if !is_skin { continue; }
         let p = posed[si];
-        if p[0] < tmin[0] - 0.008 || p[0] > tmax[0] + 0.008 || p[1] < tmin[1] - 0.006
-            || p[1] > tmax[1] + 0.006 || p[2] < tmin[2] - 0.015 || p[2] > tmax[2] + 0.025 { continue; }
+        // Require strict vertical overlap with the dental arch (prevents mentolabial-sulcus vertices
+        // sitting 5+ mm below the teeth from falsely projecting onto lower-gum margins).
+        if p[0] < tmin[0] - 0.004 || p[0] > tmax[0] + 0.004 || p[1] < tmin[1] || p[1] > tmax[1]
+            || p[2] < tmin[2] - 0.015 || p[2] > tmax[2] + 0.025 { continue; }
         let sn = math3::normalize(nrms[si]);
-        if math3::length(sn) > 0.5 && sn[2] < -0.25 { continue; }
+        if math3::length(sn) > 0.5 && sn[2] < 0.15 { continue; }
         let mut best = (f32::INFINITY, [0.0f32; 3], [0.0f32, 0.0, 1.0]);
-        for &(tp, tn) in &labial {
-            let (dx, dy, dz) = (p[0] - tp[0], p[1] - tp[1], p[2] - tp[2]);
-            let d2 = dx * dx + dy * dy + 0.25 * dz * dz;
-            if d2 < best.0 { best = (d2, tp, tn); }
+        for &([pa, pb, pc], tn) in &labial_tris {
+            let (d2, q) = closest_pt_tri(p, pa, pb, pc);
+            if d2 < best.0 { best = (d2, q, tn); }
         }
-        if (p[0] - best.1[0]).abs() <= 0.012 && (p[1] - best.1[1]).abs() <= 0.010 {
+        if (p[0] - best.1[0]).abs() <= 0.004 && (p[1] - best.1[1]).abs() <= 0.003 {
             let c_mm = math3::dot(math3::sub(p, best.1), best.2) * 1000.0;
             clear_sum += c_mm as f64; clear_n += 1;
             if c_mm < 0.0 { max_clip = max_clip.max(-c_mm); }
         }
     }
     (max_clip, if clear_n > 0 { (clear_sum / clear_n as f64) as f32 } else { 0.0 })
+}
+
+fn closest_pt_tri(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> (f32, [f32; 3]) {
+    let d2 = |q: [f32; 3]| { let d = math3::sub(p, q); math3::dot(d, d) };
+    let (ab, ac, ap) = (math3::sub(b, a), math3::sub(c, a), math3::sub(p, a));
+    let (d1, d2a) = (math3::dot(ab, ap), math3::dot(ac, ap));
+    if d1 <= 0.0 && d2a <= 0.0 { return (math3::dot(ap, ap), a); }
+    let bp = math3::sub(p, b);
+    let (d3, d4) = (math3::dot(ab, bp), math3::dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 { return (math3::dot(bp, bp), b); }
+    let vc = d1 * d4 - d3 * d2a;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { let q = math3::add(a, math3::scale(ab, d1 / (d1 - d3).max(1e-20))); return (d2(q), q); }
+    let cp = math3::sub(p, c);
+    let (d5, d6) = (math3::dot(ab, cp), math3::dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 { return (math3::dot(cp, cp), c); }
+    let vb = d5 * d2a - d1 * d6;
+    if vb <= 0.0 && d2a >= 0.0 && d6 <= 0.0 { let q = math3::add(a, math3::scale(ac, d2a / (d2a - d6).max(1e-20))); return (d2(q), q); }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 { let q = math3::add(b, math3::scale(math3::sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-20))); return (d2(q), q); }
+    let inv = 1.0 / (va + vb + vc).max(1e-20);
+    let q = math3::add(a, math3::add(math3::scale(ab, vb * inv), math3::scale(ac, vc * inv)));
+    (d2(q), q)
 }
 
 #[inline]
@@ -437,6 +478,28 @@ mod tests {
         for p in clipped.iter_mut().take(10) { p[2] = 0.077; }
         let clip_rep = audit_facial_elasticity(&asset, &rest, &clipped);
         assert!(!clip_rep.passed_strain_gate && (clip_rep.dental_arch_clip_mm - 3.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn rest_sulcus_below_dental_arch_and_oral_cavity_never_false_clip() {
+        let (mut asset, mut rest) = make_face_patch(true, true);
+        // Add recessed mentolabial-sulcus & oral_cavity quads behind z=0.080 (sulcus is 5 mm below teeth).
+        let b = rest.len() as u32;
+        rest.extend_from_slice(&[
+            [0.020, 1.552, 0.077], [0.036, 1.552, 0.077], [0.036, 1.555, 0.078], [0.020, 1.555, 0.078],
+            [0.020, 1.560, 0.074], [0.036, 1.560, 0.074], [0.036, 1.568, 0.074], [0.020, 1.568, 0.074],
+        ]);
+        let tri_start = (asset.geometry.indices.len() / 3) as u32;
+        asset.geometry.indices.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3, b + 4, b + 5, b + 6, b + 4, b + 6, b + 7]);
+        asset.geometry.positions = rest.clone();
+        asset.geometry.submeshes.push(SubmeshIR { name: "head_skin_extra".into(), material_index: 0, first_index: tri_start * 3, index_count: 12, zone_bit: None });
+        asset.provenance.as_mut().unwrap().entries.extend([
+            ProvenanceEntry { handle: HandleKind::DrivenBy("loop::face.mouth_lower_lip".into()), triangle_ranges: vec![(tri_start, tri_start + 2)], vertex_ranges: vec![], triangle_count: 2, vertex_count: 0 },
+            ProvenanceEntry { handle: HandleKind::DrivenBy("loop::face.oral_cavity".into()), triangle_ranges: vec![(tri_start + 2, tri_start + 4)], vertex_ranges: vec![], triangle_count: 2, vertex_count: 0 },
+        ]);
+        let rep = audit_facial_elasticity(&asset, &rest, &rest);
+        assert_eq!(rep.dental_arch_clip_mm, 0.0, "neutral rest sulcus + oral_cavity must never false-clip");
+        assert!(rep.passed_strain_gate);
     }
 
     #[test]

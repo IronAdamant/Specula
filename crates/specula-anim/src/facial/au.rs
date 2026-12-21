@@ -523,32 +523,46 @@ impl FaceBones {
                 );
             }
 
-            // 2. Eyelids + orbital lid-gaze coupling:
-            //    - AU45 blink closes upper lid 24.0° (with +0.8 mm vertical crease relief and
-            //      +0.98 mm +Z LBS chord compensation) while lifting lower lid (+4.8°, +2.0 mm)
-            //      across the 8.8 mm palpebral fissure — clean full closure with 0.0 mm eyeball
-            //      penetration, <= 105% peak edge strain, and >= 0.23 min triangle area ratio!
-            //    - AU5 wide-eyed surprise opens cleanly to ~11.8–13.0 mm (expressive, not bug-eyed).
-            //    - AU7 tightens & elevates the LOWER eyelid without drooping the upper lid into a
-            //      slit, preserving fierce eye glare, catchlight, and upper brow shadow in rage.
-            let lid_gaze = st.gaze_deg[1] * 0.42;
-            let lid_pitch = (24.0 * close + 11.5 * au41 + 1.5 * au7 + 3.2 * au6 - 12.5 * au5 + lid_gaze).clamp(-18.0, 38.0);
+            // 2. Hybrid arc-bone eyelid roll + vertical gaze follow-through:
+            //    - `eyelid_l/r` and `eyelid_lo_l/r` are pivoted at the eyeball globe center
+            //      (`eyec_l/r`), so rotating them sweeps along a spherical arc around the globe.
+            //    - Under LBS, blended vertices (`w_lid ∈ (0, 1)`) sag inward along the rotation
+            //      chord by `R_lid * (1 - cos(θ/2))`, and at mid-blink (`u = 0.5`) the lid margin
+            //      crosses the anterior corneal dome. Exact chord-sag compensation plus a smooth
+            //      `sin(π * close)` corneal-dome arc clearance keeps positive `+Z` clearance at
+            //      mid-blink and full closure (`0.0 mm` globe poke) while shifting lower-lid lift
+            //      from high-shear linear translation to spherical rotation (reducing canthus strain).
+            //    - Vertical gaze (`st.gaze_deg[1]`: negative = looking up, positive = looking down)
+            //      drives physiological upper & lower lid follow-through, attenuated as lids close.
+            let gaze_y = if st.gaze_deg[1].is_finite() { st.gaze_deg[1].clamp(-18.0, 18.0) } else { 0.0 };
+            let open_gaze_scale = 1.0 - 0.75 * close;
+            let up_lid_gaze = gaze_y * if gaze_y < 0.0 { 0.52 } else { 0.44 } * open_gaze_scale;
+            let lo_lid_gaze = gaze_y * if gaze_y < 0.0 { 0.18 } else { 0.24 } * open_gaze_scale;
+
+            let lid_pitch = (18.5 * close + 11.5 * au41 + 1.5 * au7 + 3.2 * au6 - 12.5 * au5 + up_lid_gaze).clamp(-18.0, 38.0);
+            let lid_globe_r = 0.0135 * m;
+            let up_chord_z = lid_globe_r * (1.0 - specula_core::dmath::cos(lid_pitch.to_radians() * 0.5));
+            let mid_blink_arc = specula_core::dmath::sin(close * std::f32::consts::PI);
             let lid_lift = [
                 0.0,
-                (0.0008 * au5 + 0.0008 * close) * m,
-                (0.00098 * close + 0.00045 * au7 + 0.00035 * au41 - 0.0004 * au5) * m,
+                (0.0008 * au5 + 0.00055 * close) * m,
+                up_chord_z * 1.15
+                    + (0.00062 * close + 0.00056 * mid_blink_arc + 0.00045 * au7 + 0.00035 * au41 - 0.00035 * au5) * m,
             ];
             push(out, lid_up, lid_lift, [lid_pitch, 0.0, 0.0]);
             if has_lo_lid {
+                let lo_pitch = (-(6.5 * au6 + 5.0 * au7 + 9.5 * close) + 1.5 * au5 + lo_lid_gaze).clamp(-18.0, 14.0);
+                let lo_chord_z = lid_globe_r * (1.0 - specula_core::dmath::cos(lo_pitch.to_radians() * 0.5));
                 push(
                     out,
                     lid_lo,
                     [
                         0.0,
-                        (0.0028 * au6 + 0.0018 * au7 + 0.0020 * close - 0.0007 * au5) * m,
-                        (0.0010 * au6 + 0.0006 * au7 + 0.00052 * close - 0.0002 * au5) * m,
+                        (0.0026 * au6 + 0.0016 * au7 + 0.00105 * close - 0.0006 * au5) * m,
+                        lo_chord_z * 1.15
+                            + (0.00095 * au6 + 0.00055 * au7 + 0.00046 * close + 0.00022 * mid_blink_arc - 0.0002 * au5) * m,
                     ],
-                    [-(6.5 * au6 + 5.0 * au7 + 4.8 * close) + 1.5 * au5, 0.0, 0.0],
+                    [lo_pitch, 0.0, 0.0],
                 );
             }
 
@@ -581,41 +595,41 @@ impl FaceBones {
                 );
             }
 
-            // 5. Mouth corners (Angry Shouting Man Sheet 23 & Phase 1 Elastic Continuity:
-            //    wide squared shout mouth 72–76 mm wide x 38–42 mm tall where corners pull wide
-            //    around the curved dental arch and unilateral AU14+AU10 carves a crisp sneer).
-            let lip_fb_y = if has_lips { 0.0026 * au10 } else { 0.0078 * au10 - 0.0024 * au16 };
-            let chin_fb_y = if has_chin { 0.0 } else { 0.0018 * au17 };
+            // 5. Mouth corners (calibrated 1:1 with BlendshapeLibrary skin displacement so
+            //    mustache/beard follower cards track smirk, unilateral sneer, OO viseme, and
+            //    shout in lockstep without upward step shear).
+            let lip_fb_y = if has_lips { 0.0034 * au10 + 0.0012 * au9 } else { 0.0064 * au10 + 0.0016 * au9 - 0.0024 * au16 };
+            let chin_fb_y = if has_chin { 0.0 } else { 0.0016 * au17 };
             let mx = sx
-                * (0.0068 * au12 - 0.0042 * au14 - 0.0014 * au15 - 0.0060 * au18 + 0.0074 * au20
-                    - 0.0036 * au22
-                    - 0.0022 * au23
-                    - 0.0018 * au24
+                * (0.0036 * au12 - 0.0028 * au14 - 0.0010 * au15 - 0.0062 * au18 + 0.0040 * au20
+                    - 0.0046 * au22
+                    - 0.0016 * au23
+                    - 0.0014 * au24
                     - 0.0004 * au26
-                    + 0.0022 * au27
-                    - if has_chin { 0.0 } else { 0.0008 * au17 })
+                    + 0.0016 * au27
+                    - if has_chin { 0.0 } else { 0.0006 * au17 })
                 * m;
-            let my = (0.0074 * au12 + 0.0044 * au14 - 0.0072 * au15 - 0.0006 * au18 + 0.0002 * au20
-                - 0.0005 * au23
+            let my = (0.0048 * au12 + 0.0022 * au14 - 0.0042 * au15 - 0.0004 * au18 + 0.0002 * au20
+                - 0.0004 * au23
                 + 0.0004 * au24
-                - 0.0040 * au26
-                - 0.0078 * au27
+                - 0.0020 * au26
+                - 0.0036 * au27
                 + lip_fb_y
                 + chin_fb_y)
                 * m;
-            let mz = (-0.0068 * au12 - 0.0024 * au14 - 0.0012 * au15 + 0.0056 * au18 - 0.0082 * au20
-                + 0.0044 * au22
-                - 0.0012 * au23
-                - 0.0020 * au24
-                - 0.0016 * au10
-                - 0.0012 * au26
-                - 0.0020 * au27
-                + if has_chin { 0.0 } else { 0.0014 * au17 })
+            let mz = (-0.0028 * au12 - 0.0016 * au14 - 0.0009 * au15 + 0.0056 * au18 - 0.0034 * au20
+                + 0.0048 * au22
+                - 0.0010 * au23
+                - 0.0014 * au24
+                - 0.0006 * au10
+                - 0.0008 * au26
+                - 0.0012 * au27
+                + if has_chin { 0.0 } else { 0.0010 * au17 })
                 * m;
             let mrot = [
                 0.0,
-                sx * (-6.2 * au14 + 5.0 * au18 - 5.0 * au12 - 5.2 * au20),
-                sx * (8.5 * au12 + 7.0 * au14 - 11.0 * au15 + 5.0 * au10),
+                sx * (-3.8 * au14 + 4.2 * au18 - 2.8 * au12 - 3.2 * au20),
+                sx * (3.8 * au12 + 4.0 * au14 - 7.0 * au15 + 4.5 * au10),
             ];
             push(out, mouth, [mx, my, mz], mrot);
 
@@ -626,15 +640,14 @@ impl FaceBones {
         // 7. Midline 41-bone lips, chin, and tongue.
         //    Right-hand rule (+X left, +Y up, +Z front): negative X-rotation swings +Z -> +Y (lifts
         //    upper lip cleanly OFF the maxillary teeth); positive X-rotation swings +Z -> -Y (pulls
-        //    lower lip cleanly DOWN off the mandibular teeth). Combined with -Z retraction this
-        //    holds both vermilions flat/taut against the dental arches (0.0 mm outward puff).
-        let (m9, m10, m12, m16, m17) = (
-            st.mean(Au::Au9),
-            st.mean(Au::Au10),
-            st.mean(Au::Au12),
-            st.mean(Au::Au16),
-            st.mean(Au::Au17),
-        );
+        //    lower lip cleanly DOWN off the mandibular teeth). Unilateral AU10 sneer rolls `lip_up`
+        //    around Z instead of lifting both halves symmetrically so unilateral sneer mustache
+        //    cards rise strictly on the active side!
+        let (l9, r9) = (st.get_l(Au::Au9), st.get_r(Au::Au9));
+        let (l10, r10) = (st.get_l(Au::Au10), st.get_r(Au::Au10));
+        let (bi9, bi10) = (l9.min(r9), l10.min(r10));
+        let asym10 = l10 - r10;
+        let (m12, m16, m17) = (st.mean(Au::Au12), st.mean(Au::Au16), st.mean(Au::Au17));
         let (m18, m20, m22, m23, m24) = (
             st.mean(Au::Au18),
             st.mean(Au::Au20),
@@ -643,40 +656,39 @@ impl FaceBones {
             st.mean(Au::Au24),
         );
         let (m25, m26, m27) = (st.mean(Au::Au25), st.mean(Au::Au26), st.mean(Au::Au27));
+        let round_suppress = 1.0 - (0.75 * m18 + 0.75 * m22).clamp(0.0, 1.0);
         if self.lip_up.is_some() {
-            // Sheet 21 Panel 4 & Sheet 23: taut thinned upper lip pulled UP and stretched
-            // horizontally across the maxillary dental arch without crushing philtrum triangles.
-            let taut = (0.50 * m10 + 0.28 * m20 + 0.22 * m27).clamp(0.0, 1.0);
-            let early_glide = m25 * (1.0 - 0.55 * m27).max(0.0);
+            let taut = (0.50 * bi10 + 0.28 * m20 + 0.22 * m27).clamp(0.0, 1.0);
+            let early_glide = m25 * round_suppress * (1.0 - 0.55 * m27).max(0.0);
             push_scaled(
                 out,
                 self.lip_up,
                 [
                     0.0,
-                    (0.0036 * m10 + 0.0014 * m12 + 0.0010 * m9 + 0.0010 * m25 + 0.0002 * m27 - 0.0014 * m24 - 0.0010 * m23) * m,
-                    (0.0042 * m18 + 0.0046 * m22 - 0.0012 * m10 - 0.0008 * m12 - 0.0010 * m20 + 0.0010 * m27 + 0.0024 * early_glide - 0.0018 * m24 - 0.0012 * m23) * m,
+                    (0.0038 * bi10 + 0.0010 * m12 + 0.0009 * bi9 + 0.0008 * m25 * round_suppress + 0.0004 * m27 - 0.0018 * m18 - 0.0014 * m22 - 0.0014 * m24 - 0.0010 * m23) * m,
+                    (0.0064 * m18 + 0.0064 * m22 - 0.0010 * bi10 - 0.0006 * m12 - 0.0008 * m20 + 0.0008 * m27 + 0.0020 * early_glide - 0.0016 * m24 - 0.0010 * m23) * m,
                 ],
-                [-5.5 * m22 - 1.5 * m10 - 0.4 * m27 + 4.0 * m24, 0.0, 0.0],
-                [1.0 + 0.12 * m20 + 0.05 * m27 + 0.02 * m12, 1.0 - 0.06 * m10, 1.0 - 0.12 * taut],
+                [4.0 * m18 - 2.0 * m22 - 1.6 * bi10 - 0.4 * m27 + 4.0 * m24, 0.0, 5.5 * asym10],
+                [1.0 + 0.10 * m20 + 0.04 * m27 + 0.02 * m12 - 0.12 * m18 - 0.10 * m22, 1.0 - 0.05 * bi10, 1.0 - 0.10 * taut],
             );
         }
         if self.lip_lo.is_some() {
             let taut = (0.50 * m16 + 0.28 * m20 + 0.22 * m27).clamp(0.0, 1.0);
-            let early_glide = m25 * (1.0 - 0.55 * m27).max(0.0);
+            let early_glide = m25 * round_suppress * (1.0 - 0.55 * m27).max(0.0);
             push_scaled(
                 out,
                 self.lip_lo,
                 [
                     0.0,
-                    (-0.0020 * m16 + 0.0022 * m17 + 0.0006 * m12 - 0.0008 * m25 - 0.0001 * m27 + 0.0016 * m24 + 0.0010 * m23) * m,
-                    (0.0042 * m18 + 0.0046 * m22 + 0.0016 * m17 - 0.0012 * m16 - 0.0010 * m20 + 0.0010 * m27 + 0.0024 * early_glide - 0.0016 * m24 - 0.0010 * m23) * m,
+                    (-0.0028 * m16 + 0.0020 * m17 + 0.0005 * m12 + 0.0022 * m18 + 0.0020 * m22 - 0.0006 * m25 * round_suppress - 0.0003 * m27 + 0.0016 * m24 + 0.0010 * m23) * m,
+                    (0.0064 * m18 + 0.0064 * m22 + 0.0014 * m17 - 0.0010 * m16 - 0.0008 * m20 + 0.0008 * m27 + 0.0020 * early_glide - 0.0015 * m24 - 0.0010 * m23) * m,
                 ],
-                [1.8 * m16 + 5.5 * m22 + 0.3 * m27 - 4.5 * m17, 0.0, 0.0],
-                [1.0 + 0.16 * m20 + 0.07 * m27 + 0.02 * m12, 1.0 - 0.06 * m16, 1.0 - 0.12 * taut],
+                [2.2 * m16 - 4.0 * m18 + 2.0 * m22 + 0.4 * m27 - 4.0 * m17, 0.0, 0.0],
+                [1.0 + 0.14 * m20 + 0.06 * m27 + 0.02 * m12 - 0.12 * m18 - 0.10 * m22, 1.0 - 0.05 * m16, 1.0 - 0.10 * taut],
             );
         }
         if self.chin.is_some() {
-            push(out, self.chin, [0.0, 0.0038 * m17 * m, 0.0016 * m17 * m], [0.0; 3]);
+            push(out, self.chin, [0.0, 0.0024 * m17 * m, 0.0012 * m17 * m], [0.0; 3]);
         }
         if self.tongue.is_some() && (m26 + m27) > 0.05 {
             // Gentle counter-pitch keeping the tongue resting low behind the lower incisors so the
@@ -691,28 +703,113 @@ impl FaceBones {
         }
 
         // 8. Jaw (19/29/41-bone universal): physiological 2-phase TMJ kinematics (Fix 1 & Sheet 23).
-        //    Phase 1 (0..10° hinge): pure hinge rotation about the TMJ.
-        //    Phase 2 (10..33° demand): smooth anterior-inferior condylar glide along the articular
-        //    eminence (+Z forward, -Y downward) reaching a grounded <= 38 mm sagittal mouth gap
-        //    and squared battle roar without submental throat collapse or mid-motion glide snap.
         let raw_deg = jaw_override_deg
             .filter(|v| v.is_finite())
             .map(|v| v.clamp(-5.0, 45.0))
-            .unwrap_or_else(|| {
-                (2.6 * m25 + 16.5 * m26 + 13.5 * m27 + 1.5 * m16 - 1.2 * m24).clamp(0.0, 32.0)
-            });
-        let phase2 = ((raw_deg - 10.0) / 22.0).clamp(0.0, 1.0);
-        let phase2_s = phase2 * phase2 * (3.0 - 2.0 * phase2);
-        let jaw_hinge_deg = if raw_deg > 10.0 {
-            10.0 + (raw_deg - 10.0) * 0.36
+            .unwrap_or_else(|| Self::au_jaw_deg(st));
+        Self::push_jaw_tmj(out, self.jaw, raw_deg, m);
+
+        // 9. Head / Neck / Chest punctuation (never touches hips/legs/feet).
+        push(out, self.head, [0.0; 3], st.head_deg);
+        push(out, self.neck, [0.0; 3], st.neck_deg);
+        push(out, self.chest, [0.0; 3], st.chest_deg);
+    }
+
+    /// Computes the physiological jaw opening angle (degrees, `0..=28.8`) implied by `st`
+    /// (`AU25` lips part, `AU26` jaw drop, `AU27` wide mouth stretch, `AU16`, `AU24`).
+    ///
+    /// Calibrated so roaring shout (`AU25=1, AU26=0.75, AU27=1, AU16=1`) reaches `28.78°`
+    /// without mid-blend clamping (scaling linearly across `u = 0..1` in lockstep with
+    /// geometric-mean blendshape correctives!), `Viseme::O` reaches `~9.1°`, speech `lip_flap`
+    /// opens smoothly, and `Viseme::PP` stays strictly `0.0°`.
+    pub fn au_jaw_deg(st: &AuState) -> f32 {
+        (2.6 * st.mean(Au::Au25)
+            + 16.5 * st.mean(Au::Au26)
+            + 12.6 * st.mean(Au::Au27)
+            + 1.2 * st.mean(Au::Au16)
+            - 1.2 * st.mean(Au::Au24))
+            .clamp(0.0, 28.8)
+    }
+
+    fn push_jaw_tmj(out: &mut Vec<BoneDelta>, jaw: Option<usize>, raw_deg: f32, head_scale: f32) {
+        let Some(bone) = jaw else { return };
+        // Physiological 2-phase TMJ kinematics (Posselt): pure Phase-1 hinge rotation (`1.0x`) up
+        // to `8.0°` (preserves crisp speech `lip_flap` jaw opening!) transitioning smoothly into
+        // coupled Phase-2 hinge (`17.28°` at `28.8°`) + proportional anterior-inferior condylar
+        // glide so mid-blend shout frames (`u = 0.25..0.75`) track geometric-mean correctives!
+        let t = (raw_deg / 28.8).clamp(-0.2, 1.5);
+        let jaw_hinge_deg = if raw_deg > 8.0 {
+            8.0 + (raw_deg - 8.0) * 0.446
         } else {
             raw_deg
         };
-        let condyle_z = 0.0185 * m * phase2_s;
-        let condyle_y = -0.0054 * m * phase2_s;
-        push(out, self.jaw, [0.0, condyle_y, condyle_z], [jaw_hinge_deg, 0.0, 0.0]);
+        let condyle_z = 0.0175 * head_scale * t;
+        let condyle_y = -0.0062 * head_scale * t;
+        let mov = [0.0, condyle_y, condyle_z];
+        let rot_deg = [jaw_hinge_deg, 0.0, 0.0];
+        if mov[1].abs() > 1e-7 || mov[2].abs() > 1e-7 || rot_deg[0].abs() > 1e-5 {
+            out.push(BoneDelta { bone, mov, rot_deg, scale: [1.0, 1.0, 1.0] });
+        }
+    }
 
-        // 9. Head / Neck / Chest punctuation (never touches hips/legs/feet).
+    /// Hybrid arc-bone + blendshape solver for characters using `BlendshapeLibrary` (60 atomic +
+    /// 13 elastic corrective targets).
+    ///
+    /// # Bone ownership split (prevents double-application on skinned facial vertices)
+    /// - **Driven by `solve_hybrid` (rigid & non-skin interior bones):**
+    ///   - `eye_l`, `eye_r`: eyeball gaze aim (`[gaze_deg[1], gaze_deg[0], 0.0]`; eyeballs are
+    ///     excluded from `BlendshapeLibrary`'s skin mask).
+    ///   - `head`, `neck`, `chest`: rigid upper-body / head punctuation (zero facial skin strain).
+    ///   - `tongue`: gentle oral-floor retraction when `AU26 + AU27 > 0.05` (oral interior, not
+    ///     in `BlendshapeLibrary`'s skin mask).
+    ///   - `jaw`: always driven via exact 2-phase TMJ hinge + condylar glide (`jaw_deg_override`
+    ///     or [`FaceBones::au_jaw_deg`]), unifying jaw skin, lower teeth, and chin beard in 100%
+    ///     lockstep around the TMJ! `BlendshapeLibrary::jawOpen` and `corr_jawOpen_*` are baked
+    ///     relative to `BONE_JAW` (elastic buccal stretch, lip slide, dental-arch wrap — zero
+    ///     double rotation).
+    /// - **Left at identity (owned by `BlendshapeLibrary`):**
+    ///   - `brow_l/r`, `brow_in_l/r`, `brow_out_l/r`, `eyelid_l/r`, `eyelid_lo_l/r`, `cheek_l/r`,
+    ///     `nose_l/r`, `mouth_l/r`, `lip_up`, `lip_lo`, `chin`. Because `lip_lo` and `chin` are
+    ///     children of `jaw`, leaving them at identity makes their skinning matrix equal `jaw`
+    ///     (matching live GPU's `remap_facial_skin_to_head` folding `lip_lo`/`chin` -> `jaw` and
+    ///     head-child soft bones -> `head`).
+    pub fn solve_hybrid(&self, st: &AuState, jaw_deg_override: Option<f32>, out: &mut Vec<BoneDelta>) {
+        out.clear();
+        let m = self.head_scale;
+        let push = |out: &mut Vec<BoneDelta>, b: Option<usize>, mov: V3, rot_deg: V3| {
+            let Some(bone) = b else { return };
+            let moved = mov[0].abs() > 1e-7 || mov[1].abs() > 1e-7 || mov[2].abs() > 1e-7;
+            let turned = rot_deg[0].abs() > 1e-5 || rot_deg[1].abs() > 1e-5 || rot_deg[2].abs() > 1e-5;
+            if moved || turned {
+                out.push(BoneDelta { bone, mov, rot_deg, scale: [1.0, 1.0, 1.0] });
+            }
+        };
+
+        // 1. Rigid eyeball gaze rotation (excluded from BlendshapeLibrary's skin mask).
+        let eye_rot = [st.gaze_deg[1], st.gaze_deg[0], 0.0];
+        push(out, self.eye_l, [0.0; 3], eye_rot);
+        push(out, self.eye_r, [0.0; 3], eye_rot);
+
+        // 2. Oral-interior tongue clearance when mouth opens wide (not in BlendshapeLibrary).
+        let (m26, m27) = (st.mean(Au::Au26), st.mean(Au::Au27));
+        if self.tongue.is_some() && (m26 + m27) > 0.05 {
+            let open = (0.55 * m26 + 0.85 * m27).clamp(0.0, 1.0);
+            push(
+                out,
+                self.tongue,
+                [0.0, -0.0012 * open * m, -0.0018 * open * m],
+                [-10.0 * open, 0.0, 0.0],
+            );
+        }
+
+        // 3. Unified rigid TMJ jaw rotation (locks skin, lower teeth & chin beard together!).
+        let raw_deg = jaw_deg_override
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(-5.0, 45.0))
+            .unwrap_or_else(|| Self::au_jaw_deg(st));
+        Self::push_jaw_tmj(out, self.jaw, raw_deg, m);
+
+        // 4. Rigid head / neck / chest posture punctuation (zero facial skin strain).
         push(out, self.head, [0.0; 3], st.head_deg);
         push(out, self.neck, [0.0; 3], st.neck_deg);
         push(out, self.chest, [0.0; 3], st.chest_deg);
@@ -779,4 +876,81 @@ pub fn solve_wrinkle_weights(st: &AuState) -> [f32; 4] {
         (0.85 * m6 + 0.45 * m7).clamp(0.0, 1.0),
         (0.80 * m10 + 0.80 * m12 + 0.35 * m20 + 0.20 * m17).clamp(0.0, 1.0),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use specula_model::{Bone, Rig};
+
+    #[test]
+    fn solve_hybrid_drives_only_rigid_and_non_skin_bones_without_soft_tissue_double_apply() {
+        let b = |name: &str, parent: Option<usize>, h: V3, t: V3| Bone {
+            name: name.into(),
+            parent,
+            head: h,
+            tail: t,
+        };
+        let rig = Rig {
+            bones: vec![
+                b("root", None, [0.0, 0.0, 0.0], [0.0, 0.1, 0.0]),
+                b("chest", Some(0), [0.0, 1.30, 0.0], [0.0, 1.48, 0.0]),
+                b("neck", Some(1), [0.0, 1.48, 0.0], [0.0, 1.58, 0.0]),
+                b("head", Some(2), [0.0, 1.58, 0.0], [0.0, 1.72, 0.0]),
+                b("jaw", Some(3), [0.0, 1.61, 0.02], [0.0, 1.56, 0.08]),
+                b("eye_l", Some(3), [0.032, 1.67, 0.085], [0.032, 1.67, 0.097]),
+                b("eye_r", Some(3), [-0.032, 1.67, 0.085], [-0.032, 1.67, 0.097]),
+                b("eyelid_l", Some(3), [0.032, 1.67, 0.085], [0.032, 1.675, 0.098]),
+                b("eyelid_r", Some(3), [-0.032, 1.67, 0.085], [-0.032, 1.675, 0.098]),
+                b("eyelid_lo_l", Some(3), [0.032, 1.67, 0.085], [0.032, 1.665, 0.098]),
+                b("eyelid_lo_r", Some(3), [-0.032, 1.67, 0.085], [-0.032, 1.665, 0.098]),
+                b("brow_l", Some(3), [0.03, 1.70, 0.08], [0.03, 1.70, 0.09]),
+                b("brow_in_l", Some(3), [0.015, 1.70, 0.08], [0.015, 1.70, 0.09]),
+                b("brow_out_l", Some(3), [0.045, 1.70, 0.08], [0.045, 1.70, 0.09]),
+                b("cheek_l", Some(3), [0.04, 1.64, 0.07], [0.04, 1.64, 0.09]),
+                b("nose_l", Some(3), [0.015, 1.64, 0.08], [0.015, 1.64, 0.10]),
+                b("mouth_l", Some(3), [0.025, 1.60, 0.08], [0.025, 1.60, 0.09]),
+                b("lip_up", Some(3), [0.0, 1.61, 0.08], [0.0, 1.61, 0.10]),
+                b("lip_lo", Some(4), [0.0, 1.59, 0.08], [0.0, 1.59, 0.10]),
+                b("chin", Some(4), [0.0, 1.57, 0.08], [0.0, 1.57, 0.095]),
+                b("tongue", Some(4), [0.0, 1.59, 0.05], [0.0, 1.59, 0.07]),
+            ],
+        };
+        let skel = Skeleton::from_rig(&rig).expect("rig");
+        let fb = FaceBones::of(&skel);
+
+        let mut st = AuState::zero();
+        st.set(Au::Au4, 0.9);
+        st.set(Au::Au10, 1.0);
+        st.set(Au::Au16, 1.0);
+        st.set(Au::Au27, 1.0);
+        st.set(Au::Au45, 1.0);
+        st.gaze_deg = [12.0, -6.0];
+        st.head_deg = [4.0, -2.0, 1.0];
+        st.neck_deg = [1.5, 0.0, 0.0];
+        st.chest_deg = [0.8, 0.0, 0.0];
+
+        let mut deltas = Vec::new();
+        fb.solve_hybrid(&st, None, &mut deltas);
+        let moved_names: Vec<&str> = deltas.iter().map(|d| skel.names[d.bone].as_str()).collect();
+        for allowed in ["jaw", "eye_l", "eye_r", "tongue", "head", "neck", "chest"] {
+            assert!(moved_names.contains(&allowed), "solve_hybrid must drive {allowed}, got {moved_names:?}");
+        }
+        for skin_bone in [
+            "eyelid_l", "eyelid_r", "eyelid_lo_l", "eyelid_lo_r", "brow_l", "brow_in_l",
+            "brow_out_l", "cheek_l", "nose_l", "mouth_l", "lip_up", "lip_lo", "chin",
+        ] {
+            assert!(
+                !moved_names.contains(&skin_bone),
+                "solve_hybrid must leave soft-tissue bone {skin_bone} at identity: {moved_names:?}"
+            );
+        }
+        let jaw_d = deltas.iter().find(|d| d.bone == fb.jaw.unwrap()).expect("lockstep jaw");
+        assert!(jaw_d.rot_deg[0] > 8.0 && jaw_d.mov[2] > 0.0);
+
+        // Explicit jaw override overrides `au_jaw_deg` cleanly.
+        fb.solve_hybrid(&st, Some(24.0), &mut deltas);
+        let jaw_ov = deltas.iter().find(|d| d.bone == fb.jaw.unwrap()).expect("explicit jaw override");
+        assert!(jaw_ov.rot_deg[0] > 14.0 && jaw_ov.mov[2] > 0.01);
+    }
 }

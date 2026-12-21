@@ -220,6 +220,7 @@ fn build_parametric_socketed_asset(eight_influences: bool) -> AssetIR {
         },
         lods: Vec::new(),
         lod_ratios: Vec::new(),
+        morph_targets: Vec::new(),
         skeleton: Some(skeleton),
         sockets,
         materials: vec![hull_mat, trim_mat],

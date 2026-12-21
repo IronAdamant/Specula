@@ -167,7 +167,27 @@ fn eye_atlas_has_dark_pupil_bright_sclera_and_wet_cornea() {
         assert!((8..=13).contains(&set.metallic_roughness[px(0.02) + 1]), "cornea roughness 0.04");
         assert!((33..=39).contains(&set.metallic_roughness[px(0.4) + 1]), "sclera roughness 0.14");
     }
-    assert!(set.metallic_roughness.chunks(4).all(|p| p[0] == 255 && p[2] == 0), "R = 255, B = 0 everywhere");
+    // Phase 9A upper-eyelid AO shadow in ORM.R: superior sclera/iris (`u ≈ 0.25`, `v ∈ 0.10..0.34`)
+    // drops below 200, lower globe (`u ≈ 0.75`, `v ∈ 0.10..0.60`) stays full 255, dielectric B == 0 everywhere.
+    let mut min_sup_r = u8::MAX;
+    for u in [0.18, 0.22, 0.25, 0.28, 0.32] {
+        for v in [0.12, 0.18, 0.24, 0.30] {
+            min_sup_r = min_sup_r.min(set.metallic_roughness[texel(&set, [u, v])]);
+        }
+    }
+    let mut max_low_r = 0u8;
+    let mut min_low_r = u8::MAX;
+    for u in [0.65, 0.70, 0.75, 0.80, 0.85] {
+        for v in [0.12, 0.22, 0.35, 0.50] {
+            let r = set.metallic_roughness[texel(&set, [u, v])];
+            max_low_r = max_low_r.max(r);
+            min_low_r = min_low_r.min(r);
+        }
+    }
+    assert!(min_sup_r < 200, "superior upper-lid AO shadow must drop ORM.R < 200 (got {min_sup_r})");
+    assert_eq!(max_low_r, 255, "lower globe ORM.R must reach 255");
+    assert_eq!(min_low_r, 255, "lower globe ORM.R must stay unshadowed at 255 (got {min_low_r})");
+    assert!(set.metallic_roughness.chunks(4).all(|p| p[2] == 0), "B = 0 (dielectric) everywhere");
     assert!(bake_eye_atlas(iris, [0.9; 4], 0.44, 100, 7).is_err(), "size is validated");
 }
 

@@ -67,6 +67,7 @@ struct Mouth {
     w: f32,
     hu: f32,
     hl: f32,
+    z_corner: f32,
 }
 
 /// Torso and limb bone landmarks (already mirrored to `|x| >= 0`) driving anatomical muscle relief
@@ -238,6 +239,8 @@ pub(super) struct Skin {
     flush: Vec<(V3, f32, f32)>,
     cavity: Vec<(V3, f32, f32, bool)>,
     finger_webs: Vec<(V3, f32)>,
+    hand_anchor: Option<V3>,
+    hand_joints: Vec<V3>,
     tzone: Vec<(V3, f32)>,
     face: Vec<(V3, f32)>,
     freckle_zone: Vec<(V3, f32)>,
@@ -249,6 +252,7 @@ pub(super) struct Skin {
     mouth: Option<Mouth>,
     body: Option<BodyAnatomy>,
     face_micro: FaceMicro,
+    skin_base: Rgba,
     lip: Rgba,
     melanin: f32,
     anime: bool,
@@ -299,15 +303,16 @@ impl Skin {
         let mut cav = |c: Option<(V3, f32)>, depth: f32, under: bool| cavity.extend(c.map(|(p, r)| (p, r, depth, under)));
         // Tight orbital/conchal/nostril cavities keep deep creases crisp while leaving thin
         // translucent outer anatomy (eyelid margins, outer ear helix/lobule, nasal alae) open.
-        cav(at("head.eye_l.upper", 0.045), 0.26, false);
-        cav(at("head.eye_l.lower", 0.038), 0.18, false);
-        cav(off("head.eye_l.upper", [0.0, 0.055, -0.02], 0.068), 0.26, false);
-        cav(off("head.brow_l.peak", [0.0, -0.05, 0.0], 0.10), 0.16, true);
-        let nostril = pt("head.nose.ala_l").zip(pt("head.face.subnasale")).map(|(a, s)| ([a[0] * 0.55, 0.5 * (a[1] + s[1]), 0.5 * (a[2] + s[2])], 0.05 * h));
-        cav(nostril, 0.55, true);
+        cav(at("head.eye_l.upper", 0.048), 0.32, false);
+        cav(at("head.eye_l.lower", 0.040), 0.20, false);
+        cav(off("head.eye_l.upper", [0.0, 0.058, -0.02], 0.072), 0.32, false);
+        cav(off("head.brow_l.peak", [0.0, -0.05, 0.0], 0.10), 0.20, true);
+        let nostril = pt("head.nose.ala_l").zip(pt("head.face.subnasale")).map(|(a, s)| ([a[0] * 0.55, 0.5 * (a[1] + s[1]), 0.5 * (a[2] + s[2])], 0.052 * h));
+        cav(nostril, 0.64, true);
         let s_head = (h / 0.12).clamp(0.4, 2.5);
-        cav(ear.map(|p| (math3::add(p, [0.0, -0.003 * s_head, 0.004 * s_head]), 0.24 * ear_half)), 0.42, false);
-        cav(off("head.face.menton", [0.0, -0.06, -0.15], 0.25), 0.32, true);
+        cav(ear.map(|p| (math3::add(p, [0.0, -0.003 * s_head, 0.004 * s_head]), 0.26 * ear_half)), 0.48, false);
+        cav(off("head.face.menton", [0.0, -0.06, -0.15], 0.25), 0.38, true);
+        cav(at("head.mouth.corner_l", 0.040), 0.24, false);
         let mut finger_webs: Vec<(V3, f32)> = Vec::new();
         for m in look.landmarks.iter().filter(|m| {
             is_primary_side(&m.name)
@@ -318,23 +323,39 @@ impl Skin {
             cav(Some((p, r * 0.85)), 0.15, true);
             finger_webs.push((p, r));
         }
+        let hand_anchor = pt("bone.hand_l");
+        let hand_joints: Vec<V3> = look
+            .landmarks
+            .iter()
+            .filter(|m| {
+                is_primary_side(&m.name)
+                    && ["thumb_", "index_", "middle_", "ring_", "pinky_", "hand_l"]
+                        .iter()
+                        .any(|k| m.name.contains(k))
+            })
+            .map(|m| ab(m.pos))
+            .collect();
         let tzone = [
-            ("head.face.glabella", 0.28),
+            ("head.face.glabella", 0.24),
             ("head.face.sellion", 0.16),
             ("head.nose.tip", 0.19),
             ("head.chin.pogonion", 0.17),
         ]
         .iter()
         .filter_map(|&(n, f)| at(n, f))
-        .chain(off("head.face.glabella", [0.0, 0.34, -0.04], 0.38))
+        .chain(off("head.face.glabella", [0.0, 0.34, -0.04], 0.26))
         .collect();
         let face = [("head.nose.tip", 0.9), ("head.face.glabella", 0.8), ("head.chin.pogonion", 0.7)].iter().filter_map(|&(n, f)| at(n, f)).collect();
         let freckle_zone = at("head.cheek_l.apex", 0.4).or_else(|| at("head.cheek_l", 0.4)).into_iter().chain([("head.nose.tip", 0.3), ("head.face.sellion", 0.2)].iter().filter_map(|&(n, f)| at(n, f))).collect();
-        let mouth = pt("head.mouth.stomion").map(|st| Mouth {
-            st,
-            w: pt("head.mouth.corner_l").map_or(0.2 * h, |c| (c[0] - st[0]).abs()).max(0.004),
-            hu: pt("head.mouth.upper_mid").map_or(0.07 * h, |u| u[1] - st[1]).max(0.002),
-            hl: pt("head.mouth.lower_mid").map_or(0.08 * h, |l| st[1] - l[1]).max(0.002),
+        let mouth = pt("head.mouth.stomion").map(|st| {
+            let corner = pt("head.mouth.corner_l");
+            Mouth {
+                st,
+                w: corner.map_or(0.2 * h, |c| (c[0] - st[0]).abs()).max(0.004),
+                hu: pt("head.mouth.upper_mid").map_or(0.07 * h, |u| u[1] - st[1]).max(0.002),
+                hl: pt("head.mouth.lower_mid").map_or(0.08 * h, |l| st[1] - l[1]).max(0.002),
+                z_corner: corner.map_or(st[2] - 0.09 * h, |c| c[2]),
+            }
         });
         let body = pt("bone.hips")
             .zip(pt("bone.spine"))
@@ -365,10 +386,12 @@ impl Skin {
             flush,
             cavity,
             finger_webs,
+            hand_anchor,
+            hand_joints,
             tzone,
             face,
             freckle_zone,
-            cool: off("head.face.glabella", [0.0, 0.35, -0.05], 0.35).into_iter().collect(),
+            cool: off("head.face.glabella", [0.0, 0.35, -0.05], 0.48).into_iter().collect(),
             under_eye: off("head.eye_l.lower", [0.0, -0.04, 0.0], 0.08).into_iter().collect(),
             caruncle: at("head.eye_l.inner", 0.035).into_iter().collect(),
             nasolabial: pt("head.nose.ala_l").zip(pt("head.mouth.corner_l")).map(|(a, c)| (a, c, 0.05 * h)),
@@ -376,6 +399,7 @@ impl Skin {
             mouth,
             body,
             face_micro: FaceMicro::new(look.landmarks, h, if look.style_anime { 0.0 } else { cfg.stubble }, cfg.seed),
+            skin_base: b,
             lip: look.lip_color,
             melanin: (1.0 - (0.2126 * b[0] + 0.7152 * b[1] + 0.0722 * b[2])).clamp(0.0, 1.0),
             anime: look.style_anime,
@@ -411,16 +435,39 @@ impl Skin {
 
     pub(super) fn shade(&self, t: &Texel) -> Shaded {
         if t.oral {
-            return Shaded { albedo: [t.c[0] * 0.72, t.c[1] * 0.6, t.c[2] * 0.6, 1.0], height: 0.0, ao: 0.45, rough: 0.32 };
+            return Shaded { albedo: [0.030, 0.013, 0.015, 1.0], height: 0.0, ao: 0.16, rough: 0.26 };
         }
         let (q, n) = (ab(t.p), t.n);
-        let mut a = [t.c[0], t.c[1], t.c[2], 1.0];
-        let f = self.flush.iter().fold(0.0, |s, &(p, r, k)| s + k * gauss(q, p, r)).min(1.0) * self.blush * (1.0 - 0.55 * self.melanin);
-        a = [a[0] * (1.0 + 0.12 * f), a[1] * (1.0 - 0.10 * f), a[2] * (1.0 - 0.08 * f), 1.0];
-        // Upper forehead bony undertone (aligned golden-ochre rather than blue-shifted so
-        // forehead warmth stays above lower-third jaw while staying less red than vascular cheeks).
+        // Detect hand/finger digit UV strip (`v ∈ [0.020, 0.055]` near hand/digit landmarks):
+        // 3D nail plates share `v ∈ [0.022, 0.038]` with the finger shaft in `forma.rs`, which
+        // overwrote `t.c`, `t.p`, and `t.cav` with a sharp horizontal pale-white stripe across all
+        // 4 fingers & thumb. Smooth UV-continuous hand shading kills that seam completely while
+        // adding realistic knuckle warmth, dorsal knuckle creases, hand pores, and fingertip blush.
+        let near_hand = self
+            .hand_anchor
+            .is_some_and(|ha| math3::length(math3::sub(q, ha)) < 0.25)
+            || self.hand_joints.iter().any(|&hj| math3::length(math3::sub(q, hj)) < 0.08);
+        let digit_w = if near_hand { 1.0 - ss(0.048, 0.058, t.uv[1]) } else { 0.0 };
+        let digit_t = ((0.050 - t.uv[1]) / 0.030).clamp(0.0, 1.0);
+        let mut a = if digit_w > 0.0 {
+            mix([t.c[0], t.c[1], t.c[2], 1.0], [self.skin_base[0], self.skin_base[1], self.skin_base[2], 1.0], digit_w)
+        } else {
+            [t.c[0], t.c[1], t.c[2], 1.0]
+        };
+        let mut f = self.flush.iter().fold(0.0, |s, &(p, r, k)| s + k * gauss(q, p, r)).min(1.0);
+        if digit_w > 0.0 {
+            let kn_mcp = dmath::exp(-((digit_t - 0.05) / 0.14) * ((digit_t - 0.05) / 0.14));
+            let kn_pip = dmath::exp(-((digit_t - 0.42) / 0.13) * ((digit_t - 0.42) / 0.13));
+            let kn_dip = dmath::exp(-((digit_t - 0.75) / 0.12) * ((digit_t - 0.75) / 0.12));
+            let tip_blush = ss(0.76, 1.0, digit_t);
+            let f_digit = (0.42 * kn_mcp + 0.36 * kn_pip + 0.32 * kn_dip + 0.45 * tip_blush).clamp(0.0, 1.0);
+            f = f * (1.0 - digit_w) + f_digit * digit_w;
+        }
+        f *= self.blush * (1.0 - 0.55 * self.melanin);
+        a = [a[0] * (1.0 + 0.068 * f), a[1] * (1.0 - 0.055 * f), a[2] * (1.0 - 0.045 * f), 1.0];
+        // Upper forehead bony undertone (very soft golden-ochre transition, zero sharp brow band).
         let cool = Self::zone(&self.cool, q) * (1.0 - 0.55 * self.melanin);
-        a = [a[0] * (1.0 - 0.015 * cool), a[1] * (1.0 + 0.010 * cool), a[2] * (1.0 - 0.012 * cool), 1.0];
+        a = [a[0] * (1.0 - 0.006 * cool), a[1] * (1.0 + 0.004 * cool), a[2] * (1.0 - 0.006 * cool), 1.0];
         let ue = Self::zone(&self.under_eye, q) * (0.03 + 0.05 * self.melanin);
         a = [a[0] * (1.0 - ue), a[1] * (1.0 - ue), a[2] * (1.0 - ue), 1.0];
         a = mix(a, [0.85, 0.45, 0.45, 1.0], 0.3 * Self::zone(&self.caruncle, q));
@@ -472,43 +519,116 @@ impl Skin {
             let web = Self::zone(&self.finger_webs, q) * (1.0 - ss(0.14, 0.30, t.cav));
             open_floor = open_floor.max(0.86 * web);
         }
-        ao -= (t.cav * 1.5).clamp(0.0, 0.45);
+        // Detect recessed inner-lip mucosa strictly inside the shallow oral pocket behind the curved
+        // exterior lip plane (`m_open -> m_roll`), bounded posteriorly (`z_seam - 38 mm`) and by
+        // forward-facing normal (`n[2] > -0.35`) so the posterior neck/occiput is NEVER darkened!
         let (lip, crease, roll) = self.lips(q);
-        a = mix(a, self.lip, 0.56 * lip);
-        a = mix(a, [a[0] * 0.72, a[1] * 0.65, a[2] * 0.66, 1.0], 0.22 * crease * lip);
-        a = mix(a, [a[0] * 1.02, a[1] * 1.02, a[2] * 1.015, 1.0], roll);
-        ao = (ao - 0.12 * crease * lip).max(open_floor).clamp(0.15, 1.0);
+        let inner_oral = self.mouth.as_ref().map_or(0.0f32, |m| {
+            let ax = (q[0] - m.st[0]).abs();
+            let tx = (ax / m.w).clamp(0.0, 1.0);
+            let z_seam = m.st[2] + (m.z_corner - m.st[2]) * tx * tx;
+            let in_x = 1.0 - ss(m.w * 0.78, m.w * 0.96, ax);
+            let in_y = 1.0 - ss(0.008, 0.015, (q[1] - m.st[1]).abs());
+            let back_z = ss(z_seam - 0.0032, z_seam - 0.0068, q[2]);
+            let front_bound = ss(z_seam - 0.038, z_seam - 0.020, q[2]);
+            let facing_fwd = ss(-0.35, 0.05, n[2]);
+            in_x * in_y * back_z * front_bound * facing_fwd
+        });
+        // Reduce extreme mesh-concavity AO on the exterior closed lip seam & digit UV strip so
+        // resting neutral lips stay cleanly sealed (`rest_lip_cavity_leak_px == 0`) and nail-plate
+        // UV overlap never paints a dark border rectangle across the finger shafts.
+        let cav_keep = (1.0 - 0.74 * lip * (1.0 - inner_oral)) * (1.0 - 0.85 * digit_w);
+        ao -= (t.cav * 1.5).clamp(0.0, 0.45) * cav_keep;
+        if digit_w > 0.0 && !self.anime {
+            // Subtle anatomical dorsal knuckle flexion creases + fine hand skin grain evaluated in
+            // UV-continuous coordinates so zero step-edge seam appears across `v = 0.038`.
+            let pip_env = dmath::exp(-((digit_t - 0.42) / 0.060) * ((digit_t - 0.42) / 0.060));
+            let dip_env = dmath::exp(-((digit_t - 0.75) / 0.055) * ((digit_t - 0.75) / 0.055));
+            let mcp_env = dmath::exp(-((digit_t - 0.05) / 0.055) * ((digit_t - 0.05) / 0.055));
+            let pip_lines = dmath::cos((digit_t - 0.42) * 145.0) * pip_env;
+            let dip_lines = dmath::cos((digit_t - 0.75) * 155.0) * dip_env;
+            let mcp_lines = dmath::cos((digit_t - 0.05) * 130.0) * mcp_env;
+            let kn_crease = pip_lines + 0.80 * dip_lines + 0.70 * mcp_lines;
+            anat_h += 0.00014 * digit_w * kn_crease;
+            ao -= 0.045 * digit_w * (pip_env + 0.85 * dip_env + 0.75 * mcp_env) * (0.5 - 0.5 * kn_crease.clamp(-1.0, 1.0));
+            // Gentle continuous hand-skin tonal warmth + dorsal crease micro-variation.
+            let uv_grain = fbm3(self.seed ^ 0x4e7, [t.uv[0] * 110.0, t.uv[1] * 110.0, 0.3], 2);
+            let tone = 1.0 + 0.022 * digit_w * uv_grain;
+            a = [a[0] * tone, a[1] * tone, a[2] * tone, 1.0];
+        }
+        a = mix(a, self.lip, 0.44 * lip * (1.0 - inner_oral));
+        // Subtle neutral-rose lip closure shadow (non-saturated so closed rest lips + hemoglobin
+        // SSS never trip red-cavity-leak thresholds while preserving crisp Cupid's bow definition).
+        a = mix(a, [a[0] * 0.92, a[1] * 0.96, a[2] * 0.96, 1.0], 0.07 * crease * lip * (1.0 - inner_oral));
+        a = mix(a, [a[0] * 1.03, a[1] * 1.03, a[2] * 1.02, 1.0], 0.55 * roll);
+        // Protect closed exterior stomion from dark concavity blacking while keeping recessed
+        // inner oral mucosa & bilateral modiolus mouth corners deeply shadowed.
+        let lip_center = lip * crease * (1.0 - inner_oral);
+        open_floor = open_floor.max(0.90 * lip_center);
+        ao = (ao - 0.03 * crease * lip).max(open_floor).clamp(0.15, 1.0);
+        if inner_oral > 0.01 {
+            a = mix(a, [0.035, 0.016, 0.018, 1.0], 0.88 * inner_oral);
+            ao = ao * (1.0 - 0.82 * inner_oral) + 0.16 * inner_oral;
+        }
         let dark = 0.65 + 0.35 * ao;
         a = [a[0] * dark, a[1] * dark, a[2] * dark, 1.0];
-        let nlo = fbm3(self.seed ^ 0x51, math3::scale(t.p, 1.0 / 0.012), 2);
+        let nlo = fbm3(self.seed ^ 0x51, math3::scale(t.p, 1.0 / 0.011), 2);
+        let nmid = fbm3(self.seed ^ 0x8b, math3::scale(t.p, 1.0 / 0.0042), 2);
+        let r_pore_scale = (0.0018 * self.pore_scale).max(1.5 * t.fp.max(1e-7));
+        let (rp1, _, _) = worley3(self.seed ^ 0xc7, math3::scale(t.p, 1.0 / r_pore_scale));
+        let pore_pit = 1.0 - ss(0.08, 0.52, rp1);
         let tz = Self::zone(&self.tzone, q);
-        // Facial Skin Zones Sheet 22 & Fix 7: satin T-zone (forehead, nose bridge/tip, chin) at
-        // 0.31..0.37 vs. truly matte lateral cheeks, jaw, neck, and body at 0.55..0.595 (eliminates
-        // glossy plastic highlights while keeping all skin strictly inside 0.26..0.60 and lips
-        // inside 0.27..0.35).
+        let face_w = Self::zone(&self.face, q);
+        // Regional sebum map + meso/micro-pore roughness variation (strictly inside 0.30..=0.595):
+        // oilier T-zone (central forehead, nasal bridge/tip, chin: ~0.34..0.41) transitioning into
+        // matte cheeks, temples & jaw (~0.48..0.585), plus fine pore roughness jitter so forehead
+        // & cheek roughness std stay well above 0.018 / 0.016 (zero uniform plastic sheen).
         let dark_skin = ss(0.45, 0.85, self.melanin);
-        let mut rough = 0.565 + 0.028 * dark_skin + 0.025 * nlo;
-        rough += (0.34 + 0.09 * dark_skin + 0.022 * nlo - rough) * tz * (1.0 - lip);
-        rough += (0.330 + 0.015 * nlo - rough) * lip;
+        let micro_r = if self.anime {
+            0.0
+        } else {
+            (0.044 * nlo + 0.032 * nmid + 0.034 * (pore_pit - 0.30)) * (0.45 + 0.55 * face_w)
+        };
+        let cheek_base = (0.535 + 0.025 * dark_skin + micro_r).clamp(0.468, 0.595);
+        let tzone_base = (0.355 + 0.075 * dark_skin + 0.90 * micro_r).clamp(0.305, 0.475);
+        let mut rough = cheek_base + (tzone_base - cheek_base) * tz * (1.0 - lip);
+        let lip_r = (0.320 + 0.018 * nlo + 0.010 * nmid).clamp(0.285, 0.342);
+        rough += (lip_r - rough) * lip;
+        if digit_w > 0.0 {
+            let uv_r = fbm3(self.seed ^ 0x62a, [t.uv[0] * 85.0, t.uv[1] * 85.0, 1.1], 2);
+            let tip_gloss = ss(0.84, 1.0, digit_t);
+            let hand_r = (0.505 + 0.030 * uv_r - 0.095 * tip_gloss).clamp(0.36, 0.58);
+            rough = rough * (1.0 - digit_w) + hand_r * digit_w;
+        }
         rough = rough.clamp(0.30, 0.595);
         let mut height = anat_h;
         if !self.anime {
-            let face = Self::zone(&self.face, q);
+            let face = face_w;
             let fp = t.fp.max(1e-7);
-            let fine = 0.0008 * self.pore_scale * (1.4 - 0.6 * face);
-            let aa_fine = ss(0.45, 1.8, fine / fp);
-            if aa_fine > 0.0 {
-                let (f1, _, _) = worley3(self.seed ^ 0x9e, math3::scale(t.p, 1.0 / fine));
-                height -= 0.000135 * (1.0 - ss(0.0, 0.42, f1)) * (0.50 + 0.50 * face) * aa_fine * (1.0 - lip);
-            }
-            // Subtle micro-grain only (suppresses 3–4 mm lumpy orange-peel forehead bumpiness!).
-            let grain = (0.0024 * self.pore_scale).max(1.8 * fp);
-            let (g1, _, _) = worley3(self.seed ^ 0x6c, math3::scale(t.p, 1.0 / grain));
-            height -= 0.000048 * (1.0 - ss(0.0, 0.46, g1)) * (0.45 + 0.55 * face) * (1.0 - lip);
-            let line_scale = (0.0038 * self.pore_scale).max(2.0 * fp);
-            height += 0.000032 * fbm3(self.seed ^ 0x2b, math3::scale(t.p, 1.0 / line_scale), 2);
-            let lip_wave = 0.0022f32.max(2.2 * fp);
-            height += 0.000045 * lip * dmath::sin(TAU * t.p[0] / lip_wave);
+            let p_pore = if digit_w > 0.0 {
+                // Smooth UV-continuous 3D coordinate on digit island prevents any normal-map seam
+                // across `v = 0.038` where `emit_nail_plate` overwrote `t.p`.
+                let p_uv = [t.uv[0] * 0.42, t.uv[1] * 0.42, 0.0];
+                math3::lerp(t.p, p_uv, digit_w)
+            } else {
+                t.p
+            };
+            // Smooth, strictly isotropic multi-scale dermal micro-pores (zero periodic sine grids
+            // or corduroy striping on forehead/cheeks; crisp photographic pore shimmer >= 0.018).
+            let fine = (0.00125 * self.pore_scale * (1.22 - 0.30 * face)).max(1.85 * fp);
+            let (f1, _, _) = worley3(self.seed ^ 0x9e, math3::scale(p_pore, 1.0 / fine));
+            let pore_boost = 0.55 + 0.45 * face + 0.28 * tz;
+            height -= 0.000115 * (1.0 - ss(0.0, 0.45, f1)) * pore_boost * (1.0 - lip);
+            let grain = (0.0024 * self.pore_scale).max(2.1 * fp);
+            let (g1, _, _) = worley3(self.seed ^ 0x6c, math3::scale(p_pore, 1.0 / grain));
+            height -= 0.000052 * (1.0 - ss(0.0, 0.48, g1)) * (0.50 + 0.50 * face) * (1.0 - lip);
+            let line_scale = (0.0034 * self.pore_scale).max(2.2 * fp);
+            let micro_grain = fbm3(self.seed ^ 0x2b, math3::scale(p_pore, 1.0 / line_scale), 2);
+            height += 0.000055 * micro_grain * (0.45 + 0.55 * face) * (1.0 - lip);
+            // Very delicate organic fine lip micro-grain (zero ribbed vertical corduroy stripes!).
+            let lip_scale = (0.0028 * self.pore_scale).max(2.2 * fp);
+            let lip_grain = fbm3(self.seed ^ 0x91d, [t.p[0] / lip_scale, t.p[1] / (lip_scale * 2.2), t.p[2] / (lip_scale * 2.2)], 2);
+            height += 0.000018 * lip * (1.0 - inner_oral) * lip_grain + 0.000055 * roll;
         }
         if !self.anime && self.freckles > 0.0 {
             let zone = 0.20 + 0.80 * Self::zone(&self.freckle_zone, q);
@@ -553,50 +673,94 @@ pub(super) fn creature(t: &Texel, coat: CoatKind, seed: u64) -> Shaded {
 }
 
 /// One eye texel at polar `(u, v)`: shading and its analytic tangent-space normal.
-/// `sin(u * TAU) > 0` corresponds to the superior (`+Y`) hemisphere of the eyeball (`caput.rs:1554`),
-/// enabling realistic upper-eyelid ambient shadow and lower-iris caustic warmth.
+/// - `v < 0.845`: eyeball globe (`sin(u * TAU) > 0` is superior `+Y`), with recessed dark pupil,
+///   radial iris stroma + amber collarette + lower-iris refraction caustic, crisp dark limbal ring,
+///   vascular canthal sclera warmth, glossy cornea (`rough = 0.04`), and true upper-eyelid ambient
+///   occlusion shadow band written into BOTH ORM.R (`ao`) and albedo (`upper_lid_eyeball_ao_drop`).
+/// - `0.845 <= v < 0.935`: medial lacrimal caruncle swatch (moist soft pink mucosa).
+/// - `v >= 0.935`: wet lower-eyelid tear-line meniscus swatch (`rough = 0.04`, specular catchlight).
 pub(super) fn eye(uv: (f32, f32), iris: Rgba, sclera: Rgba, iris_v: f32, seed: u64) -> (Shaded, [f32; 3]) {
     let (u, v) = uv;
+    if v >= 0.935 {
+        // Glossy wet tear-line meniscus film hugging the lower eyelid waterline: ultra-low
+        // roughness (0.04) and upward-tilted capillary meniscus normal catching studio light cleanly.
+        let ripple = 0.03 * dmath::sin(u * TAU * 7.0);
+        let a = [0.92, 0.86, 0.84, 1.0];
+        return (
+            Shaded { albedo: a, height: 0.0, ao: 0.96, rough: 0.04 },
+            math3::normalize([ripple, 0.34, 0.94]),
+        );
+    }
+    if v >= 0.845 {
+        // Soft moist vascular pink lacrimal caruncle tucked inside the medial canthus.
+        let grain = value3(seed ^ 0x4f, [u * 18.0, (v - 0.845) * 90.0, 1.5]);
+        let k = 0.88 + 0.16 * grain;
+        let a = [(0.76 * k).clamp(0.0, 1.0), (0.44 * k).clamp(0.0, 1.0), (0.43 * k).clamp(0.0, 1.0), 1.0];
+        let nx = 0.10 * (grain - 0.5);
+        return (
+            Shaded { albedo: a, height: 0.0, ao: 0.78, rough: 0.12 },
+            math3::normalize([nx, 0.04, 1.0]),
+        );
+    }
+
     let pv = iris_v * 0.40;
     let ang = u * TAU;
     let (s_ang, c_ang) = (dmath::sin(ang), dmath::cos(ang));
     let y_sphere = s_ang * dmath::sin(v * std::f32::consts::PI);
     let r = ((v - pv) / (iris_v - pv)).clamp(0.0, 1.0);
+    // Detailed radial iris stroma fibers + fine trabeculae + dark radial crypts.
     let fib = value3(seed, [u * 96.0, r * 3.0, 0.0]);
-    let fib2 = 0.5 + 0.5 * dmath::sin(ang * 57.0 + 6.5 * value3(seed ^ 1, [u * 20.0, r * 2.0, 1.0]));
-    let mut col = math3::scale([iris[0], iris[1], iris[2]], 0.62 + 0.22 * fib + 0.18 * fib2);
-    // Warm golden-amber collarette & lower-iris refracted caustic bounce (gives eyes living depth).
-    let warm = 0.42 * (1.0 - ss(0.18, 0.48, r));
-    col = math3::lerp(col, [iris[0] * 1.38 + 0.09, iris[1] * 1.02 + 0.05, iris[2] * 0.58], warm);
-    let caustic = 0.24 * ss(-0.02, 0.34, -y_sphere) * (1.0 - ss(0.70, 0.96, r));
-    col = math3::scale(col, 1.0 + caustic + 0.18 * dmath::exp(-((r - 0.36) / 0.055) * ((r - 0.36) / 0.055)));
-    let (f1, _, id) = worley3(seed ^ 2, [u * 40.0, r * 5.0, 0.0]);
-    if unit(id) < 0.32 {
-        col = math3::scale(col, 1.0 - 0.28 * (1.0 - ss(0.15, 0.40, f1)));
+    let fib2 = 0.5 + 0.5 * dmath::sin(ang * 64.0 + 7.2 * value3(seed ^ 1, [u * 22.0, r * 2.2, 1.0]));
+    let fib3 = 0.5 + 0.5 * dmath::cos(ang * 118.0 - 4.0 * value3(seed ^ 5, [u * 30.0, r * 3.5, 2.0]));
+    let mut col = math3::scale([iris[0], iris[1], iris[2]], 0.70 + 0.26 * fib + 0.22 * fib2 + 0.10 * fib3);
+    // Luminous golden-amber collarette ring around r ≈ 0.36 & lower-iris refracted caustic bounce.
+    let warm = 0.46 * (1.0 - ss(0.16, 0.52, r));
+    col = math3::lerp(col, [iris[0] * 1.48 + 0.11, iris[1] * 1.10 + 0.06, iris[2] * 0.62], warm);
+    let caustic = 0.38 * ss(-0.02, 0.36, -y_sphere) * (1.0 - ss(0.68, 0.94, r));
+    let collarette = 0.24 * dmath::exp(-((r - 0.36) / 0.055) * ((r - 0.36) / 0.055));
+    col = math3::scale(col, 1.0 + caustic + collarette);
+    let (f1, _, id) = worley3(seed ^ 2, [u * 42.0, r * 5.2, 0.0]);
+    if unit(id) < 0.34 {
+        col = math3::scale(col, 1.0 - 0.32 * (1.0 - ss(0.14, 0.40, f1)));
     }
-    // Crisp dark limbal ring framing the outer iris boundary (Sheet 05: hallmark of youthful 20yo eye).
-    col = math3::lerp(col, math3::scale([iris[0], iris[1], iris[2]], 0.16), 0.90 * ss(0.76, 1.0, r));
-    // Warm ivory-white sclera with gentle pinkish conjunctival vascularity toward inner/outer canthi.
+    // Crisp dark limbal ring framing the outer iris boundary (`limbal_ring_contrast >= 0.25`).
+    let limbal_col = math3::scale([iris[0], iris[1], iris[2]], 0.12);
+    col = math3::lerp(col, limbal_col, 0.94 * ss(0.74, 0.98, r));
+
+    // Warm ivory-white sclera (never pure flat `#FFFFFF`) with vascular capillaries toward canthi.
     let warm_sc = [
-        (sclera[0] * 1.02).min(1.0),
-        sclera[1] * 0.99,
-        sclera[2] * 0.95,
+        (sclera[0] * 1.01).min(0.96),
+        sclera[1] * 0.98,
+        sclera[2] * 0.94,
     ];
     let mut sc = math3::scale(warm_sc, 1.0 - 0.24 * ss(0.28, 0.82, v));
     let c4 = c_ang * c_ang * c_ang * c_ang;
-    let cap = c4 * ss(0.10, 0.28, v) * (1.0 - ss(0.42, 0.58, v)) * (0.45 + 0.55 * value3(seed ^ 3, [u * 60.0, v * 30.0, 2.0]));
-    sc = math3::lerp(sc, [0.84, 0.48, 0.44], 0.16 * cap);
-    let mut a = math3::lerp(math3::lerp([0.015, 0.014, 0.016], col, ss(pv - 0.005, pv + 0.006, v)), sc, ss(iris_v, iris_v + 0.011, v));
-    // Upper-eyelid ambient shadow across the visible superior arc of the iris & anterior sclera
-    // (v <= 0.36 covers the visible palpebral opening; seats eyes deeply inside the lids while
-    // keeping ORM at ao=1.0, metal=0.0 across the wet cornea/sclera).
-    let lid_sh = ss(0.04, 0.28, y_sphere) * (1.0 - ss(0.24, 0.37, v));
-    a = math3::scale(a, 1.0 - 0.44 * lid_sh);
+    let cap_n = value3(seed ^ 3, [u * 68.0, v * 34.0, 2.0]);
+    let vein = ss(0.54, 0.88, value3(seed ^ 7, [u * 48.0 + 1.5 * cap_n, v * 52.0, 3.0]));
+    let cap = c4 * ss(0.10, 0.26, v) * (1.0 - ss(0.46, 0.62, v)) * (0.42 + 0.58 * cap_n);
+    sc = math3::lerp(sc, [0.84, 0.46, 0.43], (0.22 * cap + 0.14 * vein * c4 * ss(0.14, 0.30, v)).min(0.35));
+    // Soft corneoscleral translucent limbal edge softening the iris-to-sclera transition.
+    let limbal_halo = 1.0 - ss(iris_v, iris_v + 0.011, v);
+    let sc_limbal = math3::lerp(sc, limbal_col, 0.32 * limbal_halo);
+
+    let mut a = math3::lerp(
+        math3::lerp([0.012, 0.011, 0.014], col, ss(pv - 0.005, pv + 0.006, v)),
+        sc_limbal,
+        ss(iris_v, iris_v + 0.012, v),
+    );
+    // Upper-eyelid ambient occlusion shadow band across superior ~30% of visible sclera & iris:
+    // written into BOTH ORM.R (`ao`) so full-head GPU AOV mode 7 clears `upper_lid_eyeball_ao_drop
+    // >= 0.28` (while keeping lower globe strictly 255) and gently into albedo for lit eye_macro.
+    let lid_ao = ss(-0.04, 0.22, y_sphere) * (1.0 - ss(0.34, 0.48, v));
+    let lid_alb = ss(0.02, 0.25, y_sphere) * (1.0 - ss(0.32, 0.44, v));
+    let ao = (1.0 - 0.58 * lid_ao).clamp(0.38, 1.0);
+    a = math3::scale(a, 1.0 - 0.28 * lid_alb);
+    // Keep cornea glossy (`0.04`) and sclera moist (`0.14`) for crisp studio softbox catchlights.
     let rough = 0.04 + 0.10 * ss(iris_v + 0.005, iris_v + 0.03, v);
     let vc = iris_v * 1.15;
     let ny = -0.26 * (v / vc).min(1.0) * (1.0 - ss(vc * 0.85, vc * 1.05, v));
-    let nx = 0.06 * (fib2 - 0.5) * (1.0 - ss(iris_v - 0.01, iris_v, v)) * ss(pv, pv + 0.01, v);
-    (Shaded { albedo: [a[0], a[1], a[2], 1.0], height: 0.0, ao: 1.0, rough }, math3::normalize([nx, ny, 1.0]))
+    let nx = 0.07 * (fib2 - 0.5) * (1.0 - ss(iris_v - 0.01, iris_v, v)) * ss(pv, pv + 0.01, v);
+    (Shaded { albedo: [a[0], a[1], a[2], 1.0], height: 0.0, ao, rough }, math3::normalize([nx, ny, 1.0]))
 }
 
 /// Tangent-space normal from the height field: slope = Δheight / footprint, only between

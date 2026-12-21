@@ -174,7 +174,10 @@ pub struct Primitive {
     pub indices: Option<usize>,
     pub material: Option<usize>,
     pub mode: u32,
-    pub has_targets: bool,
+    /// Morph targets: each entry lists `(semantic, accessor)` in document order.
+    pub targets: Vec<Vec<(String, usize)>>,
+    /// Optional `extras.targetNames` on the primitive (fallback when absent on the mesh).
+    pub target_names: Vec<String>,
     /// `extras.specula.zone_bit` (`0..32`, written by our exporter for anatomical zone masking).
     pub zone_bit: Option<u8>,
 }
@@ -183,6 +186,10 @@ pub struct Primitive {
 pub struct Mesh {
     pub name: Option<String>,
     pub primitives: Vec<Primitive>,
+    /// Default morph target weights (`mesh.weights`).
+    pub weights: Vec<f32>,
+    /// Optional `extras.targetNames` naming each morph target.
+    pub target_names: Vec<String>,
     /// `extras.specula` (a Specula export's wind term).
     pub specula: Option<Json>,
 }
@@ -511,6 +518,14 @@ fn name(o: &Json, path: &str) -> Result<Option<String>, GltfError> {
 /// `extras.specula` of an object, if it's an object.
 fn specula_extras(o: &Json) -> Option<Json> {
     o.get("extras").and_then(|e| e.get("specula")).filter(|s| s.as_object().is_some()).cloned()
+}
+
+/// Optional `extras.targetNames` array of strings (standard glTF morph-target naming convention).
+fn parse_target_names(o: &Json, max: usize) -> Vec<String> {
+    let Some(arr) = o.get("extras").and_then(|e| e.get("targetNames")).and_then(Json::as_array) else {
+        return Vec::new();
+    };
+    arr.iter().take(max).filter_map(|v| v.as_str().map(str::to_owned)).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -863,6 +878,16 @@ pub fn parse(json: &Json, limits: &Limits, warnings: &mut Vec<Warning>) -> Resul
         if prims.is_empty() {
             return Err(gerr(C::MissingField, &field(&p, "primitives"), "a mesh needs at least one primitive"));
         }
+        let mut weights = Vec::new();
+        for (wi, wv) in arr(m, "weights", &p, max)?.iter().enumerate() {
+            let wp = format!("{p}.weights[{wi}]");
+            let f = wv.as_f64().ok_or_else(|| wrong(&wp, "a number"))? as f32;
+            if !f.is_finite() {
+                return Err(gerr(C::InvalidData, &wp, "not a finite f32"));
+            }
+            weights.push(f);
+        }
+        let mesh_target_names = parse_target_names(m, max);
         let mut primitives = Vec::with_capacity(prims.len());
         for (j, pr) in prims.iter().enumerate() {
             let pp = format!("{p}.primitives[{j}]");
@@ -879,6 +904,17 @@ pub fn parse(json: &Json, limits: &Limits, warnings: &mut Vec<Warning>) -> Resul
                 Some(m) if m <= 6 => m as u32,
                 Some(m) => return Err(gerr(C::OutOfRange, &field(&pp, "mode"), format!("{m} (0..=6)"))),
             };
+            let raw_targets = arr(pr, "targets", &pp, max)?;
+            let mut targets = Vec::with_capacity(raw_targets.len());
+            for (ti, tgt) in raw_targets.iter().enumerate() {
+                let tp = format!("{pp}.targets[{ti}]");
+                let tpairs = tgt.as_object().ok_or_else(|| wrong(&tp, "an object"))?;
+                let mut tattrs = Vec::with_capacity(tpairs.len());
+                for (k, v) in tpairs {
+                    tattrs.push((k.clone(), index_value(v, &field(&tp, k), d.accessors.len(), "accessor")?));
+                }
+                targets.push(tattrs);
+            }
             let zone_bit = specula_extras(pr)
                 .and_then(|s| s.get("zone_bit").and_then(Json::as_u64))
                 .filter(|&b| b < 32)
@@ -888,11 +924,18 @@ pub fn parse(json: &Json, limits: &Limits, warnings: &mut Vec<Warning>) -> Resul
                 indices: idx(pr, "indices", &pp, d.accessors.len(), "accessor")?,
                 material: idx(pr, "material", &pp, d.materials.len(), "material")?,
                 mode,
-                has_targets: pr.get("targets").and_then(Json::as_array).is_some_and(|t| !t.is_empty()),
+                targets,
+                target_names: parse_target_names(pr, max),
                 zone_bit,
             });
         }
-        d.meshes.push(Mesh { name: name(m, &p)?, primitives, specula: specula_extras(m) });
+        d.meshes.push(Mesh {
+            name: name(m, &p)?,
+            primitives,
+            weights,
+            target_names: mesh_target_names,
+            specula: specula_extras(m),
+        });
     }
     let nodes = arr(json, "nodes", "", max)?;
     for (i, s) in arr(json, "skins", "", max)?.iter().enumerate() {

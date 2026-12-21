@@ -223,6 +223,7 @@ fn build_rich_usda_asset(eight_influences: bool, z_up: bool) -> AssetIR {
         },
         lods: Vec::new(),
         lod_ratios: vec![1.0, 0.5],
+        morph_targets: Vec::new(),
         skeleton: Some(skeleton),
         sockets,
         materials: vec![hull_mat, trim_mat],

@@ -292,6 +292,208 @@ fn form_views_have_names() {
     for name in FormView::NAMES {
         assert_eq!(FormView::parse(name).unwrap().name(), name);
     }
+    assert_eq!(FormView::NAMES.len(), 10);
     assert_eq!(FormView::parse("wireframe"), None);
     assert_eq!(FormView::default(), FormView::World);
+}
+
+#[test]
+fn material_aov_views_and_studio_ibl_on_every_adapter() {
+    use specula_gpu::{
+        BloomSettings, Material, MaterialExt, MaterialTextures, MeshStreams, ShadowSettings, SkinStyle, Surface,
+        TextureFormat, TextureSampler,
+    };
+    if !specula_gpu::is_available() {
+        eprintln!("material_aov_views_and_studio_ibl_on_every_adapter: SKIPPED — Vulkan is not available");
+        return;
+    }
+    let adapters = specula_gpu::enumerate_adapters().expect("enumerate_adapters");
+    for a in &adapters {
+        let test = format!("material_aovs[{}]", a.index);
+        let Some(mut gpu) = gpu_or_skip(&test, AdapterPreference::Index(a.index)) else { continue };
+        gpu.prepare_variants(false, true).expect("prepare textured");
+        gpu.prepare_form_pipelines().expect("prepare form");
+        gpu.mark_warm();
+
+        let (ball_v, ball_i) = ball(32);
+        let uvs: Vec<[f32; 2]> = ball_v
+            .iter()
+            .map(|v| [0.5 + v.normal[0] * 0.4, 0.5 - v.normal[1] * 0.4])
+            .collect();
+        let mesh = gpu
+            .upload_mesh_with(&ball_v, &ball_i, &MeshStreams { uvs: Some(&uvs), ..Default::default() })
+            .expect("upload ball");
+        let target = gpu.create_target(SIZE, SIZE).expect("target");
+        let mid = SIZE / 2;
+        let view_proj = mul(
+            &perspective_vk(40f32.to_radians(), 1.0, 0.1, 20.0),
+            &look_at_rh([0.0, 0.0, 3.8], [0.0; 3], [0.0, 1.0, 0.0]),
+        );
+
+        let base_tex = gpu
+            .upload_material_texture(4, 4, TextureFormat::Rgba8Srgb, &[200, 120, 80, 255].repeat(16), TextureSampler::default())
+            .expect("base_tex");
+        // ORM texture: R = cavity AO (64/255), G = roughness (180/255), B = metalness (0).
+        let orm_tex = gpu
+            .upload_material_texture(4, 4, TextureFormat::Rgba8Unorm, &[64, 180, 0, 255].repeat(16), TextureSampler::default())
+            .expect("orm_tex");
+
+        let mut env = Environment {
+            sun_direction: [0.35, 0.55, 0.75],
+            sun_color: [1.0, 0.98, 0.95],
+            sun_intensity: 1.4,
+            ambient_color: [0.9, 0.94, 1.0],
+            ambient_intensity: 0.22,
+            exposure: 1.35,
+            tonemap: true,
+            ..Default::default()
+        };
+        env.shadow = ShadowSettings { enabled: true, resolution: 512, cascades: 1, distance: 12.0, softness: 1.0, bias: 1.0 };
+
+        let skin_surface = Surface {
+            roughness: 1.0,
+            specular: 1.0,
+            textures: MaterialTextures {
+                base_color: Some(base_tex),
+                metallic_roughness: Some(orm_tex),
+                ..Default::default()
+            },
+            ext: MaterialExt::Skin(SkinStyle::preset("fitzpatrick_2").unwrap()),
+            ..Default::default()
+        };
+
+        let render_aov = |gpu: &mut Gpu, form: FormView, surface: Surface, e: Environment| -> Vec<u8> {
+            let draws = [DrawItem {
+                mesh,
+                model: common::translation([0.0; 3]),
+                color: [1.0; 4],
+                material: Material::Lit,
+                surface,
+                skin: None,
+                bounds: None,
+            }];
+            let frame = FrameDesc { view_proj, draws: &draws, environment: e, form, ..Default::default() };
+            gpu.render(target, &frame).expect("render aov");
+            gpu.read_rgba8(target).expect("read aov")
+        };
+
+        // 1. Albedo AOV: exact unlit sRGB base color (200, 120, 80) independent of tonemap/exposure.
+        let alb = render_aov(&mut gpu, FormView::Albedo, skin_surface, env);
+        let [ar, ag, ab, _] = pixel(&alb, SIZE, mid, mid);
+        assert!(
+            ar.abs_diff(200) <= 2 && ag.abs_diff(120) <= 2 && ab.abs_diff(80) <= 2,
+            "{test}: Albedo AOV expected ~(200,120,80), got ({ar},{ag},{ab})"
+        );
+
+        // 2. Roughness AOV: greyscale effective roughness (~180 from ORM G channel).
+        let rgh = render_aov(&mut gpu, FormView::Roughness, skin_surface, env);
+        let g_rgh = grey(&rgh, mid, mid);
+        assert!(g_rgh.abs_diff(180) <= 2, "{test}: Roughness AOV expected ~180, got {g_rgh}");
+
+        // 3. CavityAo AOV: greyscale baked ORM cavity AO (~64 from ORM R channel).
+        let ao = render_aov(&mut gpu, FormView::CavityAo, skin_surface, env);
+        let g_ao = grey(&ao, mid, mid);
+        assert!(g_ao.abs_diff(64) <= 2, "{test}: CavityAo AOV expected ~64, got {g_ao}");
+
+        // 4. DiffuseSss AOV: isolated diffuse + SSS, invariant to specular weight.
+        let mut no_spec = skin_surface;
+        no_spec.specular = 0.0;
+        let diff_with_spec = render_aov(&mut gpu, FormView::DiffuseSss, skin_surface, env);
+        let diff_no_spec = render_aov(&mut gpu, FormView::DiffuseSss, no_spec, env);
+        let max_diff = diff_with_spec.iter().zip(&diff_no_spec).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+        assert!(max_diff <= 2, "{test}: DiffuseSss must exclude specular (max diff {max_diff})");
+        let [dr, _, _, _] = pixel(&diff_with_spec, SIZE, mid, mid);
+        assert!(dr > 40, "{test}: DiffuseSss center should be lit, got r={dr}");
+
+        // 5. Specular AOV: isolated GGX + studio softbox IBL (zero when specular == 0, bright on wet cornea).
+        let spec_zero = render_aov(&mut gpu, FormView::Specular, no_spec, env);
+        let [zr, zg, zb, _] = pixel(&spec_zero, SIZE, mid, mid);
+        assert!(zr <= 1 && zg <= 1 && zb <= 1, "{test}: Specular with specular=0 must be black: ({zr},{zg},{zb})");
+
+        let cornea_surf = Surface { roughness: 0.03, specular: 1.0, ..Default::default() };
+        let spec_cornea = render_aov(&mut gpu, FormView::Specular, cornea_surf, env);
+        let peak_luma = (0..SIZE * SIZE)
+            .map(|i| {
+                let [r, g, b, _] = pixel(&spec_cornea, SIZE, i % SIZE, i / SIZE);
+                r.max(g).max(b)
+            })
+            .max()
+            .unwrap();
+        assert!(peak_luma > 180, "{test}: wet cornea Specular AOV must show bright studio softbox catchlight, peak={peak_luma}");
+
+        // 6. Lit AOVs also work cleanly on the HDR path (bloom enabled) without compiling new pipelines.
+        let mut hdr_env = env;
+        hdr_env.bloom = BloomSettings { enabled: true, ..Default::default() };
+        let _hdr_diff = render_aov(&mut gpu, FormView::DiffuseSss, skin_surface, hdr_env);
+        let _hdr_spec = render_aov(&mut gpu, FormView::Specular, cornea_surf, hdr_env);
+
+        // 7. Pitch-black room has zero phantom IBL glow in env_radiance.
+        let pitch_black = Environment {
+            sun_intensity: 0.0,
+            ambient_intensity: 0.0,
+            tonemap: false,
+            ..Default::default()
+        };
+        let black_spec = render_aov(&mut gpu, FormView::Specular, cornea_surf, pitch_black);
+        let max_black = black_spec.as_chunks::<4>().0.iter().map(|p| p[0].max(p[1]).max(p[2])).max().unwrap();
+        assert_eq!(max_black, 0, "{test}: pitch-black room must have 0 studio IBL glow, got {max_black}");
+
+        // 8. Material::Hair draws route to hair_frag.spesh on AOV modes (5..=9) so roughness
+        //    (0.48..0.74) and root-to-tip cavity AO (0.36..0.92) never clip to solid white 1.0,
+        //    while Clay (1..=4) stays on mesh_form with zero post-warm pipeline compilations.
+        let hair_tex = gpu
+            .upload_material_texture(4, 4, TextureFormat::Rgba8Srgb, &[180, 150, 130, 255].repeat(16), TextureSampler::default())
+            .expect("hair_tex");
+        let hair_surface = Surface {
+            roughness: 1.0,
+            specular: 1.0,
+            textures: MaterialTextures { base_color: Some(hair_tex), ..Default::default() },
+            ext: MaterialExt::Hair(specula_gpu::HairStyle::default()),
+            ..Default::default()
+        };
+        let render_hair = |gpu: &mut Gpu, form: FormView| -> Vec<u8> {
+            let draws = [DrawItem {
+                mesh,
+                model: common::translation([0.0; 3]),
+                color: [0.35, 0.22, 0.14, 1.0],
+                material: Material::Hair,
+                surface: hair_surface,
+                skin: None,
+                bounds: None,
+            }];
+            let frame = FrameDesc { view_proj, draws: &draws, environment: env, form, ..Default::default() };
+            gpu.render(target, &frame).expect("render hair aov");
+            gpu.read_rgba8(target).expect("read hair aov")
+        };
+        let hair_clay = render_hair(&mut gpu, FormView::Clay);
+        assert!(grey_ish(&hair_clay, mid, mid) > 30, "{test}: hair Clay view must render via mesh_form");
+        let hair_rgh = render_hair(&mut gpu, FormView::Roughness);
+        let hr = grey(&hair_rgh, mid, mid);
+        assert!(
+            (110..=205).contains(&hr),
+            "{test}: hair Roughness AOV must stay in 0.45..0.78 (115..=200), not clip to 255; got {hr}"
+        );
+        let hair_ao = render_hair(&mut gpu, FormView::CavityAo);
+        let hao = grey(&hair_ao, mid, mid);
+        assert!(
+            (35..=245).contains(&hao),
+            "{test}: hair CavityAo AOV must stay in 0.15..0.95 (38..=242), not clip to 255; got {hao}"
+        );
+        let hair_alb = render_hair(&mut gpu, FormView::Albedo);
+        let hair_diff = render_hair(&mut gpu, FormView::DiffuseSss);
+        let hair_spec = render_hair(&mut gpu, FormView::Specular);
+        assert_ne!(pixel(&hair_alb, SIZE, mid, mid), [0, 0, 0, 255], "{test}: hair Albedo AOV rendered");
+        assert_ne!(pixel(&hair_diff, SIZE, mid, mid), [0, 0, 0, 255], "{test}: hair DiffuseSss AOV rendered");
+        let hair_spec_peak = hair_spec.as_chunks::<4>().0.iter().map(|p| p[0].max(p[1]).max(p[2])).max().unwrap();
+        assert!(hair_spec_peak > 5, "{test}: hair Specular AOV must show Marschner highlight, peak={hair_spec_peak}");
+        gpu.destroy_texture(hair_tex);
+
+        assert_eq!(gpu.last_frame_stats().pipelines.created_after_warm, 0, "{test}: zero pipelines created after warm");
+        gpu.destroy_target(target);
+        gpu.destroy_texture(base_tex);
+        gpu.destroy_texture(orm_tex);
+        gpu.destroy_mesh(mesh);
+        let errors = validation_errors(&test, gpu);
+        assert!(errors.is_empty(), "{test}: validation errors: {errors:#?}");
+    }
 }

@@ -153,8 +153,15 @@ fn main() {
     let v: vec3 = normalize(camera_pos() - v_world);
     #[cfg(FORM)]
     {
-        out_color = form_view(pc.frame.sky_params.z, n, v, v_world);
-        return;
+        let fm: f32 = pc.frame.sky_params.z;
+        if fm < 4.5 {
+            out_color = form_view(fm, n, v, v_world);
+            return;
+        }
+        if fm < 7.5 {
+            out_color = form_aov_unlit(fm, albedo, rough, 1.0);
+            return;
+        }
     }
     let mut diffuse: vec3 = vec3(0.0);
     let mut specular: vec3 = vec3(0.0);
@@ -166,14 +173,24 @@ fn main() {
         return;
     }
     gather_light(v_world, n, v, rough, amb, &mut diffuse, &mut specular, &mut sun);
-    let mut c: vec3 = albedo * diffuse;
+    let diff_part: vec3 = albedo * diffuse;
+    let mut spec_part: vec3 = vec3(0.0);
+    let mut c: vec3 = diff_part;
     let mut ambient: vec3 = if SSAO { albedo * amb } else { vec3(0.0) };
     if spec > 0.0 {
         let mm: f32 = 1.0 - max(dot(n, v), 0.0);
         let m2: f32 = mm * mm;
         let fresnel: f32 = 0.04 + 0.96 * (m2 * m2 * mm);
         let reflected: vec3 = mix(env_radiance(reflect(-v, n)) * gi_occlusion(amb), amb, rough);
-        c += spec * fresnel * (specular + reflected * (1.0 - 0.7 * rough));
+        spec_part = spec * fresnel * (specular + reflected * (1.0 - 0.7 * rough));
+        c += spec_part;
+    }
+    #[cfg(FORM)]
+    {
+        let fm: f32 = pc.frame.sky_params.z;
+        let aov: vec3 = if fm < 8.5 { diff_part } else { spec_part };
+        out_color = vec4(display(aov), 1.0);
+        return;
     }
     if FOG {
         let mut tr: f32 = 1.0;

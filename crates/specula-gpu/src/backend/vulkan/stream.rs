@@ -407,8 +407,13 @@ impl Uploads {
 
     /// The command buffer of the batch being recorded (one is started when none is).
     pub fn recording_cmd(&mut self, dev: &Device) -> Result<VkCommandBuffer, GpuError> {
+        Ok(self.recording_slot(dev)?.1)
+    }
+
+    /// The `(slot_index, command_buffer)` of the batch being recorded (starts one if none is).
+    pub fn recording_slot(&mut self, dev: &Device) -> Result<(usize, VkCommandBuffer), GpuError> {
         if let Some(i) = self.recording {
-            return Ok(self.slots[i].cmd);
+            return Ok((i, self.slots[i].cmd));
         }
         // Fences are polled (and retired resources freed) once a frame, at `flush`; here only
         // when no slot is free and no more may be made (on the Intel driver a poll can take
@@ -455,7 +460,7 @@ impl Uploads {
         }
         slot.state = SlotState::Recording;
         self.recording = Some(i);
-        Ok(slot.cmd)
+        Ok((i, slot.cmd))
     }
 
     /// Space for `bytes` (4-byte aligned) in the recording batch's arena, or a buffer of its own.

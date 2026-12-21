@@ -29,8 +29,9 @@ pub use codec::{
 };
 pub use ir::{
     canon_f32, canon_f64, AlphaModeIR, AssetIR, ColliderIR, CoordinateSystem, GeometryIR, JointIR,
-    MaterialSlotIR, MaterialSwapRef, MetaValue, SkeletonIR, SkinWeightsIR, SocketIR, SubmeshIR,
-    SweepEnvelope, TextureColorSpace, TextureIR, TextureSemantic, ASSET_IR_VERSION,
+    MaterialSlotIR, MaterialSwapRef, MetaValue, MorphDeltaIR, MorphTargetIR, SkeletonIR,
+    SkinWeightsIR, SocketIR, SubmeshIR, SweepEnvelope, TextureColorSpace, TextureIR,
+    TextureSemantic, ASSET_IR_VERSION,
 };
 pub use manifest::{
     AssetManifest, ManifestAuditSummary, ManifestMetrics, ManifestSocket, MANIFEST_SCHEMA,

@@ -404,7 +404,8 @@ impl Window {
         let ext = extent_of(self.extent);
         prepare_vulkan_frame(dev, meshes, textures, frame, ext, upload, scratch)?;
         let env = &frame.environment;
-        let shadow = (env.shadow.enabled && scratch.shadow.data.count > 0).then(|| shadow_desc(&env.shadow));
+        let want_shadow = env.shadow.enabled && (frame.form == crate::FormView::World || frame.form.is_lit_aov());
+        let shadow = (want_shadow && scratch.shadow.data.count > 0).then(|| shadow_desc(&env.shadow));
         let features = frame_features(frame, scratch, shadow.is_some());
         let mode = PostMode::of(env).fit(ext);
         let pipelines = pipelines.frame(dev, self.format.format, features, mode, env.sky.enabled, !frame.overlay.is_empty(), (!frame.effects.particles.is_empty(), !frame.effects.decals.is_empty()), self.flash_unsupported.is_none() && fits)?;

@@ -1,9 +1,25 @@
-// The form views (sight_frame form; frame.sky_params.z): 1 clay, 2 normals, 3 curvature, 4 stripes.
+// The form & material AOV views (sight_frame form; frame.sky_params.z):
+//   1 clay, 2 normals, 3 curvature, 4 stripes,
+//   5 albedo, 6 roughness, 7 cavity_ao, 8 diffuse_sss, 9 specular.
 // Imported under `#[cfg(FORM)]` by lit surfaces after `pc.frame` and `display` are declared.
 
 fn form_linear(srgb_in: vec3) -> vec3 {
     let srgb: vec3 = clamp(srgb_in, 0.0, 1.0);
     return mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), srgb));
+}
+
+// Unlit material AOV channels (5 albedo, 6 roughness, 7 cavity_ao).
+// Albedo is already linear light; scalar channels (roughness, cavity_ao) are encoded through
+// `form_linear` so an R8G8B8A8_SRGB target writes `round(value * 255)` linearly and independent
+// of exposure or tone mapping.
+fn form_aov_unlit(form: f32, albedo: vec3, rough: f32, cavity: f32) -> vec4 {
+    if form < 5.5 {
+        return vec4(clamp(albedo, vec3(0.0), vec3(1.0)), 1.0);
+    } else if form < 6.5 {
+        return vec4(form_linear(vec3(clamp(rough, 0.0, 1.0))), 1.0);
+    } else {
+        return vec4(form_linear(vec3(clamp(cavity, 0.0, 1.0))), 1.0);
+    }
 }
 
 fn form_view(form: f32, n: vec3, v_in: vec3, world: vec3) -> vec4 {

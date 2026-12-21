@@ -337,6 +337,7 @@ fn weld_stl_triangles(
         },
         lods: Vec::new(),
         lod_ratios: Vec::new(),
+        morph_targets: Vec::new(),
         skeleton: None,
         sockets: Vec::new(),
         materials: vec![specula_asset_ir::ir::MaterialSlotIR {

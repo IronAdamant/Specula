@@ -241,6 +241,43 @@ pub(crate) fn export_asset(
     }
     let attr_json = Json::obj(attrs);
 
+    // 1b. Morph targets (glTF 2.0 primitive `targets` with POSITION min/max + NORMAL, mesh `weights` & `extras.targetNames`).
+    let mut morph_targets_json: Vec<Json> = Vec::new();
+    let mut morph_weights: Vec<f32> = Vec::new();
+    let mut morph_target_names: Vec<String> = Vec::new();
+    if !asset.morph_targets.is_empty() {
+        for mt in &asset.morph_targets {
+            let mut dpos = vec![0.0f32; vcount * 3];
+            let mut dnrm = vec![0.0f32; vcount * 3];
+            let mut any_nrm = false;
+            for d in &mt.deltas {
+                let vi = d.vert as usize;
+                if vi >= vcount {
+                    return Err(CodecError::invalid_data(
+                        "morph_targets",
+                        format!("morph target '{}' vertex {} out of bounds ({vcount})", mt.name, d.vert),
+                    ));
+                }
+                for k in 0..3 {
+                    dpos[vi * 3 + k] += d.dpos[k];
+                    dnrm[vi * 3 + k] += d.dnrm[k];
+                    if d.dnrm[k] != 0.0 {
+                        any_nrm = true;
+                    }
+                }
+            }
+            let pos_acc = out.floats(&dpos, 3, "VEC3", Some(ARRAY_BUFFER), true);
+            let mut tgt = vec![("POSITION", Json::from(pos_acc))];
+            if geom.normals.len() == vcount || any_nrm {
+                let nrm_acc = out.floats(&dnrm, 3, "VEC3", Some(ARRAY_BUFFER), false);
+                tgt.push(("NORMAL", Json::from(nrm_acc)));
+            }
+            morph_targets_json.push(Json::obj(tgt));
+            morph_weights.push(mt.default_weight);
+            morph_target_names.push(mt.name.clone());
+        }
+    }
+
     // 2. Textures & images.
     let mut images_json = Vec::new();
     let mut textures_json = Vec::new();
@@ -440,6 +477,9 @@ pub(crate) fn export_asset(
             ("indices", Json::from(idx_acc)),
             ("mode", Json::from(4u32)),
         ];
+        if !morph_targets_json.is_empty() {
+            prim.push(("targets", Json::Arr(morph_targets_json.clone())));
+        }
         if sub.material_index < asset.materials.len() {
             prim.push(("material", Json::from(sub.material_index)));
         }
@@ -583,6 +623,17 @@ pub(crate) fn export_asset(
         Json::obj([("byteLength", Json::from(out.bin.len())), ("uri", Json::from(bin_name.as_str()))])
     };
 
+    let mut mesh0_fields = vec![
+        ("name", Json::from(asset.id.as_str())),
+        ("primitives", Json::Arr(primitives)),
+    ];
+    if !morph_weights.is_empty() {
+        mesh0_fields.push(("weights", Json::arr(morph_weights.into_iter().map(Json::from))));
+        mesh0_fields.push((
+            "extras",
+            Json::obj([("targetNames", Json::arr(morph_target_names.into_iter().map(Json::Str)))]),
+        ));
+    }
     let mut doc = vec![
         (
             "asset",
@@ -594,7 +645,7 @@ pub(crate) fn export_asset(
         ("scene", Json::from(0u32)),
         ("scenes", Json::arr([Json::obj([("nodes", Json::arr(scene_nodes.into_iter().map(Json::from)))])])),
         ("nodes", Json::Arr(nodes_json)),
-        ("meshes", Json::arr([Json::obj([("name", Json::from(asset.id.as_str())), ("primitives", Json::Arr(primitives))])])),
+        ("meshes", Json::arr([Json::obj(mesh0_fields)])),
         ("buffers", Json::arr([buffer_obj])),
         ("bufferViews", Json::Arr(out.views)),
         ("accessors", Json::Arr(out.accessors)),

@@ -19,6 +19,10 @@ use crate::idbuffer::{IdCounts, IdImage};
 use crate::overlay::check_pixels;
 use crate::post::PostMode;
 use crate::shadow::shadow_desc;
+use crate::morph::{
+    check_morph_weights, eval_morph_cpu, expand_bounds, pack_morph_csr, MorphDeltaGpu, MorphDeltaInput, MorphRangeGpu,
+    MorphSourceId,
+};
 use crate::{
     AdapterInfo, AdapterKind, CpuTiming, CustomShaderKind, DrawStats, Environment, ErrorReason, FlashGrid, FrameDesc,
     FramePath, FrameStats, GiQuality, GiView, GpuError, GpuOptions, IdKind, Limit, Material, MemoryKind, MemoryStats,
@@ -92,11 +96,21 @@ struct NullIdState {
     has_ids: bool,
 }
 
+struct NullMorphSource {
+    base: Vec<Vertex>,
+    ranges: Vec<MorphRangeGpu>,
+    deltas: Vec<MorphDeltaGpu>,
+    meta: MeshMeta,
+    total_bytes: u64,
+}
+
 pub(crate) struct NullBackend {
     adapter: AdapterInfo,
     validation: bool,
     meshes: HashMap<u32, MeshMeta>,
     mesh_bytes: HashMap<u32, u64>,
+    morph_sources: HashMap<u32, NullMorphSource>,
+    morphed_meshes: HashMap<u32, (u32, Vec<Vertex>)>,
     textures: HashMap<u32, TextureMeta>,
     texture_bytes: HashMap<u32, u64>,
     free_slots: Vec<u32>,
@@ -160,6 +174,8 @@ impl NullBackend {
             validation: options.validation != Validation::Off,
             meshes: HashMap::new(),
             mesh_bytes: HashMap::new(),
+            morph_sources: HashMap::new(),
+            morphed_meshes: HashMap::new(),
             textures: HashMap::new(),
             texture_bytes: HashMap::new(),
             free_slots: Vec::new(),
@@ -646,7 +662,8 @@ impl NullBackend {
         }
 
         let env = &frame.environment;
-        let shadow = (env.shadow.enabled && self.scratch.shadow.data.count > 0).then(|| shadow_desc(&env.shadow));
+        let want_shadow = env.shadow.enabled && (frame.form == crate::FormView::World || frame.form.is_lit_aov());
+        let shadow = (want_shadow && self.scratch.shadow.data.count > 0).then(|| shadow_desc(&env.shadow));
         let mode = PostMode::of(env).fit(extent);
         let shape = FrameShape {
             out_name: "target",
@@ -865,10 +882,94 @@ impl RenderBackend for NullBackend {
         if shared_mesh(mesh) {
             return;
         }
+        self.morphed_meshes.remove(&mesh.0);
         self.meshes.remove(&mesh.0);
         if let Some(bytes) = self.mesh_bytes.remove(&mesh.0) {
             self.mesh_block_used = self.mesh_block_used.saturating_sub(bytes);
         }
+    }
+
+    fn upload_morph_source(
+        &mut self,
+        base: &[Vertex],
+        indices: &[u32],
+        streams: &MeshStreams<'_>,
+        deltas_per_vert: &[&[MorphDeltaInput]],
+    ) -> Result<MorphSourceId, GpuError> {
+        let validated = validate_mesh_streams(base, indices, streams)?;
+        let csr = pack_morph_csr(base.len(), deltas_per_vert)?;
+        if validated.skin.is_some() {
+            self.apply_variant_request(Variants { skinned: true, ..Variants::default() });
+        }
+        if validated.surface.is_some() {
+            self.apply_variant_request(Variants { textured: true, ..Variants::default() });
+        }
+        let meta = MeshMeta {
+            bounds: expand_bounds(validated.bounds, csr.max_displacement),
+            index_count: indices.len() as u32,
+            joints: validated.joints,
+            has_skin: validated.skin.is_some(),
+            has_uvs: validated.surface.is_some(),
+            has_tangents: validated.surface.is_some(),
+        };
+        let id = self.next_id();
+        self.morph_sources.insert(
+            id,
+            NullMorphSource {
+                base: base.to_vec(),
+                ranges: csr.ranges,
+                deltas: csr.deltas,
+                meta,
+                total_bytes: validated.total_bytes,
+            },
+        );
+        Ok(MorphSourceId(id))
+    }
+
+    fn alloc_morphed_mesh(&mut self, src: MorphSourceId) -> Result<MeshId, GpuError> {
+        let Some(s) = self.morph_sources.get(&src.0) else {
+            return Err(GpuError::unknown(IdKind::MorphSource, src.0, " in alloc_morphed_mesh"));
+        };
+        let (meta, total_bytes, base) = (s.meta, s.total_bytes, s.base.clone());
+        let id = self.next_id();
+        self.meshes.insert(id, meta);
+        self.mesh_bytes.insert(id, total_bytes);
+        self.morphed_meshes.insert(id, (src.0, base));
+        Ok(MeshId(id))
+    }
+
+    fn dispatch_morph(&mut self, src: MorphSourceId, dst: MeshId, weights: &[f32]) -> Result<(), GpuError> {
+        let Some(s) = self.morph_sources.get(&src.0) else {
+            return Err(GpuError::unknown(IdKind::MorphSource, src.0, " in dispatch_morph"));
+        };
+        let Some((owner, _)) = self.morphed_meshes.get(&dst.0) else {
+            return Err(GpuError::unknown(IdKind::Mesh, dst.0, " in dispatch_morph"));
+        };
+        if *owner != src.0 {
+            return Err(GpuError::new(format!(
+                "dispatch_morph: mesh {} belongs to morph source {}, not {}",
+                dst.0, owner, src.0
+            )));
+        }
+        check_morph_weights(weights)?;
+        let out = eval_morph_cpu(&s.base, &s.ranges, &s.deltas, weights);
+        if let Some((_, verts)) = self.morphed_meshes.get_mut(&dst.0) {
+            *verts = out;
+        }
+        Ok(())
+    }
+
+    fn retire_morph_source(&mut self, src: MorphSourceId) {
+        if self.morph_sources.remove(&src.0).is_some() {
+            self.queued_retirements += 1;
+        }
+    }
+
+    fn read_morphed_vertices(&mut self, mesh: MeshId) -> Result<Vec<Vertex>, GpuError> {
+        self.morphed_meshes
+            .get(&mesh.0)
+            .map(|(_, v)| v.clone())
+            .ok_or_else(|| GpuError::unknown(IdKind::Mesh, mesh.0, " in read_morphed_vertices"))
     }
 
     fn queue_mesh(&mut self, vertices: &[Vertex], indices: &[u32], streams: &MeshStreams) -> Result<MeshId, GpuError> {
@@ -900,6 +1001,7 @@ impl RenderBackend for NullBackend {
         if shared_mesh(mesh) {
             return;
         }
+        self.morphed_meshes.remove(&mesh.0);
         if self.meshes.remove(&mesh.0).is_some() {
             if let Some(bytes) = self.mesh_bytes.remove(&mesh.0) {
                 self.mesh_block_used = self.mesh_block_used.saturating_sub(bytes);
@@ -1370,7 +1472,8 @@ impl RenderBackend for NullBackend {
         self.bind_glyphs(frame);
         let prepared = prepare_frame(&self.meshes, &self.textures, frame, extent, &mut self.scratch);
         let env = &frame.environment;
-        let shadow = (env.shadow.enabled && self.scratch.shadow.data.count > 0).then(|| shadow_desc(&env.shadow));
+        let want_shadow = env.shadow.enabled && (frame.form == crate::FormView::World || frame.form.is_lit_aov());
+        let shadow = (want_shadow && self.scratch.shadow.data.count > 0).then(|| shadow_desc(&env.shadow));
         let mode = PostMode::of(env).fit(extent);
         let (st, cl) = crate::frame_plan::flash_sizes(extent);
         let flash = st.0 > 0 && st.1 > 0 && cl.0 > 0 && cl.1 > 0;

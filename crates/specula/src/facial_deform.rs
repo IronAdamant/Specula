@@ -1,106 +1,264 @@
-//! Per-entity runtime FACS blendshape deformation and dynamic 4-zone wrinkle normal/ORM
-//! compositing for live Vulkan draws (`GpuModels`).
+//! Per-entity zero-stall GPU compute FACS/ARKit-52 blendshape deformation and dynamic split L/R
+//! 6-zone wrinkle normal/ORM compositing for live Vulkan draws (`GpuModels`).
 //!
-//! Only models with non-empty [`specula_model::ModelExtras::morphs`] or `wrinkle_maps` allocate
-//! a [`FacialGpuSource`]; static props, garments, terrain, and buildings carry `None` (zero cost).
-//! Per-entity GPU handles are cached by quantized `(morph_weights_q8, wrinkle_weights_q8)`, so
-//! steady frames perform zero CPU morphing, zero mip generation, and zero GPU uploads.
+//! Only models with non-empty [`specula_model::ModelExtras::blendshapes`], `morphs`,
+//! `wrinkle_maps_lr`, or `wrinkle_maps` allocate a [`FacialGpuSource`]; static props, garments,
+//! terrain, and buildings carry `None` (zero cost).
+//!
+//! Each morphed LOD0 part's base mesh and packed per-vertex CSR delta table upload ONCE at model
+//! upload time via [`Gpu::upload_morph_source`] (`MorphSourceId`). Each active entity allocates
+//! persistent morphed [`MeshId`] buffers ONCE via [`Gpu::alloc_morphed_mesh`] and updates them in
+//! place via [`Gpu::dispatch_morph`] — zero CPU vertex cloning and zero per-frame PCIe re-uploads.
+//! Morph and wrinkle dirty keys are tracked independently so steady frames do zero work and pure
+//! morph changes (blinks, speech, gaze, grips) never re-composite or re-upload wrinkle textures.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use specula_anim::facial::{solve_morph_weights, solve_wrinkle_weights, AuState};
-use specula_gpu::{
-    generate_mips_owned, Gpu, MeshId, MeshStreams, TextureFilter, TextureFormat, TextureId,
-    TextureSampler, TextureWrap,
-};
-use specula_model::atlas_bake::wrinkle::WrinkleAtlas;
-use specula_model::morph::{MorphDelta, MorphTarget, ALL_MORPH_NAMES};
+use specula_anim::facial::{blendshape::idx as bs_idx, solve_blendshape_weights, solve_morph_weights, solve_wrinkle_weights_lr, AuState, BlendshapeWeights, CORRECTIVE_SHAPES};
+use specula_gpu::{generate_mips_owned, Gpu, MeshId, MeshStreams, MorphDeltaInput, MorphSourceId, SkinVertex, TextureFilter, TextureFormat, TextureId, TextureSampler, TextureWrap, MAX_MORPH_SHAPES};
+use specula_model::atlas_bake::wrinkle::{WrinkleAtlas, WrinkleAtlasLr};
+use specula_model::morph::{CorrectiveDriver, MorphDelta, ALL_MORPH_NAMES};
+use specula_model::texgraph::TextureSet;
 use specula_model::MaterialKind;
 
-use crate::models::{part_mesh, Built, PartMesh};
+use crate::models::{part_has_real_uvs, part_mesh, Built};
 
-/// One LOD0 skin part's base vertex buffers + local-index-remapped FACS & grip-pad morph targets.
-pub(crate) struct MorphedPartSource {
-    pub(crate) part_idx: usize,
-    pub(crate) base: PartMesh,
-    /// Up to 10 sparse morph targets indexed in [`ALL_MORPH_NAMES`] order, vertex indices local to `base`.
-    pub(crate) morphs: [Vec<MorphDelta>; 10],
+/// Smoothly derives thumb opposition web flexion (`0..=1`) from finger grip (`0..=1`) via a
+/// C1 smoothstep ramp so hand grip engages both `thumbOpposeWebL/R` and `corr_grip*_thumb*`.
+#[inline]
+pub(crate) fn thumb_oppose_from_grip(grip: f32) -> f32 {
+    let t = if grip.is_finite() { grip.clamp(0.0, 1.0) } else { 0.0 };
+    t * t * (3.0 - 2.0 * t)
 }
 
-/// CPU base normal + ORM level-0 pixels alongside the 4-zone procedural [`WrinkleAtlas`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WeightBinding {
+    Atomic(usize),
+    Corrective(usize),
+    Legacy(usize),
+    CustomCorrective(usize),
+    Zero,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompiledDriver {
+    Single(WeightBinding),
+    MeanPair(WeightBinding, WeightBinding),
+}
+
+fn resolve_morph_name(name: &str) -> WeightBinding {
+    if let Some(i) = BlendshapeWeights::atomic_index(name) { return WeightBinding::Atomic(i); }
+    if let Some(i) = BlendshapeWeights::corrective_index(name) { return WeightBinding::Corrective(i); }
+    if let Some(i) = ALL_MORPH_NAMES.iter().position(|&n| n == name) { return WeightBinding::Legacy(i); }
+    if let Some((p, s)) = name.strip_suffix("Left").map(|p| (p, 'L')).or_else(|| name.strip_suffix("Right").map(|p| (p, 'R'))) {
+        if let Some(i) = BlendshapeWeights::atomic_index(&format!("{p}{s}")) { return WeightBinding::Atomic(i); }
+    }
+    WeightBinding::Zero
+}
+
+/// Head-parented soft facial bones whose skin deformation is owned by `BlendshapeLibrary`.
+/// On morphed skin parts backed by `BlendshapeLibrary`, weights on these bones fold onto `head`
+/// while separate follower parts (brows, lashes, mustache) continue tracking the full 41-bone rig.
+const HEAD_SOFT_FACIAL_BONES: [&str; 17] = [
+    "eyelid_l", "eyelid_r", "eyelid_lo_l", "eyelid_lo_r", "brow_l", "brow_r", "brow_in_l",
+    "brow_in_r", "brow_out_l", "brow_out_r", "cheek_l", "cheek_r", "nose_l", "nose_r", "mouth_l",
+    "mouth_r", "lip_up",
+];
+
+/// Jaw-parented soft facial bones folded onto `jaw` (fallback `head`) on morphed facial skin.
+/// Keeping `"jaw"` itself LIVE (never folded onto `head`) locks jaw skin, lower teeth, and chin
+/// beard into 100% identical TMJ rotation while `BlendshapeLibrary::jawOpen` & `corr_jawOpen_*`
+/// supply elastic cheek stretch, lip peel, and dental-arch clearance relative to `jaw`.
+const JAW_SOFT_FACIAL_BONES: [&str; 3] = ["lip_lo", "chin", "tongue"];
+
+fn remap_facial_skin_to_head(skin: &mut [SkinVertex], rig: &specula_model::Rig) {
+    let Some(head_id) = rig.bones.iter().position(|b| b.name == "head").and_then(|i| u8::try_from(i).ok()) else { return };
+    let jaw_id = rig.bones.iter().position(|b| b.name == "jaw").and_then(|i| u8::try_from(i).ok()).unwrap_or(head_id);
+    let mut remap = [None; 256];
+    for (i, b) in rig.bones.iter().enumerate().take(255) {
+        if HEAD_SOFT_FACIAL_BONES.contains(&b.name.as_str()) {
+            remap[i] = Some(head_id);
+        } else if JAW_SOFT_FACIAL_BONES.contains(&b.name.as_str()) {
+            remap[i] = Some(jaw_id);
+        }
+    }
+    for sv in skin {
+        if !sv.joints.iter().zip(sv.weights).any(|(&j, w)| w > 0 && remap[j as usize].is_some()) { continue; }
+        let (mut oj, mut ow, mut len) = ([0u8; 4], [0u16; 4], 0usize);
+        for k in 0..4 {
+            let w = u16::from(sv.weights[k]);
+            if w == 0 { continue; }
+            let j = remap[sv.joints[k] as usize].unwrap_or(sv.joints[k]);
+            if let Some(s) = oj[..len].iter().position(|&e| e == j) { ow[s] += w; }
+            else if len < 4 { oj[len] = j; ow[len] = w; len += 1; }
+        }
+        sv.joints = oj;
+        sv.weights = ow.map(|w| w.min(255) as u8);
+    }
+}
+
+/// One LOD0 part's immutable GPU compute morph source (base vertices + streams + CSR deltas).
+pub(crate) struct MorphedPartSource {
+    pub(crate) part_idx: usize,
+    pub(crate) morph_src: MorphSourceId,
+}
+
+/// Dynamic wrinkle atlas backing: prefers 6-zone split L/R ([`WrinkleAtlasLr`]), falling back to
+/// legacy 4-zone ([`WrinkleAtlas`]) when only `wrinkle_maps` is present.
+pub(crate) enum WrinkleMapKind {
+    SplitLr(Arc<WrinkleAtlasLr>),
+    Legacy(Arc<WrinkleAtlas>),
+}
+
+/// CPU base normal + ORM level-0 pixels alongside the procedural dynamic wrinkle atlas.
 pub(crate) struct WrinkleSource {
     pub(crate) size: u32,
     pub(crate) base_normal: Vec<u8>,
     pub(crate) base_orm: Vec<u8>,
-    pub(crate) wrinkle: Arc<WrinkleAtlas>,
+    pub(crate) wrinkle: WrinkleMapKind,
 }
 
-/// Retained CPU source for one uploaded character [`crate::models::GpuModel`].
+/// Retained GPU compute morph sources and optional wrinkle source for one uploaded
+/// [`crate::models::GpuModel`].
 pub(crate) struct FacialGpuSource {
     pub(crate) parts: Vec<MorphedPartSource>,
+    bindings: Vec<WeightBinding>,
+    custom_correctives: Vec<Vec<CompiledDriver>>,
     pub(crate) wrinkle: Option<WrinkleSource>,
+    pub(crate) wrinkle_parts: Vec<usize>,
 }
 
-/// Live cached GPU mesh & dynamic wrinkle texture overrides for one entity.
+impl FacialGpuSource {
+    pub(crate) fn retire(&self, gpu: &mut Gpu) {
+        for part in &self.parts { gpu.retire_morph_source(part.morph_src); }
+    }
+
+    fn eval_weights(&self, au: &AuState, grip_lr: [f32; 2], jaw_override_deg: Option<f32>) -> Vec<f32> {
+        if self.bindings.is_empty() { return Vec::new(); }
+        let thumb_lr = [thumb_oppose_from_grip(grip_lr[0]), thumb_oppose_from_grip(grip_lr[1])];
+        let mut bw = solve_blendshape_weights(au, grip_lr, thumb_lr);
+        if let Some(deg) = jaw_override_deg.filter(|v| v.is_finite() && *v > 0.0) {
+            let jw = (deg / 24.0).clamp(0.0, 1.5);
+            if jw > bw.atomic[bs_idx::JAW_OPEN] {
+                bw.atomic[bs_idx::JAW_OPEN] = jw;
+                for (i, r) in CORRECTIVE_SHAPES.iter().enumerate() { bw.corrective[i] = r.evaluate(&bw.atomic); }
+            }
+        }
+        let fmw = solve_morph_weights(au);
+        let legacy = [fmw[0], fmw[1], fmw[2], fmw[3], fmw[4], fmw[5], fmw[6], fmw[7], grip_lr[0], grip_lr[1]];
+        let leaf = |b: WeightBinding| match b {
+            WeightBinding::Atomic(i) => bw.atomic[i],
+            WeightBinding::Corrective(i) => bw.corrective[i],
+            WeightBinding::Legacy(i) => legacy[i],
+            WeightBinding::CustomCorrective(_) | WeightBinding::Zero => 0.0,
+        };
+        self.bindings.iter().map(|&b| {
+            let raw = match b {
+                WeightBinding::CustomCorrective(ci) => {
+                    let ds = &self.custom_correctives[ci];
+                    if ds.is_empty() { 0.0 } else {
+                        let p = ds.iter().fold(1.0f32, |acc, &d| {
+                            let v = match d { CompiledDriver::Single(x) => leaf(x), CompiledDriver::MeanPair(l, r) => 0.5 * (leaf(l) + leaf(r)) };
+                            acc * if v.is_finite() { v.clamp(0.0, 1.5) } else { 0.0 }
+                        });
+                        if p.is_finite() { p.clamp(0.0, 1.5) } else { 0.0 }
+                    }
+                }
+                other => leaf(other),
+            };
+            let w = if raw.is_finite() { raw.clamp(-0.5, 1.5) } else { 0.0 };
+            if w.abs() < 1e-6 { 0.0 } else { w }
+        }).collect()
+    }
+}
+
+/// Live persistent GPU morphed mesh buffers & dynamic wrinkle texture overrides for one entity.
 pub(crate) struct EntityFacialGpu {
     pub(crate) build_id: u64,
-    pub(crate) key: ([u8; 10], [u8; 4]),
+    pub(crate) morph_key: Vec<i16>,
+    pub(crate) wrinkle_key: [u8; 8],
+    /// True while `part_meshes` carry non-zero deformation; false at rest so draws share the
+    /// static base mesh for instancing while keeping `part_meshes` resident for zero-stall reuse.
+    pub(crate) morph_active: bool,
     pub(crate) part_meshes: BTreeMap<usize, MeshId>,
+    pub(crate) wrinkle_parts: Vec<usize>,
     pub(crate) normal_tex: Option<TextureId>,
     pub(crate) mr_tex: Option<TextureId>,
 }
 
 impl EntityFacialGpu {
     pub(crate) fn retire(self, gpu: &mut Gpu) {
-        for m in self.part_meshes.into_values() {
-            gpu.retire_mesh(m);
-        }
-        if let Some(t) = self.normal_tex {
-            gpu.retire_texture(t);
-        }
-        if let Some(t) = self.mr_tex {
-            gpu.retire_texture(t);
-        }
+        self.part_meshes.into_values().for_each(|m| gpu.retire_mesh(m));
+        if let Some(t) = self.normal_tex { gpu.retire_texture(t); }
+        if let Some(t) = self.mr_tex { gpu.retire_texture(t); }
     }
 }
 
-/// Builds a [`FacialGpuSource`] from `built` when `model.extras.morphs` or `wrinkle_maps` is non-empty.
-pub(crate) fn build_facial_gpu_source(built: &Built) -> Option<Arc<FacialGpuSource>> {
+fn pick_wrinkle<T>(
+    map: &BTreeMap<String, Arc<T>>,
+    textures: &[(String, Arc<TextureSet>)],
+    wrap: fn(Arc<T>) -> WrinkleMapKind,
+) -> Option<(String, WrinkleSource)> {
+    let find = |prefer_head: bool| {
+        map.iter().find_map(|(k, wm)| {
+            if prefer_head && !k.contains("head") { return None; }
+            let (_, ts) = textures.iter().find(|(tk, _)| tk == k)?;
+            let base_normal = ts.normal.as_ref()?.clone();
+            Some((k.clone(), WrinkleSource { size: ts.size, base_normal, base_orm: ts.metallic_roughness.clone(), wrinkle: wrap(Arc::clone(wm)) }))
+        })
+    };
+    find(true).or_else(|| find(false))
+}
+
+fn collect_shape_bindings(model: &specula_model::Model) -> (Vec<WeightBinding>, Vec<&[MorphDelta]>, Vec<Vec<CompiledDriver>>) {
+    let (mut bindings, mut deltas, mut custom) = (Vec::new(), Vec::new(), Vec::new());
+    if let Some(lib) = model.extras.blendshapes.as_ref().filter(|l| !l.is_empty()) {
+        for mt in lib.atomic.iter().take(MAX_MORPH_SHAPES) {
+            bindings.push(resolve_morph_name(&mt.name));
+            deltas.push(mt.deltas.as_slice());
+        }
+        for ct in lib.correctives.iter().take(MAX_MORPH_SHAPES.saturating_sub(bindings.len())) {
+            let b = BlendshapeWeights::corrective_index(&ct.name).map_or_else(|| {
+                let drivers = ct.drivers.iter().map(|d| match d {
+                    CorrectiveDriver::Single(n) => CompiledDriver::Single(resolve_morph_name(n)),
+                    CorrectiveDriver::MeanPair(l, r) => CompiledDriver::MeanPair(resolve_morph_name(l), resolve_morph_name(r)),
+                }).collect();
+                custom.push(drivers);
+                WeightBinding::CustomCorrective(custom.len() - 1)
+            }, WeightBinding::Corrective);
+            bindings.push(b);
+            deltas.push(ct.deltas.as_slice());
+        }
+    } else {
+        for mt in &model.extras.morphs {
+            if bindings.len() >= MAX_MORPH_SHAPES { break; }
+            let b = if mt.deltas.is_empty() { WeightBinding::Zero } else { resolve_morph_name(&mt.name) };
+            if b != WeightBinding::Zero { bindings.push(b); deltas.push(mt.deltas.as_slice()); }
+        }
+    }
+    (bindings, deltas, custom)
+}
+
+/// Builds a [`FacialGpuSource`] from `built` and uploads immutable GPU compute morph sources ONCE
+/// at model upload time when `blendshapes`, `morphs`, `wrinkle_maps_lr`, or `wrinkle_maps` is
+/// non-empty.
+pub(crate) fn build_facial_gpu_source(gpu: &mut Gpu, built: &Built) -> Option<Arc<FacialGpuSource>> {
     let model = &built.model;
-    if model.extras.morphs.is_empty() && model.extras.wrinkle_maps.is_empty() {
+    let has_blend = model.extras.blendshapes.as_ref().is_some_and(|lib| !lib.is_empty());
+    let has_wrinkles = !model.extras.wrinkle_maps_lr.is_empty() || !model.extras.wrinkle_maps.is_empty();
+    if !has_blend && model.extras.morphs.is_empty() && !has_wrinkles {
         return None;
     }
     let lod0 = model.lods.first()?;
+    let (wrinkle_mat_key, wrinkle_src) =
+        pick_wrinkle(&model.extras.wrinkle_maps_lr, &model.extras.textures, WrinkleMapKind::SplitLr)
+            .or_else(|| pick_wrinkle(&model.extras.wrinkle_maps, &model.extras.textures, WrinkleMapKind::Legacy))
+            .map_or((None, None), |(k, s)| (Some(k), Some(s)));
 
-    // Pick the first skin wrinkle atlas + its matching level-0 base normal & ORM texture bytes.
-    let mut wrinkle_mat_key: Option<String> = None;
-    let mut wrinkle_src: Option<WrinkleSource> = None;
-    for (mat_key, wm) in &model.extras.wrinkle_maps {
-        if let Some((_, ts)) = model.extras.textures.iter().find(|(k, _)| k == mat_key) {
-            if let Some(ref base_nrm) = ts.normal {
-                wrinkle_mat_key = Some(mat_key.clone());
-                wrinkle_src = Some(WrinkleSource {
-                    size: ts.size,
-                    base_normal: base_nrm.clone(),
-                    base_orm: ts.metallic_roughness.clone(),
-                    wrinkle: Arc::clone(wm),
-                });
-                break;
-            }
-        }
-    }
+    let (bindings, shape_deltas, custom_correctives) = collect_shape_bindings(model);
+    let (mut parts, mut wrinkle_parts, mut draw_idx) = (Vec::new(), Vec::new(), 0usize);
 
-    // Index global morph deltas by `ALL_MORPH_NAMES` slot (8 FACS + 2 hand grip-pad).
-    let mut global_morphs: [Option<&MorphTarget>; 10] = [None; 10];
-    for mt in &model.extras.morphs {
-        if let Some(slot) = ALL_MORPH_NAMES.iter().position(|&n| n == mt.name) {
-            global_morphs[slot] = Some(mt);
-        }
-    }
-
-    let mut parts = Vec::new();
-    let mut draw_idx = 0usize;
     for (i, part) in lod0.parts.iter().enumerate() {
         let Some(preset) = model.materials.iter().find(|(n, _)| *n == part.material).map(|(_, p)| p) else {
             continue;
@@ -108,20 +266,24 @@ pub(crate) fn build_facial_gpu_source(built: &Built) -> Option<Arc<FacialGpuSour
         let textured = built
             .materials
             .get(&part.material)
-            .filter(|m| m.textured() && !lod0.uvs.is_empty() && preset.kind == MaterialKind::Standard);
-        let pm = part_mesh(lod0, i, textured.is_some());
+            .filter(|m| m.textured() && part_has_real_uvs(lod0, i) && preset.kind == MaterialKind::Standard);
+        let mut pm = part_mesh(lod0, i, textured.is_some());
         if pm.indices.is_empty() {
             continue;
         }
         let this_draw_idx = draw_idx;
         draw_idx += 1;
+        if wrinkle_mat_key.as_deref() == Some(part.material.as_str()) {
+            wrinkle_parts.push(this_draw_idx);
+        }
+        if shape_deltas.is_empty() {
+            continue;
+        }
 
-        let has_wrinkle = wrinkle_mat_key.as_deref() == Some(part.material.as_str());
-        // Build global -> part-local vertex map matching `part_mesh`'s exact insertion order.
-        let src_idx = lod0.part_indices(i);
+        // Global -> part-local vertex remap matching `part_mesh`'s exact insertion order.
         let mut remap = vec![u32::MAX; lod0.positions.len()];
         let mut next_local = 0u32;
-        for &v in src_idx {
+        for &v in lod0.part_indices(i) {
             let slot = &mut remap[v as usize];
             if *slot == u32::MAX {
                 *slot = next_local;
@@ -129,155 +291,300 @@ pub(crate) fn build_facial_gpu_source(built: &Built) -> Option<Arc<FacialGpuSour
             }
         }
 
-        let mut local_morphs: [Vec<MorphDelta>; 10] = std::array::from_fn(|_| Vec::new());
+        let mut per_vert: Vec<Vec<MorphDeltaInput>> = vec![Vec::new(); pm.vertices.len()];
         let mut any_delta = false;
-        for slot in 0..10 {
-            if let Some(mt) = global_morphs[slot] {
-                for d in &mt.deltas {
-                    let lv = remap.get(d.vert as usize).copied().unwrap_or(u32::MAX);
-                    if lv != u32::MAX {
-                        local_morphs[slot].push(MorphDelta { vert: lv, dpos: d.dpos, dnrm: d.dnrm });
-                        any_delta = true;
-                    }
+        for (shape_id, deltas) in shape_deltas.iter().enumerate() {
+            let sid = shape_id as u32;
+            for d in *deltas {
+                let lv = remap.get(d.vert as usize).copied().unwrap_or(u32::MAX);
+                if lv == u32::MAX || !d.dpos.iter().chain(&d.dnrm).all(|x| x.is_finite()) {
+                    continue;
                 }
+                let list = &mut per_vert[lv as usize];
+                if let Some(last) = list.last_mut().filter(|e| e.0 == sid) {
+                    for k in 0..3 {
+                        last.1[k] += d.dpos[k];
+                        last.2[k] += d.dnrm[k];
+                    }
+                } else {
+                    list.push((sid, d.dpos, d.dnrm));
+                }
+                any_delta = true;
             }
         }
 
-        if any_delta || has_wrinkle {
-            parts.push(MorphedPartSource {
-                part_idx: this_draw_idx,
-                base: pm,
-                morphs: local_morphs,
-            });
+        if any_delta {
+            if has_blend {
+                if let (Some(skin), Some(rig)) = (pm.skin.as_mut(), model.rig.as_ref()) {
+                    remap_facial_skin_to_head(skin, rig);
+                }
+            }
+            let slices: Vec<&[MorphDeltaInput]> = per_vert.iter().map(Vec::as_slice).collect();
+            let streams = MeshStreams { skin: pm.skin.as_deref(), uvs: pm.uvs.as_deref(), tangents: pm.tangents.as_deref() };
+            if let Ok(morph_src) = gpu.upload_morph_source(&pm.vertices, &pm.indices, &streams, &slices) {
+                parts.push(MorphedPartSource { part_idx: this_draw_idx, morph_src });
+            }
         }
     }
 
     if parts.is_empty() && wrinkle_src.is_none() {
         return None;
     }
-    Some(Arc::new(FacialGpuSource { parts, wrinkle: wrinkle_src }))
+    Some(Arc::new(FacialGpuSource { parts, bindings, custom_correctives, wrinkle: wrinkle_src, wrinkle_parts }))
 }
 
 #[inline]
-fn quantize_w<const N: usize>(w: [f32; N]) -> [u8; N] {
-    let mut out = [0u8; N];
-    for i in 0..N {
-        out[i] = (w[i].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-    }
-    out
+fn quantize_morph_w(w: f32) -> i16 {
+    let c = if w.is_finite() { w.clamp(-0.5, 1.5) } else { 0.0 };
+    (c * 255.0 + if c >= 0.0 { 0.5 } else { -0.5 }) as i16
 }
 
-/// Evaluates `au` and `grip_lr` (`[grip_pad_l, grip_pad_r]` in `0..=1`) against `src` and updates
-/// `cache_slot` on `gpu` only when quantized weights change.
+#[inline]
+fn quantize_wrinkle_w<const N: usize>(w: [f32; N]) -> [u8; N] {
+    std::array::from_fn(|i| {
+        let c = if w[i].is_finite() { w[i].clamp(0.0, 1.0) } else { 0.0 };
+        (c * 255.0 + 0.5) as u8
+    })
+}
+
+fn upload_wrinkle_textures(gpu: &mut Gpu, ws: &WrinkleSource, ww_lr: [f32; 8]) -> (Option<TextureId>, Option<TextureId>) {
+    let sampler = TextureSampler {
+        mag: TextureFilter::Linear, min: TextureFilter::Linear, mipmap: TextureFilter::Linear,
+        wrap_u: TextureWrap::ClampToEdge, wrap_v: TextureWrap::ClampToEdge, anisotropy: true,
+    };
+    let (nrm_px, orm_px) = match &ws.wrinkle {
+        WrinkleMapKind::SplitLr(wm) => wm.composite_normal_orm_lr(&ws.base_normal, &ws.base_orm, ww_lr),
+        WrinkleMapKind::Legacy(wm) => wm.composite_normal_orm_lr(&ws.base_normal, &ws.base_orm, ww_lr),
+    };
+    let mut upload_rgba = |px: Vec<u8>| -> Option<TextureId> {
+        let mips = generate_mips_owned(ws.size, ws.size, TextureFormat::Rgba8Unorm, px).ok()?;
+        let refs: Vec<&[u8]> = mips.iter().map(Vec::as_slice).collect();
+        gpu.queue_texture_levels(ws.size, ws.size, TextureFormat::Rgba8Unorm, &refs, sampler).ok()
+    };
+    (upload_rgba(nrm_px), upload_rgba(orm_px))
+}
+
+/// Evaluates `au` and `grip_lr` (`[grip_l, grip_r]` in `0..=1`) against `src` and updates
+/// `cache_slot` on `gpu` only when quantized morph or split L/R wrinkle weights change.
 pub(crate) fn sync_entity_facial(
     gpu: &mut Gpu,
     build_id: u64,
     src: &FacialGpuSource,
     au: &AuState,
     grip_lr: [f32; 2],
+    jaw_override_deg: Option<f32>,
     cache_slot: &mut Option<EntityFacialGpu>,
 ) {
-    let fmw = solve_morph_weights(au);
-    let mw: [f32; 10] = [
-        fmw[0], fmw[1], fmw[2], fmw[3], fmw[4], fmw[5], fmw[6], fmw[7], grip_lr[0], grip_lr[1],
-    ];
-    let ww = solve_wrinkle_weights(au);
-    let key = (quantize_w(mw), quantize_w(ww));
+    let weights = src.eval_weights(au, grip_lr, jaw_override_deg);
+    let morph_key: Vec<i16> = weights.iter().map(|&w| quantize_morph_w(w)).collect();
+    let ww_lr = solve_wrinkle_weights_lr(au);
+    let wrinkle_key = quantize_wrinkle_w(ww_lr);
+    let any_m = !src.parts.is_empty() && morph_key.iter().any(|&q| q.abs() > 1);
+    let any_w = src.wrinkle.is_some() && wrinkle_key.iter().any(|&v| v > 2);
 
-    if let Some(existing) = cache_slot.as_ref() {
-        if existing.build_id == build_id && existing.key == key {
-            return;
+    if cache_slot.as_ref().is_some_and(|e| e.build_id != build_id) {
+        if let Some(old) = cache_slot.take() { old.retire(gpu); }
+    }
+    if cache_slot.is_none() && !any_m && !any_w { return; }
+
+    let created = cache_slot.is_none();
+    let state = cache_slot.get_or_insert_with(|| EntityFacialGpu {
+        build_id, morph_key: Vec::new(), wrinkle_key: [0; 8], morph_active: false,
+        part_meshes: BTreeMap::new(), wrinkle_parts: src.wrinkle_parts.clone(), normal_tex: None, mr_tex: None,
+    });
+    let (morph_dirty, wrinkle_dirty) = (created || state.morph_key != morph_key, created || state.wrinkle_key != wrinkle_key);
+    if !morph_dirty && !wrinkle_dirty { return; }
+
+    if morph_dirty {
+        if any_m {
+            for mp in &src.parts {
+                let mid = match state.part_meshes.get(&mp.part_idx).copied() {
+                    Some(id) => id,
+                    None => match gpu.alloc_morphed_mesh(mp.morph_src) {
+                        Ok(id) => { state.part_meshes.insert(mp.part_idx, id); id }
+                        Err(_) => continue,
+                    },
+                };
+                let _ = gpu.dispatch_morph(mp.morph_src, mid, &weights);
+            }
+            state.morph_active = !state.part_meshes.is_empty();
+        } else if state.morph_active {
+            for mp in &src.parts {
+                if let Some(&mid) = state.part_meshes.get(&mp.part_idx) {
+                    let _ = gpu.dispatch_morph(mp.morph_src, mid, &[]);
+                }
+            }
+            state.morph_active = false;
+        }
+        state.morph_key = morph_key;
+    }
+
+    if wrinkle_dirty {
+        if let Some(old) = state.normal_tex.take() { gpu.retire_texture(old); }
+        if let Some(old) = state.mr_tex.take() { gpu.retire_texture(old); }
+        if any_w {
+            if let Some(ws) = &src.wrinkle {
+                (state.normal_tex, state.mr_tex) = upload_wrinkle_textures(gpu, ws, ww_lr);
+            }
+        }
+        state.wrinkle_key = wrinkle_key;
+    }
+
+    if state.part_meshes.is_empty() && state.normal_tex.is_none() && state.mr_tex.is_none() {
+        *cache_slot = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use specula_anim::facial::Au;
+    use specula_gpu::GpuOptions;
+    use specula_model::morph::{BlendshapeLibrary, CorrectiveTarget, MorphTarget};
+    use specula_model::{Bounds, MaterialPreset, MeshData, Model, ModelExtras, Part};
+    use std::path::PathBuf;
+
+    fn sample_built(blendshapes: Option<BlendshapeLibrary>, morphs: Vec<MorphTarget>, wrinkle_mode: u8) -> Built {
+        let mk = "skin+__atlas_skin_head_0001".to_owned();
+        let mesh = MeshData {
+            positions: vec![[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            colors: vec![[200, 160, 140, 255]; 3],
+            indices: vec![0, 1, 2],
+            parts: vec![Part { material: mk.clone(), first_index: 0, index_count: 3, zone_bit: None }],
+            joints: Vec::new(), weights: Vec::new(),
+            uvs: vec![[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]],
+            tangents: Vec::new(), tri_loops: Vec::new(),
+        };
+        let mut extras = ModelExtras { blendshapes, morphs, ..ModelExtras::default() };
+        if wrinkle_mode > 0 {
+            let (mut prim, mut extra) = (vec![128u8; 1024], vec![128u8; 1024]);
+            for y in 0..16 {
+                for x in 0..16 {
+                    let b = (y * 16 + x) * 4;
+                    extra[b + 2] = if x >= 8 { 255 } else { 0 };
+                    extra[b + 3] = 255;
+                    if (4..=12).contains(&y) && (x == 3 || x == 12) { prim[b + 2] = 40; }
+                }
+            }
+            extras.textures.push((mk.clone(), Arc::new(TextureSet {
+                name: mk.clone(), size: 16,
+                base_color: [200u8, 160, 140, 255].repeat(256),
+                normal: Some([128u8, 128, 255, 255].repeat(256)),
+                metallic_roughness: [240u8, 140, 0, 255].repeat(256),
+                emissive: None, alpha_cutoff: 0.0, hash: 1, work: 1,
+            })));
+            let wm_lr = Arc::new(WrinkleAtlasLr { size: 16, zones_primary: prim, zones_extra: extra });
+            extras.wrinkle_maps.insert(mk.clone(), Arc::new(wm_lr.to_legacy_4zone()));
+            if wrinkle_mode == 2 { extras.wrinkle_maps_lr.insert(mk.clone(), wm_lr); }
+        }
+        let preset = MaterialPreset {
+            kind: MaterialKind::Standard, color: [0.8, 0.62, 0.52, 1.0],
+            roughness: 0.5, metallic: 0.0, emissive: 0.0, specular: 0.5, opacity: 1.0,
+        };
+        Built {
+            id: 42, content: 1, build_ms: 0.0, style: PathBuf::new(), anims: None, anim_note: None,
+            textures: Vec::new(), materials: BTreeMap::new(), warnings: Vec::new(),
+            model: Model {
+                name: "test_char".into(), bounds: Bounds { min: [0.0; 3], max: [0.1, 0.1, 0.01] },
+                open_edges: 0, lods: vec![mesh], lod_ratios: vec![1.0],
+                collider: specula_model::Collider::None, materials: vec![(mk, preset)], hash: 1,
+                params: Vec::new(), seed: 1, budget: (None, None), notes: Vec::new(), rig: None, extras, wind: None,
+            },
         }
     }
 
-    let any_m = key.0.iter().any(|&v| v > 1);
-    let any_w = key.1.iter().any(|&v| v > 2);
-    if !any_m && !any_w {
-        if let Some(old) = cache_slot.take() {
-            old.retire(gpu);
-        }
-        return;
+    #[test]
+    fn gpu_blendshape_library_reuses_persistent_mesh_and_fires_correctives() {
+        let mut gpu = Gpu::new_null(&GpuOptions::default()).expect("null gpu");
+        let mt = |n: &str, v: u32, d: [f32; 3]| MorphTarget { name: n.into(), deltas: vec![MorphDelta { vert: v, dpos: d, dnrm: [0.0; 3] }] };
+        let ct = |n: &str, a: &str, b: &str, v: u32, d: [f32; 3]| CorrectiveTarget {
+            name: n.into(),
+            drivers: vec![CorrectiveDriver::Single(a.into()), CorrectiveDriver::Single(b.into())],
+            deltas: vec![MorphDelta { vert: v, dpos: d, dnrm: [0.0; 3] }],
+        };
+        let lib = BlendshapeLibrary {
+            atomic: vec![
+                mt("jawOpen", 0, [0.0, -0.02, 0.0]), mt("mouthSmileL", 0, [0.01, 0.005, 0.0]),
+                mt("handGripPadL", 1, [0.0, 0.0, -0.005]), mt("thumbOpposeWebL", 1, [0.004, 0.0, 0.0]),
+            ],
+            correctives: vec![
+                ct("corr_jawOpen_smileL", "jawOpen", "mouthSmileL", 0, [0.0, 0.0, 0.008]),
+                ct("corr_gripL_thumbL", "handGripPadL", "thumbOpposeWebL", 1, [0.0, 0.003, 0.0]),
+            ],
+        };
+        let src = build_facial_gpu_source(&mut gpu, &sample_built(Some(lib), Vec::new(), 2)).expect("src");
+        assert!(matches!(src.wrinkle.as_ref().map(|w| &w.wrinkle), Some(WrinkleMapKind::SplitLr(_))));
+
+        let (mut slot, rest) = (None, AuState::zero());
+        sync_entity_facial(&mut gpu, 42, &src, &rest, [0.0, 0.0], None, &mut slot);
+        assert!(slot.is_none());
+
+        let mut au = AuState::zero();
+        au.set(Au::Au27, 1.0);
+        au.set_lr(Au::Au12, 1.0, 0.0);
+        au.set_lr(Au::Au6, 1.0, 0.0);
+        sync_entity_facial(&mut gpu, 42, &src, &au, [1.0, 0.0], None, &mut slot);
+        let first_mid = slot.as_ref().expect("slot").part_meshes[&0];
+        let first_nrm = slot.as_ref().expect("slot").normal_tex.expect("wrinkle normal");
+        let verts = gpu.read_morphed_vertices(first_mid).expect("readback");
+        assert!(verts[0].position[1] < -0.01 && verts[0].position[2] > 0.005);
+        assert!(verts[1].position[0] > 0.103 && verts[1].position[1] > 0.002);
+
+        // Changing grip reuses the EXACT same persistent MeshId and leaves wrinkles untouched.
+        sync_entity_facial(&mut gpu, 42, &src, &au, [0.5, 0.0], None, &mut slot);
+        assert_eq!(slot.as_ref().expect("slot").part_meshes[&0], first_mid);
+        assert_eq!(slot.as_ref().expect("slot").normal_tex, Some(first_nrm));
+
+        // Returning to rest keeps persistent MeshId allocated while resetting vertices & clearing wrinkles.
+        sync_entity_facial(&mut gpu, 42, &src, &rest, [0.0, 0.0], None, &mut slot);
+        let s = slot.as_ref().expect("persistent slot");
+        assert!(!s.morph_active && s.part_meshes[&0] == first_mid && s.normal_tex.is_none());
+        assert_eq!(gpu.read_morphed_vertices(first_mid).expect("rest")[0].position, [0.0; 3]);
+
+        // Explicit jaw_override_deg drives elastic companion jawOpen even at neutral AU.
+        sync_entity_facial(&mut gpu, 42, &src, &rest, [0.0, 0.0], Some(24.0), &mut slot);
+        assert!(gpu.read_morphed_vertices(first_mid).expect("jaw_deg")[0].position[1] < -0.015);
+
+        slot.take().unwrap().retire(&mut gpu);
+        src.retire(&mut gpu);
     }
 
-    let mut new_meshes = BTreeMap::new();
-    if any_m {
-        for mp in &src.parts {
-            let mut verts = mp.base.vertices.clone();
-            let mut touched = vec![false; verts.len()];
-            for slot in 0..10 {
-                let w = mw[slot];
-                if w < 0.005 || mp.morphs[slot].is_empty() {
-                    continue;
-                }
-                for d in &mp.morphs[slot] {
-                    let vi = d.vert as usize;
-                    if vi >= verts.len() {
-                        continue;
-                    }
-                    verts[vi].position[0] += d.dpos[0] * w;
-                    verts[vi].position[1] += d.dpos[1] * w;
-                    verts[vi].position[2] += d.dpos[2] * w;
-                    verts[vi].normal[0] += d.dnrm[0] * w;
-                    verts[vi].normal[1] += d.dnrm[1] * w;
-                    verts[vi].normal[2] += d.dnrm[2] * w;
-                    touched[vi] = true;
-                }
-            }
-            for (vi, &hit) in touched.iter().enumerate() {
-                if hit {
-                    let n = verts[vi].normal;
-                    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-                    if len > 1e-6 {
-                        verts[vi].normal = [n[0] / len, n[1] / len, n[2] / len];
-                    }
-                }
-            }
-            let streams = MeshStreams {
-                skin: mp.base.skin.as_deref(),
-                uvs: mp.base.uvs.as_deref(),
-                tangents: mp.base.tangents.as_deref(),
-            };
-            if let Ok(mid) = gpu.queue_mesh(&verts, &mp.base.indices, &streams) {
-                new_meshes.insert(mp.part_idx, mid);
-            }
-        }
-    }
+    #[test]
+    fn legacy_gltf_morphs_and_legacy_wrinkle_fallback_work() {
+        let mut gpu = Gpu::new_null(&GpuOptions::default()).expect("null gpu");
+        let morphs = vec![
+            MorphTarget { name: "au12_smile_fold".into(), deltas: vec![MorphDelta { vert: 0, dpos: [0.02, 0.01, 0.0], dnrm: [0.0; 3] }] },
+            MorphTarget { name: "eyeBlinkLeft".into(), deltas: vec![MorphDelta { vert: 2, dpos: [0.0, -0.01, 0.0], dnrm: [0.0; 3] }] },
+        ];
+        let src = build_facial_gpu_source(&mut gpu, &sample_built(None, morphs, 1)).expect("legacy/gltf");
+        assert!(matches!(src.wrinkle.as_ref().map(|w| &w.wrinkle), Some(WrinkleMapKind::Legacy(_))));
+        let (mut slot, mut au) = (None, AuState::zero());
+        au.set(Au::Au12, 1.0);
+        au.set_lr(Au::Au45, 1.0, 0.0);
+        au.set_lr(Au::Au6, 1.0, 0.0);
+        sync_entity_facial(&mut gpu, 42, &src, &au, [0.0, 0.0], None, &mut slot);
+        let s = slot.as_ref().expect("slot");
+        assert!(s.normal_tex.is_some() && s.mr_tex.is_some());
+        let verts = gpu.read_morphed_vertices(s.part_meshes[&0]).expect("readback");
+        assert!(verts[0].position[0] > 0.01 && verts[2].position[1] < 0.095);
+        slot.take().unwrap().retire(&mut gpu);
+        src.retire(&mut gpu);
 
-    let mut new_nrm = None;
-    let mut new_mr = None;
-    if any_w {
-        if let Some(ws) = &src.wrinkle {
-            let sampler = TextureSampler {
-                mag: TextureFilter::Linear,
-                min: TextureFilter::Linear,
-                mipmap: TextureFilter::Linear,
-                wrap_u: TextureWrap::ClampToEdge,
-                wrap_v: TextureWrap::ClampToEdge,
-                anisotropy: true,
-            };
-            let (nrm_px, orm_px) = ws.wrinkle.composite_normal_orm(&ws.base_normal, &ws.base_orm, ww);
-            if let Ok(mips) = generate_mips_owned(ws.size, ws.size, TextureFormat::Rgba8Unorm, nrm_px) {
-                let refs: Vec<&[u8]> = mips.iter().map(Vec::as_slice).collect();
-                if let Ok(tid) = gpu.queue_texture_levels(ws.size, ws.size, TextureFormat::Rgba8Unorm, &refs, sampler) {
-                    new_nrm = Some(tid);
-                }
-            }
-            if let Ok(mips) = generate_mips_owned(ws.size, ws.size, TextureFormat::Rgba8Unorm, orm_px) {
-                let refs: Vec<&[u8]> = mips.iter().map(Vec::as_slice).collect();
-                if let Ok(tid) = gpu.queue_texture_levels(ws.size, ws.size, TextureFormat::Rgba8Unorm, &refs, sampler) {
-                    new_mr = Some(tid);
-                }
-            }
-        }
-    }
-
-    if let Some(old) = cache_slot.replace(EntityFacialGpu {
-        build_id,
-        key,
-        part_meshes: new_meshes,
-        normal_tex: new_nrm,
-        mr_tex: new_mr,
-    }) {
-        old.retire(gpu);
+        // Verify soft facial bone remapping keeps `jaw` LIVE (folding chin/lip_lo -> jaw and
+        // eyelid/lip_up -> head) while preserving neck/hand for 100% skin+teeth+beard TMJ lockstep.
+        let bone = |name: &str| specula_model::Bone { name: name.into(), parent: None, head: [0.0; 3], tail: [0.0, 0.1, 0.0] };
+        let rig = specula_model::Rig {
+            bones: vec![bone("neck"), bone("head"), bone("jaw"), bone("eyelid_l"), bone("chin"), bone("hand_l")],
+        };
+        let mut skin = vec![
+            SkinVertex { joints: [0, 2, 1, 3], weights: [60, 100, 50, 45] },
+            SkinVertex { joints: [2, 4, 3, 0], weights: [120, 80, 55, 0] },
+            SkinVertex { joints: [5, 0, 0, 0], weights: [255, 0, 0, 0] },
+        ];
+        remap_facial_skin_to_head(&mut skin, &rig);
+        assert_eq!(skin[0], SkinVertex { joints: [0, 2, 1, 0], weights: [60, 100, 95, 0] });
+        assert_eq!(skin[1], SkinVertex { joints: [2, 1, 0, 0], weights: [200, 55, 0, 0] });
+        assert_eq!(skin[2], SkinVertex { joints: [5, 0, 0, 0], weights: [255, 0, 0, 0] });
     }
 }

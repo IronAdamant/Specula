@@ -133,6 +133,9 @@ pub mod work;
 pub use collider::{Collider, ColliderKind};
 pub use error::{ErrorCode, Reasons, RecipeError};
 pub use mesh::{Bounds, MeshData, MeshError, MeshErrorCode, Part};
+pub use morph::{
+    BlendshapeLibrary, CorrectiveDriver, CorrectiveTarget, MorphDelta, MorphTarget,
+};
 pub use made::{Made, MAX_MADE};
 pub use recipe::{schema as recipe_schema, SCHEMA_BODY_PLAN_EXAMPLE, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES, SCHEMA_FIRST_HEADROOM, SCHEMA_OF_BYTES, SCHEMA_PERSON_EXAMPLE, SCHEMA_PILUS_EXAMPLE};
 pub use recipe::{

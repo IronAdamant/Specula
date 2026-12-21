@@ -978,22 +978,29 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
     let fibres: Vec<Fibre> = (0..count)
         .map(|i| {
             let r = |k: u32| card_rand(seed, i, k);
-            // Group fibres into 4 natural micro-wisps with visible inter-clump air slits so
-            // individual hair strands separate clearly instead of reading as one solid brown ribbon.
-            let raw_slot = (i as f32 + 0.5 + (r(0) - 0.5) * 0.48) / count as f32;
-            let clump_phase = raw_slot * 4.0 * std::f32::consts::TAU;
-            let slot = (raw_slot + 0.022 * crate::dmath::sin(clump_phase)).clamp(0.02, 0.98);
+            // Group fibres into 5 natural micro-wisps with crisp inter-clump air slits so
+            // individual hair strands separate clearly instead of reading as one solid ribbon.
+            let raw_slot = (i as f32 + 0.5 + (r(0) - 0.5) * 0.46) / count as f32;
+            let clump_phase = raw_slot * 5.0 * std::f32::consts::TAU;
+            let slot = (raw_slot + 0.024 * crate::dmath::sin(clump_phase)).clamp(0.02, 0.98);
             let dist_from_center = (slot - 0.5).abs() * 2.0; // 0 at centre, 1 at edge
-            let len_cap = (0.98 - 0.30 * dist_from_center * dist_from_center).max(shape.min_len + 0.05);
+            let len_cap = (0.98 - 0.32 * dist_from_center * dist_from_center).max(shape.min_len + 0.04);
+            let len_floor = (shape.min_len - 0.14).max(0.44);
+            let len_t = 0.14 + 0.86 * r(2);
+            let len = if i % 3 == 0 {
+                len_floor + (len_cap - len_floor) * (0.20 + 0.65 * len_t)
+            } else {
+                shape.min_len + (len_cap - shape.min_len) * len_t
+            };
             Fibre {
                 root_u: 0.06 + 0.88 * slot,
-                half_w: 0.48 / count as f32 * (0.92 + 0.48 * r(1)),
-                len: shape.min_len + (len_cap - shape.min_len) * (0.18 + 0.82 * r(2)),
+                half_w: 0.46 / count as f32 * (0.86 + 0.52 * r(1)),
+                len,
                 phase: std::f32::consts::TAU * r(3),
                 wave_amp: shape.wave_amp * (0.65 + 0.70 * r(4)),
-                drift: (r(5) - 0.5) * 0.028,
-                melanin: 0.76 + 0.46 * r(6),
-                rough: 0.24 + 0.26 * r(7),
+                drift: (r(5) - 0.5) * 0.030,
+                melanin: 0.74 + 0.50 * r(6),
+                rough: 0.28 + 0.18 * r(7),
                 depth: r(8),
             }
         })
@@ -1022,20 +1029,20 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
             let c_p = fibre_center(f, &shape, v + px);
             let c_m = fibre_center(f, &shape, v - px);
             let slope = ((c_p + (0.5 - c_p) * converge) - (c_m + (0.5 - c_m) * converge)) / (2.0 * px);
-            let taper = (1.0 - tl * 0.90).max(0.0).sqrt() * (1.0 - 0.20 * tl);
-            let across = f.half_w * taper.max(0.20) * (1.0 + slope * slope).sqrt();
-            let fade = 1.0 - 0.76 * smoothstep(0.68, 1.0, tl);
+            let taper = (1.0 - tl * 0.92).max(0.0).sqrt() * (1.0 - 0.24 * tl);
+            let across = f.half_w * taper.max(0.18) * (1.0 + slope * slope).sqrt();
+            let fade = 1.0 - 0.82 * smoothstep(0.56, 1.0, tl);
             row.push(Some((c, across, slope, fade)));
         }
         let grad = (1.0 - shape.root_dark) + (shape.root_dark + 0.14) * smoothstep(0.0, 1.0, v);
         let mix = smoothstep(0.15, 1.0, v);
         let tint = [0, 1, 2].map(|k| base_color[k] + (tip_color[k] - base_color[k]) * mix);
-        // Light root-only anchoring core (v = 0..0.28) fading early so v = 0.28..1.0 renders as
-        // crisp individually separated hair fibres with visible alpha gaps!
-        let root_fill = 0.56 * (1.0 - smoothstep(0.06, (shape.fill_end * 0.55).max(0.26), v));
-        let core_half_w = 0.36 * (1.0 - 0.65 * smoothstep(0.08, 0.38, v));
+        // Dense root-only anchoring core (v = 0..0.24) fading early so v = 0.26..1.0 renders as
+        // crisp individually separated hair fibres with soft feathered alpha tips.
+        let root_fill = 0.62 * (1.0 - smoothstep(0.08, (shape.fill_end * 0.46).max(0.24), v));
+        let core_half_w = 0.37 * (1.0 - 0.70 * smoothstep(0.08, 0.34, v));
         let root_ao = 1.0 - shape.root_occl * (1.0 - smoothstep(0.0, 0.34, v));
-        let tip_cut = if y + 1 == n { 0.0 } else { 1.0 - smoothstep(0.92, 0.985, v) };
+        let tip_cut = if y + 1 == n { 0.0 } else { 1.0 - smoothstep(0.88, 0.985, v) };
         for x in 0..n {
             let u = (x as f32 + 0.5) * px;
             let mut clear = 1.0f32;
@@ -1062,15 +1069,15 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
                 Some((_, i, d, slope)) => {
                     let f = &fibres[i];
                     let dome = (1.0 - d * d).max(0.0).sqrt();
-                    let k = grad * f.melanin * (0.82 + 0.18 * dome);
+                    let k = grad * f.melanin * (0.80 + 0.20 * dome);
                     // Crisp cylinder across each individual fibre so highlights separate per strand.
-                    let nx = 0.88 * d + 0.08 * crate::dmath::sin(std::f32::consts::PI * 3.0 * d + f.phase);
+                    let nx = 0.90 * d + 0.07 * crate::dmath::sin(std::f32::consts::PI * 3.0 * d + f.phase);
                     let l = (1.0 + slope * slope).sqrt();
                     let (x_, y_) = (nx / l, nx * slope / l);
                     let z_ = (1.0 - x_ * x_ - y_ * y_).max(0.0).sqrt();
-                    (k, [x_, y_, z_], root_ao * (0.82 + 0.18 * dome), f.rough)
+                    (k, [x_, y_, z_], root_ao * (0.76 + 0.24 * dome), f.rough)
                 }
-                None => (grad * 0.92, [0.0, 0.0, 1.0], root_ao * 0.75, 0.46),
+                None => (grad * 0.92, [0.0, 0.0, 1.0], root_ao * 0.72, 0.45),
             };
             base.extend_from_slice(&[to8(tint[0] * col_k), to8(tint[1] * col_k), to8(tint[2] * col_k), to8(alpha)]);
             normal.extend_from_slice(&[to8(nrm[0] * 0.5 + 0.5), to8(nrm[1] * 0.5 + 0.5), to8(nrm[2] * 0.5 + 0.5), 255]);

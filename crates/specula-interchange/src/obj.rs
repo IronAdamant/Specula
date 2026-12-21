@@ -1006,6 +1006,7 @@ impl AssetImporter for ObjCodec {
             },
             lods: Vec::new(),
             lod_ratios: Vec::new(),
+            morph_targets: Vec::new(),
             skeleton: None,
             sockets,
             materials,

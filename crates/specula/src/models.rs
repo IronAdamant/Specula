@@ -4417,8 +4417,8 @@ pub(crate) struct GpuModel {
     /// Secondary animation chains (`pilus` hair/fur, `garment` cloak/belt/reins) simulated as a
     /// pure deterministic presentation pass on the GPU skinning palette.
     pub(crate) secondary_chains: Vec<specula_model::SecondaryChainMeta>,
-    /// Optional CPU base meshes + sparse FACS morph targets + 4-zone dynamic wrinkle maps
-    /// (retained only on human/character models that declare morphs or wrinkle atlases).
+    /// Optional GPU compute morph sources + split L/R 6-zone dynamic wrinkle maps
+    /// (retained only on human/character models that declare blendshapes, morphs, or wrinkle atlases).
     pub(crate) facial_assets: Option<Arc<crate::facial_deform::FacialGpuSource>>,
 }
 
@@ -5188,6 +5188,19 @@ impl GpuModels {
                 for t in m.textures {
                     gpu.retire_texture(t);
                 }
+                let stale_facial: Vec<u64> = self
+                    .facial_cache
+                    .iter()
+                    .filter_map(|(&eid, fc)| (fc.build_id == id).then_some(eid))
+                    .collect();
+                for eid in stale_facial {
+                    if let Some(old) = self.facial_cache.remove(&eid) {
+                        old.retire(gpu);
+                    }
+                }
+                if let Some(fa) = m.facial_assets {
+                    fa.retire(gpu);
+                }
             }
             let a = self.anim.get_mut();
             a.pool.remove(&id);
@@ -5209,11 +5222,12 @@ impl GpuModels {
         errors
     }
 
-    /// Updates per-entity GPU FACS blendshape meshes & dynamic 4-zone wrinkle normal/ORM textures
-    /// whenever an entity's live [`specula_anim::facial::FacialController`] AU weights change
-    /// (zero CPU/GPU work when quantized weights are unchanged).
+    /// Updates per-entity GPU compute FACS/ARKit-52 blendshape meshes & dynamic split L/R 6-zone
+    /// wrinkle normal/ORM textures whenever an entity's live
+    /// [`specula_anim::facial::FacialController`] AU or grip weights change (zero CPU/GPU work
+    /// when quantized weights are unchanged).
     pub(crate) fn sync_facial_deforms(&mut self, gpu: &mut Gpu, world: &World) {
-        let mut active: BTreeMap<u64, (u64, specula_anim::facial::AuState, [f32; 2])> = BTreeMap::new();
+        let mut active: BTreeMap<u64, (u64, specula_anim::facial::AuState, [f32; 2], Option<f32>)> = BTreeMap::new();
         {
             let a = self.anim.borrow();
             let t = a.time;
@@ -5226,7 +5240,7 @@ impl GpuModels {
                 }
                 let flap = a.lip_flaps.get(&entity_id).copied().unwrap_or(0.0);
                 let au = ctrl.evaluate_au(t, flap);
-                active.insert(entity_id, (build_id, au, [0.0, 0.0]));
+                active.insert(entity_id, (build_id, au, [0.0, 0.0], ctrl.params().jaw_deg));
             }
         }
         // Also enable live volar finger-pad flattening (`grip_pad_l` / `grip_pad_r`) on any entity
@@ -5252,11 +5266,11 @@ impl GpuModels {
             }
             active
                 .entry(e.id)
-                .and_modify(|(_, _, lr)| {
+                .and_modify(|(_, _, lr, _)| {
                     lr[0] = lr[0].max(gl);
                     lr[1] = lr[1].max(gr);
                 })
-                .or_insert((build_id, specula_anim::facial::AuState::default(), [gl, gr]));
+                .or_insert((build_id, specula_anim::facial::AuState::default(), [gl, gr], None));
         }
         let stale: Vec<u64> = self
             .facial_cache
@@ -5269,12 +5283,12 @@ impl GpuModels {
                 old.retire(gpu);
             }
         }
-        for (entity_id, (build_id, au, grip_lr)) in active {
+        for (entity_id, (build_id, au, grip_lr, jaw_deg)) in active {
             let Some(src) = self.uploaded.get(&build_id).and_then(|m| m.facial_assets.clone()) else {
                 continue;
             };
             let mut slot = self.facial_cache.remove(&entity_id);
-            crate::facial_deform::sync_entity_facial(gpu, build_id, &src, &au, grip_lr, &mut slot);
+            crate::facial_deform::sync_entity_facial(gpu, build_id, &src, &au, grip_lr, jaw_deg, &mut slot);
             if let Some(updated) = slot {
                 self.facial_cache.insert(entity_id, updated);
             }
@@ -5614,29 +5628,49 @@ impl GpuModels {
                     }
                 }
             }
-            let mut mw_fields: Vec<(&str, Json)> = Vec::new();
-            let mut mw_owned: Vec<(String, f32)> = Vec::new();
-            if let Some(ctrl) = a.facial.get(&e.id) {
-                let flap = a.lip_flaps.get(&e.id).copied().unwrap_or(0.0);
-                let au = ctrl.evaluate_au(t, flap);
-                let mw = specula_anim::facial::solve_morph_weights(&au);
-                for (i, &name) in specula_model::morph::FACS_MORPH_NAMES.iter().enumerate() {
-                    if mw[i] > 1e-4 {
-                        mw_owned.push((name.to_owned(), mw[i]));
-                    }
-                }
-            }
+            let mut grip_lr = [0.0f32; 2];
             for c in &e.interactions {
                 if let crate::world::InteractionContract::Grip { hand, .. } = c {
                     match hand {
-                        crate::world::HandSide::Left => mw_owned.push(("grip_pad_l".into(), 1.0)),
-                        crate::world::HandSide::Right => mw_owned.push(("grip_pad_r".into(), 1.0)),
+                        crate::world::HandSide::Left => grip_lr[0] = 1.0,
+                        crate::world::HandSide::Right => grip_lr[1] = 1.0,
                     }
                 }
             }
-            for (k, v) in &mw_owned {
-                mw_fields.push((k.as_str(), Json::from(f64::from(*v))));
+            let mut mw_map: BTreeMap<String, f32> = BTreeMap::new();
+            let au_opt = a.facial.get(&e.id).map(|ctrl| {
+                let flap = a.lip_flaps.get(&e.id).copied().unwrap_or(0.0);
+                ctrl.evaluate_au(t, flap)
+            });
+            if let Some(ref au) = au_opt {
+                let mw = specula_anim::facial::solve_morph_weights(au);
+                for (i, &name) in specula_model::morph::FACS_MORPH_NAMES.iter().enumerate() {
+                    if mw[i] > 1e-4 {
+                        mw_map.insert(name.to_owned(), mw[i]);
+                    }
+                }
             }
+            if grip_lr[0] > 1e-4 {
+                mw_map.insert("grip_pad_l".into(), grip_lr[0]);
+            }
+            if grip_lr[1] > 1e-4 {
+                mw_map.insert("grip_pad_r".into(), grip_lr[1]);
+            }
+            if au_opt.is_some() || grip_lr[0] > 1e-4 || grip_lr[1] > 1e-4 {
+                let au = au_opt.unwrap_or_default();
+                let thumb_lr = [
+                    crate::facial_deform::thumb_oppose_from_grip(grip_lr[0]),
+                    crate::facial_deform::thumb_oppose_from_grip(grip_lr[1]),
+                ];
+                let bw = specula_anim::facial::solve_blendshape_weights(&au, grip_lr, thumb_lr);
+                for (name, w) in bw.to_weight_map(1e-4) {
+                    mw_map.insert(name, w);
+                }
+            }
+            let mw_fields: Vec<(&str, Json)> = mw_map
+                .iter()
+                .map(|(k, v)| (k.as_str(), Json::from(f64::from(*v))))
+                .collect();
             out.push(Json::obj([
                 ("id", Json::from(e.id)),
                 ("name", Json::from(e.name.as_str())),
@@ -6677,10 +6711,15 @@ impl GpuModels {
             let mut mesh_id = p.mesh;
             let mut surface = p.surface;
             if let Some(fc) = facial_ov {
-                if let Some(&morphed_m) = fc.part_meshes.get(&part_idx) {
-                    mesh_id = morphed_m;
+                if fc.morph_active {
+                    if let Some(&morphed_m) = fc.part_meshes.get(&part_idx) {
+                        mesh_id = morphed_m;
+                    }
                 }
-                if surface.textures.normal.is_some() && matches!(surface.ext, MaterialExt::Skin(_)) {
+                let apply_wrinkle = surface.textures.normal.is_some()
+                    && matches!(surface.ext, MaterialExt::Skin(_))
+                    && (fc.wrinkle_parts.is_empty() || fc.wrinkle_parts.contains(&part_idx));
+                if apply_wrinkle {
                     if let Some(nt) = fc.normal_tex {
                         surface.textures.normal = Some(nt);
                     }
@@ -6902,7 +6941,7 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
         textured: lods.iter().flatten().any(|p: &PartDraw| p.surface.textures != MaterialTextures::NONE),
     };
     let bytes = texture_bytes(built) + mesh_bytes;
-    let facial_assets = crate::facial_deform::build_facial_gpu_source(built);
+    let facial_assets = crate::facial_deform::build_facial_gpu_source(gpu, built);
     Ok(GpuModel {
         lods,
         center: (lo + hi) * 0.5,
@@ -9833,11 +9872,17 @@ mod tests {
         procgen_textures(&atlas_model, &mut ax);
         let skin_mat_key = atlas_model.extras.textures.iter().find(|(k, _)| k.contains("+__atlas_skin_")).unwrap().0.clone();
         assert!(ax.materials[&skin_mat_key].orm_ao, "baked skin atlas carries cavity AO in mr.r");
+        let eye_mat_key = atlas_model.extras.textures.iter().find(|(k, _)| k.contains("+__atlas_eyes_")).unwrap().0.clone();
+        assert!(ax.materials[&eye_mat_key].orm_ao, "baked eye atlas carries upper-lid AO in mr.r");
         let atlas_built = Built { id: 2, model: atlas_model, content: 2, build_ms: 0.0, style: PathBuf::new(), anims: None, anim_note: None, textures: ax.textures, materials: ax.materials, warnings: Vec::new() };
         let atlas_uploaded = upload(&mut gpu, &atlas_built).ok().expect("upload atlas hero on NullBackend");
         assert!(
             atlas_uploaded.lods[0].iter().any(|p| matches!(p.surface.ext, MaterialExt::Skin(k) if k.orm_ao)),
             "discrete atlas skin enables both Skin SSS and ORM cavity AO"
+        );
+        assert!(
+            atlas_uploaded.lods[0].iter().any(|p| p.surface.ext == MaterialExt::OrmAo),
+            "discrete atlas eyes enable MaterialExt::OrmAo"
         );
     }
 

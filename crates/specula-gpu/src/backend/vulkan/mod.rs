@@ -14,6 +14,7 @@ mod heap;
 mod idbuffer_vk;
 mod instance;
 mod loader;
+mod morph_vk;
 mod overlay_vk;
 mod pipelines;
 mod record;
@@ -30,8 +31,9 @@ use crate::format::{
 use crate::frame_plan::{BackgroundFault, ContentHint, PipelineVariants, Readbacks};
 use crate::{
     AdapterInfo, CpuTiming, CustomShaderKind, Environment, FlashGrid, FrameDesc, FramePath, FrameStats, GiQuality,
-    GpuError, GpuOptions, GraphInfo, IdCounts, IdImage, MemoryStats, MeshId, MeshStreams, Reflection, TargetId,
-    TextureFormat, TextureId, TextureSampler, UploadStats, Validation, ValidationMessage, Vertex,
+    GpuError, GpuOptions, GraphInfo, IdCounts, IdImage, MemoryStats, MeshId, MeshStreams, MorphDeltaInput,
+    MorphSourceId, Reflection, TargetId, TextureFormat, TextureId, TextureSampler, UploadStats, Validation,
+    ValidationMessage, Vertex,
 };
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -254,6 +256,32 @@ impl RenderBackend for VulkanBackend {
 
     fn destroy_mesh(&mut self, mesh: MeshId) {
         self.inner.destroy_mesh(mesh)
+    }
+
+    fn upload_morph_source(
+        &mut self,
+        base: &[Vertex],
+        indices: &[u32],
+        streams: &MeshStreams<'_>,
+        deltas_per_vert: &[&[MorphDeltaInput]],
+    ) -> Result<MorphSourceId, GpuError> {
+        self.inner.upload_morph_source(base, indices, streams, deltas_per_vert)
+    }
+
+    fn alloc_morphed_mesh(&mut self, src: MorphSourceId) -> Result<MeshId, GpuError> {
+        self.inner.alloc_morphed_mesh(src)
+    }
+
+    fn dispatch_morph(&mut self, src: MorphSourceId, dst: MeshId, weights: &[f32]) -> Result<(), GpuError> {
+        self.inner.dispatch_morph(src, dst, weights)
+    }
+
+    fn retire_morph_source(&mut self, src: MorphSourceId) {
+        self.inner.retire_morph_source(src)
+    }
+
+    fn read_morphed_vertices(&mut self, mesh: MeshId) -> Result<Vec<Vertex>, GpuError> {
+        self.inner.read_morphed_vertices(mesh)
     }
 
     fn queue_mesh(&mut self, vertices: &[Vertex], indices: &[u32], streams: &MeshStreams) -> Result<MeshId, GpuError> {

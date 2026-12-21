@@ -521,7 +521,12 @@ fn quantized_positions_and_ignored_features() {
     let imp = import(&g);
     let m = &imp.model.lods[0];
     assert!(m.positions.contains(&[2.0, 0.0, 0.0]) && m.positions.contains(&[0.0, 2.0, 0.0]));
-    assert_eq!(codes(&imp), vec!["ignored_extension", "morph_targets_ignored"]);
+    // Valid POSITION morph target now imports cleanly (scaled by node's [2,2,2]) with zero bogus warning!
+    assert_eq!(codes(&imp), vec!["ignored_extension"]);
+    assert_eq!(imp.morph_targets.len(), 1);
+    assert_eq!(imp.model.extras.morphs.len(), 1);
+    assert_eq!(imp.morph_targets[0].deltas.len(), 3);
+    assert!(imp.morph_targets[0].deltas.iter().all(|d| near(d.dpos, [0.0, 0.0, 0.2], 1e-5)));
 }
 
 #[test]
@@ -595,10 +600,10 @@ fn zero_scale_nodes_and_the_warning_cap() {
     let imp = import(&g);
     assert_eq!(imp.model.lods[0].triangle_count(), 2);
     assert_eq!(codes(&imp), vec!["degenerate_triangles"]);
-    // 300 instances of a morph-target mesh: one warning each, capped.
+    // 300 instances of a mesh with an unsupported (TANGENT-only) morph target: one warning each, capped.
     let mut g = Gltf::new();
     let (p, n, i) = quad(&mut g);
-    let prim = Json::obj([("attributes", Json::obj([("POSITION", Json::from(p)), ("NORMAL", Json::from(n))])), ("indices", Json::from(i)), ("targets", Json::arr([Json::obj([("POSITION", Json::from(n))])]))]);
+    let prim = Json::obj([("attributes", Json::obj([("POSITION", Json::from(p)), ("NORMAL", Json::from(n))])), ("indices", Json::from(i)), ("targets", Json::arr([Json::obj([("TANGENT", Json::from(n))])]))]);
     let mi = g.push("meshes", Json::obj([("primitives", Json::arr([prim]))]));
     let nodes: Vec<usize> = (0..300).map(|k| g.node(vec![("mesh", Json::from(mi)), ("translation", Json::arr([k as f32, 0.0, 0.0].map(Json::from)))])).collect();
     g.scene(&nodes);

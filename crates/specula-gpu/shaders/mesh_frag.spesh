@@ -144,24 +144,65 @@ fn display(c_in: vec3) -> vec3 {
     return max(c, vec3(0.0));
 }
 
+fn beauty_dish_dir(key_d: vec3) -> vec3 {
+    let sx: f32 = if key_d.x < 0.0 { -1.0 } else { 1.0 };
+    let sz: f32 = if key_d.z < -0.1 { -1.0 } else { 1.0 };
+    return normalize(vec3(sx * 0.26, 0.20, sz * 0.94));
+}
+
+fn studio_energy() -> f32 {
+    let sun_peak: f32 = max(max(pc.frame.sun_color.r, pc.frame.sun_color.g), pc.frame.sun_color.b);
+    let amb_peak: f32 = max(max(pc.frame.ambient.r, pc.frame.ambient.g), pc.frame.ambient.b);
+    return clamp(sun_peak * 0.75 + amb_peak * 1.10, 0.0, 1.6);
+}
+
 fn env_radiance(dir: vec3) -> vec3 {
     let up: f32 = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-    let mut sun: f32 = max(dot(dir, pc.frame.sun_dir.xyz), 0.0);
+    let key_d: vec3 = normalize(pc.frame.sun_dir.xyz);
+    let mut sun: f32 = max(dot(dir, key_d), 0.0);
     sun *= sun;
     sun *= sun;
     sun *= sun * sun;
-    // Key + cool-fill studio catchlight windows & horizon bounce: blends smoothly into ambient on
-    // matte materials while producing crisp living catchlights on wet corneas (`rough = 0.04`).
-    let key_d: vec3 = normalize(pc.frame.sun_dir.xyz);
-    let key_box: f32 = smoothstep(0.935, 0.975, dot(dir, key_d));
-    let fill_d: vec3 = normalize(vec3(-key_d.x * 0.85, max(key_d.y, 0.35) + 0.15, max(key_d.z, 0.35)));
-    let fill_box: f32 = smoothstep(0.955, 0.988, dot(dir, fill_d));
+    // Multi-panel studio softbox IBL: rectangular key softbox, cool overhead/fill strip,
+    // high rim accent strip, frontal-upper beauty-dish catchlight, subtle warm lower bounce
+    // card, and gentle horizon wrap. Scaled by active scene light so unlit black rooms stay
+    // black while wet corneas (`rough = 0.03`), lips, skin sebum and hair pick up catchlights.
+    let ref_up: vec3 = if abs(key_d.y) < 0.95 { vec3(0.0, 1.0, 0.0) } else { vec3(0.0, 0.0, 1.0) };
+    let key_r: vec3 = normalize(cross(ref_up, key_d));
+    let key_u: vec3 = cross(key_d, key_r);
+    let key_front: f32 = dot(dir, key_d);
+    let key_rect: f32 = max(abs(dot(dir, key_r)) / 0.24, abs(dot(dir, key_u)) / 0.17);
+    let key_box: f32 = if key_front > 0.0 { smoothstep(1.0, 0.62, key_rect) } else { 0.0 };
+
+    let fill_d: vec3 = normalize(vec3(-key_d.x * 0.85, max(key_d.y, 0.35) + 0.18, max(key_d.z, 0.35)));
+    let fill_r: vec3 = normalize(cross(vec3(0.0, 1.0, 0.0), fill_d));
+    let fill_u: vec3 = cross(fill_d, fill_r);
+    let fill_front: f32 = dot(dir, fill_d);
+    let fill_rect: f32 = max(abs(dot(dir, fill_r)) / 0.36, abs(dot(dir, fill_u)) / 0.14);
+    let fill_strip: f32 = if fill_front > 0.0 { smoothstep(1.0, 0.58, fill_rect) } else { 0.0 };
+
+    let rim_d: vec3 = normalize(vec3(-key_d.x * 0.35, 0.78, -key_d.z * 0.85));
+    let rim_strip: f32 = smoothstep(0.91, 0.975, dot(dir, rim_d));
+
+    let studio_e: f32 = studio_energy();
+    let dish_d: vec3 = beauty_dish_dir(key_d);
+    let dish_base: f32 = smoothstep(0.972, 0.990, dot(dir, dish_d));
+    let dish_col: vec3 = pc.frame.sun_color.rgb * 0.75 + vec3(0.35, 0.38, 0.42) * studio_e;
+
     let horizon: f32 = 1.0 - abs(dir.y);
-    let hor_glow: f32 = horizon * horizon * horizon * 0.16;
-    return pc.frame.ambient.rgb * (mix(0.35, 1.25, up) + hor_glow)
+    let hor_glow: f32 = horizon * horizon * horizon * 0.18;
+    let lower_bounce: f32 = smoothstep(0.05, -0.45, dir.y) * (1.0 - smoothstep(-0.55, -0.96, dir.y));
+    let cool_fill_col: vec3 = pc.frame.sky.rgb * 0.65 + vec3(0.46, 0.56, 0.72) * studio_e;
+    let rim_col: vec3 = pc.frame.sun_color.rgb * 0.35 + vec3(0.60, 0.66, 0.76) * studio_e;
+    let bounce_col: vec3 = (pc.frame.ambient.rgb + pc.frame.sun_color.rgb * 0.12) * vec3(1.06, 0.90, 0.74);
+
+    return pc.frame.ambient.rgb * (mix(0.32, 1.24, up) + hor_glow)
         + pc.frame.sky.rgb * 0.25 * up
-        + pc.frame.sun_color.rgb * (4.0 * sun + 3.0 * key_box)
-        + (pc.frame.sky.rgb + vec3(0.42, 0.50, 0.62)) * (1.20 * fill_box);
+        + bounce_col * (0.22 * lower_bounce)
+        + pc.frame.sun_color.rgb * (4.0 * sun + 3.2 * key_box)
+        + cool_fill_col * (1.15 * fill_strip)
+        + rim_col * (0.85 * rim_strip)
+        + dish_col * (1.8 * dish_base);
 }
 
 fn ggx(n: vec3, v: vec3, l: vec3, rough: f32) -> f32 {
@@ -358,10 +399,11 @@ fn shade_lit() -> vec4 {
     let mut albedo: vec3 = draw.color.rgb * tint().rgb;
     let emissive: f32 = draw.params.x;
     let mut metallic: f32 = draw.params.y;
+    let mut rough: f32 = clamp(draw.params.z, 0.02, 1.0);
     #[cfg(TEXTURED)]
-    let mut rough: f32 = draw.params.z;
-    #[cfg(not(TEXTURED))]
-    let rough: f32 = clamp(draw.params.z, 0.02, 1.0);
+    {
+        rough = draw.params.z;
+    }
     let spec_weight: f32 = draw.params.w;
     let n_raw: vec3 = normalize(v_normal);
     let mut n_macro: vec3 = n_raw;
@@ -378,10 +420,7 @@ fn shade_lit() -> vec4 {
     #[cfg(TEXTURED)]
     let emissive_slot: u32 = ext.y >> 16u;
     // Baked cavity occlusion (`EXT_ORM_AO`: the metallic-roughness texture's red channel).
-    #[cfg(TEXTURED)]
     let mut cavity: f32 = 1.0;
-    #[cfg(not(TEXTURED))]
-    let cavity: f32 = 1.0;
     #[cfg(TEXTURED)]
     {
         if base_slot != 0u {
@@ -418,7 +457,27 @@ fn shade_lit() -> vec4 {
     }
     #[cfg(FORM)]
     {
-        return form_view(pc.frame.sky_params.z, n, v, v_world);
+        if (draw.ext.w & 16u) != 0u {
+            // Fallback for Hair draws if routed through mesh_form: keep strand roughness and
+            // cavity AO in physical bounds instead of clipping to solid 1.0.
+            rough = clamp(mix(0.48, 0.74, clamp(draw.params.x, 0.0, 1.0)), 0.45, 0.78);
+            metallic = 0.0;
+            #[cfg(TEXTURED)]
+            {
+                cavity = clamp(mix(0.36, 0.92, smoothstep(0.05, 0.85, v_uv.y)), 0.15, 0.95);
+            }
+            #[cfg(not(TEXTURED))]
+            {
+                cavity = 0.64;
+            }
+        }
+        let fm: f32 = pc.frame.sky_params.z;
+        if fm < 4.5 {
+            return form_view(fm, n, v, v_world);
+        }
+        if fm < 7.5 {
+            return form_aov_unlit(fm, albedo, rough, cavity);
+        }
     }
     if dot(n, v) < 0.0 {
         n = -n;
@@ -467,21 +526,42 @@ fn shade_lit() -> vec4 {
             specular *= direct_ao;
         }
     }
-    let mut c: vec3 = albedo * (1.0 - metallic) * diffuse;
+    let diff_part: vec3 = albedo * (1.0 - metallic) * diffuse;
+    let mut spec_part: vec3 = vec3(0.0);
+    let mut c: vec3 = diff_part;
     let mut ambient: vec3 = if SSAO { albedo * (1.0 - metallic) * amb_d } else { vec3(0.0) };
     if spec_weight > 0.0 {
         let f0: vec3 = mix(vec3(0.04), albedo, metallic);
         let m: f32 = 1.0 - max(dot(n, v), 0.0);
         let m2: f32 = m * m;
         let fresnel: vec3 = f0 + (1.0 - f0) * (m2 * m2 * m);
-        let mut reflected: vec3 = mix(env_radiance(reflect(-v, n)) * gi_occlusion(amb), amb, rough);
+        let refl_dir: vec3 = reflect(-v, n);
+        let mut reflected: vec3 = mix(env_radiance(refl_dir) * gi_occlusion(amb), amb, rough);
+        // Mirror-lobe frontal beauty-dish catchlight for wet corneas / tear meniscus (`rough < 0.20`):
+        // stays strictly 0 on matte skin (`rough >= 0.20`) and in unlit black rooms (`studio_e == 0`).
+        let wet_gloss: f32 = 1.0 - smoothstep(0.06, 0.20, rough);
+        if wet_gloss > 0.0 {
+            let studio_e: f32 = studio_energy();
+            let key_d: vec3 = normalize(pc.frame.sun_dir.xyz);
+            let dish_d: vec3 = beauty_dish_dir(key_d);
+            let pinpoint: f32 = smoothstep(0.980, 0.994, dot(refl_dir, dish_d));
+            let dish_col: vec3 = pc.frame.sun_color.rgb * 0.75 + vec3(0.35, 0.38, 0.42) * studio_e;
+            reflected += dish_col * (26.0 * pinpoint * wet_gloss) * gi_occlusion(amb);
+        }
         if orm {
             reflected *= ao;
         }
-        c += spec_weight * fresnel * (specular + reflected * (1.0 - 0.7 * rough));
+        spec_part = spec_weight * fresnel * (specular + reflected * (1.0 - 0.7 * rough));
+        c += spec_part;
         if SSAO {
             ambient += spec_weight * fresnel * reflected * (1.0 - 0.7 * rough);
         }
+    }
+    #[cfg(FORM)]
+    {
+        let fm: f32 = pc.frame.sky_params.z;
+        let aov: vec3 = if fm < 8.5 { diff_part } else { spec_part };
+        return vec4(display(aov), 1.0);
     }
     #[cfg(TEXTURED)]
     {

@@ -106,6 +106,11 @@ fn ign(p: vec2) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
+fn hair_form_linear(srgb_in: vec3) -> vec3 {
+    let srgb: vec3 = clamp(srgb_in, 0.0, 1.0);
+    return mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), srgb));
+}
+
 fn aces(x: vec3) -> vec3 {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
@@ -182,7 +187,8 @@ fn fallback_strand_tangent(n: vec3) -> vec3 {
 }
 
 // Evaluate Marschner R / TRT / TT lobes + Kajiya-Kay diffuse + Yan medulla scatter for one light.
-fn hair_light(
+// Splits diffuse+scatter (`out_diff`) and specular (`out_spec`) so AOV modes 8 & 9 decompose cleanly.
+fn hair_light_split(
     n: vec3,
     t: vec3,
     v: vec3,
@@ -196,7 +202,9 @@ fn hair_light(
     stylised: f32,
     spec_scale: f32,
     tip_trans: f32,
-) -> vec3 {
+    out_diff: &mut vec3,
+    out_spec: &mut vec3,
+) {
     let sin_i: f32 = clamp(dot(t, l), -0.9999, 0.9999);
     let sin_o: f32 = clamp(dot(t, v), -0.9999, 0.9999);
     let th_i: f32 = asin(sin_i);
@@ -245,8 +253,7 @@ fn hair_light(
     let medulla_col: vec3 = albedo * (0.25 + 0.75 * exp(-sigma_a * 0.25));
     let medulla_term: vec3 = medulla_col * (medulla * (0.35 + 0.65 * sin_tl) * (0.35 + 0.65 * n_wrap) * 0.45);
 
-    // Primary R highlight (front-surface cuticle reflection: vanishes on the shadow side of the
-    // head so dark hair never develops a silver-grey specular sheet on the back of the skull).
+    // Primary R highlight (front-surface cuticle reflection).
     let front_gate: f32 = smoothstep(-0.08, 0.30, dot(n, l));
     let rough_k: f32 = clamp((beta_r - 0.087266) / (0.261799 - 0.087266), 0.0, 1.0);
     let smooth_k: f32 = 1.0 - smoothstep(0.18, 0.78, rough_k);
@@ -263,9 +270,7 @@ fn hair_light(
     let tip_back: f32 = tip_trans * (0.28 + 0.72 * back_scatter * back_scatter);
     let tt_lobe: vec3 = att_tt * (trans * trans * az_tt * m_tt * (0.48 + 0.32 * tip_trans) * spec_scale + 0.16 * tip_back * (1.0 - 0.5 * stylised));
 
-    // Stylised cel/anime angel-ring halo: compute elevation against a smooth vertical crown
-    // meridian (`t_crown`) rather than noisy per-tube facets so the halo forms one clean curved
-    // anime ribbon across the crown instead of broken blotches.
+    // Stylised cel/anime angel-ring halo.
     let mut t_crown: vec3 = vec3(0.0, -1.0, 0.0) - n * (-n.y);
     let tcl: f32 = dot(t_crown, t_crown);
     if tcl > 1e-6 {
@@ -275,7 +280,6 @@ fn hair_light(
     }
     let h_vec: vec3 = normalize(l + v);
     let ring_th: f32 = dot(h_vec, t_crown);
-    // Clean angel-ring band sits near `ring_th ≈ -0.18` on the upper crown (facing up/forward).
     let d_ring: f32 = (ring_th + 0.18) / 0.14;
     let ring_m: f32 = exp(-0.5 * d_ring * d_ring);
     let band_gate: f32 = smoothstep(0.12, 0.42, n_wrap) * smoothstep(-0.05, 0.35, n.y);
@@ -284,7 +288,8 @@ fn hair_light(
     let r_lobe: vec3 = mix(r_phys, band_col * (band_r * 0.36 * min(spec_scale, 1.2)), stylised);
     let trt_lobe: vec3 = mix(trt_phys, att_trt * (band_r * 0.16 * min(spec_scale, 1.2)), stylised);
 
-    return light_col * (diffuse + medulla_term + r_lobe + trt_lobe + tt_lobe);
+    out_diff += light_col * (diffuse + medulla_term + tt_lobe);
+    out_spec += light_col * (r_lobe + trt_lobe);
 }
 
 fn shade_hair() -> vec4 {
@@ -311,6 +316,7 @@ fn shade_hair() -> vec4 {
     let mut strand_t: vec3 = fallback_strand_tangent(n);
     let mut card_ao: f32 = 1.0;
     let mut tip_trans: f32 = 0.0;
+    let mut strand_v_aov: f32 = clamp(0.5 - 0.35 * n.y, 0.0, 1.0);
 
     #[cfg(TEXTURED)]
     let ext: uvec4 = draw.ext;
@@ -331,8 +337,12 @@ fn shade_hair() -> vec4 {
             if (ext.w & EXT_ALPHA_MASK) != 0u {
                 let cutoff: f32 = f32((ext.w >> 8u) & 255u) / 255.0;
                 let fc: vec4 = frag_coord();
-                let dither: f32 = (ign(fc.xy) - 0.5) * 0.06;
-                if tex.a <= 0.0 || tex.a + dither < cutoff {
+                // Tip-adaptive IGN stochastic feathering: crisp card core (`0.08`) transitioning
+                // smoothly into airy micro-dithered baby hairs, medial brows, and cheek wisps
+                // (`0.24` across `v = 0.42..0.88`) so hairlines never clip like a marker edge.
+                let feather_k: f32 = smoothstep(0.42, 0.88, clamp(v_uv.y, 0.0, 1.0));
+                let dither: f32 = (ign(fc.xy) - 0.5) * mix(0.08, 0.24, feather_k);
+                if tex.a <= 0.04 || tex.a + dither < cutoff {
                     discard;
                 }
             }
@@ -349,11 +359,13 @@ fn shade_hair() -> vec4 {
             } else {
                 clamp((fract(v_uv.y * 2.0) - 0.016) / 0.968, 0.0, 1.0)
             };
+            strand_v_aov = strand_v;
             // Root-to-tip AO & warm backlit tip translucency ramp along card `v`:
-            // slightly deeper AO near hair roots (`v < 0.25`), warm backlit tip lift (`v > 0.75`).
+            // slightly deeper AO near hair roots (`v < 0.25`), warm backlit tip & fine baby-hair
+            // translucency lift (`v > 0.58`) so wispy hairline/brow/cheek tips soften naturally.
             let root_ramp: f32 = smoothstep(0.0, 0.25, strand_v);
             card_ao *= if is_card { mix(0.82, 1.0, root_ramp) } else { mix(0.92, 1.0, root_ramp) };
-            let raw_tip: f32 = smoothstep(0.75, 1.0, strand_v);
+            let raw_tip: f32 = smoothstep(0.58, 1.0, strand_v);
             tip_trans = if is_card { raw_tip } else { raw_tip * 0.35 };
 
             // Deterministic per-strand hash variation quantized across `u` strand lanes:
@@ -368,7 +380,7 @@ fn shade_hair() -> vec4 {
             let h_rgh: f32 = mix(hash_u(lane + 131u, v_draw + 53u), hash_u(lane + 132u, v_draw + 53u), edge_blend) * 2.0 - 1.0;
             let mel_amp: f32 = if is_card { 0.07 } else { 0.035 };
             let rgh_amp: f32 = if is_card { 0.05 } else { 0.025 };
-            let tip_warm: vec3 = mix(vec3(1.0), vec3(1.06, 1.04, 1.01), tip_trans);
+            let tip_warm: vec3 = mix(vec3(1.0), vec3(1.09, 1.06, 1.02), tip_trans);
             base_tint *= (1.0 + mel_amp * h_mel) * tip_warm;
             rough += rgh_amp * h_rgh;
         }
@@ -410,6 +422,20 @@ fn shade_hair() -> vec4 {
     let sigma_a: vec3 = SIGMA_EU * eumelanin + SIGMA_PHEO * pheomelanin;
     let albedo: vec3 = base_tint * exp(-sigma_a);
 
+    // Material AOV decomposition modes (`pc.frame.sky_params.z`: 5 Albedo, 6 Roughness, 7 CavityAo).
+    let fm: f32 = pc.frame.sky_params.z;
+    if fm >= 4.5 && fm < 7.5 {
+        if fm < 5.5 {
+            return vec4(clamp(albedo, vec3(0.0), vec3(1.0)), 1.0);
+        } else if fm < 6.5 {
+            let aov_rough: f32 = clamp(mix(0.48, 0.74, clamp(rough, 0.0, 1.0)), 0.45, 0.78);
+            return vec4(hair_form_linear(vec3(aov_rough)), 1.0);
+        } else {
+            let aov_ao: f32 = clamp(mix(0.36, 0.92, smoothstep(0.05, 0.85, strand_v_aov)) * card_ao, 0.15, 0.95);
+            return vec4(hair_form_linear(vec3(aov_ao)), 1.0);
+        }
+    }
+
     let amb: vec3 = gi_ambient_draw(v_draw, v_world, n, v);
     if gi_irradiance_view() {
         let shown: vec3 = gi_irradiance_shown(amb);
@@ -427,9 +453,12 @@ fn shade_hair() -> vec4 {
     let env_tint: vec3 = mix(vec3(1.0), clamp(albedo * 2.8 + vec3(0.18), vec3(0.0), vec3(1.0)), 0.58);
     let env_smooth: f32 = 1.0 - smoothstep(0.18, 0.78, rough);
     let env_scale: f32 = amb_f * spec_scale * mix(0.05, 0.85, env_smooth) * (1.0 - 0.85 * stylised) * card_ao;
-    let ambient_term: vec3 = albedo * amb * (1.0 + 0.35 * medulla) * card_ao + env_col * env_tint * env_scale;
+    let amb_diff: vec3 = albedo * amb * (1.0 + 0.35 * medulla) * card_ao;
+    let amb_spec: vec3 = env_col * env_tint * env_scale;
+    let ambient_term: vec3 = amb_diff + amb_spec;
 
-    let mut c: vec3 = ambient_term;
+    let mut diff_total: vec3 = amb_diff;
+    let mut spec_total: vec3 = amb_spec;
     let mut ambient_ssao: vec3 = if SSAO { ambient_term } else { vec3(0.0) };
 
     // Sun contribution with shadows (faces strictly away from the sun are self-shadowed).
@@ -442,7 +471,7 @@ fn shade_hair() -> vec4 {
             sun_vis = 0.0;
         }
     }
-    c += hair_light(
+    hair_light_split(
         n,
         strand_t,
         v,
@@ -456,6 +485,8 @@ fn shade_hair() -> vec4 {
         stylised,
         spec_scale,
         tip_trans,
+        &mut diff_total,
+        &mut spec_total,
     );
 
     // Point lights.
@@ -472,7 +503,7 @@ fn shade_hair() -> vec4 {
         let window: f32 = clamp(1.0 - x * x * x * x, 0.0, 1.0);
         let radiance: vec3 = pc.frame.lights[i].color.rgb * window * window / (d2 + 0.0025);
         let ld: vec3 = to_light / max(d, 1e-5);
-        c += hair_light(
+        hair_light_split(
             n,
             strand_t,
             v,
@@ -486,8 +517,17 @@ fn shade_hair() -> vec4 {
             stylised,
             spec_scale,
             tip_trans,
+            &mut diff_total,
+            &mut spec_total,
         );
     }
+
+    if fm >= 7.5 {
+        let aov: vec3 = if fm < 8.5 { diff_total } else { spec_total };
+        return vec4(display(aov), 1.0);
+    }
+
+    let mut c: vec3 = diff_total + spec_total;
 
     // Emissive contribution.
     #[cfg(TEXTURED)]

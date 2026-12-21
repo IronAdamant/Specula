@@ -932,6 +932,58 @@ impl ColliderIR {
     }
 }
 
+/// Sparse per-vertex position and normal displacement for one [`MorphTargetIR`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MorphDeltaIR {
+    pub vert: u32,
+    pub dpos: [f32; 3],
+    pub dnrm: [f32; 3],
+}
+
+impl MorphDeltaIR {
+    pub fn canonicalize(&mut self) {
+        self.dpos = canon_v3(self.dpos);
+        self.dnrm = canon_v3(self.dnrm);
+    }
+
+    fn hash_into(&self, h: &mut StableHasher) {
+        h.write_u32(self.vert);
+        for &x in &self.dpos {
+            h.write_f32(canon_f32(x));
+        }
+        for &x in &self.dnrm {
+            h.write_f32(canon_f32(x));
+        }
+    }
+}
+
+/// Named sparse morph target (blendshape) aligned to [`AssetIR::geometry`] vertex indices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MorphTargetIR {
+    pub name: String,
+    pub deltas: Vec<MorphDeltaIR>,
+    pub default_weight: f32,
+}
+
+impl MorphTargetIR {
+    pub fn canonicalize(&mut self) {
+        self.default_weight = canon_f32(self.default_weight);
+        for d in &mut self.deltas {
+            d.canonicalize();
+        }
+        self.deltas.sort_by_key(|d| d.vert);
+    }
+
+    fn hash_into(&self, h: &mut StableHasher) {
+        h.write_str(&self.name);
+        h.write_f32(canon_f32(self.default_weight));
+        h.write_u64(self.deltas.len() as u64);
+        for d in &self.deltas {
+            d.hash_into(h);
+        }
+    }
+}
+
 /// Top-level canonical asset intermediate representation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssetIR {
@@ -944,6 +996,8 @@ pub struct AssetIR {
     pub lods: Vec<GeometryIR>,
     /// Optional requested triangle ratios (`[1.0, ...]`).
     pub lod_ratios: Vec<f32>,
+    /// Named sparse per-vertex morph targets (blendshapes) aligned to `geometry` vertices.
+    pub morph_targets: Vec<MorphTargetIR>,
     pub skeleton: Option<SkeletonIR>,
     pub sockets: Vec<SocketIR>,
     pub materials: Vec<MaterialSlotIR>,
@@ -962,6 +1016,7 @@ impl AssetIR {
             geometry: GeometryIR::default(),
             lods: Vec::new(),
             lod_ratios: Vec::new(),
+            morph_targets: Vec::new(),
             skeleton: None,
             sockets: Vec::new(),
             materials: Vec::new(),
@@ -980,6 +1035,9 @@ impl AssetIR {
         }
         for r in &mut self.lod_ratios {
             *r = canon_f32(*r);
+        }
+        for mt in &mut self.morph_targets {
+            mt.canonicalize();
         }
         if let Some(skel) = &mut self.skeleton {
             skel.canonicalize();
@@ -1014,6 +1072,10 @@ impl AssetIR {
         h.write_u64(self.lod_ratios.len() as u64);
         for &r in &self.lod_ratios {
             h.write_f32(canon_f32(r));
+        }
+        h.write_u64(self.morph_targets.len() as u64);
+        for mt in &self.morph_targets {
+            mt.hash_into(&mut h);
         }
         match &self.skeleton {
             None => h.write_u8(0),

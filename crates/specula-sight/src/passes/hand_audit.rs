@@ -14,24 +14,14 @@ use crate::passes::semantic_optical::{classify_semantic_submesh, SemanticClass};
 
 /// Held cylindrical grip prop (e.g. spear shaft, sword hilt, tool handle) in model space.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CylinderHandle {
-    pub axis_origin: [f32; 3],
-    pub axis_dir: [f32; 3],
-    pub radius_m: f32,
-    pub half_len_m: f32,
-}
+pub struct CylinderHandle { pub axis_origin: [f32; 3], pub axis_dir: [f32; 3], pub radius_m: f32, pub half_len_m: f32 }
 
 /// Per-digit topology, flexion volume, knuckle sharpness, and prop-contact metrics.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DigitFlexionMetrics {
-    pub digit: String,
-    pub cross_section_ring_verts: usize,
-    pub palmar_flatness_ratio: f32,
-    pub volar_pinch_ratio: f32,
-    pub dorsal_knuckle_break_deg: f32,
-    pub prop_contact_pct: f32,
-    pub prop_max_penetration_mm: f32,
-    pub prop_min_gap_mm: f32,
+    pub digit: String, pub cross_section_ring_verts: usize, pub palmar_flatness_ratio: f32,
+    pub volar_pinch_ratio: f32, pub dorsal_knuckle_break_deg: f32,
+    pub prop_contact_pct: f32, pub prop_max_penetration_mm: f32, pub prop_min_gap_mm: f32,
 }
 
 impl DigitFlexionMetrics {
@@ -48,15 +38,10 @@ impl DigitFlexionMetrics {
 /// Complete hand topology, flexion hinge, thumb-web, and prop-grip report for one hand side.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HandAuditReport {
-    pub side: String,
-    pub min_digit_ring_verts: usize,
-    pub thumb_web_min_edge_ratio: f32,
-    pub mean_volar_pinch_ratio: f32,
-    pub mean_dorsal_knuckle_break_deg: f32,
-    pub overall_prop_contact_pct: f32,
-    pub max_prop_penetration_mm: f32,
-    pub digits: Vec<DigitFlexionMetrics>,
-    pub passed_anatomical_hand_gate: bool,
+    pub side: String, pub min_digit_ring_verts: usize, pub thumb_web_min_edge_ratio: f32,
+    pub mean_volar_pinch_ratio: f32, pub mean_dorsal_knuckle_break_deg: f32,
+    pub overall_prop_contact_pct: f32, pub max_prop_penetration_mm: f32,
+    pub digits: Vec<DigitFlexionMetrics>, pub passed_anatomical_hand_gate: bool,
 }
 
 impl HandAuditReport {
@@ -105,14 +90,9 @@ pub fn audit_hand_grip(
         let (Some((id1, p1_r)), Some((id2, p2_r)), Some((id3, p3_r))) = (find_seg(1), find_seg(2), find_seg(3)) else { continue };
         let tip3_r = skel.joints[id3 as usize].tail_hint.filter(|&t| math3::length(math3::sub(t, p3_r)) > 1e-3);
         let (b_prox, b_mid, r1, r2, r3, c_bones, finger_tip_r) = if label == "thumb" {
-            if let Some(tip_r) = tip3_r {
-                (id2, id3, p2_r, p3_r, tip_r, [id2, id3, id3], None)
-            } else {
-                (id1, id2, p1_r, p2_r, p3_r, [id1, id2, id3], None)
-            }
-        } else {
-            (id1, id2, p1_r, p2_r, p3_r, [id1, id2, id3], tip3_r)
-        };
+            if let Some(tip_r) = tip3_r { (id2, id3, p2_r, p3_r, tip_r, [id2, id3, id3], None) }
+            else { (id1, id2, p1_r, p2_r, p3_r, [id1, id2, id3], None) }
+        } else { (id1, id2, p1_r, p2_r, p3_r, [id1, id2, id3], tip3_r) };
         let (p1, p2, p3) = estimate_posed_chain(rest_pos, posed_pos, skin, &c_bones, r1, r2, r3);
         let (prox_ax, med_ax) = (math3::normalize(math3::sub(p2, p1)), math3::normalize(math3::sub(p3, p2)));
         if math3::length(prox_ax) < 0.5 || math3::length(med_ax) < 0.5 { continue; }
@@ -121,17 +101,11 @@ pub fn audit_hand_grip(
         let vb = derive_digit_volar(prox_ax, med_ax, p2, palm_volar, handle);
         let (vp, vpip, vm) = (perp_unit(vb, prox_ax), perp_unit(vb, bis_ax), perp_unit(vb, med_ax));
         let p4 = finger_tip_r.map(|tr| estimate_posed_tip(rest_pos, posed_pos, skin, id3, p3_r, tr, p3));
-        let vd_dist = p4.map(|tip| {
-            let dax = math3::normalize(math3::sub(tip, p3));
-            perp_unit(derive_digit_volar(med_ax, dax, p3, Some(vm), handle), dax)
-        });
+        let vd_dist = p4.map(|tip| { let dax = math3::normalize(math3::sub(tip, p3)); perp_unit(derive_digit_volar(med_ax, dax, p3, Some(vm), handle), dax) });
         let sp = slice_digit_ring(posed_pos, tris, &skin_tris, skin, &[b_prox], mid(p1, p2), prox_ax, vp);
         let sj = slice_digit_ring(posed_pos, tris, &skin_tris, skin, &[b_prox, b_mid], p2, bis_ax, vpip);
         let sm = slice_digit_ring(posed_pos, tris, &skin_tris, skin, &[b_mid], mid(p2, p3), med_ax, vm);
-        let ring_v = match (&sp, &sm) {
-            (Some(a), Some(b)) => a.ring_verts.min(b.ring_verts),
-            _ => sp.as_ref().or(sm.as_ref()).or(sj.as_ref()).map_or(0, |x| x.ring_verts),
-        };
+        let ring_v = match (&sp, &sm) { (Some(a), Some(b)) => a.ring_verts.min(b.ring_verts), _ => sp.as_ref().or(sm.as_ref()).or(sj.as_ref()).map_or(0, |x| x.ring_verts) };
         let p_flat = pair_mean(sp.as_ref().map(|x| x.palmar_flat), sm.as_ref().map(|x| x.palmar_flat)).unwrap_or_else(|| sj.as_ref().map_or(0.0, |x| x.palmar_flat));
         let sh_t = pair_mean(sp.as_ref().map(|x| x.thick_m), sm.as_ref().map(|x| x.thick_m)).unwrap_or(0.0);
         let pinch = sj.as_ref().filter(|_| sh_t > 1e-4).map_or(1.0, |x| x.thick_m / sh_t);
@@ -142,24 +116,17 @@ pub fn audit_hand_grip(
             }
             _ => 0.0,
         };
-        let (c_pct, m_pen, m_gap, hits, tot) = handle.map_or((0.0, 0.0, 0.0, 0, 0), |cyl| {
-            measure_prop_contact(posed_pos, skin, &c_bones, p1, p2, p3, p4, vp, vm, vd_dist, cyl)
-        });
+        let (c_pct, m_pen, m_gap, hits, tot) = handle.map_or((0.0, 0.0, 0.0, 0, 0), |cyl| measure_prop_contact(posed_pos, skin, &c_bones, p1, p2, p3, p4, vp, vm, vd_dist, cyl));
         tot_c += hits; tot_v += tot;
         digits.push(DigitFlexionMetrics { digit: label.into(), cross_section_ring_verts: ring_v, palmar_flatness_ratio: p_flat, volar_pinch_ratio: pinch, dorsal_knuckle_break_deg: brk, prop_contact_pct: c_pct, prop_max_penetration_mm: m_pen, prop_min_gap_mm: m_gap });
     }
 
-    let web_ratio = measure_thumb_web(skel, &worlds, rest_pos, posed_pos, tris, &skin_tris, s);
-    let min_ring = digits.iter().map(|d| d.cross_section_ring_verts).min().unwrap_or(0);
-    let dn = digits.len().max(1) as f32;
+    let (web_ratio, min_ring, dn) = (measure_thumb_web(skel, &worlds, rest_pos, posed_pos, tris, &skin_tris, s), digits.iter().map(|d| d.cross_section_ring_verts).min().unwrap_or(0), digits.len().max(1) as f32);
     let mean_pinch = if digits.is_empty() { 0.0 } else { digits.iter().map(|d| d.volar_pinch_ratio).sum::<f32>() / dn };
     let mean_brk = if digits.is_empty() { 0.0 } else { digits.iter().map(|d| d.dorsal_knuckle_break_deg).sum::<f32>() / dn };
     let overall_pct = if tot_v > 0 { (tot_c as f32 / tot_v as f32) * 100.0 } else { 0.0 };
     let max_pen = digits.iter().map(|d| d.prop_max_penetration_mm).fold(0.0f32, f32::max);
-    let thumb_gap_ok = digits
-        .iter()
-        .find(|d| d.digit == "thumb")
-        .is_none_or(|t| t.prop_min_gap_mm <= 2.5);
+    let thumb_gap_ok = digits.iter().find(|d| d.digit == "thumb").is_none_or(|t| t.prop_min_gap_mm <= 2.5);
     let prop_ok = handle.is_none() || (max_pen <= 1.5 && overall_pct >= 20.0 && thumb_gap_ok);
 
     HandAuditReport {
@@ -203,10 +170,7 @@ fn derive_digit_volar(prox: [f32; 3], med: [f32; 3], p2: [f32; 3], palm: Option<
 }
 
 /// Estimates posed joint positions `(p1, p2, p3)` by extrapolating rigid shaft band centroids.
-fn estimate_posed_chain(
-    rest: &[[f32; 3]], posed: &[[f32; 3]], skin: Option<&SkinWeightsIR>, bones: &[u16; 3],
-    p1_r: [f32; 3], p2_r: [f32; 3], p3_r: [f32; 3],
-) -> ([f32; 3], [f32; 3], [f32; 3]) {
+fn estimate_posed_chain(rest: &[[f32; 3]], posed: &[[f32; 3]], skin: Option<&SkinWeightsIR>, bones: &[u16; 3], p1_r: [f32; 3], p2_r: [f32; 3], p3_r: [f32; 3]) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let nv = rest.len().min(posed.len());
     let disp_near = |ctr: [f32; 3], sa: [f32; 3], sb: [f32; 3]| -> [f32; 3] {
         let (mut ws, mut acc) = (0.0f64, [0.0f64; 3]);
@@ -215,8 +179,7 @@ fn estimate_posed_chain(
             let d2 = math3::dot(math3::sub(rest[i], ctr), math3::sub(rest[i], ctr));
             if d2 > 0.018 * 0.018 && dist_pt_seg(rest[i], sa, sb) > 0.016 { continue; }
             let (w, dp) = (1.0 / (d2 as f64 + 1e-5), math3::sub(posed[i], rest[i]));
-            acc = [acc[0] + w * dp[0] as f64, acc[1] + w * dp[1] as f64, acc[2] + w * dp[2] as f64];
-            ws += w;
+            acc = [acc[0] + w * dp[0] as f64, acc[1] + w * dp[1] as f64, acc[2] + w * dp[2] as f64]; ws += w;
         }
         if ws > 0.0 { math3::add(ctr, [(acc[0] / ws) as f32, (acc[1] / ws) as f32, (acc[2] / ws) as f32]) } else { ctr }
     };
@@ -226,11 +189,9 @@ fn estimate_posed_chain(
         let (ax, mut sum, mut tsum, mut n) = (math3::scale(ab, 1.0 / len), [0.0f64; 3], 0.0f64, 0usize);
         for i in 0..nv {
             if skin.is_some() && bone_wsum(skin, i, bones) < 0.25 { continue; }
-            let d = math3::sub(rest[i], a);
-            let t = math3::dot(d, ax) / len;
+            let (d, t) = (math3::sub(rest[i], a), math3::dot(math3::sub(rest[i], a), ax) / len);
             if t < t0 || t > t1 || math3::length(math3::sub(d, math3::scale(ax, t * len))) > 0.020 { continue; }
-            sum = [sum[0] + posed[i][0] as f64, sum[1] + posed[i][1] as f64, sum[2] + posed[i][2] as f64];
-            tsum += t as f64; n += 1;
+            sum = [sum[0] + posed[i][0] as f64, sum[1] + posed[i][1] as f64, sum[2] + posed[i][2] as f64]; tsum += t as f64; n += 1;
         }
         (n >= 3).then_some(((tsum / n as f64) as f32, [(sum[0] / n as f64) as f32, (sum[1] / n as f64) as f32, (sum[2] / n as f64) as f32]))
     };
@@ -239,40 +200,27 @@ fn estimate_posed_chain(
     let p1 = pr.map_or_else(|| disp_near(p1_r, p1_r, p2_r), |((ta, a), (tb, b))| math3::sub(a, math3::scale(math3::sub(b, a), ta / (tb - ta))));
     let p3 = md.map_or_else(|| disp_near(p3_r, p2_r, p3_r), |((ta, a), (tb, b))| math3::add(b, math3::scale(math3::sub(b, a), (1.0 - tb) / (tb - ta))));
     let p2 = match (pr, md) {
-        (Some(((ta, pa), (tb, pb))), Some(((tc, ma), (td, mb)))) => mid(
-            math3::add(pb, math3::scale(math3::sub(pb, pa), (1.0 - tb) / (tb - ta))),
-            math3::sub(ma, math3::scale(math3::sub(mb, ma), tc / (td - tc))),
-        ),
+        (Some(((ta, pa), (tb, pb))), Some(((tc, ma), (td, mb)))) => mid(math3::add(pb, math3::scale(math3::sub(pb, pa), (1.0 - tb) / (tb - ta))), math3::sub(ma, math3::scale(math3::sub(mb, ma), tc / (td - tc)))),
         _ => disp_near(p2_r, p1_r, p3_r),
     };
     (p1, p2, p3)
 }
 
 /// Estimates the posed distal fingertip endpoint from vertices weighted to the distal phalanx.
-fn estimate_posed_tip(
-    rest: &[[f32; 3]], posed: &[[f32; 3]], skin: Option<&SkinWeightsIR>, dist_bone: u16,
-    p3_r: [f32; 3], tip_r: [f32; 3], p3: [f32; 3],
-) -> [f32; 3] {
-    let nv = rest.len().min(posed.len());
-    let (ab, len) = (math3::sub(tip_r, p3_r), math3::length(math3::sub(tip_r, p3_r)));
+fn estimate_posed_tip(rest: &[[f32; 3]], posed: &[[f32; 3]], skin: Option<&SkinWeightsIR>, dist_bone: u16, p3_r: [f32; 3], tip_r: [f32; 3], p3: [f32; 3]) -> [f32; 3] {
+    let (nv, ab, len) = (rest.len().min(posed.len()), math3::sub(tip_r, p3_r), math3::length(math3::sub(tip_r, p3_r)));
     if len < 1e-4 { return p3; }
-    let ax = math3::scale(ab, 1.0 / len);
-    let (mut sum, mut tsum, mut n) = ([0.0f64; 3], 0.0f64, 0usize);
+    let (ax, mut sum, mut tsum, mut n) = (math3::scale(ab, 1.0 / len), [0.0f64; 3], 0.0f64, 0usize);
     for i in 0..nv {
         if skin.is_some() && bone_wsum(skin, i, &[dist_bone]) < 0.45 { continue; }
-        let d = math3::sub(rest[i], p3_r);
-        let t = math3::dot(d, ax) / len;
+        let (d, t) = (math3::sub(rest[i], p3_r), math3::dot(math3::sub(rest[i], p3_r), ax) / len);
         if !(0.30..=0.95).contains(&t) || math3::length(math3::sub(d, math3::scale(ax, t * len))) > 0.016 { continue; }
-        sum = [sum[0] + posed[i][0] as f64, sum[1] + posed[i][1] as f64, sum[2] + posed[i][2] as f64];
-        tsum += t as f64; n += 1;
+        sum = [sum[0] + posed[i][0] as f64, sum[1] + posed[i][1] as f64, sum[2] + posed[i][2] as f64]; tsum += t as f64; n += 1;
     }
     if n >= 3 && tsum > 0.1 {
-        let tm = (tsum / n as f64) as f32;
         let pm = [(sum[0] / n as f64) as f32, (sum[1] / n as f64) as f32, (sum[2] / n as f64) as f32];
-        math3::add(p3, math3::scale(math3::sub(pm, p3), 1.0 / tm.max(0.25)))
-    } else {
-        math3::add(p3, ab)
-    }
+        math3::add(p3, math3::scale(math3::sub(pm, p3), 1.0 / ((tsum / n as f64) as f32).max(0.25)))
+    } else { math3::add(p3, ab) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -280,8 +228,7 @@ fn slice_digit_ring(
     pos: &[[f32; 3]], tris: &[[u32; 3]], skin_tris: &[bool], skin: Option<&SkinWeightsIR>,
     bones: &[u16], origin: [f32; 3], axis: [f32; 3], volar: [f32; 3],
 ) -> Option<SliceInfo> {
-    let (u_dir, mut segs, mut pts, mut dorsal_v, mut dorsal_pt) =
-        (math3::normalize(math3::cross(axis, volar)), Vec::new(), Vec::new(), f32::INFINITY, origin);
+    let (u_dir, mut raw_segs) = (math3::normalize(math3::cross(axis, volar)), Vec::new());
     for (ti, &t) in tris.iter().enumerate() {
         if !skin_tris[ti] { continue; }
         let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
@@ -300,18 +247,20 @@ fn slice_digit_ring(
         let (d0, d1) = (math3::sub(hits[0], origin), math3::sub(hits[1], origin));
         if math3::length(d0) > 0.016 || math3::length(d1) > 0.016 { continue; }
         let (q0, q1) = ([math3::dot(d0, u_dir), math3::dot(d0, volar)], [math3::dot(d1, u_dir), math3::dot(d1, volar)]);
-        segs.push((q0, q1));
-        for &(p3, q2) in &[(hits[0], q0), (hits[1], q1)] {
-            if q2[1] < dorsal_v { dorsal_v = q2[1]; dorsal_pt = p3; }
-            if !pts.iter().any(|&e: &[f32; 2]| (e[0] - q2[0]) * (e[0] - q2[0]) + (e[1] - q2[1]) * (e[1] - q2[1]) < 2.5e-9) { pts.push(q2); }
-        }
+        raw_segs.push((q0, hits[0], q1, hits[1]));
     }
+    if raw_segs.len() < 3 { return None; }
+    // Chain slice segments into connected contours and isolate the single digit ring enclosing
+    // the bone axis `[0, 0]` so tightly curled fingertips/neighbor folds never mix into the loop.
+    let (mut pts, segs, dorsal_pt) = select_primary_slice_loop(&raw_segs, origin)?;
     if pts.len() < 3 { return None; }
 
     let (mut ulo, mut uhi, mut vlo, mut vhi) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
     for &p in &pts { ulo = ulo.min(p[0]); uhi = uhi.max(p[0]); vlo = vlo.min(p[1]); vhi = vhi.max(p[1]); }
     let (du, dv, ctr) = ((uhi - ulo).max(1e-5), (vhi - vlo).max(1e-5), [0.5 * (ulo + uhi), 0.5 * (vlo + vhi)]);
-    pts.sort_by(|a, b| dmath::atan2(a[1] - ctr[1], a[0] - ctr[0]).total_cmp(&dmath::atan2(b[1] - ctr[1], b[0] - ctr[0])));
+    if pts.len() < 4 || !is_simple_loop(&pts) {
+        pts.sort_by(|a, b| dmath::atan2(a[1] - ctr[1], a[0] - ctr[0]).total_cmp(&dmath::atan2(b[1] - ctr[1], b[0] - ctr[0])));
+    }
 
     let (n, mut ring_verts, mut sharp_n, mut sharp_sum) = (pts.len(), 0usize, 0usize, 0.0f32);
     for i in 0..n {
@@ -337,16 +286,82 @@ fn slice_digit_ring(
     Some(SliceInfo { ring_verts, thick_m: dv, palmar_flat, dorsal_pt })
 }
 
-/// Detects 4-sided box tubes even after 1x subdivision via 4-fold radial Fourier harmonic `h4`.
+type RawSliceSeg = ([f32; 2], [f32; 3], [f32; 2], [f32; 3]);
+type SliceSeg2d = ([f32; 2], [f32; 2]);
+type SliceLoop = (Vec<[f32; 2]>, Vec<SliceSeg2d>, [f32; 3]);
+
+/// Chains plane-triangle intersection segments into connected components and selects the contour
+/// enclosing (or nearest to) the local bone axis `[0, 0]`.
+fn select_primary_slice_loop(raw: &[RawSliceSeg], fallback: [f32; 3]) -> Option<SliceLoop> {
+    let mut nodes: Vec<[f32; 2]> = Vec::new();
+    let mut p3s: Vec<[f32; 3]> = Vec::new();
+    let mut raw_e: Vec<(usize, usize)> = Vec::with_capacity(raw.len());
+    let mut add = |q: [f32; 2], p3: [f32; 3]| -> usize {
+        if let Some(i) = nodes.iter().position(|&e| (e[0] - q[0]) * (e[0] - q[0]) + (e[1] - q[1]) * (e[1] - q[1]) < 2.5e-9) { return i; }
+        nodes.push(q); p3s.push(p3); nodes.len() - 1
+    };
+    for &(q0, p0, q1, p1) in raw { let (u, v) = (add(q0, p0), add(q1, p1)); if u != v { raw_e.push((u, v)); } }
+    let (mut adj, mut edges) = (vec![Vec::new(); nodes.len()], Vec::with_capacity(raw_e.len()));
+    for (u, v) in raw_e { if !adj[u].contains(&v) { adj[u].push(v); adj[v].push(u); edges.push((u, v)); } }
+    let mut seen = vec![false; nodes.len()];
+    let mut best: Option<(bool, f32, Vec<usize>)> = None;
+    for s in 0..nodes.len() {
+        if seen[s] || adj[s].is_empty() { continue; }
+        let (mut comp, mut stack) = (Vec::new(), vec![s]);
+        seen[s] = true;
+        while let Some(u) = stack.pop() { comp.push(u); for &v in &adj[u] { if !seen[v] { seen[v] = true; stack.push(v); } } }
+        if comp.len() < 3 { continue; }
+        let (mut ord, mut vis) = (Vec::with_capacity(comp.len()), vec![false; nodes.len()]);
+        let (mut cur, mut prev) = (comp.iter().copied().find(|&u| adj[u].len() == 1).unwrap_or(comp[0]), usize::MAX);
+        while !vis[cur] {
+            vis[cur] = true; ord.push(cur);
+            let Some(nx) = adj[cur].iter().copied().find(|&nb| nb != prev && !vis[nb]) else { break };
+            prev = cur; cur = nx;
+        }
+        if ord.len() < comp.len() { ord = comp; }
+        let poly: Vec<[f32; 2]> = ord.iter().map(|&i| nodes[i]).collect();
+        let (inside, c) = (point_in_poly_2d([0.0, 0.0], &poly), poly.iter().fold([0.0f32; 2], |a, p| [a[0] + p[0], a[1] + p[1]]));
+        let (cx, cy) = (c[0] / poly.len() as f32, c[1] / poly.len() as f32);
+        let d2 = cx * cx + cy * cy;
+        if best.as_ref().is_none_or(|(bi, bd, _)| (inside && !*bi) || (inside == *bi && d2 < *bd)) { best = Some((inside, d2, ord)); }
+    }
+    let (_, _, ord) = best?;
+    let mut in_comp = vec![false; nodes.len()];
+    for &u in &ord { in_comp[u] = true; }
+    let segs: Vec<SliceSeg2d> = edges.into_iter().filter(|&(u, v)| in_comp[u] && in_comp[v]).map(|(u, v)| (nodes[u], nodes[v])).collect();
+    let (mut dorsal_pt, mut dorsal_v) = (fallback, f32::INFINITY);
+    let pts: Vec<[f32; 2]> = ord.iter().map(|&i| { if nodes[i][1] < dorsal_v { dorsal_v = nodes[i][1]; dorsal_pt = p3s[i]; } nodes[i] }).collect();
+    Some((pts, segs, dorsal_pt))
+}
+
+fn point_in_poly_2d(p: [f32; 2], poly: &[[f32; 2]]) -> bool {
+    let (n, mut inside) = (poly.len(), false);
+    for i in 0..n { let (a, b) = (poly[i], poly[(i + 1) % n]); if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] { inside = !inside; } }
+    inside
+}
+
+fn is_simple_loop(poly: &[[f32; 2]]) -> bool {
+    let (n, mut sum) = (poly.len(), 0.0f32);
+    for i in 0..n {
+        let (pr, cu, nx) = (poly[(i + n - 1) % n], poly[i], poly[(i + 1) % n]);
+        let (e1, e2) = ([cu[0] - pr[0], cu[1] - pr[1]], [nx[0] - cu[0], nx[1] - cu[1]]);
+        let (l1, l2) = ((e1[0] * e1[0] + e1[1] * e1[1]).sqrt(), (e2[0] * e2[0] + e2[1] * e2[1]).sqrt());
+        if l1 <= 1e-6 || l2 <= 1e-6 { return false; }
+        let turn = dmath::acos(((e1[0] * e2[0] + e1[1] * e2[1]) / (l1 * l2)).clamp(-1.0, 1.0)) * (180.0 / core::f32::consts::PI);
+        if turn >= 115.0 { return false; }
+        sum += turn;
+    }
+    sum < 460.0
+}
+
+/// Detects 4-sided box tubes even after 1x subdivision via dominant 4-fold radial Fourier harmonic
+/// `h4` over 2-fold ovality `h2` and 1-fold palmar asymmetry `h1`.
 fn is_boxy_fourfold(ord: &[[f32; 2]], ctr: [f32; 2], rx: f32, ry: f32, sharp_n: usize, sharp_sum: f32) -> bool {
     if sharp_n == 4 && sharp_sum >= 270.0 { return true; }
     let (n, mut cum) = (ord.len(), vec![0.0f32]);
-    for i in 0..n {
-        let (a, b) = (ord[i], ord[(i + 1) % n]);
-        cum.push(cum[i] + ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])).sqrt());
-    }
+    for i in 0..n { let (a, b) = (ord[i], ord[(i + 1) % n]); cum.push(cum[i] + ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])).sqrt()); }
     if cum[n] <= 1e-6 { return false; }
-    let (mut rs, mut c1, mut s1, mut c4, mut s4, mut si) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0usize);
+    let (mut rs, mut c1, mut s1, mut c2, mut s2, mut c4, mut s4, mut si) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0usize);
     for k in 0..64usize {
         let tgt = (k as f32 / 64.0) * cum[n];
         while si + 1 < n && cum[si + 1] < tgt { si += 1; }
@@ -354,10 +369,12 @@ fn is_boxy_fourfold(ord: &[[f32; 2]], ctr: [f32; 2], rx: f32, ry: f32, sharp_n: 
         let (a, b) = (ord[si], ord[(si + 1) % n]);
         let (nx, ny) = ((a[0] + (b[0] - a[0]) * t - ctr[0]) / rx.max(1e-5), (a[1] + (b[1] - a[1]) * t - ctr[1]) / ry.max(1e-5));
         let (rho, th) = ((nx * nx + ny * ny).sqrt() as f64, dmath::atan2(ny, nx));
-        let ((st1, ct1), (st4, ct4)) = (dmath::sin_cos(th), dmath::sin_cos(4.0 * th));
-        rs += rho; c1 += rho * ct1 as f64; s1 += rho * st1 as f64; c4 += rho * ct4 as f64; s4 += rho * st4 as f64;
+        let ((st1, ct1), (st2, ct2), (st4, ct4)) = (dmath::sin_cos(th), dmath::sin_cos(2.0 * th), dmath::sin_cos(4.0 * th));
+        rs += rho; c1 += rho * ct1 as f64; s1 += rho * st1 as f64; c2 += rho * ct2 as f64; s2 += rho * st2 as f64; c4 += rho * ct4 as f64; s4 += rho * st4 as f64;
     }
-    rs > 1e-9 && (2.0 * (c4 * c4 + s4 * s4).sqrt() / rs) > 0.055 && (2.0 * (c1 * c1 + s1 * s1).sqrt() / rs) < 0.04
+    if rs <= 1e-9 { return false; }
+    let (h1, h2, h4) = (2.0 * (c1 * c1 + s1 * s1).sqrt() / rs, 2.0 * (c2 * c2 + s2 * s2).sqrt() / rs, 2.0 * (c4 * c4 + s4 * s4).sqrt() / rs);
+    h4 > 0.065 && h4 > 2.0 * h2 && h1 < 0.04
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -437,21 +454,11 @@ fn dist_pt_seg(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
     if l2 <= 1e-10 { return math3::length(math3::sub(p, a)); }
     math3::length(math3::sub(p, math3::add(a, math3::scale(ab, (math3::dot(math3::sub(p, a), ab) / l2).clamp(0.0, 1.0)))))
 }
-#[inline]
-fn mid(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { math3::scale(math3::add(a, b), 0.5) }
-#[inline]
-fn perp_unit(v: [f32; 3], ax: [f32; 3]) -> [f32; 3] {
-    let p = math3::sub(v, math3::scale(ax, math3::dot(v, ax)));
-    if math3::length(p) > 1e-4 { math3::normalize(p) } else { math3::perpendicular(ax) }
-}
-#[inline]
-fn pair_mean(a: Option<f32>, b: Option<f32>) -> Option<f32> {
-    match (a, b) { (Some(x), Some(y)) => Some(0.5 * (x + y)), (Some(x), None) | (None, Some(x)) => Some(x), _ => None }
-}
-#[inline]
-fn r2(v: f32) -> f64 { if !v.is_finite() { 0.0 } else { (dmath::round(v * 100.0) / 100.0) as f64 } }
-#[inline]
-fn r3(v: f32) -> f64 { if !v.is_finite() { 0.0 } else { (dmath::round(v * 1000.0) / 1000.0) as f64 } }
+#[inline] fn mid(a: [f32; 3], b: [f32; 3]) -> [f32; 3] { math3::scale(math3::add(a, b), 0.5) }
+#[inline] fn perp_unit(v: [f32; 3], ax: [f32; 3]) -> [f32; 3] { let p = math3::sub(v, math3::scale(ax, math3::dot(v, ax))); if math3::length(p) > 1e-4 { math3::normalize(p) } else { math3::perpendicular(ax) } }
+#[inline] fn pair_mean(a: Option<f32>, b: Option<f32>) -> Option<f32> { match (a, b) { (Some(x), Some(y)) => Some(0.5 * (x + y)), (Some(x), None) | (None, Some(x)) => Some(x), _ => None } }
+#[inline] fn r2(v: f32) -> f64 { if !v.is_finite() { 0.0 } else { (dmath::round(v * 100.0) / 100.0) as f64 } }
+#[inline] fn r3(v: f32) -> f64 { if !v.is_finite() { 0.0 } else { (dmath::round(v * 1000.0) / 1000.0) as f64 } }
 
 #[cfg(test)]
 mod tests {
@@ -459,47 +466,27 @@ mod tests {
     use specula_asset_ir::JointIR;
 
     const ID: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-    fn jt(name: &str, parent: Option<u16>, t: [f32; 3]) -> JointIR {
-        JointIR { name: name.into(), parent, bind_translation: t, bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_scale: [1.0; 3], inverse_bind_matrix: ID, tail_hint: None }
-    }
+    fn jt(name: &str, parent: Option<u16>, t: [f32; 3]) -> JointIR { JointIR { name: name.into(), parent, bind_translation: t, bind_rotation: [0.0, 0.0, 0.0, 1.0], bind_scale: [1.0; 3], inverse_bind_matrix: ID, tail_hint: None } }
 
     fn make_digit(sides: usize, flex_deg: f32, pip_scl: f32, subdiv_box: bool) -> (AssetIR, Vec<[f32; 3]>, Vec<[f32; 3]>) {
         let mut asset = AssetIR::new("digit_test");
-        asset.skeleton = Some(SkeletonIR {
-            joints: vec![jt("hand_l", None, [-0.07, 0.0, 0.0]), jt("index_1_l", Some(0), [0.07, 0.0, 0.0]),
-                         jt("index_2_l", Some(1), [0.036, 0.0, 0.0]), jt("index_3_l", Some(2), [0.026, 0.0, 0.0])],
-        });
+        asset.skeleton = Some(SkeletonIR { joints: vec![jt("hand_l", None, [-0.07, 0.0, 0.0]), jt("index_1_l", Some(0), [0.07, 0.0, 0.0]), jt("index_2_l", Some(1), [0.036, 0.0, 0.0]), jt("index_3_l", Some(2), [0.026, 0.0, 0.0])] });
         let mut prof: Vec<[f32; 2]> = (0..sides).map(|k| {
             let (s, c) = dmath::sin_cos((k as f32 / sides as f32) * 2.0 * core::f32::consts::PI + core::f32::consts::FRAC_PI_4);
-            // Slightly flattened anatomical palmar pad on sculpted digits (sides >= 8).
-            let py = if sides >= 8 { (0.008 * s).max(-0.0068) } else { 0.008 * s };
-            [0.008 * c, py]
+            [0.008 * c, if sides >= 8 { (0.008 * s).max(-0.0068) } else { 0.008 * s }]
         }).collect();
         if subdiv_box && sides == 4 {
             let mut sub = Vec::with_capacity(8);
-            for i in 0..4 {
-                let (a, b) = (prof[i], prof[(i + 1) % 4]);
-                sub.push([0.82 * a[0] + 0.18 * b[0], 0.82 * a[1] + 0.18 * b[1]]);
-                sub.push([0.18 * a[0] + 0.82 * b[0], 0.18 * a[1] + 0.82 * b[1]]);
-            }
+            for i in 0..4 { let (a, b) = (prof[i], prof[(i + 1) % 4]); sub.push([0.82 * a[0] + 0.18 * b[0], 0.82 * a[1] + 0.18 * b[1]]); sub.push([0.18 * a[0] + 0.82 * b[0], 0.18 * a[1] + 0.82 * b[1]]); }
             prof = sub;
         }
-        let (m, xs) = (prof.len(), [0.000f32, 0.009, 0.018, 0.027, 0.036, 0.044, 0.052, 0.062]);
-        let (mut rest, mut posed, (sf, cf)) = (Vec::new(), Vec::new(), dmath::sin_cos(flex_deg * (core::f32::consts::PI / 180.0)));
+        let (m, xs, (sf, cf)) = (prof.len(), [0.000f32, 0.009, 0.018, 0.027, 0.036, 0.044, 0.052, 0.062], dmath::sin_cos(flex_deg * (core::f32::consts::PI / 180.0)));
+        let (mut rest, mut posed, mut idx) = (Vec::new(), Vec::new(), Vec::new());
         for (ri, &x) in xs.iter().enumerate() {
             let ys = if ri == 4 { pip_scl } else { 1.0 };
-            for &[pz, py] in &prof {
-                rest.push([x, py, pz]);
-                posed.push(if x <= 0.036 { [x, py * ys, pz] } else { [0.036 + (x - 0.036) * cf + py * ys * sf, -(x - 0.036) * sf + py * ys * cf, pz] });
-            }
+            for &[pz, py] in &prof { rest.push([x, py, pz]); posed.push(if x <= 0.036 { [x, py * ys, pz] } else { [0.036 + (x - 0.036) * cf + py * ys * sf, -(x - 0.036) * sf + py * ys * cf, pz] }); }
         }
-        let mut idx = Vec::new();
-        for r in 0..(xs.len() - 1) {
-            for k in 0..m {
-                let (a, b, c, d) = ((r * m + k) as u32, (r * m + (k + 1) % m) as u32, ((r + 1) * m + k) as u32, ((r + 1) * m + (k + 1) % m) as u32);
-                idx.extend_from_slice(&[a, c, d, a, d, b]);
-            }
-        }
+        for r in 0..(xs.len() - 1) { for k in 0..m { let (a, b, c, d) = ((r * m + k) as u32, (r * m + (k + 1) % m) as u32, ((r + 1) * m + k) as u32, ((r + 1) * m + (k + 1) % m) as u32); idx.extend_from_slice(&[a, c, d, a, d, b]); } }
         asset.geometry.positions = rest.clone(); asset.geometry.indices = idx;
         (asset, rest, posed)
     }
@@ -515,6 +502,18 @@ mod tests {
         let (o, ro, po) = make_digit(12, 0.0, 1.0, false);
         let r_oct = audit_hand_grip(&o, &ro, &po, "l", None);
         assert!(r_oct.min_digit_ring_verts >= 8 && r_oct.digits[0].palmar_flatness_ratio > 0.60 && r_oct.passed_anatomical_hand_gate);
+
+        // Tightly curled 16-vert rounded digit with a nearby neighbor loop crossing the same slice
+        // plane (as on a 14 mm cup grip pinky) must isolate the primary ring instead of reading 4.
+        let (mut curl, mut rc, mut pc) = make_digit(16, 40.0, 1.0, false);
+        let base = rc.len() as u32;
+        for &p in &rc.clone() { rc.push([p[0], p[1] - 0.011, p[2] + 0.004]); }
+        for &p in &pc.clone() { pc.push([p[0], p[1] - 0.011, p[2] + 0.004]); }
+        let orig_idx = curl.geometry.indices.clone();
+        curl.geometry.indices.extend(orig_idx.into_iter().map(|i| i + base));
+        curl.geometry.positions = rc.clone();
+        let r_curl = audit_hand_grip(&curl, &rc, &pc, "l", None);
+        assert!(r_curl.min_digit_ring_verts >= 14 && r_curl.passed_anatomical_hand_gate, "curled 16-vert digit with neighbor loop must isolate primary ring: {:?}", r_curl.digits);
     }
 
     #[test]

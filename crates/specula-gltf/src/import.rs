@@ -4,12 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use specula_anim::math::{qconj, qdot, qfrom_cols, qmul, qneg, qnorm, Transform, QID};
 use specula_anim::{Channel, Clip, Interp, Keys, Skeleton, Track};
+use specula_asset_ir::{MorphDeltaIR, MorphTargetIR};
 use specula_core::hash::StableHasher;
 use specula_core::{dmath, jpeg, png, Json};
 use specula_model::math3::{self, Affine};
 use specula_model::mesh::MIN_TRIANGLE_AREA;
+use specula_model::morph::{MorphDelta, MorphTarget};
 use specula_model::style::parse_hex;
-use specula_model::{collider, Bone, Collider, MaterialKind, MaterialPreset, MeshData, Model, Part, Rig};
+use specula_model::{collider, Bone, Collider, MaterialKind, MaterialPreset, MeshData, Model, ModelExtras, Part, Rig};
 
 use crate::accessor::{expect_type, floats, uints};
 use crate::color::{linear_to_srgb8, linear_to_srgb_unit, srgb8_to_linear, unorm8};
@@ -424,6 +426,51 @@ struct Inst {
     mesh: MeshData,
     /// Per vertex: up to 4 `(joint index in the skin, weight)`, weights normalised (skinned only).
     infl: Vec<[(u32, f32); 4]>,
+    /// Sparse morph targets aligned to `mesh.positions` vertex indices.
+    morphs: Vec<MorphTargetIR>,
+}
+
+/// Transforms a normal displacement vector `dnrm` by the cofactor linear map of `m` scaled so
+/// unit normals preserve unit length (exact for rotations, mirrors, and uniform scales).
+fn transform_normal_delta(m: &Affine, base_nrm: [f32; 3], dnrm: [f32; 3]) -> [f32; 3] {
+    if dnrm == [0.0; 3] {
+        return [0.0; 3];
+    }
+    let [a, b, c] = m.cols;
+    let cof = [math3::cross(b, c), math3::cross(c, a), math3::cross(a, b)];
+    let apply_cof = |v: [f32; 3]| {
+        math3::add(
+            math3::add(math3::scale(cof[0], v[0]), math3::scale(cof[1], v[1])),
+            math3::scale(cof[2], v[2]),
+        )
+    };
+    let s = if m.determinant() < 0.0 { -1.0 } else { 1.0 };
+    let base_len = math3::length(apply_cof(base_nrm));
+    if !base_len.is_finite() || base_len <= 1e-12 {
+        return [0.0; 3];
+    }
+    let out = math3::scale(apply_cof(dnrm), s / base_len);
+    if out.iter().all(|v| v.is_finite()) { out } else { [0.0; 3] }
+}
+
+/// Merges `incoming` sparse morph targets into `dst`, shifting every delta vertex by `vert_offset`.
+fn merge_morph_ir(dst: &mut Vec<MorphTargetIR>, incoming: &[MorphTargetIR], vert_offset: u32) {
+    for mt in incoming {
+        let shifted = mt.deltas.iter().map(|d| MorphDeltaIR {
+            vert: d.vert + vert_offset,
+            dpos: d.dpos,
+            dnrm: d.dnrm,
+        });
+        if let Some(existing) = dst.iter_mut().find(|m| m.name == mt.name) {
+            existing.deltas.extend(shifted);
+        } else {
+            dst.push(MorphTargetIR {
+                name: mt.name.clone(),
+                deltas: shifted.collect(),
+                default_weight: mt.default_weight,
+            });
+        }
+    }
 }
 
 /// Up to eight influences → the nonzero ones in their order (the four largest, stable, when
@@ -521,20 +568,26 @@ struct GeoCtx<'a> {
 /// Reads mesh `mi` for one instance (node `node`, skin `skin`).
 fn read_mesh(g: &GeoCtx, mats: &mut Materials, node: usize, mi: usize, skin: Option<usize>, w: &mut Vec<Warning>, stats: &mut Stats) -> Result<Inst, GltfError> {
     let doc = g.doc;
-    let mut inst = Inst { node, skin, mesh: MeshData::default(), infl: Vec::new() };
+    let mesh_def = &doc.meshes[mi];
+    let mut inst = Inst { node, skin, mesh: MeshData::default(), infl: Vec::new(), morphs: Vec::new() };
     let mut has_uv = false;
-    // Vertex sets already appended for (attributes, colour source) keys: shared accessors share vertices.
+    // Vertex sets already appended for (attributes, colour source, morph targets) keys: shared accessors share vertices.
     let mut cache: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
     let mut parts: Vec<Part> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut tangents: Vec<[f32; 4]> = Vec::new();
     let mut has_tangent = false;
-    for (pi, prim) in doc.meshes[mi].primitives.iter().enumerate() {
+    struct RawTarget {
+        name: String,
+        default_weight: f32,
+        pos_acc: Option<usize>,
+        nrm_acc: Option<usize>,
+        pos: Option<Vec<f32>>,
+        nrm: Option<Vec<f32>>,
+    }
+    for (pi, prim) in mesh_def.primitives.iter().enumerate() {
         let path = format!("meshes[{mi}].primitives[{pi}]");
-        if prim.has_targets {
-            warn(w, "morph_targets_ignored", &path, "morph targets are not supported; the base shape is used");
-        }
         let attr = |name: &str| prim.attributes.iter().find(|(k, _)| k == name).map(|(_, a)| *a);
         let Some(pos_acc) = attr("POSITION") else {
             warn(w, "no_positions", &path, "primitive without POSITION skipped");
@@ -554,6 +607,65 @@ fn read_mesh(g: &GeoCtx, mats: &mut Materials, node: usize, mi: usize, skin: Opt
         for (k, a) in &prim.attributes {
             count_ok(*a, k)?;
         }
+        // Morph targets: POSITION + optional NORMAL delta accessors.
+        let mut raw_targets: Vec<RawTarget> = Vec::new();
+        for (ti, tattrs) in prim.targets.iter().enumerate() {
+            let tp = format!("{path}.targets[{ti}]");
+            let t_pos = tattrs.iter().find(|(k, _)| k == "POSITION").map(|(_, a)| *a);
+            let t_nrm = tattrs.iter().find(|(k, _)| k == "NORMAL").map(|(_, a)| *a);
+            if t_pos.is_none() && t_nrm.is_none() {
+                warn(w, "morph_targets_ignored", &tp, "morph target has no POSITION or NORMAL attribute; ignored");
+                continue;
+            }
+            for (k, _) in tattrs {
+                if k != "POSITION" && k != "NORMAL" {
+                    warn(w, "morph_target_attribute_ignored", format!("{tp}.{k}"), format!("morph target attribute '{k}' is ignored (POSITION and NORMAL are supported)"));
+                }
+            }
+            let pos_d = match t_pos {
+                Some(a) => {
+                    let p = format!("{tp}.POSITION");
+                    if doc.accessors[a].count != n {
+                        return Err(gerr(C::InvalidData, &p, format!("{} elements, POSITION has {n}", doc.accessors[a].count)));
+                    }
+                    expect_type(doc, a, &p, &[ElemType::Vec3])?;
+                    Some(floats(doc, g.bufs, a, &p)?)
+                }
+                None => None,
+            };
+            let nrm_d = match t_nrm {
+                Some(a) => {
+                    let p = format!("{tp}.NORMAL");
+                    if doc.accessors[a].count != n {
+                        return Err(gerr(C::InvalidData, &p, format!("{} elements, POSITION has {n}", doc.accessors[a].count)));
+                    }
+                    expect_type(doc, a, &p, &[ElemType::Vec3])?;
+                    Some(floats(doc, g.bufs, a, &p)?)
+                }
+                None => None,
+            };
+            let tname = mesh_def
+                .target_names
+                .get(ti)
+                .or_else(|| prim.target_names.get(ti))
+                .cloned()
+                .unwrap_or_else(|| format!("target_{ti}"));
+            let default_weight = mesh_def.weights.get(ti).copied().unwrap_or(0.0);
+            raw_targets.push(RawTarget { name: tname, default_weight, pos_acc: t_pos, nrm_acc: t_nrm, pos: pos_d, nrm: nrm_d });
+        }
+        let ensure_target_slots = |morphs: &mut Vec<MorphTargetIR>, raw: &[RawTarget]| -> Vec<usize> {
+            raw.iter()
+                .map(|rt| {
+                    if let Some(pos) = morphs.iter().position(|m| m.name == rt.name) {
+                        pos
+                    } else {
+                        let idx = morphs.len();
+                        morphs.push(MorphTargetIR { name: rt.name.clone(), deltas: Vec::new(), default_weight: rt.default_weight });
+                        idx
+                    }
+                })
+                .collect()
+        };
         let idx: Vec<u32> = match prim.indices {
             Some(ia) => {
                 let ipath = format!("{path}.indices");
@@ -715,10 +827,16 @@ fn read_mesh(g: &GeoCtx, mats: &mut Materials, node: usize, mi: usize, skin: Opt
             let mut key: Vec<u64> = ["POSITION", "NORMAL", "TEXCOORD_0", "COLOR_0", "JOINTS_0", "WEIGHTS_0", "JOINTS_1", "WEIGHTS_1", "TANGENT", crate::export::WIND_ATTRIBUTE].iter().map(|k| attr(k).map_or(u64::MAX, |a| a as u64)).collect();
             key.extend(mult.iter().map(|m| m.to_bits() as u64));
             key.push(tex.as_ref().map_or(u64::MAX, |t| t.0 as u64));
+            key.push(raw_targets.len() as u64);
+            for rt in &raw_targets {
+                key.push(rt.pos_acc.map_or(u64::MAX, |a| a as u64));
+                key.push(rt.nrm_acc.map_or(u64::MAX, |a| a as u64));
+            }
             let base = match cache.get(&key) {
                 Some(&b) => b,
                 None => {
                     let b = inst.mesh.positions.len() as u32;
+                    let target_slots = if raw_targets.is_empty() { Vec::new() } else { ensure_target_slots(&mut inst.morphs, &raw_targets) };
                     let mut bad = 0;
                     for i in 0..n {
                         inst.mesh.positions.push([pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]]);
@@ -740,6 +858,13 @@ fn read_mesh(g: &GeoCtx, mats: &mut Materials, node: usize, mi: usize, skin: Opt
                         tangents.push(tangent_of(i));
                         if let Some(v) = &infl {
                             inst.infl.push(v[i]);
+                        }
+                        for (rt, &slot) in raw_targets.iter().zip(&target_slots) {
+                            let dpos = rt.pos.as_ref().map_or([0.0; 3], |v| [v[3 * i], v[3 * i + 1], v[3 * i + 2]]);
+                            let dnrm = rt.nrm.as_ref().map_or([0.0; 3], |v| [v[3 * i], v[3 * i + 1], v[3 * i + 2]]);
+                            if dpos != [0.0; 3] || dnrm != [0.0; 3] {
+                                inst.morphs[slot].deltas.push(MorphDeltaIR { vert: b + i as u32, dpos, dnrm });
+                            }
                         }
                     }
                     if bad > 0 {
@@ -766,13 +891,15 @@ fn read_mesh(g: &GeoCtx, mats: &mut Materials, node: usize, mi: usize, skin: Opt
             indices.extend(tris.iter().map(|&i| base + i));
         } else {
             // No normals: flat shading, one vertex per triangle corner (glTF requires flat normals).
+            let target_slots = if raw_targets.is_empty() { Vec::new() } else { ensure_target_slots(&mut inst.morphs, &raw_targets) };
             for t in tris.as_chunks::<3>().0 {
                 let p = |k: usize| [pos[3 * t[k] as usize], pos[3 * t[k] as usize + 1], pos[3 * t[k] as usize + 2]];
                 let fnorm = math3::tri_normal(p(0), p(1), p(2));
                 let nn = if math3::length(fnorm) > 1e-20 { math3::normalize(fnorm) } else { [0.0, 1.0, 0.0] };
                 for (k, &i) in t.iter().enumerate() {
                     let i = i as usize;
-                    indices.push(inst.mesh.positions.len() as u32);
+                    let dst_v = inst.mesh.positions.len() as u32;
+                    indices.push(dst_v);
                     inst.mesh.positions.push(p(k));
                     inst.mesh.normals.push(nn);
                     inst.mesh.colors.push(color_of(i));
@@ -781,6 +908,13 @@ fn read_mesh(g: &GeoCtx, mats: &mut Materials, node: usize, mi: usize, skin: Opt
                     tangents.push([0.0; 4]);
                     if let Some(v) = &infl {
                         inst.infl.push(v[i]);
+                    }
+                    for (rt, &slot) in raw_targets.iter().zip(&target_slots) {
+                        let dpos = rt.pos.as_ref().map_or([0.0; 3], |v| [v[3 * i], v[3 * i + 1], v[3 * i + 2]]);
+                        let dnrm = rt.nrm.as_ref().map_or([0.0; 3], |v| [v[3 * i], v[3 * i + 1], v[3 * i + 2]]);
+                        if dpos != [0.0; 3] || dnrm != [0.0; 3] {
+                            inst.morphs[slot].deltas.push(MorphDeltaIR { vert: dst_v, dpos, dnrm });
+                        }
                     }
                 }
             }
@@ -1459,6 +1593,7 @@ pub(crate) fn convert(l: &Loaded, opts: &ImportOptions, mut warnings: Vec<Warnin
         s.model_space(&s.rest_pose(), &mut model_space);
     }
     let mut mesh = MeshData::default();
+    let mut morph_targets: Vec<MorphTargetIR> = Vec::new();
     let mut ibm_cache: BTreeMap<usize, Vec<Affine>> = BTreeMap::new();
     let mut mismatched = 0usize;
     for mut inst in raw_insts {
@@ -1492,6 +1627,9 @@ pub(crate) fn convert(l: &Loaded, opts: &ImportOptions, mut warnings: Vec<Warnin
                 let mut joints = Vec::with_capacity(inst.infl.len());
                 let mut weights = Vec::with_capacity(inst.infl.len());
                 let mut all_det_neg = !identity;
+                let need_morph_xform = !identity && !inst.morphs.is_empty();
+                let orig_normals = if need_morph_xform { inst.mesh.normals.clone() } else { Vec::new() };
+                let mut vert_mats = if need_morph_xform { vec![Affine::IDENTITY; inst.infl.len()] } else { Vec::new() };
                 for (v, infl) in inst.infl.iter().enumerate() {
                     if infl[0].0 == u32::MAX {
                         joints.push([0u8; 4]);
@@ -1534,6 +1672,20 @@ pub(crate) fn convert(l: &Loaded, opts: &ImportOptions, mut warnings: Vec<Warnin
                     if let Some(tg) = inst.mesh.tangents.get_mut(v) {
                         *tg = specula_model::mesh::transform_tangent(&m, *tg, m.determinant() < 0.0);
                     }
+                    if need_morph_xform {
+                        vert_mats[v] = m;
+                    }
+                }
+                if need_morph_xform {
+                    for mt in &mut inst.morphs {
+                        for d in &mut mt.deltas {
+                            let vi = d.vert as usize;
+                            if vi < vert_mats.len() {
+                                d.dpos = vert_mats[vi].apply_vector(d.dpos);
+                                d.dnrm = transform_normal_delta(&vert_mats[vi], orig_normals[vi], d.dnrm);
+                            }
+                        }
+                    }
                 }
                 if all_det_neg && !inst.mesh.positions.is_empty() {
                     for t in inst.mesh.indices.as_chunks_mut::<3>().0 {
@@ -1546,7 +1698,20 @@ pub(crate) fn convert(l: &Loaded, opts: &ImportOptions, mut warnings: Vec<Warnin
             _ => {
                 // An exact identity is skipped so coordinates keep their bits (and -0.0 signs).
                 if world[inst.node] != Affine::IDENTITY {
+                    let orig_normals = if inst.morphs.is_empty() { Vec::new() } else { inst.mesh.normals.clone() };
                     inst.mesh.transform(&world[inst.node]);
+                    if !inst.morphs.is_empty() {
+                        let m = &world[inst.node];
+                        for mt in &mut inst.morphs {
+                            for d in &mut mt.deltas {
+                                let vi = d.vert as usize;
+                                d.dpos = m.apply_vector(d.dpos);
+                                if vi < orig_normals.len() {
+                                    d.dnrm = transform_normal_delta(m, orig_normals[vi], d.dnrm);
+                                }
+                            }
+                        }
+                    }
                 }
                 if skeleton.is_some() {
                     let b = nearest_bone(inst.node, &is_bone).map_or(0, |b| bone_of[b].unwrap_or(0));
@@ -1567,6 +1732,8 @@ pub(crate) fn convert(l: &Loaded, opts: &ImportOptions, mut warnings: Vec<Warnin
             stats.degenerate_triangles += dropped;
             warn(w, "degenerate_triangles", path, format!("{dropped} degenerate triangles dropped"));
         }
+        let vert_offset = mesh.positions.len() as u32;
+        merge_morph_ir(&mut morph_targets, &inst.morphs, vert_offset);
         mesh.merge(&inst.mesh);
         if mesh.positions.len() > lim.max_vertices || mesh.triangle_count() > lim.max_triangles {
             return Err(gerr(C::Limit, "meshes", format!("the scene bakes to more than {} vertices or {} triangles", lim.max_vertices, lim.max_triangles)));
@@ -1639,6 +1806,18 @@ pub(crate) fn convert(l: &Loaded, opts: &ImportOptions, mut warnings: Vec<Warnin
         h.write_u8(1);
         r.hash_into(&mut h);
     }
+    let model_morphs: Vec<MorphTarget> = morph_targets
+        .iter()
+        .map(|mt| MorphTarget {
+            name: mt.name.clone(),
+            deltas: mt
+                .deltas
+                .iter()
+                .map(|d| MorphDelta { vert: d.vert, dpos: d.dpos, dnrm: d.dnrm })
+                .collect(),
+        })
+        .collect();
+    let extras = ModelExtras { morphs: model_morphs, ..ModelExtras::default() };
     let name = opts.name.clone().or(scene_name).unwrap_or_else(|| "gltf".to_string());
     let model = Model {
         name,
@@ -1654,11 +1833,11 @@ pub(crate) fn convert(l: &Loaded, opts: &ImportOptions, mut warnings: Vec<Warnin
         budget: (None, None),
         notes,
         rig,
-        extras: Default::default(),
+        extras,
         // A Specula export's wind term, when it is one a recipe could hold.
         wind: doc.meshes.iter().find_map(|m| m.specula.as_ref()?.get("wind")).and_then(wind_of),
     };
-    Ok(Import { model, skeleton, clips, materials, textures, images, warnings, stats, generator: doc.generator.clone() })
+    Ok(Import { model, skeleton, clips, materials, textures, images, morph_targets, warnings, stats, generator: doc.generator.clone() })
 }
 
 #[cfg(test)]

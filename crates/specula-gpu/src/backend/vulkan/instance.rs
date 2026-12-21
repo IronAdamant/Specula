@@ -383,10 +383,11 @@ impl Instance {
             let (a, b, c) = api_version_parts(props.api_version);
             return Err(format!("device supports Vulkan {a}.{b}.{c}; 1.3 is required"));
         }
-        let family = self
-            .queue_families(pd)
+        let families = self.queue_families(pd);
+        let family = families
             .iter()
-            .position(|f| f.queue_flags & VK_QUEUE_GRAPHICS_BIT != 0 && f.queue_count > 0)
+            .position(|f| f.queue_flags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT) == (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT) && f.queue_count > 0)
+            .or_else(|| families.iter().position(|f| f.queue_flags & VK_QUEUE_GRAPHICS_BIT != 0 && f.queue_count > 0))
             .ok_or("device has no graphics queue")?;
 
         let mut v13 = VkPhysicalDeviceVulkan13Features::new();

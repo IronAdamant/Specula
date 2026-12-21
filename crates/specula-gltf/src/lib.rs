@@ -19,14 +19,15 @@
 //! matrix column padding and sparse accessors; TRIANGLES, TRIANGLE_STRIP and TRIANGLE_FAN
 //! (converted to triangles); POSITION, NORMAL (generated flat when missing, as the spec says),
 //! TEXCOORD_0, COLOR_0, JOINTS_0/1 + WEIGHTS_0/1 (top four influences kept), TANGENT (kept in
-//! `MeshData::tangents`, moved with the nodes and the skin's bind-to-rest bake); node hierarchies with TRS or matrices;
-//! scenes; materials (metallic-roughness factors and textures, normal/occlusion/emissive
-//! textures, alpha modes, double-sided, `KHR_materials_emissive_strength`); textures, samplers
-//! and PNG/JPEG images; skins; animations (translation/rotation/scale with LINEAR, STEP and
-//! CUBICSPLINE); `KHR_mesh_quantization`.
+//! `MeshData::tangents`, moved with the nodes and the skin's bind-to-rest bake); morph targets
+//! (`POSITION` + optional `NORMAL` deltas, mesh `weights` and `extras.targetNames`); node
+//! hierarchies with TRS or matrices; scenes; materials (metallic-roughness factors and textures,
+//! normal/occlusion/emissive textures, alpha modes, double-sided, `KHR_materials_emissive_strength`);
+//! textures, samplers and PNG/JPEG images; skins; animations (translation/rotation/scale with
+//! LINEAR, STEP and CUBICSPLINE); `KHR_mesh_quantization`.
 //!
-//! **Not supported:** POINTS and LINES primitives (error), morph targets and `weights`
-//! animation (ignored with a warning), cameras, lights and other extensions (ignored with a
+//! **Not supported:** POINTS and LINES primitives (error), morph target `weights` animation
+//! (ignored with a warning), cameras, lights and other extensions (ignored with a
 //! warning; *required* unsupported extensions are an error: Draco, meshopt, KTX2/Basis, WebP),
 //! texture transforms, more than [`specula_model::rig::MAX_BONES`] (255) bones after pruning
 //! unused leaves.
@@ -81,6 +82,7 @@ pub mod ir_codec;
 use std::path::Path;
 
 use specula_anim::{AnimError, AnimSet, Clip, LoopMode, Skeleton};
+use specula_asset_ir::MorphTargetIR;
 use specula_core::Json;
 use specula_model::{ColliderKind, MaterialPreset, Model};
 
@@ -258,6 +260,8 @@ pub struct Import {
     pub materials: Vec<ImportedMaterial>,
     pub textures: Vec<ImportedTexture>,
     pub images: Vec<ImportedImage>,
+    /// Imported sparse morph targets (preserving glTF `weights` as `default_weight` and `targetNames`).
+    pub morph_targets: Vec<MorphTargetIR>,
     pub warnings: Vec<Warning>,
     pub stats: Stats,
     /// `asset.generator` of the file.
@@ -314,6 +318,7 @@ impl Import {
             ),
             ("images", Json::arr(self.images.iter().take(64).map(|i| Json::obj([("mime", short(&i.mime, 64)), ("width", Json::from(i.width)), ("height", Json::from(i.height)), ("decoded", Json::Bool(!i.rgba.is_empty()))])))),
             ("bones", Json::from(self.skeleton.as_ref().map_or(0, |s| s.len()))),
+            ("morph_targets", Json::from(self.morph_targets.len())),
             ("clips", Json::arr(self.clips.iter().take(64).map(|c| Json::obj([("name", short(&c.name, 128)), ("duration", Json::from(c.duration)), ("tracks", Json::from(c.tracks.len()))])))),
             ("warnings", Json::arr(self.warnings.iter().take(32).map(|w| Json::obj([("code", Json::Str(w.code.into())), ("path", short(&w.path, 128)), ("message", short(&w.message, 256))])))),
             ("warning_count", Json::from(self.warnings.len())),

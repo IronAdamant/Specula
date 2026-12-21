@@ -9,7 +9,7 @@ use crate::frame_plan::{
     frame_pass_formats as neutral_pass_formats, validate_builtin_shader_spv, validate_custom_shader_reflection,
     BackgroundFault, PipelineVariants, SurfaceVertex, VariantFailure, Variants, BUILTIN_SHADER_NAMES,
     COMPOSITE_GRADING, COMPOSITE_LUMA, COMPOSITE_SSAO, DEPTH_FORMAT as NEUTRAL_DEPTH_FORMAT, FEAT_BLENDED,
-    FEAT_DECAL_MULTIPLY, FEAT_FOG, FEAT_FORM, FEAT_GI, FEAT_GI_PIXEL, FEAT_HDR, FEAT_OPAQUE, FEAT_SHADOWS,
+    FEAT_DECAL_MULTIPLY, FEAT_FOG, FEAT_FORM, FEAT_FORM_AOV, FEAT_GI, FEAT_GI_PIXEL, FEAT_HDR, FEAT_OPAQUE, FEAT_SHADOWS,
     FEAT_SKINNED, FEAT_SSAO, FLASH_STATE_FORMAT as NEUTRAL_FLASH_STATE_FORMAT, FXAA_LUMA_ALPHA,
     HDR_FORMAT as NEUTRAL_HDR_FORMAT, LDR_FORMAT as NEUTRAL_LDR_FORMAT, PUSH_BYTES,
 };
@@ -1047,6 +1047,8 @@ impl Pipelines {
         let layout = self.layout;
         let built = self.variants;
         let form_frame = features & FEAT_FORM != 0;
+        let form_aov = features & FEAT_FORM_AOV != 0;
+        let features = features & !FEAT_FORM_AOV;
         let mut custom_opaque = [None; 4];
         let mut custom_blended_map = [None; 4];
         if !form_frame {
@@ -1105,10 +1107,10 @@ impl Pipelines {
                 }
             }
             opaque[idx] = pipe;
-            hair[idx] = if form_frame {
+            hair[idx] = if form_frame && !form_aov {
                 form_pipe
             } else {
-                get(have, PipelineKey::Hair { format: scene_format, features, skinned: a, textured: b })?
+                get(have, PipelineKey::Hair { format: scene_format, features: features & !FEAT_FORM, skinned: a, textured: b })?
             };
             shadow[idx] = get(have && shadows, PipelineKey::Shadow { skinned: a, masked: b })?;
         }
@@ -1226,15 +1228,21 @@ impl Pipelines {
             keys.extend(terrain_keys(formats, self.ids_counting, want));
         }
         if want.form {
-            for &format in formats.iter().filter(|f| **f == LDR_FORMAT) {
-                for blended in [false, true] {
-                    let variants: &[(bool, bool)] = if blended { &BLENDED_VARIANTS } else { &OPAQUE_VARIANTS };
-                    for &(skinned, textured) in variants.iter().filter(|(s, t)| new(*s, *t)) {
-                        keys.push(PipelineKey::Mesh { format, blended, features: FEAT_FORM, skinned, textured });
+            for &format in formats.iter().filter(|&&f| f == LDR_FORMAT || f == HDR_FORMAT) {
+                let ssao_bits: &[u32] = if format == HDR_FORMAT { &[0, FEAT_SSAO] } else { &[0] };
+                for &ssao in ssao_bits {
+                    for base in [FEAT_FORM, FEAT_FORM | FEAT_SHADOWS] {
+                        let features = base | ssao;
+                        for blended in [false, true] {
+                            let variants: &[(bool, bool)] = if blended { &BLENDED_VARIANTS } else { &OPAQUE_VARIANTS };
+                            for &(skinned, textured) in variants.iter().filter(|(s, t)| new(*s, *t)) {
+                                keys.push(PipelineKey::Mesh { format, blended, features, skinned, textured });
+                            }
+                        }
+                        if want.terrain {
+                            keys.push(PipelineKey::Terrain { format, features });
+                        }
                     }
-                }
-                if want.terrain {
-                    keys.push(PipelineKey::Terrain { format, features: FEAT_FORM });
                 }
             }
         }

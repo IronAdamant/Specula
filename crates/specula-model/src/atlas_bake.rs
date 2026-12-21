@@ -651,4 +651,109 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert!(c.get(2).is_none() && c.get(1).is_some());
     }
+
+    #[test]
+    fn phase9_eye_and_skin_atlases_satisfy_ao_roughness_and_normal_targets() {
+        use crate::homo::caput::{self, HeadLandmarks};
+        use crate::homo::{Homo, SHAPING};
+        use specula_corpus::{Body, Sex};
+
+        // 1. Eye atlas: superior upper-lid AO drop >= 0.30 in ORM.R, glossy cornea (~0.04),
+        //    crisp dark limbal ring, plus caruncle (v=0.89) and wet tear-line meniscus (v=0.97).
+        let eye = bake_eye_atlas([0.30, 0.20, 0.13, 1.0], [0.93, 0.91, 0.88, 1.0], 0.44, 256, 7).expect("eye");
+        let s = eye.size as usize;
+        let sample_mr = |u: f32, v: f32| -> [u8; 4] {
+            let (x, y) = (((u * s as f32) as usize).min(s - 1), ((v * s as f32) as usize).min(s - 1));
+            let o = (y * s + x) * 4;
+            [eye.metallic_roughness[o], eye.metallic_roughness[o + 1], eye.metallic_roughness[o + 2], eye.metallic_roughness[o + 3]]
+        };
+        // Superior visible sclera (`u = 0.25 => sin(TAU*u) = +1`, `v = 0.22`) vs inferior (`u = 0.75`).
+        let sup_ao = f32::from(sample_mr(0.25, 0.22)[0]) / 255.0;
+        let inf_ao = f32::from(sample_mr(0.75, 0.22)[0]) / 255.0;
+        let ao_drop = (inf_ao - sup_ao) / inf_ao.max(1e-4);
+        assert!(ao_drop >= 0.30, "upper_lid_eyeball_ao_drop {ao_drop:.3} < 0.30 (sup={sup_ao:.3} inf={inf_ao:.3})");
+        assert!(eye.metallic_roughness.chunks(4).all(|p| p[2] == 0), "eye is dielectric everywhere");
+        let meniscus_mr = sample_mr(0.50, 0.97);
+        assert!((8..=13).contains(&meniscus_mr[1]), "wet tear meniscus roughness {} not ~0.04", meniscus_mr[1] as f32 / 255.0);
+        let caruncle_mr = sample_mr(0.50, 0.89);
+        assert!((24..=38).contains(&caruncle_mr[1]), "caruncle roughness {} not moist", caruncle_mr[1] as f32 / 255.0);
+
+        // 2. Skin atlas on real homo_head: roughness stays strictly in 0.30..=0.595, forehead & cheek
+        //    roughness std >= 0.018 / >= 0.016, and facial micro-normal gradient energy >= 0.018.
+        let man = Homo::new(&Body::typical(Sex::Male), &SHAPING);
+        let lm = HeadLandmarks::of_default(&man).expect("lm");
+        let head = caput::build(&lm, 1);
+        let lms: Vec<AtlasLandmark> = lm
+            .points
+            .iter()
+            .map(|(n, p)| AtlasLandmark { name: n.clone(), pos: [p[0] as f32, p[1] as f32, p[2] as f32], radius_m: 0.0 })
+            .collect();
+        let mesh = AtlasMesh::of_shape(&head.head, &head.head_tri_uvs);
+        let look = SkinLook { landmarks: &lms, skin_base: [0.76, 0.59, 0.49, 1.0], lip_color: [0.62, 0.40, 0.37, 1.0], style_anime: false };
+        let cfg = AtlasConfig { tier: SurfaceTier::Atlas, size: 512, seed: 11, threads: 4, ..AtlasConfig::default() };
+        let skin = bake_human_skin_atlas(&mesh, &look, &cfg).expect("skin bake");
+        assert!(
+            skin.metallic_roughness
+                .chunks(4)
+                .zip(skin.base_color.chunks(4))
+                .filter(|(_, b)| b[3] == 255)
+                .all(|(m, _)| (66..=153).contains(&m[1])),
+            "all filled skin/oral roughness must stay inside 0.26..=0.60"
+        );
+        // Rasterize once to classify forehead vs cheek texels directly in 3D landmark space.
+        let g = rasterize(&mesh, 512, 4, look.skin_base);
+        assert!(
+            g.iter()
+                .enumerate()
+                .filter(|(_, t)| t.ring == 1 && !t.oral)
+                .all(|(idx, _)| (76..=153).contains(&skin.metallic_roughness[idx * 4 + 1])),
+            "non-oral skin roughness must stay strictly inside 0.30..=0.595"
+        );
+        let glabella_y = lm.pt("head.face.glabella").unwrap()[1] as f32;
+        let stomion_y = lm.pt("head.mouth.stomion").unwrap()[1] as f32;
+        let sellion_z = lm.pt("head.face.sellion").unwrap()[2] as f32;
+        let (mut fh_s, mut fh_q, mut fh_n) = (0.0f64, 0.0f64, 0u32);
+        let (mut ck_s, mut ck_q, mut ck_n) = (0.0f64, 0.0f64, 0u32);
+        let (mut grad_s, mut grad_n) = (0.0f64, 0u32);
+        let nrm = skin.normal.as_ref().expect("normal");
+        for y in 0..512usize {
+            for x in 0..512usize {
+                let idx = y * 512 + x;
+                let t = &g[idx];
+                if t.ring != 1 || t.oral || t.p[2] < sellion_z - 0.06 {
+                    continue;
+                }
+                let r = f64::from(skin.metallic_roughness[idx * 4 + 1]) / 255.0;
+                if t.p[1] > glabella_y + 0.005 && t.p[1] < glabella_y + 0.055 && t.p[0].abs() < 0.055 {
+                    fh_s += r;
+                    fh_q += r * r;
+                    fh_n += 1;
+                } else if t.p[1] > stomion_y && t.p[1] < glabella_y - 0.008 && t.p[0].abs() < 0.060 {
+                    ck_s += r;
+                    ck_q += r * r;
+                    ck_n += 1;
+                }
+                if x + 1 < 512 && y + 1 < 512 && g[idx + 1].ring == 1 && g[idx + 512].ring == 1 {
+                    let dec = |i: usize| {
+                        let o = i * 4;
+                        [f64::from(nrm[o]) / 127.5 - 1.0, f64::from(nrm[o + 1]) / 127.5 - 1.0, f64::from(nrm[o + 2]) / 127.5 - 1.0]
+                    };
+                    let (n0, nx, ny) = (dec(idx), dec(idx + 1), dec(idx + 512));
+                    let d2 = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
+                    grad_s += (d2(nx, n0) + d2(ny, n0)).sqrt();
+                    grad_n += 1;
+                }
+            }
+        }
+        let std_of = |s: f64, q: f64, n: u32| -> f64 {
+            let m = s / f64::from(n.max(1));
+            (q / f64::from(n.max(1)) - m * m).max(0.0).sqrt()
+        };
+        let fh_std = std_of(fh_s, fh_q, fh_n);
+        let ck_std = std_of(ck_s, ck_q, ck_n);
+        let grad_e = grad_s / f64::from(grad_n.max(1));
+        assert!(fh_n > 200 && fh_std >= 0.018, "forehead_roughness_std {fh_std:.4} < 0.018 (n={fh_n})");
+        assert!(ck_n > 200 && ck_std >= 0.016, "cheek_roughness_std {ck_std:.4} < 0.016 (n={ck_n})");
+        assert!(grad_n > 500 && grad_e >= 0.018, "skin_normal_grad_energy {grad_e:.4} < 0.018 (n={grad_n})");
+    }
 }

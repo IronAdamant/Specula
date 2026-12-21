@@ -13,8 +13,9 @@ use specula_core::{dmath, Json};
 use specula_model::math3;
 
 use crate::geom::resolve_socket_world;
+use crate::passes::quad_topology::{build_tri_submesh_ids, detect_quad_diagonals, weld_positions};
+use crate::passes::semantic_optical::{classify_semantic_submesh, SemanticClass};
 
-const WELD_SCALE: f64 = 100_000.0;
 const MAX_SURFACE_SAMPLES: usize = 8_000;
 const MAX_HIGH_STRAIN_POLES: usize = 16;
 
@@ -108,7 +109,10 @@ struct QueryBest { p: [f32; 3], cur: u32, d2: f32, ti: usize, q: [f32; 3], b: [f
 /// Computes an index-invariant surface, loop, and topological-pole diff between `asset_a` and `asset_b`.
 pub fn diff_retopo_surface(asset_a: &AssetIR, pos_a: &[[f32; 3]], asset_b: &AssetIR, pos_b: &[[f32; 3]]) -> RetopoDiffReport {
     let (ta_raw, tb_raw) = (asset_a.geometry.indices.as_chunks::<3>().0, asset_b.geometry.indices.as_chunks::<3>().0);
-    let (ma, mb) = (WeldedMesh::build(pos_a, ta_raw), WeldedMesh::build(pos_b, tb_raw));
+    let (lta, ltb) = (extract_tri_loop_names(asset_a, ta_raw), extract_tri_loop_names(asset_b, tb_raw));
+    let (sa_ok, sb_ok) = (skin_submeshes_aligned(asset_a, ta_raw.len(), &lta), skin_submeshes_aligned(asset_b, tb_raw.len(), &ltb));
+    let use_submesh_skin = sa_ok && sb_ok;
+    let (ma, mb) = (WeldedMesh::build(asset_a, pos_a, ta_raw, &lta, use_submesh_skin), WeldedMesh::build(asset_b, pos_b, tb_raw, &ltb, use_submesh_skin));
     let (la, lb) = (extract_loop_welds(asset_a, ta_raw, &ma), extract_loop_welds(asset_b, tb_raw, &mb));
     let (za, zb) = (collect_high_strain_zones(asset_a), collect_high_strain_zones(asset_b));
     let (poles_hs_a, _) = audit_poles_in_zones(&ma, if za.is_empty() { &zb } else { &za });
@@ -161,59 +165,111 @@ pub fn diff_retopo_surface(asset_a: &AssetIR, pos_a: &[[f32; 3]], asset_b: &Asse
 
 impl WeldedMesh {
     /// Welds coincident vertices on a `1e5` per-metre integer grid in canonical spatial order so
-    /// UV seam splits never create fake poles and raw vertex/triangle packing order is erased.
-    fn build(pos: &[[f32; 3]], raw_tris: &[[u32; 3]]) -> Self {
+    /// UV seam splits never create fake poles, and reconstructs true quad-boundary valence (`!= 4`)
+    /// on organic skin via `quad_topology::detect_quad_diagonals` (matching `topo_flow_audit`).
+    fn build(asset: &AssetIR, pos: &[[f32; 3]], raw_tris: &[[u32; 3]], tri_loop: &[Option<String>], use_submesh_skin: bool) -> Self {
         let (v2w, wpos) = weld_positions(pos);
         let nw = wpos.len();
-        let (mut nacc, mut tris, mut edges) = (vec![[0.0f64; 3]; nw], Vec::with_capacity(raw_tris.len()), Vec::with_capacity(raw_tris.len() * 3));
-        for &t in raw_tris {
+        let org_tri = organic_pole_tri_mask(asset, raw_tris.len(), tri_loop, use_submesh_skin);
+        let tri_sub = if use_submesh_skin { build_tri_submesh_ids(asset, raw_tris.len()) } else { vec![0u32; raw_tris.len()] };
+        let (mut nacc, mut deg, mut tris) = (vec![[0.0f64; 3]; nw], vec![0u32; nw], Vec::with_capacity(raw_tris.len()));
+        let mut org_wtris = Vec::with_capacity(raw_tris.len());
+        for (ti, &t) in raw_tris.iter().enumerate() {
             let (Some(wa), Some(wb), Some(wc)) = (v2w.get(t[0] as usize).copied().flatten(), v2w.get(t[1] as usize).copied().flatten(), v2w.get(t[2] as usize).copied().flatten()) else { continue };
             if wa == wb || wb == wc || wc == wa { continue; }
             let (pa, pb, pc) = (wpos[wa], wpos[wb], wpos[wc]);
             let rn = math3::tri_normal(pa, pb, pc);
             let nl = math3::length(rn);
             if nl <= 1e-14 { continue; }
-            for w in [wa, wb, wc] { for (a, &r) in nacc[w].iter_mut().zip(&rn) { *a += r as f64; } }
-            tris.push(TriRec { v: [wa as u32, wb as u32, wc as u32], nrm: math3::scale(rn, 1.0 / nl), lo: math3::vmin(math3::vmin(pa, pb), pc), hi: math3::vmax(math3::vmax(pa, pb), pc) });
-            for (u, v) in [(wa, wb), (wb, wc), (wc, wa)] { edges.push(if u < v { (u as u32, v as u32) } else { (v as u32, u as u32) }); }
+            let unit_n = math3::scale(rn, 1.0 / nl);
+            for w in [wa, wb, wc] { deg[w] += 1; for (a, &r) in nacc[w].iter_mut().zip(&rn) { *a += r as f64; } }
+            tris.push(TriRec { v: [wa as u32, wb as u32, wc as u32], nrm: unit_n, lo: math3::vmin(math3::vmin(pa, pb), pc), hi: math3::vmax(math3::vmax(pa, pb), pc) });
+            if org_tri[ti] && nl > 1e-12 { org_wtris.push((ti, [wa, wb, wc], unit_n)); }
         }
         let nrm = nacc.into_iter().map(|a| {
             let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
             if l > 1e-18 { [(a[0] / l) as f32, (a[1] / l) as f32, (a[2] / l) as f32] } else { [0.0; 3] }
         }).collect();
-        edges.sort_unstable();
-        let (mut deg, mut border, mut ei) = (vec![0u32; nw], vec![false; nw], 0usize);
-        while ei < edges.len() {
-            let mut ej = ei + 1;
-            while ej < edges.len() && edges[ej] == edges[ei] { ej += 1; }
-            let (u, v) = (edges[ei].0 as usize, edges[ei].1 as usize);
-            deg[u] += 1; deg[v] += 1;
-            if ej - ei == 1 { border[u] = true; border[v] = true; }
-            ei = ej;
+        // Canonicalize reversed triangle streams so stream-paired quad reconstruction is invariant to full reversals.
+        let tc = raw_tris.len();
+        let rev_stream = org_wtris.len() >= 2 && canon_tri_key(org_wtris[0].1) > canon_tri_key(org_wtris[org_wtris.len() - 1].1);
+        let mut tri_groups: Vec<(u32, Option<&str>)> = (0..tc).map(|ti| (tri_sub[ti], tri_loop[ti].as_deref())).collect();
+        if rev_stream {
+            org_wtris.reverse();
+            for rec in &mut org_wtris { rec.0 = (tc - 1) - rec.0; }
+            tri_groups.reverse();
         }
-        let poles = (0..nw).filter(|&w| !border[w] && deg[w] > 0 && deg[w] != 4 && deg[w] != 6).map(|w| (w, deg[w] as usize)).collect();
+        let mut edge_to_wtris = BTreeMap::<(usize, usize), Vec<usize>>::new();
+        for (wti, &(_, [wa, wb, wc], _)) in org_wtris.iter().enumerate() {
+            for (u, v) in [(wa, wb), (wb, wc), (wc, wa)] {
+                edge_to_wtris.entry(if u < v { (u, v) } else { (v, u) }).or_default().push(wti);
+            }
+        }
+        let quad_diags = detect_quad_diagonals(&wpos, &org_wtris, &tri_groups, &edge_to_wtris);
+        let (mut qdeg, mut border) = (vec![0usize; nw], vec![false; nw]);
+        for (&(u, v), inc) in &edge_to_wtris {
+            if inc.len() == 1 { border[u] = true; border[v] = true; }
+            if quad_diags.contains(&(u, v)) { continue; }
+            qdeg[u] += 1; qdeg[v] += 1;
+        }
+        let poles = (0..nw).filter(|&w| !border[w] && qdeg[w] > 0 && qdeg[w] != 4).map(|w| (w, qdeg[w])).collect();
         WeldedMesh { v2w, pos: wpos, nrm, deg, tris, poles }
     }
 }
 
-fn weld_positions(pos: &[[f32; 3]]) -> (Vec<Option<usize>>, Vec<[f32; 3]>) {
-    let mut keyed: Vec<([i64; 3], [f32; 3], usize)> = pos.iter().enumerate().filter(|(_, p)| p.iter().all(|v| v.is_finite()))
-        .map(|(vi, &p)| ([0, 1, 2].map(|k| dmath::round_f64(p[k] as f64 * WELD_SCALE) as i64), p, vi)).collect();
-    keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1[0].total_cmp(&b.1[0])).then_with(|| a.1[1].total_cmp(&b.1[1])).then_with(|| a.1[2].total_cmp(&b.1[2])));
-    let (mut v2w, mut wpos, mut i) = (vec![None; pos.len()], Vec::new(), 0usize);
-    while i < keyed.len() {
-        let mut j = i + 1;
-        while j < keyed.len() && keyed[j].0 == keyed[i].0 { j += 1; }
-        let wid = wpos.len();
-        wpos.push(if j == i + 1 { keyed[i].1 } else {
-            let s = keyed[i..j].iter().fold([0.0f64; 3], |acc, it| [acc[0] + it.1[0] as f64, acc[1] + it.1[1] as f64, acc[2] + it.1[2] as f64]);
-            let inv = 1.0 / (j - i) as f64;
-            [(s[0] * inv) as f32, (s[1] * inv) as f32, (s[2] * inv) as f32]
-        });
-        for it in &keyed[i..j] { v2w[it.2] = Some(wid); }
-        i = j;
+#[inline]
+fn canon_tri_key(mut t: [usize; 3]) -> [usize; 3] { t.sort_unstable(); t }
+
+fn extract_tri_loop_names(asset: &AssetIR, tris: &[[u32; 3]]) -> Vec<Option<String>> {
+    let mut out = vec![None; tris.len()];
+    let Some(prov) = &asset.provenance else { return out };
+    let mut entries: Vec<_> = prov.entries.iter().filter_map(|e| match &e.handle {
+        HandleKind::DrivenBy(s) => s.strip_prefix("loop::").map(|n| (n, e.triangle_ranges.as_slice(), e.vertex_ranges.as_slice(), e.triangle_count)),
+        _ => None,
+    }).collect();
+    entries.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| a.0.cmp(b.0)));
+    for (name, tr, vr, _) in entries {
+        if !tr.is_empty() {
+            for &(s, e) in tr { for slot in &mut out[(s as usize).min(tris.len())..(e as usize).min(tris.len())] { *slot = Some(name.to_owned()); } }
+        } else if !vr.is_empty() {
+            for (ti, &t) in tris.iter().enumerate() { if t.iter().filter(|&&v| vr.iter().any(|&(s, e)| v >= s && v < e)).count() >= 2 { out[ti] = Some(name.to_owned()); } }
+        }
     }
-    (v2w, wpos)
+    out
+}
+
+fn skin_submeshes_aligned(asset: &AssetIR, tri_count: usize, tri_loop: &[Option<String>]) -> bool {
+    if asset.geometry.submeshes.is_empty() { return false; }
+    let (mut skin_n, mut loop_n, mut both_n) = (0usize, 0usize, 0usize);
+    let mut skin = vec![false; tri_count];
+    for sm in &asset.geometry.submeshes {
+        let mat = asset.materials.get(sm.material_index).map_or("", |m| m.name.as_str());
+        if classify_semantic_submesh(&sm.name, mat) == SemanticClass::Skin {
+            let (s, e) = (((sm.first_index as usize) / 3).min(tri_count), (((sm.first_index as usize) + (sm.index_count as usize)) / 3).min(tri_count));
+            for slot in &mut skin[s..e] { *slot = true; }
+        }
+    }
+    for ti in 0..tri_count {
+        if skin[ti] { skin_n += 1; }
+        if tri_loop[ti].is_some() { loop_n += 1; if skin[ti] { both_n += 1; } }
+    }
+    skin_n > 0 && (loop_n == 0 || both_n * 10 >= loop_n * 9)
+}
+
+fn organic_pole_tri_mask(asset: &AssetIR, tri_count: usize, tri_loop: &[Option<String>], use_submesh_skin: bool) -> Vec<bool> {
+    if use_submesh_skin {
+        let mut mask = vec![false; tri_count];
+        for sm in &asset.geometry.submeshes {
+            let mat = asset.materials.get(sm.material_index).map_or("", |m| m.name.as_str());
+            if classify_semantic_submesh(&sm.name, mat) == SemanticClass::Skin {
+                let (s, e) = (((sm.first_index as usize) / 3).min(tri_count), (((sm.first_index as usize) + (sm.index_count as usize)) / 3).min(tri_count));
+                for slot in &mut mask[s..e] { *slot = true; }
+            }
+        }
+        return mask;
+    }
+    if tri_loop.iter().any(Option::is_some) { return tri_loop.iter().map(Option::is_some).collect(); }
+    vec![true; tri_count]
 }
 
 impl QueryBest {
@@ -393,7 +449,7 @@ fn audit_poles_in_zones(mesh: &WeldedMesh, zones: &[(String, [f32; 3], f32)]) ->
         Some((d, PoleZoneFinding { xyz_mm: math3::scale(p, 1000.0), valence, near_landmark: lm.to_owned(), in_high_strain_zone: true }))
     }).collect();
     let total = hits.len();
-    hits.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.valence.abs_diff(6).cmp(&a.1.valence.abs_diff(6))).then_with(|| a.1.near_landmark.cmp(&b.1.near_landmark)));
+    hits.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.valence.abs_diff(4).cmp(&a.1.valence.abs_diff(4))).then_with(|| a.1.near_landmark.cmp(&b.1.near_landmark)));
     hits.truncate(MAX_HIGH_STRAIN_POLES);
     (total, hits.into_iter().map(|(_, f)| f).collect())
 }

@@ -32,6 +32,8 @@ pub struct Device {
     pub memory_budget: bool,
     /// `fragmentStoresAndAtomics` is enabled (sight's ID buffer counts blended draws with it).
     pub fragment_atomics: bool,
+    /// Selected queue family supports compute dispatches (`VK_QUEUE_COMPUTE_BIT`).
+    pub compute_supported: bool,
     memory: VkPhysicalDeviceMemoryProperties,
     /// Bytes allocated per [`MemoryKind`], and the live allocation count.
     allocated: Cell<[u64; MemoryKind::ALL.len()]>,
@@ -135,8 +137,10 @@ impl Device {
                 return Err(GpuError::new(format!("Vulkan device is missing command {name}")));
             }
         };
-        let timestamp_valid_bits =
-            instance.queue_families(physical).get(queue_family as usize).map_or(0, |f| f.timestamp_valid_bits);
+        let q_families = instance.queue_families(physical);
+        let qf = q_families.get(queue_family as usize);
+        let timestamp_valid_bits = qf.map_or(0, |f| f.timestamp_valid_bits);
+        let compute_supported = qf.is_some_and(|f| f.queue_flags & VK_QUEUE_COMPUTE_BIT != 0);
         let heap_alloc = RawAllocator { device: handle, allocate: fns.allocate_memory, free: fns.free_memory, map: fns.map_memory };
         let mut device = Device {
             physical,
@@ -150,6 +154,7 @@ impl Device {
             max_anisotropy: if anisotropy { instance.properties(physical).limits.max_sampler_anisotropy().max(1.0) } else { 1.0 },
             memory_budget,
             fragment_atomics,
+            compute_supported,
             memory: instance.memory_properties(physical),
             allocated: Cell::new([0; MemoryKind::ALL.len()]),
             allocations: Cell::new(0),

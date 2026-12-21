@@ -7,19 +7,27 @@
 //! `World` mutation, `world_hash` drift, or replay drift.
 
 pub mod au;
+pub mod blendshape;
 pub mod presets;
+pub mod viseme;
 
 use std::collections::BTreeMap;
 
 use specula_core::Json;
 
 pub use au::{solve_morph_weights, solve_wrinkle_weights, Au, AuState, BoneDelta, FaceBones, RigTier, SideMask};
+pub use blendshape::{
+    solve_blendshape_weights, solve_wrinkle_weights_lr, solve_wrinkle_zones_lr, BlendshapeWeights,
+    CorrectiveFactor, CorrectiveRule, WrinkleWeightsLr, ATOMIC_SHAPES, ATOMIC_SHAPE_COUNT,
+    CORRECTIVE_SHAPES, CORRECTIVE_SHAPE_COUNT, FACIAL_ATOMIC_COUNT, HAND_PSD_COUNT,
+};
 pub use presets::{
     apply_micro_life, apply_speech_visemes, apply_veracity_modifiers, blink_rate_per_min,
     default_concealed_emotion, default_onset_s, hash_u01, kwon_blink_pulse, preset_au,
     temperament_gains, Temperament, Veracity, ALL_PRESETS, BASIC_PRESETS, BLINK_CLOSE_S,
     BLINK_HOLD_S, BLINK_OPEN_S, BLINK_TOTAL_S, COMPOUND_PRESETS,
 };
+pub use viseme::{blend_viseme_sequence, viseme_to_au, viseme_to_blendshapes, Viseme};
 
 use crate::error::{err, num, vecn, AnimError, AnimErrorCode, Obj};
 use crate::math::{cos_turns, smoothstep};
@@ -506,5 +514,41 @@ impl FacialController {
         let mut deltas = Vec::with_capacity(20);
         fb.solve(&au, blended_jaw, &mut deltas);
         FaceBones::apply_to_pose(&deltas, pose);
+    }
+
+    /// Hybrid arc-bone + blendshape runtime evaluation: applies only rigid & non-skin interior
+    /// bone deltas ([`FaceBones::solve_hybrid`]) onto `pose` and returns the solved [`AuState`]
+    /// for driving `BlendshapeLibrary` (`solve_blendshape_weights`) and split L/R dynamic wrinkles
+    /// (`solve_wrinkle_weights_lr`) with zero soft-tissue double-displacement.
+    pub fn evaluate_hybrid(&self, skel: &Skeleton, time_s: f64, lip_flap: f32, pose: &mut Pose) -> AuState {
+        let au = self.evaluate_au(time_s, lip_flap);
+        let fb = FaceBones::of(skel);
+        let blended_jaw = if let Some(ref prev) = self.previous {
+            if self.transition_dur_s > 1e-4 && time_s >= self.transition_start_s {
+                let u = ((time_s - self.transition_start_s) as f32 / self.transition_dur_s).clamp(0.0, 1.0);
+                if u < 1.0 {
+                    let w = smoothstep(u);
+                    match (
+                        prev.jaw_deg.filter(|x| x.is_finite()),
+                        self.current.jaw_deg.filter(|x| x.is_finite()),
+                    ) {
+                        (Some(a), Some(b)) => Some(a + (b - a) * w),
+                        (Some(a), None) => Some(a * (1.0 - w)),
+                        (None, Some(b)) => Some(b * w),
+                        (None, None) => None,
+                    }
+                } else {
+                    self.current.jaw_deg.filter(|x| x.is_finite())
+                }
+            } else {
+                self.current.jaw_deg.filter(|x| x.is_finite())
+            }
+        } else {
+            self.current.jaw_deg.filter(|x| x.is_finite())
+        };
+        let mut deltas = Vec::with_capacity(8);
+        fb.solve_hybrid(&au, blended_jaw, &mut deltas);
+        FaceBones::apply_to_pose(&deltas, pose);
+        au
     }
 }
