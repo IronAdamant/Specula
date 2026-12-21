@@ -112,11 +112,11 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
     if top_up > 1e-4 && y >= y_sh - 0.055 * s && y <= y_neck + 0.085 * s {
         let trap_y = smoothstep_f64(y_sh - 0.055 * s, y_sh + 0.020 * s, y)
             * (1.0 - smoothstep_f64(y_neck + 0.035 * s, y_neck + 0.085 * s, y));
-        let trap_x = smoothstep_f64(0.026 * s, 0.058 * s, x)
-            * (1.0 - smoothstep_f64(half_sh * 0.56, half_sh * 0.96, x));
-        let trap_t = ((x - 0.038 * s) / (half_sh * 0.84).max(0.06 * s)).clamp(0.0, 1.0);
-        let trap_rise = (1.0 - trap_t) * (1.0 - 0.28 * trap_t);
-        d += 0.0155 * s * trap_x * trap_y * trap_rise * top_up;
+        let trap_x = smoothstep_f64(0.024 * s, 0.056 * s, x)
+            * (1.0 - smoothstep_f64(half_sh * 0.60, half_sh * 0.98, x));
+        let trap_t = ((x - 0.036 * s) / (half_sh * 0.86).max(0.06 * s)).clamp(0.0, 1.0);
+        let trap_rise = (1.0 - trap_t) * (1.0 - 0.24 * trap_t);
+        d += 0.0205 * s * trap_x * trap_y * trap_rise * top_up;
     }
 
     // ---- ANTERIOR TORSO (Sheet 03) ----
@@ -229,11 +229,16 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
             lat += 0.0028 * s * (s1 + s2 + 0.85 * s3) * ser_env;
         }
         // Athletic narrow waist pinch between lower costal arch and iliac crest (`waist_min`),
-        // transitioning smoothly into the rolled external oblique shelf above the iliac crest.
+        // transitioning smoothly into the rolled external oblique shelf above the iliac crest, plus
+        // lateral latissimus dorsi flare visible below the posterior axillary fold (V-taper).
         let waist_pinch_y = y_waist + 0.028 * s;
         lat -= 0.0072 * s * gauss(y, waist_pinch_y, 0.042 * s) * smoothstep_f64(0.09 * s, 0.13 * s, x);
         lat += 0.0046 * s * gauss(y, y_pelv + 0.055 * s, 0.024 * s)
             * smoothstep_f64(-0.15, 0.55, nz + 0.30);
+        let lat_side_env = smoothstep_f64(y_waist + 0.03 * s, y_chest - 0.03 * s, y)
+            * (1.0 - smoothstep_f64(y_chest - 0.01 * s, y_chest + 0.05 * s, y))
+            * smoothstep_f64(-0.20, 0.45, -nz + 0.20);
+        lat += 0.0042 * s * lat_side_env * smoothstep_f64(0.11 * s, 0.15 * s, x);
         d += lat * side;
     }
 
@@ -244,25 +249,25 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
         // C7-L5 spinal furrow (deep crisp dorsal midline channel) + twin erector spinae columns.
         let spine_env = smoothstep_f64(y_pelv - 0.01 * s, y_pelv + 0.05 * s, y)
             * (1.0 - smoothstep_f64(y_neck - 0.03 * s, y_neck + 0.01 * s, y));
-        post -= 0.0072 * s * gauss(x, 0.0, 0.016 * s) * spine_env;
+        post -= 0.0076 * s * gauss(x, 0.0, 0.016 * s) * spine_env;
         let erector_env = smoothstep_f64(y_pelv + 0.01 * s, y_pelv + 0.07 * s, y)
             * (1.0 - smoothstep_f64(y_chest - 0.02 * s, y_chest + 0.05 * s, y));
-        post += 0.0050 * s * gauss(x, 0.038 * s, 0.022 * s) * erector_env;
+        post += 0.0056 * s * gauss(x, 0.038 * s, 0.022 * s) * erector_env;
 
         // Upper trapezius shelf (neck base -> acromion) blending organically into mid-back & scapulae.
         let trap_t = ((x - 0.018 * s) / (half_sh * 0.90).max(0.06 * s)).clamp(0.0, 1.0);
-        let trap_y = (y_neck - 0.008 * s) - trap_t * (y_neck - y_sh + 0.010 * s);
-        post += 0.0068 * s * gauss(y, trap_y, 0.052 * s)
+        let trap_y = (y_neck - 0.006 * s) - trap_t * (y_neck - y_sh + 0.010 * s);
+        post += 0.0090 * s * gauss(y, trap_y, 0.052 * s)
             * smoothstep_f64(0.008 * s, 0.034 * s, x)
             * (1.0 - smoothstep_f64(half_sh * 0.74, half_sh * 1.00, x));
 
         // Scapular spine & infraspinatus plane (smooth anatomical contour, no sharp medial trench).
-        post += 0.0044 * s * gauss2(x, y, 0.095 * s, y_chest + 0.045 * s, 0.044 * s, 0.050 * s);
-        post -= 0.0014 * s * gauss2(x, y, 0.052 * s, y_chest + 0.035 * s, 0.024 * s, 0.046 * s);
+        post += 0.0050 * s * gauss2(x, y, 0.095 * s, y_chest + 0.045 * s, 0.044 * s, 0.050 * s);
+        post -= 0.0018 * s * gauss2(x, y, 0.052 * s, y_chest + 0.035 * s, 0.024 * s, 0.046 * s);
 
         // Latissimus dorsi V-taper flare (Sheet 03: lat breadth 31 cm, posterior axillary fold).
-        let lat_x = 0.115 * s + 0.045 * s * smoothstep_f64(y_waist, y_chest + 0.02 * s, y);
-        post += 0.0072 * s * gauss2(x, y, lat_x, y_chest - 0.045 * s, 0.044 * s, 0.080 * s);
+        let lat_x = 0.115 * s + 0.048 * s * smoothstep_f64(y_waist, y_chest + 0.02 * s, y);
+        post += 0.0096 * s * gauss2(x, y, lat_x, y_chest - 0.045 * s, 0.046 * s, 0.082 * s);
 
         // Rounded athletic glutes (gluteus maximus dome + upper medius shelf), crisp intergluteal
         // cleft, lateral trochanteric dimple, and distinct subgluteal fold above the hamstring (Fix 4).
@@ -292,25 +297,26 @@ fn deltoid_cap_relief(p: D3, ua: &LimbFrame, s: f64) -> f64 {
     }
     // Three distinct deltoid heads converging toward the deltoid tuberosity at `tu ≈ 0.46`
     // (~50% of acromion-radiale):
-    // 1. Lateral (acromial) head: bold outer dome (`su > 0.25`, centered on `fu = 0`).
-    let lat_env = smoothstep_f64(0.18, 0.72, su) * gauss(fu, 0.0, 0.56);
-    let lat_head = 0.0108 * s * gauss(tu, 0.16, 0.155) * lat_env;
+    // 1. Lateral (acromial) head: taut outer plane (`su > 0.25`, centered on `fu = 0`), tuned so
+    //    bideltoid sits cleanly inside 520 +/- 20 mm instead of looking puffy at the outer cap.
+    let lat_env = smoothstep_f64(0.18, 0.72, su) * gauss(fu, 0.0, 0.54);
+    let lat_head = 0.0086 * s * gauss(tu, 0.16, 0.155) * lat_env;
     // 2. Anterior (clavicular) head: front-outer fan (`fu > 0.15`, `su > -0.25`).
     let ant_env = smoothstep_f64(0.18, 0.78, fu) * smoothstep_f64(-0.35, 0.35, su);
-    let ant_head = 0.0105 * s * gauss(tu, 0.19, 0.145) * ant_env;
+    let ant_head = 0.0108 * s * gauss(tu, 0.19, 0.145) * ant_env;
     // 3. Posterior (spinal) head: back-outer fan (`fu < -0.15`, `su > -0.25`).
     let post_env = smoothstep_f64(0.18, 0.78, -fu) * smoothstep_f64(-0.35, 0.35, su);
-    let post_head = 0.0100 * s * gauss(tu, 0.18, 0.145) * post_env;
+    let post_head = 0.0104 * s * gauss(tu, 0.18, 0.145) * post_env;
 
-    // Shallow anatomical inter-head grooves separating anterior/lateral and lateral/posterior heads
-    // (clearly readable on neutral grey clay without looking cartoonish).
-    let groove_env = gauss(tu, 0.18, 0.115) * smoothstep_f64(0.10, 0.55, su);
-    let ant_lat_sep = -0.0024 * s * groove_env * gauss(fu, 0.62, 0.14);
-    let post_lat_sep = -0.0024 * s * groove_env * gauss(fu, -0.64, 0.14);
+    // Distinct anatomical inter-head planes/grooves separating anterior/lateral and lateral/posterior
+    // heads so the deltoid reads as 3 sculpted muscle planes rather than a smooth sphere on clay.
+    let groove_env = gauss(tu, 0.18, 0.120) * smoothstep_f64(0.08, 0.52, su);
+    let ant_lat_sep = -0.0038 * s * groove_env * gauss(fu, 0.60, 0.14);
+    let post_lat_sep = -0.0038 * s * groove_env * gauss(fu, -0.62, 0.14);
 
     // Crisp deltoid insertion V-step (~50% acromion->radiale, `tu ≈ 0.46`) narrowing cleanly onto
     // the lateral humerus shaft between biceps and triceps (`shoulder_cap_over_upper_arm > 1.15`).
-    let delt_v = -0.0052 * s * gauss(tu, 0.46, 0.072) * smoothstep_f64(-0.15, 0.55, su);
+    let delt_v = -0.0064 * s * gauss(tu, 0.46, 0.072) * smoothstep_f64(-0.15, 0.55, su);
 
     lat_head + ant_head + post_head + ant_lat_sep + post_lat_sep + delt_v
 }
@@ -324,18 +330,18 @@ fn arm_relief(p: D3, ua: &LimbFrame, fa: &LimbFrame, s: f64) -> f64 {
     if (-0.12..=1.08).contains(&tu) {
         // Lean athletic biceps brachii + brachialis lateral wedge below the deltoid insertion.
         let bic_dir = smoothstep_f64(0.12, 0.72, fu);
-        let bic = 0.0044 * s * gauss(tu, 0.60, 0.16) * bic_dir;
-        let brachialis = 0.0022 * s * gauss(tu, 0.74, 0.11) * smoothstep_f64(0.20, 0.85, su) * smoothstep_f64(-0.25, 0.45, fu);
-        let bic_sulc = -0.0024 * s * gauss(tu, 0.60, 0.17) * gauss(fu, 0.10, 0.24) * smoothstep_f64(-0.2, 0.6, su.abs());
+        let bic = 0.0052 * s * gauss(tu, 0.60, 0.16) * bic_dir;
+        let brachialis = 0.0026 * s * gauss(tu, 0.74, 0.11) * smoothstep_f64(0.20, 0.85, su) * smoothstep_f64(-0.25, 0.45, fu);
+        let bic_sulc = -0.0034 * s * gauss(tu, 0.60, 0.17) * gauss(fu, 0.10, 0.24) * smoothstep_f64(-0.2, 0.6, su.abs());
 
         // Triceps brachii lateral & long head horseshoe tapering into the distal triceps tendon
         // above the sculpted olecranon elbow tip.
         let tri_dir = smoothstep_f64(0.15, 0.75, -fu);
-        let tri = 0.0042 * s * gauss(tu, 0.52, 0.15) * tri_dir;
-        let tri_tendon = -0.0028 * s * gauss(tu, 0.82, 0.09) * tri_dir;
-        let olecranon = 0.0032 * s * gauss(tu, 0.99, 0.055) * smoothstep_f64(0.45, 0.90, -fu);
+        let tri = 0.0050 * s * gauss(tu, 0.52, 0.15) * tri_dir;
+        let tri_tendon = -0.0030 * s * gauss(tu, 0.82, 0.09) * tri_dir;
+        let olecranon = 0.0034 * s * gauss(tu, 0.99, 0.055) * smoothstep_f64(0.45, 0.90, -fu);
         // Cubital fossa (anterior elbow crease hollow, 7.8 cm width).
-        let cubital = -0.0026 * s * gauss(tu, 0.96, 0.060) * smoothstep_f64(0.45, 0.90, fu);
+        let cubital = -0.0028 * s * gauss(tu, 0.96, 0.060) * smoothstep_f64(0.45, 0.90, fu);
 
         d += bic + brachialis + bic_sulc + tri + tri_tendon + olecranon + cubital;
     }
@@ -344,9 +350,9 @@ fn arm_relief(p: D3, ua: &LimbFrame, fa: &LimbFrame, s: f64) -> f64 {
     // humerus into radial forearm + flexor/extensor bellies tapering to lean 5.8 cm wrist.
     let (tf, ff, sf, _) = fa.project(p);
     if (-0.08..=0.95).contains(&tf) {
-        let brachio = 0.0046 * s * gauss(tf, 0.22, 0.17) * smoothstep_f64(-0.05, 0.68, ff * 0.65 + sf * 0.75);
-        let ext = 0.0030 * s * gauss(tf, 0.28, 0.16) * smoothstep_f64(0.15, 0.78, -ff) * smoothstep_f64(-0.10, 0.65, sf);
-        let flex = 0.0032 * s * gauss(tf, 0.30, 0.17) * smoothstep_f64(0.05, 0.70, -sf);
+        let brachio = 0.0056 * s * gauss(tf, 0.22, 0.17) * smoothstep_f64(-0.05, 0.68, ff * 0.65 + sf * 0.75);
+        let ext = 0.0034 * s * gauss(tf, 0.28, 0.16) * smoothstep_f64(0.15, 0.78, -ff) * smoothstep_f64(-0.10, 0.65, sf);
+        let flex = 0.0036 * s * gauss(tf, 0.30, 0.17) * smoothstep_f64(0.05, 0.70, -sf);
         let wrist_taper = -0.0028 * s * smoothstep_f64(0.66, 0.92, tf);
         d += brachio + ext + flex + wrist_taper;
     }
@@ -362,18 +368,18 @@ fn leg_relief(p: D3, th: &LimbFrame, sh: &LimbFrame, s: f64) -> f64 {
     let (tt, ft, lt, _) = th.project(p);
     if (0.04..=1.10).contains(&tt) {
         // Rectus femoris (anterior ridge).
-        let rf = 0.0054 * s * gauss(tt, 0.48, 0.21) * smoothstep_f64(0.35, 0.88, ft);
+        let rf = 0.0068 * s * gauss(tt, 0.48, 0.21) * smoothstep_f64(0.35, 0.88, ft);
         // Vastus lateralis (sweeping outer thigh) + IT-band lateral furrow.
-        let vl = 0.0060 * s * gauss(tt, 0.46, 0.20) * smoothstep_f64(0.25, 0.82, lt) * smoothstep_f64(-0.35, 0.35, ft);
-        let itb = -0.0035 * s * gauss(tt, 0.55, 0.22) * gauss(ft, -0.15, 0.24) * smoothstep_f64(0.45, 0.92, lt);
+        let vl = 0.0074 * s * gauss(tt, 0.46, 0.20) * smoothstep_f64(0.25, 0.82, lt) * smoothstep_f64(-0.35, 0.35, ft);
+        let itb = -0.0040 * s * gauss(tt, 0.55, 0.22) * gauss(ft, -0.15, 0.24) * smoothstep_f64(0.45, 0.92, lt);
         // Vastus medialis teardrop (just above inner knee — hallmark of athletic leg).
-        let vm = 0.0060 * s * gauss(tt, 0.77, 0.11) * smoothstep_f64(0.20, 0.80, -lt) * smoothstep_f64(0.05, 0.65, ft);
+        let vm = 0.0076 * s * gauss(tt, 0.77, 0.11) * smoothstep_f64(0.20, 0.80, -lt) * smoothstep_f64(0.05, 0.65, ft);
         // Posterior hamstring cleft.
-        let ham = -0.0042 * s * gauss(tt, 0.56, 0.22) * gauss(lt, 0.0, 0.28) * smoothstep_f64(0.45, 0.90, -ft);
+        let ham = -0.0046 * s * gauss(tt, 0.56, 0.22) * gauss(lt, 0.0, 0.28) * smoothstep_f64(0.45, 0.90, -ft);
         // Patella cap & peripatellar hollows + popliteal fossa behind knee.
-        let pat = 0.0038 * s * gauss(tt, 0.98, 0.065) * smoothstep_f64(0.65, 0.95, ft);
-        let pat_hol = -0.0034 * s * gauss(tt, 0.98, 0.075) * gauss(ft, 0.45, 0.26) * smoothstep_f64(0.35, 0.85, lt.abs());
-        let pop = -0.0048 * s * gauss(tt, 0.99, 0.075) * smoothstep_f64(0.55, 0.92, -ft);
+        let pat = 0.0042 * s * gauss(tt, 0.98, 0.065) * smoothstep_f64(0.65, 0.95, ft);
+        let pat_hol = -0.0038 * s * gauss(tt, 0.98, 0.075) * gauss(ft, 0.45, 0.26) * smoothstep_f64(0.35, 0.85, lt.abs());
+        let pop = -0.0052 * s * gauss(tt, 0.99, 0.075) * smoothstep_f64(0.55, 0.92, -ft);
         d += rf + vl + itb + vm + ham + pat + pat_hol + pop;
     }
 
@@ -381,12 +387,12 @@ fn leg_relief(p: D3, th: &LimbFrame, sh: &LimbFrame, s: f64) -> f64 {
     let (ts, fs, ls, _) = sh.project(p);
     if (-0.06..=0.98).contains(&ts) {
         // Tibialis anterior lateral-anterior ridge.
-        let tib = 0.0040 * s * gauss(ts, 0.36, 0.20) * smoothstep_f64(0.25, 0.82, fs) * smoothstep_f64(0.10, 0.75, ls);
+        let tib = 0.0046 * s * gauss(ts, 0.36, 0.20) * smoothstep_f64(0.25, 0.82, fs) * smoothstep_f64(0.10, 0.75, ls);
         // Twin gastrocnemius heads (Sheet 05: max calf 38.5 cm, medial lower than lateral) + central cleft.
         let back_s = smoothstep_f64(0.25, 0.82, -fs);
-        let g_med = 0.0070 * s * gauss(ts, 0.35, 0.12) * smoothstep_f64(0.10, 0.70, -ls) * back_s;
-        let g_lat = 0.0066 * s * gauss(ts, 0.28, 0.11) * smoothstep_f64(0.10, 0.70, ls) * back_s;
-        let g_cleft = -0.0034 * s * gauss(ts, 0.30, 0.11) * gauss(ls, 0.0, 0.24) * back_s;
+        let g_med = 0.0086 * s * gauss(ts, 0.35, 0.12) * smoothstep_f64(0.10, 0.70, -ls) * back_s;
+        let g_lat = 0.0082 * s * gauss(ts, 0.28, 0.11) * smoothstep_f64(0.10, 0.70, ls) * back_s;
+        let g_cleft = -0.0044 * s * gauss(ts, 0.30, 0.11) * gauss(ls, 0.0, 0.24) * back_s;
         // Narrow sculpted 1.6 cm Achilles tendon flanked by deep retro-malleolar hollows.
         let ach_env = smoothstep_f64(0.54, 0.68, ts) * (1.0 - smoothstep_f64(0.92, 0.99, ts));
         let ach_cord = 0.0032 * s * gauss(ls, 0.0, 0.24) * smoothstep_f64(0.65, 0.95, -fs) * ach_env;

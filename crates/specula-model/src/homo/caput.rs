@@ -1225,52 +1225,84 @@ pub(crate) fn build_teeth(
         s.tris.push([a, c, d]);
     };
 
-    // Builds one watertight horseshoe dental arch prism between `[y_lo, y_hi]` with sculpted
-    // anterior tooth-crown relief, interdental embrasure shading, and natural gingival gradient.
+    // Builds one watertight horseshoe dental arch prism between `[y_lo, y_hi]` with Sheet 17
+    // individual anterior tooth crowns (8.5 mm central incisors, shorter 6.5 mm lateral incisors,
+    // pointed 7.5 mm canines, crisp interdental V-embrasures & gingival papillae shading).
     let mut push_arch = |rx: f64, rz: f64, z_front: f64, y_lo: f64, y_hi: f64, upper: bool, bone: u8| {
-        let segs = 40usize;
+        let segs = 64usize;
         let base = shape.positions.len() as u32;
         // Natural warm bone-ivory human dentition (non-bleached ancient enamel) with grounded gingiva.
-        let enamel: Rgba = [0.85, 0.81, 0.73, 1.0];
-        let gum: Rgba = [0.56, 0.27, 0.27, 1.0];
-        // Visible anterior tooth count across the 135° arch: ~10 upper / ~12 lower crowns.
-        let tooth_cycles = if upper { 5.0 } else { 6.0 };
+        let enamel: Rgba = [0.87, 0.82, 0.74, 1.0];
+        let gum: Rgba = [0.54, 0.25, 0.26, 1.0];
+        // True anatomical human tooth widths across ±68° anterior horseshoe (rx ≈ 23.4 mm):
+        // Upper: 8.6 mm central incisor (0..0.31), 6.6 mm lateral incisor (0.31..0.55),
+        //        7.4 mm canine (0.55..0.78), 1st premolar (0.78..1.00).
+        // Lower: 5.4 mm central incisor (0..0.21), 5.9 mm lateral incisor (0.21..0.44),
+        //        6.8 mm canine (0.44..0.70), 1st premolar (0.70..1.00).
+        let bounds_up: [f64; 5] = [0.0, 0.31, 0.55, 0.78, 1.0];
+        let bounds_lo: [f64; 5] = [0.0, 0.21, 0.44, 0.70, 1.0];
+        let bounds = if upper { &bounds_up } else { &bounds_lo };
         for i in 0..=segs {
             let u = i as f64 / segs as f64; // 0 (right -X) -> 1 (left +X)
             let t = u * 2.0 - 1.0; // -1 .. +1
             let theta = t * 1.18; // ~135° horseshoe
             let (st, ct) = dmath::sin_cos_f64(theta);
-            let at = t.abs();
-            // Natural labial crown convexity + subtle organic interdental embrasures (no picket-fence stripes).
-            let (sg, _) = dmath::sin_cos_f64(t * tooth_cycles * std::f64::consts::PI);
-            let crown_bulge = 1.0 - sg * sg; // 1 at tooth center, 0 at embrasure
-            let ant_mask = (1.0 - ((at - 0.65) / 0.35).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-            let labial_relief = (0.00050 * (crown_bulge - 0.38)) * fs * ant_mask;
+            let at = t.abs().clamp(0.0, 1.0);
+            // Locate tooth index `ti` and local crown fraction `f ∈ [0, 1]` within that tooth.
+            let mut ti = 0usize;
+            while ti + 1 < bounds.len() - 1 && at >= bounds[ti + 1] {
+                ti += 1;
+            }
+            let b0 = bounds[ti];
+            let b1 = bounds[ti + 1];
+            let f = ((at - b0) / (b1 - b0).max(1e-6)).clamp(0.0, 1.0);
+            // Smooth parabolic crown dome (1.0 at tooth center, 0.0 right at interdental contact).
+            let crown_bulge = 4.0 * f * (1.0 - f);
+            let e1 = 1.0 - crown_bulge;
+            let e2 = e1 * e1;
+            let embrasure_notch_raw = e2 * e1;
+            let ant_mask = (1.0 - ((at - 0.68) / 0.32).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            // Canines carry slightly stronger labial canine-eminence convexity.
+            let canine_boost = if ti == 2 { 1.30 } else { 1.0 };
+            let labial_relief = (0.00072 * (crown_bulge - 0.35) * canine_boost) * fs * ant_mask;
             let x_out = rx * st + st * labial_relief;
             let z_out = z_front - rz * (1.0 - ct) + ct * labial_relief;
             let nx = st;
             let nz = ct;
             let x_in = x_out - nx * thick;
             let z_in = z_out - nz * thick;
-            let embrasure_notch = (1.0 - crown_bulge) * 0.00022 * fs * ant_mask;
+            // Crisp Sheet 17 incisal silhouette: flat central incisors, shorter lateral incisors,
+            // pointed canine cusps, and V-shaped interdental embrasures between every crown!
+            let embrasure_notch = embrasure_notch_raw * 0.00068 * fs * ant_mask;
             let edge_delta = if upper {
-                let lat_recess = dmath::exp_f64(-((at - 0.22) / 0.08) * ((at - 0.22) / 0.08)) * 0.00046 * fs;
-                let canine_tip = dmath::exp_f64(-((at - 0.38) / 0.06) * ((at - 0.38) / 0.06)) * 0.00032 * fs;
-                lat_recess - canine_tip + embrasure_notch
+                let crown_step = match ti {
+                    0 => 0.0, // broad central incisor
+                    1 => 0.00072 * fs * crown_bulge, // lateral incisor sits ~0.7 mm shorter
+                    2 => -0.00055 * fs * crown_bulge * crown_bulge, // pointed canine cusp
+                    _ => 0.00035 * fs,
+                };
+                crown_step + embrasure_notch
             } else {
-                embrasure_notch * 0.72
+                let crown_step = match ti {
+                    2 => -0.00040 * fs * crown_bulge * crown_bulge, // lower canine cusp
+                    _ => 0.0,
+                };
+                crown_step + embrasure_notch * 0.78
             };
             let y_lo_i = if upper { y_lo + edge_delta } else { y_lo };
             let y_hi_i = if upper { y_hi } else { y_hi - edge_delta };
-            // Subtle organic interdental shadows & natural buccal-corridor corner falloff.
+            // Crisp vertical interproximal shadows strictly inside the narrow embrasure seams
+            // (so individual teeth separate cleanly in shout & smile without muddying tooth faces).
             let lat_dim = (1.0 - 0.38 * at * at) as f32;
-            let embrasure = (1.0 - 0.24 * (1.0 - crown_bulge) * ant_mask) as f32;
+            let seam_groove = e2 * e2;
+            let embrasure = (1.0 - 0.32 * seam_groove * ant_mask) as f32;
             let shade = embrasure * lat_dim;
             let c_edge = [enamel[0] * shade, enamel[1] * shade, enamel[2] * shade, 1.0];
+            let gum_scallop = (0.58 + 0.16 * seam_groove * ant_mask) as f32;
             let c_root = [
-                (enamel[0] * 0.36 + gum[0] * 0.64) * shade,
-                (enamel[1] * 0.36 + gum[1] * 0.64) * shade,
-                (enamel[2] * 0.36 + gum[2] * 0.64) * shade,
+                (enamel[0] * (1.0 - gum_scallop) + gum[0] * gum_scallop) * shade,
+                (enamel[1] * (1.0 - gum_scallop) + gum[1] * gum_scallop) * shade,
+                (enamel[2] * (1.0 - gum_scallop) + gum[2] * gum_scallop) * shade,
                 1.0,
             ];
             let (c_lo, c_hi) = if upper { (c_edge, c_root) } else { (c_root, c_edge) };
@@ -1675,10 +1707,10 @@ fn polar_sphere_z(center: D3, radius: f64, segs: usize, rings: &[(f64, Rgba)]) -
             // 2. Lower-iris corneal refraction caustic brightening + radial iris crypt variation.
             // 3. Peripheral scleral vascular warmth toward medial/lateral canthi.
             let mut c = col;
-            let lid_t = ((ny - 0.04) / 0.42).clamp(0.0, 1.0);
+            let lid_t = ((ny + 0.04) / 0.44).clamp(0.0, 1.0);
             let lid_sh = lid_t * lid_t * (3.0 - 2.0 * lid_t);
             if is_sclera {
-                let sh = (1.0 - 0.46 * lid_sh) as f32;
+                let sh = (1.0 - 0.50 * lid_sh) as f32;
                 let corner = ((nx.abs() - 0.34) / 0.48).clamp(0.0, 1.0) as f32;
                 let lower_edge = ((-ny - 0.28) / 0.40).clamp(0.0, 1.0) as f32;
                 let rim_ao = 1.0 - 0.16 * corner - 0.18 * lower_edge;
@@ -1691,7 +1723,7 @@ fn polar_sphere_z(center: D3, radius: f64, segs: usize, rings: &[(f64, Rgba)]) -
                 let (s11, _) = dmath::sin_cos_deg(phi_deg * 9.0 + 37.0);
                 let fiber = (0.09 * s7 + 0.05 * s11) as f32;
                 let caustic = ((-ny - 0.02) / 0.36).clamp(0.0, 1.0) as f32;
-                let upper_sh = (1.0 - 0.38 * lid_sh) as f32;
+                let upper_sh = (1.0 - 0.44 * lid_sh) as f32;
                 let inner_ring = if ri == 1 { 1.18 } else { 0.94 };
                 c[0] = (c[0] * upper_sh * (inner_ring + 0.32 * caustic + fiber)).clamp(0.0, 1.0);
                 c[1] = (c[1] * upper_sh * (inner_ring + 0.22 * caustic + 0.8 * fiber)).clamp(0.0, 1.0);

@@ -469,13 +469,14 @@ pub(crate) fn build_facs_morphs(
         }
 
         // 5. AU10: Broad squared levator-labii upper-lip retraction across incisors & canines +
-        //    anterior sleeking + natural nasolabial fold (squares the top of the shout opening!).
+        //    taut outer vermilion sleeking + deepened nasolabial fold (squares the top of the shout!).
         if p[1] >= stom[1] - 0.004 * s && p[1] <= sub[1] + 0.016 * s && ax <= mc[0] + 0.028 * s && p[2] > mc[2] - 0.014 * s {
-            let ul_y_env = gauss(p[1], 0.5 * (ul[1] + stom[1]) + 0.001 * s, 0.0070 * s)
+            let ul_y_env = gauss(p[1], 0.5 * (ul[1] + stom[1]) + 0.001 * s, 0.0072 * s)
                 * ss(stom[1] - 0.0025 * s, stom[1] + 0.0008 * s, p[1]);
-            let canine_band = 1.0 - ss(mc[0] * 0.84, mc[0] * 1.08, ax);
-            let canine_peak = gauss(ax, 0.0165 * s, 0.0105 * s) * ul_y_env * front;
-            let lip_sleek = ul_y_env * canine_band * front;
+            let canine_band = 1.0 - ss(mc[0] * 0.88, mc[0] * 1.12, ax);
+            let canine_peak = gauss(ax, 0.0195 * s, 0.0115 * s) * ul_y_env * front;
+            let outer_front = ss(0.35, 0.72, n[2]);
+            let lip_sleek = ul_y_env * canine_band * outer_front;
             let lip_peel = ul_y_env * canine_band * ss(-0.35, 0.10, n[2]);
 
             // Nasolabial fold line from alar base (`ala.x * 1.08, sub.y + 5 mm`) down to `mc.x + 8 mm, stom.y - 2 mm`.
@@ -487,11 +488,11 @@ pub(crate) fn build_facs_morphs(
             let nl_groove = gauss(ax, nl_x, 0.0038 * s) * nl_env;
             let nl_cheek = gauss(ax, nl_x + 0.0080 * s, 0.0065 * s) * nl_env;
 
-            let dy = (0.0028 * canine_peak + 0.0022 * lip_peel + 0.0014 * nl_cheek) * s;
-            let dz = (-0.0014 * lip_sleek - 0.0015 * nl_groove + 0.0015 * nl_cheek) * s;
-            let dx = side * (0.0016 * canine_peak + 0.0010 * nl_cheek) * s;
-            let nx = side * (0.20 * nl_cheek - 0.16 * nl_groove);
-            push_d(5, [dx, dy, dz], [nx, 0.10 * lip_sleek, 0.0]);
+            let dy = (0.0038 * canine_peak + 0.0018 * lip_peel + 0.0018 * nl_cheek) * s;
+            let dz = (-0.0022 * lip_sleek - 0.0020 * nl_groove + 0.0018 * nl_cheek) * s;
+            let dx = side * (0.0030 * canine_peak + 0.0012 * nl_cheek) * s;
+            let nx = side * (0.24 * nl_cheek - 0.20 * nl_groove);
+            push_d(5, [dx, dy, dz], [nx, 0.12 * lip_sleek, 0.0]);
         }
 
         // 6. AU12: Soft curved smile nasolabial fold + zygomatic cheek lift + cylindrical commissure arc.
@@ -512,16 +513,20 @@ pub(crate) fn build_facs_morphs(
             push_d(6, [dx, dy, dz], [side * 0.18 * (nl_cheek - nl_groove), 0.0, 0.0]);
         }
 
-        // 7. AU16+AU25: Broad taut lower-lip depression revealing lower dental arch in a wide U-curve.
-        if p[1] >= pog[1] - 0.004 * s && p[1] <= stom[1] + 0.003 * s && ax <= mc[0] * 1.18 && p[2] > mc[2] - 0.014 * s {
-            let ll_y = gauss(p[1], 0.5 * (ll[1] + stom[1]) - 0.001 * s, 0.0070 * s)
+        // 7. AU16+AU25: Broad squared lower-lip depression across mandibular incisors & canines
+        //    (squares the bottom of the shout opening wide & taut against lower teeth).
+        if p[1] >= pog[1] - 0.004 * s && p[1] <= stom[1] + 0.003 * s && ax <= mc[0] * 1.22 && p[2] > mc[2] - 0.014 * s {
+            let ll_y = gauss(p[1], 0.5 * (ll[1] + stom[1]) - 0.001 * s, 0.0072 * s)
                 * (1.0 - ss(stom[1] - 0.0008 * s, stom[1] + 0.0025 * s, p[1]));
-            let ll_x = 1.0 - ss(mc[0] * 0.80, mc[0] * 1.08, ax);
-            let w_ll = ll_y * ll_x * front;
+            let ll_x = 1.0 - ss(mc[0] * 0.86, mc[0] * 1.12, ax);
+            let ll_canine = gauss(ax, 0.0190 * s, 0.0110 * s) * ll_y * front;
+            let outer_front = ss(0.35, 0.72, n[2]);
+            let w_ll = ll_y * ll_x * outer_front;
             let w_peel = ll_y * ll_x * ss(-0.35, 0.10, n[2]);
-            let dy = -0.0034 * s * w_peel;
-            let dz = -0.0012 * s * w_ll;
-            push_d(7, [0.0, dy, dz], [0.0, -0.11 * w_ll, 0.0]);
+            let dx = side * 0.0052 * s * ll_canine;
+            let dy = -(0.0020 * w_peel + 0.0046 * ll_canine) * s;
+            let dz = -0.0020 * s * w_ll;
+            push_d(7, [dx, dy, dz], [0.0, -0.12 * w_ll, 0.0]);
         }
     }
 

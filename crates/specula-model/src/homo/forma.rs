@@ -5062,13 +5062,14 @@ fn build_arm_and_hand(
             let base = add(sk.wrist, scale(h_ax, along_mid));
             let dome = 1.0 - 0.14 * u * u;
             let arch_dor = 0.18 * ht_mid * (1.0 - u * u);
-            // Plump muscular thenar eminence at the thumb base (i=0,1) + palmar hollow (i=2) + hypothenar (i=4).
+            // Plump muscular thenar eminence at the thumb base (i=0,1, ~22 mm thickness) +
+            // central palmar hollow (i=2) + hypothenar pad (i=4).
             let pal_bulge = match i {
-                0 => 0.62 * ht_mid,
-                1 => 0.40 * ht_mid,
+                0 => 0.74 * ht_mid,
+                1 => 0.48 * ht_mid,
                 2 => -0.20 * ht_mid,
                 3 => 0.06 * ht_mid,
-                _ => 0.22 * ht_mid,
+                _ => 0.24 * ht_mid,
             };
             let p_pal = add(base, add(scale(h_fwd, hw_mid * u), scale(h_out, -(ht_mid * dome + pal_bulge) + 0.34 * ht_mid)));
             let p_dor = add(base, add(scale(h_fwd, hw_mid * u), scale(h_out, ht_mid * dome + arch_dor + 0.34 * ht_mid)));
@@ -5087,7 +5088,7 @@ fn build_arm_and_hand(
             let u = 1.0 - 2.0 * (i as f64 / 4.0);
             let base = add(sk.wrist, scale(h_ax, lay.along_col[i]));
             let dome = 1.0 - 0.16 * u * u;
-            let arch_dor = 0.22 * ht_kn * (1.0 - u * u);
+            let arch_dor = 0.28 * ht_kn * (1.0 - u * u);
             let pal_pad = 0.08 * ht_kn * (1.0 - 0.5 * u * u);
             let p_pal = add(base, add(scale(h_fwd, palm_hw * u), scale(h_out, -(ht_kn * dome + pal_pad) + 0.34 * ht_kn)));
             let p_dor = add(base, add(scale(h_fwd, palm_hw * u), scale(h_out, ht_kn * dome + arch_dor + 0.34 * ht_kn)));
@@ -5111,10 +5112,11 @@ fn build_arm_and_hand(
     // Connect p_mid -> p_knuck (all 10 quads).
     push_limb_strip(mesh, p_mid, p_knuck, ARM_SEAM_K, ARM_U0, ARM_U1, 0.076, 0.052);
 
-    // Catmull-Clark longitudinal pre-compensation factors so PIP/DIP/IP knuckles stay anatomically
-    // sculpted while mid-phalanx shafts visibly separate with crisp interdigital air space.
-    let cc_kn = if subdiv > 0 { 1.03 } else { 0.98 };
-    let cc_sh = if subdiv > 0 { 0.72 } else { 0.80 };
+    // Catmull-Clark radial & longitudinal pre-compensation factors so PIP/DIP/IP knuckles hit
+    // Greiner (1991) male breadths (23.0, 22.5, 21.4, 19.2 mm) after 4-sided tube subdivision
+    // (~0.85 radial contraction), while mid-phalanx shafts keep crisp interdigital air space.
+    let cc_kn = if subdiv > 0 { 1.12 } else { 1.01 };
+    let cc_sh = if subdiv > 0 { 0.74 } else { 0.78 };
     // Sourced male fingernail transverse curvature radii (mm -> m, scaled by hand breadth).
     let nail_scale = (hand.breadth / 0.0884).clamp(0.70, 1.30);
     let nail_color: Rgba = [
@@ -5162,11 +5164,11 @@ fn build_arm_and_hand(
         let td = th.depth * 0.48;
         let rings = [
             (p_r0, t_u0, t_v0, td * 1.18, tr * 1.16),
-            (add(p_mcp, scale(t_u0, -0.0005)), t_u0, t_v0, td * 1.04, tr * 1.02),
-            (p_px_mid, t_u0, t_v0, td * cc_sh * 1.02, tr * cc_sh * 1.02),
-            (add(p_ip, scale(t_u0, -0.0006)), t_u0, t_v0, td * 1.02, tr * cc_kn),
-            (add(p_nf, scale(t_u_dist, 0.0004)), t_u_dist, t_v_dist, td * 0.88, tr * 0.88),
-            (p_pad, t_u_dist, t_v_dist, td * 0.76, tr * 0.78),
+            (add(p_mcp, scale(t_u0, -0.0005)), t_u0, t_v0, td * 1.06, tr * 1.08),
+            (p_px_mid, t_u0, t_v0, td * 0.74, tr * 0.76),
+            (add(p_ip, scale(t_u0, -0.0006)), t_u0, t_v0, td * 1.04, tr * cc_kn),
+            (add(p_nf, scale(t_u_dist, 0.0004)), t_u_dist, t_v_dist, td * 0.90, tr * 0.90),
+            (p_pad, t_u_dist, t_v_dist, td * 0.78, tr * 0.80),
             (p_tip, t_u_dist, t_v_dist, td * 0.42, tr * 0.44),
         ];
         extrude_quad_tube(mesh, thumb_q, &rings, skin_c, hw, [ARM_U0, ARM_U0 + 0.042], [0.050, 0.020]);
@@ -5226,21 +5228,21 @@ fn build_arm_and_hand(
         let p_nf = add(p_dip, scale(d2, l2 * 0.28));
         let p_pad = add(p_dip, scale(d2, l2 * 0.74));
         let p_tip = add(p_dip, scale(d2, l2));
-        let rw_pip = fg.breadths[0] * 0.455;
-        let rd_pip = fg.depths[0] * 0.485;
-        let rw_dip = fg.breadths[1] * 0.465;
-        let rd_dip = fg.depths[1] * 0.485;
+        let rw_pip = fg.breadths[0] * 0.495;
+        let rd_pip = fg.depths[0] * 0.495;
+        let rw_dip = fg.breadths[1] * 0.495;
+        let rd_dip = fg.depths[1] * 0.495;
         let rings = [
             // Interdigital web collar (narrows cleanly past the MCP saddle to open air space between digits)
-            (p_web, f_u, v0, rw_pip * 0.82, rd_pip * 0.88),
+            (p_web, f_u, v0, rw_pip * 0.76, rd_pip * 0.86),
             // Proximal shaft waist (visibly narrower than MCP & PIP knuckles)
             (p_px_mid, f_u, v0, rw_pip * cc_sh, rd_pip * cc_sh),
             // PIP knuckle flare (anatomical breadth + subtle dorsal bony crest)
-            (add(p_pip, scale(v0, 0.0005)), f_u, v0, rw_pip * cc_kn, rd_pip * 1.03),
+            (add(p_pip, scale(v0, 0.0006)), f_u, v0, rw_pip * cc_kn, rd_pip * 1.06),
             // Middle shaft waist (visibly narrower than PIP & DIP knuckles)
             (p_md_mid, f_u, v1, rw_dip * cc_sh, rd_dip * cc_sh),
             // DIP knuckle flare (anatomical breadth + subtle dorsal crest)
-            (add(p_dip, scale(v1, 0.0003)), f_u, v1, rw_dip * cc_kn, rd_dip * 1.01),
+            (add(p_dip, scale(v1, 0.0004)), f_u, v1, rw_dip * cc_kn, rd_dip * 1.04),
             // Distal nail-fold collar (recessed dorsally to seat proximal nail fold)
             (add(p_nf, scale(v2, -0.0004)), f_u, v2, rw_dip * 0.88, rd_dip * 0.86),
             // Distal fingertip pad (fuller volar pulp, tapered tip)

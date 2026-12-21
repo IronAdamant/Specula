@@ -244,14 +244,18 @@ where
                 let (op, on) = outer_pts[best_o];
                 if math3::dot(bn, on) > 0.35 {
                     let delta = math3::sub(bp, op);
-                    // Project along host's outward normal `bn` (not tilted card normal `on`), so
-                    // `dn > +0.4 mm` strictly means the host protrudes outward past the covering shell.
+                    // Project along both the host outward normal `bn` AND the covering shell's
+                    // outward normal `on`: a host vertex genuinely pokes THROUGH `part_a` only
+                    // when it sits on the positive side of BOTH (`dn > 0.4 mm` AND `dn_o > 0.2 mm`),
+                    // preventing recessed eye-socket/crease skin vertices sitting millimeters
+                    // behind a brow card from falsely triggering a poke alert.
                     let dn = math3::dot(delta, bn);
+                    let dn_o = math3::dot(delta, on);
                     let tangent_sq = (best_d2 - dn * dn).max(0.0);
                     if tangent_sq <= 0.0045 * 0.0045 && dn.abs() <= 0.014 {
                         covered_host += 1;
                         let poke_mm = dn * 1000.0;
-                        if poke_mm > 0.4 {
+                        if poke_mm > 0.4 && dn_o > 0.0002 {
                             poked_host += 1;
                             max_poke = max_poke.max(poke_mm);
                         }

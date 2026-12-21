@@ -254,17 +254,23 @@ pub(super) fn build_sculpted_beard(
         let th = a * (std::f64::consts::FRAC_PI_2 * 0.97);
         let (st, ct) = dmath::sin_cos_f64(th);
 
-        // Top boundary (v = 0): smooth cheek line blending up to sideburn, and gentle midline rise
-        // under the lower lip so the chin beard merges organically into the soul patch (zero notch).
-        let cheek_core_drop = if cards_on { 0.0078 * s } else { 0.0 };
+        // Top boundary (v = 0): recess opaque beard core cleanly below the upper cheek line when
+        // cards are active so feathered cheek-stubble & 68 sparse alpha cards handle the cheek fade
+        // instead of an abrupt solid dark mask glued onto the cheeks (Sheets 09, 11, 20).
+        let cheek_core_drop = if cards_on { 0.0095 * s } else { 0.0 };
+        let sb_rise = if cards_on { smoothstep(0.46, 0.96, a) } else { smoothstep(0.42, 0.95, a) };
         let y_top_cheek = ha.mouth_corner_l[1] + 0.0020 * s
             - cheek_core_drop * (1.0 - smoothstep(0.76, 0.96, a))
             - cheek_drop_m * (1.0 - 0.55 * smoothstep(0.68, 0.96, a))
-            + (sb_top_y - (ha.mouth_corner_l[1] + 0.0020 * s)) * smoothstep(0.42, 0.95, a);
+            + (sb_top_y - (ha.mouth_corner_l[1] + 0.0020 * s)) * sb_rise;
         let mid_soul_rise = (1.0 - smoothstep(0.06, 0.24, a)) * 0.0026 * s;
         let y_top_chin = ha.lower_lip[1] - 0.0080 * s + mid_soul_rise;
         let y_top = y_top_chin + (y_top_cheek - y_top_chin) * smoothstep(0.22, 0.50, a);
-        let x_top_rad = jaw_x_max + (cheek_x_max - jaw_x_max) * smoothstep(0.45, 0.96, a);
+        let x_top_rad = if cards_on {
+            ha.gonion_l[0] * 0.968 + (ha.gonion_l[0] * 1.005 - ha.gonion_l[0] * 0.968) * smoothstep(0.70, 0.98, a)
+        } else {
+            jaw_x_max + (cheek_x_max - jaw_x_max) * smoothstep(0.45, 0.96, a)
+        };
         let x_top = side * x_top_rad * st;
         let z_top_front = ha.lower_lip[2].max(ha.pogonion[2]) + 0.0036 * s;
         let z_top_back = ha.ear_bottom_l[2] + 0.016 * s;
@@ -294,8 +300,10 @@ pub(super) fn build_sculpted_beard(
                 let t = v / 0.62;
                 let tc = t * t * (3.0 - 2.0 * t);
                 let p_lin = lerp3([x_top, y_top, z_top], [x_jaw, y_jaw, z_jaw], t);
-                // Convex facial belly so cheek/chin shell never slices flat across the jaw.
-                let belly = 0.0038 * s * (t * (1.0 - t) * 4.0);
+                // Convex chin/jaw belly damped on upper cheeks in card mode so opaque core stays
+                // flush inside feathered cheek cards (`beard_cheek_opaque_protrusion_mm < 2.2 mm`).
+                let belly_cheek_damp = if cards_on { 1.0 - 0.80 * smoothstep(0.28, 0.72, a) } else { 1.0 };
+                let belly = 0.0038 * s * belly_cheek_damp * (t * (1.0 - t) * 4.0);
                 [p_lin[0] + side * st * belly, p_lin[1], p_lin[2] + ct * belly * (0.6 + 0.4 * tc)]
             } else {
                 let t = (v - 0.62) / 0.38;
@@ -316,12 +324,12 @@ pub(super) fn build_sculpted_beard(
             // and recessed flush/below-skin on the upper cheek band when `cards_on == true`, so
             // layered alpha-feathered cards + skin stubble form the visible cheek transition
             // instead of a protruding opaque shell (`beard_cheek_opaque_protrusion_mm`).
-            let env_top = smootherstep(0.0, if cards_on { 0.50 } else { 0.44 }, v);
+            let env_top = smootherstep(0.0, if cards_on { 0.56 } else { 0.44 }, v);
             let env_bot = smootherstep(0.0, 0.26, 1.0 - v);
             let env_side = smootherstep(0.0, 0.16, 1.02 - a);
-            let cheek_zone = smoothstep(0.24, 0.72, a) * (1.0 - smoothstep(0.28, 0.62, v));
+            let cheek_zone = smoothstep(0.22, 0.68, a) * (1.0 - smoothstep(0.34, 0.68, v));
             let cheek_mul = if cards_on {
-                1.0 - cheek_zone * (0.56 + 0.24 * (1.0 - cheek_density))
+                1.0 - cheek_zone * (0.76 + 0.16 * (1.0 - cheek_density))
             } else {
                 1.0 - cheek_zone * (1.0 - cheek_density)
             };
@@ -595,9 +603,14 @@ pub(super) fn build_sculpted_beard(
             let fl = unit(add(fl0, [rng.range(-0.14, 0.14), rng.range(-0.06, 0.06), rng.range(-0.08, 0.08)]));
             let u = -1.0 + 2.0 * t;
             let a = u.abs();
-            let wlen = (if is_full { 0.0175 } else { 0.0090 }) * s * (0.78 + 0.34 * cheek_density) * (1.0 - 0.20 * a) * rng.range(0.78, 1.24);
-            let lift = if upper_tier { 0.0014 } else { 0.0018 } * s;
-            let p0 = add(root, scale(out_n, lift));
+            let wlen = (if is_full { 0.0205 } else { 0.0105 }) * s * (0.80 + 0.34 * cheek_density) * (1.0 - 0.18 * a) * rng.range(0.78, 1.24);
+            // Lift upper-tier feathered cheek cards cleanly past the recessed opaque core so wispy
+            // cheek hairs seamlessly connect mustache corners -> cheek line -> sideburns without
+            // needing a thick protruding opaque shell (`beard_cheek_opaque_protrusion_mm < 2.2 mm`).
+            let cheek_span = smoothstep(0.22, 0.50, a) * (1.0 - smoothstep(0.82, 0.96, a));
+            let cheek_bridge_y = (if upper_tier { 0.0110 } else { 0.0045 }) * s * cheek_span;
+            let lift = if upper_tier { 0.0018 } else { 0.0020 } * s;
+            let p0 = add(add(root, [0.0, cheek_bridge_y, 0.0]), scale(out_n, lift));
             let p1 = add(add(p0, scale(fl, 0.50 * wlen)), scale(out_n, 0.0014 * s));
             let p2 = add(add(p0, scale(fl, wlen)), scale(out_n, 0.0003 * s));
             let jaw_w = (0.32 + 0.40 * (1.0 - a)).clamp(0.20, 0.78);

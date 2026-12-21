@@ -2202,7 +2202,7 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     // ball the edge read -0.2 mm at rest and -1.1 mm in a blink). Behind the lids the sac goes round
     // the ball, hidden by it. So the opening you see is the lids' own outline, and the iris does not
     // stare out of a hole.
-    let r_lid_min = lm.eye_radius + 0.0020 * fs;
+    let r_lid_min = lm.eye_radius + 0.0017 * fs;
     // ESTIMATE: the hidden rings 6.5 mm off the ball (the ring under the lid 2.5 mm outside its edge, so that a blink's chord stays clear) (a cage ring at 45-degree steps lies about a
     // tenth of its radius outside its smooth surface).
     let r_back = lm.eye_radius + 0.0065 * fs;
@@ -2221,19 +2221,19 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         // Sourced lid margin thickness (PMC8770731): upper 1.36 ± 0.25 mm, lower 1.0 ± 0.23 mm;
         // upper lid sits slightly thicker than lower lid, hugging the globe cleanly.
         let is_upper_k = sn > 0.15;
-        let margin_t = if is_upper_k { 0.00135 * fs } else { 0.00100 * fs };
+        let margin_t = if is_upper_k { 0.00138 * fs } else { 0.00102 * fs };
         let r_lid = (norm(v0) - margin_t).max(r_lid_min);
         let r_sac = (r_lid + 0.0025 * fs).min(r_back);
         let mut p_lid = on_ball(r_lid, theta0, cs, sn);
-        // Medial canthus & caruncle (rounded inner corner with subtle warm pink tear-duct pad).
+        // Medial canthus & lacrimal caruncle (Sheet 06: 3.5 mm rounded tear-duct pocket & pink pad).
         if k == canthus_in {
-            p_lid[0] += 0.0009 * fs;
-            p_lid[2] += 0.0006 * fs;
+            p_lid[0] += 0.0014 * fs;
+            p_lid[2] += 0.0009 * fs;
         }
         let c_lid = if k == canthus_in {
-            lerp_c(skin_c, lip_c, 0.44)
+            lerp_c(skin_c, lip_c, 0.56)
         } else {
-            lerp_c(skin_c, lip_c, 0.14)
+            lerp_c(skin_c, lip_c, 0.16)
         };
         eye_ring_lid[k] = mesh.push_vert(QVert::with_uv(p_lid, c_lid, [0.0, 1.0, 0.0], lerp2(uv0, eye_uv_c, 0.25)));
         let theta_in = (theta0 + 0.45).min(1.95);

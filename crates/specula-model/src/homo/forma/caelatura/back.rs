@@ -120,16 +120,17 @@ pub(in super::super) fn apply_back_detail_shape(
             d += 0.0036 * s * inside_v;
         }
 
-        // 3. Soft Diagonal Scapular Spine -> acromion + Infraspinatus cushion + Teres Major
-        //    lateral shoulder-blade wedge (organic muscular blending, zero stencil trenches).
+        // 3. Crisp Diagonal Scapular Spine -> acromion + Infraspinatus cushion + Teres Major
+        //    lateral shoulder-blade wedge + localized medial scapular border recess (never
+        //    outlining the trapezius perimeter!).
         let sc_t = ((ax - 0.055 * s) / (half_sh * 0.88 - 0.055 * s).max(0.05 * s)).clamp(0.0, 1.0);
         let sc_spine_y = (y_chest + 0.048 * s) + 0.036 * s * sc_t;
         let sc_span = smoothstep_f64(0.048 * s, 0.078 * s, ax) * (1.0 - smoothstep_f64(half_sh * 0.80, half_sh * 0.96, ax));
-        let sc_spine = gauss(y, sc_spine_y, 0.018 * s) * sc_span;
+        let sc_spine = gauss(y, sc_spine_y, 0.017 * s) * sc_span;
         let infraspin = gauss2(ax, y, 0.102 * s, y_chest + 0.018 * s, 0.038 * s, 0.038 * s);
         let teres_maj = gauss2(ax, y, half_sh * 0.78, y_chest - 0.012 * s, 0.032 * s, 0.032 * s);
-        let sc_medial_groove = gauss2(ax, y, 0.054 * s, y_chest + 0.024 * s, 0.022 * s, 0.048 * s);
-        d += (0.0030 * sc_spine + 0.0042 * infraspin + 0.0046 * teres_maj - 0.0014 * sc_medial_groove) * s;
+        let sc_medial_groove = gauss2(ax, y, 0.054 * s, y_chest + 0.024 * s, 0.020 * s, 0.044 * s);
+        d += (0.0048 * sc_spine + 0.0050 * infraspin + 0.0056 * teres_maj - 0.0028 * sc_medial_groove) * s;
 
         // 4. Crisp dorsal spinal furrow (C7-L5), twin lumbar erector spinae ("Christmas tree"
         //    columns), and sacral dimples of Venus (PSIS hollows) framing the sacral triangle.
@@ -143,14 +144,14 @@ pub(in super::super) fn apply_back_detail_shape(
         let dimple = gauss2(ax, y, 0.038 * s, y_pelv + 0.026 * s, 0.013 * s, 0.013 * s);
         // Subtle lateral latissimus-to-oblique waist hollow (thoracolumbar fascia recess).
         let tlf = gauss2(ax, y, 0.088 * s, y_waist - 0.010 * s, 0.026 * s, 0.036 * s);
-        d += (-0.0052 * furrow + 0.0048 * erector - 0.0038 * dimple - 0.0028 * tlf) * s;
+        d += (-0.0062 * furrow + 0.0058 * erector - 0.0040 * dimple - 0.0032 * tlf) * s;
 
         // 5. Crisp post-subdivision subgluteal fold separation below gluteus maximus.
         let subg_y = y_pelv - 0.106 * s + 0.018 * s * smoothstep_f64(0.030 * s, 0.110 * s, ax);
         let subg_span = smoothstep_f64(0.012 * s, 0.032 * s, ax) * (1.0 - smoothstep_f64(0.108 * s, 0.140 * s, ax));
         d -= 0.0036 * s * gauss(y, subg_y, 0.010 * s) * subg_span;
 
-        let disp = (d * back * x_fade * k).clamp(-0.0075 * s, 0.0085 * s);
+        let disp = (d * back * x_fade * k).clamp(-0.0088 * s, 0.0096 * s);
         if disp.abs() > 1e-8 {
             let mut moved = add(p, scale(n, disp));
             if p[0].abs() < 1e-5 {

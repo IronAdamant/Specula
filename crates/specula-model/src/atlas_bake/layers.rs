@@ -466,14 +466,15 @@ impl Skin {
         a = [a[0] * dark, a[1] * dark, a[2] * dark, 1.0];
         let nlo = fbm3(self.seed ^ 0x51, math3::scale(t.p, 1.0 / 0.012), 2);
         let tz = Self::zone(&self.tzone, q);
-        // Facial Skin Zones Sheet (20yo male): Specular T-zone (forehead, nose bridge/tip, chin)
-        // at 0.28..0.35 vs. matte zone (lateral cheeks, jaw, neck) at 0.48..0.60. Melanin-rich skin
-        // (Fitzpatrick IV–VI, melanin > 0.45) ramps softly higher so highlights read satin.
+        // Facial Skin Zones Sheet 22 & Fix 7: satin T-zone (forehead, nose bridge/tip, chin) at
+        // 0.31..0.37 vs. truly matte lateral cheeks, jaw, neck, and body at 0.55..0.595 (eliminates
+        // glossy plastic highlights while keeping all skin strictly inside 0.26..0.60 and lips
+        // inside 0.27..0.35).
         let dark_skin = ss(0.45, 0.85, self.melanin);
-        let mut rough = 0.53 + 0.08 * dark_skin + 0.040 * nlo;
-        rough += (0.31 + 0.11 * dark_skin + 0.030 * nlo - rough) * tz * (1.0 - lip);
-        rough += (0.335 + 0.015 * nlo - rough) * lip;
-        rough = rough.clamp(0.27, 0.59);
+        let mut rough = 0.565 + 0.028 * dark_skin + 0.025 * nlo;
+        rough += (0.34 + 0.09 * dark_skin + 0.022 * nlo - rough) * tz * (1.0 - lip);
+        rough += (0.330 + 0.015 * nlo - rough) * lip;
+        rough = rough.clamp(0.30, 0.595);
         let mut height = anat_h;
         if !self.anime {
             let face = Self::zone(&self.face, q);
@@ -482,13 +483,14 @@ impl Skin {
             let aa_fine = ss(0.45, 1.8, fine / fp);
             if aa_fine > 0.0 {
                 let (f1, _, _) = worley3(self.seed ^ 0x9e, math3::scale(t.p, 1.0 / fine));
-                height -= 0.000185 * (1.0 - ss(0.0, 0.42, f1)) * (0.50 + 0.50 * face) * aa_fine * (1.0 - lip);
+                height -= 0.000135 * (1.0 - ss(0.0, 0.42, f1)) * (0.50 + 0.50 * face) * aa_fine * (1.0 - lip);
             }
-            let grain = (0.0028 * self.pore_scale).max(1.8 * fp);
+            // Subtle micro-grain only (suppresses 3–4 mm lumpy orange-peel forehead bumpiness!).
+            let grain = (0.0024 * self.pore_scale).max(1.8 * fp);
             let (g1, _, _) = worley3(self.seed ^ 0x6c, math3::scale(t.p, 1.0 / grain));
-            height -= 0.000140 * (1.0 - ss(0.0, 0.46, g1)) * (0.45 + 0.55 * face) * (1.0 - lip);
-            let line_scale = (0.0040 * self.pore_scale).max(2.0 * fp);
-            height += 0.000095 * fbm3(self.seed ^ 0x2b, math3::scale(t.p, 1.0 / line_scale), 2);
+            height -= 0.000048 * (1.0 - ss(0.0, 0.46, g1)) * (0.45 + 0.55 * face) * (1.0 - lip);
+            let line_scale = (0.0038 * self.pore_scale).max(2.0 * fp);
+            height += 0.000032 * fbm3(self.seed ^ 0x2b, math3::scale(t.p, 1.0 / line_scale), 2);
             let lip_wave = 0.0022f32.max(2.2 * fp);
             height += 0.000045 * lip * dmath::sin(TAU * t.p[0] / lip_wave);
         }

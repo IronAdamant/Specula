@@ -274,11 +274,12 @@ impl FaceMicro {
                 // an uncanny double-eyelid / double-eyebrow illusion in rest & surprise expressions!
                 let _ = eu;
 
-                // Hairline & Temple Reference Sheet: soft 5–7 mm vellus baby-hair transition zone
-                // right along the forehead hairline (~56 mm above sellion) & 18–22 mm temple-to-sideburn fade.
+                // Hairline & Temple Reference Sheet 20: soft 9–11 mm feathered vellus baby-hair
+                // transition along the forehead hairline (~62 mm above sellion) & temple fade so
+                // hair blends organically into forehead skin instead of forming a sharp cliff.
                 if self.stubble > 0.001 {
-                    let y_hl = sel[1] + 0.056 * s - 0.012 * s * ss(0.026 * s, 0.060 * s, q[0]);
-                    let front_hl = ss(y_hl - 0.0075 * s, y_hl + 0.0045 * s, q[1]) * ss(sel[2] - 0.060 * s, sel[2] - 0.006 * s, q[2]);
+                    let y_hl = sel[1] + 0.062 * s - 0.012 * s * ss(0.026 * s, 0.060 * s, q[0]);
+                    let front_hl = ss(y_hl - 0.0105 * s, y_hl + 0.0055 * s, q[1]) * ss(sel[2] - 0.060 * s, sel[2] - 0.006 * s, q[2]);
                     let side_fade = ss(eo[0] + 0.010 * s, eo[0] + 0.024 * s, q[0])
                         * ss(sel[1] - 0.032 * s, sel[1] + 0.006 * s, q[1])
                         * (1.0 - ss(sel[2] - 0.028 * s, sel[2] - 0.004 * s, q[2]));
@@ -286,12 +287,12 @@ impl FaceMicro {
                     if hl_mask > 0.01 {
                         let cell = (0.0010 * s).max(1.6 * fp);
                         let (f1, _, _) = worley3(self.seed ^ 0x3a91, math3::scale(p_world, 1.0 / cell));
-                        let strand = 0.48 + 0.52 * (1.0 - ss(0.16, 0.56, f1));
-                        let k = 0.42 * self.stubble * hl_mask * strand;
-                        a[0] *= 1.0 - k * 0.88;
-                        a[1] *= 1.0 - k * 0.94;
+                        let strand = 0.45 + 0.55 * (1.0 - ss(0.16, 0.56, f1));
+                        let k = 0.34 * self.stubble * hl_mask * strand;
+                        a[0] *= 1.0 - k * 0.86;
+                        a[1] *= 1.0 - k * 0.92;
                         a[2] *= 1.0 - k;
-                        dao -= 0.10 * hl_mask;
+                        dao -= 0.07 * hl_mask;
                     }
                 }
             }
@@ -322,14 +323,14 @@ impl FaceMicro {
         }
         let macro_var = fbm3(self.seed ^ 0x19a3, math3::scale(p_world, 1.0 / 0.045), 2);
         let micro_var = fbm3(self.seed ^ 0x71c5, math3::scale(p_world, 1.0 / 0.012), 2);
-        let pore_scale = (0.0030 * s).max(1.8 * fp);
+        let pore_scale = (0.0028 * s).max(1.8 * fp);
         let dermal_grain = fbm3(self.seed ^ 0x3d8b, math3::scale(p_world, 1.0 / pore_scale), 2);
-        let warm = 0.024 * macro_var + 0.022 * micro_var + 0.024 * dermal_grain;
+        let warm = 0.016 * macro_var + 0.014 * micro_var + 0.012 * dermal_grain;
         a[0] = (a[0] * (1.0 + warm)).clamp(0.0, 1.0);
         a[1] = (a[1] * (1.0 + 0.48 * warm)).clamp(0.0, 1.0);
         a[2] = (a[2] * (1.0 - 0.12 * warm)).clamp(0.0, 1.0);
-        dh += 0.000105 * s * dermal_grain;
-        dao -= 0.036 * dermal_grain.max(0.0);
+        dh += 0.000032 * s * dermal_grain;
+        dao -= 0.012 * dermal_grain.max(0.0);
 
         // 6. Sheets 08 & 12: Feathered facial beard-stubble / follicle shadow along the exact 28° cheek line,
         //    sideburns, upper lip, soul patch, jawline, chin, and submental neckline.

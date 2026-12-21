@@ -149,8 +149,8 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
         "torso_waist": 0.91,
         "torso_hips": 0.92,
         "eye.spacing": 0.064,
-        "eye.opening": 0.0306,
-        "eye.height": 0.0114,
+        "eye.opening": 0.0288,
+        "eye.height": 0.0104,
         "eye.tilt": 3.5,
         "nose.length": 0.054,
         "nose.projection": 0.0160,
@@ -164,11 +164,12 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
         "mouth.sulcus_depth": 0.0052,
         "jaw.breadth": 0.114,
         "brow.ridge": 0.009,
+        "brow.length": 0.0442,
         "cheek.prominence": 0.013,
-        "ear.length": 0.062,
+        "ear.length": 0.0642,
         "ear.tilt": 15.0,
         "ear.protrusion": 0.018,
-        "iris_ratio": 0.42
+        "iris_ratio": 0.475
       },
       "expressions_full": true,
       "hands": true
@@ -198,8 +199,8 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
           "torso_waist": 0.91,
           "torso_hips": 0.92,
           "eye.spacing": 0.064,
-          "eye.opening": 0.0306,
-          "eye.height": 0.0114,
+          "eye.opening": 0.0288,
+          "eye.height": 0.0104,
           "eye.tilt": 3.5,
           "nose.length": 0.054,
           "nose.projection": 0.0160,
@@ -213,11 +214,12 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
           "mouth.sulcus_depth": 0.0052,
           "jaw.breadth": 0.114,
           "brow.ridge": 0.009,
+          "brow.length": 0.0442,
           "cheek.prominence": 0.013,
-          "ear.length": 0.062,
+          "ear.length": 0.0642,
           "ear.tilt": 15.0,
           "ear.protrusion": 0.018,
-          "iris_ratio": 0.42
+          "iris_ratio": 0.475
         },
         "subdiv": 1,
         "head_detail": true,
@@ -242,8 +244,8 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
         "curl": "II",
         "density": 1.35,
         "volume": 1.05,
-        "eumelanin": 3.3,
-        "pheomelanin": 0.08,
+        "eumelanin": 2.45,
+        "pheomelanin": 0.12,
         "lod": 0,
         "seed": 41
       }
@@ -260,8 +262,8 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
         "curl": "III",
         "density": 1.35,
         "volume": 1.02,
-        "eumelanin": 3.2,
-        "pheomelanin": 0.09,
+        "eumelanin": 2.35,
+        "pheomelanin": 0.13,
         "lod": 0,
         "seed": 43
       }
@@ -276,7 +278,7 @@ const ANCIENT_SPEARMAN_RECIPE: &str = r##"{
         "cards": true,
         "density": 1.35,
         "volume": 0.92,
-        "eumelanin": 2.4,
+        "eumelanin": 2.15,
         "lod": 0,
         "seed": 47
       }

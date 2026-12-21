@@ -109,15 +109,15 @@ impl CropProfile {
         } else {
             (2u8, r.range(1.4, 3.0), r.range(-1.4, -0.3))
         };
-        // Youthful 20yo mid-frontal hairline spanning a visible front-view range across seeds
-        // (~50..64 mm glabella-to-hairline height: low crop, medium athletic brow, or higher cut).
-        let frontal_lift_deg = if use_cards { -r.range(2.5, 13.5) } else { -r.range(7.4, 9.6) };
+        // Youthful 20yo mid-frontal hairline in the sourced 66 ± 12 mm glabella-to-hairline band
+        // (Sheets 09/10/20: higher natural forehead opening with distinct Linear/M/Round variation).
+        let frontal_lift_deg = if use_cards { -r.range(14.5, 20.0) } else { -r.range(7.4, 9.6) };
         // Natural temple asymmetry (left vs right ~1.2..5.5 mm, strictly inside 0..8 mm estimate).
         let asym_sign = if r.next_f64() < 0.5 { 1.0 } else { -1.0 };
         let temple_asym_deg = asym_sign * r.range(0.9, 2.2);
-        // Recess opaque `PART_CAP` liner 1.8° (~2.8 mm) behind dense multi-tiered alpha-feathered
-        // fringe & hairline lock cards so temples stay 100% covered while locks break up the rim.
-        let cap_recess_deg = if use_cards { 1.8 } else { 0.0 };
+        // Recess opaque `PART_CAP` liner 2.2° (~3.4 mm) behind alpha-feathered hairline cards so
+        // locks feather softly into the forehead instead of forming a harsh solid dark cliff.
+        let cap_recess_deg = if use_cards { 2.2 } else { 0.0 };
 
         // Scalp whorl position: right 56% (-X in right-handed +X=left coords), left 30% (+X), midline 14%.
         let u_w = r.next_f64();
@@ -135,14 +135,13 @@ impl CropProfile {
         let frontal_skew_deg = r.range(14.0, 54.0) * sweep_sign;
         let clump_count = r.range(14.0, 24.0);
         let clump_var = r.range(0.32, 0.62);
-        // Distinct per-style forehead fringe length: crisp brushed-up/short feather for Linear &
-        // M-shaped hairlines (revealing true hairline height & widow's peak) vs fuller swept
-        // warrior fringe for Round hairlines.
+        // Distinct per-style forehead fringe length: crisp feathered roots for Linear & M-shaped
+        // hairlines (revealing true 54–66 mm forehead height) vs textured swept fringe for Round.
         let fringe_extend_m = if use_cards {
             match hairline_kind {
-                0 => r.range(0.0028, 0.0056),
-                1 => r.range(0.0032, 0.0072),
-                _ => r.range(0.0115, 0.0190),
+                0 => r.range(0.0022, 0.0046),
+                1 => r.range(0.0026, 0.0056),
+                _ => r.range(0.0085, 0.0145),
             }
         } else {
             0.0
@@ -2059,7 +2058,7 @@ pub(super) fn build(
                     lift: (0.0006 * s, 0.0014 * s),
                     arch_m: 0.0007 * s,
                     roll_deg: roll * 0.6,
-                    extend: rng.range(0.0048, 0.0095) * s * (0.45 + 0.55 * brow_mid),
+                    extend: rng.range(0.0018, 0.0042) * s * (0.45 + 0.55 * brow_mid),
                     fade: (0.32, 0.62),
                 }
             };
