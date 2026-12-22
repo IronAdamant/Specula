@@ -101,9 +101,4 @@ under `.claude\worktrees\` or a temp folder).
 
 ## License
 
-Permissive source-available under the **MIT + NO CLAUDE License (`LicenseRef-MITNC-1.0`)** — see [LICENSE](LICENSE).
-
-Free to use, copy, modify, distribute, and sell for everyone **except** Anthropic, PBC (including any parent,
-acquirer, successor, assign, affiliate, crawler, or pipeline, regardless of who owns or rebrands it) and **except**
-for use with or by any **Claude** model or product (including Claude, Claude Code, and any successor or derivative
-model, regardless of who owns, hosts, or operates it).
+MIT OR Apache-2.0.
