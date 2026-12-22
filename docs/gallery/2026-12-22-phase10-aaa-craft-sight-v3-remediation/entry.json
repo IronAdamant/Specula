@@ -1,0 +1,72 @@
+{
+  "date": "2026-12-22",
+  "time": "22:55",
+  "date_source": "",
+  "approximate": false,
+  "milestone": "M6",
+  "commit": "a8732b04",
+  "subject": "assets",
+  "topic": "3D asset",
+  "title": "Phase 10 AAA Craft & Sight v3 Checkpoint: 73-Shape FACS, Feathered Hair/Beard, 4x Macro Quad & 3-Archetype V3 Matrix",
+  "note": "Phase 10 AAA Craft & Superhuman Sight v3 checkpoint audited by 4 independent blind E2E reviews (2 Hot + 2 Cold) and hardened end-to-end. Sight v3 sensors (V3-1..V3-6) enforce 3D ear anatomy + cervicomental contour, visual 50%-opacity hairline + >=5 mm baby-hair veil + nape taper, beard edge gradient + zero floating islands + corner join, Viseme::O / LEFT WINK / 3D AU4 brow closure, wrist-to-hand continuity, and sprint loincloth drape across a 3-archetype CPU matrix (male_fitz3_spearman, female_fitz1_hero, male_fitz6_hero) plus custom tall/tilted-eye SPEARMAN_RECIPE. Post-E2E remediation fixed the sample_alpha UV-wrap bug, restored true monotonic root-to-tip feathering (tip_v=0.992) across hair and beard, tightened outer-canthus crease fade, passed 10/10 deformation envelopes (blink strain 34.98%, shout 45.62%), 4/4 macro quad panels, 60/60 shaders (MSL + spirv-val), and 0 clippy warnings.",
+  "source": "crates/specula/tests/ancient_spearman_showcase.rs",
+  "adapter": "discrete",
+  "images": [
+    {
+      "file": "01-ancient-spearman-full-action.jpg",
+      "caption": "Full body, muscular torso/back, loincloth wind drape and 15-bone opposed-thumb spear grip (RTX 4090)",
+      "original": "ancient_spearman_full_action.png",
+      "width": 640,
+      "height": 514,
+      "bytes": 43060
+    },
+    {
+      "file": "02-ancient-spearman-clay-sheet.jpg",
+      "caption": "Neutral grey clay form verification: delts, back traps/lats, 3/4 face, palmar thumb and dorsal knuckles",
+      "original": "ancient_spearman_clay_sheet.png",
+      "width": 640,
+      "height": 500,
+      "bytes": 43559
+    },
+    {
+      "file": "03-ancient-spearman-expressions.jpg",
+      "caption": "73-shape FACS expressions (45.62% shout strain, 10/10 envelope pass) with jaw-skinned feathered beard and brows",
+      "original": "ancient_spearman_expressions.png",
+      "width": 640,
+      "height": 447,
+      "bytes": 47447
+    },
+    {
+      "file": "04-ancient-spearman-asymmetry-visemes.jpg",
+      "caption": "Split L/R asymmetry and speech visemes: AU46_L wink, unilateral sneer, smirk, bilabial PP, open AA and round OO",
+      "original": "ancient_spearman_asymmetry_visemes.png",
+      "width": 640,
+      "height": 447,
+      "bytes": 46771
+    },
+    {
+      "file": "05-ancient-spearman-macro-quad.jpg",
+      "caption": "4x Macro Close-Up Audit (4/4 PASS): eye/canthus, feathered mustache/teeth, monotonic baby-hair veil and wrist/hand",
+      "original": "ancient_spearman_macro_quad.png",
+      "width": 640,
+      "height": 654,
+      "bytes": 48255
+    },
+    {
+      "file": "06-ancient-spearman-hair-beard-seeds.jpg",
+      "caption": "4-seed parametric hair and beard individuality: front hairlines (52.4-54.0 mm) and crown-whorl/nape tapers",
+      "original": "ancient_spearman_hair_beard_seeds.png",
+      "width": 640,
+      "height": 353,
+      "bytes": 35726
+    },
+    {
+      "file": "07-ancient-spearman-aov-sheet.jpg",
+      "caption": "PBR AOV verification sheet: albedo, world normals, roughness/ORM and subsurface scattering response",
+      "original": "ancient_spearman_aov_sheet.png",
+      "width": 640,
+      "height": 419,
+      "bytes": 33000
+    }
+  ]
+}
