@@ -2857,8 +2857,6 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
 
     let mut mesh = GarmentMesh::from_rig(&host.rig);
     let b_hips = mesh.bone_index(&["hips", "root"]);
-    let b_thigh_l = mesh.bone_index(&["thigh_l", "hips"]);
-    let b_thigh_r = mesh.bone_index(&["thigh_r", "hips"]);
     let belt_skin = rigid_skin(b_hips);
 
     // 1. Exact L/R-symmetric pelvis-conforming waist cord: sample host torso/pelvis vertices in a
@@ -3080,6 +3078,52 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
         }
         p
     };
+    // Samples exact barycentric host-body LBS weights from the nearest pelvic/thigh triangle so
+    // fitted cloth bands (waistband sash & under-crotch breech sling) deform in 1:1 kinematic
+    // lockstep with the underlying skin across high-flexion sprint strides. Near the `x = 0`
+    // sagittal midline, smoothly symmetrizes with the X-mirrored query so midline crotch vertices
+    // never snap unilaterally to `thigh_l` or `thigh_r` across the seam.
+    let sample_pelvis_skin = |p: V3| -> ([u8; 4], [u8; 4]) {
+        let Some(ref prox) = pelvis_prox else {
+            return belt_skin;
+        };
+        let mut accum: Vec<(u8, f32)> = Vec::with_capacity(24);
+        let mut push_query = |q: V3, scale: f32| {
+            let Ok(near) = prox.nearest([f64::from(q[0]), f64::from(q[1]), f64::from(q[2])]) else {
+                return;
+            };
+            let f = near.face as usize;
+            let idx = [
+                pelvis_indices[f * 3] as usize,
+                pelvis_indices[f * 3 + 1] as usize,
+                pelvis_indices[f * 3 + 2] as usize,
+            ];
+            for (&vi, &bary) in idx.iter().zip(near.bary.iter()) {
+                let bw = bary as f32 * scale;
+                if bw <= 1e-5 {
+                    continue;
+                }
+                if let (Some(js), Some(ws)) = (host.body_joints.get(vi), host.body_weights.get(vi)) {
+                    for (&j, &w) in js.iter().zip(ws.iter()) {
+                        if w > 0 {
+                            accum.push((j, bw * (f32::from(w) / 255.0)));
+                        }
+                    }
+                }
+            }
+        };
+        let sym_band = 0.018_f32;
+        if p[0].abs() < sym_band {
+            let mirror_w = 0.5 * (1.0 - p[0].abs() / sym_band);
+            let qx = p[0].abs().max(0.004);
+            let sgn = if p[0] < 0.0 { -1.0_f32 } else { 1.0_f32 };
+            push_query([sgn * qx, p[1], p[2]], 1.0 - mirror_w);
+            push_query([-sgn * qx, p[1], p[2]], mirror_w);
+        } else {
+            push_query(p, 1.0);
+        }
+        if accum.is_empty() { belt_skin } else { blend4_skin(&accum) }
+    };
 
     let cord_cols = 96usize;
     let cord_r_base = 0.0040f32;
@@ -3129,8 +3173,9 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
                 out_dir,
                 sash_clear + sash_thick,
             );
-            oring.push((p_out, s_col, belt_skin.0, belt_skin.1));
-            iring.push((p_in, s_in_col, belt_skin.0, belt_skin.1));
+            let (sj, sw) = sample_pelvis_skin(p_in);
+            oring.push((p_out, s_col, sj, sw));
+            iring.push((p_in, s_in_col, sj, sw));
         }
         sash_out_rings.push(oring);
         sash_in_rings.push(iring);
@@ -3200,13 +3245,14 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
     let z_front_mid = cz_lo + rad_mid[0] + ease + 0.012;
     let z_back_mid = cz_lo - (rad_mid[wrap_cols / 2] + ease + 0.012);
     let sling_ctrl: [(f32, f32, f32); 7] = [
-        // (y, z, half_width) contoured cleanly between medial thighs (zero thigh clipping).
+        // (y, z, half_width) contoured cleanly between medial thighs with realistic loose linen
+        // drape below the inguinal crease so peak sprint hip flexion never clips the breech sling.
         (front_top_y - 0.006, z_front_cord, 0.048),
-        (front_top_y - (front_top_y - crotch_y) * 0.42, z_front_mid, 0.032),
-        (crotch_y + 0.014, z_front_mid * 0.58 + cz_lo * 0.42, 0.018),
-        (crotch_y - 0.018, cz_lo, 0.016),
-        (crotch_y + 0.016, z_back_mid * 0.60 + cz_lo * 0.40, 0.022),
-        (back_top_y - (back_top_y - crotch_y) * 0.44, z_back_mid, 0.036),
+        (front_top_y - (front_top_y - crotch_y) * 0.42, z_front_mid + 0.006, 0.032),
+        (crotch_y + 0.010, z_front_mid * 0.72 + cz_lo * 0.28, 0.018),
+        (crotch_y - 0.024, cz_lo, 0.016),
+        (crotch_y + 0.012, z_back_mid * 0.70 + cz_lo * 0.30, 0.022),
+        (back_top_y - (back_top_y - crotch_y) * 0.44, z_back_mid - 0.004, 0.036),
         (back_top_y - 0.006, z_back_cord, 0.052),
     ];
     let s_rows = sling_ctrl.len();
@@ -3223,6 +3269,7 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
         let n_yz = unit_or([0.0, tz, -ty], [0.0, -1.0, 0.0]);
         let col = [base_col[0] * 0.90, base_col[1] * 0.89, base_col[2] * 0.88, 1.0];
         let in_col = [col[0] * 0.72, col[1] * 0.72, col[2] * 0.72, 1.0];
+        let sling_clear = if matches!(r, 2..=4) { 0.013 } else { 0.007 };
         let mut orow = Vec::with_capacity(s_cols);
         let mut irow = Vec::with_capacity(s_cols);
         for c in 0..s_cols {
@@ -3230,17 +3277,9 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
             let x = -v * hw; // CCW outward
             let arch = 0.003 * v * v;
             let p_raw = [x, sy - n_yz[1] * arch, sz - n_yz[2] * arch];
-            let p_in = push_clear(p_raw, n_yz, 0.0042);
-            let p_out = push_clear(math3::add(p_in, math3::scale(n_yz, thick)), n_yz, 0.0042 + thick);
-            let u_crotch = 1.0 - ((r as f32 / (s_rows - 1) as f32) * 2.0 - 1.0).abs();
-            let w_hips = (1.0 - 0.40 * u_crotch).clamp(0.55, 1.0);
-            let w_th = 1.0 - w_hips;
-            let left_w = (0.5 + 0.5 * (x / 0.04).clamp(-1.0, 1.0)).clamp(0.0, 1.0);
-            let (j, w) = blend4_skin(&[
-                (b_hips, w_hips),
-                (b_thigh_l, w_th * left_w),
-                (b_thigh_r, w_th * (1.0 - left_w)),
-            ]);
+            let p_in = push_clear(p_raw, n_yz, sling_clear);
+            let p_out = push_clear(math3::add(p_in, math3::scale(n_yz, thick)), n_yz, sling_clear + thick);
+            let (j, w) = sample_pelvis_skin(p_in);
             orow.push((p_out, col, j, w));
             irow.push((p_in, in_col, j, w));
         }
@@ -3253,7 +3292,7 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
     //    the upper-hip sash and pushed strictly outside quadriceps/glutes (`max_pen == 0.0 mm`)
     //    with articulated 4-segment physics chains (`front_l/c/r` + `back_l/r`).
     let p_rows = 16usize;
-    let p_cols = 23usize;
+    let p_cols = 35usize;
     let segs = 4usize;
     let mut chains = Vec::new();
     let hip_half = pelvis_r.get(wrap_cols / 4).copied().unwrap_or(0.165).clamp(0.11, 0.24);
@@ -3277,13 +3316,13 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
     };
 
     let front_cols: [(&str, f32); 3] = [
-        ("loincloth_front_r", -0.58),
+        ("loincloth_front_r", -0.66),
         ("loincloth_front_c", 0.0),
-        ("loincloth_front_l", 0.58),
+        ("loincloth_front_l", 0.66),
     ];
     let back_cols: [(&str, f32); 2] = [
-        ("loincloth_back_r", -0.46),
-        ("loincloth_back_l", 0.46),
+        ("loincloth_back_r", -0.52),
+        ("loincloth_back_l", 0.52),
     ];
 
     for (col_specs, sign_z, bin_idx, top_y, hem_y) in [
@@ -3329,14 +3368,15 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
             let u = r as f32 / (p_rows - 1) as f32;
             let half_w = top_half_w * (1.0 - u) + bot_half_w * u;
             let x = v * half_w;
-            // Contoured wrap hugging the rounded hip/thigh silhouette instead of a flat board.
-            let curve_back = (0.024 - 0.006 * u) * v * v;
-            // Natural layered woven linen fold pleats deepening organically toward the hem.
-            let fold = 0.52 * dmath::cos(v * std::f32::consts::PI * 3.0 + 0.16 * u)
-                + 0.32 * dmath::sin(v * std::f32::consts::PI * 5.0 + 0.45)
-                + 0.16 * dmath::cos(v * std::f32::consts::PI * 8.0 - 0.30);
-            let fold_ramp = (u / 0.16).clamp(0.0, 1.0);
-            let pleat = (0.0014 + 0.0078 * u) * fold * fold_ramp;
+            // Contoured wrap hugging the rounded hip curve at the waist and relaxing smoothly toward the hem.
+            let curve_back = (0.020 - 0.009 * u) * v * v;
+            // Smooth gravity-weighted woven linen catenary folds (`<= 2.4*pi`), anchored symmetrically
+            // at `u = 0` and deepening organically toward the hem (zero washboard corrugation).
+            let fold = 0.85 * dmath::cos(v * std::f32::consts::PI * 2.4)
+                + 0.15 * dmath::cos(v * std::f32::consts::PI * 1.2);
+            let fr_t = (u / 0.20).clamp(0.0, 1.0);
+            let fold_ramp = fr_t * fr_t * (3.0 - 2.0 * fr_t);
+            let pleat = (0.0010 + 0.0044 * u) * fold * fold_ramp;
             let hem_curve = -0.011 * u * u * (1.0 - 0.82 * v * v);
             let mut z = row_z[r] + sign_z * (-curve_back + pleat);
             // Guarantee top fold rows (`u <= 0.26`) clear the exact curved waist-cord outer surface

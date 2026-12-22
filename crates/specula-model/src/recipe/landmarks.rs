@@ -606,6 +606,19 @@ fn push_head_landmarks(lm: &HeadLandmarks, out: &mut Vec<RawLandmark>) {
         IDENTITY_FRAME,
         lm.head_half[0].min(lm.head_half[1]) as f32,
     ));
+    // Canonical anatomical hairline midpoint aligned 1:1 with `pilus.rs` & Sight v3 V3-2.
+    if !lm.points.contains_key("head.hair.trichion") {
+        let head_rz = lm.head_half[1].max(0.068);
+        let glabella = lm
+            .pt("head.face.glabella")
+            .unwrap_or([0.0, lm.head_origin[1] + 0.03, lm.head_origin[2] + head_rz]);
+        let trichion = [
+            glabella[0] as f32,
+            (glabella[1] + 0.44 * (lm.vertex[1] - glabella[1])) as f32,
+            (glabella[2] - 0.10 * head_rz) as f32,
+        ];
+        out.push(raw_derived("head.hair.trichion", &["head"], trichion, IDENTITY_FRAME, 0.0));
+    }
 }
 
 fn extract_node_overrides(ctx: &Ctx, n: &Node) -> BTreeMap<String, f32> {

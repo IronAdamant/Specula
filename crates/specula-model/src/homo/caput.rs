@@ -1227,7 +1227,7 @@ struct HalfHeadCage {
 /// asked to move more than the fairing's bound, with its row, its column and the move it asked for
 /// (m); the fairing holds each where the form put it.
 pub fn cage_fair_steps(lm: &HeadLandmarks) -> Vec<(usize, usize, f64)> {
-    build_half_cage(lm, DEFAULT_SKIN, DEFAULT_LIP, true, false).fair_steps
+    build_half_cage(lm, DEFAULT_SKIN, DEFAULT_LIP, true, false, false).fair_steps
 }
 
 /// Tightens the neutral closed-lip contact line on a half-head control cage right after
@@ -1335,11 +1335,12 @@ fn tighten_rest_lip_seal(half: &mut HalfHeadCage, lm: &HeadLandmarks) {
 
 /// Builds the `+X` half-head cage without the bottom neck cap so `homo::forma` welds its torso
 /// collar 1-to-1 onto `collar[0..11]`. `cc_neck` applies exact Catmull-Clark radial compensation
-/// to the mid-neck ring when `subdiv > 0`.
-pub(crate) fn build_half_head_open(lm: &HeadLandmarks, style: &StyleOverrides, cc_neck: bool) -> OpenHalfHead {
+/// to the mid-neck ring when `subdiv > 0`. When `hero_ear` is true (`style.head_detail`), emits
+/// the 4-ring sculpted ear pinna (`+40` pure quads/half, zero new poles).
+pub(crate) fn build_half_head_open(lm: &HeadLandmarks, style: &StyleOverrides, cc_neck: bool, hero_ear: bool) -> OpenHalfHead {
     let skin_c = style.skin_color.unwrap_or(DEFAULT_SKIN);
     let lip_c = style.lip_color.unwrap_or(DEFAULT_LIP);
-    let mut built = build_half_cage(lm, skin_c, lip_c, false, cc_neck);
+    let mut built = build_half_cage(lm, skin_c, lip_c, false, cc_neck, hero_ear);
     tighten_rest_lip_seal(&mut built, lm);
     let verts = built.mesh.verts.into_iter().map(|v| (v.pos, v.color, v.weights, v.uv, v.on_midline)).collect();
     OpenHalfHead {
@@ -1397,7 +1398,7 @@ pub(crate) fn build_teeth(
     // wink/viseme-PP poses show ZERO white teeth leaking through the closed stomion, while open
     // shouts expose >= 800 px of natural sculpted upper & lower crowns + pink gingiva + tongue.
     let rx_up = (corner[0].abs() * 0.97).clamp(0.0205 * fs, 0.0294 * fs);
-    let z_up = stom[2] - 0.00355 * fs;
+    let z_up = stom[2] - 0.00470 * fs;
     let rz_up = 0.0140 * fs;
     let thick = 0.0042 * fs;
 
@@ -1445,10 +1446,11 @@ pub(crate) fn build_teeth(
         let lingual_tooth: Rgba = [0.28, 0.25, 0.22, 1.0];
 
         // 5 teeth per half-arch (10 teeth total across ±68° horseshoe):
-        // Upper: wide 8.6 mm central incisors, graceful 6.4 mm lateral incisors, 7.2 mm canines, premolars.
+        // Upper: anatomical anterior 6 (2 central incisors + 2 lateral incisors + 2 canines across
+        // ±37.4° so all 6 anterior crowns are cleanly framed in an open shout), plus premolars.
         // Lower: slender 5.5 mm central/lateral incisors, fuller lower canines, premolars.
         let half_bounds: [f64; 6] = if upper {
-            [0.00, 0.25, 0.43, 0.63, 0.82, 1.00]
+            [0.00, 0.21, 0.37, 0.55, 0.77, 1.00]
         } else {
             [0.00, 0.18, 0.36, 0.57, 0.79, 1.00]
         };
@@ -1537,9 +1539,10 @@ pub(crate) fn build_teeth(
             let (x0, z0) = at_lab(crown_relief - 0.00038 * fs);
             let (x1, z1) = at_lab(crown_relief + 0.00028 * fs);
             let (x2, z2) = at_lab(crown_relief - 0.00028 * fs);
-            // Rolled marginal pink gingival collar swells softly outward over each tooth neck.
-            let (x3, z3) = at_lab((0.00050 + 0.00022 * dome - 0.00028 * seam_sharp) * fs * ant_w);
-            let (x4, z4) = at_lab((0.00022 + 0.00016 * dome) * fs);
+            // Rolled marginal pink gingival collar swells softly outward over each tooth neck,
+            // while the deep alveolar attachment (`x4, z4`) tucks posteriorly into the lip vestibule.
+            let (x3, z3) = at_lab((-0.00045 + 0.00022 * dome - 0.00028 * seam_sharp) * fs * ant_w);
+            let (x4, z4) = at_lab((-0.00220 + 0.00016 * dome) * fs);
             let (x5, z5) = at_lab(-thick);
             let (x6, z6) = at_lab(-thick * 0.88);
 
@@ -1601,29 +1604,31 @@ pub(crate) fn build_teeth(
         ensure_outward(&mut shape, start_tri);
     };
 
-    // Upper maxillary arch (head-skinned): anatomical ~10.5 mm anterior crowns (+0.85 mm downward
-    // at incisal edge for >= 800 px shout visibility) with clearly visible scalloped pink gingiva.
+    // Upper maxillary arch (head-skinned): anatomical ~8.4 mm anterior crowns with a realistic
+    // ~3.0 mm centric overbite (`stom - 2.8 mm` vs lower `stom + 0.2 mm`) so `Viseme::O` (`9.1°`
+    // jaw open) opens a clean dark oral gap while `shouting_rage` (`28.8°`) exposes full upper &
+    // lower crowns + scalloped pink gingiva with zero neutral dental clipping.
     push_arch(
         rx_up,
         rz_up,
         z_up,
-        stom[1] - 0.00725 * fs,
-        stom[1] + 0.00325 * fs,
+        stom[1] - 0.0028 * fs,
+        stom[1] + 0.0056 * fs,
         stom[1] + 0.0108 * fs,
         true,
         head_bone,
     );
-    // Lower mandibular arch (jaw-skinned): anatomical ~9.5 mm sculpted anterior crowns (+0.95 mm
-    // upward at incisal edge) + visible scalloped vascular pink lower gingiva behind closed lips.
+    // Lower mandibular arch (jaw-skinned): anatomical ~7.6 mm sculpted anterior crowns + visible
+    // scalloped vascular pink lower gingiva seated cleanly behind the upper incisal edge.
     let rx_lo = rx_up * 0.96;
     let z_lo = z_up - 0.0014 * fs;
     push_arch(
         rx_lo,
         0.0132 * fs,
         z_lo,
-        stom[1] + 0.00655 * fs,
-        stom[1] - 0.00295 * fs,
-        stom[1] - 0.0102 * fs,
+        stom[1] + 0.0002 * fs,
+        stom[1] - 0.0074 * fs,
+        stom[1] - 0.0116 * fs,
         false,
         jaw_bone,
     );
@@ -1637,7 +1642,7 @@ pub(crate) fn build_teeth(
     let t_rx = (rx_lo - thick * 1.25).max(0.0105 * fs);
     let t_z_tip = z_lo - 0.0046 * fs;
     let t_len = 0.026 * fs;
-    let t_y_floor = stom[1] - 0.0068 * fs;
+    let t_y_floor = stom[1] - 0.0096 * fs;
     let t_thick_max = 0.0074 * fs;
     let push_tg_vert = |shape: &mut Shape, joints: &mut Vec<[u8; 4]>, weights: &mut Vec<[u8; 4]>, p: D3, col: Rgba, w_tg: u8| {
         shape.positions.push(canon([p[0] as f32, p[1] as f32, p[2] as f32]));
@@ -1876,7 +1881,7 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
     let sclera_c = style.sclera_color.unwrap_or(DEFAULT_SCLERA);
     let iris_ratio = style.iris_ratio.unwrap_or(0.44);
 
-    let mut half = build_half_cage(lm, skin_c, lip_c, true, subdiv > 0);
+    let mut half = build_half_cage(lm, skin_c, lip_c, true, subdiv > 0, false);
     tighten_rest_lip_seal(&mut half, lm);
     let full_cage = pinned_cage(lm, &half, subdiv);
 
@@ -2570,7 +2575,7 @@ mod tests {
         let body = Body::typical(Sex::Male);
         let man = Homo::new(&body, &super::super::SHAPING);
         let lm = HeadLandmarks::of_default(&man).unwrap();
-        let half = build_half_cage(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true);
+        let half = build_half_cage(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true, false);
         let (full, _) = half.mesh.mirror_x();
         let (inc_q, inc_n) = full.one_rings();
         let once = full.subdivide_once();
@@ -2588,7 +2593,7 @@ mod tests {
         let body = Body::typical(Sex::Male);
         let man = Homo::new(&body, &super::super::SHAPING);
         let lm = HeadLandmarks::of_default(&man).unwrap();
-        let half = build_half_cage(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true);
+        let half = build_half_cage(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true, false);
         let (full, _) = half.mesh.mirror_x();
         let (inc_q, inc_n) = full.one_rings();
         let two = full.subdivide(2);
@@ -2610,7 +2615,7 @@ mod tests {
         for sex in [Sex::Male, Sex::Female] {
             let man = Homo::new(&Body::typical(sex), &super::super::SHAPING);
             let lm = HeadLandmarks::of_default(&man).unwrap();
-            let half = build_half_cage(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true);
+            let half = build_half_cage(&lm, DEFAULT_SKIN, DEFAULT_LIP, true, true, false);
             let cage = pinned_cage(&lm, &half, 1);
             let (inc_q, inc_n) = cage.one_rings();
             let mut n = 0;
@@ -2764,8 +2769,8 @@ mod tests {
             };
             let pink_gingiva = teeth.colors.iter().filter(|c| c[0] > 0.45 && c[0] > c[1] * 1.55).count();
             assert!(pink_gingiva >= 40, "{label}: expected sculpted vascular pink gingiva, got {pink_gingiva}");
-            let upper_crowns = count_arch_crowns(-0.0074, 0.0036);
-            let lower_crowns = count_arch_crowns(-0.0032, 0.0068);
+            let upper_crowns = count_arch_crowns(-0.0032, 0.0062);
+            let lower_crowns = count_arch_crowns(-0.0078, 0.0006);
             assert!(upper_crowns >= 6, "{label}: expected >= 6 distinct upper anterior tooth crowns, got {upper_crowns}");
             assert!(lower_crowns >= 6, "{label}: expected >= 6 distinct lower anterior tooth crowns, got {lower_crowns}");
             // Verify neutral rest lips are tightly sealed (< 0.15 mm vertical slit at midline).

@@ -106,24 +106,35 @@ pub(crate) fn compute_vertex_normals(positions: &[[f32; 3]], tris: &[[u32; 3]]) 
 /// Uniform-grid accelerated nearest-point query for deterministic O(1) signed clearance queries.
 pub(crate) struct SpatialSkinGrid {
     cell_m: f32,
+    ids: Vec<usize>,
     pts: Vec<([f32; 3], [f32; 3])>,
     cells: BTreeMap<[i32; 3], Vec<usize>>,
 }
 
 impl SpatialSkinGrid {
     pub(crate) fn build(pts: Vec<([f32; 3], [f32; 3])>, cell_m: f32) -> Self {
-        let cell = cell_m.max(0.004);
-        let mut cells: BTreeMap<[i32; 3], Vec<usize>> = BTreeMap::new();
-        for (i, &(p, _)) in pts.iter().enumerate() {
-            if p.iter().all(|v| v.is_finite()) {
-                cells.entry(cell_key(p, cell)).or_default().push(i);
-            }
-        }
-        Self { cell_m: cell, pts, cells }
+        let indexed = pts.into_iter().enumerate().map(|(i, (p, n))| (i, p, n)).collect();
+        Self::build_indexed(indexed, cell_m)
     }
 
-    /// Nearest `(position, outward_normal, distance_m)` to `p` (searches expanding rings, then full fallback).
-    pub(crate) fn nearest(&self, p: [f32; 3]) -> Option<([f32; 3], [f32; 3], f32)> {
+    pub(crate) fn build_indexed(pts_with_id: Vec<(usize, [f32; 3], [f32; 3])>, cell_m: f32) -> Self {
+        let cell = cell_m.max(0.004);
+        let mut ids = Vec::with_capacity(pts_with_id.len());
+        let mut pts = Vec::with_capacity(pts_with_id.len());
+        let mut cells: BTreeMap<[i32; 3], Vec<usize>> = BTreeMap::new();
+        for (orig_id, p, n) in pts_with_id {
+            let local_i = pts.len();
+            ids.push(orig_id);
+            pts.push((p, n));
+            if p.iter().all(|v| v.is_finite()) {
+                cells.entry(cell_key(p, cell)).or_default().push(local_i);
+            }
+        }
+        Self { cell_m: cell, ids, pts, cells }
+    }
+
+    /// Nearest `(orig_vertex_id, position, outward_normal, distance_m)` to `p`.
+    pub(crate) fn nearest_indexed(&self, p: [f32; 3]) -> Option<(usize, [f32; 3], [f32; 3], f32)> {
         if self.pts.is_empty() {
             return None;
         }
@@ -152,7 +163,7 @@ impl SpatialSkinGrid {
             }
             let bound = (rad as f32) * self.cell_m;
             if best_i != usize::MAX && best_d2 <= bound * bound {
-                return Some((self.pts[best_i].0, self.pts[best_i].1, best_d2.sqrt()));
+                return Some((self.ids[best_i], self.pts[best_i].0, self.pts[best_i].1, best_d2.sqrt()));
             }
         }
         for (i, &(q, _)) in self.pts.iter().enumerate() {
@@ -163,7 +174,12 @@ impl SpatialSkinGrid {
                 best_i = i;
             }
         }
-        (best_i != usize::MAX).then(|| (self.pts[best_i].0, self.pts[best_i].1, best_d2.sqrt()))
+        (best_i != usize::MAX).then(|| (self.ids[best_i], self.pts[best_i].0, self.pts[best_i].1, best_d2.sqrt()))
+    }
+
+    /// Nearest `(position, outward_normal, distance_m)` to `p` (searches expanding rings, then full fallback).
+    pub(crate) fn nearest(&self, p: [f32; 3]) -> Option<([f32; 3], [f32; 3], f32)> {
+        self.nearest_indexed(p).map(|(_, q, n, d)| (q, n, d))
     }
 
     /// Signed outward clearance in millimetres `dot(p - bp, bn) * 1000.0`.

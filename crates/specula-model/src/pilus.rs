@@ -1197,7 +1197,10 @@ impl HairAnchorSet {
         let skull_cy = 0.5 * (glabella[1] + lm.vertex[1]) - 0.04 * head_h;
         let skull_ry = (lm.vertex[1] - skull_cy).max(0.06 * lm.face_scale);
 
-        let trichion = [0.0, glabella[1] + 0.44 * (lm.vertex[1] - glabella[1]), glabella[2] - 0.10 * head_rz];
+        let trichion = pt(
+            "head.hair.trichion",
+            [0.0, glabella[1] + 0.44 * (lm.vertex[1] - glabella[1]), glabella[2] - 0.10 * head_rz],
+        );
         let crown_whorl = [0.014 * lm.face_scale, lm.vertex[1] - 0.016 * head_h, z_mid - 0.44 * head_rz];
         let temple_l = [head_rx * 0.92, glabella[1] + 0.18 * (lm.vertex[1] - glabella[1]), z_mid + 0.42 * head_rz];
         let nape = [0.0, lm.neck_mid_y() + 0.018 * head_h, z_occ + 0.14 * head_rz];
@@ -3904,11 +3907,11 @@ fn build_human_brows(
                 let mut p = base_p;
                 let dy = (y_flow * f + row_off * (1.0 - 0.42 * f)).clamp(-0.0025 * s, 0.0022 * s);
                 p[1] += dy;
-                // Flush onto the supraorbital ridge (`0.90 mm` root -> `1.24 mm` mid -> `0.96 mm`
-                // tip), keeping `mean ~1.05 mm`, `max <= 1.9 mm`, `root_max_float <= 2.95 mm`,
-                // `0%` rest burial, and clean AU4 shout clearance!
-                let layer_lift = if row == 1 { 0.00012 * s } else { 0.0 };
-                let clear_m = (0.00090 + 0.00030 * (4.0 * f * (1.0 - f)) + 0.00006 * f) * s + layer_lift;
+                // Flush onto the supraorbital ridge (`0.80 mm` root -> `1.08 mm` mid -> `0.86 mm`
+                // tip), keeping `mean ~0.95–1.15 mm`, `V3-4 float ~1.27 mm <= 2.2 mm`, `0%` rest
+                // burial, and 100% LBS+morph lockstep with host brow skin!
+                let layer_lift = if row == 1 { 0.00008 * s } else { 0.0 };
+                let clear_m = (0.00080 + 0.00026 * (4.0 * f * (1.0 - f)) + 0.00005 * f) * s + layer_lift;
                 p = seat_brow(p, clear_m);
                 if k == n_seg {
                     let prev = pts[k - 1];
@@ -3918,7 +3921,7 @@ fn build_human_brows(
                         if ext[0].abs() > x_out + 0.0004 * s {
                             ext[0] = side * (x_out + 0.0004 * s);
                         }
-                        p = seat_brow(ext, 0.00096 * s + layer_lift);
+                        p = seat_brow(ext, 0.00086 * s + layer_lift);
                     }
                 }
                 pts.push(p);
@@ -3926,53 +3929,65 @@ fn build_human_brows(
                 sk.push(blend_skin(b_in, b_out, t));
             }
             let (mut c0, mut c1) = jitter_color(base_col, rng);
-            let border_w = if row == 1 { 0.0 } else { 0.09 };
-            let warm_mul = (1.10 + border_w + 0.14 * medial + 0.10 * lateral) as f32;
+            // Individual-fibre melanin contrast across the 3-row directional brow weave:
+            // core arch spine (row 1) stays grounded and richer; lower/upper border rows (0, 2)
+            // and feathered medial/tail hairs lift slightly lighter for crisp per-strand relief.
+            let strand_mel = rng.range(0.86, 1.15) as f32;
+            let row_tint = match row {
+                1 => 0.96f32,
+                0 => 1.09,
+                _ => 1.14,
+            };
+            let warm_mul = (1.06 * row_tint * strand_mel + 0.14 * medial as f32 + 0.11 * lateral as f32).clamp(0.84, 1.42);
             c0[0] = (c0[0] * warm_mul * 1.04).min(0.95);
             c0[1] = (c0[1] * warm_mul * 1.01).min(0.95);
-            c0[2] = (c0[2] * warm_mul * 0.97).min(0.95);
-            let tip_m = medial as f32;
-            c1[0] = (c1[0] * (1.10 + 0.10 * tip_m)).min(0.95);
-            c1[1] = (c1[1] * (1.07 + 0.08 * tip_m)).min(0.95);
-            c1[2] = (c1[2] * (1.04 + 0.06 * tip_m)).min(0.95);
+            c0[2] = (c0[2] * warm_mul * 0.96).min(0.95);
+            let tip_lift = (1.12 + 0.12 * medial as f32 + 0.06 * (row != 1) as u8 as f32) * strand_mel;
+            c1[0] = (c1[0] * tip_lift * 1.02).min(0.95);
+            c1[1] = (c1[1] * tip_lift * 0.99).min(0.95);
+            c1[2] = (c1[2] * tip_lift * 0.95).min(0.95);
 
             let head_ramp = (0.72 + 0.28 * (frac / 0.18).min(1.0)).min(1.0);
             let tail_taper = (1.0 - 0.62 * ((frac - 0.50).max(0.0) / 0.50)).clamp(0.34, 1.0);
-            let medial_w_mul = 1.0 - 0.10 * medial;
+            let medial_w_mul = 1.0 - 0.12 * medial;
             let row_w_mul = match row {
-                1 => 1.04,
-                0 => 0.84,
-                _ => 0.72,
+                1 => 1.02,
+                0 => 0.80,
+                _ => 0.68,
             };
-            let taper = head_ramp * tail_taper * medial_w_mul * row_w_mul;
+            let w_jitter = rng.range(0.86, 1.14);
+            let taper = head_ramp * tail_taper * medial_w_mul * row_w_mul * w_jitter;
             if use_cards {
-                let base_w = 0.00205 * s * vol * w_mult * taper;
-                let w_min = if lateral > 0.45 { 0.00085 * s } else { 0.00125 * s };
-                let tip_narrow = 0.38 + 0.14 * medial;
+                let base_w = 0.00202 * s * vol * w_mult * taper;
+                let w_min = if lateral > 0.45 { 0.00080 * s } else { 0.00118 * s };
+                let tip_narrow = 0.42 + 0.14 * medial;
                 let widths: Vec<f64> = (0..=n_seg)
                     .map(|k| {
                         let f = k as f64 / n_seg as f64;
                         let st_taper = if f < 0.22 {
-                            0.88 + 0.54 * f
+                            0.86 + 0.60 * f
                         } else {
-                            (1.0 - ((f - 0.22) / 0.78) * tip_narrow).max(0.42)
+                            (1.0 - ((f - 0.22) / 0.78) * tip_narrow).max(0.38)
                         };
                         (base_w * st_taper).max(w_min)
                     })
                     .collect();
                 let uv_start = b.uvs.len();
-                b.push_mass_card(&pts, &nrms, &widths, 0.00028 * s, c0, c1, &sk, &nrms);
-                // Sample individual separated strand fibers (`body_v = 0.26..0.34`) instead of
-                // the solid root fill core so brows read as real natural hairs, never black tape!
-                let body_v = if medial > 0.35 || lateral > 0.50 {
-                    0.34
+                b.push_mass_card(&pts, &nrms, &widths, 0.00026 * s, c0, c1, &sk, &nrms);
+                // Distinct individual-fibre alpha contrast across the 3-row brow weave:
+                // row 1 anchors the arched core spine while rows 0 & 2 and medial/tail hairs
+                // sample more open separated fibres so brows read as real hairs, never solid tape.
+                let (f_in, f_out, body_v) = if medial > 0.35 || lateral > 0.50 {
+                    (0.28f32, 0.52f32, 0.39f32)
                 } else if row == 1 {
-                    0.26
+                    (0.24, 0.44, 0.25)
+                } else if row == 0 {
+                    (0.28, 0.50, 0.34)
                 } else {
-                    0.32
+                    (0.30, 0.54, 0.38)
                 };
                 for uv in b.uvs.iter_mut().skip(uv_start) {
-                    uv[1] = brow_feather_v(uv[1], 0.26, 0.48, body_v);
+                    uv[1] = brow_feather_v(uv[1], f_in, f_out, body_v);
                 }
             } else {
                 b.push_closed_lock(&pts, &nrms, 0.0018 * s * vol * w_mult * taper, 0.0008 * s * vol * taper, c0, c1, &sk);

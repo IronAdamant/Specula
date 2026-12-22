@@ -70,6 +70,54 @@ struct Mouth {
     z_corner: f32,
 }
 
+/// Exact 3D dorsal hand frame reconstructed in `+X` (mirrored left-hand) coordinates from
+/// `bone.hand_l`, `bone.index_1_l`, `bone.middle_1_l`, and `bone.pinky_1_l` so dorsal extensor
+/// digitorum tendons, inter-metacarpal shadows, and MCP knuckle flush align 1:1 on both L and R
+/// hands without ever touching volar palm shading.
+struct HandDorsalFrame {
+    wrist: V3,
+    p1: V3,
+    ax: V3,
+    rad: V3,
+    dorsal: V3,
+    palm_len: f32,
+    palm_w: f32,
+}
+
+impl HandDorsalFrame {
+    fn new(wrist: V3, i1: V3, m1: V3, p1: V3) -> Option<Self> {
+        let ax_raw = math3::sub(m1, wrist);
+        let palm_len = math3::length(ax_raw);
+        if palm_len < 0.025 {
+            return None;
+        }
+        let ax = math3::scale(ax_raw, 1.0 / palm_len);
+        let rad_raw = math3::sub(i1, p1);
+        let palm_w = math3::length(rad_raw);
+        if palm_w < 0.020 {
+            return None;
+        }
+        let rad_orth = math3::sub(rad_raw, math3::scale(ax, math3::dot(rad_raw, ax)));
+        let rad_l = math3::length(rad_orth);
+        if rad_l < 1e-5 {
+            return None;
+        }
+        let rad = math3::scale(rad_orth, 1.0 / rad_l);
+        // In `+X` left-hand coordinates: `palmar = normalize(cross(ax, rad))`, `dorsal = -palmar`.
+        let palmar = math3::normalize(math3::cross(ax, rad));
+        let dorsal = math3::scale(palmar, -1.0);
+        Some(HandDorsalFrame {
+            wrist,
+            p1,
+            ax,
+            rad,
+            dorsal,
+            palm_len: palm_len.max(0.045),
+            palm_w: palm_w.max(0.040),
+        })
+    }
+}
+
 /// Torso and limb bone landmarks (already mirrored to `|x| >= 0`) driving anatomical muscle relief
 /// and crevice AO on realistic `homo_body` bakes (Sheets 03–05 proportions).
 struct BodyAnatomy {
@@ -240,6 +288,7 @@ pub(super) struct Skin {
     cavity: Vec<(V3, f32, f32, bool)>,
     finger_webs: Vec<(V3, f32)>,
     hand_anchor: Option<V3>,
+    hand_dorsal: Option<HandDorsalFrame>,
     hand_joints: Vec<V3>,
     tzone: Vec<(V3, f32)>,
     face: Vec<(V3, f32)>,
@@ -324,6 +373,14 @@ impl Skin {
             finger_webs.push((p, r));
         }
         let hand_anchor = pt("bone.hand_l");
+        let hand_dorsal = pt("bone.hand_l")
+            .or_else(|| pt("bone.wrist_l"))
+            .and_then(|w| {
+                let i1 = pt("bone.index_1_l")?;
+                let m1 = pt("bone.middle_1_l")?;
+                let p1 = pt("bone.pinky_1_l").or_else(|| pt("bone.little_1_l"))?;
+                HandDorsalFrame::new(w, i1, m1, p1)
+            });
         let hand_joints: Vec<V3> = look
             .landmarks
             .iter()
@@ -387,6 +444,7 @@ impl Skin {
             cavity,
             finger_webs,
             hand_anchor,
+            hand_dorsal,
             hand_joints,
             tzone,
             face,
@@ -438,6 +496,9 @@ impl Skin {
             return Shaded { albedo: [0.030, 0.013, 0.015, 1.0], height: 0.0, ao: 0.16, rough: 0.26 };
         }
         let (q, n) = (ab(t.p), t.n);
+        // Mirror surface normal across `X = 0` for `-X` (right-side) texels so asymmetric 3D
+        // directional frames (such as `HandDorsalFrame` on L & R hands) evaluate identically.
+        let n_mir = if t.p[0] < 0.0 { [-n[0], n[1], n[2]] } else { n };
         // Detect hand/finger digit UV strip (`v ∈ [0.020, 0.055]` near hand/digit landmarks):
         // 3D nail plates share `v ∈ [0.022, 0.038]` with the finger shaft in `forma.rs`, which
         // overwrote `t.c`, `t.p`, and `t.cav` with a sharp horizontal pale-white stripe across all
@@ -555,6 +616,69 @@ impl Skin {
             let uv_grain = fbm3(self.seed ^ 0x4e7, [t.uv[0] * 110.0, t.uv[1] * 110.0, 0.3], 2);
             let tone = 1.0 + 0.022 * digit_w * uv_grain;
             a = [a[0] * tone, a[1] * tone, a[2] * tone, 1.0];
+        }
+        // Dedicated 3D `HandDorsalFrame` dorsal metacarpal relief block strictly gated on the
+        // dorsal hand UV band (`v in [0.048, 0.102]`) and outward dorsal normal (`dot(n_mir,
+        // dorsal) > 0.25`) — NEVER widens `digit_w`, so volar palm & digit shading stays intact.
+        if !self.anime {
+            if let Some(ref hf) = self.hand_dorsal {
+                let n_dot = math3::dot(n_mir, hf.dorsal);
+                if (0.048..=0.102).contains(&t.uv[1]) && n_dot > 0.25 {
+                    let d_w = math3::sub(q, hf.wrist);
+                    let along = math3::dot(d_w, hf.ax) / hf.palm_len;
+                    let across = math3::dot(math3::sub(q, hf.p1), hf.rad) / hf.palm_w;
+                    if (0.06..=1.10).contains(&along) && (-0.16..=1.16).contains(&across) {
+                        let dorsal_n = ss(0.25, 0.55, n_dot);
+                        let uv_env = ss(0.048, 0.053, t.uv[1]) * (1.0 - ss(0.097, 0.102, t.uv[1]));
+                        let along_env = ss(0.10, 0.24, along) * (1.0 - ss(0.86, 0.98, along));
+                        let across_env = ss(-0.14, 0.02, across) * (1.0 - ss(0.98, 1.14, across));
+                        // Nyquist-safe fade: extensor tendon half-width ~4.2 mm (`fp < 2.2 mm` full).
+                        let nyq = 1.0 - ss(0.0028, 0.0052, t.fp.max(1e-7));
+                        let dor_w = dorsal_n * uv_env * across_env * nyq;
+                        if dor_w > 1e-4 {
+                            // Map across-palm coordinate to the 4 extensor digitorum metacarpal rays
+                            // (pinky, ring, middle, index) converging gently toward the wrist.
+                            let u_raw = (across + 0.08) / 1.16;
+                            let fan = 0.94 + 0.06 * along.clamp(0.0, 1.0);
+                            let u = 0.50 + (u_raw - 0.50) / fan;
+                            let mut ridge = 0.0f32;
+                            for &mu in &[0.14f32, 0.38, 0.62, 0.86] {
+                                let d = (u - mu) / 0.048;
+                                ridge = ridge.max(dmath::exp(-0.5 * d * d));
+                            }
+                            let mut valley = 0.0f32;
+                            for &mu in &[0.26f32, 0.50, 0.74] {
+                                let d = (u - mu) / 0.046;
+                                valley = valley.max(dmath::exp(-0.5 * d * d));
+                            }
+                            let tend_w = dor_w * along_env;
+                            // 3D normal-map height relief & subtle inter-metacarpal crevice AO.
+                            anat_h += 0.00055 * tend_w * (ridge - 0.80 * valley);
+                            ao -= 0.075 * tend_w * valley;
+                            // Melanin-aware perceptual tendon highlight & inter-metacarpal shadow:
+                            // reads cleanly across Fitzpatrick I–VI without chalking dark skin.
+                            let luma = (0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]).max(0.05);
+                            let lift = (0.042 + 0.068 * self.melanin) * tend_w * ridge / luma.sqrt().max(0.30);
+                            let shade = (0.048 + 0.018 * self.melanin) * tend_w * valley;
+                            a = [
+                                (a[0] * (1.0 - shade) + lift * (0.95 * a[0] + 0.18)).clamp(0.0, 1.0),
+                                (a[1] * (1.0 - shade * 1.06) + lift * (0.92 * a[1] + 0.14)).clamp(0.0, 1.0),
+                                (a[2] * (1.0 - shade * 1.10) + lift * (0.88 * a[2] + 0.11)).clamp(0.0, 1.0),
+                                1.0,
+                            ];
+                            // Subtle warm articular flush over the 4 MCP dorsal knuckles (`along ~ 0.90`).
+                            let mcp_along = dmath::exp(-((along - 0.92) / 0.12) * ((along - 0.92) / 0.12));
+                            let mcp_w = dor_w * mcp_along * (0.55 + 0.45 * ridge) * self.blush * (1.0 - 0.55 * self.melanin);
+                            a = [
+                                (a[0] * (1.0 + 0.065 * mcp_w)).clamp(0.0, 1.0),
+                                (a[1] * (1.0 - 0.045 * mcp_w)).clamp(0.0, 1.0),
+                                (a[2] * (1.0 - 0.040 * mcp_w)).clamp(0.0, 1.0),
+                                1.0,
+                            ];
+                        }
+                    }
+                }
+            }
         }
         a = mix(a, self.lip, 0.44 * lip * (1.0 - inner_oral));
         // Subtle neutral-rose lip closure shadow (non-saturated so closed rest lips + hemoglobin

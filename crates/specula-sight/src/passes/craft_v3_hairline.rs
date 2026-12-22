@@ -223,8 +223,9 @@ pub(crate) fn build_head_skin_grid(
             if v < pos.len() && pos[v][1] >= y_lo && pos[v][1] <= y_hi { is_skin[v] = true; }
         }
     }
-    let pts: Vec<([f32; 3], [f32; 3])> = (0..pos.len()).filter(|&i| is_skin[i]).map(|i| (pos[i], nrms[i])).collect();
-    SpatialSkinGrid::build(pts, 0.012)
+    let pts: Vec<(usize, [f32; 3], [f32; 3])> =
+        (0..pos.len()).filter(|&i| is_skin[i]).map(|i| (i, pos[i], nrms[i])).collect();
+    SpatialSkinGrid::build_indexed(pts, 0.012)
 }
 
 #[cfg(test)]

@@ -72,7 +72,7 @@ impl FaceMicro {
             eye_up: pt("head.eye_l.upper"),
             eye_lo: pt("head.eye_l.lower"),
             glabella: pt("head.face.glabella"),
-            vertex: pt("head.face.vertex"),
+            vertex: pt("head.vertex").or_else(|| pt("head.face.vertex")),
             trichion: pt("head.hair.trichion"),
             sellion: pt("head.face.sellion"),
             nose_tip: pt("head.nose.tip"),
@@ -233,22 +233,48 @@ impl FaceMicro {
             }
         }
         // Auricular Reference Sheets + Skin SSS Map: warm 4.5 mm ear-helix & lobule subsurface
-        // translucency + crisp conchal bowl (15 mm) micro-relief.
+        // translucency + crisp Hero pinna micro-relief (rolled helix crest, recessed scapha groove,
+        // raised Y-shaped antihelix ridge, deepened conchal bowl & external auditory meatus).
         if let Some(em) = self.ear_mid {
             let de = math3::length(math3::sub(q, em)) / (0.032 * s);
             if de < 1.35 {
                 let ear_w = dmath::exp(-(de * de)) * ss(0.052 * s, 0.070 * s, q[0]);
+                // Local pinna coordinates relative to `ear_mid`: `dy` up (+superior), `dz` forward (+anterior).
+                let dy = (q[1] - em[1]) / (0.028 * s);
+                let dz = (q[2] - em[2]) / (0.017 * s);
+                let r_pinna = (dy * dy + dz * dz).sqrt();
+                let lat_env = ss(0.056 * s, 0.068 * s, q[0]);
                 // Natural warm hemoglobin translucency on thin outer helix & lobule (never dark muddy red).
                 let rim_sss = ear_w * ss(0.068 * s, 0.088 * s, q[0]);
                 a[0] = (a[0] * (1.0 + (0.11 * ear_w + 0.05 * rim_sss) * hb_vis)).clamp(0.0, 1.0);
                 a[1] = (a[1] * (1.0 + 0.03 * ear_w * hb_vis)).clamp(0.0, 1.0);
                 a[2] = (a[2] * (1.0 - 0.03 * ear_w * hb_vis)).clamp(0.0, 1.0);
-                // Deepened conchal bowl & external auditory meatus shadow centered slightly anterior/below ear_mid.
+                // Rolled outer helix crest (`r_pinna ≈ 0.88`, superior/posterior rim).
+                let post_sup = ss(-0.35, 0.15, dy) * (1.0 - ss(0.45, 0.95, dz));
+                let helix_band = dmath::exp(-(((r_pinna - 0.90) / 0.16) * ((r_pinna - 0.90) / 0.16))) * post_sup * lat_env;
+                dh += 0.00055 * s * helix_band;
+                // Recessed scapha trough running concentrically just inside the superior/posterior helix rim.
+                let scapha = dmath::exp(-(((r_pinna - 0.68) / 0.13) * ((r_pinna - 0.68) / 0.13)))
+                    * post_sup
+                    * lat_env
+                    * (1.0 - ss(0.080 * s, 0.090 * s, q[0]));
+                dh -= 0.00095 * s * scapha;
+                dao -= 0.24 * scapha;
+                // Raised curved antihelix ridge separating scapha from conchal bowl (forking superiorly).
+                let antihelix = dmath::exp(-(((r_pinna - 0.46) / 0.14) * ((r_pinna - 0.46) / 0.14)))
+                    * ss(-0.55, 0.10, dy)
+                    * (1.0 - ss(0.35, 0.85, dz))
+                    * lat_env;
+                dh += 0.00075 * s * antihelix;
+                // Deepened conchal bowl & external auditory meatus shadow centered anterior-inferior to ear_mid.
                 let dc_y = (q[1] - (em[1] - 0.003 * s)) / (0.011 * s);
                 let dc_z = (q[2] - (em[2] + 0.004 * s)) / (0.008 * s);
-                let concha = dmath::exp(-(dc_y * dc_y + dc_z * dc_z)) * ss(0.056 * s, 0.068 * s, q[0]) * (1.0 - ss(0.078 * s, 0.088 * s, q[0]));
-                dh -= 0.0015 * s * concha;
-                dao -= 0.42 * concha;
+                let concha = dmath::exp(-(dc_y * dc_y + dc_z * dc_z)) * lat_env * (1.0 - ss(0.078 * s, 0.088 * s, q[0]));
+                dh -= 0.00175 * s * concha;
+                dao -= 0.46 * concha;
+                a[0] *= 1.0 - 0.07 * concha;
+                a[1] *= 1.0 - 0.09 * concha;
+                a[2] *= 1.0 - 0.09 * concha;
                 // Keep thin outer ear helix & lobule open in ORM.R (`sk.thickness`) outside conchal bowl.
                 let ear_thin = ss(0.15, 0.55, ear_w) * (1.0 - ss(0.25, 0.75, concha));
                 open_floor = open_floor.max(0.90 * ear_thin);
@@ -334,31 +360,29 @@ impl FaceMicro {
                 // an uncanny double-eyelid / double-eyebrow illusion in rest & surprise expressions!
                 let _ = eu;
 
-                // Organic 16 mm frontal scalp hairline root-shadow & wispy baby-hair vellus
-                // transition around `trichion` (`y_hl - 16 mm .. y_hl + 8 mm`, active for all
-                // realistic male & female heads; leaves mid/lower forehead 100% clean & bright!).
+                // Organic 6–8 mm frontal scalp hairline baby-hair transition synchronized directly
+                // to canonical `head.hair.trichion` (with `glabella + 0.44 * (vertex - glabella)`
+                // fallback matching `pilus.rs` & Sight v3; leaves mid/lower forehead 100% clean!).
                 let y_trich = if let Some(tr) = self.trichion {
                     tr[1]
                 } else if let (Some(gl), Some(vt)) = (self.glabella, self.vertex) {
-                    gl[1] + 0.72 * (vt[1] - gl[1])
+                    gl[1] + 0.44 * (vt[1] - gl[1])
                 } else if let Some(gl) = self.glabella {
-                    gl[1] + 0.066 * s
+                    gl[1] + 0.052 * s
                 } else {
-                    sel[1] + 0.074 * s
+                    sel[1] + 0.060 * s
                 };
                 let hl_wave = fbm3(self.seed ^ 0x7c31, math3::scale(p_world, 1.0 / (0.020 * s)), 2) * (0.0024 * s);
-                let y_hl = y_trich - 0.0110 * s - 0.0100 * s * ss(0.032 * s, 0.065 * s, q[0]) + hl_wave;
-                // Ramp smoothly from 0.0 at `-14 mm` below the rendered frontal hairline (`~48 mm`
-                // above glabella, matching `massa.rs`'s 8–12 mm below `trichion`) to 1.0 right at
-                // the hair-card root edge (`+2.0 mm`), keeping full weight across the curved upper
-                // forehead while excluding the rear occiput.
-                let front_hl = ss(y_hl - 0.0140 * s, y_hl + 0.0020 * s, q[1])
-                    * (1.0 - ss(y_hl + 0.0120 * s, y_hl + 0.0300 * s, q[1]) * 0.25)
+                let y_hl = y_trich + 0.0025 * s - 0.0065 * s * ss(0.030 * s, 0.062 * s, q[0]) + hl_wave;
+                // Soft 7.5 mm baby-hair follicle breakup (`y_hl - 7.5 mm .. y_hl + 1.5 mm`)
+                // transitioning organically into the scalp root shadow across Fitzpatrick I–VI.
+                let front_hl = ss(y_hl - 0.0075 * s, y_hl + 0.0015 * s, q[1])
+                    * (1.0 - ss(y_hl + 0.0140 * s, y_hl + 0.0320 * s, q[1]) * 0.20)
                     * ss(sel[2] - 0.105 * s, sel[2] - 0.062 * s, q[2]);
                 let fol_vis = (0.64 + 0.36 * (1.0 - melanin)).clamp(0.60, 1.0);
                 if front_hl > 0.004 {
-                    let cell_x = (0.00085 * s).max(1.5 * fp);
-                    let cell_y = (0.0048 * s).max(2.0 * fp);
+                    let cell_x = (0.00080 * s).max(1.5 * fp);
+                    let cell_y = (0.0045 * s).max(2.0 * fp);
                     let (f1, _, _) = worley3(
                         self.seed ^ 0x3a91,
                         [p_world[0] / cell_x, p_world[1] / cell_y, p_world[2] / cell_x],
@@ -368,17 +392,15 @@ impl FaceMicro {
                         + 0.5
                             * fbm3(
                                 self.seed ^ 0x51a7,
-                                [p_world[0] / (0.0032 * s), p_world[1] / (0.011 * s), p_world[2] / (0.0032 * s)],
+                                [p_world[0] / (0.0032 * s), p_world[1] / (0.010 * s), p_world[2] / (0.0032 * s)],
                                 2,
                             );
-                    let strand_mod = (0.56 + 0.44 * wisp_fine) * (0.82 + 0.30 * wisp_tuft);
-                    // Taper organically from ~0.42 right at the hair-card root edge down to 0.0
-                    // at `-16 mm` with fine wispy vertical baby-hair strand modulation.
-                    let k_hl = (0.44 * fol_vis * front_hl * strand_mod).clamp(0.0, 0.46);
+                    let strand_mod = (0.54 + 0.46 * wisp_fine) * (0.82 + 0.30 * wisp_tuft);
+                    let k_hl = (0.42 * fol_vis * front_hl * strand_mod).clamp(0.0, 0.44);
                     a[0] *= 1.0 - k_hl * 0.82;
                     a[1] *= 1.0 - k_hl * 0.92;
                     a[2] *= 1.0 - k_hl;
-                    dao -= 0.18 * front_hl;
+                    dao -= 0.16 * front_hl;
                     dh += 0.000055 * s * front_hl * (wisp_fine - 0.45);
                 }
                 if self.stubble > 0.001 {

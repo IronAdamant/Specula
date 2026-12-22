@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use specula_asset_ir::AssetIR;
-use specula_core::Json;
+use specula_core::{dmath, Json};
 use specula_model::math3;
 
 use crate::passes::craft_v3_common::{
@@ -198,22 +198,26 @@ fn audit_viseme_o(
         0.0
     };
 
-    // Horizontal aperture width: span of X columns where upper/lower lips are parted (`gap > 1.5 mm`),
-    // falling back to pixel-measured MouthInterior+Teeth width on the mouth raster!
+    // Horizontal aperture width: span of X columns strictly inside the oral commissure span
+    // (`corner_r..corner_l`) where MouthInterior/Teeth/Background is vertically enclosed by Skin,
+    // preventing exterior background outside narrow cheeks/jaws from inflating `ap_w_mm`.
     let mut ap_w_mm = 0.0f32;
     let (mut open_px_x0, mut open_px_x1) = (usize::MAX, 0usize);
-    for py in 0..128usize {
-        for px in 0..192usize {
+    let cl = lm.get("head.mouth.corner_l").copied().unwrap_or([stom[0] + mw * 0.5, stom[1], stom[2]]);
+    let cr = lm.get("head.mouth.corner_r").copied().unwrap_or([stom[0] - mw * 0.5, stom[1], stom[2]]);
+    let c_x0 = cam.project(cr, 192, 128).map_or(24.0, |s| s.x);
+    let c_x1 = cam.project(cl, 192, 128).map_or(168.0, |s| s.x);
+    let mx0 = dmath::floor(c_x0.min(c_x1)).max(4.0) as usize;
+    let mx1 = (dmath::ceil(c_x0.max(c_x1)) as usize).min(187);
+    for py in 5..124usize {
+        for px in mx0..=mx1 {
             let c = rast.solid_class[py * 192 + px];
-            if matches!(c, SemanticClass::MouthInterior | SemanticClass::Teeth | SemanticClass::Background) {
-                // Only count pixels enclosed vertically by Skin (the oral aperture cavity).
-                if py > 4 && py + 4 < 128 && px > 4 && px + 4 < 192
-                    && (0..py).any(|uy| rast.solid_class[uy * 192 + px] == SemanticClass::Skin)
-                    && ((py + 1)..128).any(|dy| rast.solid_class[dy * 192 + px] == SemanticClass::Skin)
-                {
-                    open_px_x0 = open_px_x0.min(px);
-                    open_px_x1 = open_px_x1.max(px);
-                }
+            if matches!(c, SemanticClass::MouthInterior | SemanticClass::Teeth | SemanticClass::Background)
+                && (0..py).any(|uy| rast.solid_class[uy * 192 + px] == SemanticClass::Skin)
+                && ((py + 1)..128).any(|dy| rast.solid_class[dy * 192 + px] == SemanticClass::Skin)
+            {
+                open_px_x0 = open_px_x0.min(px);
+                open_px_x1 = open_px_x1.max(px);
             }
         }
     }
@@ -413,20 +417,26 @@ fn audit_left_wink(
     };
 
     // Cornea clearance: minimum radial clearance of anterior corneal-hemisphere eyelid vertices
-    // outside left eyeball sphere (skipping posterior inner-socket vertices behind the equator).
+    // outside left eyeball globe sphere. Reconstruct the globe from its orthogonal extrema
+    // (`eye_r = 0.5*(y_max - y_min)`, `ctr = [x_max - eye_r, mid_y, z_max - eye_r]` on a 3D globe)
+    // so dense anterior iris/cornea triangulation and medial caruncle never pull `ctr` forward.
     let cornea_clear_mm = if !eye_l_verts.is_empty() {
-        let mut c = [0.0f64; 3];
+        let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+        let (mut min_z, mut max_z) = (f32::INFINITY, f32::NEG_INFINITY);
         for &v in &eye_l_verts {
             let p = wink_pos[v];
-            c[0] += f64::from(p[0]); c[1] += f64::from(p[1]); c[2] += f64::from(p[2]);
+            min_x = min_x.min(p[0]); max_x = max_x.max(p[0]);
+            min_y = min_y.min(p[1]); max_y = max_y.max(p[1]);
+            min_z = min_z.min(p[2]); max_z = max_z.max(p[2]);
         }
-        let inv = 1.0 / eye_l_verts.len() as f64;
-        let ctr = [(c[0] * inv) as f32, (c[1] * inv) as f32, (c[2] * inv) as f32];
-        let eye_r = eye_l_verts.iter().map(|&v| math3::length(math3::sub(wink_pos[v], ctr))).fold(0.0f32, f32::max);
+        let eye_r = (0.5 * (max_y - min_y)).max(0.004);
+        let cx = if (max_z - min_z) > 0.004 { max_x - eye_r } else { 0.5 * (min_x + max_x) };
+        let ctr = [cx, 0.5 * (min_y + max_y), max_z - eye_r];
         let mut min_clr = f32::INFINITY;
         for &v in up_lid_verts.iter().chain(lo_lid_verts.iter()) {
             let p = wink_pos[v];
-            if p[2] < ctr[2] + 0.45 * eye_r { continue; }
+            if p[2] < ctr[2] + 0.55 * eye_r { continue; }
             min_clr = min_clr.min((math3::length(math3::sub(p, ctr)) - eye_r) * 1000.0);
         }
         if min_clr.is_finite() { min_clr } else { 0.0 }

@@ -362,6 +362,73 @@ fn apply_arm_pose(
     }
 }
 
+/// Applies a natural, strictly L/R-symmetric athletic semi-fist finger curl (~45–65° PIP flexion
+/// with ulnar cascade + relaxed thumb tuck) to a 71-bone humanoid hand during `HumanStyle::Run`.
+/// No-op on rigs without articulated phalanx bones; weapon-holding hands are overridden cleanly by
+/// `InteractionContract::Grip` IK after clip evaluation.
+fn apply_run_semi_fist_hands(f: &mut Frame, skel: &Skeleton, a: &Arm) {
+    let uname = skel.names[a.upper].as_str();
+    let (suf, side_sign) = if uname.ends_with("_l") {
+        ("l", 1.0_f32)
+    } else if uname.ends_with("_r") {
+        ("r", -1.0_f32)
+    } else {
+        return;
+    };
+    let (Some(hand_idx), Some(idx1), Some(pnk1)) = (
+        skel.find(&format!("hand_{suf}")),
+        skel.find(&format!("index_1_{suf}")),
+        skel.find(&format!("pinky_1_{suf}")),
+    ) else {
+        return;
+    };
+    let unit_or = |v: V3, fb: V3| -> V3 {
+        let l = math3::length(v);
+        if l > 1e-5 { math3::scale(v, 1.0 / l) } else { fb }
+    };
+    let distal = unit_or(math3::sub(skel.tails[hand_idx], skel.heads[hand_idx]), [0.0, -1.0, 0.0]);
+    let radial_raw = math3::sub(skel.heads[idx1], skel.heads[pnk1]);
+    let radial_proj = math3::sub(radial_raw, math3::scale(distal, math3::dot(radial_raw, distal)));
+    let radial = unit_or(radial_proj, [0.0, 0.0, 1.0]);
+    // Outward palmar normal points medially toward the body in rest A-pose on both L and R hands.
+    let palmar = unit_or(math3::scale(math3::cross(distal, radial), side_sign), [-side_sign, 0.0, 0.0]);
+    let base_flex = unit_or(math3::cross(distal, palmar), math3::scale(radial, -side_sign));
+
+    // Relaxed athletic runner semi-fist with natural radial-to-ulnar flexion cascade.
+    const DIGITS: [&str; 4] = ["index", "middle", "ring", "pinky"];
+    const MCP_DEG: [f32; 4] = [38.0, 42.0, 46.0, 50.0];
+    const PIP_DEG: [f32; 4] = [44.0, 48.0, 52.0, 56.0];
+    const DIP_DEG: [f32; 4] = [28.0, 32.0, 36.0, 40.0];
+    for (di, dname) in DIGITS.iter().enumerate() {
+        let (Some(b1), Some(b2), Some(b3)) = (
+            skel.find(&format!("{dname}_1_{suf}")),
+            skel.find(&format!("{dname}_2_{suf}")),
+            skel.find(&format!("{dname}_3_{suf}")),
+        ) else {
+            continue;
+        };
+        let seg1 = unit_or(math3::sub(skel.tails[b1], skel.heads[b1]), distal);
+        let flex_axis = unit_or(math3::cross(seg1, palmar), base_flex);
+        f.rot(b1, qaxis(flex_axis, MCP_DEG[di]));
+        f.rot(b2, qaxis(flex_axis, PIP_DEG[di]));
+        f.rot(b3, qaxis(flex_axis, DIP_DEG[di]));
+    }
+
+    // Relaxed athletic thumb tuck alongside the radial face of the curled index finger.
+    if let (Some(t1), Some(t2), Some(t3)) = (
+        skel.find(&format!("thumb_1_{suf}")),
+        skel.find(&format!("thumb_2_{suf}")),
+        skel.find(&format!("thumb_3_{suf}")),
+    ) {
+        let t1_dir = unit_or(math3::sub(skel.tails[t1], skel.heads[t1]), distal);
+        let thumb_in = unit_or(math3::add(math3::scale(palmar, 0.65), math3::scale(radial, -0.76)), palmar);
+        let t_flex = unit_or(math3::cross(t1_dir, thumb_in), base_flex);
+        f.rot(t1, qaxis(t_flex, 16.0));
+        f.rot(t2, qaxis(t_flex, 24.0));
+        f.rot(t3, qaxis(t_flex, 22.0));
+    }
+}
+
 pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], duration: f32, idle: bool, looping: LoopMode) -> Result<Out, AnimError> {
     let style_str = o.str("style")?;
     let turn_deg_opt = match o.get("turn_deg") {
@@ -760,6 +827,9 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
             };
             let eff_adduct = resolved_arm_adduct(skel, body, a, 12.0);
             apply_arm_pose(&mut f, skel, a, arm_swing * c, elbow_deg, a.roll * cos_turns(m - a.lag) * side0, eff_adduct);
+            if matches!(human_style, Some(HumanStyle::Run)) {
+                apply_run_semi_fist_hands(&mut f, skel, a);
+            }
         }
         for (i, l) in body.legs.iter().enumerate() {
             let d_i = duties[i];
@@ -1270,4 +1340,71 @@ fn gait_legacy(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], duratio
         None => Vec::new(),
     };
     Ok(Out { looping: LoopMode::Loop, distance: stride, events, curves: Vec::new(), frames, gait: None, off_ground: false })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blend::{sample, Base};
+    use specula_model::{Bone, Rig};
+
+    fn symmetric_71_hand_biped() -> Skeleton {
+        let mut bones = vec![
+            Bone { name: "root".into(), parent: None, head: [0.0, 0.0, 0.0], tail: [0.0, 0.10, 0.0] },
+            Bone { name: "hips".into(), parent: Some(0), head: [0.0, 0.95, 0.0], tail: [0.0, 1.05, 0.0] },
+            Bone { name: "spine".into(), parent: Some(1), head: [0.0, 1.05, 0.0], tail: [0.0, 1.25, 0.0] },
+            Bone { name: "chest".into(), parent: Some(2), head: [0.0, 1.25, 0.0], tail: [0.0, 1.48, 0.0] },
+            Bone { name: "head".into(), parent: Some(3), head: [0.0, 1.48, 0.0], tail: [0.0, 1.72, 0.0] },
+        ];
+        for (suf, s) in [("l", 1.0_f32), ("r", -1.0_f32)] {
+            let th = bones.len();
+            bones.push(Bone { name: format!("thigh_{suf}"), parent: Some(1), head: [0.10 * s, 0.92, 0.0], tail: [0.10 * s, 0.49, 0.02] });
+            let sh = bones.len();
+            bones.push(Bone { name: format!("shin_{suf}"), parent: Some(th), head: [0.10 * s, 0.49, 0.02], tail: [0.10 * s, 0.07, 0.0] });
+            bones.push(Bone { name: format!("foot_{suf}"), parent: Some(sh), head: [0.10 * s, 0.07, 0.0], tail: [0.10 * s, 0.07, 0.14] });
+            let ua = bones.len();
+            bones.push(Bone { name: format!("upperarm_{suf}"), parent: Some(3), head: [0.20 * s, 1.44, 0.0], tail: [0.34 * s, 1.18, 0.0] });
+            let fa = bones.len();
+            bones.push(Bone { name: format!("forearm_{suf}"), parent: Some(ua), head: [0.34 * s, 1.18, 0.0], tail: [0.44 * s, 0.94, 0.0] });
+            let hd = bones.len();
+            bones.push(Bone { name: format!("hand_{suf}"), parent: Some(fa), head: [0.44 * s, 0.94, 0.0], tail: [0.47 * s, 0.85, 0.0] });
+            for (di, (dn, z_off)) in [("thumb", 0.045_f32), ("index", 0.032), ("middle", 0.010), ("ring", -0.012), ("pinky", -0.034)].into_iter().enumerate() {
+                let y0 = if di == 0 { 0.90 } else { 0.85 };
+                let x0 = (0.47 + if di == 0 { 0.0 } else { 0.01 }) * s;
+                let b1 = bones.len();
+                bones.push(Bone { name: format!("{dn}_1_{suf}"), parent: Some(hd), head: [x0, y0, z_off], tail: [x0 + 0.01 * s, y0 - 0.035, z_off] });
+                let b2 = bones.len();
+                bones.push(Bone { name: format!("{dn}_2_{suf}"), parent: Some(b1), head: [x0 + 0.01 * s, y0 - 0.035, z_off], tail: [x0 + 0.018 * s, y0 - 0.062, z_off] });
+                bones.push(Bone { name: format!("{dn}_3_{suf}"), parent: Some(b2), head: [x0 + 0.018 * s, y0 - 0.062, z_off], tail: [x0 + 0.024 * s, y0 - 0.082, z_off] });
+            }
+        }
+        Skeleton::from_rig(&Rig { bones }).expect("valid biped rig")
+    }
+
+    #[test]
+    fn human_run_curls_both_hands_into_symmetric_semi_fists() {
+        let skel = symmetric_71_hand_biped();
+        let spec = Json::parse(r#"{"name":"run","kind":"gait","body":"auto","style":"human_run","duration":0.68,"stride":1.40}"#).unwrap();
+        let clip = generate(&spec, "run", &skel).expect("generate run");
+        let tb: Vec<u16> = clip.tracks.iter().map(|t| skel.find(&t.bone).unwrap() as u16).collect();
+        let mut pose = skel.rest_pose();
+        sample(&skel, &clip, &tb, 0.20, Base::Rest, &mut pose);
+        let mut model = Vec::new();
+        skel.model_space(&pose, &mut model);
+
+        let pip_angle = |dn: &str, suf: &str| -> f32 {
+            let b1 = skel.find(&format!("{dn}_1_{suf}")).unwrap();
+            let b2 = skel.find(&format!("{dn}_2_{suf}")).unwrap();
+            let b3 = skel.find(&format!("{dn}_3_{suf}")).unwrap();
+            let v1 = math3::normalize(math3::sub(model[b2].t, model[b1].t));
+            let v2 = math3::normalize(math3::sub(model[b3].t, model[b2].t));
+            specula_core::dmath::acos(math3::dot(v1, v2).clamp(-1.0, 1.0)).to_degrees()
+        };
+        for dn in ["index", "middle", "ring", "pinky"] {
+            let al = pip_angle(dn, "l");
+            let ar = pip_angle(dn, "r");
+            assert!((40.0..=65.0).contains(&al), "{dn}_l PIP curl {al:.1}° out of athletic semi-fist band");
+            assert!((al - ar).abs() < 0.25, "{dn} L/R asymmetry: L={al:.2}° vs R={ar:.2}°");
+        }
+    }
 }

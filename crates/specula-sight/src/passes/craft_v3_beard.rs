@@ -10,7 +10,7 @@ use specula_core::{dmath, Json};
 use specula_model::math3;
 
 use crate::passes::craft_v3_common::{
-    rasterize_semantic_alpha, round_n, socket_map, tri_semantic_classes,
+    compute_vertex_normals, rasterize_semantic_alpha, round_n, socket_map, tri_semantic_classes,
 };
 use crate::passes::craft_v3_hairline::build_head_skin_grid;
 use crate::passes::semantic_optical::SemanticClass;
@@ -87,16 +87,25 @@ pub fn audit_beard_continuity_v3(
     let ul = lm.get("head.mouth.upper_mid").copied().unwrap_or([0.0, stom[1] + 0.008, stom[2]]);
     let head_cz = lm.get("head.face.tragion_l").map_or(menton[2] - 0.09, |t| t[2]);
 
-    let rest_skin = build_head_skin_grid(rest_pos, tris, &tri_cls, menton[1] - 0.14, stom[1] + 0.14);
-    let posed_skin = build_head_skin_grid(jaw_open_pos, tris, &tri_cls, menton[1] - 0.18, stom[1] + 0.14);
+    // Clamp bottom of beard host-skin grid to submental/mandibular skin (`menton - 18 mm`) so
+    // long hanging chin locks anchor to jaw skin instead of static lower throat/neck vertices.
+    let rest_skin = build_head_skin_grid(rest_pos, tris, &tri_cls, menton[1] - 0.018, stom[1] + 0.14);
+    let posed_nrms = compute_vertex_normals(jaw_open_pos, tris);
 
     let mut bins: BTreeMap<i32, Vec<f32>> = BTreeMap::new();
     let (mut max_cheek_prot_mm, mut max_pose_drift_mm, mut drift_gt_4_5mm_verts) = (0.0f32, 0.0f32, 0usize);
 
     for &v in &beard_verts {
         let (pr, pp) = (rest_pos[v], jaw_open_pos[v]);
-        let c_rest = rest_skin.signed_clear_mm(pr).unwrap_or(0.0);
-        let c_posed = posed_skin.signed_clear_mm(pp).unwrap_or(0.0);
+        // Evaluate pose-induced clearance drift against the SAME rest host skin vertex `sr`
+        // so hanging chin-beard tips rotating toward the static neck do not falsely switch host.
+        let (c_rest, c_posed) = if let Some((sr, bp, bn, _)) = rest_skin.nearest_indexed(pr) {
+            let cr = math3::dot(math3::sub(pr, bp), bn) * 1000.0;
+            let cp = math3::dot(math3::sub(pp, jaw_open_pos[sr]), posed_nrms[sr]) * 1000.0;
+            (cr, cp)
+        } else {
+            (0.0, 0.0)
+        };
         let drift = (c_posed - c_rest).abs();
         if drift > max_pose_drift_mm { max_pose_drift_mm = drift; }
         if drift > 4.5 { drift_gt_4_5mm_verts += 1; }

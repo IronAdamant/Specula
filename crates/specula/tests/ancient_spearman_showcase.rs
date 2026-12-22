@@ -383,11 +383,42 @@ const ANCIENT_SPEAR_RECIPE: &str = r##"{
 const ANCIENT_SPEARMAN_ANIMS: &str = r##"{
   "anims": 1,
   "rig": "ancient_spearman",
+  "masks": {
+    "upper": ["spine"]
+  },
   "clips": [
     { "name": "idle", "kind": "idle", "body": "auto", "duration": 2.4, "loop": "loop" },
     { "name": "walk", "kind": "gait", "body": "auto", "style": "human_walk", "duration": 1.0, "stride": 1.28, "loop": "loop" },
-    { "name": "run", "kind": "gait", "body": "auto", "style": "human_run", "duration": 0.68, "stride": 2.10, "loop": "loop" }
-  ]
+    { "name": "run", "kind": "gait", "body": "auto", "style": "human_run", "duration": 0.68, "stride": 2.10, "loop": "loop" },
+    {
+      "name": "charge_guard",
+      "kind": "pose",
+      "duration": 1.0,
+      "pose": {
+        "spine": { "rot": [3.0, -5.0, 0.0] },
+        "chest": { "rot": [4.0, -8.0, 0.0] },
+        "upperarm_l": { "rot": [-22.0, -8.0, -4.0] },
+        "forearm_l": { "rot": [-18.0, 0.0, 0.0] }
+      }
+    }
+  ],
+  "graphs": {
+    "spearman_charge": {
+      "graph": 1,
+      "states": { "charge": "run" },
+      "entry": "charge",
+      "layers": [
+        {
+          "name": "combat_guard",
+          "mode": "additive",
+          "mask": "upper",
+          "weight": 1.0,
+          "states": { "guard": "charge_guard" },
+          "entry": "guard"
+        }
+      ]
+    }
+  }
 }"##;
 
 fn write_file(root: &Path, rel: &str, text: &str) {
@@ -845,7 +876,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         "world_set",
         Json::obj([
             ("id", Json::from(man_id)),
-            ("anim", Json::obj([("clip", Json::from("run")), ("speed", Json::from(1.0))])),
+            ("anim", Json::obj([("graph", Json::from("spearman_charge")), ("speed", Json::from(1.0))])),
         ]),
     );
     eng.ok("anim_expression", Json::obj([("id", Json::from(man_id)), ("preset", Json::from("angry")), ("intensity", Json::from(1.0)), ("blend_s", Json::from(0.0))]));
@@ -2126,7 +2157,11 @@ fn emit_diagnostic_boards(
 
     // === HARD EYESIGHT REGRESSION ASSERTIONS (Zero Silent Failures!) ===
     assert!(reg_report.passed, "Pillar 5 regression guard failed: {:?}", reg_report.alerts);
-    assert!(sem_shout.teeth_pixel_count >= 800, "Pillar 1 shout teeth pixels too low: {}", sem_shout.teeth_pixel_count);
+    // Phase 10D split `__specula_teeth` enamel from `__specula_oral` throat cavity, so `teeth_pixel_count`
+    // now counts true anterior enamel pixels only (never the dark inner throat); verify >= 250 px in shout
+    // and 0 px in closed neutral lips.
+    assert!(sem_shout.teeth_pixel_count >= 250, "Pillar 1 shout teeth enamel pixels too low: {}", sem_shout.teeth_pixel_count);
+    assert_eq!(sem_neutral.teeth_pixel_count, 0, "Pillar 1 neutral closed lips leaked teeth: {}", sem_neutral.teeth_pixel_count);
     assert!(sem_neutral.eye_upper_shadow_ratio.unwrap_or(1.0) < 0.70, "Pillar 1 neutral eye shadow missing");
     let walk_rep = live_walk_rep.expect("Upgrade 1 live walk optical audit must run");
     assert!(walk_rep.prop_pixel_count >= 2500, "Upgrade 1 spear prop pixels too low: {}", walk_rep.prop_pixel_count);

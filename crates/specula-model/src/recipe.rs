@@ -1761,7 +1761,12 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     };
     let skin = rig.as_ref().map(|(r, _)| (r, &bindings[..]));
     charge(tally, "parts", built.iter().map(|b| b.shape.positions.len() as u64).sum::<u64>() * crate::work::ASSEMBLE_VERTEX)?;
-    let (lod0, assembled) = assemble_counted(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin, tally, "parts", true)?;
+    let (mut lod0, assembled) = assemble_counted(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin, tally, "parts", true)?;
+    let attach_bindings = crate::homo::forma::caelatura::facs_morphs::sync_facial_attachment_skin_weights(
+        &mut lod0,
+        &model_landmarks,
+        rig.as_ref().map(|(r, _)| r),
+    );
     lod0.validate().map_err(|er| e("parts", ErrorCode::InvalidMesh, er.to_string()))?;
     if lod0.triangle_count() == 0 {
         return Err(e("parts", ErrorCode::Geometry, "the model has no triangles (every part switched off?)"));
@@ -1878,14 +1883,37 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
                     specular: 0.88,
                     opacity: 1.0,
                 }
-            } else if preset == "__specula_oral" {
+            } else if preset == "__specula_teeth" {
+                // Wet hydrated dental enamel (crisp salivary specular catchlight, ivory vertex tint).
                 MaterialPreset {
                     kind: crate::style::MaterialKind::Standard,
                     color: [1.0, 1.0, 1.0, 1.0],
-                    roughness: 0.55,
+                    roughness: 0.12,
                     metallic: 0.0,
                     emissive: 0.0,
-                    specular: 0.35,
+                    specular: 0.78,
+                    opacity: 1.0,
+                }
+            } else if preset == "__specula_mouth_tongue" {
+                // Moist vascular pink gingiva and anterior tongue dorsum.
+                MaterialPreset {
+                    kind: crate::style::MaterialKind::Standard,
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    roughness: 0.24,
+                    metallic: 0.0,
+                    emissive: 0.0,
+                    specular: 0.48,
+                    opacity: 1.0,
+                }
+            } else if preset == "__specula_oral" {
+                // Dark matte recessed oral cavity wall (`TAG_ORAL`).
+                MaterialPreset {
+                    kind: crate::style::MaterialKind::Standard,
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    roughness: 0.45,
+                    metallic: 0.0,
+                    emissive: 0.0,
+                    specular: 0.25,
                     opacity: 1.0,
                 }
             } else if preset == "__specula_creature_extras" {
@@ -2034,6 +2062,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
             &lods[0],
             &model_landmarks,
             rig.as_ref().map(|(r, _)| r),
+            attach_bindings.as_ref(),
         );
     let wrinkle_maps = prebaked.wrinkle_maps;
     let wrinkle_maps_lr = prebaked.wrinkle_maps_lr;
@@ -3427,6 +3456,65 @@ fn partition_by_oral_tag(shape: &Shape) -> Option<(Shape, Shape)> {
     Some((build_sub(&outer_tris), build_sub(&oral_tris)))
 }
 
+/// Partitions a post-LOD `build_teeth` [`Shape`] into `(enamel_shape, gingiva_tongue_shape)` by
+/// vertex-color chromaticity while preserving shared cervical boundary vertex positions verbatim
+/// (`open_edge_count() == 0` across every LOD).
+fn partition_teeth_enamel_vs_gingiva(shape: &Shape) -> Option<(Shape, Shape)> {
+    let has_zones = shape.zones.len() == shape.tris.len();
+    let is_enamel_vert = |vi: usize| -> bool {
+        let c = shape.colors.get(vi).copied().unwrap_or([0.0; 4]);
+        c[0] >= 0.18 && c[1] >= 0.14 && c[0] <= c[1] * 1.38
+    };
+    let mut enamel_tris = Vec::new();
+    let mut gum_tris = Vec::new();
+    for (ti, &t) in shape.tris.iter().enumerate() {
+        let tag = shape.tags.get(ti).copied().unwrap_or(crate::shape::TAG_ORAL);
+        let zone = if has_zones { shape.zones[ti] } else { crate::shape::ZONE_NONE };
+        let en_votes = usize::from(is_enamel_vert(t[0] as usize))
+            + usize::from(is_enamel_vert(t[1] as usize))
+            + usize::from(is_enamel_vert(t[2] as usize));
+        if en_votes >= 2 {
+            enamel_tris.push((t, tag, zone));
+        } else {
+            gum_tris.push((t, tag, zone));
+        }
+    }
+    if enamel_tris.is_empty() || gum_tris.is_empty() {
+        return None;
+    }
+    let build_sub = |tris: &[([u32; 3], u8, u16)]| -> Shape {
+        let mut remap = vec![u32::MAX; shape.positions.len()];
+        let mut positions = Vec::new();
+        let mut colors = Vec::new();
+        let mut out_t = Vec::with_capacity(tris.len());
+        let mut out_tags = Vec::with_capacity(tris.len());
+        let mut out_zones = if has_zones { Vec::with_capacity(tris.len()) } else { Vec::new() };
+        for &(t, tag, zone) in tris {
+            let mut nt = [0u32; 3];
+            for k in 0..3 {
+                let oi = t[k] as usize;
+                let ni = if remap[oi] == u32::MAX {
+                    let idx = positions.len() as u32;
+                    remap[oi] = idx;
+                    positions.push(shape.positions[oi]);
+                    colors.push(shape.colors[oi]);
+                    idx
+                } else {
+                    remap[oi]
+                };
+                nt[k] = ni;
+            }
+            out_t.push(nt);
+            out_tags.push(tag);
+            if has_zones {
+                out_zones.push(zone);
+            }
+        }
+        Shape { positions, colors, tris: out_t, tags: out_tags, bevel_tint: shape.bevel_tint, owners: Vec::new(), zones: out_zones }
+    };
+    Some((build_sub(&enamel_tris), build_sub(&gum_tris)))
+}
+
 /// Deterministically transfers face-varying atlas UVs from an unsimplified LOD0 `(lod0_shape, lod0_uvs)`
 /// onto a QEM-simplified `lod_shape` by matching each corner to the nearest LOD0 vertex and picking
 /// the incident LOD0 corner whose triangle centroid is closest to the LOD triangle's centroid
@@ -3610,6 +3698,17 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
                 attach_loops(&mut m_oral, oral_loops);
                 sub_entries.push((m_outer, outer_zones, true));
                 sub_entries.push((m_oral, oral_zones, false));
+            }
+        }
+        if sub_entries.is_empty() && info.material == "__specula_teeth_arch" {
+            if let Some((enamel_s, gum_s)) = partition_teeth_enamel_vs_gingiva(shape) {
+                let (m_enamel, en_zones) = enamel_s.finalize_welded_with_zones(info.smooth_angle, "__specula_teeth", None, info.weld);
+                let (m_gum, gm_zones) = gum_s.finalize_welded_with_zones(info.smooth_angle, "__specula_mouth_tongue", None, info.weld);
+                sub_entries.push((m_enamel, en_zones, false));
+                sub_entries.push((m_gum, gm_zones, false));
+            } else {
+                let (m, tri_zones) = shape.finalize_welded_with_zones(info.smooth_angle, "__specula_teeth", None, info.weld);
+                sub_entries.push((m, tri_zones, false));
             }
         }
         if sub_entries.is_empty() {
@@ -4520,7 +4619,7 @@ fn build_parts_full(
                                 };
                                 extra_sub_parts.push(BuiltPart {
                                     shape: teeth_s,
-                                    material: "__specula_oral".into(),
+                                    material: "__specula_teeth_arch".into(),
                                     smooth_angle: 35.0,
                                     lod_detail: 1.0,
                                     bones: Vec::new(),

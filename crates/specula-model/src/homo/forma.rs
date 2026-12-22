@@ -643,7 +643,7 @@ fn subdivided_body(man: &Homo, raw_lm: HeadLandmarks, subdiv: u32, style: &BodyS
     let lm = transform_landmarks(&raw_lm, sk.head, sk.neck, style.head_scale, style.trunk_scale);
 
     // 1. Build open-bottom +X half-head from caput, then build +X half-body welded 1-to-1 to collar.
-    let open_head = caput::build_half_head_open(&lm, &style.head_style, subdiv > 0);
+    let open_head = caput::build_half_head_open(&lm, &style.head_style, subdiv > 0, style.head_detail);
     let skin_c = style.head_style.skin_color.unwrap_or(DEFAULT_SKIN_COLOR);
     let half = build_half_body(man, &sk, &hand, &foot, &lm, &open_head, skin_c, subdiv, style)?;
 
@@ -2229,7 +2229,11 @@ impl BodyQuadMesh {
         // natively without cascading into the posterior cranium dome or ears).
         let nb1 = self.quads.len() / 4;
         let blocks1: Vec<[usize; 4]> = (0..nb1).map(|b| [4 * b, 4 * b + 1, 4 * b + 2, 4 * b + 3]).collect();
-        let fa_cut = sk.wrist[1] + 0.08 * (sk.elbow[1] - sk.wrist[1]);
+        // Keep the wrist collar (`sk.wrist`) 100% pure uniform L0 (matching `hand.palm`) with ZERO
+        // `4 -> 2` refinement cliff on the wrist crease; place the gentle forearm density bridge on
+        // the smooth distal forearm shaft (`0.11..=0.28` above wrist) so `adj_ratio <= 2.20` holds.
+        let fa_lo = sk.wrist[1] + 0.11 * (sk.elbow[1] - sk.wrist[1]);
+        let fa_hi = sk.wrist[1] + 0.28 * (sk.elbow[1] - sk.wrist[1]);
         let ca_cut = sk.ankle[1] + 0.05 * (sk.knee[1] - sk.ankle[1]);
         let nape_cut_y = lm.neck_mid_y() + 0.032 * fs;
         let mut seed1 = vec![false; nb1];
@@ -2269,7 +2273,7 @@ impl BodyQuadMesh {
                 // Push the cranial `4 -> 2` stepdown strictly behind the hairline & ears onto the
                 // hidden posterior cranium dome!
                 "face.cranium" => c[1] <= nape_cut_y || c[2] >= trag_z - 0.022 * fs,
-                "limb.forearm" => c[1] <= fa_cut,
+                "limb.forearm" => c[1] >= fa_lo && c[1] <= fa_hi,
                 "limb.calf" => c[1] <= ca_cut,
                 _ => false,
             };
@@ -2319,8 +2323,7 @@ impl BodyQuadMesh {
             let c = block_centroid(&mesh1, blk);
             let sh_w = sk.shoulder[0].abs().max(0.10);
             seed2[bi] = match lp {
-                "torso.pectoral" => c[0].abs() <= 0.48 * sh_w && c[1] >= y_chest - 0.045 * s_h,
-                "torso.scapula" => c[0].abs() <= 0.42 * sh_w,
+                "torso.pectoral" => c[0].abs() <= 0.24 * sh_w && c[1] >= y_chest - 0.030 * s_h,
                 _ => false,
             };
         }
@@ -6251,7 +6254,20 @@ fn build_arm_and_hand(
     let palm_hw = lay.palm_hw_kn;
     let palm_thick = (palm_hw * 0.37).max(palm_hw * 0.24);
     let knuckle_len = lay.palm_len;
-    let ring_u_of = |k: usize, n: usize| ARM_U0 + (ARM_U1 - ARM_U0) * (k as f64 / n as f64);
+    // Align all Hero palm ring UVs with `ARM_SEAM_K = 1` (`prev[1] == w_ring[2]` -> palmar midline
+    // index `4` across `p_carpal`, `p_cmc`, `p_mid`, `p_web`, `p_knuck`) so the wrist loop
+    // (`v = 0.102`) has 0.0000 UV phase jump and welded tangents/normals on both L and R arms!
+    const PALM_SEAM: usize = 4;
+    let ring_u_of = |k: usize, n: usize| {
+        ARM_U0 + (ARM_U1 - ARM_U0) * (((k + n - PALM_SEAM) % n) as f64 / n as f64)
+    };
+    let ring_edge_u = |k: usize, n: usize| -> (f64, f64) {
+        let idx0 = (k + n - PALM_SEAM) % n;
+        (
+            ARM_U0 + (ARM_U1 - ARM_U0) * (idx0 as f64 / n as f64),
+            ARM_U0 + (ARM_U1 - ARM_U0) * ((idx0 + 1) as f64 / n as f64),
+        )
+    };
 
     // Re-index wrist ring cyclically so `0..=4` = palmar P0..P4 (radial->ulnar) and `5..=9` = dorsal D4..D0.
     let w_ring: [usize; 10] = [
@@ -6295,7 +6311,12 @@ fn build_arm_and_hand(
         }
         r
     };
-    push_ring_expand(mesh, &w_ring, &p_carpal, &[1, 7], ARM_U0, ARM_U1, v_prev, 0.092, |k| {
+    // Seam-aligned wrist->carpal expansion starting at `w_ring[2] == prev[1]` (`ARM_SEAM_K = 1`)
+    // -> `p_carpal[4]` (`PALM_SEAM`), preserving exact splits at original edges 1 (->9) and 7 (->5).
+    let w_ring_s: [usize; 10] = std::array::from_fn(|j| w_ring[(j + 2) % 10]);
+    let p_carpal_s: [usize; 14] = std::array::from_fn(|j| p_carpal[(j + PALM_SEAM) % 14]);
+    push_ring_expand(mesh, &w_ring_s, &p_carpal_s, &[5, 9], ARM_U0, ARM_U1, v_prev, 0.092, |ks| {
+        let k = (ks + 2) % 10;
         if k == 9 { l_thenar_web } else { l_palm }
     });
 
@@ -6344,7 +6365,9 @@ fn build_arm_and_hand(
         r[19] = mesh.push_vert(BVert::new_uv(add(lerp3(pd0, pp0, 0.67), rad_bulge), skin_c, hw, [ring_u_of(19, 20), v_cmc]));
         r
     };
-    push_ring_expand(mesh, &p_carpal, &p_cmc, &[4, 8, 13], ARM_U0, ARM_U1, 0.092, 0.082, |k| {
+    let p_cmc_s: [usize; 20] = std::array::from_fn(|j| p_cmc[(j + PALM_SEAM) % 20]);
+    push_ring_expand(mesh, &p_carpal_s, &p_cmc_s, &[0, 4, 9], ARM_U0, ARM_U1, 0.092, 0.082, |ks| {
+        let k = (ks + PALM_SEAM) % 14;
         if k == 13 || k == 0 || k == 12 { l_thenar_web } else { l_palm }
     });
 
@@ -6388,8 +6411,7 @@ fn build_arm_and_hand(
     // exact 8-vertex pole-free CMC thumb saddle opening!
     for k in 0..17 {
         let kn = k + 1;
-        let ua = ring_u_of(k, 20);
-        let ub = ring_u_of(kn, 20);
+        let (ua, ub) = ring_edge_u(k, 20);
         let lp = if k <= 1 || k >= 15 { l_thenar_web } else { l_palm };
         mesh.push_quad_uv([p_cmc[k], p_cmc[kn], p_mid[kn], p_mid[k]], [[ua, 0.082], [ub, 0.082], [ub, 0.072], [ua, 0.072]], lp);
     }
@@ -6430,10 +6452,8 @@ fn build_arm_and_hand(
     // (pure quads, max valence <= 5, zero wrist/thumb crease!).
     for k in 0..17 {
         let kn = k + 1;
-        let ua0 = ring_u_of(k, 20);
-        let ua1 = ring_u_of(kn, 20);
-        let ub0 = ring_u_of(k, 18);
-        let ub1 = ring_u_of(kn, 18);
+        let (ua0, ua1) = ring_edge_u(k, 20);
+        let (ub0, ub1) = ring_edge_u(k, 18);
         let lp = if k == 0 || k == 16 { l_thenar_web } else { l_palm };
         mesh.push_quad_uv([p_mid[k], p_mid[kn], p_web[kn], p_web[k]], [[ua0, 0.072], [ua1, 0.072], [ub1, 0.062], [ub0, 0.062]], lp);
     }
@@ -6446,9 +6466,9 @@ fn build_arm_and_hand(
         let u_d0 = ring_u_of(17, 20);
         let u_rd = ring_u_of(18, 20);
         let u_rp = ring_u_of(19, 20);
-        let u_p0 = ARM_U1;
+        let u_p0 = ring_u_of(0, 20);
         let u_d0w = ring_u_of(17, 18);
-        let u_p0w = ARM_U1;
+        let u_p0w = ring_u_of(0, 18);
         let u_qd = 0.5 * (u_rd + u_d0w + 0.30 * (u_p0w - u_d0w));
         let u_qp = 0.5 * (u_rp + u_d0w + 0.70 * (u_p0w - u_d0w));
         let v_m = 0.067;
@@ -6485,15 +6505,13 @@ fn build_arm_and_hand(
     };
     for k in 0..18 {
         let kn = (k + 1) % 18;
-        let ua = ring_u_of(k, 18);
-        let ub = ring_u_of(k + 1, 18);
+        let (ua, ub) = ring_edge_u(k, 18);
         let lp = if k == 17 || k == 0 { l_thenar_web } else { l_palm };
         mesh.push_quad_uv([p_web[k], p_web[kn], p_knuck[kn], p_knuck[k]], [[ua, 0.062], [ub, 0.062], [ub, 0.052], [ua, 0.052]], lp);
     }
     // 4 distal palm border/interdigital web bridge quads closing Col 0 (radial bevel) and Col 2, 4, 6 (Webs 2–4).
     for c in [0usize, 2, 4, 6] {
-        let u0 = ring_u_of(c, 18);
-        let u1 = ring_u_of(c + 1, 18);
+        let (u0, u1) = ring_edge_u(c, 18);
         let lp = if c == 0 { l_thenar_web } else { l_palm };
         mesh.push_quad_uv(
             [p_knuck[c], p_knuck[c + 1], p_knuck[16 - c], p_knuck[17 - c]],
@@ -7239,7 +7257,7 @@ mod tests {
         let foot = pes::Foot::of(&man).unwrap();
         let sk = MorphedSkeleton::of(&man, &raw_lm, &style).unwrap();
         let lm = transform_landmarks(&raw_lm, sk.head, sk.neck, style.head_scale, style.trunk_scale);
-        let open_head = caput::build_half_head_open(&lm, &style.head_style, true);
+        let open_head = caput::build_half_head_open(&lm, &style.head_style, true, false);
         let half = build_half_body(&man, &sk, &hand, &foot, &lm, &open_head, DEFAULT_SKIN_COLOR, 1, &style).unwrap();
         let (full, _) = half.mesh.mirror_x();
         let (inc_q, inc_n) = full.one_rings();
@@ -7263,7 +7281,7 @@ mod tests {
         let foot = pes::Foot::of(&man).unwrap();
         let sk = MorphedSkeleton::of(&man, &raw_lm, &style).unwrap();
         let lm = transform_landmarks(&raw_lm, sk.head, sk.neck, style.head_scale, style.trunk_scale);
-        let open_head = caput::build_half_head_open(&lm, &style.head_style, true);
+        let open_head = caput::build_half_head_open(&lm, &style.head_style, true, false);
         let half = build_half_body(&man, &sk, &hand, &foot, &lm, &open_head, DEFAULT_SKIN_COLOR, 2, &style).unwrap();
         let (full, _) = half.mesh.mirror_x();
         let (inc_q, inc_n) = full.one_rings();
@@ -7675,18 +7693,39 @@ mod tests {
         assert_eq!(crit_poles.len(), 0, "expected 0 poles on critical margins, found {}", crit_poles.len());
         assert!(neck_poles <= 8, "neck_poles {neck_poles} > 8");
         let max_adj = ratios.first().map_or(1.0, |r| r.0);
-        assert!(max_adj <= 2.20, "max adjacent loop edge ratio {max_adj:.3}x > 2.20x");
+        assert!(
+            max_adj <= 2.20,
+            "max adjacent loop edge ratio {max_adj:.3}x > 2.20x; top={:?}",
+            &ratios[..ratios.len().min(5)]
+        );
 
-        // Verify ALL major body variants stay strictly under MAX_PART_TRIANGLES (65_536).
+        // Verify ALL major Hero body variants (body + eyes = recipe `parts[0]`) stay strictly
+        // under MAX_PART_TRIANGLES (65_536), including `muscle == 0.0`, P5 Female, and P95 Male.
+        let spearm_part = built.body.triangle_count() + built.eyes.triangle_count();
         let male_def = build_styled(&Homo::new(&Body::typical(Sex::Male), &super::super::SHAPING), 1, &style).unwrap();
         let female_def = build_styled(&Homo::new(&Body::typical(Sex::Female), &super::super::SHAPING), 1, &style).unwrap();
+        let p5_f = build_styled(&Homo::new(&Body::with_build(Sex::Female, 1.53, -0.8).unwrap(), &super::super::SHAPING), 1, &style).unwrap();
+        let p95_m = build_styled(&Homo::new(&Body::with_build(Sex::Male, 1.88, 0.8).unwrap(), &super::super::SHAPING), 1, &style).unwrap();
+        let mut no_muscle = style.clone();
+        no_muscle.muscle = 0.0;
+        let m0_def = build_styled(&Homo::new(&Body::typical(Sex::Male), &super::super::SHAPING), 1, &no_muscle).unwrap();
         let mut anime_style = BodyStyleOverrides::anime();
         anime_style.head_detail = true;
         anime_style.hands = true;
         anime_style.expressions_full = true;
         let anime_def = build_styled(&Homo::new(&Body::typical(Sex::Female), &super::super::SHAPING), 1, &anime_style).unwrap();
-        assert!(male_def.body.triangle_count() < 65_536, "male head_detail tris >= 65536");
-        assert!(female_def.body.triangle_count() < 65_536, "female head_detail tris >= 65536");
-        assert!(anime_def.body.triangle_count() < 65_536, "anime head_detail tris >= 65536");
+        for (lbl, b) in [
+            ("spearman_180", &built),
+            ("male_typ", &male_def),
+            ("female_typ", &female_def),
+            ("p5_female", &p5_f),
+            ("p95_male", &p95_m),
+            ("male_muscle0", &m0_def),
+            ("anime_f", &anime_def),
+        ] {
+            let part_tris = b.body.triangle_count() + b.eyes.triangle_count();
+            assert!(part_tris < 65_000, "{lbl} head_detail part0 tris {part_tris} >= 65000 (body={}, eyes={})", b.body.triangle_count(), b.eyes.triangle_count());
+        }
+        assert!(spearm_part < 65_536, "spearman head_detail part0 tris {spearm_part} >= 65536");
     }
 }
