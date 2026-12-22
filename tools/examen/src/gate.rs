@@ -51,11 +51,13 @@ use specula_core::Json;
 
 use crate::changed::{self, Change, Tier};
 use crate::cli::Args;
+use crate::gallery;
 use crate::mensura;
 use crate::parallel::{self, TestBinary};
 use crate::passed;
 use crate::pin;
 use crate::run::{root, run, target_dir, Ran};
+use crate::scope::{Scope, TargetKind};
 use crate::testlog::{flaky, outputs, parse, verdict, Exit, Parsed};
 
 pub const STEPS: [&str; 7] = ["docs", "tests", "repeat", "slow", "speed", "clippy", "builds"];
@@ -82,8 +84,15 @@ struct Options {
     out: PathBuf,
 }
 
-/// Which steps run, and why: (steps, the lines that say so, the sizing for the summary).
-fn chosen(only: Vec<String>, all: bool, tier: Option<String>, base: &str, root: &Path) -> Result<(Vec<&'static str>, Vec<String>, Json), String> {
+struct Plan {
+    steps: Vec<&'static str>,
+    lines: Vec<String>,
+    sizing: Json,
+    scope: Scope,
+}
+
+/// Which steps run, and why: steps, the lines that say so, the sizing for the summary, and scope.
+fn chosen(only: Vec<String>, all: bool, tier: Option<String>, base: &str, root: &Path) -> Result<Plan, String> {
     let pick = |names: &[String]| -> Result<Vec<&'static str>, String> {
         let unknown: Vec<&String> = names.iter().filter(|n| !STEPS.contains(&n.as_str())).collect();
         if unknown.is_empty() {
@@ -94,7 +103,12 @@ fn chosen(only: Vec<String>, all: bool, tier: Option<String>, base: &str, root: 
     };
     if !only.is_empty() {
         let steps = pick(&only)?;
-        return Ok((steps, vec![format!("steps by hand (--only): {}", only.join(", "))], Json::obj([("by", Json::Str("only".to_owned()))])));
+        return Ok(Plan {
+            steps,
+            lines: vec![format!("steps by hand (--only): {}", only.join(", "))],
+            sizing: Json::obj([("by", Json::Str("only".to_owned()))]),
+            scope: Scope::Workspace,
+        });
     }
     let (by, change) = if all {
         ("all", Change::everything("--all"))
@@ -104,6 +118,7 @@ fn chosen(only: Vec<String>, all: bool, tier: Option<String>, base: &str, root: 
     } else {
         ("change", changed::since(base, root))
     };
+    let scope = Scope::compute(by, &change, root);
     let steps: Vec<&'static str> = STEPS.iter().copied().filter(|s| change.tier.steps().contains(s)).collect();
     let left_out: Vec<&str> = STEPS.iter().copied().filter(|s| !steps.contains(s) && *s != "docs").collect();
     let mut lines = vec![match by {
@@ -111,6 +126,9 @@ fn chosen(only: Vec<String>, all: bool, tier: Option<String>, base: &str, root: 
         "tier" => format!("tier by hand (--tier): {}", change.tier.name()),
         _ => format!("sized to what changed: {}", change.said()),
     }];
+    if let Some(desc) = scope.describe() {
+        lines.push(desc);
+    }
     if !left_out.is_empty() {
         lines.push(format!("left out: {} (--all runs everything)", left_out.join(", ")));
     }
@@ -120,9 +138,10 @@ fn chosen(only: Vec<String>, all: bool, tier: Option<String>, base: &str, root: 
         ("since", Json::Str(change.since.clone())),
         ("paths", Json::Num(change.paths.len() as f64)),
         ("because", change.because.clone().map_or(Json::Null, Json::Str)),
+        ("scope", scope.to_json()),
         ("left_out", Json::arr(left_out.iter().map(|s| Json::Str((*s).to_owned())))),
     ]);
-    Ok((steps, lines, sizing))
+    Ok(Plan { steps, lines, sizing, scope })
 }
 
 /// `fn NAME(` or `fn NAME<` at the start of a line (after `pub`, `pub(..)` and `async`).
@@ -221,6 +240,7 @@ fn parsed_json(r: &Parsed, ran: &Ran) -> Vec<(&'static str, Json)> {
 struct Gate {
     opts: Options,
     root: PathBuf,
+    scope: Scope,
     steps: Vec<(String, Json)>,
     failures: Vec<String>,
     said: Vec<(String, String, String)>,
@@ -330,14 +350,88 @@ impl Gate {
         (parsed, ran, why)
     }
 
+    fn step_gallery_check(&mut self) {
+        println!("gallery (budgets, metadata, thumbnails and README index)");
+        let code = gallery::main(Args::new(vec!["check".to_owned()]));
+        self.record("gallery", vec![("exit", Json::Num(f64::from(code)))]);
+        if code != 0 {
+            self.fail(format!("gallery: check exited {code}"));
+        }
+    }
+
     fn step_tests(&mut self) {
-        println!("tests (the whole workspace, built once and run in parallel across crates)");
-        let build_cmd = self.cargo(&["test", "--workspace", "--no-run", "--message-format=json-render-diagnostics"]);
-        let built = parallel::build_and_discover(&build_cmd, &self.root, &self.opts.out, "tests", &[], Duration::from_secs(90 * 60));
-        println!("  tests-build: {} ({} binaries) in {:.0} s", built.exit.said(), built.binaries.len(), built.seconds);
-        if !built.exit.ok() {
-            let _ = std::fs::write(self.opts.out.join("tests.log"), &built.build_log);
-            let ran = Ran { exit: built.exit, log: built.build_log, seconds: built.seconds };
+        let mut build_cmds: Vec<(String, Vec<String>)> = Vec::new();
+        let mut doc_pkgs: Option<Vec<String>> = None;
+        match &self.scope {
+            Scope::Workspace => {
+                println!("tests (the whole workspace, built once and run in parallel across crates)");
+                build_cmds.push(("tests".to_owned(), self.cargo(&["test", "--workspace", "--no-run", "--message-format=json-render-diagnostics"])));
+            }
+            Scope::Targeted { packages, total_workspace_packages, .. } => {
+                println!("tests (targeted: {}/{} packages, built and run in parallel)", packages.len(), total_workspace_packages);
+                let mut all_pkgs: Vec<&str> = Vec::new();
+                let mut doctest_list: Vec<String> = Vec::new();
+                for (pkg, kind) in packages {
+                    if kind.runs_doctests() {
+                        doctest_list.push(pkg.clone());
+                    }
+                    match kind {
+                        TargetKind::All => all_pkgs.push(pkg.as_str()),
+                        TargetKind::Selective { lib, all_tests, tests, all_targets_clippy } => {
+                            let mut args: Vec<&str> = vec!["test", "-p", pkg.as_str()];
+                            if *lib { args.push("--lib"); }
+                            if *all_tests {
+                                args.push("--tests");
+                            } else {
+                                for t in tests {
+                                    args.push("--test");
+                                    args.push(t.as_str());
+                                }
+                            }
+                            if !*lib && !*all_tests && tests.is_empty() && *all_targets_clippy {
+                                args.push("--all-targets");
+                            }
+                            args.extend(["--no-run", "--message-format=json-render-diagnostics"]);
+                            build_cmds.push((format!("tests-{pkg}"), self.cargo(&args)));
+                        }
+                    }
+                }
+                if !all_pkgs.is_empty() {
+                    let mut args: Vec<&str> = vec!["test"];
+                    for p in &all_pkgs {
+                        args.push("-p");
+                        args.push(p);
+                    }
+                    args.extend(["--no-run", "--message-format=json-render-diagnostics"]);
+                    build_cmds.insert(0, ("tests".to_owned(), self.cargo(&args)));
+                }
+                doc_pkgs = Some(doctest_list);
+            }
+        }
+
+        let mut all_binaries: Vec<TestBinary> = Vec::new();
+        let mut seen_exes: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut combined_build_log = String::new();
+        let mut build_seconds = 0.0;
+        let mut build_exit = Exit::Code(0);
+        for (name, cmd) in &build_cmds {
+            let built = parallel::build_and_discover(cmd, &self.root, &self.opts.out, name, &[], Duration::from_secs(90 * 60));
+            build_seconds += built.seconds;
+            combined_build_log.push_str(&built.build_log);
+            if !built.exit.ok() {
+                build_exit = built.exit;
+                break;
+            }
+            for bin in built.binaries {
+                if seen_exes.insert(bin.executable.clone()) {
+                    all_binaries.push(bin);
+                }
+            }
+        }
+        println!("  tests-build: {} ({} binaries) in {:.0} s", build_exit.said(), all_binaries.len(), build_seconds);
+        if !build_exit.ok() {
+            let _ = std::fs::write(self.opts.out.join("tests.log"), &combined_build_log);
+            let ran = Ran { exit: build_exit, log: combined_build_log, seconds: build_seconds };
             let (parsed, ran, why) = self.parse_ran("tests", "tests", ran);
             println!("  {} passed, {} failed", parsed.passed, parsed.failed);
             self.record("tests", parsed_json(&parsed, &ran));
@@ -346,12 +440,25 @@ impl Gate {
             }
             return;
         }
-        let doc_ran = self.run("doctests", &self.cargo(&["test", "--workspace", "--doc", "--no-fail-fast"]), &[], 30, true);
+        let doc_ran = match doc_pkgs {
+            None => Some(self.run("doctests", &self.cargo(&["test", "--workspace", "--doc", "--no-fail-fast"]), &[], 30, true)),
+            Some(ref pkgs) if pkgs.is_empty() => None,
+            Some(ref pkgs) => {
+                let mut args: Vec<&str> = vec!["test"];
+                for p in pkgs {
+                    args.push("-p");
+                    args.push(p.as_str());
+                }
+                args.extend(["--doc", "--no-fail-fast"]);
+                Some(self.run("doctests", &self.cargo(&args), &[], 30, true))
+            }
+        };
+        let extra_tail = doc_ran.as_ref().map(|d| (d.log.as_str(), d.exit));
         let ran = parallel::run_binaries_parallel(
-            &built.binaries,
+            &all_binaries,
             parallel::ParallelRun {
-                build_log: &built.build_log,
-                extra_tail_log: Some((&doc_ran.log, doc_ran.exit)),
+                build_log: &combined_build_log,
+                extra_tail_log: extra_tail,
                 log_path: &self.opts.out.join("tests.log"),
                 timings_path: &self.opts.out.join("timings.json"),
                 out_dir: &self.opts.out,
@@ -359,8 +466,8 @@ impl Gate {
                 step_limit: Duration::from_secs(120 * 60),
             },
         );
-        self.binaries = Some(built.binaries);
-        let total_secs = built.seconds + doc_ran.seconds + ran.seconds;
+        self.binaries = Some(all_binaries);
+        let total_secs = build_seconds + doc_ran.as_ref().map_or(0.0, |d| d.seconds) + ran.seconds;
         let ran = Ran { seconds: total_secs, ..ran };
         let (parsed, ran, why) = self.parse_ran("tests", "tests", ran);
         println!("  {} passed, {} failed", parsed.passed, parsed.failed);
@@ -397,6 +504,11 @@ impl Gate {
     }
 
     fn step_repeat(&mut self, runs: &mut Vec<Parsed>) {
+        if !self.scope.includes_package(&self.opts.package) {
+            println!("repeat: skipped ({} not in scope)", self.opts.package);
+            self.record("repeat", vec![("skipped", Json::Bool(true))]);
+            return;
+        }
         println!("repeat ({}'s library tests, {} more runs at {} test threads)", self.opts.package, self.opts.repeat, self.opts.threads);
         let bin = match self.lib_binary() {
             Ok(b) => b,
@@ -430,6 +542,11 @@ impl Gate {
     }
 
     fn step_slow(&mut self, runs: &mut Vec<Parsed>) {
+        if !self.scope.includes_package(&self.opts.package) {
+            println!("slow workers: skipped ({} not in scope)", self.opts.package);
+            self.record("slow", vec![("skipped", Json::Bool(true))]);
+            return;
+        }
         println!("slow workers (every worker starts its job {} ms late)", self.opts.slow_workers_ms);
         let bin = match self.lib_binary() {
             Ok(b) => b,
@@ -453,8 +570,17 @@ impl Gate {
     }
 
     fn step_speed(&mut self) {
-        let budgets = speed_tests(&self.root);
+        let mut budgets = speed_tests(&self.root);
+        let scoped = matches!(self.scope, Scope::Targeted { .. });
+        if scoped {
+            budgets.retain(|pkg, _| self.scope.includes_package(pkg));
+        }
         let total: usize = budgets.values().map(BTreeSet::len).sum();
+        if scoped && total == 0 {
+            println!("speed: skipped (no speed-budget packages in scope)");
+            self.record("speed", vec![("skipped", Json::Bool(true))]);
+            return;
+        }
         println!("speed ({total} tests that hold a speed budget, one at a time, with their tight bounds)");
         if total == 0 {
             self.fail("speed: found no test that holds a speed budget (has `speed_budget(` been renamed?)".to_owned());
@@ -522,18 +648,40 @@ impl Gate {
     }
 
     fn step_clippy(&mut self) {
+        if !self.scope.run_clippy() {
+            println!("clippy: skipped (no Rust files changed)");
+            self.record("clippy", vec![("skipped", Json::Bool(true))]);
+            return;
+        }
+        let scope_args: Vec<String> = match &self.scope {
+            Scope::Workspace => vec!["--workspace".to_owned()],
+            Scope::Targeted { packages, .. } => {
+                let mut a = Vec::with_capacity(packages.len() * 2);
+                for p in packages.keys() {
+                    a.push("-p".to_owned());
+                    a.push(p.clone());
+                }
+                a
+            }
+        };
         println!("clippy (warnings denied)");
         let errors = |log: &str| -> String {
             let all = log.lines().filter(|l| l.starts_with("error")).map(|l| l.trim().chars().take(140).collect::<String>()).collect::<Vec<_>>().join("; ");
             all.chars().take(600).collect()
         };
-        let ran = self.run("clippy", &self.cargo(&["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]), &[("RUSTFLAGS", deny().to_owned())], 90, false);
+        let mut win_args: Vec<&str> = vec!["clippy"];
+        win_args.extend(scope_args.iter().map(String::as_str));
+        win_args.extend(["--all-targets", "--", "-D", "warnings"]);
+        let ran = self.run("clippy", &self.cargo(&win_args), &[("RUSTFLAGS", deny().to_owned())], 90, false);
         self.record("clippy", vec![("exit", exit_json(ran.exit))]);
         if !ran.exit.ok() {
             self.fail(format!("clippy: {}", errors(&ran.log)));
         }
         if cfg!(windows) {
-            let cmd = self.cargo(&["clippy", "--workspace", "--all-targets", "--target", "x86_64-unknown-linux-gnu", "--", "-D", "warnings"]);
+            let mut lin_args: Vec<&str> = vec!["clippy"];
+            lin_args.extend(scope_args.iter().map(String::as_str));
+            lin_args.extend(["--all-targets", "--target", "x86_64-unknown-linux-gnu", "--", "-D", "warnings"]);
+            let cmd = self.cargo(&lin_args);
             let ran = self.run("clippy-linux", &cmd, &[("RUSTFLAGS", "-Dwarnings".to_owned())], 90, false);
             self.record("clippy_linux", vec![("exit", exit_json(ran.exit))]);
             if !ran.exit.ok() {
@@ -543,13 +691,22 @@ impl Gate {
     }
 
     fn step_builds(&mut self) {
+        let bins: Vec<&str> = ["specula", "sepulcra-app"].into_iter().filter(|p| self.scope.includes_package(p)).collect();
+        if bins.is_empty() {
+            println!("builds: skipped (no ship binaries in scope)");
+            self.record("builds", vec![("skipped", Json::Bool(true))]);
+            return;
+        }
         println!("builds (debug and release: the live checks run both)");
         for (name, release) in [("build-debug", false), ("build-release", true)] {
             let mut args = vec!["build"];
             if release {
                 args.push("--release");
             }
-            args.extend(["-p", "specula", "-p", "sepulcra-app"]);
+            for p in &bins {
+                args.push("-p");
+                args.push(p);
+            }
             let ran = self.run(name, &self.cargo(&args), &[], 120, false);
             self.record(name, vec![("exit", exit_json(ran.exit))]);
             if !ran.exit.ok() {
@@ -603,7 +760,7 @@ pub fn main(mut args: Args) -> i32 {
         Some(named) => (named, false),
         None => (passed::last(&root).unwrap_or_else(|| "origin/main".to_owned()), true),
     };
-    let (steps, lines, sizing) = match chosen(only, all, tier, &base, &root) {
+    let Plan { steps, lines, sizing, scope } = match chosen(only, all, tier, &base, &root) {
         Ok(c) => c,
         Err(e) => {
             println!("{e}");
@@ -631,15 +788,19 @@ pub fn main(mut args: Args) -> i32 {
         println!("speed reference: {now:.0} ms now, best {:.0} ms{since}", r.best());
         r
     });
-    let mut gate = Gate { opts, root, steps: Vec::new(), failures: Vec::new(), said: Vec::new(), reference, binaries: None };
+    let mut gate = Gate { opts, root, scope, steps: Vec::new(), failures: Vec::new(), said: Vec::new(), reference, binaries: None };
 
     gate.step_rust();
-    if TEST_STEPS.iter().any(|s| has(s)) {
+    if TEST_STEPS.iter().any(|s| has(s)) && gate.scope.needs_gpu() {
         gate.step_gpu();
     }
-    // (The workspace's tests include this tool's: the docs step is for a run without them.)
-    if has("docs") && !has("tests") {
+    // (The workspace's tests include this tool's: the docs step is for a run without them, or
+    // when a targeted run touched documents/gallery without running specula-examen's suite.)
+    if (has("docs") && !has("tests")) || gate.scope.run_docs_guards() {
         gate.step_docs();
+    }
+    if gate.scope.run_gallery_check() {
+        gate.step_gallery_check();
     }
     if has("tests") {
         gate.step_tests();
@@ -753,22 +914,26 @@ mod tests {
     fn steps_are_chosen_by_the_change_or_by_hand() {
         let root = root();
         let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let (steps, lines, _) = chosen(names(&["clippy", "tests"]), false, None, "origin/main", &root).unwrap();
-        assert_eq!(steps, ["tests", "clippy"], "in the gate's order");
-        assert!(lines[0].contains("--only"));
+        let p = chosen(names(&["clippy", "tests"]), false, None, "origin/main", &root).unwrap();
+        assert_eq!(p.steps, ["tests", "clippy"], "in the gate's order");
+        assert!(p.lines[0].contains("--only"));
         assert!(chosen(names(&["test"]), false, None, "origin/main", &root).is_err());
-        let (steps, lines, sizing) = chosen(Vec::new(), true, None, "origin/main", &root).unwrap();
-        assert_eq!(steps, ["tests", "repeat", "slow", "speed", "clippy", "builds"]);
-        assert!(lines.len() == 1 && sizing.get("by").and_then(Json::as_str) == Some("all"), "{lines:?}");
-        let (steps, lines, sizing) = chosen(Vec::new(), false, Some("docs".to_owned()), "origin/main", &root).unwrap();
-        assert_eq!(steps, ["docs"]);
-        assert!(lines[1].starts_with("left out: tests, repeat, slow, speed, clippy, builds"), "{lines:?}");
-        assert_eq!(sizing.get("left_out").and_then(Json::as_array).map(<[Json]>::len), Some(6));
-        let (steps, _, _) = chosen(Vec::new(), false, Some("tests".to_owned()), "origin/main", &root).unwrap();
-        assert_eq!(steps, ["tests", "clippy"]);
+        let p = chosen(Vec::new(), true, None, "origin/main", &root).unwrap();
+        assert_eq!(p.steps, ["tests", "repeat", "slow", "speed", "clippy", "builds"]);
+        assert!(p.lines.len() == 1 && p.sizing.get("by").and_then(Json::as_str) == Some("all"), "{:?}", p.lines);
+        assert_eq!(p.scope, Scope::Workspace);
+        let p = chosen(Vec::new(), false, Some("docs".to_owned()), "origin/main", &root).unwrap();
+        assert_eq!(p.steps, ["docs"]);
+        assert!(p.lines[1].starts_with("left out: tests, repeat, slow, speed, clippy, builds"), "{:?}", p.lines);
+        assert_eq!(p.sizing.get("left_out").and_then(Json::as_array).map(<[Json]>::len), Some(6));
+        assert_eq!(p.scope, Scope::Workspace);
+        let p = chosen(Vec::new(), false, Some("tests".to_owned()), "origin/main", &root).unwrap();
+        assert_eq!(p.steps, ["tests", "clippy"]);
+        assert_eq!(p.scope, Scope::Workspace);
         assert!(chosen(Vec::new(), false, Some("everything".to_owned()), "origin/main", &root).is_err());
         // A base git cannot use is everything, never less.
-        let (steps, _, _) = chosen(Vec::new(), false, None, "no-such-branch-or-commit-anywhere", &root).unwrap();
-        assert_eq!(steps.len(), 6);
+        let p = chosen(Vec::new(), false, None, "no-such-branch-or-commit-anywhere", &root).unwrap();
+        assert_eq!(p.steps.len(), 6);
+        assert_eq!(p.scope, Scope::Workspace);
     }
 }

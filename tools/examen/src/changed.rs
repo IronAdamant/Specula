@@ -93,7 +93,7 @@ const READ_WHOLE: &[&str] = &["tools/", "evals/", "perf/"];
 const TEST_FOLDERS: &[&str] = &["/tests/", "/examples/", "/benches/"];
 
 /// What decides a change's own size and what CI runs: never sized by itself.
-const DECIDES_THE_SIZE: &[&str] = &[".github/", "tools/examen/src/changed.rs"];
+pub const DECIDES_THE_SIZE: &[&str] = &[".github/", "tools/examen/src/changed.rs", "tools/examen/src/scope.rs"];
 
 fn listed(path: &str) -> bool {
     READ_BY_TESTS.iter().any(|d| if d.ends_with('/') { path.starts_with(d) } else { path == *d })
@@ -224,6 +224,7 @@ mod tests {
             ".github/workflows/ci.yml",
             ".github/workflows/newest.yml",
             "tools/examen/src/changed.rs",
+            "tools/examen/src/scope.rs",
         ] {
             assert_eq!(tier_of(path), Tier::Engine, "{path}");
         }

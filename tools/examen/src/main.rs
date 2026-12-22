@@ -39,6 +39,7 @@ mod parallel;
 mod passed;
 mod pin;
 mod run;
+mod scope;
 mod shaders;
 mod ship;
 mod soak;
