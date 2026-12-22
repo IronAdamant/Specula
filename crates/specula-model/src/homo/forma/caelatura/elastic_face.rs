@@ -784,6 +784,10 @@ struct HeadElasticCtx<'a> {
     has_oral: Vec<bool>,
     is_oral_interior: Vec<bool>,
     is_eye_socket: Vec<bool>,
+    /// Coincident UV-seam vertex groups (`len >= 2`, identical 3D rest position `< 0.01 mm` and
+    /// skin weights) welded together on every PBD/diffusion pass so UV seams (e.g. upper/lower
+    /// lip + oral cavity at `mouth_commissure`) can never split open or cross-mirror!
+    seam_groups: Vec<Vec<usize>>,
     mirror_of: Vec<Option<usize>>,
     arch_up: DentalArch,
     arch_lo: DentalArch,
@@ -829,8 +833,6 @@ impl<'a> HeadElasticCtx<'a> {
             }
             for (u, v) in [(a, b), (b, c), (c, a)] { edge_set.insert(if u < v { (u, v) } else { (v, u) }); }
         }
-        let is_oral_interior: Vec<bool> = (0..nv).map(|vi| has_oral[vi] && !has_outer_oral[vi]).collect();
-        let is_eye_socket: Vec<bool> = (0..nv).map(|vi| has_sock[vi] && !has_outer_sock[vi]).collect();
         let edges: Vec<(usize, usize, f64)> = edge_set.into_iter().filter_map(|(u, v)| {
             let l0 = norm3(sub3(rest[v], rest[u]));
             if l0 > 1e-5 { adj[u].push(v); adj[v].push(u); Some((u, v, l0)) } else { None }
@@ -838,6 +840,63 @@ impl<'a> HeadElasticCtx<'a> {
         if edges.is_empty() { return None; }
 
         let head_verts: Vec<usize> = (0..nv).filter(|&i| in_head[i] && !adj[i].is_empty()).collect();
+
+        // Group coincident UV-seam copies (`< 0.01 mm` apart with identical skin weights) so PBD
+        // keeps every UV seam watertight (0.000 mm crack) and propagates topological border tags
+        // (`has_oral`, `has_sock`) accurately across split UV charts!
+        let has_skin_weights = mesh.joints.len() == nv && mesh.weights.len() == nv;
+        let seam_groups: Vec<Vec<usize>> = {
+            let mut cell_to_groups: BTreeMap<(i64, i64, i64), Vec<usize>> = BTreeMap::new();
+            let mut groups: Vec<Vec<usize>> = Vec::new();
+            for &vi in &head_verts {
+                let p = rest[vi];
+                let cx = dmath::round_f64(p[0] * 1e5) as i64;
+                let cy = dmath::round_f64(p[1] * 1e5) as i64;
+                let cz = dmath::round_f64(p[2] * 1e5) as i64;
+                let mut hit: Option<usize> = None;
+                'search: for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            if let Some(gids) = cell_to_groups.get(&(cx + dx, cy + dy, cz + dz)) {
+                                for &gid in gids {
+                                    let rep = groups[gid][0];
+                                    if norm3(sub3(p, rest[rep])) < 1e-5
+                                        && (!has_skin_weights
+                                            || (mesh.joints[vi] == mesh.joints[rep]
+                                                && mesh.weights[vi] == mesh.weights[rep]))
+                                    {
+                                        hit = Some(gid);
+                                        break 'search;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(gid) = hit {
+                    groups[gid].push(vi);
+                } else {
+                    let gid = groups.len();
+                    groups.push(vec![vi]);
+                    cell_to_groups.entry((cx, cy, cz)).or_default().push(gid);
+                }
+            }
+            groups.into_iter().filter(|g| g.len() >= 2).collect()
+        };
+        for grp in &seam_groups {
+            let any_o = grp.iter().any(|&v| has_oral[v]);
+            let any_oo = grp.iter().any(|&v| has_outer_oral[v]);
+            let any_s = grp.iter().any(|&v| has_sock[v]);
+            let any_os = grp.iter().any(|&v| has_outer_sock[v]);
+            for &v in grp {
+                has_oral[v] = any_o;
+                has_outer_oral[v] = any_oo;
+                has_sock[v] = any_s;
+                has_outer_sock[v] = any_os;
+            }
+        }
+        let is_oral_interior: Vec<bool> = (0..nv).map(|vi| has_oral[vi] && !has_outer_oral[vi]).collect();
+        let is_eye_socket: Vec<bool> = (0..nv).map(|vi| has_sock[vi] && !has_outer_sock[vi]).collect();
         let base_nrm = compute_smooth_normals(&rest, &face_tris, nv);
         let tri_rest: Vec<(f64, D3, D3)> = face_tris.iter().map(|&[a, b, c]| {
             let rn = cross3(sub3(rest[b], rest[a]), sub3(rest[c], rest[a]));
@@ -966,9 +1025,34 @@ impl<'a> HeadElasticCtx<'a> {
 
         Some(Self {
             mesh, nv, s, stom, rest, base_nrm, on_mid, in_head, head_verts, edges, face_tris, tri_rest,
-            adj, mob, has_oral, is_oral_interior, is_eye_socket, mirror_of, arch_up, arch_lo,
+            adj, mob, has_oral, is_oral_interior, is_eye_socket, seam_groups, mirror_of, arch_up, arch_lo,
             is_outer_labial, labial_teeth, tmin, tmax, eye_centers, eye_radii, eye_all_l, lm,
         })
+    }
+
+    /// Welds coincident UV-seam copies in `buf` to their shared arithmetic mean so no facial
+    /// expression or corrective can ever crack open a UV seam (e.g. `mouth_commissure`).
+    #[inline]
+    fn sync_seams(&self, buf: &mut [D3]) {
+        for grp in &self.seam_groups {
+            let inv = 1.0 / grp.len() as f64;
+            let mut sum = [0.0; 3];
+            for &v in grp { sum = add3(sum, buf[v]); }
+            let avg = scale3(sum, inv);
+            for &v in grp { buf[v] = avg; }
+        }
+    }
+
+    /// Welds coincident UV-seam copies belonging to an active ROI subset `roi_seams`.
+    #[inline]
+    fn sync_seams_slice(roi_seams: &[&[usize]], buf: &mut [D3]) {
+        for grp in roi_seams {
+            let inv = 1.0 / grp.len() as f64;
+            let mut sum = [0.0; 3];
+            for &v in *grp { sum = add3(sum, buf[v]); }
+            let avg = scale3(sum, inv);
+            for &v in *grp { buf[v] = avg; }
+        }
     }
 
     /// Projects one left-side anterior eyelid/orbital point `p` strictly outside BOTH:
@@ -1076,6 +1160,10 @@ impl<'a> HeadElasticCtx<'a> {
                 _ => false,
             }
         };
+        let roi_seams: Vec<&[usize]> = self.seam_groups.iter()
+            .filter(|g| g.iter().all(|&v| !is_locked(v)))
+            .map(|g| g.as_slice())
+            .collect();
 
         let project_phase = |u_ph: f64, alpha_c: f64, pull: f64, dental_gain: f64, disp: &mut [D3],
                              q: &mut [D3], corr: &mut [D3], w_acc: &mut [f64], teeth_dp: &mut [D3], posed_n: &mut [D3]| {
@@ -1251,6 +1339,7 @@ impl<'a> HeadElasticCtx<'a> {
                 if cfg.side_mode == 0 && self.on_mid[vi] { next[0] = 0.0; }
                 disp[vi] = next;
             }
+            Self::sync_seams_slice(&roi_seams, disp);
         };
 
         for iter in 0..cfg.iters {
@@ -1485,6 +1574,7 @@ impl<'a> HeadElasticCtx<'a> {
                             q[v] = sub3(q[v], scale3(step, wv / wsum));
                         }
                     }
+                    Self::sync_seams_slice(&roi_seams, &mut q);
                     if let Some((eye_c, r_clear, strict)) = cfg.eyeball {
                         for &vi in roi_verts {
                             if is_locked(vi) { continue; }
@@ -1556,6 +1646,7 @@ impl<'a> HeadElasticCtx<'a> {
                             q[u] = add3(q[u], scale3(step, wu / wsum));
                             q[v] = sub3(q[v], scale3(step, wv / wsum));
                         }
+                        Self::sync_seams_slice(&roi_seams, &mut q);
                         if let Some((eye_c, r_clear, strict)) = cfg.eyeball {
                             for &vi in roi_verts {
                                 if is_locked(vi) { continue; }
@@ -1571,6 +1662,9 @@ impl<'a> HeadElasticCtx<'a> {
                             }
                         }
                     }
+                }
+                if cfg.eyeball.is_none() {
+                    Self::sync_seams_slice(&roi_seams, &mut q);
                 }
                 if cfg.side_mode == 0 {
                     for &vi in roi_verts {
@@ -1604,6 +1698,7 @@ impl<'a> HeadElasticCtx<'a> {
                 if cfg.side_mode == 0 && self.on_mid[vi] { next[0] = 0.0; }
                 disp[vi] = next;
             }
+            Self::sync_seams_slice(&roi_seams, disp);
         }
     }
 
@@ -1649,6 +1744,10 @@ impl<'a> HeadElasticCtx<'a> {
             }
         }
         let eff_mob = |vi: usize| -> f64 { if in_core[vi] { self.mob[vi] } else { 0.0 } };
+        let roi_seams: Vec<&[usize]> = self.seam_groups.iter()
+            .filter(|g| g.iter().all(|&v| eff_mob(v) >= 1e-4))
+            .map(|g| g.as_slice())
+            .collect();
         let build_affs = |mats: &[Affine3]| -> (Vec<Affine3>, Vec<Mat3>) {
             let mut aff = vec![Affine3::ID; self.nv];
             let mut inv = vec![Affine3::ID.cols; self.nv];
@@ -1832,6 +1931,7 @@ impl<'a> HeadElasticCtx<'a> {
                             q[v] = sub3(q[v], scale3(step, wv / wsum));
                         }
                     }
+                    Self::sync_seams_slice(&roi_seams, &mut q);
                 }
                 for &vi in roi_verts {
                     if self.on_mid[vi] {
@@ -1910,6 +2010,7 @@ impl<'a> HeadElasticCtx<'a> {
                             q[v] = sub3(q[v], scale3(step, wv / wsum));
                         }
                     }
+                    Self::sync_seams_slice(&roi_seams, &mut q);
                 }
                 for &vi in roi_verts {
                     if self.on_mid[vi] {
@@ -1936,6 +2037,7 @@ impl<'a> HeadElasticCtx<'a> {
                 if self.on_mid[vi] { next[0] = 0.0; }
                 d_out[vi] = next;
             }
+            Self::sync_seams_slice(&roi_seams, d_out);
             for &vi in roi_verts {
                 if self.rest[vi][0] > 1e-4 {
                     if let Some(vr) = self.mirror_of[vi] {
@@ -1962,9 +2064,9 @@ impl<'a> HeadElasticCtx<'a> {
             step_pose(total_iters + k, w_b, lin_b, &aff_b, &inv_b, &teeth_b, tmin_b, tmax_b, 0.0, false, 0, 4, disp);
         }
         if end_on_a {
-            step_pose(total_iters + 10, w_a, lin_a, &aff_a, &inv_a, &teeth_a, tmin_a, tmax_a, 0.0, false, 0, 2, disp);
+            step_pose(total_iters + 10, w_a, lin_a, &aff_a, &inv_a, &teeth_a, tmin_a, tmax_a, 0.0, false, 0, 4, disp);
         } else {
-            step_pose(total_iters + 10, w_b, lin_b, &aff_b, &inv_b, &teeth_b, tmin_b, tmax_b, 0.0, false, 0, 4, disp);
+            step_pose(total_iters + 10, w_b, lin_b, &aff_b, &inv_b, &teeth_b, tmin_b, tmax_b, 0.0, false, 0, 8, disp);
         }
     }
 
@@ -2045,6 +2147,21 @@ impl<'a> HeadElasticCtx<'a> {
                 let mut next = add3(scale3(prev[vi], 0.68), scale3(avg, 0.32 / nb.len() as f64));
                 if side_mode == 0 && self.on_mid[vi] { next[0] = 0.0; }
                 buf[vi] = next;
+            }
+            if side_mode == 0 {
+                self.sync_seams(buf);
+            } else {
+                for grp in &self.seam_groups {
+                    if (side_mode == 1 && self.rest[grp[0]][0] > 1e-4)
+                        || (side_mode == -1 && self.rest[grp[0]][0] < -1e-4)
+                    {
+                        let inv = 1.0 / grp.len() as f64;
+                        let mut sum = [0.0; 3];
+                        for &v in grp { sum = add3(sum, buf[v]); }
+                        let avg = scale3(sum, inv);
+                        for &v in grp { buf[v] = avg; }
+                    }
+                }
             }
         }
     }
@@ -2671,8 +2788,8 @@ pub(super) fn solve_blendshape_library_elastic(
         let mut d_comb = vec![[0.0; 3]; nv];
         for &vi in &ctx.head_verts {
             d_comb[vi] = add3(
-                scale3(d_sn_l[vi], 1.021),
-                add3(scale3(d_up_l_s[vi], 1.0775), scale3(d_nf_s[vi], 0.31)),
+                scale3(d_sn_l[vi], 1.20),
+                add3(scale3(d_up_l_s[vi], 1.14), scale3(d_nf_s[vi], 0.31)),
             );
         }
         let d_comb_orig = d_comb.clone();
@@ -2685,11 +2802,11 @@ pub(super) fn solve_blendshape_library_elastic(
             &mut d_comb,
             &LocalPbdCfg {
                 max_stretch: 1.26,
-                min_comp: 0.76,
-                min_area: 0.60,
+                min_comp: 0.78,
+                min_area: 0.66,
                 omega: 1.25,
                 iters: 0,
-                gs_sweeps: 52,
+                gs_sweeps: 64,
                 side_mode: 2,
                 eyeball: None,
                 dental_margin: None,
@@ -2703,9 +2820,9 @@ pub(super) fn solve_blendshape_library_elastic(
                 let f_sn = 0.60 * w_sn;
                 let f_up = 1.0 - f_sn;
                 if f_sn > 1e-6 {
-                    d_sn_l[vi] = add3(d_sn_l[vi], scale3(resid, f_sn / 1.021));
+                    d_sn_l[vi] = add3(d_sn_l[vi], scale3(resid, f_sn / 1.20));
                 }
-                d_up_l_s[vi] = add3(d_up_l_s[vi], scale3(resid, f_up / 1.0775));
+                d_up_l_s[vi] = add3(d_up_l_s[vi], scale3(resid, f_up / 1.14));
             }
         }
         let n_sn_l = ctx.normal_delta(&d_sn_l, false);
@@ -3346,11 +3463,11 @@ pub(super) fn solve_blendshape_library_elastic(
                 &mut d_oo_corr,
                 &LocalPbdCfg {
                     max_stretch: 1.30,
-                    min_comp: 0.71,
-                    min_area: 0.56,
+                    min_comp: 0.72,
+                    min_area: 0.62,
                     omega: 1.28,
                     iters: 0,
-                    gs_sweeps: 76,
+                    gs_sweeps: 84,
                     side_mode: 0,
                     eyeball: None,
                     dental_margin: Some(0.00175 * s),

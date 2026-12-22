@@ -503,24 +503,26 @@ impl BuiltBody {
     }
 }
 
-/// Quads of the body's own `+X` half cage (torso, arms, legs, hands with sculpted multi-row
-/// palmar/dorsal quad grid, pole-free 8-vertex CMC thumb saddle, 1-ring finger root collars,
-/// 8-sided anatomical digits and 3D curved fingernails, plus sculpted arch/instep feet with
-/// pole-free inter-toe webs), without the head.
-const HALF_BODY_OWN_QUADS: usize = 1059;
-/// Number of quads on the full mirrored base-style human body control cage: the body's own half
+/// Quads of the body's own `+X` half cage on the standard game/crowd tier (`head_detail: false`:
+/// torso, arms, legs, compact 10-vert sculpted palm with articulated 4-sided digits, and 12-vert
+/// arched feet with 5 distinct toes), keeping standard `subdiv = 0/1` characters strictly inside
+/// Intel iGPU and `specula-exemplaria` budgets. Hero close-up builds (`head_detail: true`) upgrade
+/// hands and feet to the full 20-vert multi-row palm, pole-free 8-vertex CMC thumb saddle, 8-sided
+/// anatomical digits with 3D curved fingernails, and 20-vert pole-free inter-toe feet (`1,059` quads).
+const HALF_BODY_OWN_QUADS: usize = 651;
+/// Number of quads on the full mirrored standard-tier human body control cage: the body's own half
 /// and the open half-head it welds on, both halves.
 const FULL_BODY_CAGE_QUADS: usize = 2 * (HALF_BODY_OWN_QUADS + caput::OPEN_HALF_HEAD_QUADS);
 
-/// Predicts the exact triangle count of a `"homo_body"` build BEFORE allocating or subdividing
-/// the cage, so callers can enforce triangle and build-work budgets upfront.
+/// Predicts the exact triangle count of a standard `"homo_body"` build BEFORE allocating or
+/// subdividing the cage, so callers can enforce triangle and build-work budgets upfront.
 pub fn predict_triangles(subdiv: u32, part: &str) -> usize {
     let mult = 4usize.saturating_pow(subdiv.min(2));
     let body = FULL_BODY_CAGE_QUADS.saturating_mul(mult).saturating_mul(2);
     match part {
         "body" => body,
-        "eyes" => caput::EYEBALL_TRIANGLES,
-        _ => body.saturating_add(caput::EYEBALL_TRIANGLES),
+        "eyes" => caput::EYEBALL_TRIANGLES_STD,
+        _ => body.saturating_add(caput::EYEBALL_TRIANGLES_STD),
     }
 }
 
@@ -814,7 +816,7 @@ fn build_staged_inner(
         caelatura::apply_back_detail_shape(&mut body, &sk, style.muscle);
         caelatura::apply_torso_detail_shape(&mut body, &sk, style.muscle);
     }
-    let (mut eyes, eye_tri_uvs) = caput::build_eyeballs_styled(&lm, &style.head_style);
+    let (mut eyes, eye_tri_uvs) = caput::build_eyeballs_styled_detail(&lm, &style.head_style, style.head_detail);
     eyes.zones = vec![crate::shape::AnatomicalZone::Eyes.id(); eyes.tris.len()];
     let expr = style.expressions || style.expressions_full;
     let hand_arg = if style.hands { Some(&hand_l) } else { None };
@@ -4586,7 +4588,7 @@ fn build_half_body(
         let ids: [usize; 12] = std::array::from_fn(|k| m.push_vert(BVert::new_uv(r0p[k], skin_c, &[(BONE_HIPS, 1.0)], [0.0, 0.0])));
         let (_, top) = build_leg_and_foot(
             &mut m, ids, sk, foot, y_crotch, hip_x, s_h, t_furrow, t_lower, subdiv, thigh_r_raw, lower_thigh_r_raw, calf_r_raw, ankle_r_raw,
-            malleoli_rx_raw, inner_x, skin_c,
+            malleoli_rx_raw, inner_x, skin_c, false,
         );
         top.map(|ring| ring.map(|i| m.verts[i].pos))
     };
@@ -4891,6 +4893,7 @@ fn build_half_body(
         malleoli_rx_raw,
         inner_x,
         skin_c,
+        style.head_detail,
     );
 
     // --- 5. Arm Tube (10-vertex rings: shoulder -> elbow -> wrist) + Palm & 5 Distinct Fingers ---
@@ -4917,6 +4920,7 @@ fn build_half_body(
         y_axilla,
         s_h * style.trunk_scale,
         skin_c,
+        style.head_detail,
     );
 
     // FORM_MEND_RELIEF 1.1, 2.4 and 4.1: the four seams' rings and the local radii their bands'
@@ -5144,6 +5148,7 @@ fn build_leg_and_foot(
     malleoli_rx_raw: f64,
     inner_x: f64,
     skin_c: Rgba,
+    hero_detail: bool,
 ) -> ([usize; 12], [[usize; 12]; 2]) {
     // Ring angles matching `r0[0..12]` order (inner-front -> inner -> inner-back -> back -> outer -> front):
     // (dx_coeff along +X lateral, dz_coeff along +Z forward).
@@ -5526,6 +5531,98 @@ fn build_leg_and_foot(
     };
     push_limb_strip(mesh, prev, f_heel, LEG_SEAM_K, LEG_U0, LEG_U1, v_prev, 0.080, l_foot);
 
+    if !hero_detail {
+        // Standard-tier 12-vert foot (preserves exact 651 half-body quad budget while keeping
+        // monotonic dorsal-Z clearance so 0 rest self-intersections occur across all 6 percentiles).
+        let mut x_frac = [0.0f64; 6];
+        x_frac[0] = -half_b;
+        x_frac[5] = half_b;
+        for i in 1..5 {
+            x_frac[i] = -0.5 * (foot.toes[i - 1].ball_line[1] + foot.toes[i].ball_line[1]);
+        }
+        let f_arch = {
+            let mut r = [0usize; 12];
+            let z_bot = hz + foot.ball * 0.52;
+            let z_top = (hz + foot.ball * 0.60).max(z_heel_top_base + 0.085 * foot.length);
+            let w_s = 0.86;
+            for i in 0..6 {
+                let t = i as f64 / 5.0;
+                let x = hx + (-half_b + 2.0 * half_b * t) * w_s;
+                let arch_lift = if i <= 1 { 0.019 * foot.length * (1.0 - 0.5 * i as f64) } else { 0.0 };
+                let arch_dome = dmath::sin_cos_deg(t * 180.0).0;
+                let yt = foot.heights[2] * 1.34 * (1.0 - t) + foot.heights[3] * 1.10 * t + 0.024 * foot.length * arch_dome;
+                let ub = LEG_U0 + (LEG_U1 - LEG_U0) * (i as f64 / 12.0);
+                let ut = LEG_U0 + (LEG_U1 - LEG_U0) * ((11 - i) as f64 / 12.0);
+                r[i] = mesh.push_vert(BVert::new_uv([x, arch_lift, z_bot], skin_c, fw, [ub, 0.060]));
+                r[11 - i] = mesh.push_vert(BVert::new_uv([x, yt, z_top], skin_c, fw, [ut, 0.060]));
+            }
+            r
+        };
+        let f_ball = {
+            let mut r = [0usize; 12];
+            let u_col = |i: usize| -> f64 {
+                match i {
+                    0 => foot.toes[0].joint,
+                    5 => foot.toes[4].joint,
+                    k => 0.5 * (foot.toes[k - 1].joint + foot.toes[k].joint),
+                }
+            };
+            for i in 0..6 {
+                let t = i as f64 / 5.0;
+                let x = hx + x_frac[i];
+                let z = hz + u_col(i);
+                let ball_dome = dmath::sin_cos_deg(t * 180.0).0;
+                let yt = foot.heights[2] * (1.0 - t) + foot.heights[3] * t + 0.008 * foot.length * ball_dome;
+                let ub = LEG_U0 + (LEG_U1 - LEG_U0) * (i as f64 / 12.0);
+                let ut = LEG_U0 + (LEG_U1 - LEG_U0) * ((11 - i) as f64 / 12.0);
+                r[i] = mesh.push_vert(BVert::new_uv([x, 0.0, z], skin_c, fw, [ub, 0.044]));
+                r[11 - i] = mesh.push_vert(BVert::new_uv([x, yt, z], skin_c, fw, [ut, 0.044]));
+            }
+            r
+        };
+        push_limb_strip(mesh, f_heel, f_arch, LEG_SEAM_K, LEG_U0, LEG_U1, 0.080, 0.060, l_foot);
+        push_limb_strip(mesh, f_arch, f_ball, LEG_SEAM_K, LEG_U0, LEG_U1, 0.060, 0.044, l_foot);
+
+        let sole_pad = 0.001 * foot_s;
+        for (k, toe) in foot.toes.iter().enumerate() {
+            let base_q = [f_ball[k], f_ball[k + 1], f_ball[10 - k], f_ball[11 - k]];
+            let tx = hx - toe.ball_line[1];
+            let z0 = hz + toe.joint;
+            let z_tip = hz + toe.tip;
+            let free = (z_tip - z0).max(0.045 * foot.length);
+            let th = match k {
+                0 => foot.heights[0],
+                1 => foot.heights[1],
+                2 => foot.heights[1] * 0.88,
+                3 => foot.heights[1] * 0.78,
+                _ => foot.heights[1] * 0.68,
+            };
+            let toe_breadth = foot.breadth * toe.share;
+            let col_lo = hx + x_frac[k];
+            let col_hi = hx + x_frac[k + 1];
+            let col_w = (col_hi - col_lo).abs();
+            let hw = (toe_breadth * 0.44).min(0.42 * col_w);
+            let tx = tx.clamp(col_lo + hw * 1.02, col_hi - hw * 1.02);
+            let hh = th * 0.48;
+            let z_base_max = mesh.verts[base_q[0]].pos[2].max(mesh.verts[base_q[1]].pos[2]);
+            let z_r0 = (z0 + free * 0.18).max(z_base_max + 0.0025 * foot_s);
+            let z_end = z_tip.max(z_r0 + 0.009 * foot_s);
+            let z_span = z_end - z_r0;
+            let u_ax = [1.0, 0.0, 0.0];
+            let v_ax = [0.0, 1.0, 0.0];
+            let rings = [
+                ([tx, hh + sole_pad, z_r0], u_ax, v_ax, hw * 0.94, hh * 0.94),
+                ([tx, hh + sole_pad, z_r0 + z_span * 0.44], u_ax, v_ax, hw * 0.90, hh * 0.88),
+                ([tx, hh * 0.92 + sole_pad, z_r0 + z_span * 0.78], u_ax, v_ax, hw * 0.82, hh * 0.80),
+                ([tx, hh * 0.85 + sole_pad, z_end], u_ax, v_ax, hw * 0.45, hh * 0.48),
+            ];
+            let tu0 = LEG_U0 + (LEG_U1 - LEG_U0) * (k as f64 / 5.0);
+            let tu1 = LEG_U0 + (LEG_U1 - LEG_U0) * ((k + 1) as f64 / 5.0);
+            extrude_quad_tube(mesh, base_q, &rings, skin_c, fw, [tu0, tu1], [0.042, 0.020], |_| l_foot);
+        }
+        return (knee_ring, thigh_top);
+    }
+
     // Ring F1.5 (16 verts): talar instep slope & sculpted medial longitudinal plantar arch start.
     let z_instep_top = (hz + foot.ball * 0.56).max(z_heel_top_base + 0.085 * foot.length);
     let f_instep = {
@@ -5672,6 +5769,7 @@ fn build_arm_and_hand(
     y_axilla: f64,
     s_h: f64,
     skin_c: Rgba,
+    hero_detail: bool,
 ) -> HandFrame {
     // Ring angles matching `arm_r0[0..10]` order:
     // (fwd_coeff along +Z, out_coeff along dorsal/lateral `+out`).
@@ -5961,11 +6059,198 @@ fn build_arm_and_hand(
     // -> p_web 18 -> p_knuck 18`) eliminate ALL valence-6..8 star poles across the wrist, thumb
     // web, and interdigital knuckles (`max quad valence == 5` across the entire hand!).
     let hw = &[(BONE_HAND_L, 1.0)];
+    let l_fingertip = mesh.intern_loop("hand.fingertip");
+    if !hero_detail {
+        // Standard-tier sculpted 10-vert palm + volar-opposed 4-sided articulated digits (preserves
+        // exact 651 half-body quad budget for crowd/game-ready characters & `vestis::gloves` while
+        // keeping full 71-bone hand rigging and all 42 semantic anatomical loop tags).
+        let palm_hw = palm_hw_raw * cc_arm;
+        let palm_thick = (palm_hw * 0.38).max(palm_hw * 0.24);
+        let knuckle_len = hand.knuckle.max(norm(sub(sk.knuckle, sk.wrist)));
+        const PALM_IDX: [usize; 5] = [9, 0, 1, 2, 3];
+        const DORS_IDX: [usize; 5] = [8, 7, 6, 5, 4];
+        let palm_u = |k: usize| ARM_U0 + (ARM_U1 - ARM_U0) * (((k + 10 - ARM_SEAM_K) % 10) as f64 / 10.0);
+        let l_thumb_mcp = mesh.intern_loop("hand.thumb_mcp");
+        let l_thumb_ip = mesh.intern_loop("hand.thumb_ip");
+        let l_thumb_dist = mesh.intern_loop("hand.thumb_dist");
+        let l_nails = mesh.intern_loop("hand.nails");
+        let finger_loops = [
+            (mesh.intern_loop("hand.index_pip"), mesh.intern_loop("hand.index_dip")),
+            (mesh.intern_loop("hand.middle_pip"), mesh.intern_loop("hand.middle_dip")),
+            (mesh.intern_loop("hand.ring_pip"), mesh.intern_loop("hand.ring_dip")),
+            (mesh.intern_loop("hand.little_pip"), mesh.intern_loop("hand.little_dip")),
+        ];
+
+        let p_mid = {
+            let mut r = [0usize; 10];
+            let v_mid = 0.076;
+            let along_mid = knuckle_len * 0.48;
+            let hw_mid = palm_hw * 0.96;
+            let ht_mid = palm_thick * 1.02;
+            for i in 0..5 {
+                let u = 1.0 - 2.0 * (i as f64 / 4.0);
+                let base = add(sk.wrist, scale(h_ax, along_mid));
+                let dome = 1.0 - 0.14 * u * u;
+                let arch_dor = 0.22 * ht_mid * (1.0 - u * u);
+                let pal_bulge = match i {
+                    0 => 0.48 * ht_mid,
+                    1 => 0.36 * ht_mid,
+                    2 => -0.14 * ht_mid,
+                    3 => 0.12 * ht_mid,
+                    _ => 0.24 * ht_mid,
+                };
+                let p_pal = add(base, add(scale(h_fwd, hw_mid * u), scale(h_out, -(ht_mid * dome + pal_bulge) + 0.34 * ht_mid)));
+                let p_dor = add(base, add(scale(h_fwd, hw_mid * u), scale(h_out, ht_mid * dome + arch_dor + 0.34 * ht_mid)));
+                r[PALM_IDX[i]] = mesh.push_vert(BVert::new_uv(p_pal, skin_c, hw, [palm_u(PALM_IDX[i]), v_mid]));
+                r[DORS_IDX[i]] = mesh.push_vert(BVert::new_uv(p_dor, skin_c, hw, [palm_u(DORS_IDX[i]), v_mid]));
+            }
+            r
+        };
+        let p_knuck = {
+            let mut r = [0usize; 10];
+            let v_kn = 0.052;
+            let f_len = |idx: usize| hand.fingers[idx].from_wrist.clamp(knuckle_len * 0.78, knuckle_len * 1.12);
+            let along_col = [
+                f_len(0) * 0.98,
+                0.5 * (f_len(0) + f_len(1)),
+                0.5 * (f_len(1) + f_len(2)),
+                0.5 * (f_len(2) + f_len(3)),
+                f_len(3) * 0.96,
+            ];
+            let ht_kn = palm_thick * 0.88;
+            for i in 0..5 {
+                let u = 1.0 - 2.0 * (i as f64 / 4.0);
+                let base = add(sk.wrist, scale(h_ax, along_col[i]));
+                let dome = 1.0 - 0.16 * u * u;
+                let arch_dor = 0.20 * ht_kn * (1.0 - u * u);
+                let pal_pad = 0.08 * ht_kn * (1.0 - 0.5 * u * u);
+                let p_pal = add(base, add(scale(h_fwd, palm_hw * u), scale(h_out, -(ht_kn * dome + pal_pad) + 0.34 * ht_kn)));
+                let p_dor = add(base, add(scale(h_fwd, palm_hw * u), scale(h_out, ht_kn * dome + arch_dor + 0.34 * ht_kn)));
+                r[PALM_IDX[i]] = mesh.push_vert(BVert::new_uv(p_pal, skin_c, hw, [palm_u(PALM_IDX[i]), v_kn]));
+                r[DORS_IDX[i]] = mesh.push_vert(BVert::new_uv(p_dor, skin_c, hw, [palm_u(DORS_IDX[i]), v_kn]));
+            }
+            r
+        };
+        for k in 0..10 {
+            let kn = (k + 1) % 10;
+            if k == 8 {
+                continue;
+            }
+            let idx0 = (k + 10 - ARM_SEAM_K) % 10;
+            let ua = ARM_U0 + (ARM_U1 - ARM_U0) * (idx0 as f64 / 10.0);
+            let ub = ARM_U0 + (ARM_U1 - ARM_U0) * ((idx0 + 1) as f64 / 10.0);
+            let lp = if k == 9 || k == 7 { l_thenar_web } else { l_palm };
+            mesh.push_quad_uv([prev[k], prev[kn], p_mid[kn], p_mid[k]], [[ua, v_prev], [ub, v_prev], [ub, 0.076], [ua, 0.076]], lp);
+        }
+        push_limb_strip(mesh, p_mid, p_knuck, ARM_SEAM_K, ARM_U0, ARM_U1, 0.076, 0.052, l_palm);
+
+        {
+            let thumb_q = [prev[8], prev[9], p_mid[9], p_mid[8]];
+            let th = &hand.thumb;
+            let (sa, ca) = dmath::sin_cos_deg(th.turn.clamp(28.0, 48.0));
+            let in_plane = unit(add(scale(h_ax, ca), scale(h_fwd, sa)));
+            let (sv, cv) = dmath::sin_cos_deg(manus::REST_THUMB_VOLAR_TILT_DEG);
+            let t_dir0 = unit(add(scale(in_plane, cv), scale(h_out, -sv)));
+            let neg_out = scale(h_out, -1.0);
+            let b_palm = unit(sub(neg_out, scale(t_dir0, dot(neg_out, t_dir0))));
+            let b_dist = unit(cross(t_dir0, b_palm));
+            let (sp, cp) = dmath::sin_cos_deg(manus::REST_THUMB_PRONATION_DEG);
+            let t_u0 = unit(add(scale(b_palm, cp), scale(b_dist, sp)));
+            let t_v0 = unit(add(scale(b_dist, cp), scale(b_palm, -sp)));
+            let (sc, cc) = dmath::sin_cos_deg(4.0);
+            let t_dir_dist = unit(add(scale(t_dir0, cc), scale(t_u0, sc)));
+            let t_u_dist = unit(sub(t_u0, scale(t_dir_dist, dot(t_u0, t_dir_dist))));
+            let t_v_dist = unit(cross(t_dir_dist, t_u_dist));
+            let t_base = add(
+                sk.wrist,
+                add(scale(h_ax, knuckle_len * 0.28), add(scale(h_fwd, palm_hw * 0.98), scale(h_out, palm_thick * 0.26))),
+            );
+            let s0 = th.segments[0];
+            let s1 = th.segments[1];
+            let s2 = th.segments[2];
+            let l_sum = (s0 + s1 + s2).max(1e-4);
+            let t_len = th.link.clamp(0.60 * knuckle_len, 1.65 * knuckle_len);
+            let l_scale = t_len / l_sum;
+            let (l_mc, l_px, l_ds) = (s0 * l_scale, s1 * l_scale, s2 * l_scale);
+            let p_r0 = add(t_base, scale(t_dir0, l_mc * 0.42));
+            let p_mcp = add(t_base, scale(t_dir0, l_mc));
+            let p_ip = add(p_mcp, scale(t_dir0, l_px));
+            let p_tip = add(p_ip, scale(t_dir_dist, l_ds));
+            let cc4 = if subdiv > 0 { 1.14 } else { 1.0 };
+            let tr = (th.breadth * 0.50 * cc4).clamp(0.14 * palm_hw, 0.38 * palm_hw);
+            let td = (th.depth * 0.50 * cc4).clamp(0.12 * palm_hw, 0.36 * palm_hw);
+            let rings = [
+                (p_r0, t_u0, t_v0, td * 1.12, tr * 1.16),
+                (p_mcp, t_u0, t_v0, td * 0.98, tr * 1.00),
+                (p_ip, t_u0, t_v0, td * 0.88, tr * 0.90),
+                (p_tip, t_u_dist, t_v_dist, td * 0.46, tr * 0.48),
+            ];
+            extrude_quad_tube(mesh, thumb_q, &rings, skin_c, hw, [ARM_U0, ARM_U0 + 0.042], [0.050, 0.020], |step| match step {
+                0 => l_thenar_web,
+                1 => l_thumb_mcp,
+                2 => l_thumb_ip,
+                3 => l_thumb_dist,
+                _ => l_nails,
+            });
+        }
+
+        let finger_quads: [[usize; 4]; 4] = [
+            [p_knuck[9], p_knuck[0], p_knuck[7], p_knuck[8]],
+            [p_knuck[0], p_knuck[1], p_knuck[6], p_knuck[7]],
+            [p_knuck[1], p_knuck[2], p_knuck[5], p_knuck[6]],
+            [p_knuck[2], p_knuck[3], p_knuck[4], p_knuck[5]],
+        ];
+        for (fi, &fq) in finger_quads.iter().enumerate() {
+            let fg = &hand.fingers[fi];
+            let (st, ct) = dmath::sin_cos_deg(fg.turn.clamp(-14.0, 14.0));
+            let f_plane = unit(add(scale(h_ax, ct), scale(h_fwd, st)));
+            let f_u = unit(cross(h_out, f_plane));
+            let flex_dir = |flex_deg: f64| -> (D3, D3) {
+                let (sf, cf) = dmath::sin_cos_deg(flex_deg);
+                let dir = unit(add(scale(f_plane, cf), scale(h_out, -sf)));
+                let v_n = unit(cross(dir, f_u));
+                (dir, v_n)
+            };
+            let ang_total = manus::REST_FINGER_CASCADE_DEG[fi];
+            let (d0, v0) = flex_dir(ang_total * 0.18);
+            let (d1, v1) = flex_dir(ang_total * 0.55);
+            let (d2, v2) = flex_dir(ang_total);
+            let q_mid = scale(add(add(mesh.verts[fq[0]].pos, mesh.verts[fq[1]].pos), add(mesh.verts[fq[2]].pos, mesh.verts[fq[3]].pos)), 0.25);
+            let [l0, l1, l2] = fg.segments;
+            let p_mid0 = add(q_mid, scale(d0, l0 * 0.45));
+            let p_pip = add(q_mid, scale(d0, l0));
+            let p_dip = add(p_pip, scale(d1, l1));
+            let p_pre_tip = add(p_dip, scale(d2, l2 * 0.78));
+            let p_tip = add(p_dip, scale(d2, l2));
+            let cc4 = if subdiv > 0 { 1.14 } else { 1.0 };
+            let rw0 = (fg.breadths[0] * 0.47 * cc4).min(palm_hw * 0.232);
+            let rd0 = (fg.depths[0] * 0.49 * cc4).min(palm_thick * 0.92);
+            let rw1 = (fg.breadths[1] * 0.46 * cc4).min(rw0 * 0.92);
+            let rd1 = (fg.depths[1] * 0.47 * cc4).min(rd0 * 0.90);
+            let rings = [
+                (p_mid0, f_u, v0, rw0 * 1.02, rd0 * 1.02),
+                (p_pip, f_u, v0, rw0 * 0.96, rd0 * 0.96),
+                (p_dip, f_u, v1, rw1 * 0.92, rd1 * 0.90),
+                (p_pre_tip, f_u, v2, rw1 * 0.78, rd1 * 0.76),
+                (p_tip, f_u, v2, rw1 * 0.44, rd1 * 0.44),
+            ];
+            let fu0 = ARM_U0 + 0.042 + (ARM_U1 - ARM_U0 - 0.042) * (fi as f64 / 4.0);
+            let fu1 = ARM_U0 + 0.042 + (ARM_U1 - ARM_U0 - 0.042) * ((fi + 1) as f64 / 4.0);
+            let (l_pip, l_dip) = finger_loops[fi];
+            extrude_quad_tube(mesh, fq, &rings, skin_c, hw, [fu0, fu1], [0.050, 0.020], |step| match step {
+                0 => l_palm,
+                1 | 2 => l_pip,
+                3 | 4 => l_dip,
+                _ => l_nails,
+            });
+        }
+        return compute_hand_frame_l(sk, hand, palm_hw_raw, subdiv);
+    }
+
     let lay = hand_digit_layout(hand, palm_hw_raw, cc_arm);
     let palm_hw = lay.palm_hw_kn;
     let palm_thick = (palm_hw * 0.37).max(palm_hw * 0.24);
     let knuckle_len = lay.palm_len;
-    let l_fingertip = mesh.intern_loop("hand.fingertip");
     let ring_u_of = |k: usize, n: usize| ARM_U0 + (ARM_U1 - ARM_U0) * (k as f64 / n as f64);
 
     // Re-index wrist ring cyclically so `0..=4` = palmar P0..P4 (radial->ulnar) and `5..=9` = dorsal D4..D0.
@@ -7111,7 +7396,7 @@ mod tests {
     fn hand_8sided_calipers_hold_greiner_pip_breadths_and_ansur_hand_breadth() {
         let body = Body::with_build(Sex::Male, 1.80, -0.25).unwrap();
         let man = Homo::new(&body, &super::super::SHAPING);
-        let style = BodyStyleOverrides { hands: true, ..BodyStyleOverrides::default() };
+        let style = BodyStyleOverrides { hands: true, head_detail: true, ..BodyStyleOverrides::default() };
         let built = build_styled(&man, 1, &style).unwrap();
         let hl = &built.hand_l;
         let hand_b = BONE_HAND_L;
@@ -7155,7 +7440,6 @@ mod tests {
             }
         }
         let hand_breadth_mm = (hb_hi - hb_lo) * 1000.0;
-        eprintln!("[hand_calipers] hand_breadth_mm={hand_breadth_mm:.2} (target 89 +- 4)");
 
         // Greiner (1991) male PIP breadths scaled to this body's `hand_breadth`: ~23.0, 22.5, 21.4, 19.2 mm.
         let hand_data = manus::Hand::of(&man).unwrap();
@@ -7186,11 +7470,6 @@ mod tests {
             let pip_mm = slice_w(dc.joints[1], 0.0035);
             let sh_mm = slice_w(lerp3(dc.joints[0], dc.joints[1], 0.5), 0.0035);
             let want_pip = hand_data.fingers[fi].breadths[0] * 1000.0;
-            eprintln!(
-                "[hand_calipers] {}: pip={pip_mm:.2} mm (want {want_pip:.2} +- 1.5), shaft={sh_mm:.2} mm, flare={:.3}",
-                names[fi],
-                pip_mm / sh_mm.max(1.0)
-            );
             pip_errs.push((names[fi], pip_mm, want_pip, sh_mm));
         }
 
@@ -7230,22 +7509,6 @@ mod tests {
             }
         }
         worst_edges.sort_by(|x, y| x.0.total_cmp(&y.0));
-        for (idx, (rat, l0, l1, lp, u, v)) in worst_edges.iter().take(8).enumerate() {
-            let fmt_w = |vi: usize| -> String {
-                jts[vi]
-                    .iter()
-                    .zip(&wts[vi])
-                    .filter(|(_, &w)| w > 0)
-                    .map(|(&b, &w)| format!("{}:{:.2}", built.rig.bones[b as usize].name, f64::from(w) / 255.0))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            };
-            eprintln!(
-                "[web_xray #{idx}] ratio={rat:.3} ({l0:.2}->{l1:.2}mm) loop={lp} u=({}) v=({})",
-                fmt_w(*u),
-                fmt_w(*v)
-            );
-        }
 
         // Thumb IP breadth (matching `diagnostic_anthro.rs::joint_breadth_thumb_ip_mm`).
         let tb0 = hand_base as u8;
@@ -7269,7 +7532,6 @@ mod tests {
         }
         let thumb_ip_mm = (t_hi - t_lo) * 1000.0;
         let mean_flare = pip_errs.iter().map(|(_, pip, _, sh)| pip / sh.max(1.0)).sum::<f64>() / pip_errs.len() as f64;
-        eprintln!("[hand_calipers] thumb_ip={thumb_ip_mm:.2} mm, knuckle_over_shaft_ratio={mean_flare:.3} (target 1.12..=1.18)");
 
         assert!((85.0..=93.0).contains(&hand_breadth_mm), "hand_breadth_mm={hand_breadth_mm:.2} out of 89 +- 4");
         for (name, pip_mm, want_pip, sh_mm) in pip_errs {
@@ -7389,23 +7651,13 @@ mod tests {
 
         let built = build_styled(&man, 1, &style).unwrap();
         let total_tris = built.body.triangle_count();
-        eprintln!(
-            "[phase8_audit] total_tris={total_tris} (cap 65536), open_edges={open_edges}, non_manifold={non_manifold}, max_quad_val={max_val}, crit_poles={}, neck_poles={neck_poles}",
-            crit_poles.len()
-        );
-        for (val, p, ls) in high_val_verts.iter().take(12) {
-            eprintln!("  [HIGH_VAL] val={val} pos=({:.1},{:.1},{:.1}) loops={ls:?}", p[0], p[1], p[2]);
-        }
-        for (val, cl, p) in crit_poles.iter().take(12) {
-            eprintln!("  [CRIT_POLE] val={val} loop={cl} pos=({:.1},{:.1},{:.1})", p[0], p[1], p[2]);
-        }
+        let _ = (&high_val_verts, &loop_tris);
 
         let mut med_mm: BTreeMap<&str, f64> = BTreeMap::new();
         for (lp, mut lens) in loop_edges {
             lens.sort_by(f64::total_cmp);
             let m = lens[lens.len() / 2];
             med_mm.insert(lp, m);
-            eprintln!("  [LOOP] {lp:<24} tris={:>6} med_edge={m:>5.2} mm", loop_tris[lp]);
         }
         let mut ratios: Vec<(f64, &str, &str, f64, f64)> = adj_pairs
             .into_iter()
@@ -7415,9 +7667,6 @@ mod tests {
             })
             .collect();
         ratios.sort_by(|x, y| y.0.total_cmp(&x.0));
-        for (r, a, b, ma, mb) in ratios.iter().take(12) {
-            eprintln!("  [ADJ_RATIO] {r:.3}x  {a} ({ma:.2}mm) <-> {b} ({mb:.2}mm)");
-        }
 
         assert!(total_tris < 65_536, "body tris {total_tris} must stay strictly under MAX_PART_TRIANGLES (65_536)");
         assert_eq!(open_edges, 0, "refined body mesh must be watertight");
@@ -7436,12 +7685,6 @@ mod tests {
         anime_style.hands = true;
         anime_style.expressions_full = true;
         let anime_def = build_styled(&Homo::new(&Body::typical(Sex::Female), &super::super::SHAPING), 1, &anime_style).unwrap();
-        eprintln!(
-            "[phase8_variants] spearman={total_tris}, male={}, female={}, anime={}",
-            male_def.body.triangle_count(),
-            female_def.body.triangle_count(),
-            anime_def.body.triangle_count()
-        );
         assert!(male_def.body.triangle_count() < 65_536, "male head_detail tris >= 65536");
         assert!(female_def.body.triangle_count() < 65_536, "female head_detail tris >= 65536");
         assert!(anime_def.body.triangle_count() < 65_536, "anime head_detail tris >= 65536");

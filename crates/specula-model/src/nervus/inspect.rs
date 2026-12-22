@@ -544,7 +544,7 @@ pub fn measure_eye_clearance_mm(skin: &Shape, eyes: &Shape) -> f64 {
     // antipodal front pole at index 0 and back pole at index `globe_end - 1`), followed by the
     // medial lacrimal caruncle and lower tear-line meniscus. Using `globe_end - 1` reads the true
     // eyeball sphere center/radius cleanly across arbitrary rigid gaze/head/blink poses.
-    let globe_end = caput::EYEBALL_GLOBE_VERTS.min(half);
+    let globe_end = caput::eyeball_globe_verts_for_half(half);
     for slice in [&eyes.positions[..half], &eyes.positions[half..]] {
         let p_front = slice[0].map(f64::from);
         let p_back = slice[globe_end - 1].map(f64::from);

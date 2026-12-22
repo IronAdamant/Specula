@@ -4966,12 +4966,7 @@ mod regression_tests {
                 seed_top_ys.push(max_y * 1000.0);
                 seed_side_xs.push(max_side_x * 1000.0);
             }
-            eprintln!(
-                "[seed {seed:3} arch={arch}] hairline_mm={h_mm:.2}, cap_receded_mm={cap_h_mm:.2}, feather_zone_mm={feather_zone_mm:.2}, nape_stagger_mm={nape_stagger_mm:.1}, asym_mm={asym_mm:.2}, top_y={:.1}, side_x={:.1}, tris={}",
-                max_y * 1000.0,
-                max_side_x * 1000.0,
-                m.triangle_count()
-            );
+            let _ = asym_mm;
             assert!(
                 (47.0..=57.0).contains(&h_mm),
                 "seed {seed}: hairline_height_mm={h_mm:.2} outside youthful 47.0..57.0 mm band"
@@ -4989,7 +4984,6 @@ mod regression_tests {
             - seed_top_ys.iter().copied().fold(f64::INFINITY, f64::min);
         let side_span = seed_side_xs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
             - seed_side_xs.iter().copied().fold(f64::INFINITY, f64::min);
-        eprintln!("[4-seed hair silhouette spread] archs={hair_archs:?}, top_y_span={top_span:.2}mm, side_x_span={side_span:.2}mm");
         assert_eq!(hair_archs.len(), 4, "4 showcase hair seeds must span all 4 archetypes (got {hair_archs:?})");
         assert!(top_span >= 6.0, "4 hair seeds need visible crown silhouette spread (got {top_span:.2} mm)");
         assert!(side_span >= 5.0, "4 hair seeds need visible side silhouette spread (got {side_span:.2} mm)");
@@ -5060,11 +5054,6 @@ mod regression_tests {
                 beard_cuts.insert(cut);
                 beard_min_ys.push(min_y * 1000.0);
             }
-            eprintln!(
-                "[beard seed {seed:3} cut={cut}] cheek_opaque_prot_mm={max_cheek_prot:.2}, mustache_gap_mm={gap_mm:.2}, min_y={:.1}, tris={}",
-                min_y * 1000.0,
-                m.triangle_count()
-            );
             assert!(
                 max_cheek_prot <= 2.4,
                 "beard seed {seed}: beard_cheek_opaque_protrusion_mm={max_cheek_prot:.2} > 2.4 mm"
@@ -5076,7 +5065,6 @@ mod regression_tests {
         }
         let beard_len_span = beard_min_ys.iter().copied().fold(f64::NEG_INFINITY, f64::max)
             - beard_min_ys.iter().copied().fold(f64::INFINITY, f64::min);
-        eprintln!("[4-seed beard length spread] cuts={beard_cuts:?}, chin_min_y_span={beard_len_span:.2}mm");
         assert_eq!(beard_cuts.len(), 4, "4 showcase beard seeds must span all 4 beard cuts (got {beard_cuts:?})");
         assert!(beard_len_span >= 18.0, "4 beard seeds need clearly distinct beard lengths (got {beard_len_span:.2} mm)");
 
@@ -5112,10 +5100,7 @@ mod regression_tests {
         let mean_clear = sum_clear / bm.positions.len().max(1) as f64;
         let brow_gap_mm = (bi_l[0] - bi_r[0]).abs() * 1000.0;
         let brow_len_mm = norm(sub(bo_l, bi_l)) * 1000.0;
-        eprintln!(
-            "[brows] buried_pct={buried_pct:.2}%, mean_clear_mm={mean_clear:.2}, max_clear_mm={max_clear:.2}, band_h_mm={brow_band_mm:.2}, brow_gap_mm={brow_gap_mm:.2}, brow_len_mm={brow_len_mm:.2}, tris={}",
-            bm.triangle_count()
-        );
+        let _ = (brow_gap_mm, brow_len_mm);
         assert_eq!(buried, 0, "brows buried_pct={buried_pct:.2}% must be 0%");
         assert!((0.7..=2.2).contains(&mean_clear), "unexpected brow clearance {mean_clear:.2} mm");
         assert!(max_clear <= 2.8, "brows max_clear_mm={max_clear:.2} > 2.8 mm");
@@ -5258,9 +5243,7 @@ mod regression_tests {
             let b_pct = 100.0 * buried as f64 / vals.len().max(1) as f64;
             let ob_pct = 100.0 * outer_buried as f64 / outer_pts.len().max(1) as f64;
             let hp_pct = 100.0 * poked as f64 / covered.max(1) as f64;
-            eprintln!(
-                "[{label}] mean={mean:.2}mm max={max_f:.2}mm buried={b_pct:.1}% outer_buried={ob_pct:.1}% host_poke={hp_pct:.1}% ({poked}/{covered}, max_poke={max_poke_mm:.2}mm, f/s/b={poke_front}/{poke_side}/{poke_back})"
-            );
+            let _ = (label, max_poke_mm, poke_front, poke_side, poke_back);
             (mean, max_f, b_pct, ob_pct, hp_pct)
         };
 
@@ -5311,14 +5294,7 @@ mod regression_tests {
                     }
                 }
             }
-            eprintln!(
-                "[beard_{bseed} head_detail] max_slice_overhang={max_overhang_mm:.1}mm at ({:.1},{:.1},{:.1}) vs host_x={:.1}mm, low_jaw_x={:.1}mm",
-                worst_p[0] * 1000.0,
-                worst_p[1] * 1000.0,
-                worst_p[2] * 1000.0,
-                worst_host_x * 1000.0,
-                max_low_jaw_x * 1000.0
-            );
+            let _ = (worst_p, worst_host_x);
             assert!(max_overhang_mm <= 10.0, "beard seed {bseed}: lateral wing overhang={max_overhang_mm:.1} mm > 10 mm");
             assert!(max_low_jaw_x * 1000.0 <= 66.0, "beard seed {bseed}: lower jaw x={:.1} mm > 66 mm (Dracula wing!)", max_low_jaw_x * 1000.0);
         }
@@ -5356,7 +5332,6 @@ mod regression_tests {
                     max_cheek_prot = max_cheek_prot.max(dot(sub(p, best.0), best.1) * 1000.0);
                 }
             }
-            eprintln!("[beard_43 head_detail] beard_cheek_opaque_protrusion_mm={max_cheek_prot:.2}");
             assert!(
                 max_cheek_prot <= 4.5,
                 "beard_43 head_detail beard_cheek_opaque_protrusion_mm={max_cheek_prot:.2} > 4.5 mm"
@@ -5387,7 +5362,6 @@ mod regression_tests {
                     ear_hits += 1;
                 }
             }
-            eprintln!("[hair_{hseed} ear_clear] ear_box_piercing_verts={ear_hits}");
             assert_eq!(ear_hits, 0, "hair seed {hseed} pierced ear bounding box at {ear_hits} vertices");
         }
         assert!(h_hp <= 2.0, "hair_41 host_poking_out_pct={h_hp:.1}% > 2.0%");
@@ -5417,7 +5391,7 @@ mod regression_tests {
                 }
             }
             let front_bur_pct = 100.0 * front_bur as f64 / front_n.max(1) as f64;
-            eprintln!("[hair_41 frontal] outer_buried={front_bur_pct:.2}% ({front_bur}/{front_n}), full buried={h_bur:.1}%, outer_buried={h_obur:.1}%, host_poke={h_hp:.1}%");
+            let _ = (h_bur, h_obur);
             assert!(front_bur_pct <= 0.5, "hair_41 frontal outer_buried={front_bur_pct:.2}% > 0.5%");
         }
 
@@ -5458,7 +5432,6 @@ mod regression_tests {
             }
         }
         let m_mean = ms / mn.max(1) as f64;
-        eprintln!("[beard_43 mustache] opaque_shell_protrusion_mm={must_cap_prot:.2}, card_mean_clear_mm={m_mean:.2}, buried={mb}/{mn}, max_mx={max_mx:.1}");
         assert!(must_cap_prot <= 0.50, "mustache_opaque_shell_protrusion_mm={must_cap_prot:.2} > 0.50 mm");
         assert_eq!(mb, 0, "mustache must stay 0% buried");
         assert!((0.5..=6.0).contains(&m_mean), "mustache_signed_clear_mm={m_mean:.2} outside 0.5..=6.0");
@@ -5489,7 +5462,6 @@ mod regression_tests {
                     inv_cards += 1;
                 }
             }
-            eprintln!("[beard_43 normals] inverted_card_verts={inv_cards}");
             assert_eq!(inv_cards, 0, "beard_43 card vertices carry {inv_cards} inverted inward normals");
         }
 
@@ -5528,12 +5500,7 @@ mod regression_tests {
                 worst_bp = tri_p;
             }
         }
-        eprintln!(
-            "[brows_47 head_detail] brow_root_max_float_mm={brow_root_max_float_mm:.2} at ({:.1},{:.1},{:.1})",
-            worst_bp[0] * 1000.0,
-            worst_bp[1] * 1000.0,
-            worst_bp[2] * 1000.0
-        );
+        let _ = worst_bp;
         assert_eq!(br_bur, 0.0, "brows buried_pct={br_bur:.2}% must be 0%");
         assert!(br_hp <= 2.5, "brows host_poking_out_pct={br_hp:.2}% > 2.5%");
         assert!(br_mean <= 2.0 && br_max <= 2.7, "brows floating too far: mean={br_mean:.2}, max={br_max:.2}");

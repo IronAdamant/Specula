@@ -352,13 +352,29 @@ impl HeadLandmarks {
 /// Number of quads on the full mirrored closed head control cage (the open half and its neck cap,
 /// both halves).
 const FULL_HEAD_CAGE_QUADS: usize = 2 * (OPEN_HALF_HEAD_QUADS + rete::NECK_CAP_QUADS);
-/// Number of triangles on the eye assembly: two 24-seg polar eyeballs (`2 × 384`), two glossy wet
-/// tear-line meniscus strips (`2 × 120`), and two medial lacrimal caruncles (`2 × 48`).
+/// Number of triangles on the standard 16-segment polar eyeballs (`2 × 256`, used for standard
+/// crowd/game-ready `homo_body` builds where `head_detail == false`).
+pub(crate) const EYEBALL_TRIANGLES_STD: usize = 512;
+/// Number of vertices in one standard 16-segment polar eyeball globe (`front_pole` at index 0,
+/// 8 latitude rings of 16 vertices, and antipodal `back_pole` at index `EYEBALL_GLOBE_VERTS_STD - 1`).
+pub(crate) const EYEBALL_GLOBE_VERTS_STD: usize = 1 + 8 * 16 + 1;
+/// Number of triangles on the hero eye assembly: two 24-seg polar eyeballs (`2 × 384`), two glossy
+/// wet tear-line meniscus strips (`2 × 120`), and two medial lacrimal caruncles (`2 × 48`).
 pub(crate) const EYEBALL_TRIANGLES: usize = 768 + 240 + 96;
 /// Number of vertices in one 24-segment polar eyeball globe (`front_pole` at index 0, 8 latitude
 /// rings of 24 vertices, and antipodal `back_pole` at index `EYEBALL_GLOBE_VERTS - 1`), before
 /// the medial caruncle and lower tear-line meniscus are merged onto the same eye half.
 pub(crate) const EYEBALL_GLOBE_VERTS: usize = 1 + 8 * 24 + 1;
+
+/// Returns the polar eyeball globe vertex count for one eye half of `half_verts` vertices
+/// (supports both standard 16-segment eyes and hero 24-segment eyes with caruncle + tear meniscus).
+pub(crate) fn eyeball_globe_verts_for_half(half_verts: usize) -> usize {
+    if half_verts == EYEBALL_GLOBE_VERTS_STD {
+        EYEBALL_GLOBE_VERTS_STD
+    } else {
+        EYEBALL_GLOBE_VERTS.min(half_verts)
+    }
+}
 
 /// Predicts the exact triangle count of a `"homo_head"` build BEFORE allocating or subdividing
 /// the cage, so callers can enforce triangle and build-work budgets upfront.
@@ -1348,11 +1364,18 @@ pub(crate) fn eye_seat_back(face_scale: f64) -> f64 {
 }
 
 /// Builds the two styled closed eyeballs and their face-varying triangle UVs for `lm`, shared with `homo::forma`.
-pub(crate) fn build_eyeballs_styled(lm: &HeadLandmarks, style: &StyleOverrides) -> (Shape, Vec<[[f32; 2]; 3]>) {
+/// When `high_detail` is true (default for `homo_head` and hero `head_detail` bodies), emits the
+/// 24-segment globes with wet tear-line meniscus and medial lacrimal caruncles (`EYEBALL_TRIANGLES`);
+/// when false (standard crowd/LOD0 bodies), emits clean 16-segment globes (`EYEBALL_TRIANGLES_STD`).
+pub(crate) fn build_eyeballs_styled_detail(
+    lm: &HeadLandmarks,
+    style: &StyleOverrides,
+    high_detail: bool,
+) -> (Shape, Vec<[[f32; 2]; 3]>) {
     let iris_c = style.iris_color.unwrap_or(DEFAULT_IRIS);
     let sclera_c = style.sclera_color.unwrap_or(DEFAULT_SCLERA);
     let iris_ratio = style.iris_ratio.unwrap_or(0.44);
-    build_eyeballs(lm, sclera_c, iris_c, iris_ratio)
+    build_eyeballs_with_detail(lm, sclera_c, iris_c, iris_ratio, high_detail)
 }
 
 /// Builds closed, watertight upper (maxillary, skinned to `head_bone`) and lower (mandibular,
@@ -1907,6 +1930,16 @@ pub fn build_styled(lm: &HeadLandmarks, subdiv: u32, style: &StyleOverrides) -> 
 /// caruncles (`v ∈ [0.87, 0.91]`), all strictly disjoint watertight 2-manifold shells with
 /// outward CCW winding and seam-clean face-varying UVs.
 fn build_eyeballs(lm: &HeadLandmarks, sclera: Rgba, iris: Rgba, iris_ratio: f64) -> (Shape, Vec<[[f32; 2]; 3]>) {
+    build_eyeballs_with_detail(lm, sclera, iris, iris_ratio, true)
+}
+
+fn build_eyeballs_with_detail(
+    lm: &HeadLandmarks,
+    sclera: Rgba,
+    iris: Rgba,
+    iris_ratio: f64,
+    high_detail: bool,
+) -> (Shape, Vec<[[f32; 2]; 3]>) {
     let pupil_l = lm.req_pt("head.eye_l.pupil");
     let pupil_r = lm.req_pt("head.eye_r.pupil");
     let ei_l = lm.req_pt("head.eye_l.inner");
@@ -1934,8 +1967,9 @@ fn build_eyeballs(lm: &HeadLandmarks, sclera: Rgba, iris: Rgba, iris_ratio: f64)
         (140.0, back_sclera),
         (180.0, back_sclera),
     ];
+    let segs = if high_detail { 24 } else { 16 };
     let mut out = Shape::default();
-    let mut uvs = Vec::with_capacity(EYEBALL_TRIANGLES);
+    let mut uvs = Vec::with_capacity(if high_detail { EYEBALL_TRIANGLES } else { EYEBALL_TRIANGLES_STD });
     // Seat eyeball behind the corneal pole via `eye_seat_back` so rolled eyelids wrap naturally
     // around the cornea and clear the globe by >= 0.8 mm even during 40° LBS blink.
     let seat_back = eye_seat_back(fs);
@@ -1944,17 +1978,19 @@ fn build_eyeballs(lm: &HeadLandmarks, sclera: Rgba, iris: Rgba, iris_ratio: f64)
         (-1.0f64, pupil_r, ei_r, eo_r, el_r),
     ] {
         let center = [pupil[0], pupil[1], pupil[2] - r - seat_back];
-        let (eye, eye_uvs) = polar_sphere_z(center, r, 24, &rings);
+        let (eye, eye_uvs) = polar_sphere_z(center, r, segs, &rings);
         out.merge(&eye);
         uvs.extend(eye_uvs);
 
-        let (car, car_uvs, car_c, car_r_max) = build_caruncle(center, r, ei, fs, side);
-        out.merge(&car);
-        uvs.extend(car_uvs);
+        if high_detail {
+            let (car, car_uvs, car_c, car_r_max) = build_caruncle(center, r, ei, fs, side);
+            out.merge(&car);
+            uvs.extend(car_uvs);
 
-        let (men, men_uvs) = build_tear_meniscus(center, r, ei, eo, el, car_c, car_r_max, fs);
-        out.merge(&men);
-        uvs.extend(men_uvs);
+            let (men, men_uvs) = build_tear_meniscus(center, r, ei, eo, el, car_c, car_r_max, fs);
+            out.merge(&men);
+            uvs.extend(men_uvs);
+        }
     }
     (out, uvs)
 }
