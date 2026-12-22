@@ -14,11 +14,16 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use specula_anim::facial::{preset_au, solve_blendshape_weights, Au, AuState, FaceBones, SideMask};
+use specula_anim::blend::{sample as sample_clip, Base as SampleBase};
+use specula_anim::facial::{
+    preset_au, solve_blendshape_weights, viseme_to_au, Au, AuState, FaceBones, SideMask, Viseme,
+};
 use specula_anim::interact::{solve_scene, GripKind, HandSide, InteractActor, InteractionContract};
-use specula_anim::math::Affine;
-use specula_anim::secondary::WindField;
-use specula_anim::Skeleton;
+use specula_anim::math::{qeuler, qmul, qnorm, Affine};
+use specula_anim::secondary::{
+    CapsuleCollider, SecondaryChainConfig, SecondaryChainSolver, WindField,
+};
+use specula_anim::{AnimSet, Skeleton};
 use specula_asset_ir::{linear_to_srgb8, AlphaModeIR, AssetIR};
 use specula_core::{dmath, Json};
 use specula_model::homo::loop_control::{LoopAdjustment, LoopOverrideSet, LoopSide};
@@ -29,11 +34,14 @@ use specula_model::style::Style;
 use specula_model::ModelLandmark;
 use specula_sight::geom::skin_positions_live;
 use specula_sight::{
-    audit_curvature_fairness, audit_deformation_envelope, audit_facial_elasticity,
-    audit_features_3d_and_pixels, audit_hand_grip, audit_skin_photometry, audit_topo_flow,
-    diff_retopo_surface, render_curvature_zebra_sheet, render_five_angle_blueprint,
-    render_loop_overlay, BlueprintOptions, Camera, Canvas, CurvatureSheetOptions, CylinderHandle,
-    EnvelopePoseRow, LoopOverlayOptions, Projection, DEFAULT_FACIAL_ENVELOPE_TARGETS,
+    audit_beard_continuity_v3, audit_curvature_fairness, audit_deformation_envelope,
+    audit_ear_cervicomental_v3, audit_expression_v3, audit_facial_elasticity,
+    audit_features_3d_and_pixels, audit_hairline_nape_v3, audit_hand_grip, audit_skin_photometry,
+    audit_sprint_drape_v3, audit_topo_flow, audit_wrist_dorsal_hand_v3, diff_retopo_surface,
+    render_curvature_zebra_sheet, render_five_angle_blueprint, render_loop_overlay,
+    BlueprintOptions, Camera, Canvas, CurvatureSheetOptions, CylinderHandle, EnvelopePoseRow,
+    ExpressionV3Input, LoopOverlayOptions, Projection, SprintDrapeFrame,
+    DEFAULT_FACIAL_ENVELOPE_TARGETS,
 };
 
 const STYLE_JSON: &str = r##"{
@@ -948,4 +956,384 @@ fn superhuman_sight_zones_report_and_overlays() {
             retopo_perm.to_json().to_pretty()
         );
     }
+}
+
+const V3_STYLE_JSON: &str = r##"{
+  "palette": { "skin": "#b3907c", "hair": "#211610", "beard": "#231711", "linen": "#b6a284" },
+  "materials": {
+    "skin_fitz3": {
+      "color": "#b3907c", "roughness": 0.98, "specular": 0.22,
+      "skin": { "preset": "fitzpatrick_3", "scatter_strength": 0.45, "dual_spec_lobe": 0.20 }
+    },
+    "skin_fitz1": {
+      "color": "#ecd1c0", "roughness": 0.96, "specular": 0.22,
+      "skin": { "preset": "fitzpatrick_1", "scatter_strength": 0.48, "dual_spec_lobe": 0.20 }
+    },
+    "skin_fitz6": {
+      "color": "#4a3022", "roughness": 0.94, "specular": 0.26,
+      "skin": { "preset": "fitzpatrick_6", "scatter_strength": 0.36, "dual_spec_lobe": 0.24 }
+    },
+    "hair_dark": {
+      "color": "#211610", "roughness": 0.72, "specular": 0.14,
+      "hair": { "sheen": 0.16, "anisotropy": 0.74, "eumelanin": 0.55, "pheomelanin": 0.08 }
+    },
+    "beard_dark": {
+      "color": "#231711", "roughness": 0.76, "specular": 0.12,
+      "hair": { "sheen": 0.14, "anisotropy": 0.70, "eumelanin": 0.50, "pheomelanin": 0.10 }
+    },
+    "linen_loincloth": { "color": "#b6a284", "roughness": 0.92, "specular": 0.06 }
+  }
+}"##;
+
+const V3_RUN_ANIMS_JSON: &str = r##"{
+  "anims": 1,
+  "rig": "v3_runner",
+  "clips": [
+    { "name": "run", "kind": "gait", "body": "auto", "style": "human_run", "duration": 0.68, "stride": 2.10, "loop": "loop" }
+  ]
+}"##;
+
+struct ArchetypeSpec {
+    label: &'static str,
+    sex: &'static str,
+    stature: f32,
+    skin_mat: &'static str,
+    skin_hex: &'static str,
+    hair_seed: u64,
+    beard_seed: Option<u64>,
+    with_loincloth: bool,
+}
+
+fn build_v3_archetype_recipe(a: &ArchetypeSpec) -> String {
+    let stubble = if a.beard_seed.is_some() { 0.72 } else { 0.0 };
+    let beard_part = match a.beard_seed {
+        Some(seed) => format!(
+            r##",
+    {{
+      "name": "beard", "material": "beard_dark",
+      "shape": {{ "op": "pilus", "host": "body", "style": "full_beard", "cards": true,
+        "length": 0.044, "curl": "III", "density": 1.35, "volume": 1.02,
+        "eumelanin": 2.35, "pheomelanin": 0.13, "lod": 0, "seed": {seed} }}
+    }}"##
+        ),
+        None => String::new(),
+    };
+    let loincloth_part = if a.with_loincloth {
+        r##",
+    {
+      "name": "loincloth", "material": "linen_loincloth",
+      "shape": { "op": "garment", "preset": "loincloth", "host": "body",
+        "hem": 0.46, "ease_m": 0.005, "fabric": "linen", "trim_color": "#54361d", "chains": true }
+    }"##
+    } else {
+        ""
+    };
+    format!(
+        r##"{{
+  "name": "{label}",
+  "rig": {{
+    "homo": {{ "sex": "{sex}", "stature": {stature:.2}, "build": -0.15, "age": 22,
+      "expressions_full": true, "hands": true }}
+  }},
+  "parts": [
+    {{
+      "name": "body", "material": "{skin_mat}",
+      "shape": {{ "op": "homo_body", "sex": "{sex}", "stature": {stature:.2}, "build": -0.15, "age": 22,
+        "subdiv": 1, "head_detail": true, "muscle": 0.85, "stubble": {stubble:.2},
+        "expressions_full": true, "hands": true,
+        "colors": {{ "skin": "{skin_hex}", "lip": "#916658", "iris": "#3c2616" }},
+        "surface_tier": "atlas", "atlas_size": 512 }}
+    }},
+    {{
+      "name": "hair", "material": "hair_dark",
+      "shape": {{ "op": "pilus", "host": "body", "style": "short_crop", "cards": true,
+        "length": 0.055, "curl": "II", "density": 1.35, "volume": 1.05,
+        "eumelanin": 2.45, "pheomelanin": 0.12, "lod": 0, "seed": {hair_seed} }}
+    }},
+    {{
+      "name": "brows", "material": "hair_dark",
+      "shape": {{ "op": "pilus", "host": "body", "style": "brows", "cards": true,
+        "density": 1.35, "volume": 0.92, "eumelanin": 2.15, "lod": 0, "seed": 47 }}
+    }},
+    {{
+      "name": "lashes", "material": "hair_dark",
+      "shape": {{ "op": "pilus", "host": "body", "style": "lashes",
+        "eumelanin": 3.4, "lod": 0, "seed": 53 }}
+    }}{beard_part}{loincloth_part}
+  ]
+}}"##,
+        label = a.label,
+        sex = a.sex,
+        stature = a.stature,
+        skin_mat = a.skin_mat,
+        skin_hex = a.skin_hex,
+        hair_seed = a.hair_seed,
+    )
+}
+
+fn pose_pure_lbs_jaw35(ir: &AssetIR, skel: &Skeleton) -> Vec<[f32; 3]> {
+    let mut pose = skel.rest_pose();
+    if let Some(ji) = skel.find("jaw") {
+        let q_open = qeuler([35.0, 0.0, 0.0]);
+        pose.local[ji].r = qnorm(qmul(pose.local[ji].r, q_open));
+    }
+    let mut model_bones = Vec::with_capacity(skel.len());
+    skel.model_space(&pose, &mut model_bones);
+    let mut skin_aff = Vec::with_capacity(skel.len());
+    skel.skin_matrices(&model_bones, &mut skin_aff);
+    let skin_mats: Vec<[f32; 16]> = skin_aff.iter().map(|m| m.to_cols_array()).collect();
+    skin_positions_live(ir, &skin_mats, Affine::IDENTITY.to_cols_array())
+}
+
+fn build_sprint_drape_frames(
+    ir: &AssetIR,
+    skel: &Skeleton,
+    chains_meta: &[specula_model::SecondaryChainMeta],
+) -> Vec<(f32, Vec<[f32; 3]>)> {
+    let anim_set = AnimSet::load(V3_RUN_ANIMS_JSON, skel.clone()).expect("load human_run anim set");
+    let run_id = anim_set.id("run").expect("run clip");
+    let clip = anim_set.clip(run_id);
+    let bones = anim_set.track_bones(run_id);
+
+    let configs: Vec<SecondaryChainConfig> = chains_meta
+        .iter()
+        .map(|cm| SecondaryChainConfig {
+            bones: cm.bones.iter().map(|&b| b as usize).collect(),
+            youngs_modulus_gpa: cm.youngs_modulus_gpa,
+            wetness: cm.wetness,
+            friction: cm.friction,
+            stiffness: cm.stiffness,
+            damping: cm.damping,
+            drag: cm.drag,
+            gravity: [0.0, -9.81, 0.0],
+            parent_inertia: cm.parent_inertia,
+            max_bend_deg: cm.max_bend_deg,
+            margin_m: cm.margin_m,
+            iterations: cm.iterations as usize,
+            anchor: specula_anim::secondary::SecondaryAnchor::RootOnly,
+        })
+        .collect();
+    let mut solver = if !configs.is_empty() {
+        let mut s = SecondaryChainSolver::new(skel, configs, CapsuleCollider::human_default(skel))
+            .expect("secondary solver");
+        let mut p0 = skel.rest_pose();
+        sample_clip(skel, clip, bones, 0.0, SampleBase::Rest, &mut p0);
+        s.reset(skel, &p0, Affine::IDENTITY);
+        Some(s)
+    } else {
+        None
+    };
+
+    let wind = WindField::steady([0.6, 0.0, -1.8], 0.35, 19);
+    let substeps = 24usize;
+    let dt = clip.duration / substeps as f32;
+    let mut pose = skel.rest_pose();
+    // Pre-roll one full stride so secondary cloth physics enters periodic steady state.
+    if let Some(ref mut s) = solver {
+        for k in 0..substeps {
+            let t = (k as f32 / substeps as f32) * clip.duration;
+            sample_clip(skel, clip, bones, t, SampleBase::Rest, &mut pose);
+            s.step(skel, &mut pose, Affine::IDENTITY, &wind, dt);
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut model_bones = Vec::with_capacity(skel.len());
+    let mut skin_aff = Vec::with_capacity(skel.len());
+    for k in 0..=substeps {
+        let phase = k as f32 / substeps as f32;
+        let t = phase * clip.duration;
+        sample_clip(skel, clip, bones, t, SampleBase::Rest, &mut pose);
+        if let Some(ref mut s) = solver {
+            s.step(skel, &mut pose, Affine::IDENTITY, &wind, dt);
+        }
+        if k % 3 == 0 {
+            skel.model_space(&pose, &mut model_bones);
+            skel.skin_matrices(&model_bones, &mut skin_aff);
+            let skin_mats: Vec<[f32; 16]> = skin_aff.iter().map(|m| m.to_cols_array()).collect();
+            let posed = skin_positions_live(ir, &skin_mats, Affine::IDENTITY.to_cols_array());
+            out.push((phase, posed));
+        }
+    }
+    out
+}
+
+#[test]
+fn superhuman_sight_v3_craft_baselines() {
+    let style = Style::parse(V3_STYLE_JSON).expect("v3 style");
+    let enforce_v3 = std::env::var("SPECULA_ENFORCE_V3_GATES").is_ok();
+    let archetypes = [
+        ArchetypeSpec {
+            label: "male_fitz3_spearman",
+            sex: "male",
+            stature: 1.80,
+            skin_mat: "skin_fitz3",
+            skin_hex: "#b3907c",
+            hair_seed: 41,
+            beard_seed: Some(43),
+            with_loincloth: true,
+        },
+        ArchetypeSpec {
+            label: "female_fitz1_hero",
+            sex: "female",
+            stature: 1.66,
+            skin_mat: "skin_fitz1",
+            skin_hex: "#ecd1c0",
+            hair_seed: 17,
+            beard_seed: None,
+            with_loincloth: false,
+        },
+        ArchetypeSpec {
+            label: "male_fitz6_hero",
+            sex: "male",
+            stature: 1.84,
+            skin_mat: "skin_fitz6",
+            skin_hex: "#4a3022",
+            hair_seed: 42,
+            beard_seed: Some(142),
+            with_loincloth: false,
+        },
+    ];
+
+    println!("=== SUPERHUMAN SIGHT V3 CRAFT BASELINES (3-ARCHETYPE CPU MATRIX) ===");
+    let mut matrix_json = Vec::new();
+
+    for arch in &archetypes {
+        let recipe = build_v3_archetype_recipe(arch);
+        let built = build(&recipe, &BuildParams::new(&style)).expect("build v3 archetype");
+        let skel = Skeleton::from_rig(built.rig.as_ref().expect("rig")).expect("skel");
+        let ir = AssetIR::from_specula_model(&built, Some(&skel)).expect("AssetIR");
+        let blend_lib = built.extras.blendshapes.as_ref();
+
+        // V3-1: Ear Pinna & Cervicomental Profile (+35 deg pure LBS).
+        let jaw35_pos = pose_pure_lbs_jaw35(&ir, &skel);
+        let v3_1 = audit_ear_cervicomental_v3(&ir, &ir.geometry.positions, Some(&jaw35_pos));
+
+        // V3-2: Visual Hairline & Nape Contour.
+        let v3_2 = audit_hairline_nape_v3(&ir, &ir.geometry.positions);
+
+        // V3-3: Beard Continuity & Pose-Drift Stray Cards (`shouting_rage` 28.8 deg jaw open).
+        let shout_au = canonical_facial_pose_au("shouting_rage");
+        let (_, shout_pos) =
+            pose_face_with_blendshapes(&ir, blend_lib, &built.extras.morphs, &skel, &shout_au);
+        let v3_3 = audit_beard_continuity_v3(&ir, &ir.geometry.positions, &shout_pos);
+
+        // V3-4: `Viseme::O`, `LEFT WINK` (`Au46_L`), & 3D Brow `AU4`.
+        let vo_au = viseme_to_au(Viseme::O, 1.0);
+        let (_, vo_pos) =
+            pose_face_with_blendshapes(&ir, blend_lib, &built.extras.morphs, &skel, &vo_au);
+        let mut wink_au = AuState::zero();
+        wink_au.set_masked(Au::Au46, SideMask::Left, 1.0);
+        let (_, wink_pos) =
+            pose_face_with_blendshapes(&ir, blend_lib, &built.extras.morphs, &skel, &wink_au);
+        let mut au4_st = AuState::zero();
+        au4_st.set(Au::Au4, 1.0);
+        let (_, au4_pos) =
+            pose_face_with_blendshapes(&ir, blend_lib, &built.extras.morphs, &skel, &au4_st);
+        let v3_4 = audit_expression_v3(
+            &ir,
+            &ExpressionV3Input {
+                rest_pos: &ir.geometry.positions,
+                viseme_o_pos: &vo_pos,
+                left_wink_pos: &wink_pos,
+                brow_au4_pos: &au4_pos,
+            },
+        );
+
+        // V3-5: Wrist Seam & Dorsal Hand Tendon Contrast (Left & Right).
+        let v3_5_l = audit_wrist_dorsal_hand_v3(&ir, &ir.geometry.positions, "l");
+        let v3_5_r = audit_wrist_dorsal_hand_v3(&ir, &ir.geometry.positions, "r");
+
+        // V3-6: Clothed Sprint Stride & Loincloth Drape (when loincloth present).
+        let v3_6 = if arch.with_loincloth {
+            let owned = build_sprint_drape_frames(&ir, &skel, &built.extras.secondary_chains);
+            let frames: Vec<SprintDrapeFrame<'_>> = owned
+                .iter()
+                .map(|(ph, p)| SprintDrapeFrame { stride_phase: *ph, posed_pos: p })
+                .collect();
+            Some(audit_sprint_drape_v3(&ir, &ir.geometry.positions, &frames, "l"))
+        } else {
+            None
+        };
+
+        println!("--- ARCHETYPE: {} ---", arch.label);
+        println!(
+            "  V3-1 Ear/Cerv: concha_ratio={:.3} (>=0.42) antihelix={:.2}mm (>=1.5) scapha={:.2}mm helix={:.2}mm perf={} hair_hits={} | cerv_ang={:.1}deg (106..122) sag={:.2}mm (<=2.5) jaw35_flips={} [{}]",
+            v3_1.concha_depth_ratio, v3_1.antihelix_ridge_mm, v3_1.scapha_trough_mm, v3_1.helix_crest_mm,
+            v3_1.posterior_perf_count, v3_1.ear_hair_hits, v3_1.cervicomental_angle_deg, v3_1.submental_sag_mm,
+            v3_1.jaw35_submental_flips, if v3_1.passed_v3_1_gate { "PASS" } else { "FAIL" }
+        );
+        println!(
+            "  V3-2 Hairline: sock={} tip={:.2}mm (47..57) vis50_rel_tr={:+.2}mm (-4..+10) baby_band={:.2}mm (>=5) nape_step={:.2}mm (<=3) front_bur={:.2}% (<=0.5) [{}]",
+            v3_2.trichion_from_socket, v3_2.frontal_card_tip_mm, v3_2.visual_hairline_rel_trichion_mm,
+            v3_2.baby_hair_band_mm, v3_2.nape_step_mm, v3_2.front_bur_pct,
+            if v3_2.passed_v3_2_gate { "PASS" } else { "FAIL" }
+        );
+        if v3_3.has_beard {
+            println!(
+                "  V3-3 Beard:    dthick_du={:.3} (<=0.35) cheek_prot={:.2}mm (<=2.4) max_drift={:.2}mm drift>4.5={} islands={} corner_gap={:.2}mm (<=1.8) [{}]",
+                v3_3.max_dthick_du, v3_3.max_cheek_prot_mm, v3_3.max_pose_drift_mm,
+                v3_3.drift_gt_4_5mm_verts, v3_3.disconnected_beard_islands, v3_3.mustache_to_beard_gap_mm,
+                if v3_3.passed_v3_3_gate { "PASS" } else { "FAIL" }
+            );
+        }
+        println!(
+            "  V3-4 Expr:     O(teeth={}px ap_h={:.2}mm asp={:.2} cov={} [{}]) | WINK(L={}px R_open={:.2} gap={:.2}mm cornea={:.2}mm lash_err={:.2}mm [{}]) | BROW_AU4(drop={:.2}mm float={:.2}mm [{}])",
+            v3_4.viseme_oo_teeth_semantic_px, v3_4.oral_aperture_h_mm, v3_4.oral_aperture_aspect,
+            v3_4.upper_lip_covers_incisors, if v3_4.passed_viseme_o_gate { "PASS" } else { "FAIL" },
+            v3_4.wink_left_eye_semantic_px, v3_4.wink_right_eye_open_ratio, v3_4.wink_left_lid_gap_mm,
+            v3_4.wink_cornea_clear_mm, v3_4.lash_follow_err_mm, if v3_4.passed_left_wink_gate { "PASS" } else { "FAIL" },
+            v3_4.brow_3d_au4_drop_mm, v3_4.au4_root_float_mm, if v3_4.passed_brow_au4_gate { "PASS" } else { "FAIL" }
+        );
+        println!(
+            "  V3-5 Wrist/Hd: L(uv_jump={:.4} nrm={:.2}deg coh={:.3} ctr={:.4} [{}]) | R(uv_jump={:.4} nrm={:.2}deg coh={:.3} ctr={:.4} [{}])",
+            v3_5_l.wrist_uv_jump, v3_5_l.wrist_normal_jump_deg, v3_5_l.dorsal_longitudinal_coherence,
+            v3_5_l.metacarpal_ridge_valley_contrast, if v3_5_l.passed_v3_5_gate { "PASS" } else { "FAIL" },
+            v3_5_r.wrist_uv_jump, v3_5_r.wrist_normal_jump_deg, v3_5_r.dorsal_longitudinal_coherence,
+            v3_5_r.metacarpal_ridge_valley_contrast, if v3_5_r.passed_v3_5_gate { "PASS" } else { "FAIL" }
+        );
+        if let Some(ref dr) = v3_6 {
+            println!(
+                "  V3-6 Sprint:   rest_pen={:.2}mm sprint_pen={:.2}mm (<=0.5 @t={:.2}) hf_ratio={:.3} (<=0.25) drape_amp={:.2}mm (4..12) off_curl={:.1}deg off_clr={:.1}mm [{}]",
+                dr.rest_thigh_pen_mm, dr.sprint_thigh_pen_mm, dr.worst_stride_phase,
+                dr.high_freq_energy_ratio, dr.primary_drape_amp_mm, dr.off_hand_curl_deg,
+                dr.off_hand_torso_clear_mm, if dr.passed_v3_6_gate { "PASS" } else { "FAIL" }
+            );
+        }
+
+        let mut fields = vec![
+            ("v3_1_ear_cervicomental", v3_1.to_json()),
+            ("v3_2_hairline_nape", v3_2.to_json()),
+            ("v3_3_beard_continuity", v3_3.to_json()),
+            ("v3_4_expression", v3_4.to_json()),
+            ("v3_5_wrist_hand_l", v3_5_l.to_json()),
+            ("v3_5_wrist_hand_r", v3_5_r.to_json()),
+        ];
+        if let Some(ref dr) = v3_6 {
+            fields.push(("v3_6_sprint_drape", dr.to_json()));
+        }
+        matrix_json.push((arch.label, Json::obj(fields)));
+
+        if enforce_v3 {
+            assert!(v3_1.passed_v3_1_gate, "{} V3-1 failed: {}", arch.label, v3_1.to_json().to_pretty());
+            assert!(v3_2.passed_v3_2_gate, "{} V3-2 failed: {}", arch.label, v3_2.to_json().to_pretty());
+            assert!(v3_3.passed_v3_3_gate, "{} V3-3 failed: {}", arch.label, v3_3.to_json().to_pretty());
+            assert!(v3_4.passed_v3_4_gate, "{} V3-4 failed: {}", arch.label, v3_4.to_json().to_pretty());
+            assert!(v3_5_l.passed_v3_5_gate, "{} V3-5 L failed: {}", arch.label, v3_5_l.to_json().to_pretty());
+            assert!(v3_5_r.passed_v3_5_gate, "{} V3-5 R failed: {}", arch.label, v3_5_r.to_json().to_pretty());
+            if let Some(ref dr) = v3_6 {
+                assert!(dr.passed_v3_6_gate, "{} V3-6 failed: {}", arch.label, dr.to_json().to_pretty());
+            }
+        }
+    }
+
+    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("target")
+        .join("ancient-spearman")
+        .join("sight_zones");
+    std::fs::create_dir_all(&out_dir).expect("create sight zones out dir");
+    std::fs::write(out_dir.join("sight_v3_baselines.json"), Json::obj(matrix_json).to_pretty())
+        .expect("write v3 baselines");
 }

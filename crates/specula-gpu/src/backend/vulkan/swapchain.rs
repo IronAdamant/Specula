@@ -428,7 +428,7 @@ impl Window {
             particles: !frame.effects.particles.is_empty(),
             decals: !scratch.effects.decals.is_empty(),
             water: scratch.plan.batches.iter().any(|b| b.material == crate::Material::Water),
-            blended: scratch.plan.batches.iter().any(|b| b.material.blended() && b.material != crate::Material::Water),
+            blended: crate::frame_plan::has_scene_blended(frame, &scratch.plan),
             flash: self.flash_unsupported.is_none() && fits,
             flash_reset: self.flash_extent != Some(self.extent) || self.flash_slots_for != self.swapchain,
             custom_post: pipelines.custom_post != VK_NULL_HANDLE,

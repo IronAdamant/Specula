@@ -1,6 +1,8 @@
 // Specula shadow pipeline, fragment stage of alpha-masked casters.
 use frame::*;
 
+const EXT_HAIR: u32 = 16u;
+
 #[push]
 struct Push {
     frame: Frame,
@@ -35,10 +37,32 @@ fn main() {
     }
     let base_slot: u32 = ext.x & 0xffffu;
     if base_slot != 0u && (ext.w & EXT_ALPHA_MASK) != 0u {
-        let a: f32 = sample(textures[nonuniform(base_slot - 1u)], v_uv).a
-            * foliage_edge(ext.w, v_normal, v_world, v_world + pc.frame.sun_dir.xyz);
-        if a < f32((ext.w >> 8u) & 255u) / 255.0 {
-            discard;
+        let cutoff: f32 = f32((ext.w >> 8u) & 255u) / 255.0;
+        let raw_a: f32 = sample(textures[nonuniform(base_slot - 1u)], v_uv).a;
+        if (ext.w & EXT_HAIR) != 0u {
+            // Soften hair-card shadows: wispy tips (`v_uv.y > 0.50`) transmit light and
+            // semi-transparent feather fringes thin out through a deterministic 4x4 Bayer mask
+            // in shadow-texel space so PCF integrates a soft forehead/cheek penumbra instead
+            // of a jagged opaque card cutout. Dense fibre cores (`>= hi`) stay 100% solid.
+            let tip_atten: f32 = mix(1.0, 0.68, smoothstep(0.50, 0.96, clamp(v_uv.y, 0.0, 1.0)));
+            let eff_a: f32 = raw_a * tip_atten;
+            let lo: f32 = max(cutoff, 0.42);
+            let hi: f32 = max(lo + 0.30, 0.76);
+            let density: f32 = smoothstep(lo, hi, eff_a);
+            const BAYER: [u32; 16] = [
+                0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u,
+                3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u,
+            ];
+            let p: uvec2 = uvec2(fc.xy) & 3u;
+            let threshold: f32 = (f32(BAYER[p.y * 4u + p.x]) + 0.5) / 16.0;
+            if density <= 0.0 || density < threshold {
+                discard;
+            }
+        } else {
+            let a: f32 = raw_a * foliage_edge(ext.w, v_normal, v_world, v_world + pc.frame.sun_dir.xyz);
+            if a < cutoff {
+                discard;
+            }
         }
     }
 }

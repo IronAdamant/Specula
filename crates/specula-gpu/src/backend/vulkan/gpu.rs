@@ -1797,7 +1797,7 @@ impl GpuInner {
             particles: !frame.effects.particles.is_empty(),
             decals: !self.scratch.effects.decals.is_empty(),
             water: self.scratch.plan.batches.iter().any(|b| b.material == crate::Material::Water),
-            blended: self.scratch.plan.batches.iter().any(|b| b.material.blended() && b.material != crate::Material::Water),
+            blended: crate::frame_plan::has_scene_blended(frame, &self.scratch.plan),
             flash: false,
             flash_reset: false,
             custom_post: self.pipelines.has_active_custom_post(),

@@ -5,6 +5,13 @@
 pub mod aov_audit;
 pub mod camera_framing;
 pub mod contour_sight;
+pub mod craft_v3_beard;
+pub(crate) mod craft_v3_common;
+pub mod craft_v3_expr;
+pub mod craft_v3_hairline;
+pub mod craft_v3_profile;
+pub mod craft_v3_sprint_drape;
+pub mod craft_v3_wrist_hand;
 pub mod curvature_sight;
 pub mod diagnostic_anatomy3d;
 pub mod diagnostic_anthro;

@@ -13,9 +13,9 @@ use crate::batch::Bounds;
 use crate::effects::{DecalPush, EffectsPlan, ParticlePush};
 use crate::format::Extent2D;
 use crate::frame_plan::{
-    bone_units, flash_sizes, material_id, prepare_frame, srgb_to_linear_rgba, terrain_units, ColourRecord, DrawRecord,
-    FrameData, FramePass, FrameRes, FrameScratch, Hook, MeshLookup, MeshMeta, PushConstants, ScenePart, SurfaceVertex,
-    UploadSizing, INITIAL_RECORDS, PUSH_BYTES, RECORDS_OFFSET, RECORD_SIZE,
+    batch_has_hair_fringe, bone_units, flash_sizes, material_id, prepare_frame, srgb_to_linear_rgba, terrain_units,
+    ColourRecord, DrawRecord, FrameData, FramePass, FrameRes, FrameScratch, Hook, MeshLookup, MeshMeta, PushConstants,
+    ScenePart, SurfaceVertex, UploadSizing, INITIAL_RECORDS, PUSH_BYTES, RECORDS_OFFSET, RECORD_SIZE,
 };
 use crate::graph::Res;
 use crate::overlay::{overlay_units, OverlayRecord};
@@ -627,6 +627,7 @@ fn record_scene(
         let mut bound = VK_NULL_HANDLE;
         let mut bound_mesh = None;
         let mut sky_pending = pipelines.sky != VK_NULL_HANDLE && part != ScenePart::Blended;
+        let mut hair_fringe_pending = part != ScenePart::Opaque;
         let mut two_d_pending = part != ScenePart::Opaque;
         let mesh_compare = if frame.reverse_z { VK_COMPARE_OP_GREATER } else { VK_COMPARE_OP_LESS };
         let bones = upload.bones_address(ctx.scratch.records.len(), ctx.scratch.overlay.len());
@@ -652,10 +653,68 @@ fn record_scene(
             );
             (dev.fns.cmd_draw)(cmd, 3, 1, 0, 0);
         };
+        let draw_hair_fringe = |cmd: VkCommandBuffer,
+                                bound: &mut VkPipeline,
+                                bound_mesh: &mut Option<MeshId>,
+                                stats: &mut DrawStats| {
+            for batch in &plan.batches {
+                if !batch_has_hair_fringe(frame, plan, batch) {
+                    continue;
+                }
+                let Some(mesh) = ctx.meshes.get(&batch.mesh.0) else { continue };
+                if mesh.surface_offset.is_none() {
+                    continue;
+                }
+                let skinned = batch.skinned && mesh.skin_offset.is_some();
+                let pipeline = pipelines.hair_blended[skinned as usize];
+                if pipeline == VK_NULL_HANDLE {
+                    continue;
+                }
+                if let Some(rc) = ctx.recorded {
+                    let records = &plan.entries[batch.first as usize..(batch.first + batch.count) as usize];
+                    let rc = rc.borrow();
+                    if !rc.skip.is_empty() && records.iter().any(|(d, _)| rc.skip.contains(d)) {
+                        continue;
+                    }
+                }
+                if pipeline != *bound {
+                    (dev.fns.cmd_bind_pipeline)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                    *bound = pipeline;
+                    stats.pipeline_binds += 1;
+                }
+                let pc = PushConstants {
+                    frame: upload.frame_address(),
+                    draws: upload.records_address(),
+                    material: material_id(batch.material),
+                    pass: 1,
+                    bones,
+                };
+                (dev.fns.cmd_push_constants)(
+                    cmd,
+                    pipelines.layout,
+                    PUSH_STAGES,
+                    0,
+                    size_of::<PushConstants>() as u32,
+                    &pc as *const PushConstants as *const c_void,
+                );
+                if *bound_mesh != Some(batch.mesh) {
+                    mesh.bind(dev, cmd);
+                    *bound_mesh = Some(batch.mesh);
+                }
+                (dev.fns.cmd_draw_indexed)(cmd, mesh.index_count, batch.count, 0, 0, batch.first);
+                stats.draw_calls += 1;
+                stats.instances += batch.count;
+                stats.triangles += (mesh.index_count / 3) as u64 * batch.count as u64;
+            }
+        };
         if part == ScenePart::Blended {
+            hair_fringe_pending = false;
+            draw_hair_fringe(cmd, &mut bound, &mut bound_mesh, &mut stats);
             two_d_pending = false;
             if hook(cmd, Hook::TwoD) {
                 (dev.fns.cmd_set_depth_compare_op)(cmd, mesh_compare);
+                bound = VK_NULL_HANDLE;
+                bound_mesh = None;
             }
         }
         for batch in &plan.batches {
@@ -671,6 +730,10 @@ fn record_scene(
             }
             if part == ScenePart::Opaque && batch.material.blended() {
                 break;
+            }
+            if hair_fringe_pending && batch.material.blended() {
+                hair_fringe_pending = false;
+                draw_hair_fringe(cmd, &mut bound, &mut bound_mesh, &mut stats);
             }
             if two_d_pending && batch.material.blended() {
                 two_d_pending = false;
@@ -743,7 +806,12 @@ fn record_scene(
         }
         if sky_pending {
             draw_sky(cmd);
+            (dev.fns.cmd_set_depth_compare_op)(cmd, mesh_compare);
+            bound = pipelines.sky;
             stats.pipeline_binds += 1;
+        }
+        if hair_fringe_pending {
+            draw_hair_fringe(cmd, &mut bound, &mut bound_mesh, &mut stats);
         }
         if two_d_pending {
             hook(cmd, Hook::TwoD);

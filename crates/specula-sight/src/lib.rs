@@ -24,6 +24,16 @@ pub use passes::aov_audit::{
 };
 pub use passes::camera_framing::{frame_target_camera, ray_bundle_occlusion, FramedCamera};
 pub use passes::contour_sight::{evaluate_contours, ContourReport};
+pub use passes::craft_v3_beard::{audit_beard_continuity_v3, BeardContinuityV3Report};
+pub use passes::craft_v3_expr::{audit_expression_v3, ExpressionV3Input, ExpressionV3Report};
+pub use passes::craft_v3_hairline::{audit_hairline_nape_v3, HairlineNapeV3Report};
+pub use passes::craft_v3_profile::{audit_ear_cervicomental_v3, EarCervicomentalV3Report};
+pub use passes::craft_v3_sprint_drape::{
+    analyze_drape_profile_mm, audit_sprint_drape_v3, SprintDrapeFrame, SprintDrapeV3Report,
+};
+pub use passes::craft_v3_wrist_hand::{
+    audit_wrist_dorsal_hand_v3, measure_dorsal_grid_tendon_contrast, WristDorsalHandV3Report,
+};
 pub use passes::curvature_sight::{
     audit_curvature_fairness, compute_vertex_curvature, render_curvature_zebra_sheet,
     CurvatureAuditReport, CurvatureSheetOptions, VertexCurvatureField,

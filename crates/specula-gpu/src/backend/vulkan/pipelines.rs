@@ -185,12 +185,18 @@ fn scene_keys(format: VkFormat, include: impl Fn(bool, bool) -> bool, v: Variant
             for &(skinned, textured) in variants.iter().filter(|(s, t)| include(*s, *t)) {
                 keys.push(PipelineKey::Mesh { format, blended, features, skinned, textured });
                 if !blended {
-                    keys.push(PipelineKey::Hair { format, features, skinned, textured });
+                    keys.push(PipelineKey::Hair { format, blended: false, features, skinned, textured });
+                    if textured {
+                        keys.push(PipelineKey::Hair { format, blended: true, features, skinned, textured: true });
+                    }
                 }
                 if format == HDR_FORMAT {
                     keys.push(PipelineKey::Mesh { format, blended, features: features | FEAT_SSAO, skinned, textured });
                     if !blended {
-                        keys.push(PipelineKey::Hair { format, features: features | FEAT_SSAO, skinned, textured });
+                        keys.push(PipelineKey::Hair { format, blended: false, features: features | FEAT_SSAO, skinned, textured });
+                        if textured {
+                            keys.push(PipelineKey::Hair { format, blended: true, features: features | FEAT_SSAO, skinned, textured: true });
+                        }
                     }
                 }
             }
@@ -281,8 +287,9 @@ pub fn check_cache_header(blob: &[u8], id: &CacheIdentity) -> Result<(), CacheRe
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PipelineKey {
     Mesh { format: VkFormat, blended: bool, features: u32, skinned: bool, textured: bool },
-    /// Built-in anisotropic hair/fur shader (`Material::Hair`, opaque, depth-writing, two-sided).
-    Hair { format: VkFormat, features: u32, skinned: bool, textured: bool },
+    /// Built-in anisotropic hair/fur shader (`Material::Hair`, two-sided: Pass 1 opaque
+    /// depth-writing core or Pass 2 depth-tested alpha-blended wisp fringe).
+    Hair { format: VkFormat, blended: bool, features: u32, skinned: bool, textured: bool },
     Shadow { skinned: bool, masked: bool },
     ShadowSway,
     BloomDown,
@@ -388,7 +395,7 @@ impl PipelineKey {
                 depth_bias: false,
                 cull_front: false,
             },
-            PipelineKey::Hair { format, features, skinned, textured } => PipelineDesc {
+            PipelineKey::Hair { format, blended, features, skinned, textured } => PipelineDesc {
                 vert: match (skinned, textured) {
                     (false, false) => Shader::MeshVert,
                     (true, false) => Shader::MeshSkinVert,
@@ -398,15 +405,19 @@ impl PipelineKey {
                 frag: Some(if textured { Shader::HairTexFrag } else { Shader::HairFrag }),
                 spec: features
                     | if format == HDR_FORMAT { FEAT_HDR } else { 0 }
-                    | FEAT_OPAQUE
+                    | if blended { FEAT_BLENDED } else { FEAT_OPAQUE }
                     | if skinned { FEAT_SKINNED } else { 0 },
                 vertex: VertexInput::Mesh { skinned, textured },
                 color: Some(format),
                 depth: Some(DEPTH_FORMAT),
                 depth_test: true,
-                depth_write: true,
+                depth_write: !blended,
                 compare: None,
-                blend: Blend::Off,
+                blend: match (blended, features & FEAT_SSAO != 0) {
+                    (false, _) => Blend::Off,
+                    (true, false) => Blend::Premultiplied,
+                    (true, true) => Blend::PremultipliedKeepAlpha,
+                },
                 depth_bias: false,
                 cull_front: false,
             },
@@ -802,8 +813,11 @@ struct Background {
 pub struct FramePipelines {
     pub layout: VkPipelineLayout,
     pub opaque: [VkPipeline; 4],
-    /// Built-in anisotropic hair/fur pipelines by `skinned | (textured << 1)`.
+    /// Built-in anisotropic hair/fur pipelines by `skinned | (textured << 1)` (Pass 1 opaque core).
     pub hair: [VkPipeline; 4],
+    /// Built-in anisotropic hair/fur alpha-blended wisp fringe pipelines (Pass 2, textured,
+    /// depth-write off) by `skinned as usize`.
+    pub hair_blended: [VkPipeline; 2],
     pub blended: [VkPipeline; 2],
     pub shadow: [VkPipeline; 5],
     pub sky: VkPipeline,
@@ -1093,6 +1107,7 @@ impl Pipelines {
         let formed = features & FEAT_FORM == 0 || built.form;
         let mut opaque = [VK_NULL_HANDLE; 4];
         let mut hair = [VK_NULL_HANDLE; 4];
+        let mut hair_blended = [VK_NULL_HANDLE; 2];
         let mut shadow = [VK_NULL_HANDLE; 5];
         shadow[4] = get(shadows, PipelineKey::ShadowSway)?;
         for (a, b) in OPAQUE_VARIANTS {
@@ -1110,8 +1125,17 @@ impl Pipelines {
             hair[idx] = if form_frame && !form_aov {
                 form_pipe
             } else {
-                get(have, PipelineKey::Hair { format: scene_format, features: features & !FEAT_FORM, skinned: a, textured: b })?
+                get(
+                    have,
+                    PipelineKey::Hair { format: scene_format, blended: false, features: features & !FEAT_FORM, skinned: a, textured: b },
+                )?
             };
+            if b {
+                hair_blended[a as usize] = get(
+                    have && (!form_frame || form_aov),
+                    PipelineKey::Hair { format: scene_format, blended: true, features: features & !FEAT_FORM, skinned: a, textured: true },
+                )?;
+            }
             shadow[idx] = get(have && shadows, PipelineKey::Shadow { skinned: a, masked: b })?;
         }
         let mut blended = [VK_NULL_HANDLE; 2];
@@ -1139,6 +1163,7 @@ impl Pipelines {
             layout,
             opaque,
             hair,
+            hair_blended,
             blended,
             shadow,
             sky: get(sky, PipelineKey::Sky { format: scene_format, fog: features & FEAT_FOG != 0 })?,
@@ -2456,5 +2481,45 @@ mod tests {
             assert_eq!(spv.len() % 4, 0, "{name}");
             assert_eq!(spirv_words(spv)[0], 0x0723_0203, "SPIR-V magic for {name}");
         }
+    }
+
+    #[test]
+    fn hair_two_pass_pipeline_descs_match_opaque_core_and_blended_fringe_contract() {
+        let core = PipelineKey::Hair {
+            format: HDR_FORMAT,
+            blended: false,
+            features: FEAT_SHADOWS | FEAT_SSAO,
+            skinned: true,
+            textured: true,
+        }
+        .desc();
+        assert!(core.depth_test && core.depth_write);
+        assert_eq!(core.blend, Blend::Off);
+        assert_ne!(core.spec & FEAT_OPAQUE, 0);
+        assert_eq!(core.spec & FEAT_BLENDED, 0);
+
+        let fringe_ssao = PipelineKey::Hair {
+            format: HDR_FORMAT,
+            blended: true,
+            features: FEAT_SHADOWS | FEAT_SSAO,
+            skinned: true,
+            textured: true,
+        }
+        .desc();
+        assert!(fringe_ssao.depth_test && !fringe_ssao.depth_write);
+        assert_eq!(fringe_ssao.blend, Blend::PremultipliedKeepAlpha);
+        assert_ne!(fringe_ssao.spec & FEAT_BLENDED, 0);
+        assert_eq!(fringe_ssao.spec & FEAT_OPAQUE, 0);
+
+        let fringe_ldr = PipelineKey::Hair {
+            format: LDR_FORMAT,
+            blended: true,
+            features: FEAT_SHADOWS,
+            skinned: false,
+            textured: true,
+        }
+        .desc();
+        assert!(fringe_ldr.depth_test && !fringe_ldr.depth_write);
+        assert_eq!(fringe_ldr.blend, Blend::Premultiplied);
     }
 }

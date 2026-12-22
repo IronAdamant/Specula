@@ -1046,6 +1046,7 @@ pub fn append_shadow_records(
         if crate::shadow::masked(d) {
             let t = &d.surface.textures;
             let cutoff = if d.material == Material::Hair {
+                ext[3] |= EXT_HAIR;
                 crate::hair::effective_alpha_cutoff(&crate::hair::style_of(&d.surface.ext), t)
             } else {
                 t.alpha_cutoff
@@ -1479,6 +1480,24 @@ pub struct ContentHint {
     pub blended: bool,
 }
 
+/// Whether `batch` is a textured `Material::Hair` batch containing at least one alpha-masked draw
+/// that requires the Pass 2 alpha-blended wisp fringe pass.
+pub fn batch_has_hair_fringe(frame: &FrameDesc, plan: &Plan, b: &crate::batch::Batch) -> bool {
+    b.material == Material::Hair
+        && b.textured
+        && plan.entries[b.first as usize..(b.first + b.count) as usize]
+            .iter()
+            .any(|&(idx, _)| crate::shadow::masked(&frame.draws[idx]))
+}
+
+/// Whether `plan` has any scene draw that executes in the blended phase (non-water blended
+/// materials or alpha-masked `Material::Hair` wisp fringes).
+pub fn has_scene_blended(frame: &FrameDesc, plan: &Plan) -> bool {
+    plan.batches
+        .iter()
+        .any(|b| (b.material.blended() && b.material != Material::Water) || batch_has_hair_fringe(frame, plan, b))
+}
+
 impl ContentHint {
     pub fn of(frame: &FrameDesc, scratch: &FrameScratch) -> ContentHint {
         ContentHint {
@@ -1488,7 +1507,7 @@ impl ContentHint {
             particles: !frame.effects.particles.is_empty(),
             decals: !scratch.effects.decals.is_empty(),
             water: scratch.plan.batches.iter().any(|b| b.material == Material::Water),
-            blended: scratch.plan.batches.iter().any(|b| b.material.blended() && b.material != Material::Water),
+            blended: has_scene_blended(frame, &scratch.plan),
         }
     }
 }
@@ -2104,5 +2123,67 @@ mod tests {
             assert!(r.color2.iter().all(|v| v.is_finite()), "color2 not finite for {bad}: {:?}", r.color2);
             assert_eq!([r.color2[0], r.color2[1], r.color2[2]], [0.0, 0.0, 0.0]);
         }
+    }
+
+    #[test]
+    fn hair_shadow_records_tag_ext_hair_and_leave_lit_masks_unchanged() {
+        const ID: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let mut textures: HashMap<u32, TextureMeta> = HashMap::new();
+        textures.insert(
+            7,
+            TextureMeta { slot: 3, extent: Extent2D::new(8, 8), format: TextureFormat::Rgba8Srgb, mip_levels: 1 },
+        );
+
+        let mut hair_card = DrawItem::new(MeshId(1), ID, [1.0; 4]);
+        hair_card.material = Material::Hair;
+        hair_card.surface.textures.base_color = Some(TextureId(7));
+        hair_card.surface.ext = MaterialExt::Hair(HairStyle { alpha_cutoff: 0.35, ..HairStyle::default() });
+
+        let mut foliage_card = DrawItem::new(MeshId(2), ID, [1.0; 4]);
+        foliage_card.material = Material::Lit;
+        foliage_card.surface.textures.base_color = Some(TextureId(7));
+        foliage_card.surface.textures.alpha_cutoff = 0.5;
+
+        let draws = [hair_card, foliage_card];
+        let frame = FrameDesc { draws: &draws, ..Default::default() };
+        let mut shadow = ShadowPlan::default();
+        shadow.entries = vec![0, 1];
+        let mut out = Vec::new();
+        append_shadow_records(&frame, &shadow, &textures, &mut out);
+
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].ext[0] & 0xffff, 4, "hair shadow slot + 1");
+        assert_eq!(out[0].ext[3] & 0xff, EXT_HAIR | EXT_ALPHA_MASK, "masked hair shadow sets EXT_HAIR");
+        assert_eq!((out[0].ext[3] >> 8) & 0xff, (0.35f32 * 255.0).round() as u32);
+        assert_eq!(out[1].ext[0] & 0xffff, 4, "lit shadow slot + 1");
+        assert_eq!(out[1].ext[3] & 0xff, EXT_ALPHA_MASK, "non-hair shadow must never set EXT_HAIR");
+        assert_eq!((out[1].ext[3] >> 8) & 0xff, 128);
+    }
+
+    #[test]
+    fn hair_fringe_detection_gates_masked_textured_hair_only() {
+        const ID: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let mut hair_card = DrawItem::new(MeshId(1), ID, [1.0; 4]);
+        hair_card.material = Material::Hair;
+        hair_card.surface.textures.base_color = Some(TextureId(1));
+        hair_card.surface.ext = MaterialExt::Hair(HairStyle { alpha_cutoff: 0.35, ..HairStyle::default() });
+
+        let mut hair_mass = DrawItem::new(MeshId(2), ID, [1.0; 4]);
+        hair_mass.material = Material::Hair;
+        hair_mass.surface.textures.base_color = Some(TextureId(1));
+        hair_mass.surface.ext = MaterialExt::Hair(HairStyle { alpha_cutoff: 0.0, ..HairStyle::default() });
+
+        let mut hair_plain = DrawItem::new(MeshId(3), ID, [1.0; 4]);
+        hair_plain.material = Material::Hair;
+
+        let check = |draws: &[DrawItem]| -> bool {
+            let frame = FrameDesc { draws, ..Default::default() };
+            let mut plan = Plan::default();
+            crate::batch::plan_into(&frame, |_| None, &mut plan);
+            has_scene_blended(&frame, &plan)
+        };
+        assert!(check(&[hair_card]), "masked textured hair card needs Pass 2 fringe");
+        assert!(!check(&[hair_mass]), "opaque textured hair mass needs no Pass 2 fringe");
+        assert!(!check(&[hair_plain]), "untextured hair needs no Pass 2 fringe");
     }
 }
