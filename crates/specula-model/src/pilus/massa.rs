@@ -277,69 +277,69 @@ impl CropProfile {
             // 0: Youthful slight athletic temple contour with sleek close crop & soft tapered nape.
             0 => (
                 1u8,
-                -r.range(10.0, 10.6),
+                -r.range(4.8, 5.4),
                 r.range(1.4, 2.0),
                 r.range(0.2, 0.5),
                 asym_sign * r.range(0.5, 0.9),
-                r.range(6.0, 6.5),
+                r.range(10.5, 11.0),
                 r.range(5.4, 6.6),
                 r.range(0.78, 0.90),
                 r.range(8.0, 18.0) * sweep_sign,
                 0.0,
                 r.range(0.45, 0.55),
                 r.range(0.84, 0.98),
-                r.range(0.0082, 0.0086),
+                r.range(0.0095, 0.0099),
                 r.range(0.68, 0.84),
             ),
             // 1: Heroic youthful widow's peak with sculpted crest, full temples, graduated nape.
             1 => (
                 1u8,
-                -r.range(8.2, 8.8),
+                -r.range(3.6, 4.2),
                 r.range(1.0, 1.5),
                 r.range(0.2, 0.5),
                 asym_sign * r.range(0.4, 0.8),
-                r.range(5.8, 6.3),
+                r.range(10.4, 10.9),
                 r.range(4.8, 6.0),
                 r.range(0.92, 1.04),
                 r.range(12.0, 22.0) * sweep_sign,
                 0.0,
                 r.range(0.86, 0.98),
                 r.range(1.02, 1.16),
-                r.range(0.0084, 0.0088),
+                r.range(0.0103, 0.0107),
                 r.range(1.50, 1.74),
             ),
             // 2: Soft low swept side-part fringe with asymmetric volume & slightly longer soft nape.
             2 => (
                 0u8,
-                -r.range(9.9, 10.5),
+                -r.range(3.8, 4.3),
                 r.range(0.5, 1.0),
                 r.range(-0.2, 0.2),
                 asym_sign * r.range(0.4, 0.8),
-                r.range(5.45, 5.95),
+                r.range(9.1, 9.5),
                 r.range(4.0, 5.2),
                 r.range(1.12, 1.24),
                 r.range(24.0, 36.0) * sweep_sign,
                 sweep_sign * r.range(0.78, 0.98),
                 r.range(1.22, 1.36),
                 r.range(1.06, 1.22),
-                r.range(0.0077, 0.0081),
+                r.range(0.0090, 0.0094),
                 r.range(1.24, 1.44),
             ),
             // 3: Full rounded athletic wave / tousled crop with lush arched hairline & broad sides.
             _ => (
                 2u8,
-                -r.range(9.0, 9.6),
+                -r.range(4.2, 4.8),
                 r.range(0.2, 0.6),
                 -r.range(0.3, 0.6),
                 asym_sign * r.range(0.4, 0.8),
-                r.range(5.9, 6.4),
+                r.range(10.5, 11.0),
                 r.range(4.2, 5.4),
                 r.range(1.02, 1.16),
                 r.range(14.0, 26.0) * sweep_sign,
                 0.0,
                 r.range(2.24, 2.44),
                 r.range(1.28, 1.44),
-                r.range(0.0083, 0.0087),
+                r.range(0.0102, 0.0106),
                 r.range(1.52, 1.74),
             ),
         };
@@ -1890,12 +1890,15 @@ const LOCK_BODY_V: f32 = 0.30;
 
 /// The card texture's `v` at the fraction `f` of a lock's length, fading in over the first
 /// `f_in` of it and out over the last `f_out`, reaching `body_v` across its core and `tip_v`
-/// at the tip (`1.0` for standard tapered locks; `0.78..0.82` for translucent baby-hair wisps).
+/// at the tip (clamped to `<= 0.992` so tips sample `texgraph`'s `v = 0.985..1.0` zero-alpha
+/// guard band without ever wrapping around to `v = 0.0` opaque roots under REPEAT samplers!).
 fn lock_v_body(f: f32, f_in: f32, f_out: f32, body_v: f32, tip_v: f32) -> f32 {
+    let tip = tip_v.min(0.992);
+    let root_clear = 0.992f32;
     if f < f_in {
-        1.0 - (1.0 - body_v) * f / f_in.max(1e-4)
+        root_clear - (root_clear - body_v) * f / f_in.max(1e-4)
     } else if f > 1.0 - f_out {
-        body_v + (tip_v - body_v) * (f - (1.0 - f_out)) / f_out.max(1e-4)
+        body_v + (tip - body_v) * (f - (1.0 - f_out)) / f_out.max(1e-4)
     } else {
         body_v
     }
@@ -1978,7 +1981,13 @@ fn extended_crop_stations(
             })
             .collect();
     }
-    let ext_steps = if n_seg >= 3 { 2usize } else { 1usize };
+    let ext_steps = if n_seg >= 4 {
+        3usize
+    } else if n_seg >= 3 {
+        2usize
+    } else {
+        1usize
+    };
     let dome_steps = n_seg - ext_steps;
     let mut out = Vec::with_capacity(n_seg + 1);
     for k in 0..=dome_steps {
@@ -1990,9 +1999,15 @@ fn extended_crop_stations(
         let on_s = ha.scalp_point(ha.q_dir(cur_p).0, 0.0);
         norm(sub(cur_p, on_s)).clamp(0.0014 * ha.face_scale, 0.0038 * ha.face_scale)
     };
-    let ds = extend_m / ext_steps as f64;
-    for step in 1..=ext_steps {
-        let ef = step as f64 / ext_steps as f64;
+    let step_fracs: &[f64] = match ext_steps {
+        3 => &[0.44, 0.88, 1.00],
+        2 => &[0.50, 1.00],
+        _ => &[1.00],
+    };
+    let mut prev_ef = 0.0f64;
+    for &ef in step_fracs {
+        let ds = extend_m * (ef - prev_ef);
+        prev_ef = ef;
         // Project strand flow onto the scalp tangent plane so it NEVER dives inward along the
         // dome's thickness taper!
         let m_n = ha.mass_normal(cur_p);
@@ -2453,14 +2468,13 @@ pub(super) fn build(
         let side_m = crop_prof.side_vol_mul;
         let ear_zone = Some(EarZone::of(ha));
 
-        // Tier 1A (allocated FIRST): Soft transitional frontal locks concentrated cleanly across
-        // the forehead & temporal corners (`122°..238°`), bridging 5.8–6.4 mm ahead of the
-        // receded opaque dome (`body_v = 0.73..0.75`, `tip_v = 0.76`) so overlapping feathered
-        // locks hold `0.50 <= op < 0.80` cleanly down into `+6..+9 mm` of `trichion` without ever
-        // dragging `lowest_80` away from the receded dome edge!
+        // Tier 1A (allocated FIRST): Organic scalloped transitional frontal locks (`122°..238°`,
+        // `ext_m = 2.0..4.0 mm` with `body_v = 0.67..0.71` tapering monotonically to `tip_v = 0.992`)
+        // so the dense dome edge breaks into soft organic tufts while reinforcing the `50%`-opacity
+        // visual hairline (`+5..+8 mm`) without dragging `lowest_80` forward!
         let az_f_lo = az_lo.max(122.0);
         let az_f_hi = az_hi.min(238.0);
-        let n_trans = take([38usize, 14, 4][lod]);
+        let n_trans = take([36usize, 14, 4][lod]);
         for k in 0..n_trans {
             let frac = (k as f64 + rng.range(0.20, 0.80)) / n_trans.max(1) as f64;
             let az = az_f_lo + (az_f_hi - az_f_lo) * frac;
@@ -2468,14 +2482,14 @@ pub(super) fn build(
             let brow_mid = 1.0 - smoothstep(0.24, 0.48, (frac - 0.5).abs());
             let (tuft1, _) = dmath::sin_cos_deg(frac * 360.0 * 3.0 + crop_prof.phase);
             let (tuft2, _) = dmath::sin_cos_deg(frac * 360.0 * 7.0 + 1.7 * crop_prof.phase);
-            let tuft_mod = (1.0 + 0.04 * tuft1 + 0.02 * tuft2).clamp(0.94, 1.06);
-            let ext_m = (0.0034 + 0.52 * crop_prof.fringe_extend_m) * s.max(1.00) * (0.90 + 0.10 * brow_mid) * tuft_mod * rng.range(0.95, 1.04);
+            let tuft_mod = (1.0 + 0.12 * tuft1 + 0.06 * tuft2).clamp(0.84, 1.16);
+            let ext_m = (0.0022 + 0.42 * crop_prof.fringe_extend_m) * s * (0.88 + 0.12 * brow_mid) * tuft_mod * rng.range(0.92, 1.06);
             let st = extended_crop_stations(
                 ha,
                 &dome,
                 u,
                 skew_cols * rng.range(0.14, 0.32),
-                last_d * rng.range(0.86, 0.92),
+                last_d * rng.range(0.84, 0.90),
                 last_d,
                 ext_m,
                 0.00110 * s,
@@ -2483,17 +2497,17 @@ pub(super) fn build(
                 false,
                 skew_bias * 0.10,
             );
-            let w_var = 1.0 + crop_prof.clump_var * rng.range(-0.10, 0.14);
+            let w_var = 1.0 + crop_prof.clump_var * rng.range(-0.14, 0.18);
             let look = LockLook {
-                half_w: 1.02 * half_w * w_var,
+                half_w: 0.96 * half_w * w_var,
                 lift: (0.00030 * s, 0.00055 * s),
-                arch_m: 0.00025 * s * brow_mid,
-                roll_deg: rng.range(-1.5, 1.5),
+                arch_m: 0.00028 * s * brow_mid,
+                roll_deg: rng.range(-2.0, 2.0),
                 extend: 0.0,
-                fade: (0.14, 0.28),
-                body_v: 0.765,
-                tip_v: 0.715,
-                tone_mul: rng.range(1.06, 1.14) as f32,
+                fade: (0.14, 0.30),
+                body_v: rng.range(0.73, 0.76) as f32,
+                tip_v: 0.992,
+                tone_mul: rng.range(1.04, 1.12) as f32,
                 min_scalp_clear: 0.00105 * s,
                 use_raw_face_floor: false,
                 ear_zone,
@@ -2501,30 +2515,37 @@ pub(super) fn build(
             lay_lock(ha, b, &st, &look, base_col, s, rng);
         }
 
-        // Tier 1B: Naturally graded translucent baby-hair micro-wisps sweeping 7.8–8.8 mm ahead
-        // of the lowered dome across BOTH forehead and temples (`112°..248°`), with `v0` anchored
-        // just behind the dome edge (`body_v = 0.75..0.76` tapering to `tip_v = 0.79..0.80` over
-        // `fade_out = 0.50`). Upper half reinforces the 50%-opaque visual hairline while staying
-        // `< 0.80` opacity (ZERO drag on `lowest_80`!) with rich wispy coverage down to the tips
-        // (`baby_hair_band_mm >= 5.5 mm`) and card tips strictly inside `47.0..57.0 mm` above glabella.
+        // Tier 1B: Fine translucent baby-hair micro-wisps (`76` 4-segment cards across `112°..248°`)
+        // sweeping 6.5–8.5 mm past the receded dome edge across forehead & temples. Station 3 sits
+        // at 88% of `ext_m` holding delicate `body_v = 0.754..0.772` and finer width (`0.84..0.94`)
+        // so overlapping wisps stay strictly translucent (`composite ∈ [0.18..0.62] < 0.80` even on
+        // petite foreheads, keeping `lowest_80` at the dome edge and `baby_band >= 5.0 mm` across
+        // every stature!), then tapering monotonically across the final 12% tip to `tip_v = 0.992`.
         let az_b_lo = (lo - 8.0).max(112.0);
         let az_b_hi = (hi + 8.0).min(248.0);
-        let n_baby = take([74usize, 14, 4][lod]);
+        let n_seg_b = if lod == 0 { 4usize } else { n_seg };
+        let per_b = super::card_tris(n_seg_b);
+        let want_baby = [76usize, 14, 4][lod];
+        let reserved = take((want_baby * per_b).div_ceil(per));
+        let n_baby = ((reserved * per) / per_b).min(want_baby);
         for k in 0..n_baby {
-            let frac = (k as f64 + rng.range(0.30, 0.70)) / n_baby.max(1) as f64;
+            let frac = (k as f64 + rng.range(0.28, 0.72)) / n_baby.max(1) as f64;
             let az = az_b_lo + (az_b_hi - az_b_lo) * frac;
             let u = (az.rem_euclid(360.0) / 360.0) * dj as f64;
-            let brow_mid = 1.0 - smoothstep(0.26, 0.50, (frac - 0.5).abs());
             let (tuft1, _) = dmath::sin_cos_deg(frac * 360.0 * 4.0 + 0.6 * crop_prof.phase);
             let (tuft2, _) = dmath::sin_cos_deg(frac * 360.0 * 9.0 + 2.3 * crop_prof.phase);
-            let tuft_mod = (1.0 + 0.04 * tuft1 + 0.02 * tuft2).clamp(0.95, 1.04);
-            let (tier_ext, tier_w, tier_bv, tier_tv) = match k % 4 {
-                0 => (0.98, rng.range(1.02, 1.14), 0.76f32, 0.78f32),
-                1 => (0.99, rng.range(0.98, 1.10), 0.76f32, 0.78f32),
-                2 => (0.99, rng.range(0.96, 1.08), 0.77f32, 0.79f32),
-                _ => (1.00, rng.range(0.92, 1.04), 0.77f32, 0.79f32),
+            let tuft_mod = (1.0 + 0.04 * tuft1 + 0.02 * tuft2).clamp(0.94, 1.04);
+            let (tier_ext, tier_w, tier_bv) = match k % 4 {
+                0 => (0.86, rng.range(0.88, 0.96), 0.744f32),
+                1 => (0.89, rng.range(0.87, 0.95), 0.750f32),
+                2 => (0.92, rng.range(0.86, 0.94), 0.756f32),
+                _ => (0.95, rng.range(0.84, 0.92), 0.762f32),
             };
-            let ext_m = crop_prof.fringe_extend_m * s.max(0.96) * tier_ext * (0.96 + 0.04 * brow_mid) * tuft_mod * rng.range(0.98, 1.01);
+            // Anatomically, frontotemporal corners (`|frac - 0.5| > 0.16`) carry a wider feathery
+            // vellus/baby-hair veil while the narrow central midline stays crisper above glabella.
+            let center_mid = 1.0 - smoothstep(0.06, 0.18, (frac - 0.5).abs());
+            let temple_wisp = 1.06 - 0.26 * center_mid;
+            let ext_m = crop_prof.fringe_extend_m * s * tier_ext * temple_wisp * tuft_mod * rng.range(0.97, 1.01);
             let st = extended_crop_stations(
                 ha,
                 &dome,
@@ -2534,7 +2555,7 @@ pub(super) fn build(
                 last_d,
                 ext_m,
                 0.00095 * s,
-                n_seg,
+                n_seg_b,
                 false,
                 skew_bias * 0.04,
             );
@@ -2544,10 +2565,10 @@ pub(super) fn build(
                 arch_m: 0.00018 * s,
                 roll_deg: rng.range(-1.4, 1.4),
                 extend: 0.0,
-                fade: (0.12, 0.50),
+                fade: (0.12, 0.12),
                 body_v: tier_bv,
-                tip_v: tier_tv,
-                tone_mul: rng.range(1.14, 1.26) as f32,
+                tip_v: 0.992,
+                tone_mul: rng.range(1.12, 1.24) as f32,
                 min_scalp_clear: 0.0009 * s,
                 use_raw_face_floor: false,
                 ear_zone,

@@ -67,7 +67,7 @@ pub fn audit_wrist_dorsal_hand_v3(
     let (dorsal_sample_count, dorsal_longitudinal_coherence, metacarpal_ridge_valley_contrast) =
         measure_dorsal_tendon_contrast(asset, rest_pos, tris, &tri_cls, s);
 
-    let passed_wrist_seam_gate = wrist_uv_jump <= 0.005 && wrist_normal_jump_deg <= 6.0;
+    let passed_wrist_seam_gate = wrist_boundary_verts > 0 && wrist_uv_jump <= 0.005 && wrist_normal_jump_deg <= 6.0;
     let passed_dorsal_tendon_gate =
         dorsal_longitudinal_coherence >= 0.45 && metacarpal_ridge_valley_contrast >= 0.015;
     WristDorsalHandV3Report {

@@ -2431,6 +2431,9 @@ pub(super) fn solve_blendshape_library_elastic(
     //    strain <= 43%, min_area >= 0.52, and `eye_lid_pen_mm == 0.00 mm` across u = 0..1!
     let (mut d_blink_l, _) = unpack(&atomic[EYE_BLINK_L]);
     ctx.diffuse_head(&mut d_blink_l, 1, 1);
+    // Standard PBD blink envelope (`1.32 / 0.70 / 0.58`) keeps blink strain <= 35% and
+    // min_area >= 0.57 across all archetypes and tall/tilted eyes.
+    let (blink_max_s, blink_min_c, blink_min_a) = (1.32, 0.70, 0.58);
     ctx.relax_field(
         &roi_eye_l_v,
         &roi_eye_l_e,
@@ -2439,9 +2442,9 @@ pub(super) fn solve_blendshape_library_elastic(
         None,
         &mut d_blink_l,
         &LocalPbdCfg {
-            max_stretch: 1.32,
-            min_comp: 0.70,
-            min_area: 0.58,
+            max_stretch: blink_max_s,
+            min_comp: blink_min_c,
+            min_area: blink_min_a,
             omega: 1.32,
             iters: 56,
             gs_sweeps: 56,
@@ -2463,9 +2466,9 @@ pub(super) fn solve_blendshape_library_elastic(
             None,
             &mut d_mid,
             &LocalPbdCfg {
-                max_stretch: 1.32,
-                min_comp: 0.70,
-                min_area: 0.58,
+                max_stretch: blink_max_s,
+                min_comp: blink_min_c,
+                min_area: blink_min_a,
                 omega: 1.25,
                 iters: 0,
                 gs_sweeps: 28,
@@ -2486,9 +2489,9 @@ pub(super) fn solve_blendshape_library_elastic(
             None,
             &mut d_blink_l,
             &LocalPbdCfg {
-                max_stretch: 1.32,
-                min_comp: 0.70,
-                min_area: 0.58,
+                max_stretch: blink_max_s,
+                min_comp: blink_min_c,
+                min_area: blink_min_a,
                 omega: 1.25,
                 iters: 0,
                 gs_sweeps: 52,

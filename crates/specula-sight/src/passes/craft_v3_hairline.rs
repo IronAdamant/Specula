@@ -83,7 +83,7 @@ pub fn audit_hairline_nape_v3(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> Hairli
     // 1. 3D frontal card-tip height above glabella + frontal burial percentage.
     let mut lowest_front_tip: Option<[f32; 3]> = None;
     let (mut front_tot, mut front_bur) = (0usize, 0usize);
-    let mut nape_pts: Vec<([f32; 3], bool)> = Vec::new();
+    let mut nape_pts: Vec<[f32; 3]> = Vec::new();
     for (ti, &t) in tris.iter().enumerate() {
         if tri_cls[ti].0 != SemanticClass::Hair { continue; }
         let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
@@ -115,7 +115,7 @@ pub fn audit_hairline_nape_v3(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> Hairli
             }
         }
         if p[2] < head_cz - 0.025 && p[0].abs() <= 0.065 && p[1] <= glab[1] + 0.02 {
-            nape_pts.push((p, is_opaque_hair_v[vi]));
+            nape_pts.push(p);
         }
     }
     let frontal_card_tip_mm = lowest_front_tip.map_or(0.0, |tip| math3::length(math3::sub(tip, glab)) * 1000.0);
@@ -135,7 +135,6 @@ pub fn audit_hairline_nape_v3(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> Hairli
         asset, posed_pos, &cam, rw, rh,
         |_, _, c| c == SemanticClass::Skin,
         |_, _, c| c == SemanticClass::Hair,
-        0.50,
     );
     let px_to_y = |py: usize| cam_cy + half_h * (1.0 - 2.0 * ((py as f32 + 0.5) / rh as f32));
     let px_to_x = |px: usize| glab[0] + half_h * (2.0 * ((px as f32 + 0.5) / rw as f32) - 1.0);
@@ -176,18 +175,18 @@ pub fn audit_hairline_nape_v3(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> Hairli
 
     // 3. Posterior nape thickness step (90th-percentile protrusion in lowest 12 mm of nape hair).
     let nape_step_mm = if !nape_pts.is_empty() {
-        let min_y = nape_pts.iter().map(|(p, _)| p[1]).fold(f32::INFINITY, f32::min);
+        let min_y = nape_pts.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
         let mut clears: Vec<f32> = nape_pts
             .iter()
-            .filter(|(p, _)| p[1] <= min_y + 0.012)
-            .filter_map(|&(p, _)| skin_grid.signed_clear_mm(p).map(|c| c.max(0.0)))
+            .filter(|p| p[1] <= min_y + 0.012)
+            .filter_map(|&p| skin_grid.signed_clear_mm(p).map(|c| c.max(0.0)))
             .collect();
-        if clears.is_empty() { 0.0 } else {
+        if clears.is_empty() { 99.0 } else {
             clears.sort_by(|a, b| a.total_cmp(b));
             clears[((clears.len() - 1) * 90) / 100]
         }
     } else {
-        0.0
+        99.0
     };
 
     let passed_v3_2_gate = (47.0..=57.0).contains(&frontal_card_tip_mm)

@@ -918,13 +918,60 @@ fn superhuman_sight_zones_report_and_overlays() {
         retopo_perm.hausdorff_max_mm
     );
 
+    // Also verify V3-4 (`Viseme::O`, `LEFT WINK`, `AU4`) on the actual tall/tilted-eye
+    // `SPEARMAN_RECIPE` (`eye.height=10.4mm, eye.tilt=3.5deg`) so custom eye geometry never leaks.
+    let spearman_v3_4 = {
+        let vo_au = viseme_to_au(Viseme::O, 1.0);
+        let (_, vo_pos) = pose_face_with_blendshapes(&ir, Some(blend_lib), &built.extras.morphs, &skel, &vo_au);
+        let mut wink_au = AuState::zero();
+        wink_au.set_masked(Au::Au46, SideMask::Left, 1.0);
+        let (_, wink_pos) = pose_face_with_blendshapes(&ir, Some(blend_lib), &built.extras.morphs, &skel, &wink_au);
+        let mut au4_st = AuState::zero();
+        au4_st.set(Au::Au4, 1.0);
+        let (_, au4_pos) = pose_face_with_blendshapes(&ir, Some(blend_lib), &built.extras.morphs, &skel, &au4_st);
+        audit_expression_v3(
+            &ir,
+            &ExpressionV3Input {
+                rest_pos: &ir.geometry.positions,
+                viseme_o_pos: &vo_pos,
+                left_wink_pos: &wink_pos,
+                brow_au4_pos: &au4_pos,
+            },
+        )
+    };
+    println!(
+        "  Spearman V3-4: O(teeth={}px ap_h={:.2}mm [{}]) | WINK(L={}px R_open={:.2} gap={:.2}mm [{}]) | BROW_AU4(drop={:.2}mm [{}])",
+        spearman_v3_4.viseme_oo_teeth_semantic_px,
+        spearman_v3_4.oral_aperture_h_mm,
+        if spearman_v3_4.passed_viseme_o_gate { "PASS" } else { "FAIL" },
+        spearman_v3_4.wink_left_eye_semantic_px,
+        spearman_v3_4.wink_right_eye_open_ratio,
+        spearman_v3_4.wink_left_lid_gap_mm,
+        if spearman_v3_4.passed_left_wink_gate { "PASS" } else { "FAIL" },
+        spearman_v3_4.brow_3d_au4_drop_mm,
+        if spearman_v3_4.passed_brow_au4_gate { "PASS" } else { "FAIL" }
+    );
+
+    if std::env::var("SPECULA_ENFORCE_V3_GATES").is_ok() {
+        assert!(
+            spearman_v3_4.passed_v3_4_gate,
+            "Spearman tall/tilted-eye V3-4 gate failed: {}",
+            spearman_v3_4.to_json().to_pretty()
+        );
+    }
+
     if std::env::var("SPECULA_ENFORCE_PHASE_GATES").is_ok() {
         assert!(elastic.passed_strain_gate, "Phase 1 elastic gate failed: {}", elastic.to_json().to_pretty());
         assert!(topo_flow.passed_topo_flow_gate, "Phase 6C topo-flow gate failed: {}", topo_flow.to_json().to_pretty());
         assert!(
             curv_fairness_rest.passed_fairness_gate,
-            "Phase 6B curvature fairness gate failed: {}",
+            "Phase 6B curvature fairness gate (rest) failed: {}",
             curv_fairness_rest.to_json().to_pretty()
+        );
+        assert!(
+            curv_hand_rep.passed_fairness_gate,
+            "Phase 6B curvature fairness gate (grip 24mm) failed: {}",
+            curv_hand_rep.to_json().to_pretty()
         );
         assert!(
             deformation_envelope.all_passed,

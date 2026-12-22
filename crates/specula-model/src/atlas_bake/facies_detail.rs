@@ -115,9 +115,11 @@ impl FaceMicro {
                 let arch = 4.0 * tc * (1.0 - tc);
                 let arch_p = arch.max(0.0).sqrt();
                 let y_lid_up = ei[1] * (1.0 - tc) + eo[1] * tc + (eu[1] - 0.5 * (ei[1] + eo[1])) * arch_p;
-                // Single subtle supratarsal crease synchronized to exact 3D fold height (`4.8 mm`).
+                // Single subtle supratarsal crease synchronized to exact 3D fold height (`4.8 mm`),
+                // tapering cleanly to zero before the lateral canthus so no dark/reddish slash
+                // extends past the outer eye corner.
                 let y_crease = y_lid_up + (0.0048 * s) * (0.48 + 0.52 * arch_p);
-                let edge_fade = ss(-0.06, 0.14, tx) * (1.0 - ss(0.86, 1.10, tx));
+                let edge_fade = ss(-0.04, 0.14, tx) * (1.0 - ss(0.76, 0.99, tx));
                 let dy_c = (q[1] - y_crease) / (0.0021 * s);
                 let crease = dmath::exp(-(dy_c * dy_c)) * edge_fade;
                 dh -= 0.00085 * s * crease;
@@ -126,8 +128,9 @@ impl FaceMicro {
                 a[1] *= 1.0 - 0.06 * crease;
                 a[2] *= 1.0 - 0.06 * crease;
                 // Gentle natural lash-root rim (3D lashes provide physical darkening; avoid thick eyeliner).
+                let lash_fade = ss(0.02, 0.14, tx) * (1.0 - ss(0.80, 0.97, tx));
                 let dy_lash = (q[1] - y_lid_up) / (0.0012 * s);
-                let lash = dmath::exp(-(dy_lash * dy_lash)) * edge_fade;
+                let lash = dmath::exp(-(dy_lash * dy_lash)) * lash_fade;
                 a[0] *= 1.0 - 0.16 * lash;
                 a[1] *= 1.0 - 0.19 * lash;
                 a[2] *= 1.0 - 0.21 * lash;

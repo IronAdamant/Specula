@@ -226,6 +226,22 @@ fn emit_closed_shell(
     }
 }
 
+/// Soft root-and-tip alpha feathering curve for facial hair cards: roots emerge gently
+/// (`v = 0.54`, connected strand fibres with zero transparent detachment gap) and tips taper
+/// cleanly to `0.992` (`texgraph`'s `v = 0.985..1.0` zero-alpha guard band — zero sawtooth
+/// cutouts and zero REPEAT-sampler wrap-around!).
+fn beard_feather_v(f: f32, f_in: f32, f_out: f32, body_v: f32) -> f32 {
+    let root_v = 0.54f32.max(body_v);
+    let tip_v = 0.992f32;
+    if f < f_in {
+        root_v - (root_v - body_v) * f / f_in.max(1e-4)
+    } else if f > 1.0 - f_out {
+        body_v + (tip_v - body_v) * (f - (1.0 - f_out)) / f_out.max(1e-4)
+    } else {
+        body_v
+    }
+}
+
 /// 4 genuinely distinct parametric beard cuts derived deterministically from `seed`:
 /// - `0`: Neat boxed / short-trimmed athletic beard
 /// - `1`: Longer wild warrior beard
@@ -365,8 +381,8 @@ pub(super) fn build_sculpted_beard(
     let len_factor = (params.length_m / if is_full { 0.048 } else { 0.018 }).clamp(0.45, 1.90);
     // Keep the opaque inner beard core sleek on the cheeks & masseter while concentrating rich
     // layered fullness on the anterior chin & mandible so zero triangular cheek wing protrudes!
-    let core_drop_mul = if cards_on { 0.62 } else { 1.0 };
-    let core_thick_mul = if cards_on { 0.46 } else { 1.0 };
+    let core_drop_mul = if cards_on { 0.60 } else { 1.0 };
+    let core_thick_mul = if cards_on { 0.42 } else { 1.0 };
     let chin_drop = if is_full {
         (0.0145 * s * len_factor * vol.sqrt() * prof.chin_drop_mul * core_drop_mul).clamp(0.005 * s, 0.026 * s)
     } else {
@@ -803,7 +819,7 @@ pub(super) fn build_sculpted_beard(
             let uv_start = b.uvs.len();
             b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], cw, 0.00026 * s, c0_col, c1_col, &sk);
             for uv in b.uvs.iter_mut().skip(uv_start) {
-                uv[1] = 0.02 + 0.12 * uv[1];
+                uv[1] = beard_feather_v(uv[1], 0.16, 0.30, 0.22);
             }
         }
 
@@ -868,7 +884,7 @@ pub(super) fn build_sculpted_beard(
             let uv_start = b.uvs.len();
             b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], cw, 0.00030 * s, c0_col, c1_col, &sk);
             for uv in b.uvs.iter_mut().skip(uv_start) {
-                uv[1] = 0.02 + 0.12 * uv[1];
+                uv[1] = beard_feather_v(uv[1], 0.18, 0.36, 0.24);
             }
         }
 
@@ -900,7 +916,7 @@ pub(super) fn build_sculpted_beard(
                 let uv_start = b.uvs.len();
                 b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], 0.0052 * s * vol, 0.00028 * s, c0_col, c1_col, &sk);
                 for uv in b.uvs.iter_mut().skip(uv_start) {
-                    uv[1] = 0.02 + 0.12 * uv[1];
+                    uv[1] = beard_feather_v(uv[1], 0.22, 0.34, 0.26);
                 }
             }
         }
@@ -1044,12 +1060,11 @@ pub(super) fn build_sculpted_beard(
             };
             let uv_start = b.uvs.len();
             b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], cw, 0.00028 * s, c0_col, c1_col, &sk);
-            // Keep 3-station (`p0, p1, p2`) UV `v` strictly inside `HumanCurly`'s continuous
-            // `root_fill` core (`0.03..0.23`, `fill_end * 0.46 = 0.258`) so per-fibre cylindrical
-            // normals & melanin stay crisp while eliminating inter-strand air-slit 4-px speck islands!
-            let v0 = if zone == 0 { 0.03f32 } else { 0.02f32 };
+            // Smooth root-and-tip alpha feathering so upper cheek cards blend softly into dermal
+            // stubble through Pass 2 of `hair_frag.spesh` without sawtooth polygon cutouts.
+            let (f_in, f_out, bv) = if zone == 0 { (0.28f32, 0.42f32, 0.34f32) } else { (0.20, 0.34, 0.24) };
             for uv in b.uvs.iter_mut().skip(uv_start) {
-                uv[1] = v0 + (0.14 - v0) * uv[1];
+                uv[1] = beard_feather_v(uv[1], f_in, f_out, bv);
             }
         }
 
@@ -1111,7 +1126,7 @@ pub(super) fn build_sculpted_beard(
             let uv_start = b.uvs.len();
             b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], cw, 0.00034 * s, c0_col, c1_col, &sk);
             for uv in b.uvs.iter_mut().skip(uv_start) {
-                uv[1] = 0.02 + 0.12 * uv[1];
+                uv[1] = beard_feather_v(uv[1], 0.18, 0.32, 0.20);
             }
         }
 
@@ -1170,11 +1185,9 @@ pub(super) fn build_sculpted_beard(
             let cw = 0.0048 * s * vol * (1.0 - 0.28 * lat_tuck) * rng.range(0.80, 1.16);
             let uv_start = b.uvs.len();
             b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], cw, 0.00034 * s, c0_col, c1_col, &sk);
-            // Keep 3-station (`p0, p1, p2`) hanging chin lock UV `v` inside `HumanCurly`'s
-            // continuous `root_fill` band (`0.02..0.22`) so tapered lock ribbons never fracture
-            // into isolated 4-px inter-strand tip specks on ortho rasterization!
+            // Smooth root-and-tip alpha feathering on hanging chin locks for natural tapered tips.
             for uv in b.uvs.iter_mut().skip(uv_start) {
-                uv[1] = 0.02 + 0.12 * uv[1];
+                uv[1] = beard_feather_v(uv[1], 0.16, 0.34, 0.22);
             }
         }
     }

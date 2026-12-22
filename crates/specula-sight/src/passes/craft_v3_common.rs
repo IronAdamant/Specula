@@ -217,7 +217,6 @@ pub(crate) fn rasterize_semantic_alpha<F, G>(
     height: u32,
     include_solid: F,
     is_overlay: G,
-    overlay_cutoff: f32,
 ) -> SemanticRaster
 where
     F: Fn(&str, &str, SemanticClass) -> bool,
@@ -227,7 +226,6 @@ where
     let mut solid_class = vec![SemanticClass::Background; n_px];
     let mut solid_depth = vec![f32::INFINITY; n_px];
     let mut overlay_trans = vec![1.0f32; n_px];
-    let _ = overlay_cutoff;
     let tris = asset.geometry.indices.as_chunks::<3>().0;
     let uvs = asset.geometry.uv_channels.first().map(Vec::as_slice).unwrap_or(&[]);
     let proj: Vec<Option<[f32; 3]>> = pos
@@ -373,8 +371,8 @@ fn sample_alpha(
     let Some(timg) = tex else {
         return base_a;
     };
-    let u = (bary[0] * uvs[0][0] + bary[1] * uvs[1][0] + bary[2] * uvs[2][0]).rem_euclid(1.0);
-    let v = (bary[0] * uvs[0][1] + bary[1] * uvs[1][1] + bary[2] * uvs[2][1]).rem_euclid(1.0);
+    let u = (bary[0] * uvs[0][0] + bary[1] * uvs[1][0] + bary[2] * uvs[2][0]).clamp(0.0, 0.999_999);
+    let v = (bary[0] * uvs[0][1] + bary[1] * uvs[1][1] + bary[2] * uvs[2][1]).clamp(0.0, 0.999_999);
     let tx = (dmath::floor(u * timg.width as f32) as usize).min(timg.width as usize - 1);
     let ty = (dmath::floor(v * timg.height as f32) as usize).min(timg.height as usize - 1);
     let o = (ty * timg.width as usize + tx) * 4;

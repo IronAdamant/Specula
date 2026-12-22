@@ -257,28 +257,42 @@ fn measure_ear_pinna(
         (protrusion_mm * 0.45).max(3.0)
     };
 
+    // Detrend linear anterior-posterior ear-lie tilt (`base(b) = lerp(h_post, h_ant, u)`) so
+    // relief metrics measure TRUE pinna cartilage sculpting perpendicular to the tilted ear plane
+    // (a completely flat tilted slab evaluates to `0.00 mm` everywhere and fails V3-1!).
+    let h_post = lat_max.iter().copied().find(|v| v.is_finite()).unwrap_or(0.0);
+    let h_ant = lat_max.iter().rev().copied().find(|v| v.is_finite()).unwrap_or(0.0);
+    let mut rel = [f32::NEG_INFINITY; NBINS];
+    for b in 0..NBINS {
+        if lat_max[b].is_finite() {
+            let u = (b as f32 + 0.5) / NBINS as f32;
+            rel[b] = lat_max[b] - (h_post + (h_ant - h_post) * u);
+        }
+    }
     let bin_range = |u0: f32, u1: f32| -> (usize, usize) {
         let a = (dmath::floor(u0 * NBINS as f32) as usize).min(NBINS - 1);
         let b = (dmath::ceil(u1 * NBINS as f32) as usize).min(NBINS);
         (a, b.max(a + 1).min(NBINS))
     };
-    let max_in = |u0: f32, u1: f32| -> Option<f32> {
+    let max_rel = |u0: f32, u1: f32| -> Option<f32> {
         let (a, b) = bin_range(u0, u1);
-        lat_max[a..b].iter().copied().filter(|v| v.is_finite()).fold(None, |acc, v| Some(acc.map_or(v, |m: f32| m.max(v))))
+        rel[a..b].iter().copied().filter(|v| v.is_finite()).fold(None, |acc, v| Some(acc.map_or(v, |m: f32| m.max(v))))
     };
-    let min_in = |u0: f32, u1: f32| -> Option<f32> {
+    let min_rel = |u0: f32, u1: f32| -> Option<f32> {
         let (a, b) = bin_range(u0, u1);
-        lat_max[a..b].iter().copied().filter(|v| v.is_finite()).fold(None, |acc, v| Some(acc.map_or(v, |m: f32| m.min(v))))
+        rel[a..b].iter().copied().filter(|v| v.is_finite()).fold(None, |acc, v| Some(acc.map_or(v, |m: f32| m.min(v))))
     };
 
-    let helix_crest_mm = max_in(0.00, 0.26).unwrap_or(0.0).max(0.0);
-    let scapha_min = min_in(0.16, 0.44).unwrap_or(helix_crest_mm);
-    let scapha_trough_mm = (helix_crest_mm - scapha_min).max(0.0);
-    let antihelix_peak = max_in(0.32, 0.64).unwrap_or(scapha_min);
-    let concha_min = min_in(0.56, 0.90).unwrap_or(antihelix_peak);
-    // Antihelix must rise cleanly above BOTH scapha groove behind it and concha bowl ahead of it.
+    // Strictly disjoint anatomical bands (zero overlap between scapha & antihelix!):
+    // helix rim `[0.00, 0.16]`, scapha `[0.16, 0.34]`, antihelix `[0.36, 0.58]`, concha `[0.60, 0.88]`.
+    let helix_crest_mm = lat_max[0..4].iter().copied().filter(|v| v.is_finite()).fold(0.0f32, f32::max).max(0.0);
+    let helix_rel = max_rel(0.00, 0.16).unwrap_or(0.0);
+    let scapha_min = min_rel(0.16, 0.34).unwrap_or(helix_rel);
+    let scapha_trough_mm = (helix_rel - scapha_min).max(0.0);
+    let antihelix_peak = max_rel(0.36, 0.58).unwrap_or(scapha_min);
+    let concha_min = min_rel(0.60, 0.88).unwrap_or(antihelix_peak);
     let antihelix_ridge_mm = (antihelix_peak - scapha_min).min(antihelix_peak - concha_min).max(0.0);
-    let concha_depth_mm = (antihelix_peak.max(helix_crest_mm) - concha_min).max(0.0);
+    let concha_depth_mm = (antihelix_peak.max(helix_rel) - concha_min).max(0.0);
     let concha_depth_ratio = if thickness_mm > 1e-3 { concha_depth_mm / thickness_mm } else { 0.0 };
 
     EarMetrics {
@@ -451,11 +465,8 @@ fn count_jaw35_submental_flips(
         let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
         if a >= nv || b >= nv || c >= nv { continue; }
         let ctr = math3::scale(math3::add(math3::add(rest_pos[a], rest_pos[b]), rest_pos[c]), 1.0 / 3.0);
-        let in_loop = matches!(tri_loop[ti].as_deref(), Some("face.neck" | "face.jaw_border"));
-        let in_zone = (in_loop || (ctr[1] >= menton[1] - 0.105 && ctr[1] <= menton[1] + 0.025))
-            && ctr[1] <= menton[1] + 0.025
-            && ctr[1] >= menton[1] - 0.105
-            && ctr[2] >= menton[2] - 0.12;
+        let in_zone = ctr[1] >= menton[1] - 0.105 && ctr[1] <= menton[1] + 0.025 && ctr[2] >= menton[2] - 0.12;
+        if !in_zone && !matches!(tri_loop[ti].as_deref(), Some("face.neck" | "face.jaw_border")) { continue; }
         if !in_zone { continue; }
         let n0 = math3::tri_normal(rest_pos[a], rest_pos[b], rest_pos[c]);
         let n1 = math3::tri_normal(posed_pos[a], posed_pos[b], posed_pos[c]);
@@ -524,41 +535,5 @@ fn intersect_tri_plane_axis(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use specula_asset_ir::{GeometryIR, MaterialSlotIR, SocketIR, SubmeshIR};
-
-    #[test]
-    fn v3_1_detects_cervicomental_sag_and_submental_flips() {
-        let build_profile = |sag_mm: f32| -> AssetIR {
-            let prof = [[0.090, 1.560], [0.067, 1.546 - sag_mm * 0.001], [0.044, 1.532], [0.046, 1.500], [0.050, 1.472]];
-            let (mut positions, mut indices) = (Vec::new(), Vec::new());
-            for &[z, y] in &prof { positions.push([-0.02, y, z]); positions.push([0.02, y, z]); }
-            for r in 0..4u32 { let a = r * 2; indices.extend_from_slice(&[a, a + 2, a + 1, a + 1, a + 2, a + 3]); }
-            let n = positions.len();
-            let mut asset = AssetIR::new("cerv_test");
-            asset.geometry = GeometryIR {
-                positions, normals: vec![[0.0, 0.0, 1.0]; n], indices,
-                submeshes: vec![SubmeshIR { name: "body".into(), material_index: 0, first_index: 0, index_count: 24, zone_bit: None }],
-                ..GeometryIR::default()
-            };
-            asset.materials = vec![MaterialSlotIR { name: "skin_warrior".into(), ..MaterialSlotIR::default() }];
-            asset.sockets = vec![SocketIR {
-                name: "head.face.menton".into(), parent_joint: None, position: [0.0, 1.560, 0.090],
-                rotation: [0.0, 0.0, 0.0, 1.0], scale: [1.0; 3], radius_m: 0.0, sweep_envelope: None, tags: BTreeMap::new(),
-            }];
-            asset
-        };
-        let taut = build_profile(0.0);
-        let rep_taut = audit_ear_cervicomental_v3(&taut, &taut.geometry.positions, Some(&taut.geometry.positions));
-        assert!(rep_taut.passed_cervicomental_gate && rep_taut.submental_sag_mm <= 0.5, "taut failed: {rep_taut:?}");
-        let saggy = build_profile(9.0);
-        let rep_saggy = audit_ear_cervicomental_v3(&saggy, &saggy.geometry.positions, None);
-        assert!(!rep_saggy.passed_cervicomental_gate && rep_saggy.submental_sag_mm > 5.0, "saggy failed: {rep_saggy:?}");
-        let mut flipped = taut.geometry.positions.clone();
-        flipped.swap(2, 4);
-        flipped.swap(3, 5);
-        let rep_flip = audit_ear_cervicomental_v3(&taut, &taut.geometry.positions, Some(&flipped));
-        assert!(rep_flip.jaw35_submental_flips >= 2 && !rep_flip.passed_cervicomental_gate, "flip failed: {rep_flip:?}");
-    }
-}
+#[path = "craft_v3_profile_tests.rs"]
+mod tests;

@@ -137,22 +137,14 @@ fn audit_viseme_o(
         Projection::Ortho { half_height: (mw * 0.72).clamp(0.028, 0.055), near: 0.05, far: 1.5 },
     );
     let rast = rasterize_semantic_alpha(
-        asset,
-        pos,
-        &cam,
-        192,
-        128,
+        asset, pos, &cam, 192, 128,
         |_, _, c| matches!(c, SemanticClass::Skin | SemanticClass::Teeth | SemanticClass::MouthInterior),
         |_, _, _| false,
-        0.5,
     );
     let teeth_px = rast.solid_class.iter().filter(|&&c| c == SemanticClass::Teeth).count() as u32;
 
     // 3D midline lip & upper incisor bounds (including edge crossings at `x = 0` for coarse/wide quads).
-    let mut up_lip_ys = Vec::new();
-    let mut lo_lip_ys = Vec::new();
-    let mut lip_xs = Vec::new();
-    let mut teeth_ys = Vec::new();
+    let (mut up_lip_ys, mut lo_lip_ys, mut teeth_ys) = (Vec::new(), Vec::new(), Vec::new());
     let has_lip_loops = tri_loop.iter().any(|l| l.as_deref() == Some("face.mouth_upper_lip"));
     for (ti, &t) in tris.iter().enumerate() {
         let cls = tri_cls[ti].0;
@@ -185,34 +177,25 @@ fn audit_viseme_o(
                 };
                 if is_up && p[0].abs() <= 0.009 { up_lip_ys.push(p[1]); }
                 if is_lo && p[0].abs() <= 0.009 { lo_lip_ys.push(p[1]); }
-                if (is_up || is_lo) && p[0].abs() <= mw * 0.6 { lip_xs.push((p[0], p[1])); }
             }
         }
     }
 
     let up_min_y = up_lip_ys.iter().copied().fold(f32::INFINITY, f32::min);
     let lo_max_y = lo_lip_ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let ap_h_mm = if up_min_y.is_finite() && lo_max_y.is_finite() {
-        ((up_min_y - lo_max_y) * 1000.0).max(0.0)
-    } else {
-        0.0
-    };
+    let ap_h_mm = if up_min_y.is_finite() && lo_max_y.is_finite() { ((up_min_y - lo_max_y) * 1000.0).max(0.0) } else { 0.0 };
 
-    // Horizontal aperture width: span of X columns strictly inside the oral commissure span
-    // (`corner_r..corner_l`) where MouthInterior/Teeth/Background is vertically enclosed by Skin,
-    // preventing exterior background outside narrow cheeks/jaws from inflating `ap_w_mm`.
+    // Horizontal aperture width: span of X columns strictly inside `corner_r..corner_l`
+    // where MouthInterior/Teeth/Background is vertically enclosed by Skin (fails closed to 0.0 if none).
     let mut ap_w_mm = 0.0f32;
     let (mut open_px_x0, mut open_px_x1) = (usize::MAX, 0usize);
     let cl = lm.get("head.mouth.corner_l").copied().unwrap_or([stom[0] + mw * 0.5, stom[1], stom[2]]);
     let cr = lm.get("head.mouth.corner_r").copied().unwrap_or([stom[0] - mw * 0.5, stom[1], stom[2]]);
-    let c_x0 = cam.project(cr, 192, 128).map_or(24.0, |s| s.x);
-    let c_x1 = cam.project(cl, 192, 128).map_or(168.0, |s| s.x);
-    let mx0 = dmath::floor(c_x0.min(c_x1)).max(4.0) as usize;
-    let mx1 = (dmath::ceil(c_x0.max(c_x1)) as usize).min(187);
+    let (c_x0, c_x1) = (cam.project(cr, 192, 128).map_or(24.0, |s| s.x), cam.project(cl, 192, 128).map_or(168.0, |s| s.x));
+    let (mx0, mx1) = (dmath::floor(c_x0.min(c_x1)).max(4.0) as usize, (dmath::ceil(c_x0.max(c_x1)) as usize).min(187));
     for py in 5..124usize {
         for px in mx0..=mx1 {
-            let c = rast.solid_class[py * 192 + px];
-            if matches!(c, SemanticClass::MouthInterior | SemanticClass::Teeth | SemanticClass::Background)
+            if matches!(rast.solid_class[py * 192 + px], SemanticClass::MouthInterior | SemanticClass::Teeth | SemanticClass::Background)
                 && (0..py).any(|uy| rast.solid_class[uy * 192 + px] == SemanticClass::Skin)
                 && ((py + 1)..128).any(|dy| rast.solid_class[dy * 192 + px] == SemanticClass::Skin)
             {
@@ -223,10 +206,7 @@ fn audit_viseme_o(
     }
     if open_px_x1 > open_px_x0 {
         let half_h = (mw * 0.72).clamp(0.028, 0.055);
-        let mm_per_px = (2.0 * half_h / 128.0) * 1000.0;
-        ap_w_mm = (open_px_x1 - open_px_x0 + 1) as f32 * mm_per_px;
-    } else if !lip_xs.is_empty() && ap_h_mm > 1.5 {
-        ap_w_mm = ap_h_mm;
+        ap_w_mm = (open_px_x1 - open_px_x0 + 1) as f32 * (2.0 * half_h / 128.0) * 1000.0;
     }
     let aspect = if ap_w_mm > 0.5 { ap_h_mm / ap_w_mm } else { 0.0 };
 
@@ -296,14 +276,9 @@ fn audit_left_wink(
     );
     let count_lr_eye_px = |p: &[[f32; 3]]| -> (u32, u32) {
         let r = rasterize_semantic_alpha(
-            asset,
-            p,
-            &cam,
-            256,
-            128,
+            asset, p, &cam, 256, 128,
             |_, _, c| matches!(c, SemanticClass::Skin | SemanticClass::Eye),
             |_, _, _| false,
-            0.5,
         );
         // Camera looks from `+Z` toward `-Z`, so `+X` (left eye) projects to LEFT half (`px < 128`)
         // in right-handed look_at (`right = cross(forward=(0,0,-1), up=(0,1,0)) = (-1,0,0)` -> `+X` is negative screen-right!).

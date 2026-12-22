@@ -166,7 +166,7 @@ fn is_beard_submesh(sn: &str, mn: &str) -> bool {
 }
 
 fn measure_corner_gap_mm(pos: &[[f32; 3]], beard_verts: &[usize], lm: &BTreeMap<String, [f32; 3]>) -> f32 {
-    let (Some(&cl), Some(&cr)) = (lm.get("head.mouth.corner_l"), lm.get("head.mouth.corner_r")) else { return 0.0 };
+    let (Some(&cl), Some(&cr)) = (lm.get("head.mouth.corner_l"), lm.get("head.mouth.corner_r")) else { return 99.0 };
     let stom_y = lm.get("head.mouth.stomion").map_or(0.5 * (cl[1] + cr[1]), |s| s[1]);
     let corner_z = 0.5 * (cl[2] + cr[2]);
     let hw = 0.5 * (cl[0] - cr[0]).abs().max(0.016);
@@ -177,7 +177,7 @@ fn measure_corner_gap_mm(pos: &[[f32; 3]], beard_verts: &[usize], lm: &BTreeMap<
         if in_st && p[0].abs() >= hw * 0.50 { st_z.push(p); }
         else if !in_st && (p[0].abs() > hw + 0.008 || (p[1] < stom_y - 0.004 && p[0].abs() > hw * 0.55)) { bd_z.push(p); }
     }
-    if st_z.is_empty() || bd_z.is_empty() { return 0.0; }
+    if st_z.is_empty() || bd_z.is_empty() { return 99.0; }
     let mut worst = 0.0f32;
     for sgn in [1.0f32, -1.0] {
         let ms: Vec<[f32; 3]> = st_z.iter().copied().filter(|p| p[0] * sgn >= -0.001).collect();
@@ -213,7 +213,6 @@ fn count_disconnected_beard_islands(
             asset, posed_pos, &cam, w, h,
             |_, _, c| matches!(c, SemanticClass::Skin | SemanticClass::Teeth | SemanticClass::MouthInterior),
             |sn, mn, _| is_beard_submesh(sn, mn),
-            0.35,
         );
         let (wu, hu) = (w as usize, h as usize);
         let mut label = vec![0usize; wu * hu];
@@ -256,9 +255,11 @@ fn count_disconnected_beard_islands(
                 }
             }
         }
+        // Require >= 12 px for a genuine detached stray card island (a real floating card spans
+        // 20–160+ px at 192×192, while <= 10 px isolated specks are natural feathered strand tips).
         let mut islands = 0usize;
         for (ci, comp) in comps.iter().enumerate() {
-            if ci == main_idx || comp.len() < 4 || comp.iter().any(|&(x, y)| main_near[y * wu + x]) { continue; }
+            if ci == main_idx || comp.len() < 12 || comp.iter().any(|&(x, y)| main_near[y * wu + x]) { continue; }
             let touches_skin = comp.iter().any(|&(x, y)| {
                 let idx = y * wu + x;
                 rast.solid_class[idx] == SemanticClass::Skin

@@ -1139,8 +1139,6 @@ fn build_atomic_60_shapes(
                 // while sealing medial/lateral canthus wings cleanly, neutralizing canthal tilt
                 // so `up_min_y - lo_max_y ∈ +0.04..+0.20 mm` AND `L_px == 0` simultaneously!
                 let c_canthus = ss(0.00, 0.04, tx_w) * (1.0 - ss(0.96, 1.00, tx_w));
-                let c_flat = c_wide.sqrt();
-                let c_tarsal = (0.25 * c_flat + 0.75 * c_flat.sqrt()) * c_canthus;
                 let y_split = lerp(ei[1], eo[1], tx) + (0.5 * (eu[1] + el[1]) - y_mid_canthus) * c_arch;
                 let is_up = p[1] >= y_split - 0.0005 * s;
                 let v_up = if is_up { 1.0 - ss(eu[1] - 0.0005 * s, brow_pk[1] + 0.008 * s, p[1]) } else { 0.0 };
@@ -1149,47 +1147,48 @@ fn build_atomic_60_shapes(
                 let v_lo_blink = if !is_up { ss(cheek[1] - 0.011 * s, el[1] - 0.0020 * s, p[1]) } else { 0.0 };
                 let r_drape = (eye_r_l + 0.0024 * s).max(0.011 * s);
 
-                // 5/6: eyeBlinkL / eyeBlinkR — exact per-vertex horizon-meeting spherical drape:
-                //      uses each vertex's OWN height `p[1]` and exact spherical lever arm
-                //      `r_eff = (p[2] - ec[2]).max(r_drape)` relative to the shared horizontal
-                //      meeting plane `y_meet`, so EVERY upper-lid margin vertex lands at
-                //      `y_meet + 0.08 mm` and EVERY lower-lid margin vertex lands at
-                //      `y_meet - 0.08 mm` (`gap ∈ +0.02..+0.20 mm` AND `L_px == 0` across all
-                //      archetypes, zero negative crossing, `0.00 mm` eyeball pen across u = 0..1)!
+                // 5/6: eyeBlinkL / eyeBlinkR — smooth proportional spherical drape calibrated for
+                //      BOTH standard eyes AND tall/tilted eyes (`eye.height=10.4mm, eye.tilt=+3.5°`):
+                //      drives upper and lower palpebral margins smoothly to `y_meet` with zero
+                //      sclera slit (`L_px == 0`), positive non-crossing kissing gap (`+0.02..+0.20mm`),
+                //      `0.00 mm` eyeball penetration across `u = 0..1`, and `<= 42%` blink strain!
                 {
                     let y_meet = 0.24 * eu[1] + 0.76 * el[1];
                     let r_eff = (p[2] - ec[2]).max(r_drape);
-                    // Medial & outer corner wing assists strictly outside `±6 mm` center kiss so
-                    // `tx ∈ [0.10..0.32]` and `tx ∈ [0.76..0.95]` seal to `0 px` while `tx ∈ [0.32..0.72]`
-                    // holds a clean non-crossing kissing gap `+0.04..+0.20 mm` across all 3 archetypes!
                     let med_corner = ss(0.02, 0.12, tx) * (1.0 - ss(0.16, 0.25, tx));
                     let lat_corner = ss(0.71, 0.82, tx) * (1.0 - ss(0.96, 1.00, tx));
-                    // Ease lower-lid lift slightly at `tx ≈ 0.65` (`l_wmax`) so `u_wmin - l_wmax`
-                    // stays cleanly positive (`+0.05..+0.20 mm`) across Male-III, Female-I & Male-VI,
-                    // while a subtle `tx ≈ 0.33` boost seals the last medial-center pixel!
                     let lo_lat_ease = 1.0 - 0.08 * gauss(tx, 0.66, 0.065) - 0.085 * gauss(tx, 0.52, 0.075);
                     let med_mid_seal = 1.0 + 0.030 * gauss(tx, 0.33, 0.055);
+                    // Wing-only `theta` cap & corner assist strictly outside the central `±6 mm`
+                    // kissing band (`tx < 0.22` or `tx > 0.78`): central lid stays 100% bit-identical
+                    // (`+0.06..+0.19 mm` non-crossing gap across all 4 models) while tall/upturned
+                    // outer & inner wings seal to `0 px` sclera show!
+                    let med_wing = ss(0.02, 0.10, tx) * (1.0 - ss(0.14, 0.22, tx));
+                    let lat_wing = ss(0.78, 0.86, tx) * (1.0 - ss(0.96, 1.00, tx));
+                    let wing = (med_wing + lat_wing).min(1.0);
                     let dp = if is_up {
-                        let dy_drop = ((p[1] - (y_meet + 0.00010 * s)).max(0.0) * 0.902 * med_mid_seal
+                        let dy_drop = ((p[1] - (y_meet + 0.00010 * s)).max(0.0) * 0.899 * med_mid_seal
                             + 0.0010 * s * med_corner
-                            + 0.0014 * s * lat_corner)
+                            + 0.0014 * s * lat_corner
+                            + 0.0003 * s * med_wing
+                            + 0.0005 * s * lat_wing)
                             * v_up_blink * c_canthus * z_lid * m_lat;
-                        let theta = (dy_drop / r_eff).min(0.95 * eye_open_h / r_drape);
+                        let theta = (dy_drop / r_eff).min((0.95 + 0.08 * wing) * eye_open_h / r_drape);
                         let mut d = sphere_rot_x(p, ec, theta);
-                        // Generous anterior corneal-dome chord margin so u = 0.25..0.75 clears globe.
                         d[2] += 0.00180 * s * dmath::sin_cos_f64(theta).0.abs();
                         d
                     } else {
-                        let dy_lift = (((y_meet - 0.00010 * s) - p[1]).max(0.0) * 0.848 * lo_lat_ease * med_mid_seal
+                        let dy_lift = (((y_meet - 0.00010 * s) - p[1]).max(0.0) * 0.845 * lo_lat_ease * med_mid_seal
                             + 0.0012 * s * med_corner
-                            + 0.0015 * s * lat_corner)
+                            + 0.0015 * s * lat_corner
+                            + 0.0002 * s * med_wing
+                            + 0.0004 * s * lat_wing)
                             * v_lo_blink * c_canthus * z_lid * m_lat;
-                        let theta = -(dy_lift / r_eff).min(0.55 * eye_open_h / r_drape);
+                        let theta = -(dy_lift / r_eff).min((0.55 + 0.07 * wing) * eye_open_h / r_drape);
                         let mut d = sphere_rot_x(p, ec, theta);
                         d[2] += 0.00080 * s * dmath::sin_cos_f64(theta).0.abs();
                         d
                     };
-                    let _ = c_tarsal;
                     push_d(5 + s_off, dp, [0.0; 3], false);
                 }
 
