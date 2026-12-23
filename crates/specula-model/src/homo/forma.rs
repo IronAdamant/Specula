@@ -796,7 +796,7 @@ fn build_staged_inner(
 
     let refine_head = style.head_detail && subdiv <= 1;
     if relief == Relief::On && style.muscle > 1e-4 {
-        caelatura::apply_muscle(&mut final_mesh, &sk, style.muscle);
+        caelatura::apply_muscle(&mut final_mesh, &sk, style.muscle, man.body().sex() == Sex::Female);
         if !refine_head {
             caelatura::apply_face_sculpture(&mut final_mesh, &lm, style.muscle);
         }
@@ -2813,7 +2813,10 @@ fn compute_hand_frame_l(sk: &MorphedSkeleton, hand: &manus::Hand, palm_hw_raw: f
     let h_fwd = unit(add(scale(h_fwd0, c12), scale(h_out0, s12)));
     let h_out = unit(add(scale(h_out0, c12), scale(h_fwd0, -s12)));
 
-    // Thumb chain (CMC -> MCP -> IP -> tip), identical to `build_arm_and_hand`.
+    // Thumb chain (CMC -> MCP -> IP -> tip), identical to `build_arm_and_hand` with natural
+    // anatomical volar-palmar arch: slight dorsal emergence on the 1st metacarpal (-2.2°),
+    // gentle medial/palmar cant at MCP (+4.2°), and natural IP curl (+7.2°), holding the overall
+    // CMC->IP chord centered on `REST_THUMB_VOLAR_TILT_DEG`.
     let th = &hand.thumb;
     let (sa, ca) = dmath::sin_cos_deg(th.turn.clamp(28.0, 48.0));
     let in_plane = unit(add(scale(h_ax, ca), scale(h_fwd, sa)));
@@ -2824,7 +2827,11 @@ fn compute_hand_frame_l(sk: &MorphedSkeleton, hand: &manus::Hand, palm_hw_raw: f
     let b_dist = unit(cross(t_dir0, b_palm));
     let (sp, cp) = dmath::sin_cos_deg(manus::REST_THUMB_PRONATION_DEG);
     let t_u0 = unit(add(scale(b_palm, cp), scale(b_dist, sp)));
-    let (sc, cc) = dmath::sin_cos_deg(4.0);
+    let (smc, cmc_c) = dmath::sin_cos_deg(-2.2);
+    let t_dir_mc = unit(add(scale(t_dir0, cmc_c), scale(t_u0, smc)));
+    let (spx, cpx) = dmath::sin_cos_deg(4.2);
+    let t_dir_px = unit(add(scale(t_dir0, cpx), scale(t_u0, spx)));
+    let (sc, cc) = dmath::sin_cos_deg(7.2);
     let t_dir_dist = unit(add(scale(t_dir0, cc), scale(t_u0, sc)));
     let t_base = add(
         sk.wrist,
@@ -2834,8 +2841,8 @@ fn compute_hand_frame_l(sk: &MorphedSkeleton, hand: &manus::Hand, palm_hw_raw: f
         ),
     );
     let [l_mc, l_px, l_ds] = lay.thumb_segs;
-    let p_mcp = add(t_base, scale(t_dir0, l_mc));
-    let p_ip = add(p_mcp, scale(t_dir0, l_px));
+    let p_mcp = add(t_base, scale(t_dir_mc, l_mc));
+    let p_ip = add(p_mcp, scale(t_dir_px, l_px));
     let p_tip = add(p_ip, scale(t_dir_dist, l_ds));
     let tr = (th.breadth * 0.50).clamp(0.14 * palm_hw, 0.36 * palm_hw);
     let td = (th.depth * 0.50).clamp(0.12 * palm_hw, 0.34 * palm_hw);
@@ -4401,9 +4408,15 @@ fn build_half_body(
                 let bell = if c == 2 { 1.0 } else { 0.62 };
                 y_adj -= 0.85 * bust_amp * bell;
             } else if r == 7 && !is_female && (1..=3).contains(&c) {
-                // ESTIMATE (FORM_MEND 2.2, run 2): the chest muscles' mass sits low, close over
-                // their lower border (row 6), 9 mm (of a 1.70 m body) under the chest's row.
-                y_adj -= 0.009 * s_h * style.trunk_scale * if c == 2 { 1.0 } else { 0.7 };
+                // ESTIMATE (FORM_MEND 2.2, run 2 + Wave 2 + R3): gentle anatomical male pectoralis
+                // major fullness across c=1..2 sweeping upward smoothly laterally at c=3 without
+                // pinching downward onto row 6 as a sharp horizontal shelf.
+                let drop = match c {
+                    1 => 0.003,
+                    2 => 0.004,
+                    _ => 0.000,
+                };
+                y_adj -= drop * s_h * style.trunk_scale;
             } else if (r == 8 || r == 9) && c == 10 {
                 // ESTIMATE (FORM_MEND 2.2, run 2): the spine's furrow between the shoulder blades.
                 z += (if is_female { 0.050 } else { 0.070 }) * chest_rz;
@@ -4416,8 +4429,23 @@ fn build_half_body(
                 let bell = if c == 2 { 1.0 } else { 0.72 };
                 z -= 0.14 * chest_rz * bell;
             } else if r == 6 && !is_female && (1..=3).contains(&c) {
-                // Defined lower pectoralis major border stepping inward into upper rectus/costal arch.
-                z -= 0.065 * chest_rz * if c == 2 { 1.0 } else { 0.72 };
+                // Soft curved lower pectoralis major border: arches smoothly upward medially
+                // toward the sternum/xiphoid (c=1) and laterally into the anterior axillary fold
+                // (c=3) with a softened Z transition so no harsh horizontal shelf reads on clay.
+                match c {
+                    1 => {
+                        y_adj += 0.009 * s_h * style.trunk_scale;
+                        z -= 0.026 * chest_rz;
+                    }
+                    2 => {
+                        y_adj += 0.002 * s_h * style.trunk_scale;
+                        z -= 0.038 * chest_rz;
+                    }
+                    _ => {
+                        y_adj += 0.016 * s_h * style.trunk_scale;
+                        z -= 0.018 * chest_rz;
+                    }
+                }
             } else if r == 6 && c == 10 {
                 // Thoracic-lumbar paraspinal furrow.
                 z += (if is_female { 0.060 } else { 0.085 }) * chest_rz;
@@ -6552,9 +6580,24 @@ fn build_arm_and_hand(
         let b_dist = unit(cross(t_dir0, b_palm));
         let (sp, cp) = dmath::sin_cos_deg(manus::REST_THUMB_PRONATION_DEG);
         let t_u0 = unit(add(scale(b_palm, cp), scale(b_dist, sp))); // palmar (+t_u0) / dorsal (-t_u0)
-        let t_v0 = unit(add(scale(b_dist, cp), scale(b_palm, -sp))); // nail-breadth axis
-        let t_dor0 = scale(t_u0, -1.0); // dorsal (+v_ax) so -v_ax = broad flat palmar thumb pad
-        let (sc, cc) = dmath::sin_cos_deg(4.0);
+        // Anatomical 3-segment volar-palmar arch matching `compute_hand_frame_l` 1:1:
+        // - 1st metacarpal rises smoothly out of the plump thenar eminence (-2.2° dorsal arch)
+        // - Proximal phalanx cants gently palmarly at MCP (+4.2° -> +6.4° natural MCP curve)
+        // - Distal phalanx curves softly palmarly at IP (+7.2° -> +3.0° IP flexion)
+        // Overall CMC->IP chord remains centered on `REST_THUMB_VOLAR_TILT_DEG` and pronation.
+        let (smc, cmc_c) = dmath::sin_cos_deg(-2.2);
+        let t_dir_mc = unit(add(scale(t_dir0, cmc_c), scale(t_u0, smc)));
+        let t_u_mc = unit(sub(t_u0, scale(t_dir_mc, dot(t_u0, t_dir_mc))));
+        let t_v_mc = unit(cross(t_dir_mc, t_u_mc));
+        let t_dor_mc = scale(t_u_mc, -1.0);
+
+        let (spx, cpx) = dmath::sin_cos_deg(4.2);
+        let t_dir_px = unit(add(scale(t_dir0, cpx), scale(t_u0, spx)));
+        let t_u_px = unit(sub(t_u0, scale(t_dir_px, dot(t_u0, t_dir_px))));
+        let t_v_px = unit(cross(t_dir_px, t_u_px));
+        let t_dor_px = scale(t_u_px, -1.0);
+
+        let (sc, cc) = dmath::sin_cos_deg(7.2);
         let t_dir_dist = unit(add(scale(t_dir0, cc), scale(t_u0, sc)));
         let t_u_dist = unit(sub(t_u0, scale(t_dir_dist, dot(t_u0, t_dir_dist))));
         let t_v_dist = unit(cross(t_dir_dist, t_u_dist));
@@ -6568,8 +6611,8 @@ fn build_arm_and_hand(
             ),
         );
         // Compute exact centroid of the 8-vertex CMC opening and emerge cleanly outward along
-        // `t_dir0` with balanced radial lift (`+0.46 * tr`) to clear the concave `p_mid -> p_web`
-        // 1st interosseous web with zero self-intersection and a straight muscular metacarpal shaft.
+        // `t_dir_mc` with plump muscular thenar contour, clearing the concave `p_mid -> p_web`
+        // 1st interosseous web with zero self-intersection.
         let mut cmc_ctr = [0.0; 3];
         for &vid in &thumb_base_8 {
             cmc_ctr = add(cmc_ctr, mesh.verts[vid].pos);
@@ -6578,33 +6621,39 @@ fn build_arm_and_hand(
         let [l_mc, l_px, l_ds] = lay.thumb_segs;
         let tr = th.breadth * 0.495;
         let td = th.depth * 0.495;
-        let p_cmc_c = add(cmc_ctr, add(scale(h_fwd, tr * 0.46), scale(t_dir0, l_mc * 0.15)));
-        let p_mc_mid = add(t_base, scale(t_dir0, l_mc * 0.68));
-        let p_r0 = lerp3(p_cmc_c, p_mc_mid, 0.48);
-        let p_mcp = add(t_base, scale(t_dir0, l_mc));
-        let p_px_mid = add(p_mcp, scale(t_dir0, l_px * 0.50));
-        let p_ip = add(p_mcp, scale(t_dir0, l_px));
+        let p_cmc_c = add(
+            cmc_ctr,
+            add(
+                scale(h_fwd, tr * 0.46),
+                add(scale(t_dir_mc, l_mc * 0.15), scale(t_u_mc, td * 0.03)),
+            ),
+        );
+        let p_mc_mid = add(add(t_base, scale(t_dir_mc, l_mc * 0.68)), scale(t_u_mc, td * 0.015));
+        let p_r0 = add(lerp3(p_cmc_c, p_mc_mid, 0.48), scale(t_u_mc, td * 0.025));
+        let p_mcp = add(t_base, scale(t_dir_mc, l_mc));
+        let p_px_mid = add(p_mcp, scale(t_dir_px, l_px * 0.50));
+        let p_ip = add(p_mcp, scale(t_dir_px, l_px));
         let p_nf = add(p_ip, scale(t_dir_dist, l_ds * 0.30));
-        let p_pad = add(p_ip, scale(t_dir_dist, l_ds * 0.76));
+        let p_pad = add(add(p_ip, scale(t_dir_dist, l_ds * 0.76)), scale(t_u_dist, td * 0.035));
         let rings = [
-            // Direct 8-to-8 CMC saddle collar emerging cleanly outward from the thenar pad (zero pinch!)
-            OctaRing::new(p_cmc_c, t_v0, t_dor0, tr * 1.00, td * 0.98, manus::DigitRingKind::WebCollar),
-            // Muscular thenar metacarpal flare
-            OctaRing::new(p_r0, t_v0, t_dor0, tr * 1.00, td * 0.98, manus::DigitRingKind::WebCollar),
+            // Direct 8-to-8 CMC saddle collar emerging cleanly outward from the plump thenar pad
+            OctaRing::new(p_cmc_c, t_v_mc, t_dor_mc, tr * 1.03, td * 1.01, manus::DigitRingKind::WebCollar),
+            // Muscular thenar eminence metacarpal flare
+            OctaRing::new(p_r0, t_v_mc, t_dor_mc, tr * 1.03, td * 1.01, manus::DigitRingKind::WebCollar),
             // Mid-metacarpal shaft (plump thenar pad palmarly, clean dorsal extensor contour)
-            OctaRing::new(p_mc_mid, t_v0, t_dor0, tr * 0.96, td * 0.96, manus::DigitRingKind::Shaft),
-            // Thumb MCP knuckle dome
-            OctaRing::new(p_mcp, t_v0, t_dor0, tr * 1.05, td * 1.05, manus::DigitRingKind::Knuckle),
-            // Proximal phalanx shaft
-            OctaRing::new(p_px_mid, t_v0, t_dor0, tr * cc_sh, td * 0.99, manus::DigitRingKind::Shaft),
+            OctaRing::new(p_mc_mid, t_v_mc, t_dor_mc, tr * 0.98, td * 0.97, manus::DigitRingKind::Shaft),
+            // Thumb MCP knuckle dome transitioning into gentle palmar cant
+            OctaRing::new(p_mcp, t_v_px, t_dor_px, tr * 1.05, td * 1.04, manus::DigitRingKind::Knuckle),
+            // Natural proximal-phalanx waist tapering gently between MCP and IP
+            OctaRing::new(p_px_mid, t_v_px, t_dor_px, tr * (cc_sh * 0.98), td * 0.98, manus::DigitRingKind::Shaft),
             // Thumb IP knuckle flare (~22.6 mm)
-            OctaRing::new(p_ip, t_v0, t_dor0, tr * (cc_kn * 0.970), td * 1.03, manus::DigitRingKind::Knuckle),
-            // Distal nail-fold bed
-            OctaRing::new(p_nf, t_v_dist, t_dor_dist, tr * 0.94, td * 0.99, manus::DigitRingKind::NailFold),
-            // Broad fleshy thumb pulp pad + smooth rounded fingertip dome reaching `1.00 * l_ds`
-            OctaRing::tip(p_pad, t_v_dist, t_dor_dist, tr * 0.84, td * 0.89, t_dir_dist, l_ds * 0.27),
+            OctaRing::new(p_ip, t_v_px, t_dor_px, tr * (cc_kn * 0.970), td * 1.03, manus::DigitRingKind::Knuckle),
+            // Distal nail-fold bed waist
+            OctaRing::new(p_nf, t_v_dist, t_dor_dist, tr * 0.935, td * 0.98, manus::DigitRingKind::NailFold),
+            // Broad fleshy tapered thumb pulp pad + smooth rounded fingertip dome reaching `1.00 * l_ds`
+            OctaRing::tip(p_pad, t_v_dist, t_dor_dist, tr * 0.88, td * 0.89, t_dir_dist, l_ds * 0.25),
         ];
-        extrude_octa_digit_direct(mesh, thumb_base_8, t_dir0, &rings, skin_c, hw, [ARM_U0, ARM_U0 + 0.042], [0.050, 0.020], |step| {
+        extrude_octa_digit_direct(mesh, thumb_base_8, t_dir_mc, &rings, skin_c, hw, [ARM_U0, ARM_U0 + 0.042], [0.050, 0.020], |step| {
             if step == 0 {
                 l_thenar_web
             } else if step <= 3 {
@@ -6667,11 +6716,11 @@ fn build_arm_and_hand(
         let p_md_mid = add(p_pip, scale(d1, l1 * 0.48));
         let p_dip = add(p_pip, scale(d1, l1));
         let p_nf = add(p_dip, scale(d2, l2 * 0.30));
-        let p_pad = add(p_dip, scale(d2, l2 * 0.76));
         let rw_pip = fg.breadths[0] * 0.495;
         let rd_pip = fg.depths[0] * 0.495;
         let rw_dip = fg.breadths[1] * 0.495;
         let rd_dip = fg.depths[1] * 0.495;
+        let p_pad = add(add(p_dip, scale(d2, l2 * 0.76)), scale(v2, -rd_dip * 0.03));
         let rings = [
             // Interdigital web collar (4-to-8 transition opening crisp air gap past MCP saddle)
             OctaRing::new(p_web, f_u, v0, rw_pip * 0.82, rd_pip * 0.94, manus::DigitRingKind::WebCollar),
@@ -6686,9 +6735,9 @@ fn build_arm_and_hand(
             // DIP knuckle apex
             OctaRing::new(p_dip, f_u, v1, rw_dip * cc_kn, rd_dip * 1.02, manus::DigitRingKind::Knuckle),
             // Distal nail-fold bed
-            OctaRing::new(p_nf, f_u, v2, rw_dip * 0.94, rd_dip * 0.99, manus::DigitRingKind::NailFold),
+            OctaRing::new(p_nf, f_u, v2, rw_dip * 0.92, rd_dip * 0.98, manus::DigitRingKind::NailFold),
             // Fleshy distal fingertip pad + smooth 3-quad rounded dome reaching `1.00 * l2`
-            OctaRing::tip(p_pad, f_u, v2, rw_dip * 0.82, rd_dip * 0.87, d2, l2 * 0.27),
+            OctaRing::tip(p_pad, f_u, v2, rw_dip * 0.84, rd_dip * 0.89, d2, l2 * 0.25),
         ];
         let fu0 = ARM_U0 + 0.042 + (ARM_U1 - ARM_U0 - 0.042) * (fi as f64 / 4.0);
         let fu1 = ARM_U0 + 0.042 + (ARM_U1 - ARM_U0 - 0.042) * ((fi + 1) as f64 / 4.0);
@@ -7011,12 +7060,12 @@ fn emit_nail_plate(
     let hw = (0.5 * nail_w).max(0.0028);
     let r = transverse_r_m.max(hw * 1.25);
     // Start cleanly distal of the DIP blend zone (`0.34 * dist_len`) so the entire nail plate
-    // moves rigidly with the distal phalanx, and seat `h_bot` strictly above the Catmull-Clark
-    // dorsal nail-bed skin (`>= +0.35 mm` clearance) so zero nail/fingertip self-intersections
-    // or cuticle flexion folds ever occur.
+    // moves rigidly with the distal phalanx, and end flush with the rounded fingertip pulp
+    // (`0.78 * dist_len`, ~0.88x prior reach, with softly curved lateral corners) while seating
+    // `h_bot` cleanly above the Catmull-Clark dorsal nail-bed skin so zero claw overhang or
+    // nail/fingertip self-intersection ever occurs.
     let t0 = dist_len * 0.34;
-    let t1 = dist_len * 0.88;
-    let thick = 0.00075;
+    let t1 = dist_len * 0.78;
     let mut top = [[0usize; NR]; NC];
     let mut bot = [[0usize; NR]; NC];
 
@@ -7024,15 +7073,16 @@ fn emit_nail_plate(
         let su = -1.0 + 2.0 * (c as f64 / (NC - 1) as f64); // -1..+1 across nail
         let phi = (su * hw) / r;
         let x_u = r * dmath::sin_cos_deg(phi * (180.0 / dmath::PI)).0;
-        let y_curve = 0.45 * r * (dmath::sin_cos_deg(phi * (180.0 / dmath::PI)).1 - 1.0);
+        let y_curve = 0.38 * r * (dmath::sin_cos_deg(phi * (180.0 / dmath::PI)).1 - 1.0);
         let u_uv = u_band[0] + (u_band[1] - u_band[0]) * (c as f64 / (NC - 1) as f64);
         for row in 0..NR {
             let rv = row as f64 / (NR - 1) as f64; // 0 = proximal cuticle fold, 1 = free edge
-            let along = t0 + (t1 - t0) * rv;
-            let w_taper = if row == NR - 1 { 0.84 } else { 0.92 };
-            let arch_long = 0.00020 * dmath::sin_cos_deg(180.0 * rv.clamp(0.0, 0.90)).0.max(0.0);
-            let bed_h = (0.85 * (1.0 - rv) + 0.66 * rv) * dorsal_h;
-            let h_bot = bed_h + y_curve + 0.00035;
+            let along = t0 + (t1 - t0) * rv - 0.05 * (t1 - t0) * su * su * rv;
+            let w_taper = if row == NR - 1 { 0.90 } else { 0.94 };
+            let arch_long = 0.00014 * dmath::sin_cos_deg(180.0 * rv.clamp(0.0, 0.90)).0.max(0.0);
+            let thick = 0.00056 - 0.00012 * rv;
+            let bed_h = (0.85 * (1.0 - rv) + 0.65 * rv) * dorsal_h;
+            let h_bot = bed_h + y_curve + 0.00028;
             let h_top = h_bot + thick + arch_long;
             let base = add(p_dip, add(scale(d_ax, along), scale(u_ax, x_u * w_taper)));
             let v_uv = v_band[0] + (v_band[1] - v_band[0]) * rv;

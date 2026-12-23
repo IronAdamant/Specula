@@ -175,6 +175,8 @@ pub enum Command {
     ModelReload,
     /// Cameras, orbits, compares and queries (see [`crate::sight_tools`]).
     Sight(crate::sight_tools::SightCall),
+    /// Sight v4 deep inspection tools (see [`crate::sight_lab_tools`]).
+    SightLab(Box<crate::sight_lab_tools::SightLabCall>),
     /// tilemap_get: cells of one layer (all layers' names when `layer` is `None`) in `region`.
     TileGet { key: EntityKey, layer: Option<String>, region: Option<[u32; 4]> },
     /// text_edit: edit operations on a text entity's text, caret and selection (one change).
@@ -1618,7 +1620,9 @@ pub(crate) fn parse(name: &str, args: &Json) -> Result<Command, String> {
         }
         other => match crate::sight_tools::parse(other, args) {
             Some(call) => call.map(Command::Sight),
-            None => match crate::swarm_tools::parse(other, args) {
+            None => match crate::sight_lab_tools::parse(other, args) {
+                Some(call) => call.map(|v| Command::SightLab(Box::new(v))),
+                None => match crate::swarm_tools::parse(other, args) {
                 Some(call) => call.map(Command::Swarm),
                 None => match crate::physics_tools::parse(other, args) {
                     Some(call) => call.map(Command::Physics),
@@ -1658,6 +1662,7 @@ pub(crate) fn parse(name: &str, args: &Json) -> Result<Command, String> {
                         },
                     },
                 },
+            },
             },
         },
     }
@@ -3095,6 +3100,7 @@ pub(crate) fn definitions() -> Vec<ToolDef> {
     .into_iter()
     .chain([crate::text_world::tool_def()])
     .chain(crate::sight_tools::definitions())
+    .chain(crate::sight_lab_tools::definitions())
     .chain(crate::swarm_tools::definitions())
     .chain(crate::review_tools::definitions())
     .chain(crate::logic::tools::definitions())

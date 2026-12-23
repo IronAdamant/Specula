@@ -4317,6 +4317,34 @@ pub(crate) struct PartDraw {
     /// Optional [`specula_model::shape::AnatomicalZone`] bit (`0..32`) for post-LOD zone-partitioned
     /// body parts skipped when set in `effective_hidden_zones`.
     pub(crate) zone_bit: Option<u8>,
+    /// Stable human/agent-readable part name (`<material>:<zone>`, `<material>`, or `part_<idx>`).
+    pub(crate) part_name: Arc<str>,
+    /// Material preset name (or fallback material kind name when unnamed).
+    pub(crate) material_name: Arc<str>,
+    /// Original index inside `Built.model.lods[lod].parts` (survives skipped empty parts).
+    pub(crate) model_part_idx: usize,
+}
+
+/// Derives stable `(part_name, material_name)` labels for an uploaded [`PartDraw`] without
+/// altering any GPU vertex layout.
+pub(crate) fn part_draw_names(part: &specula_model::Part, idx: usize, kind: MaterialKind) -> (Arc<str>, Arc<str>) {
+    let kind_name = match kind {
+        MaterialKind::Standard => "standard",
+        MaterialKind::Glass => "glass",
+    };
+    let material_name: Arc<str> = if part.material.is_empty() {
+        Arc::from(kind_name)
+    } else {
+        Arc::from(part.material.as_str())
+    };
+    let zone = part.zone_bit.and_then(|z| specula_model::shape::AnatomicalZone::from_id(u16::from(z)));
+    let part_name: Arc<str> = match (part.material.is_empty(), zone) {
+        (false, Some(z)) => Arc::from(format!("{}:{}", part.material, z.name())),
+        (false, None) => Arc::clone(&material_name),
+        (true, Some(z)) => Arc::from(format!("part_{idx}:{}", z.name())),
+        (true, None) => Arc::from(format!("part_{idx}")),
+    };
+    (part_name, material_name)
 }
 
 /// The largest factor by which the linear part of `cols` (three columns) can stretch a vector:
@@ -5595,6 +5623,39 @@ impl GpuModels {
 
     pub fn put_bones(&self, bones: Vec<[f32; 16]>) {
         self.anim.borrow_mut().bones = bones;
+    }
+
+    /// Effective hidden-zone bitmask for `e` matching `draw_model_with` (`e.hidden_zones`,
+    /// inline garment `masks_zones`, presentation overrides, and equipped garment masks).
+    pub(crate) fn effective_hidden_zones_for(&self, e: &Entity, model: &GpuModel) -> u32 {
+        let a = self.anim.borrow();
+        let ov = a.hidden_zones_overrides.get(&e.id).copied().unwrap_or(0);
+        let eq = a.equipped_masks.get(&e.id).copied().unwrap_or(0);
+        e.hidden_zones | model.masks_zones | ov | eq
+    }
+
+    /// Evaluates active blendshape/morph weights for `e` at `time_s` (for CPU-side posing in
+    /// `sight_probe`, `sight_measure`, `sight_seam_cone`, and `sight_contour`).
+    pub(crate) fn morph_weights_for(&self, e: &Entity, time_s: f64) -> Option<Vec<f32>> {
+        let (_, model) = self.model_of(e)?;
+        let src = model.facial_assets.as_ref()?;
+        let a = self.anim.borrow();
+        let (au, jaw_deg) = a
+            .facial
+            .get(&e.id)
+            .map(|c| (c.evaluate_au(time_s, a.lip_flaps.get(&e.id).copied().unwrap_or(0.0)), c.params().jaw_deg))
+            .unwrap_or_default();
+        let mut grip_lr = [0.0f32; 2];
+        for c in &e.interactions {
+            if let crate::world::InteractionContract::Grip { hand, .. } = c {
+                match hand {
+                    crate::world::HandSide::Left => grip_lr[0] = 1.0,
+                    crate::world::HandSide::Right => grip_lr[1] = 1.0,
+                }
+            }
+        }
+        let weights = src.eval_weights(&au, grip_lr, jaw_deg);
+        weights.iter().any(|&w| w.is_finite() && w != 0.0).then_some(weights)
     }
 
     /// Captures the exact live world transforms, Vulkan skinning bone palettes, and active
@@ -6930,7 +6991,19 @@ fn upload(gpu: &mut Gpu, built: &Built) -> Result<GpuModel, UploadError> {
                 (Some(skel), Some(skin)) => part_influence(skel, &p.vertices, skin),
                 _ => Vec::new(),
             };
-            parts.push(PartDraw { mesh, material, surface, color, triangles: (p.indices.len() / 3) as u32, influence, zone_bit: part.zone_bit });
+            let (part_name, material_name) = part_draw_names(part, i, preset.kind);
+            parts.push(PartDraw {
+                mesh,
+                material,
+                surface,
+                color,
+                triangles: (p.indices.len() / 3) as u32,
+                influence,
+                zone_bit: part.zone_bit,
+                part_name,
+                material_name,
+                model_part_idx: i,
+            });
         }
         lods.push(parts);
     }

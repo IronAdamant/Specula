@@ -118,8 +118,8 @@ impl HandDorsalFrame {
     }
 }
 
-/// Torso and limb bone landmarks (already mirrored to `|x| >= 0`) driving anatomical muscle relief
-/// and crevice AO on realistic `homo_body` bakes (Sheets 03–05 proportions).
+/// Torso and limb bone landmarks (already mirrored to `|x| >= 0`) driving sex-aware anatomical
+/// muscle relief, crevice AO, and surface-matched nipple/areola placement on `homo_body` bakes.
 struct BodyAnatomy {
     hips: V3,
     spine: V3,
@@ -131,9 +131,91 @@ struct BodyAnatomy {
     shin: Option<V3>,
     foot: Option<V3>,
     scale: f32,
+    is_female: bool,
+    /// Lower pectoralis major border (male) or inframammary crease (female) height at `nipple_x` (m).
+    pec_lo_y: f32,
+    /// Upper pectoralis / infraclavicular border height at `nipple_x` (m).
+    pec_hi_y: f32,
+    /// Surface-matched nipple/areola lateral coordinate `|x|` (m).
+    nipple_x: f32,
+    /// Surface-matched nipple/areola vertical coordinate `y` (m).
+    nipple_y: f32,
 }
 
 impl BodyAnatomy {
+    /// Clavicle centerline height `y(x)` in world metres, matching `caelatura/muscle.rs`.
+    fn clavicle_y(&self, x: f32) -> f32 {
+        let s = self.scale;
+        let torso_h = (self.neck[1] - self.hips[1]).max(0.25);
+        let sh_x = self.shoulder[0].max(0.14 * s);
+        let clav_t = ((x - 0.018 * s) / (sh_x * 0.88 - 0.018 * s).max(0.05 * s)).clamp(0.0, 1.0);
+        let y0 = self.neck[1] - 0.040 * torso_h;
+        let y1 = self.shoulder[1] + 0.018 * s;
+        y0 + clav_t * (y1 - y0)
+    }
+
+    /// Curved male lower pectoralis major border `y(x)` in world metres, synchronized 1:1 with
+    /// `caelatura/muscle.rs` so the lower pectoral crease rounds smoothly laterally into the
+    /// anterior axillary fold (never a flat box shelf).
+    fn male_pec_lo_y(&self, x: f32) -> f32 {
+        let s = self.scale;
+        let sh_x = self.shoulder[0].max(0.14 * s);
+        let px = (x / sh_x).clamp(0.0, 1.35);
+        let sternal_arch = 1.0 - ss(0.04, 0.36, px);
+        let axilla_t = ss(0.46, 0.96, px);
+        let axilla_sweep = axilla_t * (0.35 + 0.65 * axilla_t);
+        self.chest[1] - 0.045 * s
+            + 0.028 * s * sternal_arch * sternal_arch
+            + 0.068 * s * axilla_sweep
+    }
+
+    fn new(torso: [V3; 5], limbs: [Option<V3>; 4], is_female: bool) -> Self {
+        let [hips, spine, chest, neck, shoulder] = torso;
+        let [upperarm, thigh, shin, foot] = limbs;
+        let torso_h = (neck[1] - hips[1]).max(0.25);
+        // `neck[1] - hips[1]` is ~0.58 m on a 1.75 m male and ~0.54 m on a 1.63 m female, so
+        // dividing by 0.57 matches `forma.rs`'s `s_h = stature / 1.70` and `muscle.rs`'s `s`.
+        let scale = (torso_h / 0.57).clamp(0.45, 1.8);
+        let mut ba = BodyAnatomy {
+            hips,
+            spine,
+            chest,
+            neck,
+            shoulder,
+            upperarm,
+            thigh,
+            shin,
+            foot,
+            scale,
+            is_female,
+            pec_lo_y: chest[1] - 0.045 * scale,
+            pec_hi_y: neck[1] - 0.04 * scale,
+            nipple_x: 0.10 * scale,
+            nipple_y: chest[1],
+        };
+        let sh_x = shoulder[0].max(0.14 * scale);
+        if is_female {
+            // Match `forma.rs` female bust apex (`c=2` at ~50% of shoulder half-breadth, hanging
+            // ~16 mm below ANSUR II `chest_height` after `0.85 * bust_amp` drape + CC subdiv 1)
+            // and inframammary crease `y_imf` (~65 mm below `chest_height`).
+            ba.nipple_x = (0.095 * scale).clamp(sh_x * 0.46, sh_x * 0.56);
+            let span_wc = (chest[1] - spine[1]).max(0.088 * scale);
+            ba.pec_lo_y = (chest[1] - 0.065 * scale).clamp(spine[1] + 0.48 * span_wc, chest[1] - 0.028 * scale);
+            ba.pec_hi_y = (ba.clavicle_y(ba.nipple_x) - 0.012 * scale).max(chest[1] + 0.06 * scale);
+            ba.nipple_y = chest[1] - 0.016 * scale;
+        } else {
+            // Male 4th intercostal space: nipple sits at ~27.5% of pectoral height ABOVE the
+            // lower pectoral crease `pec_lo_y`, squarely on the inferior-lateral slope of the
+            // pectoralis major (~21 cm inter-nipple distance on typical male, NEVER below pec!).
+            ba.nipple_x = (0.104 * scale).clamp(sh_x * 0.48, sh_x * 0.56);
+            ba.pec_lo_y = ba.male_pec_lo_y(ba.nipple_x);
+            ba.pec_hi_y = (ba.clavicle_y(ba.nipple_x) - 0.012 * scale).max(ba.pec_lo_y + 0.12 * scale);
+            let pec_h = (ba.pec_hi_y - ba.pec_lo_y).max(0.12 * scale);
+            ba.nipple_y = ba.pec_lo_y + 0.275 * pec_h;
+        }
+        ba
+    }
+
     /// Returns `(height_delta_m, ao_delta)` for a mirrored surface texel `(q, n)`.
     /// Height is in metres (converted to tangent-space normal slope by `height_normal`),
     /// and `ao_delta` is a gentle negative crevice term for anatomical sulci.
@@ -142,97 +224,116 @@ impl BodyAnatomy {
         let torso_h = (self.neck[1] - self.hips[1]).max(0.25);
         let front = ss(0.10, 0.55, n[2]);
         let back = ss(0.10, 0.55, -n[2]);
-        let sh_x = self.shoulder[0].max(0.10 * s);
+        let sh_x = self.shoulder[0].max(0.14 * s);
         let mut h = 0.0f32;
         let mut ao = 0.0f32;
 
-        // 1. Torso anterior (Sheet 03: clavicles, squared pectorals, sternum groove, linea alba,
-        //    rectus abdominis 6-pack divisions, external oblique / iliac V-line).
+        // 1. Torso anterior (sex-aware: sculpted male pectorals/abs vs smooth female bust/abdomen).
         if front > 0.0 && q[1] >= self.hips[1] - 0.14 * torso_h && q[1] <= self.neck[1] + 0.08 * torso_h && q[0] <= sh_x * 1.45 {
             let y_u = (q[1] - self.hips[1]) / torso_h;
             let waist_u = ((self.spine[1] - self.hips[1]) / torso_h).clamp(0.18, 0.42);
-            let chest_u = ((self.chest[1] - self.hips[1]) / torso_h).clamp(0.48, 0.72);
             // Clavicle ridge sloping gently outward from suprasternal notch toward acromion.
-            let clav_y = 0.91 + 0.045 * (q[0] / sh_x).clamp(0.0, 1.0);
-            let clav_g = dmath::exp(-((y_u - clav_y) / 0.032) * ((y_u - clav_y) / 0.032)) * ss(0.012 * s, 0.035 * s, q[0]) * (1.0 - ss(sh_x * 0.92, sh_x * 1.15, q[0]));
-            h += 0.0022 * s * clav_g * front;
+            let clav_y_m = self.clavicle_y(q[0]);
+            let clav_g = dmath::exp(-((q[1] - clav_y_m) / (0.017 * s)) * ((q[1] - clav_y_m) / (0.017 * s)))
+                * ss(0.012 * s, 0.035 * s, q[0])
+                * (1.0 - ss(sh_x * 0.90, sh_x * 1.12, q[0]));
+            let clav_k = if self.is_female { 0.72 } else { 1.0 };
+            h += 0.0020 * s * clav_k * clav_g * front;
             // Suprasternal hollow + infraclavicular fossa.
-            let notch = dmath::exp(-((q[0] / (0.022 * s)) * (q[0] / (0.022 * s)) + ((y_u - 0.89) / 0.038) * ((y_u - 0.89) / 0.038)));
-            h -= 0.0024 * s * notch * front;
-            ao -= 0.10 * notch * front;
+            let notch_y = self.neck[1] - 0.048 * torso_h;
+            let notch = dmath::exp(-((q[0] / (0.022 * s)) * (q[0] / (0.022 * s)) + ((q[1] - notch_y) / (0.020 * s)) * ((q[1] - notch_y) / (0.020 * s))));
+            h -= 0.0022 * s * clav_k * notch * front;
+            ao -= 0.09 * clav_k * notch * front;
 
-            // Pectoralis major fine micro-detail synchronized with curved `caelatura/muscle.rs`
-            // fan (rounded inferomedial arch + upward diagonal sweep into anterior axillary fold;
-            // zero flat horizontal bar or boxy corners).
-            let px_u = (q[0] / sh_x.max(0.14 * s)).clamp(0.0, 1.35);
-            let sternal_arch = 1.0 - ss(0.04, 0.34, px_u);
-            let axilla_sweep = ss(0.42, 0.98, px_u);
-            let pec_lo = (chest_u - 0.095 + 0.055 * sternal_arch * sternal_arch + 0.135 * axilla_sweep).clamp(0.44, 0.76);
-            let pec_hi = (clav_y - 0.035).max(pec_lo + 0.08);
-            let pec_v = (y_u - pec_lo) / (pec_hi - pec_lo);
-            let pec_u = ss(0.05, 0.25, px_u) * (1.0 - ss(0.76, 1.04, px_u));
-            let pec_band = ss(-0.18, 0.34, pec_v) * (1.0 - ss(0.62, 1.14, pec_v));
-            h += 0.0014 * s * pec_u * pec_band * front;
-            let sulcus_u = ss(0.18, 0.36, px_u) * (1.0 - ss(0.66, 0.88, px_u));
-            let pec_sulcus = dmath::exp(-((y_u - pec_lo) / 0.030) * ((y_u - pec_lo) / 0.030)) * sulcus_u;
-            h -= 0.0009 * s * pec_sulcus * front;
-            ao -= 0.038 * pec_sulcus * front;
-            // Subtle oblique deltopectoral groove separating anterior deltoid from pectoralis major.
-            let dp_x = sh_x * (0.76 + 0.14 * pec_v.clamp(0.0, 1.0));
-            let dp_g = dmath::exp(-(((q[0] - dp_x) / (0.020 * s)) * ((q[0] - dp_x) / (0.020 * s)))) * ss(pec_lo, pec_lo + 0.08, y_u) * (1.0 - ss(0.86, 0.94, y_u));
-            h -= 0.0009 * s * dp_g * front;
-            ao -= 0.035 * dp_g * front;
+            if self.is_female {
+                // Female torso: suppress male pectoral shelf, hard sternal cleft, and hard male
+                // 6-pack shading; apply only a soft, subtle inframammary crease AO tucked under
+                // the lower breast pole where the surface normal turns slightly downward.
+                let under_bust = ss(0.20, -0.25, n[1]);
+                let imf_x = ss(0.022 * s, 0.052 * s, q[0]) * (1.0 - ss(sh_x * 0.62, sh_x * 0.84, q[0]));
+                let imf_g = dmath::exp(-((q[1] - self.pec_lo_y) / (0.016 * s)) * ((q[1] - self.pec_lo_y) / (0.016 * s))) * imf_x;
+                h -= 0.00045 * s * imf_g * (0.45 + 0.55 * under_bust) * front;
+                ao -= 0.032 * imf_g * (0.45 + 0.55 * under_bust) * front;
+            } else {
+                // Male pectoralis major micro-detail synchronized 1:1 with `caelatura/muscle.rs`
+                // in world metres: curved inferomedial arch + smooth lateral rounding toward the
+                // anterior axillary fold (zero flat box shelf or square outer corner).
+                let px_u = (q[0] / sh_x).clamp(0.0, 1.35);
+                let pec_lo_m = self.male_pec_lo_y(q[0]);
+                let pec_hi_m = (clav_y_m - 0.012 * s).max(pec_lo_m + 0.06 * s);
+                let pec_h_m = (pec_hi_m - pec_lo_m).max(0.06 * s);
+                let pec_v = (q[1] - pec_lo_m) / pec_h_m;
+                let pec_u = ss(0.05, 0.25, px_u) * (1.0 - ss(0.66, 1.02, px_u));
+                let lat_round = 0.14 * ss(0.56, 0.94, px_u);
+                let pec_band = ss(-0.18 + lat_round, 0.36 + lat_round, pec_v) * (1.0 - ss(0.62, 1.14, pec_v));
+                h += 0.0014 * s * pec_u * pec_band * front;
+                let sulcus_u = ss(0.18, 0.36, px_u) * (1.0 - ss(0.60, 0.82, px_u));
+                let pec_sulcus = dmath::exp(-((q[1] - pec_lo_m) / (0.016 * s)) * ((q[1] - pec_lo_m) / (0.016 * s))) * sulcus_u;
+                h -= 0.0009 * s * pec_sulcus * front;
+                ao -= 0.038 * pec_sulcus * front;
+                // Subtle oblique deltopectoral groove separating anterior deltoid from pectoralis major.
+                let dp_x = sh_x * (0.76 + 0.14 * pec_v.clamp(0.0, 1.0));
+                let dp_g = dmath::exp(-(((q[0] - dp_x) / (0.020 * s)) * ((q[0] - dp_x) / (0.020 * s))))
+                    * ss(pec_lo_m, pec_lo_m + 0.042 * s, q[1])
+                    * (1.0 - ss(clav_y_m - 0.025 * s, clav_y_m + 0.015 * s, q[1]));
+                h -= 0.0009 * s * dp_g * front;
+                ao -= 0.035 * dp_g * front;
 
-            // Central sternum & linea alba furrow (gentle fine detail).
-            let mid_x = dmath::exp(-((q[0] / (0.015 * s)) * (q[0] / (0.015 * s))));
-            let mid_y = ss(0.06, 0.16, y_u) * (1.0 - ss(0.82, 0.90, y_u));
-            h -= 0.0010 * s * mid_x * mid_y * front;
-            ao -= 0.038 * mid_x * mid_y * front;
+                // Central sternum & linea alba furrow (gentle fine detail).
+                let mid_x = dmath::exp(-((q[0] / (0.015 * s)) * (q[0] / (0.015 * s))));
+                let mid_y = ss(0.06, 0.16, y_u) * (1.0 - ss(0.82, 0.90, y_u));
+                h -= 0.0010 * s * mid_x * mid_y * front;
+                ao -= 0.038 * mid_x * mid_y * front;
 
-            // Subtle rectus abdominis fine micro-relief synchronized with 3D `caelatura` pads.
-            let ab_w = (0.060 * s).min(sh_x * 0.36);
-            let ab_x = ss(0.010 * s, 0.024 * s, q[0]) * (1.0 - ss(ab_w * 0.85, ab_w * 1.18, q[0]));
-            let ab_band = ss(0.08, 0.16, y_u) * (1.0 - ss(pec_lo - 0.04, pec_lo + 0.02, y_u));
-            if ab_band > 0.0 {
-                let mut ab_pad = 0.0f32;
-                for cy in [pec_lo - 0.09, waist_u + 0.05, waist_u - 0.08] {
-                    let dy = (y_u - cy) / 0.052;
-                    ab_pad = ab_pad.max(dmath::exp(-(dy * dy)));
+                // Subtle rectus abdominis fine micro-relief synchronized with 3D `caelatura` pads.
+                let pec_lo_u = ((pec_lo_m - self.hips[1]) / torso_h).clamp(0.42, 0.72);
+                let ab_w = (0.060 * s).min(sh_x * 0.36);
+                let ab_x = ss(0.010 * s, 0.024 * s, q[0]) * (1.0 - ss(ab_w * 0.85, ab_w * 1.18, q[0]));
+                let ab_band = ss(0.08, 0.16, y_u) * (1.0 - ss(pec_lo_u - 0.04, pec_lo_u + 0.02, y_u));
+                if ab_band > 0.0 {
+                    let mut ab_pad = 0.0f32;
+                    for cy in [pec_lo_u - 0.09, waist_u + 0.05, waist_u - 0.08] {
+                        let dy = (y_u - cy) / 0.052;
+                        ab_pad = ab_pad.max(dmath::exp(-(dy * dy)));
+                    }
+                    h += 0.0009 * s * ab_x * ab_pad * ab_band * front;
+                    for gy in [0.5 * (pec_lo_u - 0.09 + waist_u + 0.05), waist_u - 0.015] {
+                        let dy = (y_u - gy) / 0.018;
+                        let g = dmath::exp(-(dy * dy)) * ab_x;
+                        h -= 0.0006 * s * g * front;
+                        ao -= 0.022 * g * front;
+                    }
+                    let semi = dmath::exp(-(((q[0] - ab_w * 1.05) / (0.016 * s)) * ((q[0] - ab_w * 1.05) / (0.016 * s)))) * ab_band;
+                    h -= 0.0008 * s * semi * front;
+                    ao -= 0.030 * semi * front;
                 }
-                h += 0.0009 * s * ab_x * ab_pad * ab_band * front;
-                for gy in [0.5 * (pec_lo - 0.09 + waist_u + 0.05), waist_u - 0.015] {
-                    let dy = (y_u - gy) / 0.018;
-                    let g = dmath::exp(-(dy * dy)) * ab_x;
-                    h -= 0.0006 * s * g * front;
-                    ao -= 0.022 * g * front;
-                }
-                let semi = dmath::exp(-(((q[0] - ab_w * 1.05) / (0.016 * s)) * ((q[0] - ab_w * 1.05) / (0.016 * s)))) * ab_band;
-                h -= 0.0008 * s * semi * front;
-                ao -= 0.030 * semi * front;
+                // Inguinal / Apollo's belt diagonal crease descending from iliac crest toward pubis.
+                let ing_y = 0.02 + 0.17 * ((q[0] - 0.025 * s) / (sh_x * 0.65)).clamp(0.0, 1.0);
+                let ing_g = dmath::exp(-(((y_u - ing_y) / 0.028) * ((y_u - ing_y) / 0.028)))
+                    * ss(0.022 * s, 0.048 * s, q[0])
+                    * (1.0 - ss(sh_x * 0.72, sh_x * 0.92, q[0]));
+                h -= 0.0009 * s * ing_g * front;
+                ao -= 0.035 * ing_g * front;
             }
-            // Inguinal / Apollo's belt diagonal crease descending from iliac crest toward pubis.
-            let ing_y = 0.02 + 0.17 * ((q[0] - 0.025 * s) / (sh_x * 0.65)).clamp(0.0, 1.0);
-            let ing_g = dmath::exp(-(((y_u - ing_y) / 0.028) * ((y_u - ing_y) / 0.028))) * ss(0.022 * s, 0.048 * s, q[0]) * (1.0 - ss(sh_x * 0.72, sh_x * 0.92, q[0]));
-            h -= 0.0009 * s * ing_g * front;
-            ao -= 0.035 * ing_g * front;
         }
 
-        // 2. Torso posterior (Sheet 03: C7-T12 spinal furrow, scapular spine/borders, latissimus).
+        // 2. Torso posterior (softer feminine contour on female, full athletic detail on male).
+        let limb_k = if self.is_female { 0.55 } else { 1.0 };
         if back > 0.0 && q[1] >= self.hips[1] - 0.12 * torso_h && q[1] <= self.neck[1] + 0.06 * torso_h && q[0] <= sh_x * 1.35 {
             let y_u = (q[1] - self.hips[1]) / torso_h;
             let spine_g = dmath::exp(-((q[0] / (0.017 * s)) * (q[0] / (0.017 * s)))) * ss(0.05, 0.16, y_u) * (1.0 - ss(0.88, 0.96, y_u));
-            h -= 0.0030 * s * spine_g * back;
-            ao -= 0.12 * spine_g * back;
+            h -= 0.0030 * s * limb_k * spine_g * back;
+            ao -= 0.12 * limb_k * spine_g * back;
             // Erector spinae twin columns flanking the spinal furrow.
             let erector = dmath::exp(-(((q[0] - 0.036 * s) / (0.024 * s)) * ((q[0] - 0.036 * s) / (0.024 * s)))) * ss(0.08, 0.22, y_u) * (1.0 - ss(0.75, 0.88, y_u));
-            h += 0.0020 * s * erector * back;
+            h += 0.0020 * s * limb_k * erector * back;
             // Soft scapular pad & organic lower transition (no harsh horizontal stencil stripe).
             let scap_x = sh_x * 0.56;
             let scap = dmath::exp(-(((q[0] - scap_x) / (0.052 * s)) * ((q[0] - scap_x) / (0.052 * s)) + ((y_u - 0.74) / 0.12) * ((y_u - 0.74) / 0.12)));
-            h += 0.0016 * s * scap * back;
+            h += 0.0016 * s * limb_k * scap * back;
             let scap_lo = dmath::exp(-(((q[0] - scap_x) / (0.048 * s)) * ((q[0] - scap_x) / (0.048 * s)) + ((y_u - 0.61) / 0.045) * ((y_u - 0.61) / 0.045)));
-            h -= 0.0007 * s * scap_lo * back;
-            ao -= 0.025 * scap_lo * back;
+            h -= 0.0007 * s * limb_k * scap_lo * back;
+            ao -= 0.025 * limb_k * scap_lo * back;
         }
 
         // 3. Legs (Sheets 04 & 05: quadriceps sweep, patella, gastrocnemius twin calf heads, Achilles hollows).
@@ -240,32 +341,28 @@ impl BodyAnatomy {
             let thigh_len = (th[1] - sh[1]).max(0.20);
             if q[1] >= sh[1] - 0.05 * s && q[1] <= th[1] + 0.03 * s {
                 let u = ((th[1] - q[1]) / thigh_len).clamp(0.0, 1.0);
-                // Quadriceps rectus femoris ridge + vastus medialis teardrop above patella.
                 let lx = q[0] - (th[0] * (1.0 - u) + sh[0] * u);
                 let quad_g = dmath::exp(-((lx / (0.032 * s)) * (lx / (0.032 * s)))) * ss(0.18, 0.35, u) * (1.0 - ss(0.76, 0.90, u));
-                h += 0.0020 * s * quad_g * front;
+                h += 0.0020 * s * limb_k * quad_g * front;
                 let iliotib = dmath::exp(-(((lx - 0.046 * s) / (0.018 * s)) * ((lx - 0.046 * s) / (0.018 * s)))) * ss(0.20, 0.35, u) * (1.0 - ss(0.80, 0.92, u));
-                h -= 0.0016 * s * iliotib * (1.0 - back);
-                ao -= 0.06 * iliotib * (1.0 - back);
-                // Patella crest & peripatellar hollows at knee (`u ~ 1.0`).
+                h -= 0.0016 * s * limb_k * iliotib * (1.0 - back);
+                ao -= 0.06 * limb_k * iliotib * (1.0 - back);
                 let pat = dmath::exp(-((lx / (0.024 * s)) * (lx / (0.024 * s)) + ((q[1] - sh[1]) / (0.028 * s)) * ((q[1] - sh[1]) / (0.028 * s))));
-                h += 0.0020 * s * pat * front;
+                h += 0.0020 * s * limb_k * pat * front;
             }
             if let Some(ft) = self.foot {
                 let shin_len = (sh[1] - ft[1]).max(0.20);
                 if q[1] >= ft[1] && q[1] <= sh[1] {
                     let u = ((sh[1] - q[1]) / shin_len).clamp(0.0, 1.0);
                     let lx = q[0] - (sh[0] * (1.0 - u) + ft[0] * u);
-                    // Anterior tibia shin crest.
                     let tib = dmath::exp(-(((lx + 0.008 * s) / (0.014 * s)) * ((lx + 0.008 * s) / (0.014 * s)))) * ss(0.10, 0.25, u) * (1.0 - ss(0.82, 0.95, u));
-                    h += 0.0016 * s * tib * front;
-                    // Posterior gastrocnemius cleft + Achilles tendon flanking hollows (Sheet 05).
+                    h += 0.0016 * s * limb_k * tib * front;
                     let gastro_cleft = dmath::exp(-((lx / (0.011 * s)) * (lx / (0.011 * s)))) * ss(0.18, 0.30, u) * (1.0 - ss(0.48, 0.60, u));
-                    h -= 0.0018 * s * gastro_cleft * back;
-                    ao -= 0.075 * gastro_cleft * back;
+                    h -= 0.0018 * s * limb_k * gastro_cleft * back;
+                    ao -= 0.075 * limb_k * gastro_cleft * back;
                     let ach_hollow = dmath::exp(-(((lx.abs() - 0.018 * s) / (0.010 * s)) * ((lx.abs() - 0.018 * s) / (0.010 * s)))) * ss(0.58, 0.72, u) * (1.0 - ss(0.90, 0.98, u));
-                    h -= 0.0020 * s * ach_hollow * back;
-                    ao -= 0.08 * ach_hollow * back;
+                    h -= 0.0020 * s * limb_k * ach_hollow * back;
+                    ao -= 0.08 * limb_k * ach_hollow * back;
                 }
             }
         }
@@ -274,8 +371,8 @@ impl BodyAnatomy {
         if let Some(ua) = self.upperarm {
             let d_del = math3::length(math3::sub(q, [ua[0] + 0.025 * s, ua[1] - 0.055 * s, ua[2]]));
             let del_groove = dmath::exp(-(((d_del - 0.068 * s) / (0.016 * s)) * ((d_del - 0.068 * s) / (0.016 * s)))) * ss(ua[0] - 0.02 * s, ua[0] + 0.02 * s, q[0]);
-            h -= 0.0016 * s * del_groove;
-            ao -= 0.065 * del_groove;
+            h -= 0.0016 * s * limb_k * del_groove;
+            ao -= 0.065 * limb_k * del_groove;
         }
 
         (h, ao)
@@ -419,20 +516,42 @@ impl Skin {
             .zip(pt("bone.chest"))
             .zip(pt("bone.neck"))
             .map(|(((hips, spine), chest), neck)| {
-                let shoulder = pt("bone.shoulder_l").unwrap_or([0.16, chest[1] + 0.08, chest[2]]);
-                let scale = ((neck[1] - hips[1]) / 0.52).clamp(0.45, 1.8);
-                BodyAnatomy {
-                    hips,
-                    spine,
-                    chest,
-                    neck,
-                    shoulder,
-                    upperarm: pt("bone.upperarm_l"),
-                    thigh: pt("bone.thigh_l"),
-                    shin: pt("bone.shin_l"),
-                    foot: pt("bone.foot_l"),
-                    scale,
-                }
+                let upperarm = pt("bone.upperarm_l");
+                // `homo_body`'s shoulder joint is `bone.upperarm_l` (`bone.shoulder_l` is checked
+                // first for custom rigs, then `bone.upperarm_l`, avoiding the old narrow 0.16 m fallback).
+                let shoulder = pt("bone.shoulder_l")
+                    .or(upperarm)
+                    .unwrap_or([0.19, chest[1] + 0.13, chest[2]]);
+                let thigh = pt("bone.thigh_l");
+                // Infer anatomical sex deterministically from emitted landmarks:
+                // 1) Explicit tag if present (`body.sex_female` / `body.sex_male`).
+                // 2) Exact Robbins Table A `gonion_depth_ratio` carried by `HeadLandmarks`
+                //    (male = 0.0945, female = 0.1079 across all statures/weights/builds).
+                // 3) Fallback to ANSUR II biacromial/hip_spacing skeletal ratio when head landmarks
+                //    are absent (male ~2.47, female ~2.10).
+                let is_female = if pt("body.sex_female").is_some() {
+                    true
+                } else if pt("body.sex_male").is_some() {
+                    false
+                } else if let (Some(gon), Some(trag), Some(ment)) = (
+                    pt("head.jaw.gonion_l"),
+                    pt("head.face.tragion_l"),
+                    pt("head.face.menton"),
+                ) {
+                    let dz_m = ment[2] - trag[2];
+                    if dz_m.abs() > 0.02 {
+                        ((gon[2] - trag[2]) / dz_m) > 0.101
+                    } else {
+                        thigh.is_some_and(|th| th[0] > 0.02 && (shoulder[0] / th[0]) < 2.25)
+                    }
+                } else {
+                    thigh.is_some_and(|th| th[0] > 0.02 && (shoulder[0] / th[0]) < 2.25)
+                };
+                BodyAnatomy::new(
+                    [hips, spine, chest, neck, shoulder],
+                    [upperarm, thigh, pt("bone.shin_l"), pt("bone.foot_l")],
+                    is_female,
+                )
             });
         let cheek_hollow = pt("head.cheek_l.apex")
             .or_else(|| pt("head.cheek_l"))
@@ -551,16 +670,21 @@ impl Skin {
                 let (dh, dao) = body.relief(q, n);
                 anat_h += dh;
                 ao += dao;
-                // Subtle anatomical areola/nipple placement (Sheet 03: inter-nipple ~21 cm,
-                // perched cleanly on the lower-outer corner of the pectoralis major).
+                // Surface-matched, sex-aware areola/nipple placement:
+                // - Male: 4th intercostal space (~27.5% of pectoral height ABOVE `pec_lo_y`,
+                //   squarely on the inferior-lateral slope of pectoralis major, never below pec).
+                // - Female: centered cleanly on the female bust apex (`nipple_x`, `nipple_y`).
                 let front_n = ss(0.25, 0.65, n[2]);
                 if front_n > 0.0 {
-                    let nx_c = (0.104 * body.scale).min(body.shoulder[0] * 0.54);
-                    let ny_c = body.chest[1] - 0.022 * body.scale;
-                    let dr = dmath::hypot(q[0] - nx_c, q[1] - ny_c);
-                    let areola = (1.0 - ss(0.0085 * body.scale, 0.0135 * body.scale, dr)) * front_n;
+                    let dr = dmath::hypot(q[0] - body.nipple_x, q[1] - body.nipple_y);
+                    let (r_in, r_out, p_in, p_out) = if body.is_female {
+                        (0.0115 * body.scale, 0.0175 * body.scale, 0.0026 * body.scale, 0.0052 * body.scale)
+                    } else {
+                        (0.0082 * body.scale, 0.0128 * body.scale, 0.0020 * body.scale, 0.0040 * body.scale)
+                    };
+                    let areola = (1.0 - ss(r_in, r_out, dr)) * front_n;
                     if areola > 0.001 {
-                        let papilla = (1.0 - ss(0.0020 * body.scale, 0.0042 * body.scale, dr)) * front_n;
+                        let papilla = (1.0 - ss(p_in, p_out, dr)) * front_n;
                         let tint = [a[0] * 0.78, a[1] * 0.64, a[2] * 0.60, 1.0];
                         a = mix(a, tint, 0.58 * areola);
                         anat_h += (0.00035 * areola + 0.00095 * papilla) * body.scale;
@@ -802,17 +926,28 @@ pub(super) fn creature(t: &Texel, coat: CoatKind, seed: u64) -> Shaded {
 ///   vascular canthal sclera warmth, glossy cornea (`rough = 0.04`), and true upper-eyelid ambient
 ///   occlusion shadow band written into BOTH ORM.R (`ao`) and albedo (`upper_lid_eyeball_ao_drop`).
 /// - `0.845 <= v < 0.935`: medial lacrimal caruncle swatch (moist soft pink mucosa).
-/// - `v >= 0.935`: wet lower-eyelid tear-line meniscus swatch (`rough = 0.04`, specular catchlight).
+/// - `v >= 0.935`: soft moist lower-eyelid tear-line meniscus swatch (`rough = 0.24`, warm sclera blend).
 pub(super) fn eye(uv: (f32, f32), iris: Rgba, sclera: Rgba, iris_v: f32, seed: u64) -> (Shaded, [f32; 3]) {
     let (u, v) = uv;
     if v >= 0.935 {
-        // Glossy wet tear-line meniscus film hugging the lower eyelid waterline: ultra-low
-        // roughness (0.04) and upward-tilted capillary meniscus normal catching studio light cleanly.
-        let ripple = 0.03 * dmath::sin(u * TAU * 7.0);
-        let a = [0.92, 0.86, 0.84, 1.0];
+        // Subtle moist tear-line meniscus hugging the lower eyelid waterline: warm sclera/conjunctiva
+        // blend with controlled roughness (0.24) and gentle normal tilt so studio sky never reflects
+        // as a harsh metallic-cyan wire across the lower sclera.
+        let ripple = 0.012 * dmath::sin(u * TAU * 7.0);
+        let warm_sc = [
+            (sclera[0] * 0.84).clamp(0.0, 1.0),
+            (sclera[1] * 0.76).clamp(0.0, 1.0),
+            (sclera[2] * 0.72).clamp(0.0, 1.0),
+        ];
+        let a = [
+            (warm_sc[0] * 0.78 + 0.16).clamp(0.0, 1.0),
+            (warm_sc[1] * 0.78 + 0.12).clamp(0.0, 1.0),
+            (warm_sc[2] * 0.78 + 0.11).clamp(0.0, 1.0),
+            1.0,
+        ];
         return (
-            Shaded { albedo: a, height: 0.0, ao: 0.96, rough: 0.04 },
-            math3::normalize([ripple, 0.34, 0.94]),
+            Shaded { albedo: a, height: 0.0, ao: 0.80, rough: 0.24 },
+            math3::normalize([ripple, 0.14, 0.99]),
         );
     }
     if v >= 0.845 {
@@ -927,6 +1062,102 @@ pub(super) fn dilate_row(src: &[Texel], s: usize, y: usize, pass: u8, row: &mut 
             if n.ring != 0 && n.ring <= pass {
                 *o = Texel { ring: pass + 1, ..n };
                 break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::atlas_bake::AtlasLandmark;
+    use crate::homo::forma::{self, BodyStyleOverrides};
+    use crate::homo::{Homo, SHAPING};
+    use specula_corpus::{Body, Sex};
+
+    fn landmarks_of_body(man: &Homo, built: &forma::BuiltBody) -> Vec<AtlasLandmark> {
+        let mut lms = Vec::new();
+        for (name, &p) in &built.head_landmarks.points {
+            lms.push(AtlasLandmark {
+                name: name.clone(),
+                pos: [p[0] as f32, p[1] as f32, p[2] as f32],
+                radius_m: 0.0,
+            });
+        }
+        for b in &built.rig.bones {
+            lms.push(AtlasLandmark {
+                name: format!("bone.{}", b.name),
+                pos: b.head,
+                radius_m: 0.0,
+            });
+        }
+        let _ = man;
+        lms
+    }
+
+    #[test]
+    fn body_anatomy_sex_aware_pec_and_nipple_alignment() {
+        for (sex, build) in [
+            (Sex::Male, 0.0),
+            (Sex::Male, -1.0),
+            (Sex::Male, 1.0),
+            (Sex::Female, 0.0),
+            (Sex::Female, -1.0),
+            (Sex::Female, 1.0),
+        ] {
+            let body = Body::with_build(sex, Body::typical(sex).stature(), build).unwrap();
+            let man = Homo::new(&body, &SHAPING);
+            let style = BodyStyleOverrides::default();
+            let built = forma::build_styled(&man, 1, &style).unwrap();
+            let lms = landmarks_of_body(&man, &built);
+            let look = SkinLook {
+                landmarks: &lms,
+                skin_base: [0.76, 0.59, 0.49, 1.0],
+                lip_color: [0.62, 0.40, 0.37, 1.0],
+                style_anime: false,
+            };
+            let skin = Skin::new(&look, &AtlasConfig::default());
+            let ba = skin.body.as_ref().expect("BodyAnatomy built");
+            assert_eq!(ba.is_female, sex == Sex::Female, "{sex:?} build={build} misclassified");
+
+            if sex == Sex::Male {
+                let pec_h = ba.pec_hi_y - ba.pec_lo_y;
+                assert!(pec_h > 0.10, "male pec_h={pec_h:.4} too small");
+                let frac = (ba.nipple_y - ba.pec_lo_y) / pec_h;
+                assert!(
+                    (0.25..=0.30).contains(&frac),
+                    "male nipple frac={frac:.3} outside 0.25..=0.30 (nipple_y={:.4}, pec_lo_y={:.4}, pec_hi_y={:.4})",
+                    ba.nipple_y,
+                    ba.pec_lo_y,
+                    ba.pec_hi_y
+                );
+                assert!(ba.nipple_y > ba.pec_lo_y + 0.030, "male nipple must sit clearly above pec_lo");
+                // Male pectoral relief must be active across the chest belly.
+                let (h_pec, _) = ba.relief([ba.nipple_x, ba.pec_lo_y + 0.40 * pec_h, 0.12], [0.0, 0.0, 1.0]);
+                assert!(h_pec > 0.0005, "male pec relief {h_pec:.6} should be positive on chest belly");
+            } else {
+                // Find actual female bust apex directly on the subdivided torso mesh.
+                let y_lo = ba.chest[1] - 0.065;
+                let y_hi = ba.chest[1] + 0.045;
+                let mut best_p = [ba.nipple_x, ba.chest[1], -1.0f32];
+                for &p in &built.body.positions {
+                    if p[0] > 0.03 && p[0] < 0.16 && p[1] >= y_lo && p[1] <= y_hi && p[2] > best_p[2] {
+                        best_p = p;
+                    }
+                }
+                let dy_mm = (ba.nipple_y - best_p[1]).abs() * 1000.0;
+                assert!(
+                    dy_mm <= 10.0,
+                    "female build={build} nipple_y={:.4} vs bust apex {:.4} (dy={dy_mm:.2} mm)",
+                    ba.nipple_y,
+                    best_p[1]
+                );
+                assert!(ba.nipple_y > ba.pec_lo_y + 0.025, "female nipple must sit cleanly above IMF");
+                // Male pectoral shelf & 6-pack relief must be suppressed on female torso.
+                let (h_mid, ao_mid) = ba.relief([ba.nipple_x, ba.chest[1] + 0.02, 0.12], [0.0, 0.0, 1.0]);
+                assert!(h_mid.abs() < 1e-4 && ao_mid.abs() < 1e-3, "female mid-chest must have no male pec shelf (h={h_mid}, ao={ao_mid})");
+                let (h_ab, ao_ab) = ba.relief([0.035, ba.spine[1] + 0.03, 0.10], [0.0, 0.0, 1.0]);
+                assert!(h_ab.abs() < 1e-4 && ao_ab.abs() < 1e-4, "female abdomen must suppress male 6-pack (h={h_ab}, ao={ao_ab})");
             }
         }
     }

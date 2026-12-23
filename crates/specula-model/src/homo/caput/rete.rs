@@ -976,14 +976,14 @@ impl Form {
             (subnas[1], subnas[2]),
         ]);
         // ESTIMATE: the skull's rearmost point is level with the brow and the top of the ear; below
-        // the ear's lobe the occiput turns under in one curve to the nape, which lies well forward
-        // of it (the skull overhangs the neck).
+        // the ear's lobe the occiput carries a full rounded nuchal bulge down toward the inferior
+        // nuchal line before turning smoothly into the nape.
         let (nape_y, neck_back_z) = nape;
         let zb = Curve::level(vec![
             (nape_y, neck_back_z),
-            (lerp(nape_y, ear_bot[1], 0.5), lerp(neck_back_z, z_occ, 0.45)),
-            (ear_bot[1], lerp(neck_back_z, z_occ, 0.78)),
-            (tragion[1], lerp(neck_back_z, z_occ, 0.96)),
+            (lerp(nape_y, ear_bot[1], 0.5), lerp(neck_back_z, z_occ, 0.66)),
+            (ear_bot[1], lerp(neck_back_z, z_occ, 0.90)),
+            (tragion[1], lerp(neck_back_z, z_occ, 0.98)),
             (lerp(tragion[1], glab[1], 0.6), z_occ),
         ]);
         // ESTIMATE: the face's planes. The front plane is narrow at the chin, wide at the eyes
@@ -1614,7 +1614,7 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     let z2 = neck_z + 0.06 * nr;
     let r2_x = nr * 0.80;
     let r2_zf = nr * 0.93;
-    let r2_zb = nr * 0.98;
+    let r2_zb = nr * 1.01;
     let r2_z = 0.5 * (r2_zf + r2_zb);
     let target_r1x = nr * 0.94;
     let target_r1z = nr * 1.06;
@@ -1635,9 +1635,11 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     // cleanly into the anterior neck) sits 7.0 % of head height below menton (~15..16 mm,
     // anatomical hyoid plane) for an ideal 107..116 deg cervicomental angle with 0.0 mm submental
     // sag across Male and Female, while bounded-gradient anterior+lateral jaw weights keep
-    // `+35 deg` pure-LBS jaw opening 100% flip-free; on the nape the ring rises to just under gonion.
+    // `+35 deg` pure-LBS jaw opening 100% flip-free; posteriorly the nape settles down toward the
+    // anatomical inferior nuchal line (~17 mm below gonion) so the occiput sits naturally low over
+    // the upper neck while keeping anterior throat `(z2 + r2_zf, throat_y)` 100% invariant.
     let throat_y = menton[1] - 0.070 * head_h;
-    let nape_y = gonion[1] - 0.006 * s;
+    let nape_y = (gonion[1] - 0.017 * s).max(neck_mid_y + 0.014 * s);
     let throat_pt = |az: f64| -> D3 {
         let (x, z) = superellipse_pt(r2_x, 1.0, 2.0, az);
         let z = z * if z >= 0.0 { r2_zf } else { r2_zb };
@@ -2078,7 +2080,17 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let z_drop = form.eyec[2] + (r_u0 * r_u0 - dx * dx - dy * dy).max(0.0).sqrt();
         [form.eye_up[0], y_drop, z_drop.max(form.eye_up[2] + 0.00124 * fs)]
     };
-    let eye_lo = form.eye_lo;
+    // Seat the resting lower-eyelid lash margin forward along a matched globe shell (`+1.45 mm`,
+    // strictly within the 2.0 mm `homo_head` landmark tolerance) so the lower tarsal shelf sits
+    // naturally against the inferior cornea instead of 2.5 mm behind `eye_up`, allowing `eyeBlink`
+    // to meet flush in both Y and Z (`border_depth_step <= 1.0 mm`, `0 px` leak across all 9
+    // perspective cone views) with <= 38% lower-lid strain and >= 0.55 triangle area.
+    let eye_lo = {
+        let (dx, dy) = (form.eye_lo[0] - form.eyec[0], form.eye_lo[1] - form.eyec[1]);
+        let r_l0 = norm(sub(form.eye_lo, form.eyec)) + 0.00145 * fs;
+        let z_fwd = form.eyec[2] + (r_l0 * r_l0 - dx * dx - dy * dy).max(0.0).sqrt();
+        [form.eye_lo[0], form.eye_lo[1], z_fwd.max(form.eye_lo[2] + 0.00125 * fs)]
+    };
     let pupil = form.pupil;
     let eyec = form.eyec;
     let f_p = ((pupil[0] - eye_in[0]) / (eye_out[0] - eye_in[0]).max(1e-4)).clamp(0.2, 0.8);
@@ -2386,7 +2398,9 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let canth_fade = smooth(0.5, 2.5, d_canth);
         let t_tars = if k == canthus_in || k == canthus_out { 0.48 } else if is_upper_k { 0.46 } else { 0.44 };
         let mut p_tars = lerp3(p_orb, p_lash, t_tars);
-        let r_globe_shell = lm.eye_radius + if is_upper_k { 0.0056 * fs } else { 0.0030 * fs };
+        // Smooth organic pretarsal drape (reducing excess upper-lid shelf while giving the lower
+        // lid a soft natural pretarsal roll strictly within 2.0 mm of `eye_l.upper`).
+        let r_globe_shell = lm.eye_radius + if is_upper_k { 0.0049 * fs } else { 0.0031 * fs };
         let vt = sub(p_tars, eyec);
         let d_xy = (vt[0] * vt[0] + vt[1] * vt[1]).sqrt();
         if d_xy < r_globe_shell * 0.96 && canth_fade > 0.0 {
@@ -2415,10 +2429,15 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
             p_lid[0] += 0.0010 * fs;
             p_lid[2] += 0.0005 * fs;
         }
+        // Restrict mucosa pinkness strictly to the medial caruncle (`canthus_in`) and wet inner
+        // tarsal margin; keep `canthus_out` and lateral eyelid pure `skin_c` (zero reddish leak!).
+        let med_wet = 1.0 - smooth(0.05, 0.55, lat_out);
         let c_lid = if k == canthus_in {
-            lerp_c(skin_c, lip_c, 0.56)
+            lerp_c(skin_c, lip_c, 0.48)
+        } else if k == canthus_out {
+            skin_c
         } else {
-            lerp_c(skin_c, lip_c, 0.16)
+            lerp_c(skin_c, lip_c, (0.06 * med_wet) as f32)
         };
         eye_lid[k] = mesh.push_vert(QVert::with_uv(p_lid, c_lid, [0.0, 1.0, 0.0], lerp2(uv_orb, eye_uv_c, 0.62)));
         // Expand into the deep superior/inferior orbital dome (`+8.8 mm`) while keeping the
@@ -2527,7 +2546,8 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
             lerp(0.46, 0.60, t * t) + bow * 0.22
         };
         r1_xy[k] = [lerp(x_o, p0[0], f1), lerp(y_o, p0[1], f1)];
-        let f2 = 0.50 * f1;
+        // Gently thin vermilion width toward the mouth corner while keeping commissure edges isotropic.
+        let f2 = lerp(0.50, 0.48, t * t) * f1;
         r2_xy[k] = [lerp(x_o, p0[0], f2), lerp(y_o, p0[1], f2)];
     }
     // Two gentle tangential smoothing passes on `r1_xy` & `r2_xy` (`1..n_m-1`) turn the outer
@@ -2573,16 +2593,18 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let w_r2 = lerp3(w_open, w0, 0.28);
         let w_r1 = lerp3(w_open, w0, 0.62);
 
-        let tip_fade = (1.0 - t * t).max(0.0);
+        // Smooth vermilion-to-skin color transition tapering cleanly to skin tone at the corner
+        // (`t -> 1.0`) so the commissure forms a recessed crease with zero pink bleed on the cheek.
+        let corner_fade = (1.0 - pw(t, 2.4)).max(0.0);
         let c_r1 = if at_c {
-            lerp_c(skin_c, lip_c, 0.14)
+            skin_c
         } else if lower {
-            lerp_c(skin_c, lip_c, (0.62 * tip_fade) as f32)
+            lerp_c(skin_c, lip_c, (0.56 * corner_fade) as f32)
         } else {
-            lerp_c(skin_c, lip_c, (0.46 * tip_fade) as f32)
+            lerp_c(skin_c, lip_c, (0.42 * corner_fade) as f32)
         };
-        let c_r2 = lerp_c(skin_c, lip_c, ((if lower { 0.95 } else { 0.90 }) * (1.0 - 0.80 * t * t)) as f32);
-        let c_open = lerp_c(skin_c, lip_c, (1.0 - 0.80 * t * t) as f32);
+        let c_r2 = lerp_c(skin_c, lip_c, ((if lower { 0.94 } else { 0.88 }) * (1.0 - 0.92 * pw(t, 2.2))) as f32);
+        let c_open = lerp_c(skin_c, lip_c, (1.0 - 0.88 * pw(t, 2.2)) as f32);
 
         let fall = (1.0 - t * t).max(0.0).sqrt();
         let mut p_r1 = form.at_x(r1_xy[k][0].max(0.0), r1_xy[k][1]);
@@ -2594,6 +2616,16 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
             q[1] = open_xy[k][1];
             q
         };
+        // Subtle anatomical commissure recess/tuck at the mouth corner (`k = 7, 8, 9`) so the
+        // upper and lower vermilions fold cleanly into the modiolus pocket while keeping
+        // `head.mouth.corner_l` well within landmark tolerance (`<= 0.40 mm`).
+        let corner_tuck = pw(t, 3.0);
+        p_r2[2] -= 0.00045 * corner_tuck * fs;
+        if at_c {
+            p_open[2] -= 0.00030 * fs;
+        } else if side_i == m_corner - 1 {
+            p_open[2] -= 0.00018 * fs;
+        }
         let p_open_base_z = p_open[2];
         // Anatomical slight upper-over-lower labial overjet (+0.74 mm upper / -0.76 mm lower)
         // keeps the subdivided `m_open_up -> m_roll_up` ribbon strictly in front of (`+Z`) the

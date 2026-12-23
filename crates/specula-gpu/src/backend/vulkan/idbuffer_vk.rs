@@ -47,6 +47,7 @@ pub struct IdFrame {
     pub epoch: u32,
     pub res: IdRes,
     pub readback: VkBuffer,
+    pub depth_readback: VkBuffer,
     pub extent: VkExtent2D,
     pub seq_at: u32,
     pub cover: u32,
@@ -136,6 +137,35 @@ pub fn record(
                     &region,
                 )
             };
+            if f.depth_readback != VK_NULL_HANDLE {
+                let depth_region = VkBufferImageCopy {
+                    buffer_offset: 0,
+                    buffer_row_length: 0,
+                    buffer_image_height: 0,
+                    image_subresource: VkImageSubresourceLayers {
+                        aspect_mask: VK_IMAGE_ASPECT_DEPTH_BIT,
+                        mip_level: 0,
+                        base_array_layer: 0,
+                        layer_count: 1,
+                    },
+                    image_offset: VkOffset3D { x: 0, y: 0, z: 0 },
+                    image_extent: VkExtent3D { width: f.extent.width, height: f.extent.height, depth: 1 },
+                };
+                let depth_image = g.image(f.res.depth).image;
+                // SAFETY: recording; the graph moved `ids_depth` to TRANSFER_SRC_OPTIMAL with
+                // DEPTH_BIT aspect; the copy region lies inside the bucket-sized D32_SFLOAT depth
+                // image and `depth_readback` holds width × height × 4 bytes.
+                unsafe {
+                    (dev.fns.cmd_copy_image_to_buffer)(
+                        cmd,
+                        depth_image,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        f.depth_readback,
+                        1,
+                        &depth_region,
+                    )
+                };
+            }
             if f.stats != VK_NULL_HANDLE {
                 let atomics_to_copy = buffer_barrier(
                     f.stats,
@@ -615,6 +645,7 @@ pub struct IdResources {
     params_2d: Option<Grown>,
     scratch: Vec<u32>,
     readback: Option<Grown>,
+    depth_readback: Option<Grown>,
     stats: Option<Grown>,
     stats_host: Option<Grown>,
     seen: Option<Grown>,
@@ -638,6 +669,7 @@ struct Last {
     max_id: u32,
     blended_counted: bool,
     has_blended: Vec<bool>,
+    has_depth: bool,
     cleared: bool,
     cover: Option<(Vec<u32>, u32)>,
 }
@@ -724,6 +756,22 @@ impl IdResources {
         )?;
         let readback = readback.buffer.handle;
         graph.bind_buffer(res.readback, readback);
+        let depth_readback = match res.depth_readback {
+            Some(depth_res) => {
+                let db = Grown::ensure(
+                    &mut self.depth_readback,
+                    dev,
+                    pixels * BYTES_PER_PIXEL,
+                    VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                    Memory::Readback,
+                    "id depth readback",
+                )?;
+                let h = db.buffer.handle;
+                graph.bind_buffer(depth_res, h);
+                h
+            }
+            None => VK_NULL_HANDLE,
+        };
         let mut has_blended = vec![false; max_id as usize];
         for (d, &id) in draws.iter().zip(draw_ids) {
             if id != 0 && d.material.blended() {
@@ -832,6 +880,7 @@ impl IdResources {
             max_id,
             blended_counted: count_blended,
             has_blended,
+            has_depth: depth_readback != VK_NULL_HANDLE,
             cleared: seen_clear,
             cover: (cover != 0).then_some((last, self.epoch)),
         });
@@ -865,6 +914,7 @@ impl IdResources {
             epoch: self.epoch,
             res,
             readback,
+            depth_readback,
             extent,
             seq_at: total as u32,
             cover,
@@ -929,6 +979,52 @@ impl IdResources {
         unsafe { std::slice::from_raw_parts(buffer.mapped as *const u32, n) }
     }
 
+    fn depth_values(&self, extent: VkExtent2D) -> &[f32] {
+        let n = extent.width as usize * extent.height as usize;
+        let buffer = &self.depth_readback.as_ref().expect("a depth ID render made it").buffer;
+        // SAFETY: the depth readback is persistently mapped coherent memory of at least n f32s,
+        // 4-byte aligned, written by the finished render.
+        unsafe { std::slice::from_raw_parts(buffer.mapped as *const f32, n) }
+    }
+
+    pub fn ids_roi(&self, target: u32, x: u32, y: u32, width: u32, height: u32) -> Result<Vec<u32>, GpuError> {
+        let extent = self.check(target, "read_ids_roi")?.extent;
+        check_roi("read_ids_roi", extent, x, y, width, height)?;
+        if width == 0 || height == 0 {
+            return Ok(Vec::new());
+        }
+        let w = extent.width as usize;
+        let all = self.opaque_ids(extent);
+        let mut out = Vec::with_capacity(width as usize * height as usize);
+        for row_y in y..y + height {
+            let start = row_y as usize * w + x as usize;
+            out.extend_from_slice(&all[start..start + width as usize]);
+        }
+        Ok(out)
+    }
+
+    pub fn depth_rect(&self, target: u32, x: u32, y: u32, width: u32, height: u32) -> Result<Vec<f32>, GpuError> {
+        let last = self.check(target, "read_depth_rect")?;
+        if !last.has_depth {
+            return Err(GpuError::new(format!(
+                "read_depth_rect: target {target}'s last ID render had no depth copy (use render_with_ids_depth)"
+            )));
+        }
+        let extent = last.extent;
+        check_roi("read_depth_rect", extent, x, y, width, height)?;
+        if width == 0 || height == 0 {
+            return Ok(Vec::new());
+        }
+        let w = extent.width as usize;
+        let all = self.depth_values(extent);
+        let mut out = Vec::with_capacity(width as usize * height as usize);
+        for row_y in y..y + height {
+            let start = row_y as usize * w + x as usize;
+            out.extend_from_slice(&all[start..start + width as usize]);
+        }
+        Ok(out)
+    }
+
     pub fn image_rect(&self, target: u32, rect: [u32; 4]) -> Result<IdImage, GpuError> {
         let extent = self.check(target, "read_ids_rect")?.extent;
         let (w, h) = (extent.width, extent.height);
@@ -984,6 +1080,7 @@ impl IdResources {
             self.upload.take(),
             self.params_2d.take(),
             self.readback.take(),
+            self.depth_readback.take(),
             self.stats.take(),
             self.stats_host.take(),
             self.seen.take(),
@@ -1028,6 +1125,23 @@ impl IdResources {
         }
         Ok(readback && seen)
     }
+}
+
+fn check_roi(what: &str, extent: VkExtent2D, x: u32, y: u32, width: u32, height: u32) -> Result<(), GpuError> {
+    if x as u64 + width as u64 > extent.width as u64 || y as u64 + height as u64 > extent.height as u64 {
+        return Err(GpuError::rejected(
+            crate::ErrorReason::RegionOutside {
+                x,
+                y,
+                width,
+                height,
+                texture_width: extent.width,
+                texture_height: extent.height,
+            },
+            format!("{what}: region {width}x{height} at ({x}, {y}) leaves the {}x{} target", extent.width, extent.height),
+        ));
+    }
+    Ok(())
 }
 
 fn clamp_rect(r: [u32; 4], extent: VkExtent2D) -> Option<VkClearRect> {
@@ -1088,6 +1202,7 @@ mod tests {
             max_id: 0,
             blended_counted: true,
             has_blended: Vec::new(),
+            has_depth: false,
             cleared,
             cover: None,
         };

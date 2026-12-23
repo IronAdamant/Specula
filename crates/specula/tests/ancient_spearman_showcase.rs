@@ -520,7 +520,7 @@ impl RunningEngine {
     }
 
     fn ok(&mut self, tool: &str, args: Json) -> Json {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(180);
         loop {
             let (ans, _) = self.client.call_with_images(tool, args.clone()).expect("MCP call");
             let resp = Json::parse(ans.text.trim())

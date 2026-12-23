@@ -340,7 +340,7 @@ fn plain_error(text: &str) -> String {
 /// Provenance keys: who did, said or measured something. Concise shaping never drops them
 /// ([`keep`] keeps them wherever they appear), so an agent's claim never reads like an engine
 /// result in a concise answer (`docs/design/AUTHORITY.md`, "Provenance by type").
-pub const PROVENANCE: [&str; 10] = ["by", "source", "resolved_by", "engine", "submitted_by", "decided_by", "set_by", "flown_by", "reported_by", "authority"];
+pub const PROVENANCE: [&str; 11] = ["by", "source", "resolved_by", "engine", "submitted_by", "decided_by", "set_by", "flown_by", "reported_by", "authority", "by_authority"];
 
 /// Keeps only `keys` of an object (in its own order), and its [`PROVENANCE`] keys; anything else
 /// passes through.

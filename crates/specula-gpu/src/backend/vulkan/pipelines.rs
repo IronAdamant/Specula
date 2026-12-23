@@ -1061,7 +1061,6 @@ impl Pipelines {
         let layout = self.layout;
         let built = self.variants;
         let form_frame = features & FEAT_FORM != 0;
-        let form_aov = features & FEAT_FORM_AOV != 0;
         let features = features & !FEAT_FORM_AOV;
         let mut custom_opaque = [None; 4];
         let mut custom_blended_map = [None; 4];
@@ -1115,24 +1114,19 @@ impl Pipelines {
             let key = PipelineKey::Mesh { format: scene_format, blended: false, features, skinned: a, textured: b };
             let idx = a as usize | (b as usize) << 1;
             let mut pipe = get(have, key)?;
-            let form_pipe = pipe;
             if have {
                 if let Some(cp) = custom_opaque[idx] {
                     pipe = cp;
                 }
             }
             opaque[idx] = pipe;
-            hair[idx] = if form_frame && !form_aov {
-                form_pipe
-            } else {
-                get(
-                    have,
-                    PipelineKey::Hair { format: scene_format, blended: false, features: features & !FEAT_FORM, skinned: a, textured: b },
-                )?
-            };
+            hair[idx] = get(
+                have,
+                PipelineKey::Hair { format: scene_format, blended: false, features: features & !FEAT_FORM, skinned: a, textured: b },
+            )?;
             if b {
                 hair_blended[a as usize] = get(
-                    have && (!form_frame || form_aov),
+                    have,
                     PipelineKey::Hair { format: scene_format, blended: true, features: features & !FEAT_FORM, skinned: a, textured: true },
                 )?;
             }

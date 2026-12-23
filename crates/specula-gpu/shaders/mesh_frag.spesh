@@ -478,6 +478,15 @@ fn shade_lit() -> vec4 {
         if fm < 7.5 {
             return form_aov_unlit(fm, albedo, rough, cavity);
         }
+        if fm > 9.5 && fm < 10.5 {
+            return form_view(2.0, n_raw, v, v_world);
+        }
+        if fm > 10.5 && fm < 11.5 {
+            return form_view(1.0, n_raw, v, v_world);
+        }
+        if fm > 11.5 {
+            return form_orm(cavity, rough, metallic);
+        }
     }
     if dot(n, v) < 0.0 {
         n = -n;

@@ -1038,6 +1038,14 @@ pub fn access(tool: &str) -> Option<Access> {
         "ledger_pin" => Open("pins/unpins, tags, or annotates a Look Ledger entry with attribution; never mutates the simulation World or project files"),
         "ledger_mix" => World("project"),
         "ledger_purge" => Lead,
+        // Sight v4 deep inspection read-only tools.
+        "sight_probe" | "sight_measure" | "sight_clarify" => ReadOnly,
+        // Sight v4 deep inspection tools that write capture artifacts or ephemeral stream state.
+        "sight_seam_cone" => Open("renders a 9-view perspective seam cone sheet into captures; nothing shared in the world changes"),
+        "sight_contour" => Open("renders an organic or hard-surface contour fairness PNG into captures; nothing shared in the world changes"),
+        "sight_lod_diff" => Open("renders an LOD chain comparison sheet into captures; nothing shared in the world changes"),
+        "sight_aov" => Open("renders frozen-frame GPU AOV channels and writes a diagnostic contact sheet into captures; never mutates the simulation World"),
+        "sight_stream" => Open("manages ephemeral engine-owned multi-stream inspection snapshots, spatial pins, and verified verdicts; never mutates World or window_view"),
         _ => return None,
     })
 }

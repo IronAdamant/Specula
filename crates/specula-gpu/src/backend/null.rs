@@ -91,9 +91,11 @@ struct NullIdState {
     target: Option<u32>,
     extent: Extent2D,
     pixels: Vec<u32>,
+    depth: Vec<f32>,
     blended_disabled: bool,
     bucket: (u32, u32),
     has_ids: bool,
+    has_depth: bool,
 }
 
 struct NullMorphSource {
@@ -641,7 +643,7 @@ impl NullBackend {
         &mut self,
         target: TargetId,
         frame: &FrameDesc,
-        ids: Option<(&[u32], &[[u32; 4]])>,
+        ids: Option<crate::idbuffer::IdCapture<'_>>,
         wait: bool,
         copy: bool,
     ) -> Result<(), GpuError> {
@@ -689,9 +691,9 @@ impl NullBackend {
 
         let t = self.targets.get_mut(&target.0).expect("checked");
         let _res = declare_frame(&mut t.graph, &shape);
-        if ids.is_some() {
+        if let Some(cap) = ids {
             self.ids.bucket = crate::idbuffer::bucket_for(extent, self.ids.bucket);
-            crate::idbuffer::declare(&mut t.graph, extent, self.ids.bucket);
+            crate::idbuffer::declare(&mut t.graph, extent, self.ids.bucket, cap.depth);
         }
         t.graph.compile()?;
 
@@ -728,7 +730,8 @@ impl NullBackend {
         }
 
         // Record colour draws & synthetic ID buffer when requested.
-        if let Some((draw_ids, occluders)) = ids {
+        if let Some(cap) = ids {
+            let (draw_ids, occluders, want_depth) = (cap.ids, cap.occluders, cap.depth);
             self.colour_record.draws.clear();
             self.colour_record.draws_2d.clear();
             for batch in &self.scratch.plan.batches {
@@ -750,8 +753,14 @@ impl NullBackend {
             self.ids.target = Some(target.0);
             self.ids.extent = extent;
             self.ids.has_ids = true;
+            self.ids.has_depth = want_depth;
             self.ids.pixels.clear();
             self.ids.pixels.resize(pixel_count, 0);
+            if want_depth {
+                let clear_z = if frame.reverse_z { 0.0 } else { 1.0 };
+                self.ids.depth.clear();
+                self.ids.depth.resize(pixel_count, clear_z);
+            }
             let first_opaque_id = self
                 .scratch
                 .plan
@@ -767,12 +776,17 @@ impl NullBackend {
                     w > 0 && h > 0 && cx >= x && cx < x.saturating_add(w) && cy >= y && cy < y.saturating_add(h)
                 });
                 if !occluded {
-                    self.ids.pixels[(cy * extent.width + cx) as usize] = id;
+                    let idx = (cy * extent.width + cx) as usize;
+                    self.ids.pixels[idx] = id;
+                    if want_depth {
+                        self.ids.depth[idx] = 0.5;
+                    }
                 }
             }
         } else {
             self.ids.target = None;
             self.ids.has_ids = false;
+            self.ids.has_depth = false;
         }
 
         let frame_no = self.frame_no + 1;
@@ -1122,7 +1136,7 @@ impl RenderBackend for NullBackend {
         };
         declare_frame(&mut t.graph, &shape);
         if ids {
-            crate::idbuffer::declare(&mut t.graph, extent, crate::idbuffer::bucket_for(extent, self.ids.bucket));
+            crate::idbuffer::declare(&mut t.graph, extent, crate::idbuffer::bucket_for(extent, self.ids.bucket), false);
         }
         t.graph.compile()?;
         if let Some(compiled) = t.graph.compiled() {
@@ -1161,6 +1175,7 @@ impl RenderBackend for NullBackend {
         if self.ids.target == Some(target.0) {
             self.ids.target = None;
             self.ids.has_ids = false;
+            self.ids.has_depth = false;
         }
     }
 
@@ -1177,7 +1192,8 @@ impl RenderBackend for NullBackend {
         if let Some((ids, occluders)) = ids {
             check_ids(frame, ids, occluders)?;
         }
-        self.render_frame(target, frame, ids, false, true)
+        let cap = ids.map(|(ids, occluders)| crate::idbuffer::IdCapture { ids, occluders, depth: false });
+        self.render_frame(target, frame, cap, false, true)
     }
 
     fn render_async_timings(&mut self, target: TargetId, frame: &FrameDesc) -> Result<(), GpuError> {
@@ -1356,7 +1372,19 @@ impl RenderBackend for NullBackend {
         occluders: &[[u32; 4]],
     ) -> Result<(), GpuError> {
         check_ids(frame, ids, occluders)?;
-        self.render_frame(target, frame, Some((ids, occluders)), true, false)
+        let cap = crate::idbuffer::IdCapture { ids, occluders, depth: false };
+        self.render_frame(target, frame, Some(cap), true, false)
+    }
+
+    fn render_with_ids_depth(
+        &mut self,
+        target: TargetId,
+        frame: &FrameDesc,
+        ids: &[u32],
+    ) -> Result<(), GpuError> {
+        check_ids(frame, ids, &[])?;
+        let cap = crate::idbuffer::IdCapture { ids, occluders: &[], depth: true };
+        self.render_frame(target, frame, Some(cap), true, false)
     }
 
     fn read_ids(&mut self, target: TargetId) -> Result<IdImage, GpuError> {
@@ -1391,6 +1419,86 @@ impl RenderBackend for NullBackend {
             out.extend_from_slice(&full.ids[row + x0 as usize..row + x1 as usize]);
         }
         Ok(IdImage { width: rw, height: rh, ids: out })
+    }
+
+    fn read_ids_roi(
+        &self,
+        target: TargetId,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u32>, GpuError> {
+        self.targets
+            .get(&target.0)
+            .ok_or_else(|| GpuError::unknown(IdKind::Target, target.0, ""))?;
+        if self.pending.is_some() {
+            return Err(GpuError::new(
+                "read_ids_roi: an asynchronous render is still in flight (settle_offscreen first)",
+            ));
+        }
+        if self.ids.target != Some(target.0) || !self.ids.has_ids {
+            return Err(GpuError::new(format!(
+                "read_ids_roi: target {} was not the last ID render",
+                target.0
+            )));
+        }
+        let e = self.ids.extent;
+        if x as u64 + width as u64 > e.width as u64 || y as u64 + height as u64 > e.height as u64 {
+            return Err(GpuError::rejected(
+                ErrorReason::RegionOutside { x, y, width, height, texture_width: e.width, texture_height: e.height },
+                format!("read_ids_roi: region {width}x{height} at ({x}, {y}) leaves the {}x{} target", e.width, e.height),
+            ));
+        }
+        if width == 0 || height == 0 {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(width as usize * height as usize);
+        for row_y in y..y + height {
+            let start = row_y as usize * e.width as usize + x as usize;
+            out.extend_from_slice(&self.ids.pixels[start..start + width as usize]);
+        }
+        Ok(out)
+    }
+
+    fn read_depth_rect(
+        &self,
+        target: TargetId,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<f32>, GpuError> {
+        self.targets
+            .get(&target.0)
+            .ok_or_else(|| GpuError::unknown(IdKind::Target, target.0, ""))?;
+        if self.pending.is_some() {
+            return Err(GpuError::new(
+                "read_depth_rect: an asynchronous render is still in flight (settle_offscreen first)",
+            ));
+        }
+        if self.ids.target != Some(target.0) || !self.ids.has_depth {
+            return Err(GpuError::new(format!(
+                "read_depth_rect: target {}'s last ID render had no depth copy (use render_with_ids_depth)",
+                target.0
+            )));
+        }
+        let e = self.ids.extent;
+        if x as u64 + width as u64 > e.width as u64 || y as u64 + height as u64 > e.height as u64 {
+            return Err(GpuError::rejected(
+                ErrorReason::RegionOutside { x, y, width, height, texture_width: e.width, texture_height: e.height },
+                format!("read_depth_rect: region {width}x{height} at ({x}, {y}) leaves the {}x{} target", e.width, e.height),
+            ));
+        }
+        if width == 0 || height == 0 {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(width as usize * height as usize);
+        for row_y in y..y + height {
+            let start = row_y as usize * e.width as usize + x as usize;
+            out.extend_from_slice(&self.ids.depth[start..start + width as usize]);
+        }
+        Ok(out)
     }
 
     fn id_coverage(&self, target: TargetId, max_id: u32) -> Result<IdCounts, GpuError> {

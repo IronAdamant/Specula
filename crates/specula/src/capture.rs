@@ -943,7 +943,7 @@ impl Engine {
     /// on top and without the ID passes (the scene is the same, bit for bit): that case waits for
     /// the GPU here and comes back [`Submitted::Done`].
     pub(crate) fn render_view_submit(&mut self, camera: Camera, w: u32, h: u32, opts: &ViewOpts) -> Result<Submitted, String> {
-        let view_proj = camera.view_proj(w, h);
+        let view_proj = self.captures.view_proj_override.unwrap_or_else(|| camera.view_proj(w, h));
         let mut draws = Vec::new();
         let mut owners = Vec::new();
         let draw_zone = profile::zone("sight.draws");
@@ -951,7 +951,24 @@ impl Engine {
         // chooses its level (`models::Watched`), and the record's nodes part says it.
         let watched = opts.overlays.nodes.as_ref().and_then(|o| self.world.find_path(&o.entity).ok()).unwrap_or(0);
         self.models.watch_entity(watched);
-        let (stats, _) = self.build_draws(camera, h, opts.include_ui, opts.lod, false, opts.time_s, &mut draws, Some(&mut owners));
+        let lod_h = self.captures.lod_viewport_h.unwrap_or(h);
+        let (stats, _) = self.build_draws(camera, lod_h, opts.include_ui, opts.lod, false, opts.time_s, &mut draws, Some(&mut owners));
+        if self.captures.skip_alpha_draws {
+            let mut keep = 0usize;
+            for i in 0..draws.len() {
+                let is_alpha = draws[i].surface.textures.alpha_cutoff > 0.0
+                    || matches!(draws[i].material, specula_gpu::Material::Glass | specula_gpu::Material::Hair);
+                if !is_alpha {
+                    if keep != i {
+                        draws.swap(keep, i);
+                        if i < owners.len() { owners.swap(keep, i); }
+                    }
+                    keep += 1;
+                }
+            }
+            draws.truncate(keep);
+            owners.truncate(keep);
+        }
         self.models.unwatch();
         drop(draw_zone);
         self.lod_capture = stats;

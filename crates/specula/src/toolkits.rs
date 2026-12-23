@@ -205,7 +205,7 @@ pub const KITS: &[Kit] = &[
         name: "review_work",
         about: "check finished work that someone else made",
         tools: &["review_list", "review_decide", "critique_add", "sight_compare"],
-        more: &["review_screen", "critique_list", "critique_update", "merge_suggest", "studio_compare", "sight_frame"],
+        more: &["review_screen", "critique_list", "critique_update", "merge_suggest", "studio_compare", "sight_frame", "sight_probe", "sight_aov", "sight_clarify", "sight_seam_cone", "sight_contour", "sight_measure", "sight_lod_diff", "sight_stream"],
         steps: "review_list the queue; look with sight_compare (and the evidence the engine recorded with the submission); critique_add what is wrong, on the entity; review_decide (the reviewer's grant)",
         done: "review_list shows nothing you took still waiting: each has a decision, or a critique_add that says what to change",
     },

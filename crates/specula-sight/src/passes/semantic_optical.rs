@@ -180,12 +180,16 @@ impl SemanticOpticalReport {
 pub fn classify_semantic_submesh(submesh_name: &str, material_name: &str) -> SemanticClass {
     let sm = submesh_name.to_ascii_lowercase();
     let mat = material_name.to_ascii_lowercase();
+    if sm.contains("tongue") || sm.contains("gum") || sm.contains("gingiva")
+        || mat.contains("tongue") || mat.contains("gingiva")
+    {
+        return SemanticClass::MouthInterior;
+    }
     if sm.contains("teeth") || sm.contains("tooth") || mat.contains("teeth") || mat.contains("enamel")
     {
         return SemanticClass::Teeth;
     }
-    if sm.contains("tongue") || sm.contains("gum") || sm.contains("cavity") || sm.contains("oral")
-        || mat.contains("mouth") || mat.contains("oral")
+    if sm.contains("cavity") || sm.contains("oral") || mat.contains("mouth") || mat.contains("oral")
     {
         return SemanticClass::MouthInterior;
     }

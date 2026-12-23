@@ -102,11 +102,6 @@ fn hash_u(a: u32, b: u32) -> f32 {
     return f32(pcg(a + pcg(b)) >> 8u) / 16777216.0;
 }
 
-fn hair_form_linear(srgb_in: vec3) -> vec3 {
-    let srgb: vec3 = clamp(srgb_in, 0.0, 1.0);
-    return mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), srgb));
-}
-
 fn aces(x: vec3) -> vec3 {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
@@ -124,6 +119,8 @@ fn display(c_in: vec3) -> vec3 {
     }
     return max(c, vec3(0.0));
 }
+
+use form::*;
 
 fn env_radiance(dir: vec3) -> vec3 {
     let up: f32 = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
@@ -305,7 +302,8 @@ fn shade_hair() -> vec4 {
     let spec_scale: f32 = max(draw.params.w, 0.0);
 
     let nl: f32 = dot(v_normal, v_normal);
-    let mut n: vec3 = if nl > 1e-10 { v_normal * inversesqrt(nl) } else { vec3(0.0, 1.0, 0.0) };
+    let mut n_raw: vec3 = if nl > 1e-10 { v_normal * inversesqrt(nl) } else { vec3(0.0, 1.0, 0.0) };
+    let mut n: vec3 = n_raw;
     let v_raw: vec3 = camera_pos() - v_world;
     let vl: f32 = dot(v_raw, v_raw);
     let v: vec3 = if vl > 1e-10 { v_raw * inversesqrt(vl) } else { vec3(0.0, 0.0, 1.0) };
@@ -425,9 +423,15 @@ fn shade_hair() -> vec4 {
         }
     }
 
+    // Double-sided hair cards: orient both geometric and normal-mapped normals toward the
+    // viewer BEFORE form/AOV early-returns so Clay/GeoClay/Normals/GeoNormals never stain red.
+    if dot(n_raw, v) < 0.0 {
+        n_raw = -n_raw;
+    }
     if dot(n, v) < 0.0 {
         n = -n;
     }
+    let n_mapped: vec3 = n;
     rough = clamp(rough, 0.05, 0.95);
     // Longitudinal standard deviation β_R in radians: 5°..15° (Marschner Table 1).
     let beta_r: f32 = mix(0.087266, 0.261799, rough);
@@ -436,23 +440,57 @@ fn shade_hair() -> vec4 {
     let sigma_a: vec3 = SIGMA_EU * eumelanin + SIGMA_PHEO * pheomelanin;
     let albedo: vec3 = base_tint * exp(-sigma_a);
 
-    // Material AOV decomposition modes (`pc.frame.sky_params.z`: 5 Albedo, 6 Roughness, 7 CavityAo).
+    // Form & unlit material AOV modes (`pc.frame.sky_params.z`):
+    // 1..=4 (Clay, Normals, Curvature, Stripes), 5..=7 (Albedo, Roughness, CavityAo),
+    // 10..=12 (GeoNormals, GeoClay, Orm). Lit AOVs 8..=9 are handled after lighting below.
     let fm: f32 = pc.frame.sky_params.z;
-    if fm >= 4.5 && fm < 7.5 {
-        let mut aov_col: vec3 = vec3(0.0);
-        if fm < 5.5 {
-            aov_col = clamp(albedo, vec3(0.0), vec3(1.0));
-        } else if fm < 6.5 {
+    if fm > 0.5 {
+        if fm < 4.5 {
+            let fv: vec4 = form_view(fm, n_mapped, v, v_world);
+            if BLENDED {
+                return vec4(fv.rgb * out_a, out_a);
+            }
+            return fv;
+        }
+        if fm < 7.5 {
+            let mut aov_col: vec3 = vec3(0.0);
+            if fm < 5.5 {
+                aov_col = clamp(albedo, vec3(0.0), vec3(1.0));
+            } else if fm < 6.5 {
+                let aov_rough: f32 = clamp(mix(0.48, 0.74, clamp(rough, 0.0, 1.0)), 0.45, 0.78);
+                aov_col = form_linear(vec3(aov_rough));
+            } else {
+                let aov_ao: f32 = clamp(mix(0.55, 0.92, smoothstep(0.05, 0.85, strand_v_aov)) * card_ao, 0.25, 0.95);
+                aov_col = form_linear(vec3(aov_ao));
+            }
+            if BLENDED {
+                return vec4(aov_col * out_a, out_a);
+            }
+            return vec4(aov_col, 1.0);
+        }
+        if fm > 9.5 && fm < 10.5 {
+            let fv: vec4 = form_view(2.0, n_raw, v, v_world);
+            if BLENDED {
+                return vec4(fv.rgb * out_a, out_a);
+            }
+            return fv;
+        }
+        if fm > 10.5 && fm < 11.5 {
+            let fv: vec4 = form_view(1.0, n_raw, v, v_world);
+            if BLENDED {
+                return vec4(fv.rgb * out_a, out_a);
+            }
+            return fv;
+        }
+        if fm > 11.5 {
             let aov_rough: f32 = clamp(mix(0.48, 0.74, clamp(rough, 0.0, 1.0)), 0.45, 0.78);
-            aov_col = hair_form_linear(vec3(aov_rough));
-        } else {
-            let aov_ao: f32 = clamp(mix(0.36, 0.92, smoothstep(0.05, 0.85, strand_v_aov)) * card_ao, 0.15, 0.95);
-            aov_col = hair_form_linear(vec3(aov_ao));
+            let aov_ao: f32 = clamp(mix(0.55, 0.92, smoothstep(0.05, 0.85, strand_v_aov)) * card_ao, 0.25, 0.95);
+            let fv: vec4 = form_orm(aov_ao, aov_rough, 0.0);
+            if BLENDED {
+                return vec4(fv.rgb * out_a, out_a);
+            }
+            return fv;
         }
-        if BLENDED {
-            return vec4(aov_col * out_a, out_a);
-        }
-        return vec4(aov_col, 1.0);
     }
 
     let amb: vec3 = gi_ambient_draw(v_draw, v_world, n, v);
@@ -544,7 +582,7 @@ fn shade_hair() -> vec4 {
         );
     }
 
-    if fm >= 7.5 {
+    if fm >= 7.5 && fm < 9.5 {
         let aov: vec3 = if fm < 8.5 { diff_total } else { spec_total };
         if BLENDED {
             return vec4(display(aov) * out_a, out_a);

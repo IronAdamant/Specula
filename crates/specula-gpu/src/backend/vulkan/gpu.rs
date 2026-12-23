@@ -1562,7 +1562,7 @@ impl GpuInner {
         };
         declare_frame(t.graph.graph_mut(), &shape);
         if ids {
-            crate::idbuffer::declare(t.graph.graph_mut(), extent, crate::idbuffer::bucket_for(extent, self.ids.bucket));
+            crate::idbuffer::declare(t.graph.graph_mut(), extent, crate::idbuffer::bucket_for(extent, self.ids.bucket), false);
         }
         let images = t.graph.prewarm(&self.device, &mut self.descriptors, &mut self.pool, until)?;
         let id_buffers = {
@@ -1585,7 +1585,8 @@ impl GpuInner {
         if let Some((ids, occluders)) = ids {
             check_ids(frame, ids, occluders)?;
         }
-        self.render_frame(target, frame, ids, false, true)
+        let cap = ids.map(|(ids, occluders)| crate::idbuffer::IdCapture { ids, occluders, depth: false });
+        self.render_frame(target, frame, cap, false, true)
     }
 
     /// [`GpuInner::render_async`] with no ID buffer and **no copy of its image**: a render whose
@@ -1682,7 +1683,16 @@ impl GpuInner {
     /// (`Gpu::render_with_ids_occluded`); read it back with [`GpuInner::read_ids`].
     pub fn render_with_ids(&mut self, target: TargetId, frame: &FrameDesc, ids: &[u32], occluders: &[[u32; 4]]) -> Result<(), GpuError> {
         check_ids(frame, ids, occluders)?;
-        self.render_frame(target, frame, Some((ids, occluders)), true, false)
+        let cap = crate::idbuffer::IdCapture { ids, occluders, depth: false };
+        self.render_frame(target, frame, Some(cap), true, false)
+    }
+
+    /// `render_with_ids`, plus copying `ids_depth` (`D32_SFLOAT`) into a host-visible readback buffer
+    /// for bounded ROI depth queries ([`GpuInner::read_depth_rect`]).
+    pub fn render_with_ids_depth(&mut self, target: TargetId, frame: &FrameDesc, ids: &[u32]) -> Result<(), GpuError> {
+        check_ids(frame, ids, &[])?;
+        let cap = crate::idbuffer::IdCapture { ids, occluders: &[], depth: true };
+        self.render_frame(target, frame, Some(cap), true, false)
     }
 
     /// [`GpuInner::read_ids`] inside `rect` (`[x0, y0, x1, y1)`, clipped) only.
@@ -1690,6 +1700,25 @@ impl GpuInner {
         self.settle_offscreen(true)?;
         self.targets.get(&target.0).ok_or_else(|| GpuError::unknown(crate::IdKind::Target, target.0, ""))?;
         self.ids.image_rect(target.0, rect)
+    }
+
+    /// Bounded `[x..x+width, y..y+height)` slice of opaque draw IDs from the target's last settled ID render.
+    pub fn read_ids_roi(&self, target: TargetId, x: u32, y: u32, width: u32, height: u32) -> Result<Vec<u32>, GpuError> {
+        self.targets.get(&target.0).ok_or_else(|| GpuError::unknown(crate::IdKind::Target, target.0, ""))?;
+        if self.pending.is_some() {
+            return Err(GpuError::new("read_ids_roi: an asynchronous render is still in flight (settle_offscreen first)"));
+        }
+        self.ids.ids_roi(target.0, x, y, width, height)
+    }
+
+    /// Bounded `[x..x+width, y..y+height)` slice of `D32_SFLOAT` depth values from the target's last
+    /// [`GpuInner::render_with_ids_depth`] render.
+    pub fn read_depth_rect(&self, target: TargetId, x: u32, y: u32, width: u32, height: u32) -> Result<Vec<f32>, GpuError> {
+        self.targets.get(&target.0).ok_or_else(|| GpuError::unknown(crate::IdKind::Target, target.0, ""))?;
+        if self.pending.is_some() {
+            return Err(GpuError::new("read_depth_rect: an asynchronous render is still in flight (settle_offscreen first)"));
+        }
+        self.ids.depth_rect(target.0, x, y, width, height)
     }
 
     /// The opaque id image of the target's last render (`render_with_ids`).
@@ -1735,7 +1764,7 @@ impl GpuInner {
 
     /// `copy`: an asynchronous render (`!wait`) copies its image into the readback buffer in its
     /// own submission (a synchronous one never does: `read_rgba8` copies when asked).
-    fn render_frame(&mut self, target: TargetId, frame: &FrameDesc, ids: Option<(&[u32], &[[u32; 4]])>, wait: bool, copy: bool) -> Result<(), GpuError> {
+    fn render_frame(&mut self, target: TargetId, frame: &FrameDesc, ids: Option<crate::idbuffer::IdCapture<'_>>, wait: bool, copy: bool) -> Result<(), GpuError> {
         let copy = copy && !wait;
         // One offscreen render at a time: they share the ID buffers, the frame upload buffer and
         // the timer.
@@ -1804,9 +1833,9 @@ impl GpuInner {
         };
         let res = declare_frame(t.graph.graph_mut(), &shape);
         // Sight's ID passes come after the frame's own, so the image is the same with or without.
-        let id_res = ids.map(|_| {
+        let id_res = ids.map(|cap| {
             self.ids.bucket = crate::idbuffer::bucket_for(extent, self.ids.bucket);
-            crate::idbuffer::declare(t.graph.graph_mut(), extent, self.ids.bucket)
+            crate::idbuffer::declare(t.graph.graph_mut(), extent, self.ids.bucket, cap.depth)
         });
         {
             let _z = specula_core::profile::zone("gpu.prepare_graph");
@@ -1814,11 +1843,11 @@ impl GpuInner {
         }
         t.graph.bind_image(res.out, t.color.handle, t.color.view);
         let id_frame = match (ids, id_res) {
-            (Some((ids, occluders)), Some(id_res)) => {
+            (Some(cap), Some(id_res)) => {
                 let _z = specula_core::profile::zone("gpu.ids_frame");
                 let plans = (&self.scratch.plan, &self.scratch.two_d);
-                self.ids.set_occluders(occluders, vk_extent_of(extent));
-                Some(self.ids.frame(&self.device, &mut self.pipelines, plans, frame, ids, id_res, target.0, vk_extent_of(extent), &mut t.graph)?)
+                self.ids.set_occluders(cap.occluders, vk_extent_of(extent));
+                Some(self.ids.frame(&self.device, &mut self.pipelines, plans, frame, cap.ids, id_res, target.0, vk_extent_of(extent), &mut t.graph)?)
             }
             _ => None,
         };

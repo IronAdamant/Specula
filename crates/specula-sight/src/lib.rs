@@ -17,12 +17,17 @@ use specula_asset_ir::{AssetIR, CodecError, CodecRegistry};
 use specula_core::Json;
 use specula_gltf::{GlbCodec, GltfCodec};
 use specula_interchange::register_interchange_codecs;
+use specula_model::math3;
 
 pub use geom::{parse_live_pose_snapshot, skin_positions_live, JointOverride, LivePoseEntity, PoseSpec};
 pub use passes::aov_audit::{
     audit_aov_channels, compose_aov_sheet, AovAuditReport, AovChannelSet,
 };
 pub use passes::camera_framing::{frame_target_camera, ray_bundle_occlusion, FramedCamera};
+pub use passes::contour_mode::{
+    audit_contour_mode, audit_organic_alpha_canvas, render_organic_contour_canvas,
+    run_contour_mode, ContourMode, ContourModeReport,
+};
 pub use passes::contour_sight::{evaluate_contours, ContourReport};
 pub use passes::craft_v3_beard::{audit_beard_continuity_v3, BeardContinuityV3Report};
 pub use passes::craft_v3_expr::{audit_expression_v3, ExpressionV3Input, ExpressionV3Report};
@@ -55,6 +60,7 @@ pub use passes::frequency_audit::{
 pub use passes::hand_audit::{
     audit_hand_grip, CylinderHandle, DigitFlexionMetrics, HandAuditReport,
 };
+pub use passes::lod_diff::{audit_lod_chain, LodDiffReport, LodLevelReport};
 pub use passes::loop_overlay::{render_loop_overlay, LoopOverlayOptions, LoopOverlaySummary};
 pub use passes::macro_audit::{
     audit_eye_macro, audit_hairline_brow_macro, audit_hand_knuckle_macro, audit_mouth_teeth_macro,
@@ -79,6 +85,10 @@ pub use passes::retopo_diff::{
     diff_retopo_surface, PoleZoneFinding, RegionSurfaceDelta, RetopoDiffReport,
 };
 pub use passes::seam_audit::{audit_character_seams, audit_part_pair, SeamPairReport};
+pub use passes::seam_cone::{
+    audit_seam_cone, render_seam_cone_sheet, SeamConeOptions, SeamConeReport, SeamConeViewReport,
+    SeamExpectation, SEAM_CONE_ANGLES,
+};
 pub use passes::semantic_optical::{
     audit_live_scene_semantic_optical, audit_semantic_optical, classify_semantic_submesh,
     SemanticClass, SemanticOpticalReport, SubmeshOpticalStats,
@@ -134,10 +144,16 @@ pub enum PassKind {
     SocketSweep,
     DistanceStrip,
     DiagnosticBoard,
+    CurvatureZebra,
+    LoopOverlay,
+    RetopoDiff,
+    SeamAudit,
+    LodDiff,
+    ContourMode,
 }
 
 impl PassKind {
-    pub const ALL: [PassKind; 10] = [
+    pub const ALL: [PassKind; 16] = [
         PassKind::Turnaround,
         PassKind::RegionId,
         PassKind::PoseStrain,
@@ -148,6 +164,12 @@ impl PassKind {
         PassKind::SocketSweep,
         PassKind::DistanceStrip,
         PassKind::DiagnosticBoard,
+        PassKind::CurvatureZebra,
+        PassKind::LoopOverlay,
+        PassKind::RetopoDiff,
+        PassKind::SeamAudit,
+        PassKind::LodDiff,
+        PassKind::ContourMode,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -162,6 +184,12 @@ impl PassKind {
             PassKind::SocketSweep => "socket_sweep",
             PassKind::DistanceStrip => "distance_strip",
             PassKind::DiagnosticBoard => "diagnostic_board",
+            PassKind::CurvatureZebra => "curvature_zebra",
+            PassKind::LoopOverlay => "loop_overlay",
+            PassKind::RetopoDiff => "retopo_diff",
+            PassKind::SeamAudit => "seam_audit",
+            PassKind::LodDiff => "lod_diff",
+            PassKind::ContourMode => "contour_mode",
         }
     }
 
@@ -177,13 +205,20 @@ impl PassKind {
             "socket_sweep" => Some(PassKind::SocketSweep),
             "distance_strip" => Some(PassKind::DistanceStrip),
             "diagnostic_board" => Some(PassKind::DiagnosticBoard),
+            "curvature_zebra" => Some(PassKind::CurvatureZebra),
+            "loop_overlay" => Some(PassKind::LoopOverlay),
+            "retopo_diff" => Some(PassKind::RetopoDiff),
+            "seam_audit" => Some(PassKind::SeamAudit),
+            "lod_diff" => Some(PassKind::LodDiff),
+            "contour_mode" => Some(PassKind::ContourMode),
             _ => None,
         }
     }
 }
 
-/// Runs any [`PassKind`] on `asset` at `size` (optional comparison `target` for `SilhouetteDiff`
-/// / `DiagnosticBoard` and optional `pose` for `PoseStrain` / `DiagnosticBoard`).
+/// Runs any [`PassKind`] on `asset` at `size` (optional comparison `target` for `SilhouetteDiff`,
+/// `DiagnosticBoard`, `RetopoDiff`, and `LodDiff`; optional `pose` for `PoseStrain`,
+/// `DiagnosticBoard`, and `LoopOverlay`).
 pub fn run_pass(
     kind: PassKind,
     asset: &AssetIR,
@@ -204,7 +239,91 @@ pub fn run_pass(
         PassKind::SocketSweep => passes::socket_sweep::run(asset, size),
         PassKind::DistanceStrip => passes::distance_strip::run(asset, size),
         PassKind::DiagnosticBoard => passes::diagnostic_board::run(asset, target, pose, size),
+        PassKind::CurvatureZebra => passes::curvature_sight::run(asset, size),
+        PassKind::LoopOverlay => run_loop_overlay_pass(asset, pose, size),
+        PassKind::RetopoDiff => run_retopo_diff_pass(asset, target, size),
+        PassKind::SeamAudit => passes::seam_audit::run(asset, size),
+        PassKind::LodDiff => passes::lod_diff::run(asset, target, size),
+        PassKind::ContourMode => passes::contour_mode::run_default(asset, size),
     }
+}
+
+fn run_loop_overlay_pass(asset: &AssetIR, pose: Option<&PoseSpec>, size: u32) -> SightPassOutput {
+    let sz = size.clamp(128, 2048);
+    let posed = pose.map(|p| geom::skin_positions(asset, p));
+    let pos = posed.as_deref().unwrap_or(&asset.geometry.positions);
+    let (_, _, center, radius) = geom::bounds_of_positions(pos);
+    let cam = Camera::from_orbit(center, radius, 25.0, 14.0, 35.0);
+    let opts = LoopOverlayOptions {
+        width: sz,
+        height: sz,
+        camera: cam,
+        highlight_tris: Vec::new(),
+        title: format!("LOOP OVERLAY: {}", asset.id),
+        hide_hair_cards: false,
+    };
+    let (canvas, summary) = render_loop_overlay(asset, pos, &opts);
+    SightPassOutput::from_canvas("loop_overlay", &canvas, summary.to_json())
+}
+
+fn run_retopo_diff_pass(asset: &AssetIR, target: Option<&AssetIR>, size: u32) -> SightPassOutput {
+    let sz = size.clamp(128, 2048);
+    let ref_asset = target.unwrap_or(asset);
+    let (pa, pb) = (&ref_asset.geometry.positions, &asset.geometry.positions);
+    let report = diff_retopo_surface(ref_asset, pa, asset, pb);
+
+    let mut combined = Vec::with_capacity(pa.len() + pb.len());
+    combined.extend_from_slice(pa);
+    combined.extend_from_slice(pb);
+    let (_, _, center, radius) = geom::bounds_of_positions(&combined);
+    let cam = Camera::from_orbit(center, radius, 30.0, 16.0, 35.0);
+    let light = math3::normalize([0.38, 0.72, 0.58]);
+    let pw = (sz / 2).max(64);
+    let header_h = 22u32;
+
+    let mut left = Canvas::new(pw, pw, [16, 18, 24, 255]);
+    for t in ref_asset.geometry.indices.as_chunks::<3>().0 {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if a < pa.len() && b < pa.len() && c < pa.len() {
+            left.draw_triangle_lit(&cam, [pa[a], pa[b], pa[c]], [192, 188, 182, 255], light);
+        }
+    }
+    left.draw_label_badge(4, 4, "REF CLAY", [240, 245, 252, 255], [10, 12, 18, 215]);
+
+    let mut right = Canvas::new(pw, pw, [16, 18, 24, 255]);
+    let atris = ref_asset.geometry.indices.as_chunks::<3>().0;
+    let stride = (atris.len() / 256).max(1);
+    let mut vcols = vec![raster::heatmap_bgr(0.0); pb.len()];
+    for (vi, &p) in pb.iter().enumerate() {
+        let mut best_d2 = f32::INFINITY;
+        for &t in atris.iter().step_by(stride) {
+            let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+            if a < pa.len() && b < pa.len() && c < pa.len() {
+                best_d2 = best_d2.min(geom::point_triangle_distance_sq(p, pa[a], pa[b], pa[c]));
+            }
+        }
+        let mm = if best_d2.is_finite() { best_d2.sqrt() * 1000.0 } else { 0.0 };
+        vcols[vi] = raster::heatmap_bgr((mm / 5.0).clamp(0.0, 1.0));
+    }
+    for t in asset.geometry.indices.as_chunks::<3>().0 {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if a < pb.len() && b < pb.len() && c < pb.len() {
+            right.draw_triangle_heatmap_lit(&cam, [pb[a], pb[b], pb[c]], [vcols[a], vcols[b], vcols[c]], light);
+        }
+    }
+    right.draw_label_badge(4, 4, "DELTA (0-5MM)", [240, 245, 252, 255], [10, 12, 18, 215]);
+
+    let out_w = pw.saturating_mul(2);
+    let out_h = header_h.saturating_add(pw);
+    let mut board = Canvas::new(out_w, out_h, [12, 14, 20, 255]);
+    board.blit(0, header_h, &left);
+    board.blit(pw, header_h, &right);
+    board.draw_line_2d(0, header_h as i32 - 1, out_w as i32 - 1, header_h as i32 - 1, [72, 82, 102, 255]);
+    board.draw_line_2d(pw as i32, header_h as i32, pw as i32, out_h as i32 - 1, [72, 82, 102, 255]);
+    board.draw_text(6, 7, "RETOPO DIFF", [240, 245, 252, 255], 1);
+    let stats = format!("RMS:{:.2}mm MAX:{:.2}mm", report.rms_surface_delta_mm, report.hausdorff_max_mm);
+    board.draw_text((out_w as i32 - (stats.chars().count() as i32) * 6 - 6).max(6), 7, &stats, [130, 224, 245, 255], 1);
+    SightPassOutput::from_canvas("retopo_diff", &board, report.to_json())
 }
 
 /// Builds a unified [`CodecRegistry`] pre-registered with `glb`, `gltf`, `obj`, `stl`, and `stl_ascii`.

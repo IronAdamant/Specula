@@ -134,7 +134,7 @@ impl FacialGpuSource {
         for part in &self.parts { gpu.retire_morph_source(part.morph_src); }
     }
 
-    fn eval_weights(&self, au: &AuState, grip_lr: [f32; 2], jaw_override_deg: Option<f32>) -> Vec<f32> {
+    pub(crate) fn eval_weights(&self, au: &AuState, grip_lr: [f32; 2], jaw_override_deg: Option<f32>) -> Vec<f32> {
         if self.bindings.is_empty() { return Vec::new(); }
         let thumb_lr = [thumb_oppose_from_grip(grip_lr[0]), thumb_oppose_from_grip(grip_lr[1])];
         let mut bw = solve_blendshape_weights(au, grip_lr, thumb_lr);

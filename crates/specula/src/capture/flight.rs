@@ -122,10 +122,16 @@ pub struct CaptureQueue {
     end_pass: bool,
     /// The form view the view being submitted is drawn as, with its curvature scale (`sight_frame
     /// form`): set for that one render, as the GI view is.
-    pub(super) form: Option<(specula_gpu::FormView, f32)>,
+    pub(crate) form: Option<(specula_gpu::FormView, f32)>,
     /// The light the view being submitted is drawn without (`perf_light`): set for that one
     /// render, as the form view is.
     pub(crate) light: Option<crate::light_tools::Without>,
+    /// Optional off-axis sub-frustum `view_proj` override for cropped ROI passes (`sight_clarify`).
+    pub(crate) view_proj_override: Option<Mat4>,
+    /// Optional viewport height override for LOD selection in cropped ROI passes (`sight_clarify`).
+    pub(crate) lod_viewport_h: Option<u32>,
+    /// When true, omits alpha-masked / glass / hair draws for `sight_clarify`'s `clay_no_alpha` pass.
+    pub(crate) skip_alpha_draws: bool,
     /// A step job's view in flight (`timeline_preview`'s tiles), with the job's own slot: submitted
     /// in one step and landed in a later one, so the GPU's work never holds the engine thread.
     /// Landed like the flight before any other offscreen render ([`Engine::land_capture_flight`]),

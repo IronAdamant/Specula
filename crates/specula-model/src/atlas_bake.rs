@@ -659,7 +659,7 @@ mod tests {
         use specula_corpus::{Body, Sex};
 
         // 1. Eye atlas: superior upper-lid AO drop >= 0.30 in ORM.R, glossy cornea (~0.04),
-        //    crisp dark limbal ring, plus caruncle (v=0.89) and wet tear-line meniscus (v=0.97).
+        //    crisp dark limbal ring, plus caruncle (v=0.89) and soft wet tear-line meniscus (v=0.97, ~0.24).
         let eye = bake_eye_atlas([0.30, 0.20, 0.13, 1.0], [0.93, 0.91, 0.88, 1.0], 0.44, 256, 7).expect("eye");
         let s = eye.size as usize;
         let sample_mr = |u: f32, v: f32| -> [u8; 4] {
@@ -674,7 +674,7 @@ mod tests {
         assert!(ao_drop >= 0.30, "upper_lid_eyeball_ao_drop {ao_drop:.3} < 0.30 (sup={sup_ao:.3} inf={inf_ao:.3})");
         assert!(eye.metallic_roughness.chunks(4).all(|p| p[2] == 0), "eye is dielectric everywhere");
         let meniscus_mr = sample_mr(0.50, 0.97);
-        assert!((8..=13).contains(&meniscus_mr[1]), "wet tear meniscus roughness {} not ~0.04", meniscus_mr[1] as f32 / 255.0);
+        assert!((56..=66).contains(&meniscus_mr[1]), "wet tear meniscus roughness {} not ~0.24", meniscus_mr[1] as f32 / 255.0);
         let caruncle_mr = sample_mr(0.50, 0.89);
         assert!((24..=38).contains(&caruncle_mr[1]), "caruncle roughness {} not moist", caruncle_mr[1] as f32 / 255.0);
 

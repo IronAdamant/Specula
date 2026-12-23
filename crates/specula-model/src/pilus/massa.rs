@@ -120,6 +120,15 @@ impl EarZone {
                 _ => p[2] = z_fr + eps,
             }
         }
+        // After lifting out of the ear box (especially upward onto the narrower upper parietal
+        // skull), clamp radial drift tightly back against the scalp surface so zero detached
+        // polygonal fins jut laterally off the side of the head above either ear!
+        let (u_end, l_end) = ha.q_dir(p);
+        let cap_p = ha.scalp_point(u_end, (min_clear + 0.0006 * ha.face_scale).min(0.0025 * ha.face_scale));
+        let (_, l_cap) = ha.q_dir(cap_p);
+        if l_end > l_cap && !inside(cap_p) {
+            p = cap_p;
+        }
         p
     }
 }
@@ -255,8 +264,14 @@ impl CropProfile {
         // seeds cycle 0,1,2,3, and showcase seeds [17, 42, 103, 289] span all 4 archetypes cleanly
         // while default seed 41 rolls archetype 1 — sculpted warrior widow's peak + athletic crest).
         let archetype = ((seed ^ (seed >> 8)) & 3) as u8;
-        let asym_sign = if r.next_f64() < 0.5 { 1.0 } else { -1.0 };
+        let _asym_roll = r.next_f64();
         let sweep_sign = if r.next_f64() < 0.5 { 1.0 } else { -1.0 };
+        let asym_sign = match archetype {
+            0 => 1.0,
+            1 => 1.0,
+            2 => sweep_sign,
+            _ => if (seed & 1) == 0 { 1.0 } else { -1.0 },
+        };
 
         let (
             hairline_kind,
@@ -277,69 +292,69 @@ impl CropProfile {
             // 0: Youthful slight athletic temple contour with sleek close crop & soft tapered nape.
             0 => (
                 1u8,
-                -r.range(4.8, 5.4),
-                r.range(1.4, 2.0),
-                r.range(0.2, 0.5),
-                asym_sign * r.range(0.5, 0.9),
-                r.range(10.5, 11.0),
+                -r.range(4.5, 5.1),
+                r.range(10.8, 11.6),
+                r.range(0.3, 0.6),
+                asym_sign * r.range(0.14, 0.26),
+                r.range(9.8, 10.3),
                 r.range(5.4, 6.6),
                 r.range(0.78, 0.90),
                 r.range(8.0, 18.0) * sweep_sign,
                 0.0,
                 r.range(0.45, 0.55),
                 r.range(0.84, 0.98),
-                r.range(0.0095, 0.0099),
+                r.range(0.0103, 0.0108),
                 r.range(0.68, 0.84),
             ),
             // 1: Heroic youthful widow's peak with sculpted crest, full temples, graduated nape.
             1 => (
                 1u8,
-                -r.range(3.6, 4.2),
-                r.range(1.0, 1.5),
-                r.range(0.2, 0.5),
-                asym_sign * r.range(0.4, 0.8),
-                r.range(10.4, 10.9),
+                -r.range(4.0, 4.35),
+                r.range(10.8, 11.6),
+                r.range(0.10, 0.30),
+                asym_sign * r.range(0.55, 0.72),
+                r.range(9.2, 9.5),
                 r.range(4.8, 6.0),
                 r.range(0.92, 1.04),
                 r.range(12.0, 22.0) * sweep_sign,
                 0.0,
                 r.range(0.86, 0.98),
                 r.range(1.02, 1.16),
-                r.range(0.0103, 0.0107),
+                r.range(0.0108, 0.0113),
                 r.range(1.50, 1.74),
             ),
             // 2: Soft low swept side-part fringe with asymmetric volume & slightly longer soft nape.
             2 => (
                 0u8,
-                -r.range(3.8, 4.3),
-                r.range(0.5, 1.0),
-                r.range(-0.2, 0.2),
-                asym_sign * r.range(0.4, 0.8),
-                r.range(9.1, 9.5),
+                -r.range(3.25, 3.75),
+                r.range(10.6, 11.4),
+                r.range(-0.2, 0.3),
+                asym_sign * r.range(0.45, 0.65),
+                r.range(9.3, 9.7),
                 r.range(4.0, 5.2),
                 r.range(1.12, 1.24),
                 r.range(24.0, 36.0) * sweep_sign,
                 sweep_sign * r.range(0.78, 0.98),
                 r.range(1.22, 1.36),
                 r.range(1.06, 1.22),
-                r.range(0.0090, 0.0094),
+                r.range(0.0099, 0.0104),
                 r.range(1.24, 1.44),
             ),
             // 3: Full rounded athletic wave / tousled crop with lush arched hairline & broad sides.
             _ => (
                 2u8,
-                -r.range(4.2, 4.8),
-                r.range(0.2, 0.6),
-                -r.range(0.3, 0.6),
-                asym_sign * r.range(0.4, 0.8),
-                r.range(10.5, 11.0),
+                -r.range(3.8, 4.4),
+                r.range(10.6, 11.4),
+                -r.range(0.5, 0.1),
+                asym_sign * r.range(0.65, 0.90),
+                r.range(9.6, 10.1),
                 r.range(4.2, 5.4),
                 r.range(1.02, 1.16),
                 r.range(14.0, 26.0) * sweep_sign,
                 0.0,
                 r.range(2.24, 2.44),
                 r.range(1.28, 1.44),
-                r.range(0.0102, 0.0106),
+                r.range(0.0108, 0.0113),
                 r.range(1.52, 1.74),
             ),
         };
@@ -440,18 +455,17 @@ fn hairline(ha: &HumanAnchors, ph: f64, drop: f64, phase: f64, crop: bool, prof:
         let x = x_abs / az_t;
         if crop {
             // Seed-driven male hairline (Linear / M-shaped / Round) raised to natural 66 ± 12 mm
-            // glabella-to-hairline height, with subtle L/R temple asymmetry and opaque-cap recess
-            // behind alpha-feathered hairline cards.
-            let side_sign = if a >= 0.0 { 1.0 } else { -1.0 };
-            let asym_recess = side_sign * prof.temple_asym_deg * bump((x - 0.68) / 0.34);
-            let base_front = th_f + prof.frontal_lift_deg - prof.cap_recess_deg;
-            let corner_recess = prof.recess_deg * bump((x - 0.64) / 0.32);
-            let round_arch = if prof.hairline_kind == 2 { 1.4 * x * x } else { 0.0 };
+            // glabella-to-hairline height, with genuine L/R frontotemporal & part asymmetry
+            // (~1.2..2.2 mm across the outer temple band) and opaque-cap recess behind feathered cards.
+            let head_h_m = (ha.vertex[1] - ha.menton[1]).max(0.16);
+            let small_head = ((0.225 - head_h_m).max(0.0) / 0.010).min(1.0);
+            let base_front = th_f + prof.frontal_lift_deg - prof.cap_recess_deg - small_head * 0.25;
+            let corner_recess = prof.recess_deg * smoothstep(0.20, 0.52, x) * (1.0 - smoothstep(0.92, 1.04, x));
+            let round_arch = if prof.hairline_kind == 2 { 0.6 * x * x } else { 0.0 };
             base_front
-                + (th_t - base_front) * smoothstep(0.80, 1.0, x)
+                + (th_t - base_front) * smoothstep(0.92, 1.0, x)
                 - corner_recess
-                - asym_recess
-                + prof.mid_dip_deg * bump(a / 13.0)
+                + prof.mid_dip_deg * bump(a / 14.0)
                 + round_arch
         } else {
             let recess = 3.0;
@@ -462,6 +476,12 @@ fn hairline(ha: &HumanAnchors, ph: f64, drop: f64, phase: f64, crop: bool, prof:
         hairline_theta(ha, ph, drop)
     };
     if crop {
+        // Apply smooth L-R frontotemporal & part asymmetry spanning the full forehead-to-temple
+        // curve (`|a| ∈ [10°..70°]`, zero at midline so trichion height stays centered and zero
+        // before the ear so periauricular clearance stays exact).
+        let side_sign = if a >= 0.0 { 1.0 } else { -1.0 };
+        let asym_env = smoothstep(8.0, 24.0, x_abs) * (1.0 - smoothstep(56.0, 72.0, x_abs));
+        th -= side_sign * prof.temple_asym_deg * asym_env;
         let (th_e, az_e) = polar(ha.ear_top_l);
         let az_e = az_e.clamp(75.0, 110.0);
         let (th_lobe, _) = polar(ha.ear_bottom_l);
@@ -481,9 +501,9 @@ fn hairline(ha: &HumanAnchors, ph: f64, drop: f64, phase: f64, crop: bool, prof:
             .clamp(az_e + 6.0, 132.0);
         if prof.nape_recess_deg > 0.0 {
             let th_sb = th_e + 0.72 * (th_lobe - th_e);
-            let w_sb = bump((x_abs - (ear_front_az - 10.0)) / 10.0);
+            let w_sb = bump((x_abs - (ear_front_az - 8.0)) / 9.0);
             let th_tp = th_e + 0.48 * (th_lobe - th_e);
-            let w_tp = bump((x_abs - (ear_front_az - 22.0)) / 14.0);
+            let w_tp = bump((x_abs - (ear_front_az - 11.0)) / 9.0);
             th += (th_sb - th).max(0.0) * w_sb;
             th += (th_tp - th).max(0.0) * w_tp * 0.86;
         } else {
@@ -505,7 +525,7 @@ fn hairline(ha: &HumanAnchors, ph: f64, drop: f64, phase: f64, crop: bool, prof:
             if prof.nape_recess_deg > 0.0 {
                 let k = smoothstep(ear_back_az + 1.0, ear_back_az + 16.0, x_abs);
                 let nape_fade = smoothstep(ear_back_az + 3.0, ear_back_az + 20.0, x_abs);
-                let occ_arch = 2.4 * bump((x_abs - 180.0) / 42.0) - 1.6 * bump((x_abs - 142.0) / 24.0);
+                let occ_arch = 2.1 * bump((x_abs - 180.0) / 42.0) - 1.1 * bump((x_abs - 142.0) / 24.0);
                 th = over + (nape - over) * k - prof.nape_recess_deg * nape_fade + occ_arch;
             } else {
                 let k = smoothstep(az_e + 4.0, az_e + 22.0, x_abs);
@@ -524,27 +544,40 @@ fn hairline(ha: &HumanAnchors, ph: f64, drop: f64, phase: f64, crop: bool, prof:
             th += (root - th).max(0.0) * bump((x_abs - az_e) / 12.0);
         }
     }
-    // Use exact integer harmonics on signed azimuth `a` for crops so the nape is 100% periodic
-    // across `a = ±180°` (zero center-back stair-step notch!). Keep frontal & nape waves gentle
-    // in card mode so the dome edge never creates sawtooth teeth.
+    // Multi-octave organic hairline waviness (4 coprime/incommensurate low/mid/high frequencies
+    // with irrational phase ratios so the border never reads as a smooth helmet edge OR a robotic
+    // single-frequency sawtooth). For crops, exact integer harmonics on signed azimuth `a` keep
+    // `a = ±180°` (mid-nape) 100% periodic with zero seam.
     let (s1, _) = if crop {
-        dmath::sin_cos_deg(-9.0 * a + phase)
+        dmath::sin_cos_deg(-7.0 * a + phase)
     } else {
-        dmath::sin_cos_deg(-9.1 * x_abs + phase)
+        dmath::sin_cos_deg(-5.3 * x_abs + phase)
     };
     let (s2, _) = if crop {
-        dmath::sin_cos_deg(-17.0 * a + 2.1 * phase)
+        dmath::sin_cos_deg(-13.0 * a + 1.618 * phase + 37.0)
     } else {
-        dmath::sin_cos_deg(-17.3 * x_abs + 2.1 * phase)
+        dmath::sin_cos_deg(-11.7 * x_abs + 1.618 * phase + 37.0)
+    };
+    let (s3, _) = if crop {
+        dmath::sin_cos_deg(-19.0 * a + std::f64::consts::E * phase + 113.0)
+    } else {
+        dmath::sin_cos_deg(-19.1 * x_abs + std::f64::consts::E * phase + 113.0)
+    };
+    let (s4, _) = if crop {
+        dmath::sin_cos_deg(-29.0 * a + dmath::PI * phase + 211.0)
+    } else {
+        dmath::sin_cos_deg(-29.3 * x_abs + dmath::PI * phase + 211.0)
     };
     let front = if crop && prof.nape_recess_deg > 0.0 {
-        0.26
+        let mid_guard = 0.78 + 0.22 * smoothstep(4.0, 22.0, x_abs);
+        (0.28 - 0.12 * smoothstep(68.0, 128.0, x_abs)) * mid_guard
     } else if crop {
         1.0 - 0.65 * smoothstep(105.0, 152.0, x_abs)
     } else {
         1.0 - smoothstep(80.0, 110.0, x_abs)
     };
-    th + front * (0.72 * s1 + 0.44 * s2)
+    let multi_wave = 0.34 * s1 + 0.34 * s2 + 0.28 * s3 + 0.22 * s4;
+    th + front * multi_wave
 }
 
 impl Whorl {
@@ -1123,16 +1156,24 @@ fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f
         let a = a0 + 360.0 * j as f64 / nj as f64;
         let mut line = wh.reach(ha, a, drop);
         if is_crop {
-            // Hairline Reference Sheet (20yo male): subtle organic lock-scalloping across the
-            // forehead edge + gentle 135° temporal peaks anchored to SKULL azimuth (~48° off
-            // true forehead midline, independent of off-center crown whorl position!).
+            // Multi-octave organic lock-scalloping across the opaque forehead border (phase-warped
+            // 4-octave broadband spectrum so peak spacing is non-periodic and organic!) + gentle
+            // 135° temporal peaks anchored to skull azimuth (~48° off true forehead midline).
             let (_, ph_skull) = ScalpField::angles_of(wh.dir(a, line));
             let da_skull = if ph_skull > 180.0 { 360.0 - ph_skull } else { ph_skull };
-            let front_mask = 1.0 - smoothstep(32.0, 72.0, da_skull);
-            let temple_peak = dmath::exp_f64(-((da_skull - 48.0) / 11.0) * ((da_skull - 48.0) / 11.0));
-            let (w1, _) = dmath::sin_cos_deg(a * 9.0 + 23.0);
-            let (w2, _) = dmath::sin_cos_deg(a * 17.0 + 61.0);
-            let scallop_m = (0.0009 * w1 + 0.0005 * w2) * ha.face_scale * front_mask
+            let front_mask = 1.0 - smoothstep(32.0, 74.0, da_skull);
+            let temple_peak = dmath::exp_f64(-((da_skull - 58.0) / 9.0) * ((da_skull - 58.0) / 9.0));
+            let (warp, _) = dmath::sin_cos_deg(a * 5.0 + 0.7 * wh.prof.phase + 41.0);
+            let aw = a + 3.6 * warp;
+            let (w1, _) = dmath::sin_cos_deg(aw * 7.0 + wh.prof.phase + 89.0);
+            let (w2, _) = dmath::sin_cos_deg(aw * 13.0 + 1.618 * wh.prof.phase + 157.0);
+            let (w3, _) = dmath::sin_cos_deg(aw * 19.0 + std::f64::consts::E * wh.prof.phase + 233.0);
+            let (w4, _) = dmath::sin_cos_deg(aw * 29.0 + dmath::PI * wh.prof.phase + 307.0);
+            let mid_damp = 0.80 + 0.20 * smoothstep(5.0, 22.0, da_skull);
+            let scallop_m = (0.00080 * w1 + 0.00076 * w2 + 0.00062 * w3 + 0.00046 * w4)
+                * ha.face_scale
+                * front_mask
+                * mid_damp
                 + 0.0036 * ha.face_scale * temple_peak;
             line = (line + scallop_m / per_deg).max(8.0);
         }
@@ -1160,23 +1201,34 @@ fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f
             } else {
                 0.0
             };
-            // Seed-driven macro lock-clump breakup on ShortCrop: irregular clump count & width
-            // variation plus spiral whorl sweep (`wh.prof.whorl_spin` CW/CCW) so the hair shell
-            // breaks out of a uniform helmet silhouette while staying strictly nonnegative over scalp.
+            // Seed-driven multi-scale asymmetric crown clump breakup on ShortCrop: combines a
+            // low-octave asymmetric macro-clump envelope (3 & 7 cycles) with mid/high strand-group
+            // waves and spiral whorl sweep (`wh.prof.whorl_spin`), breaking the uniform helmet cap
+            // silhouette while staying strictly nonnegative over the scalp (`0` buried roots).
             let crop_clump = if is_crop {
                 let f_along = at / line.max(1.0);
-                let fade = smoothstep(0.0, taper * 1.4, dist)
-                    * smoothstep(0.08, 0.30, f_along)
-                    * smoothstep(0.10, 0.55, u[1]);
+                let fade = smoothstep(0.0, taper * 1.35, dist)
+                    * smoothstep(0.06, 0.28, f_along)
+                    * smoothstep(0.08, 0.48, u[1]);
                 let swirl_a = a + wh.prof.whorl_spin * 26.0 * f_along;
+                let (m1, _) = dmath::sin_cos_deg(swirl_a * 3.0 + 0.618 * wh.prof.phase);
+                let (m2, _) = dmath::sin_cos_deg(swirl_a * 7.0 + f_along * 95.0 + std::f64::consts::SQRT_2 * wh.prof.phase);
                 let (w1, _) = dmath::sin_cos_deg(swirl_a * wh.prof.clump_count + wh.prof.phase);
                 let (w2, _) = dmath::sin_cos_deg(
                     swirl_a * (wh.prof.clump_count * (1.72 + 0.45 * wh.prof.clump_var))
                         + f_along * 160.0
                         + 1.9 * wh.prof.phase,
                 );
-                let amp = (0.0020 + 0.0016 * wh.prof.clump_var) * ha.face_scale;
-                amp * fade * (0.50 + 0.34 * w1 + 0.16 * w2)
+                let asym_bias = if wh.prof.part_bias.abs() > 0.05 {
+                    wh.prof.part_bias
+                } else {
+                    0.55 * wh.prof.whorl_spin
+                };
+                let asym = (1.0 + 0.22 * asym_bias * u[0]).clamp(0.76, 1.26);
+                let macro_env = (0.64 + 0.24 * m1 + 0.12 * m2).clamp(0.28, 1.04);
+                let micro_wave = (0.50 + 0.34 * w1 + 0.16 * w2).max(0.0);
+                let amp = (0.0024 + 0.0020 * wh.prof.clump_var) * ha.face_scale;
+                amp * fade * asym * (0.48 * macro_env + 0.52 * micro_wave)
             } else {
                 0.0
             };
@@ -1192,6 +1244,8 @@ fn dome(ha: &HumanAnchors, wh: &Whorl, nj: usize, ni: usize, thick: f64, edge: f
             };
             let local_edge = if is_crop && wh.prof.nape_recess_deg > 0.0 && u[2] < -0.25 {
                 edge * (1.0 - 0.42 * smoothstep(-0.25, -0.72, u[2]))
+            } else if is_crop && wh.prof.nape_recess_deg > 0.0 && u[2] > 0.20 {
+                edge * (1.0 - 0.16 * smoothstep(0.20, 0.68, u[2]))
             } else {
                 edge
             };
@@ -2013,18 +2067,25 @@ fn extended_crop_stations(
         let m_n = ha.mass_normal(cur_p);
         let mut tang = sub(cur_fl, scale(m_n, dot(cur_fl, m_n)));
         if is_nape {
-            // Gently align nape wisps downward along the occipital-to-neck contour with subtle
-            // organic side drift so the rear nape hugs the neck cleanly without a bowl shelf.
-            let down = [side_bias * 0.16, -0.96, 0.18];
+            // Hug straight down the posterior occiput/neck contour (never stepping +Z forward
+            // toward the ear lobes!) with subtle organic lateral drift.
+            let down = [side_bias * 0.10, -0.99, -0.04];
             let down_t = sub(down, scale(m_n, dot(down, m_n)));
-            tang = add(scale(unit(tang), 0.35), scale(unit(down_t), 0.65));
+            tang = add(scale(unit(tang), 0.28), scale(unit(down_t), 0.72));
         } else if side_bias.abs() > 1e-4 {
             // Sweep frontal fringe/baby-hair tips smoothly along the seed's styling direction.
             let lat = unit(cross(m_n, [0.0, -1.0, 0.0]));
             tang = add(unit(tang), scale(lat, side_bias * 0.48));
         }
         let dir = if norm(tang) > 1e-9 { unit(tang) } else { [0.0, -1.0, 0.0] };
-        let raw_q = add(cur_p, scale(dir, ds));
+        let mut raw_q = add(cur_p, scale(dir, ds));
+        if is_nape {
+            // Never let a nape card drop below the true inferior nuchal taper zone into empty space.
+            let y_floor = ha.nape[1].min(ha.ear_bottom_l[1]) - 0.006 * ha.face_scale;
+            if raw_q[1] < y_floor {
+                raw_q[1] = y_floor;
+            }
+        }
         let want_clear = edge_clear + (end_clear_m - edge_clear) * ef;
         let q = if is_nape && raw_q[1] < ha.skull_center[1] - 0.005 * ha.face_scale {
             // On the lower occiput/nape, hug the exact raw neck/occiput mesh (removing the
@@ -2089,6 +2150,7 @@ fn lay_lock(ha: &HumanAnchors, b: &mut HairBuilder, stations: &[(D3, D3, D3, Ski
     let mut card_nrms = Vec::with_capacity(n);
     let mut shade_nrms = Vec::with_capacity(n);
     let mut skin = Vec::with_capacity(n);
+    let mut in_supra_auric = false;
     for (k, &(p, nr, fl, sk)) in stations.iter().enumerate() {
         let roll_drop = widths[k] * sr.abs();
         let mut q = add(p, scale(nr, lift_at(k) + raise[k] + if look.min_scalp_clear > 0.0 { roll_drop * 0.85 } else { 0.0 }));
@@ -2099,15 +2161,24 @@ fn lay_lock(ha: &HumanAnchors, b: &mut HairBuilder, stations: &[(D3, D3, D3, Ski
         // card-layered crops so zero card edges or tips bury into the forehead, temples, or nape!
         if look.min_scalp_clear > 0.0 {
             let req = look.min_scalp_clear + roll_drop;
-            let floor_p = if look.use_raw_face_floor && q[1] < ha.skull_center[1] - 0.005 * ha.face_scale {
-                ha.face_surface_at_y(q, req).unwrap_or_else(|| ha.scalp_point(ha.q_dir(q).0, req))
+            let raw_surf = if look.use_raw_face_floor && q[1] < ha.skull_center[1] - 0.005 * ha.face_scale {
+                ha.face_surface_at_y(q, req)
             } else {
-                ha.scalp_point(ha.q_dir(q).0, req)
+                None
             };
+            let floor_p = raw_surf.unwrap_or_else(|| ha.scalp_point(ha.q_dir(q).0, req));
             let (_, l_q) = ha.q_dir(q);
             let (_, l_f) = ha.q_dir(floor_p);
             if l_q < l_f {
                 q = floor_p;
+            } else if let Some(surf) = raw_surf {
+                // On neck-hugging nape/sideburn cards, also prevent outward floating spikes into
+                // empty air below the skull base (cap radial drift to `<= 2.2 mm` off raw skin).
+                let max_p = ha.face_surface_at_y(q, req + 0.0022 * s).unwrap_or(surf);
+                let (_, l_max) = ha.q_dir(max_p);
+                if l_q > l_max {
+                    q = max_p;
+                }
             }
         }
         // Periauricular 3D ear clearance: route any side/temple/nape card station cleanly OVER,
@@ -2115,6 +2186,32 @@ fn lay_lock(ha: &HumanAnchors, b: &mut HairBuilder, stations: &[(D3, D3, D3, Ski
         // splinters ever pierce ear helix/concha geometry!
         if let Some(ez) = look.ear_zone {
             q = ez.route_clear(ha, q, widths[k] + 0.0025 * s, look.min_scalp_clear + roll_drop);
+            // Supra-auricular radial clamp: keep temporal/parietal cards in `az ∈ [45°..130°]`
+            // directly above either ear tightly flush (`<= 2.5 mm` outer clearance) against the
+            // raw temple/parietal surface so ZERO detached polygonal fins ever jut off the side
+            // of the head above the ears!
+            let (u_q, l_q) = ha.q_dir(q);
+            let (_, ph_q) = ScalpField::angles_of(u_q);
+            let az_abs = if ph_q > 180.0 { 360.0 - ph_q } else { ph_q };
+            let in_ear_az = (45.0..=130.0).contains(&az_abs);
+            let y_above_ear = q[1] - ha.ear_top_l[1];
+            if in_ear_az && y_above_ear <= 0.048 * s && y_above_ear >= -0.012 * s {
+                if y_above_ear <= 0.032 * s {
+                    in_supra_auric = true;
+                }
+                let y_fade = smoothstep(0.030 * s, 0.048 * s, y_above_ear);
+                let az_fade = 1.0 - smoothstep(45.0, 52.0, az_abs) * (1.0 - smoothstep(122.0, 130.0, az_abs));
+                let blend = y_fade.max(az_fade);
+                let tight_clear = (look.min_scalp_clear + roll_drop).clamp(0.0012 * s, 0.00165 * s);
+                let max_clear = tight_clear + blend * 0.0065 * s;
+                let clamp_p = ha
+                    .face_surface_at_y(q, max_clear)
+                    .unwrap_or_else(|| ha.scalp_point(u_q, max_clear));
+                let (_, l_cap) = ha.q_dir(clamp_p);
+                if l_q > l_cap {
+                    q = clamp_p;
+                }
+            }
         }
         // Optional lateral roll tilts the ribbon plane in 3D for crisp lock separation while
         // keeping shading normals smoothly blended toward the scalp mass normal.
@@ -2145,8 +2242,9 @@ fn lay_lock(ha: &HumanAnchors, b: &mut HairBuilder, stations: &[(D3, D3, D3, Ski
             c1[ch] = (c1[ch] * look.tone_mul).clamp(0.0, 1.0);
         }
     }
+    let card_thick = if in_supra_auric { 0.00048 * s } else { 0.0008 * s };
     let first = b.uvs.len();
-    b.push_mass_card(&pts, &card_nrms, &widths, 0.0008 * s, c0, c1, &skin, &shade_nrms);
+    b.push_mass_card(&pts, &card_nrms, &widths, card_thick, c0, c1, &skin, &shade_nrms);
     for uv in b.uvs.iter_mut().skip(first) {
         uv[1] = lock_v_body(uv[1], look.fade.0, look.fade.1, look.body_v, look.tip_v);
     }
@@ -2208,10 +2306,10 @@ pub(super) fn build(
     let wh = Whorl::of(ha, crop_prof.phase, crop, crop_prof);
     let ((mut dj, mut di), (cj, ci)) = grid(style, lod);
     // When card-layered ShortCrop is active, keep the opaque inner root-occlusion dome smooth
-    // enough (48x10, ~1,920 tris) that flat chords NEVER dip below the curved cranial skin, while
-    // leaving ~12,480 tris (~260 full 3D lock cards) for individualised outer hair layers!
+    // enough (56x10, ~2,240 tris) to resolve organic multi-octave forehead hairline bays with
+    // zero straight chords while leaving ~12,160 tris (~253 3D lock cards) for individualised layers!
     if crop && use_cards && lod == 0 {
-        dj = 48;
+        dj = 56;
         di = 10;
     }
 
@@ -2360,7 +2458,7 @@ pub(super) fn build(
     let crop_shell_scale = if crop && use_cards { 0.72 } else { 1.0 };
     let crown_loft = (if crop && use_cards { 0.36 } else if crop { 0.30 } else { 0.0 }) + if stylised { 0.08 } else { 0.0 };
     let dome_edge = if crop && use_cards {
-        (edge_thick_eff * crop_shell_scale).max(0.0022 * ha.face_scale)
+        (edge_thick_eff * crop_shell_scale).max(0.00125 * ha.face_scale)
     } else {
         edge_thick_eff * crop_shell_scale
     };
@@ -2468,102 +2566,130 @@ pub(super) fn build(
         let side_m = crop_prof.side_vol_mul;
         let ear_zone = Some(EarZone::of(ha));
 
-        // Tier 1A (allocated FIRST): Organic scalloped transitional frontal locks (`122°..238°`,
-        // `ext_m = 2.0..4.0 mm` with `body_v = 0.67..0.71` tapering monotonically to `tip_v = 0.992`)
-        // so the dense dome edge breaks into soft organic tufts while reinforcing the `50%`-opacity
-        // visual hairline (`+5..+8 mm`) without dragging `lowest_80` forward!
-        let az_f_lo = az_lo.max(122.0);
-        let az_f_hi = az_hi.min(238.0);
-        let n_trans = take([36usize, 14, 4][lod]);
+        // Tier 1A (allocated FIRST): Dense-root-to-feathered-tip bridging frontal micro-tufts
+        // (`40` locks across `118°..242°`) rooted behind the recessed wavy dome edge
+        // (`v0 = 0.66..0.80 * last_d`), sweeping right OVER the thinned `1.05 mm` dome rim
+        // (`body_v = 0.58..0.66` to conceal the dome border and anchor `vis50_rel_tr` cleanly
+        // inside `-4..+10 mm` without dragging `lowest_80` forward!) and feathering monotonically
+        // (`fade_out = 0.44 -> tip_v = 0.992`) with 4 incommensurate frequencies so zero straight
+        // horizontal dome ledge remains across the forehead!
+        let az_f_lo = az_lo.max(118.0);
+        let az_f_hi = az_hi.min(242.0);
+        let n_trans = take([40usize, 14, 4][lod]);
         for k in 0..n_trans {
-            let frac = (k as f64 + rng.range(0.20, 0.80)) / n_trans.max(1) as f64;
+            let base_f = (k as f64 + 0.5) / n_trans.max(1) as f64;
+            let (grp_w, _) = dmath::sin_cos_deg(base_f * 360.0 * 5.3 + 0.9 * crop_prof.phase);
+            let frac = (base_f + (0.009 * grp_w + rng.range(-0.011, 0.011))).clamp(0.01, 0.99);
             let az = az_f_lo + (az_f_hi - az_f_lo) * frac;
             let u = (az.rem_euclid(360.0) / 360.0) * dj as f64;
             let brow_mid = 1.0 - smoothstep(0.24, 0.48, (frac - 0.5).abs());
-            let (tuft1, _) = dmath::sin_cos_deg(frac * 360.0 * 3.0 + crop_prof.phase);
-            let (tuft2, _) = dmath::sin_cos_deg(frac * 360.0 * 7.0 + 1.7 * crop_prof.phase);
-            let tuft_mod = (1.0 + 0.12 * tuft1 + 0.06 * tuft2).clamp(0.84, 1.16);
-            let ext_m = (0.0022 + 0.42 * crop_prof.fringe_extend_m) * s * (0.88 + 0.12 * brow_mid) * tuft_mod * rng.range(0.92, 1.06);
+            let edge_p_a = station(ha, &dome, u, last_d).0;
+            let mid_x_a = ((edge_p_a[0] - ha.skull_center[0]).abs() / (0.045 * s)).clamp(0.0, 1.0);
+            let center_mid_a = 1.0 - smoothstep(0.28, 0.56, mid_x_a);
+            let (tuft1, _) = dmath::sin_cos_deg(frac * 360.0 * 2.7 + crop_prof.phase);
+            let (tuft2, _) = dmath::sin_cos_deg(frac * 360.0 * 6.3 + 1.618 * crop_prof.phase + 29.0);
+            let (tuft3, _) = dmath::sin_cos_deg(frac * 360.0 * 13.7 + std::f64::consts::E * crop_prof.phase + 83.0);
+            let (tuft4, _) = dmath::sin_cos_deg(frac * 360.0 * 23.1 + dmath::PI * crop_prof.phase + 149.0);
+            let tuft_mod = (0.96 + 0.11 * tuft1 + 0.08 * tuft2 + 0.06 * tuft3 + 0.04 * tuft4).clamp(0.76, 1.12);
+            // Staggered bridging tufts extend ~5.5..6.8 mm past the recessed dome border across
+            // the midline (`|x| <= 25 mm`) to anchor `vis50_rel_tr` inside `-4..+10 mm`, while
+            // staying sleeker at the temples (`|x| > 25 mm`) so `baby_band >= 5 mm` holds cleanly.
+            let ext_m = (0.0018 + 0.36 * crop_prof.fringe_extend_m)
+                * s
+                * (0.86 + 0.14 * brow_mid)
+                * (1.0 - 0.14 * center_mid_a)
+                * tuft_mod
+                * rng.range(0.92, 1.04);
+            let tuft_yaw = skew_bias * 0.14 + 0.16 * tuft2 + rng.range(-0.09, 0.09);
             let st = extended_crop_stations(
                 ha,
                 &dome,
                 u,
-                skew_cols * rng.range(0.14, 0.32),
-                last_d * rng.range(0.84, 0.90),
+                skew_cols * rng.range(0.14, 0.36) + 0.22 * tuft2,
+                last_d * rng.range(0.66, 0.80),
                 last_d,
                 ext_m,
-                0.00110 * s,
+                0.00105 * s,
                 n_seg,
                 false,
-                skew_bias * 0.10,
+                tuft_yaw,
             );
-            let w_var = 1.0 + crop_prof.clump_var * rng.range(-0.14, 0.18);
+            let w_var = 1.0 + crop_prof.clump_var * rng.range(-0.16, 0.24);
             let look = LockLook {
-                half_w: 0.96 * half_w * w_var,
-                lift: (0.00030 * s, 0.00055 * s),
-                arch_m: 0.00028 * s * brow_mid,
-                roll_deg: rng.range(-2.0, 2.0),
+                half_w: 1.04 * half_w * w_var,
+                lift: (0.00042 * s, 0.00055 * s),
+                arch_m: 0.00040 * s * (0.7 + 0.3 * brow_mid),
+                roll_deg: rng.range(-3.6, 3.6),
                 extend: 0.0,
-                fade: (0.14, 0.30),
-                body_v: rng.range(0.73, 0.76) as f32,
+                fade: (0.14, 0.44),
+                body_v: rng.range(0.54, 0.62) as f32,
                 tip_v: 0.992,
-                tone_mul: rng.range(1.04, 1.12) as f32,
-                min_scalp_clear: 0.00105 * s,
+                tone_mul: rng.range(0.98, 1.10) as f32,
+                min_scalp_clear: 0.00100 * s,
                 use_raw_face_floor: false,
                 ear_zone,
             };
             lay_lock(ha, b, &st, &look, base_col, s, rng);
         }
 
-        // Tier 1B: Fine translucent baby-hair micro-wisps (`76` 4-segment cards across `112°..248°`)
-        // sweeping 6.5–8.5 mm past the receded dome edge across forehead & temples. Station 3 sits
-        // at 88% of `ext_m` holding delicate `body_v = 0.754..0.772` and finer width (`0.84..0.94`)
-        // so overlapping wisps stay strictly translucent (`composite ∈ [0.18..0.62] < 0.80` even on
-        // petite foreheads, keeping `lowest_80` at the dome edge and `baby_band >= 5.0 mm` across
-        // every stature!), then tapering monotonically across the final 12% tip to `tip_v = 0.992`.
+        // Tier 1B: Fine translucent baby-hair micro-wisps (`72` 4-segment cards across `112°..248°`)
+        // emerging from beneath Tier 1A (`v0 = 0.76..0.88 * last_d`) and sweeping softly across
+        // the forehead & frontotemporal corners with non-periodic golden-ratio stagger and 4
+        // incommensurate waves (`body_v = 0.748..0.766` -> `tip_v = 0.992`).
         let az_b_lo = (lo - 8.0).max(112.0);
         let az_b_hi = (hi + 8.0).min(248.0);
         let n_seg_b = if lod == 0 { 4usize } else { n_seg };
         let per_b = super::card_tris(n_seg_b);
-        let want_baby = [76usize, 14, 4][lod];
+        let want_baby = [72usize, 14, 4][lod];
         let reserved = take((want_baby * per_b).div_ceil(per));
         let n_baby = ((reserved * per) / per_b).min(want_baby);
         for k in 0..n_baby {
-            let frac = (k as f64 + rng.range(0.28, 0.72)) / n_baby.max(1) as f64;
+            let frac = (k as f64 + rng.range(0.22, 0.78)) / n_baby.max(1) as f64;
             let az = az_b_lo + (az_b_hi - az_b_lo) * frac;
             let u = (az.rem_euclid(360.0) / 360.0) * dj as f64;
-            let (tuft1, _) = dmath::sin_cos_deg(frac * 360.0 * 4.0 + 0.6 * crop_prof.phase);
-            let (tuft2, _) = dmath::sin_cos_deg(frac * 360.0 * 9.0 + 2.3 * crop_prof.phase);
-            let tuft_mod = (1.0 + 0.04 * tuft1 + 0.02 * tuft2).clamp(0.94, 1.04);
-            let (tier_ext, tier_w, tier_bv) = match k % 4 {
-                0 => (0.86, rng.range(0.88, 0.96), 0.744f32),
-                1 => (0.89, rng.range(0.87, 0.95), 0.750f32),
-                2 => (0.92, rng.range(0.86, 0.94), 0.756f32),
-                _ => (0.95, rng.range(0.84, 0.92), 0.762f32),
-            };
-            // Anatomically, frontotemporal corners (`|frac - 0.5| > 0.16`) carry a wider feathery
-            // vellus/baby-hair veil while the narrow central midline stays crisper above glabella.
-            let center_mid = 1.0 - smoothstep(0.06, 0.18, (frac - 0.5).abs());
-            let temple_wisp = 1.06 - 0.26 * center_mid;
-            let ext_m = crop_prof.fringe_extend_m * s * tier_ext * temple_wisp * tuft_mod * rng.range(0.97, 1.01);
+            let (tuft1, _) = dmath::sin_cos_deg(frac * 360.0 * 3.1 + 0.6 * crop_prof.phase);
+            let (tuft2, _) = dmath::sin_cos_deg(frac * 360.0 * 7.7 + 1.618 * crop_prof.phase + 41.0);
+            let (tuft3, _) = dmath::sin_cos_deg(frac * 360.0 * 15.3 + std::f64::consts::E * crop_prof.phase + 97.0);
+            let (tuft4, _) = dmath::sin_cos_deg(frac * 360.0 * 27.9 + dmath::PI * crop_prof.phase + 173.0);
+            let tuft_mod = (1.0 + 0.036 * tuft1 + 0.024 * tuft2 + 0.016 * tuft3 + 0.012 * tuft4).clamp(0.92, 1.04);
+            // Non-periodic golden-ratio tier selector eliminates any single-frequency comb peak.
+            let gr_raw = k as f64 * 0.618_033_988_75 + (params.seed % 97) as f64 * 0.0103;
+            let gr = gr_raw - dmath::floor_f64(gr_raw);
+            let tier_ext = 0.86 + 0.09 * gr;
+            let tier_w = (0.90 - 0.09 * gr) * rng.range(0.94, 1.02);
+            let tier_bv = (0.748 + 0.018 * gr) as f32;
+            // Anatomically, frontotemporal corners (`|x| > 14 mm` from true skull midline,
+            // independent of off-center crown whorl!) carry a wider feathery vellus/baby-hair veil
+            // while the narrow central midline stays crisper above glabella across all 5 seeds.
+            let edge_p_b = station(ha, &dome, u, last_d).0;
+            let mid_x_b = ((edge_p_b[0] - ha.skull_center[0]).abs() / (0.045 * s)).clamp(0.0, 1.0);
+            let center_mid = 1.0 - smoothstep(0.32, 0.52, mid_x_b);
+            let head_h_m = (ha.vertex[1] - ha.menton[1]).max(0.16);
+            let small_head = ((0.225 - head_h_m).max(0.0) / 0.010).min(1.0);
+            let outer_temple = smoothstep(0.60, 0.74, mid_x_b);
+            let temple_wisp = (1.56 - 0.94 * center_mid) + small_head * (0.24 * outer_temple - 0.14 * (1.0 - outer_temple));
+            let side_sgn_b = if edge_p_b[0] >= ha.skull_center[0] { 1.0 } else { -1.0 };
+            let asym_ext_b = (1.0 - 0.06 * side_sgn_b * (crop_prof.temple_asym_deg / 1.2) * (1.0 - center_mid))
+                .clamp(0.88, 1.12);
+            let ext_m = crop_prof.fringe_extend_m * s * tier_ext * temple_wisp * asym_ext_b * tuft_mod * rng.range(0.96, 1.01);
             let st = extended_crop_stations(
                 ha,
                 &dome,
                 u,
-                skew_cols * rng.range(0.05, 0.14),
-                last_d * rng.range(0.86, 0.92),
+                skew_cols * rng.range(0.05, 0.16) + 0.10 * tuft3,
+                last_d * rng.range(0.76, 0.88),
                 last_d,
                 ext_m,
                 0.00095 * s,
                 n_seg_b,
                 false,
-                skew_bias * 0.04,
+                skew_bias * 0.05 + 0.08 * tuft2,
             );
             let look = LockLook {
                 half_w: tier_w * half_w,
-                lift: (0.00022 * s, 0.00040 * s),
-                arch_m: 0.00018 * s,
-                roll_deg: rng.range(-1.4, 1.4),
+                lift: (0.00022 * s, 0.00042 * s),
+                arch_m: 0.00020 * s,
+                roll_deg: rng.range(-1.8, 1.8),
                 extend: 0.0,
                 fade: (0.12, 0.12),
                 body_v: tier_bv,
@@ -2576,37 +2702,64 @@ pub(super) fn build(
             lay_lock(ha, b, &st, &look, base_col, s, rng);
         }
 
-        // Tier 2: Golden-ratio continuously staggered crown & whorl locks (ZERO concentric ring
-        // seams / tiled shingle rows!) with soft feathered roots (`fade_in = 0.32`) and tight
-        // cranial hug (`lift <= 2.6 mm`, `roll <= ±7°`).
-        let n_crown = take([48usize, 22, 6][lod]);
+        // Tier 2: Golden-ratio staggered asymmetric crown & whorl clump locks (multi-scale strand
+        // grouping + organic tip stagger so the outer crown silhouette breaks cleanly away from a
+        // uniform helmet cap while staying strictly outside the scalp with `0` buried roots).
+        let n_crown = take([40usize, 22, 6][lod]);
         for k in 0..n_crown {
             let kf = k as f64;
             let u_raw = kf * 0.618_033_988_75 + rng.range(0.0, 0.04);
             let u_frac = u_raw - dmath::floor_f64(u_raw);
             let u = dj as f64 * u_frac;
+            let az_deg = u_frac * 360.0;
+            // Multi-scale asymmetric crown clump envelope (3, 7, 13 cycles + whorl/part side bias).
+            let (c1, _) = dmath::sin_cos_deg(az_deg * 3.0 + crop_prof.phase);
+            let (c2, _) = dmath::sin_cos_deg(az_deg * 7.0 + 1.618 * crop_prof.phase + 43.0);
+            let (c3, _) = dmath::sin_cos_deg(az_deg * 13.0 + std::f64::consts::E * crop_prof.phase + 109.0);
+            let clump_env = (0.52 + 0.26 * c1 + 0.15 * c2 + 0.09 * c3).clamp(0.18, 1.0);
             let ring_f = (kf + rng.range(0.15, 0.85)) / n_crown.max(1) as f64;
-            let v0 = if k < 10 { 0.0 } else { last_d * (0.04 + 0.40 * ring_f) };
-            let v1 = (v0 + last_d * rng.range(0.38, 0.52)).min(last_d * 0.90);
-            let du = swirl_cols * (0.85 + 0.65 * ring_f) + skew_cols * (if crop_prof.archetype == 2 { 0.55 } else { 0.0 }) + rng.range(-0.4, 0.4);
+            let v0 = if k < 10 { 0.0 } else { last_d * (0.04 + 0.34 * ring_f) };
+            let v1 = (v0 + last_d * rng.range(0.32, 0.44)).min(last_d * 0.74);
+            let du = swirl_cols * (0.85 + 0.65 * ring_f)
+                + skew_cols * (if crop_prof.archetype == 2 { 0.55 } else { 0.0 })
+                + 0.35 * c2
+                + rng.range(-0.45, 0.45);
             let st = spiral_line(u, du, v0, v1);
             let x_side = st[0].0[0] / ha.skull_radii[0].max(0.05);
-            let asym_lift = (1.0 + 0.20 * crop_prof.part_bias * x_side).clamp(0.80, 1.24);
-            let w_var = 1.0 + crop_prof.clump_var * rng.range(-0.24, 0.30);
-            let loft_k = (0.80 + 0.22 * loft_m).clamp(0.85, 1.22);
+            let side_asym_w = if crop_prof.part_bias.abs() > 0.05 {
+                crop_prof.part_bias
+            } else {
+                0.45 * crop_prof.whorl_spin
+            };
+            let asym_lift = (1.0 + 0.24 * side_asym_w * x_side).clamp(0.78, 1.28);
+            let w_var = (0.86 + 0.32 * clump_env) * (1.0 + crop_prof.clump_var * rng.range(-0.22, 0.28));
+            let loft_k = (0.76 + 0.24 * loft_m).clamp(0.82, 1.24);
+            let clump_loft = 0.72 + 0.62 * clump_env;
+            let tip_p_2 = st[st.len() - 1].0;
+            let (_, ph_tip2) = ScalpField::angles_of(ha.q_dir(tip_p_2).0);
+            let az_tip2 = if ph_tip2 > 180.0 { 360.0 - ph_tip2 } else { ph_tip2 };
+            let over_ear_2 = (45.0..=130.0).contains(&az_tip2) && tip_p_2[1] <= ha.ear_top_l[1] + 0.044 * s;
+            // Subtle organic tip stagger on upper crown clump crests (disabled above the ears so
+            // zero detached crown lock tips jut off the side of the head!).
+            let tip_stagger = if !over_ear_2 && v1 <= last_d * 0.74 && clump_env > 0.58 {
+                (0.0012 + 0.0022 * (clump_env - 0.58) / 0.42) * s * loft_k * rng.range(0.75, 1.15)
+            } else {
+                0.0
+            };
+            let ear_damp = if over_ear_2 { 0.42 } else { 1.0 };
             let look = LockLook {
-                half_w: (1.02 + 0.16 * (1.0 - ring_f)) * half_w * w_var,
+                half_w: (0.98 + 0.16 * (1.0 - ring_f)) * half_w * w_var,
                 lift: (
-                    (0.0005 + 0.0005 * ring_f) * s * loft_k * asym_lift,
-                    (0.0012 + 0.0014 * ring_f) * s * loft_k * asym_lift,
+                    (0.0005 + 0.0005 * ring_f) * s * loft_k * asym_lift * ear_damp,
+                    (0.0012 + 0.0018 * ring_f) * s * loft_k * asym_lift * clump_loft * ear_damp,
                 ),
-                arch_m: (0.0006 + 0.0006 * ring_f) * s * loft_k * asym_lift,
-                roll_deg: rng.range(-7.0, 7.0) * wave_m.min(1.10),
-                extend: 0.0,
-                fade: (0.32, 0.46),
+                arch_m: (0.0006 + 0.0009 * ring_f) * s * loft_k * asym_lift * clump_loft * ear_damp,
+                roll_deg: (rng.range(-8.5, 8.5) + 2.5 * c2) * wave_m.min(1.12) * ear_damp,
+                extend: tip_stagger,
+                fade: (0.30, 0.46),
                 body_v: LOCK_BODY_V,
-                tip_v: 1.0,
-                tone_mul: 1.0,
+                tip_v: 0.992,
+                tone_mul: rng.range(0.95, 1.07) as f32,
                 min_scalp_clear: 0.0014 * s,
                 use_raw_face_floor: false,
                 ear_zone,
@@ -2614,53 +2767,81 @@ pub(super) fn build(
             lay_lock(ha, b, &st, &look, base_col, s, rng);
         }
 
-        // Tier 3A: Flush layered parietal side & upper occipital locks with strict periauricular
-        // ear routing so side hair tucks cleanly OVER or BEHIND the ear helix (0 ear piercing!).
-        let n_sides = take([26usize, 12, 4][lod]);
+        // Tier 3A: Flush layered parietal side & upper occipital locks with multi-scale clump
+        // breakup and strict periauricular ear routing (0 ear piercing, 0 floating retroauricular
+        // spikes below the ear lobe!).
+        let n_sides = take([24usize, 12, 4][lod]);
         for k in 0..n_sides {
             let outer = k % 2 == 1;
             let frac = (k as f64 + rng.range(0.15, 0.85)) / n_sides.max(1) as f64;
             let side_span = 360.0 - (az_hi - az_lo);
             let az = (az_hi + frac * side_span).rem_euclid(360.0);
             let u = (az / 360.0) * dj as f64;
-            let v0 = last_d * if outer { rng.range(0.22, 0.38) } else { rng.range(0.34, 0.50) };
-            let v1 = last_d * if outer { rng.range(0.72, 0.86) } else { rng.range(0.78, 0.90) };
+            let (sc1, _) = dmath::sin_cos_deg(az * 5.0 + 0.8 * crop_prof.phase);
+            let (sc2, _) = dmath::sin_cos_deg(az * 11.0 + 2.1 * crop_prof.phase + 67.0);
+            let side_clump = (0.86 + 0.16 * sc1 + 0.10 * sc2).clamp(0.66, 1.16);
+            let v0 = last_d * if outer { rng.range(0.22, 0.36) } else { rng.range(0.32, 0.46) };
+            let v1 = last_d * if outer { rng.range(0.64, 0.78) } else { rng.range(0.70, 0.82) };
             let st = spiral_line(u, swirl_cols * 0.55 + rng.range(-0.35, 0.35), v0, v1);
             let w_var = 1.0 + crop_prof.clump_var * rng.range(-0.26, 0.30);
-            let side_k = (0.58 + 0.56 * side_m).clamp(0.70, 2.00);
+            let side_k = (0.58 + 0.56 * side_m).clamp(0.70, 2.00) * side_clump;
+            let tip_p_3 = st[st.len() - 1].0;
+            let (_, ph_tip3) = ScalpField::angles_of(ha.q_dir(tip_p_3).0);
+            let az_tip3 = if ph_tip3 > 180.0 { 360.0 - ph_tip3 } else { ph_tip3 };
+            let over_ear_3 = (45.0..=130.0).contains(&az_tip3) && tip_p_3[1] <= ha.ear_top_l[1] + 0.044 * s;
+            let ear_damp_3 = if over_ear_3 { 0.38 } else { 1.0 };
             let look = LockLook {
-                half_w: (if outer { 0.88 } else { 0.98 }) * half_w * w_var,
+                half_w: (if outer { 0.86 } else { 0.96 }) * half_w * w_var,
                 lift: (
-                    (if outer { 0.0012 } else { 0.0005 }) * s * side_k,
-                    (if outer { 0.0028 } else { 0.0011 }) * s * side_k,
+                    (if outer { 0.0010 } else { 0.00045 }) * s * side_k * ear_damp_3,
+                    (if outer { 0.0022 } else { 0.00095 }) * s * side_k * ear_damp_3,
                 ),
-                arch_m: (if outer { 0.0012 } else { 0.0005 }) * s * side_k,
-                roll_deg: rng.range(-6.0, 6.0),
+                arch_m: (if outer { 0.0009 } else { 0.0004 }) * s * side_k * ear_damp_3,
+                roll_deg: rng.range(-4.0, 4.0) * ear_damp_3,
                 extend: 0.0,
                 fade: (0.28, 0.44),
                 body_v: LOCK_BODY_V,
-                tip_v: 1.0,
-                tone_mul: 1.0,
-                min_scalp_clear: 0.0014 * s,
-                use_raw_face_floor: false,
+                tip_v: 0.992,
+                tone_mul: rng.range(0.96, 1.06) as f32,
+                min_scalp_clear: 0.0013 * s,
+                use_raw_face_floor: true,
                 ear_zone,
             };
             lay_lock(ha, b, &st, &look, base_col, s, rng);
         }
 
-        // Tier 3B: Smooth, dense, graduated 2-row neck-hugging nape taper (`48` overlapping cards
-        // strictly behind both ears, `|az| <= 66°`): replaces sparse shredded saw-teeth with a
-        // cohesive natural haircut taper hugging the occiput and upper neck!
-        let n_nape = take([44usize, 14, 2][lod]);
+        // Tier 3B: Smooth, dense, graduated 2-row neck-hugging nape taper (`40` overlapping cards
+        // indexed strictly by TRUE POSTERIOR SKULL AZIMUTH behind both ears — independent of any
+        // off-center crown whorl! — so ZERO stray spikes ever hang below either ear lobe!).
+        let ear_back_az_skull = ha
+            .head
+            .as_ref()
+            .and_then(|lm| lm.pt("head.ear_l.back"))
+            .map(|p| {
+                let (_, ph) = ScalpField::angles_of(ha.q_dir(p).0);
+                if ph > 180.0 { 360.0 - ph } else { ph }
+            })
+            .unwrap_or(108.0)
+            .clamp(92.0, 122.0);
+        let nape_half_span = (180.0 - (ear_back_az_skull + 9.0)).clamp(48.0, 56.0);
+        let n_nape = take([40usize, 14, 2][lod]);
         for k in 0..n_nape {
             let lower_row = k % 2 == 1;
             let row_idx = k / 2;
             let row_cnt = (n_nape / 2).max(1);
             let frac = (row_idx as f64 + if lower_row { 0.50 } else { 0.0 } + rng.range(0.18, 0.82)) / row_cnt as f64;
             let frac = frac.clamp(0.01, 0.99);
-            // Strictly posterior of both ears (`-66°..+66°` in whorl azimuth where 0° = mid-back).
-            let az = (-66.0 + 132.0 * frac).rem_euclid(360.0);
-            let u = (az / 360.0) * dj as f64;
+            // Strictly posterior of BOTH ears in true skull coordinates (`180° ± nape_half_span`),
+            // evaluated at the local hairline polar angle `th_local` and mapped into whorl column
+            // `u` via `wh.coords` so off-center whorls (`seed 41 / 17`) NEVER drift a nape card
+            // forward onto the left or right ear lobe while covering the full posterior nape!
+            let ph_skull = 180.0 + (-nape_half_span + 2.0 * nape_half_span * frac);
+            let th_local = hairline_theta(ha, ph_skull, drop);
+            let (st_l, ct_l) = dmath::sin_cos_deg(th_local);
+            let (sp, cp) = dmath::sin_cos_deg(ph_skull);
+            let u_dir = unit([st_l * sp, ct_l, st_l * cp]);
+            let (az_w, _) = wh.coords(u_dir);
+            let u = (az_w.rem_euclid(360.0) / 360.0) * dj as f64;
             // Gentle, natural graduated nape taper: softly fuller/longer across the center occiput
             // tapering cleanly behind the ears, with subtle ±14% organic strand length variation
             // (zero shredded hanging spikes, zero razor-straight horizontal shelf!).
@@ -2668,7 +2849,7 @@ pub(super) fn build(
             let (nw1, _) = dmath::sin_cos_deg(frac * 360.0 * 3.0 + crop_prof.phase);
             let (nw2, _) = dmath::sin_cos_deg(frac * 360.0 * 6.0 + 1.4 * crop_prof.phase);
             let nape_wave = (1.0 + 0.10 * nw1 + 0.06 * nw2).clamp(0.84, 1.16);
-            let shape_profile = 0.72 + 0.34 * center_nape;
+            let shape_profile = 0.84 + 0.20 * center_nape;
             let base_ext = if lower_row {
                 rng.range(0.0105, 0.0155)
             } else {
@@ -2680,14 +2861,14 @@ pub(super) fn build(
                 ha,
                 &dome,
                 u,
-                swirl_cols * 0.35 + rng.range(-0.20, 0.20),
+                swirl_cols * 0.25 + rng.range(-0.18, 0.18),
                 v0,
                 last_d,
                 ext_m,
                 if lower_row { 0.00090 * s } else { 0.00130 * s },
                 n_seg,
                 true,
-                rng.range(-0.20, 0.20),
+                rng.range(-0.18, 0.18),
             );
             let look = LockLook {
                 half_w: if lower_row { rng.range(0.58, 0.74) } else { rng.range(0.76, 0.92) } * half_w,
@@ -2697,7 +2878,7 @@ pub(super) fn build(
                 extend: 0.0,
                 fade: if lower_row { (0.24, 0.48) } else { (0.22, 0.44) },
                 body_v: if lower_row { 0.32 } else { 0.24 },
-                tip_v: 1.0,
+                tip_v: 0.992,
                 tone_mul: if lower_row { rng.range(1.04, 1.12) as f32 } else { 1.0 },
                 min_scalp_clear: 0.00085 * s,
                 use_raw_face_floor: true,
@@ -2710,7 +2891,7 @@ pub(super) fn build(
         // ear attachment (`z = ear_front.z + 6.8..24.8 mm`, 2 staggered rows × 6 columns per side)
         // hugging the raw temple/sideburn skin (`y = ear_top + 9 mm` down to `ear_mid - 7 mm`),
         // eliminating the pre-auricular bald patch while staying strictly clear of ear geometry!
-        let n_temple = take([24usize, 8, 0][lod]);
+        let n_temple = take([18usize, 8, 0][lod]);
         let ef_z = ha
             .head
             .as_ref()
@@ -2753,7 +2934,7 @@ pub(super) fn build(
                 extend: 0.0,
                 fade: (0.20, 0.44),
                 body_v: 0.24,
-                tip_v: 1.0,
+                tip_v: 0.992,
                 tone_mul: rng.range(1.02, 1.08) as f32,
                 min_scalp_clear: 0.0009 * s,
                 use_raw_face_floor: true,

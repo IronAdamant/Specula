@@ -292,7 +292,7 @@ fn form_views_have_names() {
     for name in FormView::NAMES {
         assert_eq!(FormView::parse(name).unwrap().name(), name);
     }
-    assert_eq!(FormView::NAMES.len(), 10);
+    assert_eq!(FormView::NAMES.len(), 13);
     assert_eq!(FormView::parse("wireframe"), None);
     assert_eq!(FormView::default(), FormView::World);
 }

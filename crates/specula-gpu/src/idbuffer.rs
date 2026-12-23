@@ -128,7 +128,7 @@
 //! The window path never declares these passes.
 
 use crate::batch::Plan;
-use crate::format::{Extent2D, Final, ImageDesc, PixelFormat, Prior, SyncStage};
+use crate::format::{Extent2D, Final, ImageDesc, ImageUsageFlags, PixelFormat, Prior, SyncStage};
 use crate::frame_plan::{FrameGraph, FramePass, DEPTH_FORMAT};
 use crate::graph::{Load, Res};
 use crate::MemoryKind;
@@ -234,12 +234,21 @@ pub fn faces_for(material: crate::Material) -> u32 {
     }
 }
 
+/// Per-render ID capture inputs passed into internal offscreen render paths.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IdCapture<'a> {
+    pub ids: &'a [u32],
+    pub occluders: &'a [[u32; 4]],
+    pub depth: bool,
+}
+
 /// The ID passes' resources in a frame's graph.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct IdRes {
     pub ids: Res,
     pub depth: Res,
     pub readback: Res,
+    pub depth_readback: Option<Res>,
 }
 
 /// The shared id images' size for a capture of `extent`, given the bucket so far: never smaller
@@ -250,15 +259,28 @@ pub fn bucket_for(extent: Extent2D, previous: (u32, u32)) -> (u32, u32) {
 }
 
 /// Declares the ID passes after the frame's own passes in `g`; the id images are `bucket` sized.
-pub fn declare(g: &mut FrameGraph, extent: Extent2D, bucket: (u32, u32)) -> IdRes {
+/// When `want_depth` is true, `id_copy` also copies `ids_depth` (`D32_SFLOAT`) into a host-visible
+/// readback buffer.
+pub fn declare(g: &mut FrameGraph, extent: Extent2D, bucket: (u32, u32), want_depth: bool) -> IdRes {
     let ids = g.shared("ids", ImageDesc::color(ID_FORMAT, bucket.0, bucket.1, MemoryKind::RenderTargets));
-    let depth = g.shared("ids_depth", ImageDesc::depth(DEPTH_FORMAT, bucket.0, bucket.1, MemoryKind::RenderTargets));
+    let depth = g.shared(
+        "ids_depth",
+        ImageDesc {
+            usage: ImageUsageFlags::TRANSFER_SRC,
+            ..ImageDesc::depth(DEPTH_FORMAT, bucket.0, bucket.1, MemoryKind::RenderTargets)
+        },
+    );
     g.pass("id_buffer", FramePass::IdBuffer).color(ids, Load::Clear).depth(depth, Load::Clear);
     g.pass("id_resolve", FramePass::IdResolve).depth_read(depth);
     let bytes = extent.width as u64 * extent.height as u64 * BYTES_PER_PIXEL;
     let readback = g.import_buffer("id_readback", bytes, Prior::Discard { after: SyncStage::Host }, Final::HostRead);
-    g.pass("id_copy", FramePass::IdCopy).transfer_src(ids).transfer_dst(readback);
-    IdRes { ids, depth, readback }
+    let depth_readback = want_depth
+        .then(|| g.import_buffer("id_depth_readback", bytes, Prior::Discard { after: SyncStage::Host }, Final::HostRead));
+    let copy = g.pass("id_copy", FramePass::IdCopy).transfer_src(ids).transfer_dst(readback);
+    if let Some(depth_buf) = depth_readback {
+        copy.transfer_src(depth).transfer_dst(depth_buf);
+    }
+    IdRes { ids, depth, readback, depth_readback }
 }
 
 /// The id of each draw record, in record order (`plan.entries`), from one id per draw.

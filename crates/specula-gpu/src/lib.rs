@@ -1373,10 +1373,16 @@ pub enum FormView {
     DiffuseSss,
     /// Isolated direct GGX + Fresnel environment specular reflection with zero diffuse (GPU AOV channel 9).
     Specular,
+    /// Pre-normal-map geometric surface normals (`n_raw`) encoded as world RGB, unlit (GPU AOV channel 10).
+    GeoNormals,
+    /// Studio clay lit strictly by pre-normal-map geometric normals (`n_raw`), isolating real mesh form from normal maps (GPU AOV channel 11).
+    GeoClay,
+    /// Packed `(cavity_ao, roughness, metallic)` in linear RGB channels in a single pass (GPU AOV channel 12).
+    Orm,
 }
 
 impl FormView {
-    pub const NAMES: [&'static str; 10] = [
+    pub const NAMES: [&'static str; 13] = [
         "world",
         "clay",
         "normals",
@@ -1387,6 +1393,9 @@ impl FormView {
         "cavity_ao",
         "diffuse_sss",
         "specular",
+        "geo_normals",
+        "geo_clay",
+        "orm",
     ];
 
     pub fn name(self) -> &'static str {
@@ -1405,6 +1414,9 @@ impl FormView {
             FormView::CavityAo,
             FormView::DiffuseSss,
             FormView::Specular,
+            FormView::GeoNormals,
+            FormView::GeoClay,
+            FormView::Orm,
         ]
         .into_iter()
         .find(|v| v.name() == name)
@@ -1413,6 +1425,20 @@ impl FormView {
     /// True for lit material AOVs (`DiffuseSss`, `Specular`) that evaluate scene lighting/shadows.
     pub fn is_lit_aov(self) -> bool {
         matches!(self, FormView::DiffuseSss | FormView::Specular)
+    }
+
+    /// True for geometric / studio clay shape views (`Clay`, `Normals`, `Curvature`, `Stripes`,
+    /// `GeoNormals`, `GeoClay`).
+    pub fn is_geo_or_clay(self) -> bool {
+        matches!(
+            self,
+            FormView::Clay
+                | FormView::Normals
+                | FormView::Curvature
+                | FormView::Stripes
+                | FormView::GeoNormals
+                | FormView::GeoClay
+        )
     }
 }
 
@@ -1886,6 +1912,14 @@ impl Gpu {
         self.inner.render_with_ids(target, frame, ids, occluders)
     }
 
+    /// [`Gpu::render_with_ids`] plus a copy of the `D32_SFLOAT` ID depth image into a shared
+    /// host-visible readback buffer so callers can read bounded depth ROIs via
+    /// [`Gpu::read_depth_rect`]. Validates `ids.len() == frame.draws.len() + frame.draws_2d.len()`
+    /// just like [`Gpu::render_with_ids`].
+    pub fn render_with_ids_depth(&mut self, target: TargetId, frame: &FrameDesc, ids: &[u32]) -> Result<(), GpuError> {
+        self.inner.render_with_ids_depth(target, frame, ids)
+    }
+
     /// The opaque ids of the target's last render; errors when it was not the last ID render.
     pub fn read_ids(&mut self, target: TargetId) -> Result<IdImage, GpuError> {
         self.inner.read_ids(target)
@@ -1895,6 +1929,20 @@ impl Gpu {
     /// those pixels are copied. The image's `width` and `height` are the clipped rectangle's.
     pub fn read_ids_rect(&mut self, target: TargetId, rect: [u32; 4]) -> Result<IdImage, GpuError> {
         self.inner.read_ids_rect(target, rect)
+    }
+
+    /// Extract a bounded `[x..x+width, y..y+height)` slice of opaque draw IDs from `target`'s last
+    /// settled ID render without copying the full image. Errors with [`ErrorReason::RegionOutside`]
+    /// if the ROI leaves the target's bounds.
+    pub fn read_ids_roi(&self, target: TargetId, x: u32, y: u32, width: u32, height: u32) -> Result<Vec<u32>, GpuError> {
+        self.inner.read_ids_roi(target, x, y, width, height)
+    }
+
+    /// Extract a bounded `[x..x+width, y..y+height)` slice of `D32_SFLOAT` depth values from
+    /// `target`'s last [`Gpu::render_with_ids_depth`] capture without copying the full depth image.
+    /// Errors with [`ErrorReason::RegionOutside`] if the ROI leaves the target's bounds.
+    pub fn read_depth_rect(&self, target: TargetId, x: u32, y: u32, width: u32, height: u32) -> Result<Vec<f32>, GpuError> {
+        self.inner.read_depth_rect(target, x, y, width, height)
     }
 
     /// Per id `1..=max_id` of the target's last ID render: opaque pixels (counted where the GPU

@@ -1780,6 +1780,49 @@ where
     }
 }
 
+/// Exact shortest Euclidean distance between two 3D line segments `[a0, a1]` and `[b0, b1]`.
+/// Strictly deterministic (basic IEEE arithmetic + `sqrt`).
+fn seg_to_seg_dist(a0: V3, a1: V3, b0: V3, b1: V3) -> f32 {
+    let d1 = math3::sub(a1, a0);
+    let d2 = math3::sub(b1, b0);
+    let r = math3::sub(a0, b0);
+    let a = math3::dot(d1, d1);
+    let e = math3::dot(d2, d2);
+    let f = math3::dot(d2, r);
+    let (s, t) = if a <= 1e-12 && e <= 1e-12 {
+        (0.0, 0.0)
+    } else if a <= 1e-12 {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = math3::dot(d1, r);
+        if e <= 1e-12 {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = math3::dot(d1, d2);
+            let denom = a * e - b * b;
+            let mut s = if denom.abs() > 1e-12 {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let t_nom = b * s + f;
+            let t = if t_nom < 0.0 {
+                s = (-c / a).clamp(0.0, 1.0);
+                0.0
+            } else if t_nom > e {
+                s = ((b - c) / a).clamp(0.0, 1.0);
+                1.0
+            } else {
+                t_nom / e
+            };
+            (s, t)
+        }
+    };
+    let c1 = math3::add(a0, math3::scale(d1, s));
+    let c2 = math3::add(b0, math3::scale(d2, t));
+    math3::length(math3::sub(c1, c2))
+}
+
 /// Solves all 15 articulated phalanx bones (`thumb/index/middle/ring/pinky_{1,2,3}_{l|r}`)
 /// around the handle cylinder `(cyl_center, cyl_axis, handle_r_m)`.
 ///
@@ -1840,18 +1883,29 @@ fn solve_hand_digits(
     // clipping) while keeping `>= 20%` volar wrap contact.
     let thin_t = ((0.0105 - handle_r_m) / 0.0035).clamp(0.0, 1.0);
     let pad_radii_m: [f32; 3] = [
-        (0.00658 + 0.00024 * thin_t) / actor_scale,
-        (0.00562 + 0.00026 * thin_t) / actor_scale,
-        (0.00463 - 0.00003 * thin_t) / actor_scale,
+        (0.00658 + 0.00015 * thin_t) / actor_scale,
+        (0.00562 + 0.00018 * thin_t) / actor_scale,
+        (0.00463 - 0.00002 * thin_t) / actor_scale,
     ];
     // Per-digit Greiner depth ratio (index/middle thickest, ring/pinky calibrated for flush wrap).
     let digit_pad_scale: [f32; 4] = [1.105, 1.106, 1.016, 1.044];
     let med_thick_t = ((handle_r_m - 0.0075) / 0.0075).clamp(0.0, 1.0);
-    let clear_frac = 0.94 + 0.02 * med_thick_t;
+    let thick_sword_t = ((handle_r_m - 0.0145) / 0.0015).clamp(0.0, 1.0);
+    let clear_frac = 0.94 + 0.02 * med_thick_t - 0.012 * thick_sword_t;
     // Snug cohesive parallel power-grip MCP alignment (matching pole-grip reference sheets while
     // `forma.rs`'s recessed interdigital web collar preserves clear separation between all 4 digits).
     let adduct_deg_table: [f32; 4] = [-4.4, -1.2, 1.4, 4.4];
+    // Anatomical oblique palmar convergence: tilt each ulnar digit's flexion hinge gently in the
+    // palmar plane (`palmar_now`, matching real CMC-arch / oblique palmar crease anatomy with zero
+    // axial MCP torsion) so wrapped fingers converge naturally toward the scaphoid/thenar base
+    // while keeping full volar contact across 14–32 mm handles.
+    let oblique_conv_deg: [f32; 4] = [0.0, 0.7, 1.4, 2.0];
     let mut index_mid_foot: Option<V3> = None;
+    // Posed proximal, middle, and distal phalanx capsules for BOTH index (di=1) and middle (di=2)
+    // fingers (`(seg_start, seg_end, capsule_radius)`), used for explicit thumb-vs-finger collision
+    // repulsion so the opposed thumb never clips into index OR middle fingertips!
+    let mut finger_caps: [Option<(V3, V3, f32)>; 6] = [None; 6];
+    let mut finger_cap_count = 0usize;
 
     for (di, chain_opt) in chains.iter().enumerate().skip(1) {
         let Some([b1, b2, b3]) = *chain_opt else {
@@ -1873,6 +1927,16 @@ fn solve_hand_digits(
             turn_model(pose, model, b1, qaxis_rad(palmar_now, add_ang));
             ik::fk_from(skel, pose, model, b1);
         }
+        // Per-digit anatomical flexion axis tilted in the palmar plane (`palmar_now`) toward the
+        // scaphoid/thenar base (zero axial torsion across MCP skin collars; moderated slightly on
+        // thin <=14 mm cup handles to preserve full >=20% volar wrap contact).
+        let flex_axis_d = if grip_kind != GripKind::Flat && oblique_conv_deg[d_idx] > 1e-4 {
+            let conv_deg = oblique_conv_deg[d_idx] * (1.0 - 0.35 * thin_t);
+            let conv_rad = (conv_deg * hand.sign()).to_radians();
+            unit_or(qrot(qaxis_rad(palmar_now, conv_rad), flex_axis), flex_axis)
+        } else {
+            flex_axis
+        };
         let bones = [b1, b2, b3];
         // Natural index-to-pinky staggered flexion arch: ulnar digits curl progressively tighter.
         let cascade_deg = (d_idx as f32) * (3.5 - 1.5 * thin_t);
@@ -1913,7 +1977,7 @@ fn solve_hand_digits(
                     j_pos,
                     cur_dir,
                     seg_len,
-                    flex_axis,
+                    flex_axis_d,
                     cyl_center,
                     cyl_axis,
                     r_joint_target,
@@ -1944,11 +2008,11 @@ fn solve_hand_digits(
                 let mut chosen = raw_th.max(min_wrap_deg.to_radians()).min(hi_deg.to_radians());
                 // Guard against driving any point along the phalanx chord inside the volar cushion.
                 let (_, _, r_vec0) = point_to_axis(j_pos, cyl_center, cyl_axis);
-                let dir_p = math3::sub(cur_dir, math3::scale(flex_axis, math3::dot(cur_dir, flex_axis)));
+                let dir_p = math3::sub(cur_dir, math3::scale(flex_axis_d, math3::dot(cur_dir, flex_axis_d)));
                 let lp = seg_len * math3::length(dir_p);
                 if lp > 1e-6 {
                     let e1 = math3::normalize(dir_p);
-                    let e2 = math3::normalize(math3::cross(flex_axis, e1));
+                    let e2 = math3::normalize(math3::cross(flex_axis_d, e1));
                     let (st, ct) = dmath::sin_cos(chosen);
                     let tip_r_v = math3::add(r_vec0, math3::add(math3::scale(e1, lp * ct), math3::scale(e2, lp * st)));
                     let tip_r = math3::length(tip_r_v);
@@ -1965,7 +2029,7 @@ fn solve_hand_digits(
                 chosen
             };
             let prev_rot = pose.local[b].r;
-            turn_model(pose, model, b, qaxis_rad(flex_axis, theta));
+            turn_model(pose, model, b, qaxis_rad(flex_axis_d, theta));
             ik::fk_from(skel, pose, model, b);
             // Check exact closest distance along the ENTIRE phalanx segment `[j_pos, tip]` to the
             // cylinder axis accounting for volar skin-pad thickness (`pad_k * clear_frac` after
@@ -1988,7 +2052,7 @@ fn solve_hand_digits(
                     let mid_th = 0.5 * (lo_th + hi_th);
                     pose.local[b].r = prev_rot;
                     ik::fk_from(skel, pose, model, b);
-                    turn_model(pose, model, b, qaxis_rad(flex_axis, mid_th));
+                    turn_model(pose, model, b, qaxis_rad(flex_axis_d, mid_th));
                     ik::fk_from(skel, pose, model, b);
                     let cand_tip = model[b].apply_point(tail_local);
                     let (cand_d_tip, _, _) = point_to_axis(cand_tip, cyl_center, cyl_axis);
@@ -2002,7 +2066,7 @@ fn solve_hand_digits(
                 }
                 pose.local[b].r = prev_rot;
                 ik::fk_from(skel, pose, model, b);
-                turn_model(pose, model, b, qaxis_rad(flex_axis, best_th));
+                turn_model(pose, model, b, qaxis_rad(flex_axis_d, best_th));
                 ik::fk_from(skel, pose, model, b);
                 tip = model[b].apply_point(tail_local);
                 d_seg = seg_min_dist_to_axis(j_pos, tip, cyl_center, cyl_axis);
@@ -2028,6 +2092,23 @@ fn solve_hand_digits(
                 let tip_dir = unit_or(math3::sub(tip, model[b].t), distal_now);
                 finger_tip_dir_sum = math3::add(finger_tip_dir_sum, tip_dir);
                 finger_count += 1;
+            }
+        }
+        if di == 1 || di == 2 {
+            // Capture ALL THREE posed phalanx capsules — proximal (`b1 -> b2`), middle (`b2 -> b3`),
+            // and distal fingertip (`b3 -> tip3`) — for BOTH index and middle fingers so the opposed
+            // thumb wraps cleanly over/alongside the radial side with >= 0.6 mm clearance and zero
+            // thumb-into-index or thumb-into-middle fingertip clipping.
+            let tail3_f = skel.inverse_bind[b3].apply_point(skel.tails[b3]);
+            let f_tip = model[b3].apply_point(tail3_f);
+            let f_r1 = pad_radii_m[0] * d_pad_s * 1.10;
+            let f_r2 = pad_radii_m[1] * d_pad_s * 1.10;
+            let f_r3 = pad_radii_m[2] * d_pad_s * 1.16;
+            if finger_cap_count + 3 <= finger_caps.len() {
+                finger_caps[finger_cap_count] = Some((model[b1].t, model[b2].t, f_r1));
+                finger_caps[finger_cap_count + 1] = Some((model[b2].t, model[b3].t, f_r2));
+                finger_caps[finger_cap_count + 2] = Some((model[b3].t, f_tip, f_r3));
+                finger_cap_count += 3;
             }
         }
     }
@@ -2139,6 +2220,34 @@ fn solve_hand_digits(
                 let t = if d2 > 1e-12 { (-math3::dot(ra, d) / d2).clamp(0.0, 1.0) } else { 0.0 };
                 let rv = math3::add(ra, math3::scale(d, t));
                 (math3::length(rv), rv)
+            };
+
+            // Explicit thumb-to-finger capsule clearance evaluator: checks posed thumb proximal
+            // (`mcp -> ip`) and distal (`ip -> tip`) phalanges against ALL SIX posed capsules of
+            // BOTH index AND middle fingers (proximal, middle, and distal fingertip segments) so
+            // the thumb rests cleanly over/alongside the radial side with >= 0.6 mm surface
+            // clearance (0.00 mm thumb-into-index AND 0.00 mm thumb-into-middle clipping).
+            let thumb_r_p2 = (thumb_pad_p2 * 0.86).max((0.0052 / actor_scale) * (0.45 + 0.55 * sculpted_t));
+            let thumb_r_p3 = (thumb_pad_m3 * 0.86).max((0.0048 / actor_scale) * (0.45 + 0.55 * sculpted_t));
+            let finger_margin_m = 0.0006 / actor_scale;
+            let thumb_finger_clearance = |mcp_p: V3, ip_p: V3, tip_p: V3| -> (f32, V3) {
+                let mut best_clr = f32::MAX;
+                let mut worst_mid = [0.0f32; 3];
+                let r_scale = 0.45 + 0.55 * sculpted_t;
+                for cap_opt in finger_caps.iter().take(finger_cap_count) {
+                    let Some((fa, fb, fr)) = *cap_opt else {
+                        continue;
+                    };
+                    let fr_s = fr * r_scale;
+                    let c_p2 = seg_to_seg_dist(mcp_p, ip_p, fa, fb) - (thumb_r_p2 + fr_s);
+                    let c_p3 = seg_to_seg_dist(ip_p, tip_p, fa, fb) - (thumb_r_p3 + fr_s);
+                    let c_min = c_p2.min(c_p3);
+                    if c_min < best_clr {
+                        best_clr = c_min;
+                        worst_mid = math3::lerp(fa, fb, 0.5);
+                    }
+                }
+                (best_clr, worst_mid)
             };
 
             // Deterministic 4-DOF candidate evaluator shared by Stage 1 (coarse) & Stage 2/3 (fine).
@@ -2271,7 +2380,7 @@ fn solve_hand_digits(
                 // the thumb wraps diagonally along the small shaft instead of kissing at one point.
                 let skin_pen_cost = sculpted_t * (-sd_min + 0.00012 / actor_scale).max(0.0) * 2400.0;
                 let sd_volar_min = sd_p2a.min(sd_p2m).min(sd_p2b).min(sd_ip).min(sd_m3).min(sd_pad).min(sd_dome);
-                let broad_w = 1.0 + 2.2 * thin_t;
+                let broad_w = 1.0 + 2.2 * thin_t + 0.65 * thick_sword_t;
                 let skin_gap_cost = sculpted_t
                     * ((sd_volar_min - 0.00015 / actor_scale).max(0.0) * 280.0
                         + (sd_p2a.max(0.0) + sd_p2m.max(0.0) + sd_p2b.max(0.0) + sd_ip.max(0.0)) * (34.0 * broad_w)
@@ -2320,6 +2429,11 @@ fn solve_hand_digits(
                     + 0.0025 * twist_resid
                     + 0.0010 * (mcp_deg - ip_deg).abs();
                 let behind_pen = sculpted_t * (mcp_behind + ip_behind) * 220.0;
+                // Explicit thumb-to-index & thumb-to-middle collision repulsion inside the 4-DOF
+                // pose search so the thumb naturally routes cleanly over/alongside the radial side
+                // of both index and middle phalanges with >= 0.6 mm surface clearance.
+                let (finger_clear, _) = thumb_finger_clearance(mcp, ip, tip);
+                let finger_clip_pen = (finger_margin_m - finger_clear).max(0.0) * (1800.0 + 1400.0 * sculpted_t);
 
                 let score = hard_pen * 2200.0
                     + skin_pen_cost
@@ -2330,6 +2444,7 @@ fn solve_hand_digits(
                     + peg_pen
                     + height_pen
                     + volar_pen
+                    + finger_clip_pen
                     + smooth_pen;
                 Some((score, t1_dir, v_flex, twist_deg.to_radians()))
             };
@@ -2444,6 +2559,63 @@ fn solve_hand_digits(
             let cur_t3_dir = unit_or(math3::sub(model[t3].apply_point(tail3), model[t3].t), want_t3_dir);
             turn_model(pose, model, t3, qarc(cur_t3_dir, want_t3_dir));
             ik::fk_from(skel, pose, model, t3);
+
+            // Explicit post-solve thumb-to-index & thumb-to-middle collision repulsion guard: if
+            // any residual capsule clearance `< 0.6 mm` remains between posed thumb proximal/distal
+            // phalanges and ANY index or middle phalanx (proximal, middle, or distal fingertip),
+            // gently rotate thumb CMC away from the closest colliding finger segment (radially /
+            // dorsally along the handle tangent) until clearance `>= 0.6 mm` with zero handle pen.
+            if finger_cap_count > 0 {
+                let tip_cur = model[t3].apply_point(tail3);
+                let (cur_clr, hit_mid) = thumb_finger_clearance(model[t2].t, model[t3].t, tip_cur);
+                if cur_clr < finger_margin_m {
+                    let saved_t1 = pose.local[t1].r;
+                    let th_mid = math3::lerp(model[t2].t, tip_cur, 0.55);
+                    let away = unit_or(math3::sub(th_mid, hit_mid), cyl_axis);
+                    let arm_v = unit_or(math3::sub(th_mid, model[t1].t), best_t1_dir);
+                    let rep_ax_primary = unit_or(math3::cross(arm_v, away), palmar_perp);
+                    let rep_axes = [
+                        rep_ax_primary,
+                        palmar_perp,
+                        math3::scale(palmar_perp, -1.0),
+                        cyl_axis,
+                        math3::scale(cyl_axis, -1.0),
+                    ];
+                    let mut best_rep_q: Option<[f32; 4]> = None;
+                    let mut best_rep_clear = cur_clr;
+                    'rep_search: for &ax in &rep_axes {
+                        for step in 1..=36 {
+                            let ang = (step as f32 * 0.5).to_radians();
+                            pose.local[t1].r = saved_t1;
+                            ik::fk_from(skel, pose, model, t1);
+                            turn_model(pose, model, t1, qaxis_rad(ax, ang));
+                            ik::fk_from(skel, pose, model, t1);
+                            let c_tip = model[t3].apply_point(tail3);
+                            let c_s2 = seg_min_dist_to_axis(model[t2].t, model[t3].t, cyl_center, cyl_axis);
+                            let c_s3 = seg_min_dist_to_axis(model[t3].t, c_tip, cyl_center, cyl_axis);
+                            if c_s2 < handle_r_m + (0.0004 / actor_scale)
+                                || c_s3 < handle_r_m + (0.0004 / actor_scale)
+                            {
+                                continue;
+                            }
+                            let (clr, _) = thumb_finger_clearance(model[t2].t, model[t3].t, c_tip);
+                            if clr > best_rep_clear {
+                                best_rep_clear = clr;
+                                best_rep_q = Some(pose.local[t1].r);
+                            }
+                            if clr >= finger_margin_m {
+                                break 'rep_search;
+                            }
+                        }
+                    }
+                    if let Some(q_ok) = best_rep_q {
+                        pose.local[t1].r = q_ok;
+                    } else {
+                        pose.local[t1].r = saved_t1;
+                    }
+                    ik::fk_from(skel, pose, model, t1);
+                }
+            }
 
             // Record closest distal-thumb wrap distance, opposite-hemisphere dot, and penetration.
             let tip_final = model[t3].apply_point(tail3);
@@ -3357,5 +3529,107 @@ mod tests {
             "gaze yaw at w=0.5 ({yaw_half:.2} deg) must be linear ~0.5 * full ({:.2} deg)",
             0.5 * yaw_full
         );
+    }
+
+    #[test]
+    fn power_grip_oblique_convergence_and_zero_thumb_index_clip_across_four_handles() {
+        let (skel, lms) = make_human_71_rig();
+        // All 4 canonical handle diameters: 14 mm (cup), 24 mm (spear), 28 mm (hammer), 32 mm (sword).
+        let handles: &[(&str, f32)] = &[
+            ("cup_14mm", 0.0070),
+            ("spear_24mm", 0.0120),
+            ("hammer_28mm", 0.0140),
+            ("sword_32mm", 0.0160),
+        ];
+        for &(label, radius_m) in handles {
+            for hand in [HandSide::Left, HandSide::Right] {
+                let suf = hand.suffix();
+                let prop_lms = vec![ModelLandmark {
+                    name: "prop.grip".into(),
+                    bone_idx: None,
+                    pos: [0.0, 0.0, 0.0],
+                    frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                    radius_m,
+                }];
+                let grip = vec![InteractionContract::Grip {
+                    hand,
+                    target_entity: 2,
+                    target_landmark: "prop.grip".into(),
+                    grip_kind: GripKind::Power,
+                    grip_radius_m: radius_m,
+                    thumb_oppose: true,
+                    pole_hint: None,
+                }];
+                let mut actors = vec![
+                    InteractActor {
+                        entity_id: 1,
+                        world_transform: Affine::IDENTITY,
+                        skeleton: Some(&skel),
+                        base_pose: Some(skel.rest_pose()),
+                        landmarks: &lms,
+                        parent_socket: None,
+                        interactions: &grip,
+                        facial: None,
+                        time_s: 0.0,
+                        lip_flap: 0.0,
+                        secondary: None,
+                        wind: WindField::calm(),
+                        secondary_dt_s: 0.0,
+                    },
+                    InteractActor {
+                        entity_id: 2,
+                        world_transform: Affine::translate([0.22 * hand.sign(), 1.05, 0.34]),
+                        skeleton: None,
+                        base_pose: None,
+                        landmarks: &prop_lms,
+                        parent_socket: None,
+                        interactions: &[],
+                        facial: None,
+                        time_s: 0.0,
+                        lip_flap: 0.0,
+                        secondary: None,
+                        wind: WindField::calm(),
+                        secondary_dt_s: 0.0,
+                    },
+                ];
+                let res = solve_scene(&mut actors);
+                let g = &res.actors[&1].grips[0];
+                assert!(g.grip_penetration_mm <= 0.05, "{label}_{suf}: pen {:.3} mm", g.grip_penetration_mm);
+                assert!(g.grip_thumb_wrap_mm.unwrap() <= 4.5, "{label}_{suf}: wrap {:?} mm", g.grip_thumb_wrap_mm);
+                assert!(g.thumb_finger_dot.unwrap() < 0.0, "{label}_{suf}: dot {:?}", g.thumb_finger_dot);
+
+                let pose = res.actors[&1].pose.as_ref().unwrap();
+                let mut model = Vec::new();
+                skel.model_space(pose, &mut model);
+
+                // Measure thumb-to-index AND thumb-to-middle segment distances on posed bones
+                // (proximal & distal thumb vs proximal, middle, & distal segments of both fingers).
+                let t2 = skel.find(&format!("thumb_2_{suf}")).unwrap();
+                let t3 = skel.find(&format!("thumb_3_{suf}")).unwrap();
+                let tail3 = skel.inverse_bind[t3].apply_point(skel.tails[t3]);
+                let tip = model[t3].apply_point(tail3);
+                let stick_comb_r = 0.0062;
+                for fname in ["index", "middle"] {
+                    let f1 = skel.find(&format!("{fname}_1_{suf}")).unwrap();
+                    let f2 = skel.find(&format!("{fname}_2_{suf}")).unwrap();
+                    let f3 = skel.find(&format!("{fname}_3_{suf}")).unwrap();
+                    let ftail3 = skel.inverse_bind[f3].apply_point(skel.tails[f3]);
+                    let ftip = model[f3].apply_point(ftail3);
+                    let f_segs = [(model[f1].t, model[f2].t), (model[f2].t, model[f3].t), (model[f3].t, ftip)];
+                    let mut min_seg_m = f32::MAX;
+                    for &(fa, fb) in &f_segs {
+                        min_seg_m = min_seg_m
+                            .min(seg_to_seg_dist(model[t2].t, model[t3].t, fa, fb))
+                            .min(seg_to_seg_dist(model[t3].t, tip, fa, fb));
+                    }
+                    assert!(
+                        min_seg_m >= stick_comb_r + 0.0006,
+                        "{label}_{suf}: thumb-{fname} clearance {:.2} mm < 0.60 mm (centerline {:.2} mm)",
+                        (min_seg_m - stick_comb_r) * 1000.0,
+                        min_seg_m * 1000.0
+                    );
+                }
+            }
+        }
     }
 }

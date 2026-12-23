@@ -93,7 +93,8 @@ fn main() {
     let grain: f32 = pc.terrains.items[v_terrain].look.x;
     let uv: vec2 = (v_cell + 0.5) / vec2(size.xy);
     let nl: vec3 = sample(textures[nonuniform(size.w - 1u)], uv).xyz * 2.0 - 1.0;
-    let mut n: vec3 = normalize(mat3(v_cof0, v_cof1, v_cof2) * nl);
+    let n_raw: vec3 = normalize(mat3(v_cof0, v_cof1, v_cof2) * nl);
+    let mut n: vec3 = n_raw;
     let splat: vec4 = sample(textures[nonuniform(more.x - 1u)], uv);
     let dpx: vec3 = dfdx(v_world);
     let dpy: vec3 = dfdy(v_world);
@@ -160,6 +161,18 @@ fn main() {
         }
         if fm < 7.5 {
             out_color = form_aov_unlit(fm, albedo, rough, 1.0);
+            return;
+        }
+        if fm > 9.5 && fm < 10.5 {
+            out_color = form_view(2.0, n_raw, v, v_world);
+            return;
+        }
+        if fm > 10.5 && fm < 11.5 {
+            out_color = form_view(1.0, n_raw, v, v_world);
+            return;
+        }
+        if fm > 11.5 {
+            out_color = form_orm(1.0, rough, 0.0);
             return;
         }
     }

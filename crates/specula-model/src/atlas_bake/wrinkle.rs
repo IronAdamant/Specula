@@ -54,7 +54,7 @@ fn composite_height_field(
 ) -> (Vec<u8>, Vec<u8>) {
     let mut out_nrm = base_normal.to_vec();
     let mut out_orm = base_orm.to_vec();
-    let slope_scale = 2.6f32;
+    let slope_scale = 1.65f32;
     for y in 0..n {
         let ym = y.saturating_sub(1);
         let yp = (y + 1).min(n - 1);
@@ -79,7 +79,7 @@ fn composite_height_field(
                 out_nrm[b + 2] = ((nn[2] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
             }
             if hc < -0.02 && b < out_orm.len() {
-                let ao_mul = (1.0 + hc * 0.28).clamp(0.62, 1.0);
+                let ao_mul = (1.0 + hc * 0.16).clamp(0.78, 1.0);
                 out_orm[b] = (f32::from(out_orm[b]) * ao_mul).clamp(0.0, 255.0) as u8;
             }
         }
@@ -111,36 +111,42 @@ impl WrinkleAtlas {
         };
         let mut out = [0.0f32; 4];
 
-        // Zone 0: Forehead horizontal furrows (AU1+AU2).
+        // Zone 0: Forehead horizontal furrows (AU1+AU2) — gently feathered well below trichion
+        // so there is never a hard horizontal dark line beneath the hairline.
         if let (Some(glab), Some(eo)) = (pt("head.face.glabella"), pt("head.eye_l.outer")) {
             let y0 = glab[1] + 0.014 * s;
-            let y1 = glab[1] + 0.056 * s;
-            if q[1] >= y0 && q[1] <= y1 && q[0] <= eo[0] + 0.020 * s && q[2] > eo[2] - 0.035 * s {
-                let env = ss(y0, y0 + 0.008 * s, q[1])
-                    * (1.0 - ss(y1 - 0.010 * s, y1, q[1]))
-                    * (1.0 - ss(eo[0] * 0.72, eo[0] + 0.018 * s, q[0]))
+            let y1 = glab[1] + 0.048 * s;
+            if q[1] >= y0 && q[1] <= y1 && q[0] <= eo[0] + 0.016 * s && q[2] > eo[2] - 0.035 * s {
+                let env = ss(y0, y0 + 0.010 * s, q[1])
+                    * (1.0 - ss(y1 - 0.018 * s, y1, q[1]))
+                    * (1.0 - ss(eo[0] * 0.58, eo[0] + 0.014 * s, q[0]))
                     * front;
-                let phase = ((q[1] - y0) / (0.0115 * s)) * 2.0 * core::f32::consts::PI;
+                let phase = ((q[1] - y0) / (0.0125 * s)) * 2.0 * core::f32::consts::PI;
                 let (sw, _) = dmath::sin_cos(phase);
-                let crease = -(sw.max(0.0) * sw.max(0.0)) + 0.32 * (-sw).max(0.0);
-                out[0] = (crease * env).clamp(-1.0, 1.0);
+                let crease = -(sw.max(0.0) * sw.max(0.0)) + 0.28 * (-sw).max(0.0);
+                out[0] = (crease * 0.54 * env).clamp(-1.0, 1.0);
             }
         }
 
-        // Zone 1: Twin 8 mm vertical glabellar creases + procerus horizontal root + bunny lines (AU4+AU9).
+        // Zone 1: Twin 8 mm vertical glabellar creases + soft procerus root + C1 lateral nasalis
+        // bunny lines (AU4+AU9) — kept off the central nasal dorsum to prevent washboard striping.
         if let (Some(sel), Some(glab), Some(tip)) =
             (pt("head.face.sellion"), pt("head.face.glabella"), pt("head.nose.tip"))
         {
-            if q[1] >= tip[1] && q[1] <= glab[1] + 0.030 * s && q[0] <= 0.026 * s && q[2] > sel[2] - 0.020 * s {
+            if q[1] >= tip[1] && q[1] <= glab[1] + 0.028 * s && q[0] <= 0.026 * s && q[2] > sel[2] - 0.020 * s {
                 let gy = gauss(q[1], glab[1] + 0.004 * s, 0.0095 * s) * front;
-                let corr_v = gauss(q[0], 0.0040 * s, 0.0015 * s) * gy;
-                let corr_r = (gauss(q[0], 0.0, 0.0020 * s) + gauss(q[0], 0.0082 * s, 0.0028 * s)) * 0.45 * gy;
-                let proc_v = gauss(q[1], sel[1] + 0.003 * s, 0.0017 * s) * gauss(q[0], 0.0, 0.010 * s) * front;
-                let bunny_y = 0.5 * (tip[1] + sel[1]);
-                let bunny_env = gauss(q[0], 0.0095 * s, 0.0055 * s) * gauss(q[1], bunny_y, 0.0085 * s) * front;
-                let (sb, _) = dmath::sin_cos(((q[1] - tip[1] - 0.35 * q[0]) / (0.0052 * s)) * 2.0 * core::f32::consts::PI);
-                let bunny = -0.55 * sb.max(0.0) * bunny_env;
-                out[1] = (-corr_v + corr_r - 0.85 * proc_v + bunny).clamp(-1.0, 1.0);
+                let corr_v = gauss(q[0], 0.0042 * s, 0.0020 * s) * gy;
+                let corr_r = (gauss(q[0], 0.0, 0.0024 * s) + gauss(q[0], 0.0085 * s, 0.0030 * s)) * 0.30 * gy;
+                let proc_v = gauss(q[1], sel[1] + 0.003 * s, 0.0022 * s) * gauss(q[0], 0.0, 0.0095 * s) * front;
+                let bunny_y = 0.52 * tip[1] + 0.48 * sel[1];
+                let bunny_env = gauss(q[0], 0.0115 * s, 0.0052 * s)
+                    * ss(0.0045 * s, 0.0090 * s, q[0])
+                    * gauss(q[1], bunny_y, 0.0075 * s)
+                    * front;
+                let (sb, _) = dmath::sin_cos(((q[1] - tip[1] - 0.42 * q[0]) / (0.0074 * s)) * 2.0 * core::f32::consts::PI);
+                let sb_pos = sb.max(0.0);
+                let bunny = -0.26 * (sb_pos * sb_pos) * bunny_env;
+                out[1] = (-0.62 * corr_v + corr_r - 0.48 * proc_v + bunny).clamp(-1.0, 1.0);
             }
         }
 

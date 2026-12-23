@@ -134,7 +134,9 @@ fn all_eight_passes_and_turnaround_decode_and_are_bit_identical() {
         tags: BTreeMap::new(),
     });
 
+    assert_eq!(PassKind::ALL.len(), 16, "PassKind::ALL must expose all 16 promoted passes");
     for kind in PassKind::ALL {
+        assert_eq!(PassKind::parse(kind.as_str()), Some(kind), "roundtrip parse {}", kind.as_str());
         let out1 = run_pass(kind, &asset, 192, None, None);
         let out2 = run_pass(kind, &asset, 192, None, None);
         assert_eq!(out1.png_bytes, out2.png_bytes, "pass {} PNG must be bit-identical", kind.as_str());

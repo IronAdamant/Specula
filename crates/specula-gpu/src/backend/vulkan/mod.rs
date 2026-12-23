@@ -468,12 +468,43 @@ impl RenderBackend for VulkanBackend {
         self.inner.render_with_ids(target, frame, ids, occluders)
     }
 
+    fn render_with_ids_depth(
+        &mut self,
+        target: TargetId,
+        frame: &FrameDesc,
+        ids: &[u32],
+    ) -> Result<(), GpuError> {
+        self.inner.render_with_ids_depth(target, frame, ids)
+    }
+
     fn read_ids(&mut self, target: TargetId) -> Result<IdImage, GpuError> {
         self.inner.read_ids(target)
     }
 
     fn read_ids_rect(&mut self, target: TargetId, rect: [u32; 4]) -> Result<IdImage, GpuError> {
         self.inner.read_ids_rect(target, rect)
+    }
+
+    fn read_ids_roi(
+        &self,
+        target: TargetId,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u32>, GpuError> {
+        self.inner.read_ids_roi(target, x, y, width, height)
+    }
+
+    fn read_depth_rect(
+        &self,
+        target: TargetId,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<f32>, GpuError> {
+        self.inner.read_depth_rect(target, x, y, width, height)
     }
 
     fn id_coverage(&self, target: TargetId, max_id: u32) -> Result<IdCounts, GpuError> {

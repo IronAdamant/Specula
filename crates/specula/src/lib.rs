@@ -204,6 +204,24 @@ pub mod sight_overlay;
 #[cfg(feature = "agent")]
 mod sight_tools;
 #[cfg(feature = "agent")]
+pub mod sight_ascii;
+#[cfg(feature = "agent")]
+pub mod sight_stream;
+#[cfg(feature = "agent")]
+pub mod sight_measure;
+#[cfg(feature = "agent")]
+pub mod sight_probe;
+#[cfg(feature = "agent")]
+pub mod sight_aov;
+#[cfg(feature = "agent")]
+pub mod sight_clarify;
+#[cfg(feature = "agent")]
+pub mod sight_lab_tools;
+#[cfg(feature = "agent")]
+mod sight_lab_engine;
+#[cfg(feature = "agent")]
+mod sight_lab_stream;
+#[cfg(feature = "agent")]
 mod stream_tools;
 #[cfg(feature = "agent")]
 mod studio;
@@ -2265,6 +2283,9 @@ struct Engine {
     /// sight_compare's "before" captures.
     #[cfg(feature = "agent")]
     marks: compare::Marks,
+    /// Sight v4 collaborative multi-stream inspection store (ephemeral, never in World).
+    #[cfg(feature = "agent")]
+    sight_streams: sight_stream::SightStreams,
     /// The asset studio: marks, queued calls and their renders (see `studio`).
     #[cfg(feature = "agent")]
     studio: studio::Studio,
@@ -2724,6 +2745,8 @@ impl Engine {
             cameras: cameras::Cameras::default(),
             #[cfg(feature = "agent")]
             marks: compare::Marks::default(),
+            #[cfg(feature = "agent")]
+            sight_streams: sight_stream::SightStreams::default(),
             #[cfg(feature = "agent")]
             studio,
             #[cfg(feature = "agent")]
@@ -4496,6 +4519,7 @@ impl Engine {
                 self.models.set_lip_flaps(flaps);
             }
         }
+        self.models.sync_facial_deforms(&mut self.gpu, &self.world);
         self.models.sync_interactions(&self.world, &self.library);
         // HLOD (see `hlod`): the view's proxies first (the window switches cells in and out),
         // then every entity except those a proxy draws (the view's cover bits), then the proxies.
@@ -5199,6 +5223,10 @@ impl Engine {
             self.handle_sight(request);
             return;
         }
+        if matches!(request.command, Command::SightLab(_)) {
+            self.handle_sight_lab(request);
+            return;
+        }
         if matches!(request.command, Command::SaveGame(save_tools::SaveCall::Write { .. } | save_tools::SaveCall::Read { .. })) {
             if matches!(request.command, Command::SaveGame(save_tools::SaveCall::Read { .. })) {
                 if let Err(e) = authority::require_capability(
@@ -5454,6 +5482,7 @@ impl Engine {
                 }
             },
             Command::Frame(_) | Command::Sight(_) => unreachable!("answered by handle_sight"),
+            Command::SightLab(_) => unreachable!("answered by handle_sight_lab"),
             Command::Env(patch) => match if world_scopes.is_empty() {
                 Ok(())
             } else {
@@ -7421,7 +7450,7 @@ impl schedule::Window<Request> for WindowSide<'_> {
 #[cfg(feature = "agent")]
 fn call_class(command: &Command) -> Class {
     match command {
-        Command::Frame(_) | Command::Sight(_) => Class::Render,
+        Command::Frame(_) | Command::Sight(_) | Command::SightLab(_) => Class::Render,
         Command::Editor(editor_tools::EditorCall::State { .. }) => Class::Read,
         Command::Editor(editor_tools::EditorCall::Input(_)) => Class::Edit,
         Command::Anim(call) => anim_tools::call_class(call),

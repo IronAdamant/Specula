@@ -691,14 +691,15 @@ impl FaceBones {
             push(out, self.chin, [0.0, 0.0024 * m17 * m, 0.0012 * m17 * m], [0.0; 3]);
         }
         if self.tongue.is_some() && (m26 + m27) > 0.05 {
-            // Gentle counter-pitch keeping the tongue resting low behind the lower incisors so the
-            // gleaming mandibular tooth row stays completely unobstructed in shouts!
+            // Gentle natural floor-of-mouth settling so the moist sculpted anterior tongue dorsum
+            // remains visibly framed behind the lower incisors in open shouts and Viseme AA while
+            // staying strictly tucked behind the closed lips at rest & Viseme PP.
             let open = (0.55 * m26 + 0.85 * m27).clamp(0.0, 1.0);
             push(
                 out,
                 self.tongue,
-                [0.0, -0.0012 * open * m, -0.0018 * open * m],
-                [-10.0 * open, 0.0, 0.0],
+                [0.0, 0.0005 * open * m, 0.0004 * open * m],
+                [-2.0 * open, 0.0, 0.0],
             );
         }
 
@@ -790,15 +791,15 @@ impl FaceBones {
         push(out, self.eye_l, [0.0; 3], eye_rot);
         push(out, self.eye_r, [0.0; 3], eye_rot);
 
-        // 2. Oral-interior tongue clearance when mouth opens wide (not in BlendshapeLibrary).
+        // 2. Oral-interior tongue natural floor-of-mouth settling on open mouth (not in BlendshapeLibrary).
         let (m26, m27) = (st.mean(Au::Au26), st.mean(Au::Au27));
         if self.tongue.is_some() && (m26 + m27) > 0.05 {
             let open = (0.55 * m26 + 0.85 * m27).clamp(0.0, 1.0);
             push(
                 out,
                 self.tongue,
-                [0.0, -0.0012 * open * m, -0.0018 * open * m],
-                [-10.0 * open, 0.0, 0.0],
+                [0.0, 0.0005 * open * m, 0.0004 * open * m],
+                [-2.0 * open, 0.0, 0.0],
             );
         }
 

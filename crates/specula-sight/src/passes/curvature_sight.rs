@@ -12,9 +12,11 @@ use specula_asset_ir::{AssetIR, HandleKind};
 use specula_core::{dmath, Json};
 use specula_model::math3;
 
+use crate::geom::bounds_of_positions;
 use crate::passes::quad_topology::{build_tri_submesh_ids, detect_quad_diagonals, weld_positions};
 use crate::passes::semantic_optical::{classify_semantic_submesh, SemanticClass};
 use crate::raster::{Camera, Canvas, Rgba8};
+use crate::SightPassOutput;
 
 const BG: Rgba8 = [16, 18, 24, 255];
 const BAR_BG: Rgba8 = [12, 14, 20, 255];
@@ -144,6 +146,23 @@ pub fn compute_vertex_curvature(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> Vert
 /// Audits curvature fairness (`flat_slab_facet_ratio` and `pole_curvature_spike_p99`).
 pub fn audit_curvature_fairness(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> CurvatureAuditReport {
     summarize_curvature(asset, posed_pos, &compute_vertex_curvature(asset, posed_pos))
+}
+
+/// Default `PassKind::CurvatureZebra` entry point framing `asset` and rendering the 3-panel
+/// clay/curvature/zebra sheet alongside `CurvatureAuditReport` metrics.
+pub fn run(asset: &AssetIR, size: u32) -> SightPassOutput {
+    let pos = &asset.geometry.positions;
+    let (_, _, center, radius) = bounds_of_positions(pos);
+    let cam = Camera::from_orbit(center, radius, 32.0, 18.0, 35.0);
+    let opts = CurvatureSheetOptions {
+        panel_size: (size / 2).clamp(96, 512),
+        camera: cam,
+        title: format!("CURVATURE & ZEBRA: {}", asset.id),
+        zebra_frequency: 10.0,
+        hide_hair_cards: false,
+    };
+    let (sheet, report) = render_curvature_zebra_sheet(asset, pos, &opts);
+    SightPassOutput::from_canvas("curvature_zebra", &sheet, report.to_json())
 }
 
 /// Renders the 3-panel surface-fairness diagnostic board (`3-Axis Raking Clay | Mean Curvature

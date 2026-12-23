@@ -42,8 +42,12 @@ pub const MAX_METRICS_BYTES: usize = 24 * 1024;
 pub const EXPORTS_PREFIX: &str = "assets/models/exports";
 /// Subfolder under the captures root for `asset_sight` outputs.
 pub const SIGHT_CAPTURE_SUBDIR: &str = "asset_sight";
-/// Supported diagnostic passes for `asset_sight`.
-const SIGHT_PASSES: [&str; 10] = [
+/// Maximum size of a procedural `.json` recipe or style file loaded by `asset_sight`.
+pub const MAX_RECIPE_BYTES: u64 = 1 << 20;
+/// Maximum number of transitive sibling `"include"` recipes resolved for a `.json` recipe in `asset_sight`.
+const MAX_RECIPE_INCLUDES: usize = 32;
+/// Supported diagnostic passes for `asset_sight` (all 16 [`PassKind`] variants).
+const SIGHT_PASSES: [&str; 16] = [
     "turnaround",
     "region_id",
     "pose_strain",
@@ -54,6 +58,12 @@ const SIGHT_PASSES: [&str; 10] = [
     "socket_sweep",
     "distance_strip",
     "diagnostic_board",
+    "curvature_zebra",
+    "loop_overlay",
+    "retopo_diff",
+    "seam_audit",
+    "lod_diff",
+    "contour_mode",
 ];
 /// Supported export formats for `asset_export_ir`.
 const EXPORT_FORMATS: [&str; 6] = ["glb", "gltf", "obj", "stl_bin", "stl_ascii", "usda"];
@@ -146,17 +156,23 @@ fn validate_rel_path(raw: &str, field: &str) -> Result<String, ToolOutput> {
 /// Resolves a relative asset input path inside `root` (also allowing a leading `assets/` prefix
 /// when `root` itself is the project's `assets/` folder), rejecting symlinks/reparse points and
 /// escapes without leaking host paths.
-fn resolve_input_asset(root: &Path, raw: &str, field: &str) -> Result<(PathBuf, PathBuf, String), ToolOutput> {
+fn resolve_input_asset(root: &Path, raw: &str, field: &str, allow_json: bool) -> Result<(PathBuf, PathBuf, String), ToolOutput> {
     let rel_clean = validate_rel_path(raw, field)?;
     let ext = Path::new(&rel_clean)
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
-    if !matches!(ext.as_str(), "glb" | "gltf" | "obj" | "stl" | "usda") {
+    let allowed = matches!(ext.as_str(), "glb" | "gltf" | "obj" | "stl" | "usda") || (allow_json && ext == "json");
+    if !allowed {
+        let expected = if allow_json {
+            ".glb, .gltf, .obj, .stl, .usda, or .json"
+        } else {
+            ".glb, .gltf, .obj, .stl, or .usda"
+        };
         return Err(json_err(
             "unsupported_format",
-            format!("'{field}' extension '.{ext}' is unsupported (expected .glb, .gltf, .obj, .stl, or .usda)"),
+            format!("'{field}' extension '.{ext}' is unsupported (expected {expected})"),
         ));
     }
     let canon_root = root
@@ -387,6 +403,146 @@ fn cap_audit_json(mut json: Json, warnings: &[CodecWarning]) -> Json {
     json
 }
 
+/// Collects `"include"` string references inside a parsed recipe JSON tree.
+fn collect_recipe_include_names(node: &Json, out: &mut Vec<String>) {
+    match node {
+        Json::Obj(pairs) => {
+            for (k, v) in pairs {
+                if k == "include" {
+                    if let Some(name) = v.as_str() {
+                        if !name.is_empty() && out.len() < MAX_RECIPE_INCLUDES {
+                            out.push(name.to_owned());
+                        }
+                    }
+                } else {
+                    collect_recipe_include_names(v, out);
+                }
+            }
+        }
+        Json::Arr(items) => {
+            for item in items {
+                collect_recipe_include_names(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Resolves the [`specula_model::Style`] for a `.json` recipe inside `canon_root`, reading
+/// `--style` or walking ancestors for `style.json` via [`read_bounded`] (falling back to
+/// [`crate::models::MINIMAL_STYLE_HINT`] if no `style.json` exists).
+fn load_recipe_style_confined(tools: &Tools, canon_root: &Path, real: &Path) -> Result<specula_model::Style, String> {
+    if let Some(style_path) = tools.procgen.style.as_deref() {
+        let bytes = read_bounded(style_path, MAX_RECIPE_BYTES)
+            .map_err(|_| "configured style file could not be read within size limit".to_owned())?;
+        let text = String::from_utf8(bytes).map_err(|_| "configured style file is not valid UTF-8".to_owned())?;
+        return specula_model::Style::parse(&text).map_err(|e| format!("style parse failed: {e}"));
+    }
+    let mut cur = real.parent();
+    while let Some(dir) = cur {
+        if !dir.starts_with(canon_root) {
+            break;
+        }
+        let cand = dir.join(crate::models::STYLE_FILE);
+        if let Ok(rel) = cand.strip_prefix(canon_root) {
+            if crate::safe_path::no_links_below(canon_root, rel) {
+                if let Ok(bytes) = read_bounded(&cand, MAX_RECIPE_BYTES) {
+                    let text = String::from_utf8(bytes)
+                        .map_err(|_| format!("{} is not valid UTF-8", crate::models::STYLE_FILE))?;
+                    return specula_model::Style::parse(&text)
+                        .map_err(|e| format!("{} parse failed: {e}", crate::models::STYLE_FILE));
+                }
+            }
+        }
+        if dir == canon_root {
+            break;
+        }
+        cur = dir.parent();
+    }
+    specula_model::Style::parse(crate::models::MINIMAL_STYLE_HINT)
+        .map_err(|e| format!("fallback style parse failed: {e}"))
+}
+
+/// Builds a confined `.json` procedural recipe via `specula_model::build` and converts it to
+/// [`AssetIR`] for `asset_sight` (reusing `read_bounded` with zero extra filesystem syscalls).
+fn load_recipe_ir_confined(
+    tools: &Tools,
+    canon_root: &Path,
+    real: &Path,
+    display_rel: &str,
+) -> Result<(AssetIR, Vec<CodecWarning>), String> {
+    let bytes = read_bounded(real, MAX_RECIPE_BYTES)
+        .map_err(|_| format!("{display_rel}: failed reading recipe within {MAX_RECIPE_BYTES} bytes"))?;
+    let recipe_text = String::from_utf8(bytes)
+        .map_err(|_| format!("{display_rel}: recipe file is not valid UTF-8"))?;
+    let style = load_recipe_style_confined(tools, canon_root, real)?;
+
+    // Resolve any sibling `"include"` references in the recipe's own folder (bounded & confined).
+    let mut library: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(parent) = real.parent() {
+        let mut queue = Vec::new();
+        if let Ok(doc) = Json::parse(&recipe_text) {
+            collect_recipe_include_names(&doc, &mut queue);
+        }
+        let mut idx = 0;
+        while idx < queue.len() && library.len() < MAX_RECIPE_INCLUDES {
+            let inc = queue[idx].clone();
+            idx += 1;
+            if library.contains_key(&inc)
+                || inc.contains('/')
+                || inc.contains('\\')
+                || validate_rel_path(&format!("{inc}.json"), "include").is_err()
+            {
+                continue;
+            }
+            let cand = parent.join(format!("{inc}.json"));
+            let Ok(rel) = cand.strip_prefix(canon_root) else { continue };
+            if !crate::safe_path::no_links_below(canon_root, rel) {
+                continue;
+            }
+            let Ok(inc_bytes) = read_bounded(&cand, MAX_RECIPE_BYTES) else { continue };
+            let Ok(inc_text) = String::from_utf8(inc_bytes) else { continue };
+            if let Ok(inc_doc) = Json::parse(&inc_text) {
+                collect_recipe_include_names(&inc_doc, &mut queue);
+            }
+            library.insert(inc, inc_text);
+        }
+    }
+
+    let mut params = specula_model::BuildParams::new(&style);
+    if !library.is_empty() {
+        params.library = Some(&library);
+    }
+    let model = specula_model::build(&recipe_text, &params)
+        .map_err(|e| format!("{display_rel}: recipe build failed: {e}"))?;
+    let mut asset = AssetIR::from_specula_model(&model, None)
+        .map_err(|e| format!("{display_rel}: AssetIR conversion failed: {e}"))?;
+    if asset.id.is_empty() || asset.id == "asset" {
+        if let Some(stem) = Path::new(display_rel).file_stem().and_then(|s| s.to_str()) {
+            asset.id = stem.to_owned();
+        }
+    }
+    Ok((asset, Vec::new()))
+}
+
+/// Loads either an interchange asset or a `.json` procedural recipe for `asset_sight`.
+fn load_sight_asset_confined(
+    tools: &Tools,
+    canon_root: &Path,
+    real: &Path,
+    display_rel: &str,
+) -> Result<(AssetIR, Vec<CodecWarning>), String> {
+    let ext = real
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if ext == "json" {
+        return load_recipe_ir_confined(tools, canon_root, real, display_rel);
+    }
+    load_asset_ir_confined(canon_root, real, display_rel)
+}
+
 fn run_audit(tools: &Tools, args: &Json) -> Result<ToolOutput, String> {
     check_keys(args, "asset_audit", &[&["path", "profile", "format"]])?;
     let raw_path = string_arg(args, "path")?.ok_or("'path' is required (relative asset path inside assets root)")?;
@@ -396,7 +552,7 @@ fn run_audit(tools: &Tools, args: &Json) -> Result<ToolOutput, String> {
         return Err(format!("'format' must be 'json' or 'markdown' (got '{format}')"));
     }
     let profile: AuditProfile = resolve_profile(profile_name)?;
-    let (canon_root, real, display_rel) = match resolve_input_asset(&assets_root(tools), raw_path, "path") {
+    let (canon_root, real, display_rel) = match resolve_input_asset(&assets_root(tools), raw_path, "path", false) {
         Ok(v) => v,
         Err(out) => return Ok(out),
     };
@@ -434,21 +590,21 @@ fn run_sight(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<ToolOu
     let raw_target = string_arg(args, "target")?;
 
     let root = assets_root(tools);
-    let (canon_root, real, display_rel) = match resolve_input_asset(&root, raw_path, "path") {
+    let (canon_root, real, display_rel) = match resolve_input_asset(&root, raw_path, "path", true) {
         Ok(v) => v,
         Err(out) => return Ok(out),
     };
-    let (asset, _) = match load_asset_ir_confined(&canon_root, &real, &display_rel) {
+    let (asset, _) = match load_sight_asset_confined(tools, &canon_root, &real, &display_rel) {
         Ok(v) => v,
         Err(why) => return Ok(json_err("load_failed", why)),
     };
     let target_asset = match raw_target {
         Some(t) => {
-            let (t_root, t_real, t_rel) = match resolve_input_asset(&root, t, "target") {
+            let (t_root, t_real, t_rel) = match resolve_input_asset(&root, t, "target", true) {
                 Ok(v) => v,
                 Err(out) => return Ok(out),
             };
-            match load_asset_ir_confined(&t_root, &t_real, &t_rel) {
+            match load_sight_asset_confined(tools, &t_root, &t_real, &t_rel) {
                 Ok((a, _)) => Some(a),
                 Err(why) => return Ok(json_err("target_load_failed", why)),
             }
@@ -623,7 +779,7 @@ fn run_export_ir(tools: &Tools, session: &SessionInfo, args: &Json) -> Result<To
         Err(out) => return Ok(out),
     };
     let root = assets_root(tools);
-    let (canon_root, src_real, src_rel) = match resolve_input_asset(&root, raw_source, "source") {
+    let (canon_root, src_real, src_rel) = match resolve_input_asset(&root, raw_source, "source", false) {
         Ok(v) => v,
         Err(out) => return Ok(out),
     };
@@ -913,14 +1069,14 @@ pub fn definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "asset_sight".into(),
-            description: "Run a pure-CPU specula-sight diagnostic render pass on a .glb, .gltf, .obj, .stl or .usda asset inside the assets root. Writes PNG and metrics JSON under captures and returns safe relative handles plus bounded metrics.".into(),
+            description: "Run any of the 16 pure-CPU specula-sight diagnostic render passes on a .glb, .gltf, .obj, .stl, .usda, or procedural .json recipe inside the assets root. Writes PNG and metrics JSON under captures and returns safe relative handles plus bounded metrics.".into(),
             input_schema: Json::obj([
                 ("type", Json::from("object")),
                 (
                     "properties",
                     Json::obj([
-                        ("path", str_bound("Relative path to an asset inside the assets root")),
-                        ("pass", enum_str(&SIGHT_PASSES, "Diagnostic pass (default turnaround)")),
+                        ("path", str_bound("Relative path to an asset or procedural .json recipe inside the assets root")),
+                        ("pass", enum_str(&SIGHT_PASSES, "Diagnostic pass (16 passes, default turnaround)")),
                         (
                             "size",
                             Json::obj([
@@ -930,7 +1086,7 @@ pub fn definitions() -> Vec<ToolDef> {
                                 ("description", Json::from("Square image size in pixels (64..=1024, default 512)")),
                             ]),
                         ),
-                        ("target", str_bound("Optional relative comparison asset path (for silhouette_diff)")),
+                        ("target", str_bound("Optional relative comparison asset or .json recipe path (for silhouette_diff, retopo_diff, lod_diff, diagnostic_board)")),
                     ]),
                 ),
                 ("required", Json::arr([Json::from("path")])),
@@ -1553,5 +1709,82 @@ mod tests {
         );
         drop(tools2);
         upload_handle.join().unwrap();
+    }
+
+    #[test]
+    fn sight_passes_match_all_sixteen_pass_kinds() {
+        assert_eq!(SIGHT_PASSES.len(), PassKind::ALL.len());
+        for (name, kind) in SIGHT_PASSES.iter().zip(PassKind::ALL.iter()) {
+            assert_eq!(*name, kind.as_str());
+            assert_eq!(PassKind::parse(name), Some(*kind));
+        }
+        let defs = definitions();
+        let sight_def = defs.iter().find(|d| d.name == "asset_sight").expect("asset_sight def");
+        let enum_vals = sight_def
+            .input_schema
+            .get("properties")
+            .and_then(|p| p.get("pass"))
+            .and_then(|p| p.get("enum"))
+            .and_then(Json::as_array)
+            .expect("pass enum");
+        assert_eq!(enum_vals.len(), 16);
+    }
+
+    #[test]
+    fn asset_sight_supports_json_recipes_and_new_passes() {
+        let tmp = TempRoot::new("json-recipe");
+        std::fs::create_dir_all(tmp.0.join("assets/recipes")).unwrap();
+        std::fs::write(tmp.0.join("assets/style.json"), crate::models::MINIMAL_STYLE_HINT).unwrap();
+        let recipe = r#"{
+            "recipe": 1,
+            "name": "pillar_test",
+            "parts": [
+                { "name": "body", "material": "matte", "shape": { "op": "cylinder", "radius": 0.25, "height": 1.2, "sides": 16 } }
+            ]
+        }"#;
+        std::fs::write(tmp.0.join("assets/recipes/pillar.json"), recipe).unwrap();
+
+        let tools = tmp.tools();
+        let session = SessionInfo { id: "s-json".into(), ..Default::default() };
+
+        // asset_audit still rejects .json recipes cleanly.
+        let audit_json = call(&tools, &session, "asset_audit", &Json::obj([("path", Json::from("recipes/pillar.json"))]));
+        assert!(audit_json.is_error);
+        assert_eq!(text_json(&audit_json).get("error").and_then(Json::as_str), Some("unsupported_format"));
+
+        // asset_sight renders .json recipes across newly exposed passes.
+        for pass in ["curvature_zebra", "contour_mode", "seam_audit", "loop_overlay", "lod_diff"] {
+            let out = call(
+                &tools,
+                &session,
+                "asset_sight",
+                &Json::obj([
+                    ("path", Json::from("recipes/pillar.json")),
+                    ("pass", Json::from(pass)),
+                    ("size", Json::from(96)),
+                ]),
+            );
+            assert!(!out.is_error, "asset_sight {pass} on .json failed: {}", text_json(&out));
+            let j = text_json(&out);
+            assert_eq!(j.get("ok").and_then(Json::as_bool), Some(true));
+            assert_eq!(j.get("pass").and_then(Json::as_str), Some(pass));
+            let png_rel = j.get("png").and_then(Json::as_str).unwrap();
+            assert!(tmp.0.join("captures").join(png_rel).is_file());
+            assert!(!j.to_string().contains(&tmp.0.display().to_string()), "host path leaked");
+        }
+
+        // target can also be a .json recipe (retopo_diff / silhouette_diff).
+        let diff_out = call(
+            &tools,
+            &session,
+            "asset_sight",
+            &Json::obj([
+                ("path", Json::from("recipes/pillar.json")),
+                ("target", Json::from("recipes/pillar.json")),
+                ("pass", Json::from("retopo_diff")),
+                ("size", Json::from(96)),
+            ]),
+        );
+        assert!(!diff_out.is_error, "retopo_diff on .json failed: {}", text_json(&diff_out));
     }
 }

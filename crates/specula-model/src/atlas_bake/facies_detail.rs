@@ -115,37 +115,38 @@ impl FaceMicro {
                 let arch = 4.0 * tc * (1.0 - tc);
                 let arch_p = arch.max(0.0).sqrt();
                 let y_lid_up = ei[1] * (1.0 - tc) + eo[1] * tc + (eu[1] - 0.5 * (ei[1] + eo[1])) * arch_p;
-                // Single subtle supratarsal crease synchronized to exact 3D fold height (`4.8 mm`),
-                // tapering cleanly to zero before the lateral canthus so no dark/reddish slash
-                // extends past the outer eye corner.
+                // Single soft supratarsal crease synchronized to exact 3D fold height (`4.8 mm`),
+                // tapering cleanly well before the lateral canthus so zero double-eyelid stripe
+                // or reddish outer-corner slash appears on rest eyes.
                 let y_crease = y_lid_up + (0.0048 * s) * (0.48 + 0.52 * arch_p);
-                let edge_fade = ss(-0.04, 0.14, tx) * (1.0 - ss(0.76, 0.99, tx));
-                let dy_c = (q[1] - y_crease) / (0.0021 * s);
+                let edge_fade = ss(-0.04, 0.14, tx) * (1.0 - ss(0.50, 0.74, tx));
+                let dy_c = (q[1] - y_crease) / (0.0028 * s);
                 let crease = dmath::exp(-(dy_c * dy_c)) * edge_fade;
-                dh -= 0.00085 * s * crease;
-                dao -= 0.22 * crease;
-                a[0] *= 1.0 - 0.05 * crease;
-                a[1] *= 1.0 - 0.06 * crease;
-                a[2] *= 1.0 - 0.06 * crease;
+                dh -= 0.00028 * s * crease;
+                dao -= 0.095 * crease;
+                a[0] *= 1.0 - 0.020 * crease;
+                a[1] *= 1.0 - 0.024 * crease;
+                a[2] *= 1.0 - 0.024 * crease;
                 // Gentle natural lash-root rim (3D lashes provide physical darkening; avoid thick eyeliner).
-                let lash_fade = ss(0.02, 0.14, tx) * (1.0 - ss(0.80, 0.97, tx));
+                let lash_fade = ss(0.02, 0.14, tx) * (1.0 - ss(0.72, 0.90, tx));
                 let dy_lash = (q[1] - y_lid_up) / (0.0012 * s);
                 let lash = dmath::exp(-(dy_lash * dy_lash)) * lash_fade;
-                a[0] *= 1.0 - 0.16 * lash;
-                a[1] *= 1.0 - 0.19 * lash;
-                a[2] *= 1.0 - 0.21 * lash;
-                dao -= 0.18 * lash;
-                // Soft lower lid tarsal border (~3.2 mm below lower lid margin) + subtle warm eyelid SSS.
+                a[0] *= 1.0 - 0.15 * lash;
+                a[1] *= 1.0 - 0.18 * lash;
+                a[2] *= 1.0 - 0.20 * lash;
+                dao -= 0.16 * lash;
+                // Soft lower lid tarsal border (~3.2 mm below lower lid margin) + neutral central
+                // pretarsal openness (zero reddish tint laterally off the outer eyelid fold).
                 let y_lid_lo = ei[1] * (1.0 - tc) + eo[1] * tc + (el[1] - 0.5 * (ei[1] + eo[1])) * arch_p;
-                let dy_lo = (q[1] - (y_lid_lo - 0.0032 * s)) / (0.0024 * s);
+                let dy_lo = (q[1] - (y_lid_lo - 0.0032 * s)) / (0.0026 * s);
                 let lo_fold = dmath::exp(-(dy_lo * dy_lo)) * edge_fade;
-                dh -= 0.00028 * s * lo_fold;
-                dao -= 0.055 * lo_fold;
-                let lid_sss = dmath::exp(-(((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0055 * s)) * ((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0055 * s)))) * edge_fade;
-                a[0] = (a[0] * (1.0 + 0.048 * hb_vis * lid_sss)).clamp(0.0, 1.0);
-                a[2] = (a[2] * (1.0 - 0.026 * hb_vis * lid_sss)).clamp(0.0, 1.0);
-                // Preserve thin pretarsal eyelid margin openness outside the lash root & crease trough.
-                let lid_thin = ss(0.20, 0.65, lid_sss) * (1.0 - ss(0.35, 0.80, crease.max(lash)));
+                dh -= 0.00022 * s * lo_fold;
+                dao -= 0.042 * lo_fold;
+                let lid_center = dmath::exp(-(((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0048 * s)) * ((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0048 * s))))
+                    * ss(0.10, 0.24, tx)
+                    * (1.0 - ss(0.46, 0.64, tx));
+                // Preserve thin central pretarsal eyelid margin openness outside lash root & crease trough.
+                let lid_thin = ss(0.24, 0.68, lid_center) * (1.0 - ss(0.35, 0.80, crease.max(lash)));
                 open_floor = open_floor.max(0.84 * lid_thin);
                 // Periorbital lower-lid hollow (tear trough): subtle cool slate/vascular undertone
                 // strongest medially, ~6 mm below the lower lid margin.
@@ -155,32 +156,18 @@ impl FaceMicro {
                 a[0] *= 1.0 - tear_cool;
                 a[1] *= 1.0 - 0.55 * tear_cool;
                 a[2] *= 1.0 + 0.38 * tear_cool;
-                // Soft, organic upper orbital shadow & medial canthus depth (zero dark banded shelf).
-                let y_roof = y_crease + 0.0058 * s;
-                let d_roof = (q[1] - y_roof) / (0.0085 * s);
+                // Broad soft upper orbital transition & medial canthus depth (zero double-band shelf).
+                let y_roof = y_crease + 0.0065 * s;
+                let d_roof = (q[1] - y_roof) / (0.0110 * s);
                 let roof_ao = dmath::exp(-(d_roof * d_roof)) * edge_fade;
                 let med_x = (q[0] - (ei[0] - 0.002 * s)) / (0.0090 * s);
                 let med_y = (q[1] - (ei[1] + 0.004 * s)) / (0.0085 * s);
                 let med_hollow = dmath::exp(-(med_x * med_x + med_y * med_y));
-                let sock_ao = (0.20 * roof_ao + 0.22 * med_hollow).min(0.32);
+                let sock_ao = (0.11 * roof_ao + 0.20 * med_hollow).min(0.28);
                 dao -= sock_ao;
-                a[0] *= 1.0 - 0.07 * sock_ao;
-                a[1] *= 1.0 - 0.09 * sock_ao;
-                a[2] *= 1.0 - 0.08 * sock_ao;
-            }
-            // Very subtle youthful AU6 outer-canthus crease priming (20yo skin stays smooth at rest).
-            if q[0] >= eo[0] + 0.002 * s && q[0] <= eo[0] + 0.013 * s && (q[1] - eo[1]).abs() < 0.008 * s && q[2] > eo[2] - 0.012 * s {
-                let rx = q[0] - eo[0];
-                let ry = q[1] - eo[1];
-                let rad_env = ss(0.002 * s, 0.005 * s, rx) * (1.0 - ss(0.009 * s, 0.013 * s, rx));
-                let mut crow = 0.0f32;
-                for slope in [-0.466f32, 0.0, 0.466] {
-                    let d = (ry - rx * slope) / (0.0011 * s);
-                    crow = crow.max(dmath::exp(-(d * d)));
-                }
-                let cw = crow * rad_env;
-                dh -= 0.00007 * s * cw;
-                dao -= 0.016 * cw;
+                a[0] *= 1.0 - 0.05 * sock_ao;
+                a[1] *= 1.0 - 0.06 * sock_ao;
+                a[2] *= 1.0 - 0.06 * sock_ao;
             }
         }
 

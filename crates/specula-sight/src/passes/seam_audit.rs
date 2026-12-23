@@ -11,6 +11,10 @@ use specula_core::dmath;
 use specula_core::Json;
 use specula_model::math3;
 
+use crate::geom::bounds_of_positions;
+use crate::raster::{region_palette, Camera, Canvas, Rgba8};
+use crate::SightPassOutput;
+
 /// Signed clearance & penetration summary for one `(part_a -> part_b)` seam pair, separating
 /// true outer-shell burial (`dot(n_a, n_b) > 0.20`) from intentional watertight inner back-faces
 /// AND auditing reverse host poke-through (`part_b` poking outside `part_a`'s outer shell).
@@ -300,6 +304,85 @@ pub fn audit_character_seams(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> Vec<Sea
         }
     }
     out
+}
+
+/// Default `PassKind::SeamAudit` entry point: runs character seam pairs (or generic pairwise
+/// submesh seam audits on multi-part non-human assets) and renders a deterministic region-coded
+/// clay diagnostic [`Canvas`].
+pub fn run(asset: &AssetIR, size: u32) -> SightPassOutput {
+    let sz = size.clamp(128, 2048);
+    let pos = &asset.geometry.positions;
+    let mut reports = audit_character_seams(asset, pos);
+    if reports.is_empty() && asset.geometry.submeshes.len() >= 2 {
+        let n = asset.geometry.submeshes.len().min(4);
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let na = asset.geometry.submeshes[i].name.to_ascii_lowercase();
+                let nb = asset.geometry.submeshes[j].name.to_ascii_lowercase();
+                if na.is_empty() || nb.is_empty() || na == nb { continue; }
+                let pair_label = format!("{na}_over_{nb}");
+                let r = audit_part_pair(
+                    asset,
+                    pos,
+                    &pair_label,
+                    |sn, _| sn == na,
+                    |sn, _| sn == nb,
+                    None,
+                );
+                if r.sample_count > 0 {
+                    reports.push(r);
+                }
+            }
+        }
+    }
+
+    let (_, _, center, radius) = bounds_of_positions(pos);
+    let cam = Camera::from_orbit(center, radius, 30.0, 16.0, 35.0);
+    let header_h = 22u32;
+    let view_h = sz.saturating_sub(header_h).max(64);
+    let mut view = Canvas::new(sz, view_h, [16, 18, 24, 255]);
+    let light = math3::normalize([0.38, 0.72, 0.58]);
+    let tris = asset.geometry.indices.as_chunks::<3>().0;
+    let mut tri_sm = vec![0usize; tris.len()];
+    for (si, sm) in asset.geometry.submeshes.iter().enumerate() {
+        let s = ((sm.first_index as usize) / 3).min(tris.len());
+        let e = (((sm.first_index as usize) + (sm.index_count as usize)) / 3).min(tris.len());
+        for slot in &mut tri_sm[s..e] { *slot = si; }
+    }
+    for (ti, &t) in tris.iter().enumerate() {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if a < pos.len() && b < pos.len() && c < pos.len() {
+            let base: Rgba8 = if asset.geometry.submeshes.len() > 1 {
+                region_palette(tri_sm[ti])
+            } else {
+                [188, 184, 178, 255]
+            };
+            view.draw_triangle_lit(&cam, [pos[a], pos[b], pos[c]], base, light);
+        }
+    }
+
+    let mut worst_pen = 0.0f32;
+    let mut worst_float = 0.0f32;
+    for r in &reports {
+        worst_pen = worst_pen.max(r.outer_max_penetration_mm.max(r.max_penetration_mm));
+        worst_float = worst_float.max(r.p95_float_mm);
+    }
+
+    let mut canvas = Canvas::new(sz, sz, [12, 14, 20, 255]);
+    canvas.blit(0, header_h, &view);
+    canvas.draw_line_2d(0, header_h as i32 - 1, sz as i32 - 1, header_h as i32 - 1, [72, 82, 102, 255]);
+    canvas.draw_text(6, 7, "SEAM AUDIT", [240, 245, 252, 255], 1);
+    let stats = format!("P:{} PEN:{:.1} FLT:{:.1}", reports.len(), worst_pen, worst_float);
+    canvas.draw_text((sz as i32 - (stats.chars().count() as i32) * 6 - 6).max(6), 7, &stats, [130, 224, 245, 255], 1);
+
+    let metrics = Json::obj([
+        ("pass", Json::from("seam_audit")),
+        ("pair_count", Json::from(reports.len())),
+        ("worst_penetration_mm", Json::from(round2(worst_pen))),
+        ("worst_p95_float_mm", Json::from(round2(worst_float))),
+        ("pairs", Json::arr(reports.iter().map(SeamPairReport::to_json))),
+    ]);
+    SightPassOutput::from_canvas("seam_audit", &canvas, metrics)
 }
 
 fn compute_normals(pos: &[[f32; 3]], tris: &[[u32; 3]]) -> Vec<[f32; 3]> {

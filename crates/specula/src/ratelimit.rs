@@ -482,17 +482,23 @@ pub fn is_disk_write_tool(tool: &str) -> bool {
                 | "asset_sight"
                 | "asset_export_ir"
                 | "exemplar_take"
+                | "sight_aov"
+                | "sight_seam_cone"
+                | "sight_contour"
+                | "sight_lod_diff"
         )
 }
 
 /// Whether `tool` with `args` writes persistent/capture/export files on disk for `disk_quota_mb`
-/// (including `playtest_run` carrying `record`, `path`, or `replay`).
+/// (including `playtest_run` carrying `record`, `path`, or `replay`, and `sight_stream` open/sync).
 pub fn is_disk_write_call(tool: &str, args: &Json) -> bool {
     is_disk_write_tool(tool)
         || (tool == "playtest_run"
             && ["record", "path", "replay"]
                 .iter()
                 .any(|k| args.get(k).is_some_and(|v| !v.is_null())))
+        || (tool == "sight_stream"
+            && matches!(args.get("action").and_then(Json::as_str), Some("open" | "sync")))
 }
 
 #[cfg(test)]
@@ -660,6 +666,10 @@ mod tests {
             "sprite_bake",
             "procgen_texture",
             "procgen_terrain",
+            "sight_aov",
+            "sight_seam_cone",
+            "sight_contour",
+            "sight_lod_diff",
         ] {
             assert!(is_disk_write_tool(dw), "{dw} must count as a disk write tool");
         }

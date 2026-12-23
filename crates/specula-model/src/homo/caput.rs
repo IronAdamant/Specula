@@ -1489,9 +1489,9 @@ pub(crate) fn build_teeth(
             let lat_tuck = -0.00155 * fs * lat_tuck_u * lat_tuck_u;
             let canine_boost = if ti == 2 { 1.08 } else { 1.0 };
 
-            // Natural organic 3D interproximal valleys (`-0.95 mm` at contact seams, `+0.52 mm`
-            // rounded convex labial crown dome) so crowns read as natural human teeth, not flat Chiclets.
-            let crown_relief = (-0.00095 * seam_sharp + 0.00052 * dome * canine_boost) * fs * ant_w + lat_tuck;
+            // Natural organic 3D interproximal valleys (`-1.00 mm` at contact seams, `+0.56 mm`
+            // rounded convex labial crown dome) so crowns read as anatomical human incisors, not flat tiles.
+            let crown_relief = (-0.00100 * seam_sharp + 0.00056 * dome * canine_boost) * fs * ant_w + lat_tuck;
             let x_base = rx * st;
             let z_base = z_front - rz * (1.0 - ct);
             let nx = st;
@@ -1501,19 +1501,19 @@ pub(crate) fn build_teeth(
             // Anatomical smile-arc incisal contour (Curve of Spee) + organic rounded incisal
             // corners, noticeably shorter lateral incisors, and subtly pointed canines tucked along
             // the buccal corridor so sneer never clips through the lip.
-            let embrasure = seam_sharp * (if upper { 0.00110 } else { 0.00088 }) * fs * ant_w;
+            let embrasure = seam_sharp * (if upper { 0.00125 } else { 0.00100 }) * fs * ant_w;
             let crown_step = if upper {
                 match ti {
-                    0 => 0.00028 * fs * seam_u2, // softly rounded central incisor corners
-                    1 => 0.00082 * fs * (0.45 + 0.55 * dome) + 0.00035 * fs * seam_u2, // shorter softer lateral
-                    2 => 0.00118 * fs - 0.00072 * fs * dome * dome, // subtly pointed canine cusp clear of sneer
+                    0 => 0.00038 * fs * seam_u2, // softly rounded central incisor corners
+                    1 => 0.00088 * fs * (0.45 + 0.55 * dome) + 0.00042 * fs * seam_u2, // shorter softer lateral
+                    2 => 0.00120 * fs - 0.00076 * fs * dome * dome, // subtly pointed canine cusp clear of sneer
                     3 => 0.00138 * fs,
                     _ => 0.00155 * fs,
                 }
             } else {
                 match ti {
-                    0 | 1 => 0.00020 * fs * seam_u2,
-                    2 => 0.00048 * fs - 0.00038 * fs * dome * dome, // subtle lower canine cusp
+                    0 | 1 => 0.00030 * fs * seam_u2,
+                    2 => 0.00054 * fs - 0.00042 * fs * dome * dome, // subtle lower canine cusp
                     3 => 0.00078 * fs,
                     _ => 0.00095 * fs,
                 }
@@ -1521,10 +1521,10 @@ pub(crate) fn build_teeth(
             let y_inc = y_edge + sign * (crown_step + embrasure);
             // Pronounced scalloped cementoenamel junction (CEJ): arches cleanly over each crown
             // apex and dips into a pointed vascular pink interdental papilla at every seam!
-            let cej_arch = (dome * 0.00125 - seam_sharp * 0.00105) * fs * ant_w;
+            let cej_arch = (dome * 0.00135 - seam_sharp * 0.00115) * fs * ant_w;
             let y_cej = y_cej_base + sign * cej_arch;
-            let y_mid = y_inc + (y_cej - y_inc) * 0.46;
-            let y_collar = y_cej + sign * 0.00100 * fs;
+            let y_mid = y_inc + (y_cej - y_inc) * 0.48;
+            let y_collar = y_cej + sign * 0.00110 * fs;
 
             // Soft realistic interproximal shadow (`~0.48x` strictly in contact valleys) + subtle
             // warmer canine dentin hue so the arch looks organically human, not stamped tiles.
@@ -1618,32 +1618,35 @@ pub(crate) fn build_teeth(
         true,
         head_bone,
     );
-    // Lower mandibular arch (jaw-skinned): anatomical ~7.6 mm sculpted anterior crowns + visible
-    // scalloped vascular pink lower gingiva seated cleanly behind the upper incisal edge.
+    // Lower mandibular arch (jaw-skinned): anatomical ~8.0 mm sculpted anterior crowns (+1.25 mm
+    // incisal crown height so `SHOUTING RAGE` exposes clear upper & lower incisors while staying
+    // strictly behind the closed rest lips & upper incisors: `0` rest clip, `Viseme::O` 0 teeth px).
     let rx_lo = rx_up * 0.96;
-    let z_lo = z_up - 0.0014 * fs;
+    let z_lo = z_up - 0.0022 * fs;
     push_arch(
         rx_lo,
         0.0132 * fs,
         z_lo,
-        stom[1] + 0.0002 * fs,
-        stom[1] - 0.0074 * fs,
-        stom[1] - 0.0116 * fs,
+        stom[1] + 0.00145 * fs,
+        stom[1] - 0.0064 * fs,
+        stom[1] - 0.0114 * fs,
         false,
         jaw_bone,
     );
 
-    // Sculpted watertight resting tongue: slightly raised moist rose-pink anterior tip & dorsum
-    // visible behind the lower teeth in open shouts, fading smoothly back into deep dark-plum
-    // posterior throat shadow (never a flat #000000 void and never a glowing salmon slab).
+    // Sculpted watertight resting tongue grounded smoothly into a dark-plum floor-of-mouth lingual
+    // root/base: anatomical oval anterior dorsum cushion with subtle median sulcus seated cleanly
+    // behind the lower incisors (`0` rest lip/teeth clip) and strictly forward of the `mb` oral
+    // back-wall (`throat_z = stom[2] - 28 mm`), never floating detached in open shouts/Viseme AA.
     let tg_start_tri = shape.tris.len();
-    let t_nx = 10usize;
-    let t_nz = 7usize;
-    let t_rx = (rx_lo - thick * 1.25).max(0.0105 * fs);
-    let t_z_tip = z_lo - 0.0046 * fs;
-    let t_len = 0.026 * fs;
-    let t_y_floor = stom[1] - 0.0096 * fs;
-    let t_thick_max = 0.0074 * fs;
+    let t_nx = 14usize;
+    let t_nz = 12usize;
+    let t_rx = (rx_lo - thick * 1.12).max(0.0112 * fs);
+    let t_z_tip = z_lo - 0.0036 * fs;
+    // Posterior extent `t_z_tip - t_len ≈ stom[2] - 27.3 mm`, strictly forward of `stom[2] - 28 mm`.
+    let t_len = 0.0168 * fs;
+    let t_y_floor = stom[1] - 0.0052 * fs;
+    let t_thick_max = 0.0076 * fs;
     let push_tg_vert = |shape: &mut Shape, joints: &mut Vec<[u8; 4]>, weights: &mut Vec<[u8; 4]>, p: D3, col: Rgba, w_tg: u8| {
         shape.positions.push(canon([p[0] as f32, p[1] as f32, p[2] as f32]));
         shape.colors.push(col);
@@ -1659,31 +1662,55 @@ pub(crate) fn build_teeth(
     let mut bot_id = vec![vec![0u32; t_nz]; t_nx];
     for r in 0..t_nz {
         let vz = r as f64 / (t_nz - 1) as f64;
-        let tp = (vz * 1.02 - 0.08).clamp(0.0, 1.0);
-        let tip_env = (1.0 - tp * tp * tp).max(0.22).sqrt();
-        let row_rx = t_rx * (0.94 - 0.08 * (1.0 - vz)) * tip_env;
-        let z = t_z_tip - t_len * (1.0 - vz);
+        // Smooth higher-order rounded oval anterior tip widening smoothly into the posterior
+        // lingual root so the tongue fills the mandibular floor organically without floating.
+        let tp = (vz * 1.04 - 0.06).clamp(0.0, 1.0);
+        let tip_env = (1.0 - tp * tp).max(0.14).sqrt();
+        let root_widen = 1.0 + 0.14 * (1.0 - vz);
+        let row_rx = (t_rx * root_widen * tip_env).min(rx_lo - thick * 0.95);
+        let z_row = t_z_tip - t_len * (1.0 - vz);
         let dome_z = (vz * (1.0 - vz) * 4.0).clamp(0.0, 1.0).sqrt();
-        let y_mid = t_y_floor + (0.0044 - 0.0016 * vz * vz) * fs;
-        let w_tg = dmath::round_f64((0.30 + 0.55 * vz) * 255.0).clamp(40.0, 220.0) as u8;
+        let tip_roll = (1.0 - tp * tp * tp * 0.42).clamp(0.58, 1.0);
+        // Dorsum curves gently down posteriorly into the dark oral throat while the ventral root
+        // anchors continuously onto the mandibular oral floor (`stom[1] - 10.6 mm`).
+        let y_mid = t_y_floor + (0.0044 - 0.0018 * (1.0 - vz) * (1.0 - vz) - 0.0012 * vz * vz) * fs;
+        let w_tg = dmath::round_f64((0.18 + 0.64 * vz) * 255.0).clamp(24.0, 216.0) as u8;
         for c in 0..t_nx {
             let ux = -1.0 + 2.0 * (c as f64) / (t_nx - 1) as f64;
             let ax = ux.abs();
-            let edge_env = (1.0 - 0.88 * ax * ax).max(0.12).sqrt();
-            let sulcus = dmath::exp_f64(-(ax / 0.16) * (ax / 0.16)) * (1.0 - vz * 0.35);
+            let edge_env = (1.0 - 0.90 * ax * ax).max(0.10).sqrt();
+            let sulcus = dmath::exp_f64(-(ax / 0.19) * (ax / 0.19)) * (1.0 - vz * 0.25);
             let x = ux * row_rx;
-            let half_h = (0.0006 * fs + t_thick_max * 0.5 * edge_env * (0.35 + 0.65 * dome_z)).max(0.0006 * fs);
-            let y_top = y_mid + half_h - 0.0012 * fs * sulcus * edge_env;
-            let y_bot = y_mid - half_h * 0.70;
-            let ant_t = (vz * vz) as f32;
-            let sulc_shade = (1.0 - 0.25 * sulcus) as f32;
+            // Smooth anterior parabolic Z-arc so the tongue tip reads as a curved anatomical oval
+            // while keeping posterior edges strictly forward of `throat_z = stom[2] - 28 mm`.
+            let z_arc = 0.0034 * fs * ax * ax * (0.08 + 0.92 * vz * vz);
+            let z = z_row - z_arc;
+            let half_h = (0.0007 * fs + t_thick_max * 0.5 * edge_env * tip_roll * (0.48 + 0.52 * dome_z)).max(0.0007 * fs);
+            let y_top = y_mid + half_h - 0.00042 * fs * sulcus * edge_env;
+            // Ventral oral-floor root drops deeply down to the lingual floor behind the lower gums
+            // so zero black void separates the tongue body from the lower dental arch!
+            let floor_anchor = stom[1] - (0.0098 - 0.0016 * ax * ax) * fs;
+            let y_bot = (y_mid - half_h * 0.85).min(floor_anchor + 0.0022 * fs * vz * vz);
+            // Softened anatomical moist rose-plum ramp fading smoothly into the dark-plum oral
+            // floor (`[0.075, 0.030, 0.036]` posterior/floor -> `[0.310, 0.135, 0.148]` anterior
+            // dorsum peak; `r / g >= 2.29 >> 1.38` keeps 100% of tongue in `__specula_mouth_tongue`).
+            let ant_t = (vz * vz).sqrt() as f32;
+            let ant_soft = (ant_t * (0.65 + 0.35 * ant_t)).clamp(0.0, 1.0);
+            let sulc_shade = (1.0 - 0.20 * sulcus) as f32;
+            let edge_shade = (0.76 + 0.24 * edge_env) as f32;
+            let shade = sulc_shade * edge_shade;
             let col_top: Rgba = [
-                (0.08 + 0.52 * ant_t) * sulc_shade,
-                (0.032 + 0.238 * ant_t) * sulc_shade,
-                (0.038 + 0.242 * ant_t) * sulc_shade,
+                (0.075 + 0.235 * ant_soft) * shade,
+                (0.030 + 0.105 * ant_soft) * shade,
+                (0.036 + 0.112 * ant_soft) * shade,
                 1.0,
             ];
-            let col_bot: Rgba = [0.06 + 0.10 * ant_t, 0.024 + 0.040 * ant_t, 0.028 + 0.044 * ant_t, 1.0];
+            let col_bot: Rgba = [
+                (0.055 + 0.055 * ant_soft) * edge_shade,
+                (0.022 + 0.022 * ant_soft) * edge_shade,
+                (0.026 + 0.026 * ant_soft) * edge_shade,
+                1.0,
+            ];
             let tid = shape.positions.len() as u32;
             push_tg_vert(&mut shape, &mut joints, &mut weights, [x, y_top, z], col_top, w_tg);
             top_id[c][r] = tid;

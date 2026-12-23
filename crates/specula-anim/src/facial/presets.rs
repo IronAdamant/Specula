@@ -404,9 +404,13 @@ pub fn preset_au(name: &str) -> Option<AuState> {
             s.set(Au::Au45, 1.0);
         }
         "wink" => {
+            // Natural ipsilateral orbicularis squint + subtle brow-dip coupling while keeping
+            // the contralateral eye wide open.
             s.set_lr(Au::Au46, 1.0, 0.0);
-            s.set_lr(Au::Au6, 0.48, 0.08);
-            s.set_lr(Au::Au12, 0.30, 0.12);
+            s.set_lr(Au::Au6, 0.32, 0.0);
+            s.set_lr(Au::Au7, 0.42, 0.0);
+            s.set_lr(Au::Au4, 0.22, 0.0);
+            s.set_lr(Au::Au12, 0.24, 0.08);
             s.head_deg = [0.0, -2.0, 3.0];
         }
         "talk" => {

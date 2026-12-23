@@ -176,6 +176,7 @@ pub(crate) fn store_use(command: &crate::tools::Command) -> StoreUse {
         | C::ReviewRoots
         | C::EvidenceRefused(_)
         | C::Security(_)
+        | C::SightLab(_)
         // A prediction reads Elementa's own copy, never the store; a cancel reads nothing.
         | C::Elementa(crate::elementa_tools::ElementaCall::Check(_) | crate::elementa_tools::ElementaCall::Cancel { .. }) => None,
     }

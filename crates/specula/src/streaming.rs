@@ -2375,6 +2375,19 @@ fn evict_build(gpu: &mut Gpu, models: &mut GpuModels, id: u64) -> bool {
     for t in m.textures {
         gpu.retire_texture(t);
     }
+    let stale_facial: Vec<u64> = models
+        .facial_cache
+        .iter()
+        .filter_map(|(&eid, fc)| (fc.build_id == id).then_some(eid))
+        .collect();
+    for eid in stale_facial {
+        if let Some(old) = models.facial_cache.remove(&eid) {
+            old.retire(gpu);
+        }
+    }
+    if let Some(fa) = m.facial_assets {
+        fa.retire(gpu);
+    }
     models.forget_animators(id);
     textured
 }
@@ -2459,15 +2472,21 @@ pub(crate) fn upload_next_level(gpu: &mut Gpu, models: &mut GpuModels, library: 
             (Some(set), Some(skin)) => part_influence(&set.skeleton, &p.vertices, skin),
             _ => Vec::new(),
         };
-        parts.push(PartDraw { mesh, material, surface, color, triangles: (p.indices.len() / 3) as u32, influence, zone_bit: part.zone_bit });
+        let (part_name, material_name) = crate::models::part_draw_names(part, i, preset.kind);
+        parts.push(PartDraw { mesh, material, surface, color, triangles: (p.indices.len() / 3) as u32, influence, zone_bit: part.zone_bit, part_name, material_name, model_part_idx: i });
     }
     let textured_level = parts.iter().any(|p| p.surface.textures != MaterialTextures::NONE);
+    let build_facial = level == 0 && models.uploaded.get(&id).is_none_or(|m| m.facial_assets.is_none());
+    let facial_assets = if build_facial { crate::facial_deform::build_facial_gpu_source(gpu, built) } else { None };
     match models.uploaded.get_mut(&id) {
         Some(m) => {
             m.lods[level] = parts;
             m.resident_from = level;
             m.bytes += bytes;
             m.needs.textured |= textured_level;
+            if m.facial_assets.is_none() {
+                m.facial_assets = facial_assets;
+            }
         }
         None => {
             let b = model.bounds;
@@ -2489,7 +2508,7 @@ pub(crate) fn upload_next_level(gpu: &mut Gpu, models: &mut GpuModels, library: 
                     bytes,
                     masks_zones: model.extras.masks_zones,
                     secondary_chains: model.extras.secondary_chains.clone(),
-                    facial_assets: None,
+                    facial_assets,
                 },
             );
         }

@@ -85,7 +85,7 @@ impl LimbFrame {
 }
 
 /// Evaluates anterior & posterior trunk muscular relief in metres.
-fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
+fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64, is_female: bool) -> f64 {
     let x = p[0]; // >= 0 (mirrored to left side)
     let y = p[1];
     let nz = n[2];
@@ -140,49 +140,56 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
         ant -= 0.0026 * s * gauss2(x, y, half_sh * 0.66, clav_y - 0.020 * s, 0.028 * s, 0.014 * s);
 
         // Pectoralis major (Sheet 03): curved sweeping anatomical chest fan (NEVER a Cartesian
-        // rectangle!). The lower border arches smoothly UP toward the sternum (rounded
-        // inferomedial corner over the xiphoid), dips fullest across the lower-mid chest, and
-        // sweeps diagonally UP-AND-OUTWARD into the rounded anterior axillary fold inserting into
-        // the humerus beneath the anterior deltoid.
+        // rectangle!). Suppressed on females so natural breast drape from `forma.rs` is preserved.
+        // On males, the lower border arches smoothly UP toward the sternum (rounded inferomedial
+        // corner over the xiphoid), dips fullest across the lower-mid chest, and curves smoothly
+        // UP-AND-OUTWARD into the rounded anterior axillary fold inserting beneath anterior deltoid.
         let px = (x / half_sh.max(0.14 * s)).clamp(0.0, 1.35);
-        let sternal_arch = 1.0 - smoothstep_f64(0.04, 0.34, px);
-        let axilla_sweep = smoothstep_f64(0.42, 0.98, px);
+        let sternal_arch = 1.0 - smoothstep_f64(0.02, 0.44, px);
+        let axilla_t = smoothstep_f64(0.40, 0.96, px);
+        let axilla_sweep = axilla_t * (0.40 + 0.60 * axilla_t);
         let pec_lo = y_chest - 0.044 * s
-            + 0.026 * s * sternal_arch * sternal_arch
-            + 0.064 * s * axilla_sweep;
+            + 0.032 * s * sternal_arch * sternal_arch
+            + 0.068 * s * axilla_sweep;
         let pec_hi = clav_y - 0.012 * s;
         let pec_h = (pec_hi - pec_lo).max(0.036 * s);
         let pec_v = (y - pec_lo) / pec_h;
-        // Smooth organic fan envelope: broad across sternocostal chest, tapering naturally into
-        // the anterior axillary tendon toward `px -> 1.0` with zero sharp 90° corners.
-        let pec_u = smoothstep_f64(0.05, 0.25, px) * (1.0 - smoothstep_f64(0.76, 1.04, px));
-        let pec_band = smoothstep_f64(-0.18, 0.34, pec_v) * (1.0 - smoothstep_f64(0.62, 1.14, pec_v));
-        // Broad convex sternocostal belly fullness (Sheet 03 side profile: smooth 3.5 cm chest
-        // protrusion tapering gracefully toward clavicle, sternum, and anterior axillary tendon).
-        let pec_belly = 0.62
-            + 0.48 * gauss(pec_v, 0.34, 0.34) * (0.65 + 0.35 * gauss(px, 0.44, 0.30));
-        ant += 0.0072 * s * pec_u * pec_band * pec_belly;
-        // Soft curved inferior pectoral shadow following `pec_lo(x)` only across the mid-outer
-        // belly (fades smoothly to zero at both sternum and armpit — zero stamped horizontal bar).
-        let sulcus_u = smoothstep_f64(0.18, 0.36, px) * (1.0 - smoothstep_f64(0.66, 0.88, px));
-        ant -= 0.0022 * s * gauss(y, pec_lo - 0.009 * s, 0.012 * s) * sulcus_u;
-        // Gentle rounded sternal valley between left and right pectoral heads.
-        ant -= 0.0028 * s * gauss(x, 0.0, 0.015 * s)
-            * smoothstep_f64(pec_lo - 0.014 * s, pec_lo + 0.022 * s, y)
-            * (1.0 - smoothstep_f64(pec_hi - 0.014 * s, pec_hi + 0.016 * s, y));
-        // Continuous oblique deltopectoral separation flowing smoothly into anterior deltoid.
-        let dp_x = half_sh * (0.76 + 0.14 * pec_v.clamp(0.0, 1.0));
-        ant -= 0.0021 * s * gauss(x, dp_x, 0.016 * s)
-            * smoothstep_f64(pec_lo, pec_lo + 0.032 * s, y)
-            * (1.0 - smoothstep_f64(clav_y - 0.010 * s, clav_y + 0.022 * s, y));
+        if !is_female {
+            // Smooth organic fan envelope: broad across sternocostal chest, curving smoothly
+            // upward medially toward sternum and laterally into the anterior axillary fold with
+            // a soft lower roll (zero sharp horizontal shelf on clay).
+            let pec_u = smoothstep_f64(0.05, 0.25, px) * (1.0 - smoothstep_f64(0.66, 1.02, px));
+            let lat_round = 0.14 * smoothstep_f64(0.54, 0.94, px);
+            let pec_band = smoothstep_f64(-0.28 + lat_round, 0.44 + lat_round, pec_v)
+                * (1.0 - smoothstep_f64(0.62, 1.14, pec_v));
+            // Broad convex sternocostal belly fullness tapering gracefully toward clavicle,
+            // sternum, and anterior axillary tendon.
+            let pec_belly = 0.62
+                + 0.46 * gauss(pec_v, 0.36, 0.38) * (0.65 + 0.35 * gauss(px, 0.44, 0.30));
+            ant += 0.0070 * s * pec_u * pec_band * pec_belly;
+            // Soft curved inferior pectoral shadow following `pec_lo(x)` across the mid-outer
+            // belly with a wider gentle falloff so it reads as soft anatomical shading, not a step.
+            let sulcus_u = smoothstep_f64(0.18, 0.38, px) * (1.0 - smoothstep_f64(0.58, 0.82, px));
+            ant -= 0.0014 * s * gauss(y, pec_lo - 0.010 * s, 0.018 * s) * sulcus_u;
+            // Gentle rounded sternal valley between left and right pectoral heads.
+            ant -= 0.0028 * s * gauss(x, 0.0, 0.015 * s)
+                * smoothstep_f64(pec_lo - 0.014 * s, pec_lo + 0.022 * s, y)
+                * (1.0 - smoothstep_f64(pec_hi - 0.014 * s, pec_hi + 0.016 * s, y));
+            // Continuous oblique deltopectoral separation flowing smoothly into anterior deltoid.
+            let dp_x = half_sh * (0.76 + 0.14 * pec_v.clamp(0.0, 1.0));
+            ant -= 0.0021 * s * gauss(x, dp_x, 0.016 * s)
+                * smoothstep_f64(pec_lo, pec_lo + 0.032 * s, y)
+                * (1.0 - smoothstep_f64(clav_y - 0.010 * s, clav_y + 0.022 * s, y));
+        }
 
-        // Rectus abdominis: lean, organic 20-year-old athletic tone (refined subtle pads rather than
-        // deep comic-book bricks).
+        // Rectus abdominis: lean, organic 20-year-old athletic tone on males; soft subtle core
+        // tone on females (no hard male 6-pack blocks or hard inguinal shelf).
         let ab_lo = y_pelv + 0.025 * s;
         let ab_hi = pec_lo - 0.016 * s;
         let ab_h = (ab_hi - ab_lo).max(0.16 * s);
         let ab_env = smoothstep_f64(ab_lo - 0.02 * s, ab_lo + 0.03 * s, y)
             * (1.0 - smoothstep_f64(ab_hi - 0.015 * s, ab_hi + 0.02 * s, y));
+        let ab_sex = if is_female { 0.25 } else { 1.0 };
         if ab_env > 1e-4 {
             let ab_w = (0.064 * s) * (0.74 + 0.26 * smoothstep_f64(ab_lo, ab_hi, y));
             let belly_x = smoothstep_f64(0.008 * s, 0.024 * s, x) * (1.0 - smoothstep_f64(ab_w - 0.010 * s, ab_w + 0.016 * s, x));
@@ -194,24 +201,24 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64) -> f64 {
                 + gauss(y, y2, 0.025 * s)
                 + gauss(y, y3, 0.026 * s)
                 + 0.65 * gauss(y, y4, 0.028 * s);
-            ant += 0.0029 * s * belly_x * pads * ab_env;
+            ant += 0.0029 * s * belly_x * pads * ab_env * ab_sex;
             let t_int = gauss(y, ab_lo + 0.66 * ab_h, 0.009 * s)
                 + gauss(y, ab_lo + 0.43 * ab_h, 0.009 * s);
-            ant -= 0.0017 * s * belly_x * t_int * ab_env;
-            ant -= 0.0022 * s * gauss(x, 0.0, 0.011 * s) * ab_env;
-            ant -= 0.0025 * s * gauss(x, ab_w + 0.005 * s, 0.014 * s) * ab_env;
+            ant -= 0.0017 * s * belly_x * t_int * ab_env * ab_sex;
+            ant -= 0.0022 * s * gauss(x, 0.0, 0.011 * s) * ab_env * (if is_female { 0.45 } else { 1.0 });
+            ant -= 0.0025 * s * gauss(x, ab_w + 0.005 * s, 0.014 * s) * ab_env * ab_sex;
             let arch_y = ab_hi - 0.030 * s * smoothstep_f64(0.02 * s, 0.11 * s, x);
             ant -= 0.0016 * s * gauss(y, arch_y, 0.011 * s)
                 * smoothstep_f64(0.02 * s, 0.05 * s, x)
-                * (1.0 - smoothstep_f64(0.11 * s, 0.14 * s, x));
+                * (1.0 - smoothstep_f64(0.11 * s, 0.14 * s, x))
+                * ab_sex;
         }
 
-        // Iliac / Apollo's belt V-furrow + external oblique roll over the iliac crest (Fix 4:
-        // clearly visible above the loincloth waistband on both clay and PBR views).
+        // Iliac / Apollo's belt V-furrow + external oblique roll over the iliac crest (scaled back on females).
         let v_y = y_pelv + 0.008 * s + 0.56 * (x - 0.032 * s).max(0.0);
         let v_span = smoothstep_f64(0.026 * s, 0.058 * s, x) * (1.0 - smoothstep_f64(0.140 * s, 0.172 * s, x));
-        ant -= 0.0044 * s * gauss(y, v_y, 0.013 * s) * v_span;
-        ant += 0.0052 * s * gauss(y, v_y + 0.030 * s, 0.024 * s) * v_span;
+        ant -= 0.0044 * s * gauss(y, v_y, 0.013 * s) * v_span * ab_sex;
+        ant += 0.0052 * s * gauss(y, v_y + 0.030 * s, 0.024 * s) * v_span * ab_sex;
 
         d += ant * front;
     }
@@ -405,7 +412,7 @@ fn leg_relief(p: D3, th: &LimbFrame, sh: &LimbFrame, s: f64) -> f64 {
 
 /// Applies true 3D deterministic muscular sculpting (`strength` in `0.0..=1.0`) along the
 /// subdivided body's base normals. Leaves head, hands, feet, UVs, weights, and topology untouched.
-pub(in crate::homo::forma) fn apply_muscle(mesh: &mut BodyQuadMesh, sk: &MorphedSkeleton, strength: f64) {
+pub(in crate::homo::forma) fn apply_muscle(mesh: &mut BodyQuadMesh, sk: &MorphedSkeleton, strength: f64, is_female: bool) {
     let str = strength.clamp(0.0, 1.0);
     if str <= 1e-4 {
         return;
@@ -441,7 +448,7 @@ pub(in crate::homo::forma) fn apply_muscle(mesh: &mut BodyQuadMesh, sk: &Morphed
 
         let mut disp = 0.0;
         if w_trunk > 1e-4 {
-            disp += w_trunk * trunk_relief(p, n_mir, sk, s);
+            disp += w_trunk * trunk_relief(p, n_mir, sk, s, is_female);
         }
         if w_delt > 1e-4 {
             disp += w_delt * deltoid_cap_relief(p, &ua, s);

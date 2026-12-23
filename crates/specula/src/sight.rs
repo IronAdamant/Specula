@@ -640,24 +640,41 @@ pub fn frame<'a>(world: &World, view_proj: &Mat4, draws: &'a [DrawItem], lights:
 /// curvature view and both stripes stand off from.
 pub const FORM_BACKGROUND: [f32; 4] = [0.09, 0.09, 0.10, 1.0];
 
-/// The frame of a form view ([`specula_gpu::FormView`]): nothing of the world's light, sky, fog
-/// or post effects (the views write the colours they mean, which a tone curve, a grade, bloom
-/// or anti-aliasing would change), no cast shadows and no baked light to prepare, and a neutral
-/// ground behind. The wind stays: what sways is where the world's frame draws it.
+/// The frame of a form view ([`specula_gpu::FormView`]):
+/// - Unlit form and material AOV views (`Clay`, `Normals`, `Curvature`, `Stripes`, `Albedo`,
+///   `Roughness`, `CavityAo`, `GeoNormals`, `GeoClay`, `Orm`): nothing of the world's light, sky,
+///   fog or post effects (the views write the colours they mean, which a tone curve, a grade,
+///   bloom or anti-aliasing would change), no cast shadows and no baked light to prepare, and a
+///   neutral ground behind. The wind stays: what sways is where the world's frame draws it.
+/// - Lit material AOVs (`DiffuseSss`, `Specular`): preserve the world's lights, sun, ambient,
+///   shadows and GI so direct/ambient lighting matches the PBR render, while turning off post
+///   effects (`tonemap`, `fxaa`, `bloom`, `sky`, `fog`, `grading`, `ssao`), fixing `exposure = 1.0`,
+///   clearing `effects`, and using `FORM_BACKGROUND`.
 pub fn form_frame(frame: &mut FrameDesc, view: specula_gpu::FormView, scale: f32) {
-    let wind = frame.environment.wind;
-    let mut plain = specula_gpu::Environment { exposure: 1.0, tonemap: false, fxaa: false, wind, ..Default::default() };
-    plain.shadow.enabled = false;
-    plain.bloom.enabled = false;
-    plain.sky.enabled = false;
-    plain.fog.enabled = false;
-    plain.grading.enabled = false;
-    plain.ssao.enabled = false;
-    frame.environment = plain;
+    if view.is_lit_aov() {
+        frame.environment.exposure = 1.0;
+        frame.environment.tonemap = false;
+        frame.environment.fxaa = false;
+        frame.environment.bloom.enabled = false;
+        frame.environment.sky.enabled = false;
+        frame.environment.fog.enabled = false;
+        frame.environment.grading.enabled = false;
+        frame.environment.ssao.enabled = false;
+    } else {
+        let wind = frame.environment.wind;
+        let mut plain = specula_gpu::Environment { exposure: 1.0, tonemap: false, fxaa: false, wind, ..Default::default() };
+        plain.shadow.enabled = false;
+        plain.bloom.enabled = false;
+        plain.sky.enabled = false;
+        plain.fog.enabled = false;
+        plain.grading.enabled = false;
+        plain.ssao.enabled = false;
+        frame.environment = plain;
+        frame.gi = Default::default();
+        frame.lights = &[];
+    }
     frame.clear_color = FORM_BACKGROUND;
     frame.effects = Default::default();
-    frame.gi = Default::default();
-    frame.lights = &[];
     frame.form = view;
     frame.form_scale = scale;
 }
@@ -2682,5 +2699,52 @@ mod tests {
             );
         }
         let _ = mounted_json;
+    }
+
+    #[test]
+    fn form_frame_preserves_lighting_for_lit_aovs_and_clears_for_unlit_views() {
+        let lamp = [PointLight { position: [1.0, 2.0, 3.0], color: [1.0, 0.9, 0.8], intensity: 4.0, range: 12.0 }];
+        let make_frame = || {
+            let mut env = specula_gpu::Environment {
+                sun_intensity: 3.5,
+                ambient_color: [0.2, 0.25, 0.3],
+                ambient_intensity: 0.4,
+                exposure: 1.8,
+                tonemap: true,
+                fxaa: true,
+                ..Default::default()
+            };
+            env.shadow.enabled = true;
+            env.bloom.enabled = true;
+            env.sky.enabled = true;
+            env.fog.enabled = true;
+            env.grading.enabled = true;
+            env.ssao.enabled = true;
+            FrameDesc { environment: env, lights: &lamp, ..Default::default() }
+        };
+
+        for view in [specula_gpu::FormView::DiffuseSss, specula_gpu::FormView::Specular] {
+            let mut f = make_frame();
+            form_frame(&mut f, view, 0.05);
+            assert_eq!(f.lights.len(), 1, "{view:?} must preserve scene lights");
+            assert!(f.environment.shadow.enabled, "{view:?} must preserve shadows");
+            assert_eq!(f.environment.sun_intensity, 3.5, "{view:?} must preserve sun intensity");
+            assert_eq!(f.environment.ambient_color, [0.2, 0.25, 0.3], "{view:?} must preserve ambient color");
+            assert_eq!(f.environment.exposure, 1.0);
+            assert!(!f.environment.tonemap && !f.environment.fxaa);
+            assert!(!f.environment.bloom.enabled && !f.environment.sky.enabled);
+            assert!(!f.environment.fog.enabled && !f.environment.grading.enabled && !f.environment.ssao.enabled);
+            assert_eq!(f.clear_color, FORM_BACKGROUND);
+            assert_eq!(f.form, view);
+        }
+
+        for view in [specula_gpu::FormView::Clay, specula_gpu::FormView::GeoClay, specula_gpu::FormView::Orm] {
+            let mut f = make_frame();
+            form_frame(&mut f, view, 0.05);
+            assert!(f.lights.is_empty(), "{view:?} must clear lights");
+            assert!(!f.environment.shadow.enabled, "{view:?} must disable shadows");
+            assert_eq!(f.clear_color, FORM_BACKGROUND);
+            assert_eq!(f.form, view);
+        }
     }
 }

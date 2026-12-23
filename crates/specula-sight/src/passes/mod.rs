@@ -4,6 +4,7 @@
 
 pub mod aov_audit;
 pub mod camera_framing;
+pub mod contour_mode;
 pub mod contour_sight;
 pub mod craft_v3_beard;
 pub(crate) mod craft_v3_common;
@@ -24,6 +25,7 @@ pub mod envelope_audit;
 pub mod feature_audit;
 pub mod frequency_audit;
 pub mod hand_audit;
+pub mod lod_diff;
 pub mod loop_overlay;
 pub mod macro_audit;
 pub mod optical_audit;
@@ -35,6 +37,7 @@ pub mod region_id;
 pub mod regression_diff;
 pub mod retopo_diff;
 pub mod seam_audit;
+pub mod seam_cone;
 pub mod semantic_optical;
 pub mod silhouette_diff;
 pub mod socket_sweep;
