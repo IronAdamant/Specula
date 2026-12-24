@@ -461,10 +461,10 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
                 continue;
             }
         };
-        let peer_ip = stream
-            .peer_addr()
-            .map(|a| a.ip())
-            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let Ok(peer_ip) = stream.peer_addr().map(|a| a.ip()) else {
+            // Fail closed: never treat a socket with an unknown peer address as loopback.
+            continue;
+        };
         // If remote kill switch is tripped, refuse non-loopback sockets before TLS handshake.
         if !peer_ip.is_loopback() && shared.is_remote_killed() {
             shared.state.emit_door(

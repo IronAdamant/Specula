@@ -52,8 +52,17 @@ pub struct Agent {
     pub auth_token_id: Option<String>,
 }
 
-/// 32 hex characters from randomly keyed SipHash (std only), like protocol session ids.
+/// 32 lowercase hex characters (128 bits) from the OS CSPRNG (`specula-sys::random`), falling
+/// back to randomly keyed SipHash only if the OS RNG fails.
 pub(crate) fn random_hex() -> String {
+    if let Ok(bytes) = specula_sys::random::bytes::<16>() {
+        let mut out = String::with_capacity(32);
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        return out;
+    }
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -555,11 +564,13 @@ impl Swarm {
 
     /// `agent_hello {name, resume_token}`: this session becomes the agent the token belongs to.
     fn resume(&mut self, session: &SessionInfo, name: String, role: String, token: &str) -> Result<Json, WorldError> {
-        let found = self
-            .agents
-            .iter()
-            .find(|(_, a)| a.token == token)
-            .map(|(sid, a)| (sid.clone(), a.name.clone(), a.auth_token_id.clone()));
+        // Full-scan constant-time token comparison (avoids early-exit timing leaks).
+        let mut found = None;
+        for (sid, a) in &self.agents {
+            if specula_sys::random::constant_time_eq(a.token.as_bytes(), token.as_bytes()) {
+                found = Some((sid.clone(), a.name.clone(), a.auth_token_id.clone()));
+            }
+        }
         let Some((old_sid, old_name, old_token_id)) = found else {
             return Err(WorldError::new(
                 "bad_resume_token",

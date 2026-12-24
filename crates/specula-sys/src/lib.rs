@@ -988,9 +988,9 @@ pub mod dynlib {
     /// `LOAD_LIBRARY_SEARCH_SYSTEM32`: `%windir%\System32` only.
     const SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
-    /// Whether `name` is a bare file name (no folder, drive or stream part).
+    /// Whether `name` is a bare file name (no folder, drive, stream part, or interior NUL).
     fn bare(name: &str) -> bool {
-        !name.is_empty() && !name.contains(['/', '\\', ':']) && name != "." && name != ".."
+        !name.is_empty() && !name.contains(['/', '\\', ':', '\0']) && name != "." && name != ".."
     }
 
     impl Library {
@@ -1033,6 +1033,13 @@ pub mod dynlib {
         }
 
         fn load(spec: &str, name: &str, flags: u32) -> Result<Library, LoadError> {
+            if spec.contains('\0') {
+                return Err(LoadError {
+                    library: name.into(),
+                    message: "library path or name must not contain an interior NUL byte".into(),
+                    os_code: None,
+                });
+            }
             #[cfg(windows)]
             {
                 let wide = crate::wide(spec);
@@ -1222,9 +1229,12 @@ mod tests {
         assert!(lib.symbol("NoSuchFunctionInKernel32").is_none());
         let err = dynlib::Library::open("specula-no-such-library.dll").err().expect("missing library errors");
         assert_eq!(err.os_code, Some(126)); // ERROR_MOD_NOT_FOUND
-        // A system library is named by its file name only.
+        // A system library is named by its file name only, and rejects embedded NUL bytes.
         assert!(dynlib::Library::open("C:\\Windows\\System32\\kernel32.dll").is_err());
         assert!(dynlib::Library::open("..\\kernel32.dll").is_err());
+        assert!(dynlib::Library::open("kernel32.dll\0evil").is_err());
+        assert!(dynlib::Library::open_beside_exe("kernel32.dll\0evil").is_err());
+        assert!(dynlib::Library::open_path(std::path::Path::new("kernel32.dll\0evil")).is_err());
     }
 
     /// A DLL planted beside the executable under a System32 name is never loaded for it

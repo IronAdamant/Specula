@@ -398,6 +398,7 @@ mod windows {
     const SCH_CRED_NO_SERVERNAME_CHECK: u32 = 0x0000_0004;
     const SCH_CRED_MANUAL_CRED_VALIDATION: u32 = 0x0000_0008;
     const SCH_CRED_NO_DEFAULT_CREDS: u32 = 0x0000_0010;
+    const SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT: u32 = 0x0000_0400;
     const SCH_USE_STRONG_CRYPTO: u32 = 0x0040_0000;
 
     const SP_PROT_TLS1_2_SERVER: u32 = 0x0000_0400;
@@ -1050,6 +1051,8 @@ mod windows {
             let mut flags = SCH_CRED_NO_DEFAULT_CREDS | SCH_USE_STRONG_CRYPTO;
             if cfg.accept_invalid_certs_for_test {
                 flags |= SCH_CRED_MANUAL_CRED_VALIDATION | SCH_CRED_NO_SERVERNAME_CHECK;
+            } else {
+                flags |= SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT;
             }
             let mut schannel = SchannelCred {
                 dw_version: SCHANNEL_CRED_VERSION,

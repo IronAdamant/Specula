@@ -803,7 +803,22 @@ fn prepare_opt_in_mods_inner(
                     }
                     Some(hex)
                 }
-                Err(e) if e.code == "unsupported" => None,
+                Err(e) if e.code == "unsupported" => {
+                    if manifest.sha256.is_some() {
+                        quarantined_ids.insert(manifest.id.clone());
+                        report.quarantined.push(QuarantinedMod {
+                            id: manifest.id,
+                            file: discovered.file,
+                            code: "hash_unavailable",
+                            message: format!(
+                                "cannot verify declared SHA-256 for code entry {entry_path:?}: {}",
+                                e.message
+                            ),
+                        });
+                        continue;
+                    }
+                    None
+                }
                 Err(e) => {
                     quarantined_ids.insert(manifest.id.clone());
                     report.quarantined.push(QuarantinedMod {

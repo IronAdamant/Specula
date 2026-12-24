@@ -362,9 +362,9 @@ pub fn reach_scan(src: &str, room: usize) -> Vec<Reach> {
             Tok::Ident(s) if s == "use" => in_use = true,
             _ => {}
         }
-        // `::$seg`: a path segment from a macro variable (`std::$m::write`); `$crate` is the
-        // macro's own crate.
-        if t.tok == Tok::Punct('$') && path_sep_before(k) && ident(k + 1) != Some("crate") {
+        // `::$seg` or `$seg` inside a `use` tree: a path segment from a macro variable
+        // (`std::$m::write`, `use std::{$m as f}`); `$crate` is the macro's own crate.
+        if t.tok == Tok::Punct('$') && (path_sep_before(k) || in_use) && ident(k + 1) != Some("crate") {
             out.push(Reach { line: t.line, column: t.col, rule: "macro_path", what: "a path segment from a macro variable (it could name std::fs or std::process)".into() });
             continue;
         }
@@ -380,12 +380,14 @@ pub fn reach_scan(src: &str, room: usize) -> Vec<Reach> {
             "link" if (k >= 2 && punct(k - 1, '[') && punct(k - 2, '#')) || (punct(k + 1, '(') && matches!(ident(k + 2), Some("name") | Some("kind"))) => {
                 Some(("native_import", "#[link] (a native library)"))
             }
-            "link_name" | "link_ordinal" => Some(("native_import", "link_name (a native symbol)")),
+            "link_name" | "link_ordinal" | "link_section" | "export_name" => {
+                Some(("native_import", "a native linker/symbol attribute (link_name, link_section, export_name)"))
+            }
             // Any mention: `asm!`, `core::arch::asm`, `use core::arch::asm as quiet`.
             "asm" | "global_asm" | "naked_asm" => Some(("native_import", "inline assembly")),
             "unsafe" => Some(("unsafe_code", "unsafe code (raw pointers can reach any function in the process)")),
             m if OS_MODULES.contains(&m) && (path_sep_before(k) || path_sep_after(k) || in_use) => Some(("os_reach", "a std module that reaches the machine (files, processes, sockets, the environment)")),
-            "Command" if path_sep_after(k) && ident(k + 3) == Some("new") => Some(("os_reach", "std::process::Command (starts programs)")),
+            "Command" if path_sep_before(k) || in_use || (path_sep_after(k) && ident(k + 3) == Some("new")) => Some(("os_reach", "std::process::Command (starts programs)")),
             "TcpStream" | "TcpListener" | "UdpSocket" => Some(("os_reach", "a network socket")),
             _ => None,
         };
@@ -668,6 +670,11 @@ fn k(x: f32) -> f32 {
         assert_eq!(rules("use std::*; fn w() { fs::write(\"x\", \"y\"); }"), vec!["os_reach"]);
         assert_eq!(rules("fn r() -> String { std::env::var(\"HOME\").unwrap() }"), vec!["os_reach"]);
         assert_eq!(rules("macro_rules! w { ($m:ident) => { std::$m::write(\"a\", \"b\") } } w!(fs);"), vec!["macro_path"]);
+        assert_eq!(rules("macro_rules! u { ($m:ident) => { use std::{$m as f}; } } u!(fs);"), vec!["macro_path"]);
+        assert_eq!(rules("#[link_section = \".CRT$XCU\"] static INIT: fn() = f;"), vec!["native_import"]);
+        assert_eq!(rules("#[cfg_attr(windows, link_section = \".CRT$XCU\")] static INIT: fn() = f;"), vec!["native_import"]);
+        assert_eq!(rules("#[export_name = \"hook\"] fn f() {}"), vec!["native_import"]);
+        assert_eq!(rules("use p::Command as C;"), vec!["os_reach"]);
         assert!(rules("macro_rules! m { () => { $crate::x() } }").is_empty(), "$crate is the macro's own crate");
         // Near misses are not reaches: a variable named link, an index, a call; Command without
         // ::new; a method named process; env! (a compile-time constant).

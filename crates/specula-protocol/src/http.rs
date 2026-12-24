@@ -231,7 +231,10 @@ thread_local! {
 /// buffer grows by doubling from the body's length, never past `most`, and never by the size
 /// of one chunk alone, so a body of many small chunks is copied a logarithmic number of times.
 fn read_growing<R: BufRead>(r: &mut R, body: &mut Vec<u8>, n: usize, most: usize) -> Result<(), ReadError> {
-    let end = body.len() + n;
+    let end = body
+        .len()
+        .checked_add(n)
+        .ok_or_else(|| HttpError::new(413, "request body length overflow"))?;
     let most = most.max(end);
     while body.len() < end {
         let buf = match r.fill_buf() {
@@ -269,7 +272,7 @@ fn read_chunked<R: BufRead>(r: &mut R, limit: usize, body: &mut Vec<u8>) -> Resu
         if size == 0 {
             break;
         }
-        if body.len() as u64 + size > limit as u64 {
+        if (body.len() as u64).saturating_add(size) > limit as u64 {
             return Err(HttpError::new(413, format!("chunked request body exceeds the {limit}-byte limit")).into());
         }
         read_growing(r, body, size as usize, limit)?;
@@ -610,6 +613,19 @@ mod tests {
         assert_eq!(
             status(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n"),
             400
+        );
+    }
+
+    #[test]
+    fn chunked_size_overflow_is_rejected_413() {
+        // Prior 1-byte chunk + u64::MAX second chunk must never wrap or panic; it must return 413.
+        assert_eq!(
+            status(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\nffffffffffffffff\r\n\r\n0\r\n\r\n"),
+            413
+        );
+        assert_eq!(
+            status(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n\r\n0\r\n\r\n"),
+            413
         );
     }
 

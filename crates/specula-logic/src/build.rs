@@ -718,10 +718,23 @@ pub fn engine_toolchain() -> Option<String> {
 }
 
 /// A Cargo command pinned to the engine's toolchain: `RUSTUP_TOOLCHAIN` set (so rustup ignores
-/// toolchain files and overrides), and `RUSTC` set to the rustc next to an absolute Cargo.
+/// toolchain files and overrides), `RUSTC` set to the rustc next to an absolute Cargo, and
+/// wrapper/flag injection variables scrubbed from the child environment.
 pub fn cargo_command() -> Command {
     let program = cargo_program();
     let mut cmd = Command::new(&program);
+    for var in [
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTFLAGS",
+    ] {
+        cmd.env_remove(var);
+    }
+    #[cfg(all(windows, target_env = "gnu"))]
+    cmd.env("CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS", "-C link-self-contained=yes");
     if let Some(t) = engine_toolchain() {
         cmd.env("RUSTUP_TOOLCHAIN", t);
     }
@@ -1563,6 +1576,20 @@ mod tests {
             .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v?.to_str()?.to_owned())))
             .collect();
         assert!(env.contains(&("RUSTUP_TOOLCHAIN".to_owned(), toolchain)), "{env:?}");
+        let removed: Vec<String> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| v.is_none().then(|| k.to_str().map(str::to_owned)).flatten())
+            .collect();
+        for var in [
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "RUSTFLAGS",
+        ] {
+            assert!(removed.iter().any(|k| k == var), "cargo_command must scrub {var}: {removed:?}");
+        }
     }
 
     #[test]

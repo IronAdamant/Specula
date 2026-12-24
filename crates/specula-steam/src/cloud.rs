@@ -113,7 +113,7 @@ impl CloudSaves {
     pub fn write(&self, name: &str, data: &[u8]) -> Result<CloudWriteReport, SteamError> {
         let c_name = validate_cloud_filename(name)?;
         let len_i32 = validate_cloud_size(data.len())?;
-        let local_path = self.resolve_local_path(name);
+        let local_path = self.resolve_confined_local_path(name)?;
         atomic_write_file(&local_path, data)?;
 
         let guard = self.steam.lock();
@@ -164,7 +164,7 @@ impl CloudSaves {
     /// pulls from Steam Cloud and caches it locally before returning.
     pub fn read(&self, name: &str) -> Result<Vec<u8>, SteamError> {
         let c_name = validate_cloud_filename(name)?;
-        let local_path = self.resolve_local_path(name);
+        let local_path = self.resolve_confined_local_path(name)?;
         if local_path.is_file() {
             return read_bounded_local(&local_path);
         }
@@ -204,7 +204,7 @@ impl CloudSaves {
     /// Returns `true` if `name` exists locally or in Steam Cloud.
     pub fn exists(&self, name: &str) -> Result<bool, SteamError> {
         let c_name = validate_cloud_filename(name)?;
-        if self.resolve_local_path(name).is_file() {
+        if self.resolve_confined_local_path(name)?.is_file() {
             return Ok(true);
         }
         let guard = self.steam.lock();
@@ -220,7 +220,7 @@ impl CloudSaves {
     /// Returns `true` if `name` exists on local disk.
     pub fn exists_locally(&self, name: &str) -> Result<bool, SteamError> {
         let _ = validate_cloud_filename(name)?;
-        Ok(self.resolve_local_path(name).is_file())
+        Ok(self.resolve_confined_local_path(name)?.is_file())
     }
 
     /// Returns `true` if `name` exists in Steam Cloud (returns `Ok(false)` when offline).
@@ -239,7 +239,7 @@ impl CloudSaves {
     /// Size of `name` in bytes (local-first, falling back to Steam Cloud `GetFileSize`).
     pub fn file_size(&self, name: &str) -> Result<u64, SteamError> {
         let c_name = validate_cloud_filename(name)?;
-        let local_path = self.resolve_local_path(name);
+        let local_path = self.resolve_confined_local_path(name)?;
         if local_path.is_file() {
             let meta = std::fs::metadata(&local_path)
                 .map_err(|e| SteamError::from_io("stat local save file", &e))?;
@@ -277,7 +277,7 @@ impl CloudSaves {
     /// Deletes `name` from local disk and from Steam Cloud when live.
     pub fn delete(&self, name: &str) -> Result<CloudDeleteReport, SteamError> {
         let c_name = validate_cloud_filename(name)?;
-        let local_path = self.resolve_local_path(name);
+        let local_path = self.resolve_confined_local_path(name)?;
         let deleted_local = if local_path.is_file() {
             std::fs::remove_file(&local_path)
                 .map_err(|e| SteamError::from_io("delete local save file", &e))?;
@@ -382,7 +382,14 @@ impl CloudSaves {
                     continue;
                 }
             };
-            let bytes = match read_bounded_local(&self.resolve_local_path(&name)) {
+            let local_path = match self.resolve_confined_local_path(&name) {
+                Ok(p) => p,
+                Err(err) => {
+                    summary.failed.push((name, err));
+                    continue;
+                }
+            };
+            let bytes = match read_bounded_local(&local_path) {
                 Ok(b) => b,
                 Err(err) => {
                     summary.failed.push((name, err));
@@ -423,7 +430,13 @@ impl CloudSaves {
                 summary.skipped += 1;
                 continue;
             }
-            let local_path = self.resolve_local_path(&name);
+            let local_path = match self.resolve_confined_local_path(&name) {
+                Ok(p) => p,
+                Err(err) => {
+                    summary.failed.push((name, err));
+                    continue;
+                }
+            };
             if local_path.is_file() {
                 summary.skipped += 1;
                 continue;
@@ -439,12 +452,38 @@ impl CloudSaves {
         Ok(summary)
     }
 
-    fn resolve_local_path(&self, validated_name: &str) -> PathBuf {
+    fn resolve_confined_local_path(&self, validated_name: &str) -> Result<PathBuf, SteamError> {
+        check_not_link(&self.local_dir)?;
         let mut path = self.local_dir.clone();
         for segment in validated_name.split('/') {
             path.push(segment);
+            check_not_link(&path)?;
         }
-        path
+        Ok(path)
+    }
+}
+
+fn is_link_meta(m: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
+
+fn check_not_link(path: &Path) -> Result<(), SteamError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if is_link_meta(&m) => Err(SteamError::new(
+            SteamErrorCode::InvalidArgument,
+            format!("refusing to traverse symlink or reparse point at '{}'", path.display()),
+        )),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(SteamError::from_io("inspect local save path", &e)),
     }
 }
 
@@ -476,14 +515,17 @@ fn walk_local_dir(
         if name_str.starts_with('.') {
             continue;
         }
-        if p.is_dir() {
+        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+        if is_link_meta(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
             walk_local_dir(root, &p, out)?;
-        } else if p.is_file() {
+        } else if meta.is_file() {
             let Ok(rel) = p.strip_prefix(root) else { continue };
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             if validate_cloud_filename(&rel_str).is_ok() {
-                let len = std::fs::metadata(&p).map_or(0, |m| m.len());
-                out.push((rel_str, len));
+                out.push((rel_str, meta.len()));
             }
         }
     }
