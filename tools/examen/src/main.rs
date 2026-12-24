@@ -42,6 +42,7 @@ mod run;
 mod scope;
 mod shaders;
 mod ship;
+mod sight_snap;
 mod soak;
 mod testlog;
 mod window_recorder;
@@ -106,6 +107,11 @@ examen: the repository's own tooling
       Release pre-flight: runs Sepulcra controller-only and 800p Steam Deck checks; with --gpu,
       also validates perf.example.toml budgets under live Map 2 combat, sustained >= 30 fps
       pacing, 1280x800 captures, and explicit hardware-adapter honesty in release-check.json.
+
+  examen sight-snap --target <recipe|showcase> [--shot <name>] [--out <dir>] [--baseline <dir>]
+                    [--port 7795] [--release] [--no-build] [--width 512] [--height 512]
+      Fast targeted live-Vulkan snapshot and before/after visual diff runner (showcase via
+      SPECULA_SHOWCASE_ONLY, or any recipe via headless specula MCP + 3x1 diff strips).
 
   examen shaders [--check] [--dry-run] [--msl-check] [--external-val] [--out DIR]
       Compiles all 60 .vert.spesh/.frag.spesh stages under crates/specula-gpu/shaders/ to SPIR-V
@@ -182,6 +188,7 @@ fn main() {
         "crash-triage" => crash::main(args),
         "soak" => soak::main(args),
         "release-check" => ship::main(args),
+        "sight-snap" => sight_snap::main(args),
         "shaders" => shaders::main(args),
         "gallery" => gallery::main(args),
         "bench" => bench::main(args),

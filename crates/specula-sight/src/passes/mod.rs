@@ -5,6 +5,9 @@
 pub mod aov_audit;
 pub mod boundary_contrast;
 pub mod camera_framing;
+pub mod contact_graph;
+#[cfg(test)]
+mod contact_graph_tests;
 pub mod contour_mode;
 pub mod contour_sight;
 pub mod craft_v3_beard;
@@ -27,6 +30,9 @@ pub mod feature_audit;
 pub mod frequency_audit;
 pub mod hand_audit;
 pub mod lod_diff;
+pub mod loop_buckling;
+#[cfg(test)]
+mod loop_buckling_tests;
 pub mod loop_overlay;
 pub mod macro_audit;
 pub mod optical_audit;
@@ -41,11 +47,23 @@ pub mod seam_audit;
 pub mod seam_cone;
 pub mod semantic_optical;
 pub mod silhouette_diff;
+pub mod snapshot_diff;
+#[cfg(test)]
+mod snapshot_diff_tests;
 pub mod socket_sweep;
+pub mod spec_check;
+#[cfg(test)]
+mod spec_check_tests;
 pub mod surface_continuity;
 pub mod symmetry_diff;
 pub mod taper_profile;
 pub mod temporal_sight;
+pub mod temporal_vulkan;
+#[cfg(test)]
+mod temporal_vulkan_tests;
 pub mod topo_flow_audit;
 pub mod topo_texel;
+pub mod translucent_fringe;
+#[cfg(test)]
+mod translucent_fringe_tests;
 pub mod xray_clearance;

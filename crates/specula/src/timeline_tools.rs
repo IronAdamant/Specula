@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::capture::Answer;
-use crate::steps::{Step, StepJob, StepStart};
+use crate::steps::{Ended, Step, StepJob, StepStart};
 use crate::timeline::{camera_of, entity_centre, line_json, pose_json, round, Start};
 use crate::tools::{bool_arg, check_keys, int_arg, string_arg};
 use specula_anim::film;
@@ -753,7 +753,10 @@ impl PreviewJob {
     }
 
     /// Submits the next tile's view (no wait for the GPU: it lands in a later step).
-    fn submit(&mut self, e: &mut Engine) -> Result<(), ToolOutput> {
+    fn submit(&mut self, e: &mut Engine) -> Result<bool, ToolOutput> {
+        if !e.offscreen_slot_free() {
+            return Ok(false);
+        }
         let i = self.frames.len();
         let t = self.times[i];
         let world = &e.world;
@@ -769,7 +772,7 @@ impl PreviewJob {
             capture::Submitted::Flying(v) => e.captures.step_flight = Some(crate::capture::flight::StepFlight::View(std::rc::Rc::downgrade(&self.slot), v)),
         }
         self.flying = Some(pose);
-        Ok(())
+        Ok(true)
     }
 
     /// The tile in flight once the GPU has finished it (`Ok(false)`: not yet, try the next step).
@@ -787,7 +790,10 @@ impl PreviewJob {
                         Some(crate::capture::flight::StepFlight::View(_, v)) => e.render_view_land(*v),
                         _ => unreachable!("checked above"),
                     },
-                    Err(err) => Err(capture::gpu_failure("render", &err, e.windowed)),
+                    Err(err) => {
+                        let _ = e.captures.step_flight.take();
+                        Err(capture::gpu_failure("render", &err, e.windowed))
+                    }
                 }
             }
         };
@@ -940,11 +946,18 @@ impl StepJob for PreviewJob {
                 return Step::More;
             }
             return match self.submit(e) {
-                Ok(()) => Step::More,
+                Ok(true) => Step::More,
+                Ok(false) => Step::Wait,
                 Err(out) => Step::Done(out),
             };
         }
         self.finish(e, reply)
+    }
+
+    fn on_end(&mut self, e: &mut Engine, _how: Ended) {
+        self.flying = None;
+        self.slot = std::rc::Rc::default();
+        e.poll_dead_step_flight();
     }
 }
 

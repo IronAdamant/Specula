@@ -60,18 +60,19 @@ pub fn run_stream_auto_audit(snap: &StreamSnapshot, req: &AutoAuditRequest) -> A
         "hairline" => run_hairline(snap, req, &inv_cols),
         "crown_shingle" => run_crown_shingle(snap, req, &inv_vp),
         "wrist_grip" => run_wrist_grip(snap, req, &inv_vp, &inv_cols),
-        other => finish(other, Json::Null, vec![format!("unknown preset '{other}'")], Vec::new()),
+        other => crate::sight_vulkan_gate_v6::run_v6_auto_audit(snap, req, &inv_vp, &inv_cols)
+            .unwrap_or_else(|| finish(other, Json::Null, vec![format!("unknown preset '{other}'")], Vec::new())),
     }
 }
 
-fn missing(preset: &str, ch: &str) -> AutoAuditResult {
+pub(crate) fn missing(preset: &str, ch: &str) -> AutoAuditResult {
     AutoAuditResult {
         preset: preset.to_owned(), passed: false, missing_channel: Some(ch.to_owned()),
         metrics: Json::Null, failures: vec![format!("missing_channel:{ch}")], candidate_pins: Vec::new(),
     }
 }
 
-fn finish(preset: &str, metrics: Json, failures: Vec<String>, candidate_pins: Vec<CandidatePin>) -> AutoAuditResult {
+pub(crate) fn finish(preset: &str, metrics: Json, failures: Vec<String>, candidate_pins: Vec<CandidatePin>) -> AutoAuditResult {
     AutoAuditResult { preset: preset.to_owned(), passed: failures.is_empty(), missing_channel: None, metrics, failures, candidate_pins }
 }
 
@@ -212,7 +213,10 @@ fn run_viseme_oo(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_vp: &Mat4, i
         pins.extend(hotspots_to_pins(snap, &cheek.hotspots, "viseme_oo_cheek_trench"));
     }
     pins.truncate(MAX_AUTO_PINS);
-    finish(&req.preset, Json::obj([("live_viseme_oo_teeth_px", Json::from(teeth_px)), ("oral_aperture_px", Json::from(oral_px)), ("aperture_aspect", Json::from(r3(aspect))), ("cheek_continuity", cheek.to_json())]), failures, pins)
+    let beard_ids = collect_ids(&snap.draw_provenances, is_beard);
+    let mut metrics = Json::obj([("live_viseme_oo_teeth_px", Json::from(teeth_px)), ("oral_aperture_px", Json::from(oral_px)), ("aperture_aspect", Json::from(r3(aspect))), ("cheek_continuity", cheek.to_json())]);
+    crate::sight_vulkan_gate_v6::enrich_viseme_oo(snap, req, gn, &skin_ids, &oral_ids, &beard_ids, inv_cols, &mut metrics);
+    finish(&req.preset, metrics, failures, pins)
 }
 
 fn run_chin_beard(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_vp: &Mat4) -> AutoAuditResult {
@@ -269,7 +273,9 @@ fn run_chin_beard(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_vp: &Mat4) 
     let enclosed_skin_px: u64 = islands.iter().map(|i| i.0).sum();
     let pins = islands.iter().take(3).map(|&(cnt, cx, cy)| make_pin_at(snap, cx, cy, inv_vp, "chin_beard_skin_bleed", format!("enclosed chin skin island ({cnt} px) inside beard"))).collect();
     let failures = if enclosed_skin_px > 0 { vec![format!("enclosed_chin_skin_px={enclosed_skin_px} > 0 ({} island(s), raw={raw_enclosed_px})", islands.len())] } else { Vec::new() };
-    finish(&req.preset, Json::obj([("beard_px", Json::from(beard_px)), ("enclosed_skin_px", Json::from(enclosed_skin_px)), ("raw_enclosed_px", Json::from(raw_enclosed_px)), ("island_count", Json::from(islands.len()))]), failures, pins)
+    let mut metrics = Json::obj([("beard_px", Json::from(beard_px)), ("enclosed_skin_px", Json::from(enclosed_skin_px)), ("raw_enclosed_px", Json::from(raw_enclosed_px)), ("island_count", Json::from(islands.len()))]);
+    crate::sight_vulkan_gate_v6::enrich_chin_beard(snap, req, &beard_ids, &skin_ids, &oral_ids, &inv_vp.cols, &mut metrics);
+    finish(&req.preset, metrics, failures, pins)
 }
 
 fn run_hairline(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_cols: &[[f32; 4]; 4]) -> AutoAuditResult {
@@ -429,7 +435,7 @@ fn morph_disk(src: &[bool], w: usize, h: usize, r: isize, dilate: bool) -> Vec<b
     out
 }
 
-fn collect_ids(provs: &[DrawProvenance], pred: fn(&DrawProvenance) -> bool) -> Vec<u32> {
+pub(crate) fn collect_ids(provs: &[DrawProvenance], pred: fn(&DrawProvenance) -> bool) -> Vec<u32> {
     provs.iter().filter(|p| !p.entity_path.is_empty() && pred(p)).map(|p| (p.draw_index + 1) as u32).collect()
 }
 fn has_any(p: &DrawProvenance, keys: &[&str]) -> bool {
@@ -447,10 +453,10 @@ fn is_scalp_hair(p: &DrawProvenance) -> bool { has_any(p, &["hair", "pilus", "sc
 fn is_beard(p: &DrawProvenance) -> bool { has_any(p, &["beard"]) || (has_any(p, &["__pilus_"]) && !has_any(p, &["scalp", "brow", "lash", "crown"])) }
 fn is_skin(p: &DrawProvenance) -> bool { has_any(p, &["skin"]) && !has_any(p, &["teeth", "oral", "tongue", "hair", "beard", "pilus", "brow", "lash", "eye"]) }
 
-fn clamp_roi(w: u32, h: u32, roi: Option<[u32; 4]>) -> (u32, u32, u32, u32) {
+pub(crate) fn clamp_roi(w: u32, h: u32, roi: Option<[u32; 4]>) -> (u32, u32, u32, u32) {
     match roi { Some([x, y, rw, rh]) => { let (x0, y0) = (x.min(w), y.min(h)); (x0, y0, x0.saturating_add(rw).min(w), y0.saturating_add(rh).min(h)) } None => (0, 0, w, h) }
 }
-fn ids_bbox(w: u32, h: u32, draw_ids: &[u32], target: &[u32], roi: Option<[u32; 4]>) -> Option<[u32; 4]> {
+pub(crate) fn ids_bbox(w: u32, h: u32, draw_ids: &[u32], target: &[u32], roi: Option<[u32; 4]>) -> Option<[u32; 4]> {
     let ((x0, y0, x1, y1), (mut bx0, mut by0, mut bx1, mut by1, mut any)) = (clamp_roi(w, h, roi), (w, h, 0u32, 0u32, false));
     for py in y0..y1 {
         for px in x0..x1 {
@@ -460,21 +466,21 @@ fn ids_bbox(w: u32, h: u32, draw_ids: &[u32], target: &[u32], roi: Option<[u32; 
     }
     any.then(|| [bx0, by0, bx1 - bx0, by1 - by0])
 }
-fn px_uv(px: u32, py: u32, w: u32, h: u32) -> [f32; 2] { [((px as f32 + 0.5) / w.max(1) as f32).clamp(0.0, 1.0), ((py as f32 + 0.5) / h.max(1) as f32).clamp(0.0, 1.0)] }
-fn prov_handle_at(snap: &StreamSnapshot, px: u32, py: u32) -> String {
+pub(crate) fn px_uv(px: u32, py: u32, w: u32, h: u32) -> [f32; 2] { [((px as f32 + 0.5) / w.max(1) as f32).clamp(0.0, 1.0), ((py as f32 + 0.5) / h.max(1) as f32).clamp(0.0, 1.0)] }
+pub(crate) fn prov_handle_at(snap: &StreamSnapshot, px: u32, py: u32) -> String {
     let did = snap.draw_ids.get((py * snap.width + px) as usize).copied().unwrap_or(0);
     if did == 0 { return String::new(); }
     snap.draw_provenances.get((did - 1) as usize).filter(|p| !p.entity_path.is_empty()).map_or_else(String::new, |p| resolve_provenance_handle(p, u32::MAX, None, None))
 }
-fn make_pin_at(snap: &StreamSnapshot, px: u32, py: u32, inv_vp: &Mat4, class: &str, note: String) -> CandidatePin {
+pub(crate) fn make_pin_at(snap: &StreamSnapshot, px: u32, py: u32, inv_vp: &Mat4, class: &str, note: String) -> CandidatePin {
     let wp = unproject_reversed_z(px, py, snap.width, snap.height, snap.depth.get((py * snap.width + px) as usize).copied().unwrap_or(0.0), inv_vp).map_or([0.0; 3], |v| [v.x, v.y, v.z]);
     CandidatePin { pixel_uv: px_uv(px, py, snap.width, snap.height), world_pos: wp, provenance_handle: prov_handle_at(snap, px, py), defect_class: class.into(), note }
 }
-fn hotspots_to_pins(snap: &StreamSnapshot, spots: &[RidgeHotspot], class: &str) -> Vec<CandidatePin> {
+pub(crate) fn hotspots_to_pins(snap: &StreamSnapshot, spots: &[RidgeHotspot], class: &str) -> Vec<CandidatePin> {
     spots.iter().take(MAX_AUTO_PINS).map(|h| CandidatePin { pixel_uv: px_uv(h.pixel[0], h.pixel[1], snap.width, snap.height), world_pos: h.world_pos, provenance_handle: prov_handle_at(snap, h.pixel[0], h.pixel[1]), defect_class: class.into(), note: format!("ridge_jump={:.2} angle={:.1}deg", h.ridge_jump, h.orientation_deg) }).collect()
 }
-fn r3(v: f32) -> f64 { (f64::from(v) * 1e3).round() / 1e3 }
-fn r4(v: f32) -> f64 { (f64::from(v) * 1e4).round() / 1e4 }
+pub(crate) fn r3(v: f32) -> f64 { (f64::from(v) * 1e3).round() / 1e3 }
+pub(crate) fn r4(v: f32) -> f64 { (f64::from(v) * 1e4).round() / 1e4 }
 
 #[cfg(test)]
 mod tests;

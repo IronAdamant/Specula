@@ -54,7 +54,7 @@ pub const BONE_JAW: u8 = 2;
 /// Default base-style colours (sRGB).
 const DEFAULT_SKIN: Rgba = [0.82, 0.66, 0.56, 1.0];
 const DEFAULT_LIP: Rgba = [0.71, 0.45, 0.43, 1.0];
-const DEFAULT_ORAL: Rgba = [0.032, 0.012, 0.015, 1.0];
+const DEFAULT_ORAL: Rgba = [0.068, 0.024, 0.028, 1.0];
 const DEFAULT_SOCKET: Rgba = [0.36, 0.25, 0.22, 1.0];
 const DEFAULT_SCLERA: Rgba = [0.93, 0.91, 0.88, 1.0];
 const DEFAULT_IRIS: Rgba = [0.30, 0.20, 0.13, 1.0];
@@ -1327,9 +1327,9 @@ fn tighten_rest_lip_seal(half: &mut HalfHeadCage, lm: &HeadLandmarks) {
             ys + roll_gap * (0.25 + 0.75 * fall)
         };
         half.mesh.verts[v].pos[1] = y_roll;
-        // Deep dark shadowed oral mucosa vertex color so the untextured TAG_ORAL back wall
-        // (`m_roll -> mb`) drops naturally into deep shadow in open shouts instead of glowing pale.
-        half.mesh.verts[v].color = [0.032, 0.014, 0.016, 1.0];
+        // Deep shadowed wine-maroon oral mucosa vertex color so the untextured TAG_ORAL back wall
+        // (`m_roll -> mb`) drops naturally into rich deep shadow in open shouts instead of pure black.
+        half.mesh.verts[v].color = [0.068, 0.026, 0.030, 1.0];
     }
 }
 
@@ -1393,13 +1393,12 @@ pub(crate) fn build_teeth(
     let stom = lm.req_pt("head.mouth.stomion");
     let corner = lm.req_pt("head.mouth.corner_l");
     let fs = lm.face_scale;
-    // Scale cleanly inside mouth corners and seat strictly posterior to closed rest lips
-    // (`z_up = stom[2] - 3.55 mm` -> setback >= 2.65 mm behind closed stomion) so neutral/stoic/
-    // wink/viseme-PP poses show ZERO white teeth leaking through the closed stomion, while open
-    // shouts expose >= 800 px of natural sculpted upper & lower crowns + pink gingiva + tongue.
-    let rx_up = (corner[0].abs() * 0.97).clamp(0.0205 * fs, 0.0294 * fs);
+    // Scale naturally inside mouth corners (`0.94 * corner[0]`) so all 6 anterior crowns
+    // (centrals, laterals, canines) face cleanly into key light while posterior premolar/molar
+    // ends (`at > 0.62`) tuck deeply into the dark buccal corridor.
+    let rx_up = (corner[0].abs() * 0.94).clamp(0.0205 * fs, 0.0282 * fs);
     let z_up = stom[2] - 0.00470 * fs;
-    let rz_up = 0.0140 * fs;
+    let rz_up = 0.0110 * fs;
     let thick = 0.0042 * fs;
 
     let mut shape = Shape::default();
@@ -1441,18 +1440,18 @@ pub(crate) fn build_teeth(
         let enamel_mid: Rgba = [0.85, 0.80, 0.72, 1.0];
         let enamel_tip: Rgba = [0.83, 0.79, 0.74, 1.0];
         let enamel_cerv: Rgba = [0.79, 0.73, 0.64, 1.0];
-        let gum_collar: Rgba = [0.78, 0.39, 0.41, 1.0];
-        let gum_attach: Rgba = [0.66, 0.30, 0.34, 1.0];
-        let lingual_gum: Rgba = [0.16, 0.07, 0.08, 1.0];
+        let gum_collar: Rgba = [0.84, 0.46, 0.47, 1.0];
+        let gum_attach: Rgba = [0.75, 0.38, 0.42, 1.0];
+        let lingual_gum: Rgba = [0.28, 0.12, 0.14, 1.0];
         let lingual_tooth: Rgba = [0.28, 0.25, 0.22, 1.0];
 
-        // 5 teeth per half-arch (10 teeth total across ±68° horseshoe):
-        // Upper: broader convex central incisors (`0.240`), noticeably narrower laterals (`0.145`),
-        // subtly pointed canines (`0.175`) across ±38° so all 6 anterior crowns read distinctly.
+        // 5 teeth per half-arch (10 teeth total across anterior-flatter U-arch):
+        // True anatomical anterior tooth proportions so ALL 6 anterior crowns (2 centrals +
+        // 2 laterals + 2 canines) sit cleanly inside the lit open-mouth aperture (`|x| <= 13 mm`).
         let half_bounds: [f64; 6] = if upper {
-            [0.00, 0.240, 0.385, 0.560, 0.780, 1.00]
+            [0.00, 0.200, 0.340, 0.500, 0.745, 1.00]
         } else {
-            [0.00, 0.180, 0.360, 0.570, 0.785, 1.00]
+            [0.00, 0.145, 0.295, 0.465, 0.725, 1.00]
         };
         // Full right-to-left ordered teeth `(t0, t1, tooth_class_idx)`:
         let mut teeth: Vec<(f64, f64, usize)> = Vec::with_capacity(10);
@@ -1477,32 +1476,39 @@ pub(crate) fn build_teeth(
             let theta = t * 1.18;
             let (st, ct) = dmath::sin_cos_f64(theta);
             let at = t.abs().clamp(0.0, 1.0);
-            // Parabolic labial dome (`1.0` at crown apex, `0.0` at exact interproximal seam).
+            // Parabolic labial dome (`1.0` at crown apex, `0.0` at exact interproximal seam)
+            // widened into smooth natural anatomical crown shoulders (`dome_broad`), with a tight
+            // 6th-order hairline contact pinch (`seam_hairline`) strictly at `f = 0.0`.
             let dome = (4.0 * f * (1.0 - f)).clamp(0.0, 1.0);
+            let dome_broad = (dome * (1.42 - 0.42 * dome)).clamp(0.0, 1.0);
             let seam_u = 1.0 - dome;
             let seam_u2 = seam_u * seam_u;
-            let seam_sharp = seam_u2 * seam_u2; // crisp narrow 3D valley strictly at contact seams
+            let seam_sharp = seam_u2 * seam_u2;
+            let seam_hairline = seam_sharp * seam_u2; // tight 1-station interproximal hairline
             let ant_w = (1.0 - ((at - 0.84) / 0.16).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-            // Smooth buccal-corridor inward tuck for lateral canines/premolars (`|x| > ~10 mm`)
-            // so compressed sneer/contempt lips never clip a protruding canine corner!
-            let lat_tuck_u = ((at - 0.38) / 0.62).clamp(0.0, 1.0);
-            let lat_tuck = -0.00155 * fs * lat_tuck_u * lat_tuck_u;
+            // Smooth buccal-corridor inward tuck strictly past the canines (`at > 0.54`,
+            // accelerating beyond `at > 0.64`) so all 6 anterior crowns (including canines!) stay
+            // well-lit and visible (`visible_tooth_crowns >= 6`) while molars tuck deep in shadow.
+            let lat_tuck_u = ((at - 0.54) / 0.46).clamp(0.0, 1.0);
+            let post_tuck_u = ((at - 0.64) / 0.36).clamp(0.0, 1.0);
+            let lat_tuck = (-0.00145 * lat_tuck_u * lat_tuck_u - 0.00220 * post_tuck_u * post_tuck_u) * fs;
             let crown_boost = if upper {
                 match ti {
-                    0 => 1.20, // broader convex central incisor dome
-                    1 => 0.90, // narrower softer lateral incisor
-                    2 => 1.14, // subtly pointed canine eminence
+                    0 => 1.18, // broader convex central incisor dome
+                    1 => 0.96, // narrower softer lateral incisor
+                    2 => 1.16, // prominent sculpted canine eminence
                     _ => 1.0,
                 }
             } else if ti == 2 {
-                1.08
+                1.14
             } else {
                 1.0
             };
 
-            // Organic 3D interproximal valleys (`-0.88 mm` at contact seams, `+0.60 mm` convex
-            // labial crown dome) eliminating boxy tiles and harsh barcode crevices.
-            let crown_relief = (-0.00088 * seam_sharp + 0.00060 * dome * crown_boost) * fs * ant_w + lat_tuck;
+            // Refined natural 3D interproximal valleys (`-0.72 mm` contact crevice + `+0.50 mm`
+            // broad smooth convex labial crown shoulders): smooth organic crowns with crisp
+            // readable contact divisions across all 6 anterior crowns in live PBR.
+            let crown_relief = (-0.00075 * seam_sharp + 0.00050 * dome_broad * crown_boost) * fs * ant_w + lat_tuck;
             let x_base = rx * st;
             let z_base = z_front - rz * (1.0 - ct);
             let nx = st;
@@ -1512,21 +1518,21 @@ pub(crate) fn build_teeth(
             // Anatomical smile-arc incisal contour (Curve of Spee) + organic rounded incisal
             // corners, noticeably shorter narrower lateral incisors, and subtly pointed canines
             // tucked along the buccal corridor so sneer never clips through the lip.
-            let embrasure = seam_sharp * (if upper { 0.00132 } else { 0.00105 }) * fs * ant_w;
+            let embrasure = seam_hairline * (if upper { 0.00095 } else { 0.00078 }) * fs * ant_w;
             let crown_step = if upper {
                 match ti {
-                    0 => 0.00042 * fs * seam_u2, // softly rounded broader central incisor corners
-                    1 => 0.00105 * fs * (0.42 + 0.58 * dome) + 0.00046 * fs * seam_u2, // noticeably shorter narrower lateral
-                    2 => 0.00118 * fs - 0.00102 * fs * dome * dome, // subtly pointed canine cusp clear of sneer
-                    3 => 0.00140 * fs,
-                    _ => 0.00158 * fs,
+                    0 => 0.00036 * fs * seam_u2, // softly rounded broader central incisor corners
+                    1 => 0.00088 * fs * (0.42 + 0.58 * dome) + 0.00036 * fs * seam_u2, // noticeably shorter narrower lateral
+                    2 => 0.00072 * fs - 0.00068 * fs * dome * dome, // visible sculpted canine cusp
+                    3 => 0.00125 * fs,
+                    _ => 0.00150 * fs,
                 }
             } else {
                 match ti {
-                    0 | 1 => 0.00032 * fs * seam_u2,
-                    2 => 0.00058 * fs - 0.00052 * fs * dome * dome, // subtle lower canine cusp
-                    3 => 0.00080 * fs,
-                    _ => 0.00098 * fs,
+                    0 | 1 => 0.00024 * fs * seam_u2,
+                    2 => 0.00024 * fs - 0.00022 * fs * dome * dome, // visible lower canine crown
+                    3 => 0.00068 * fs,
+                    _ => 0.00095 * fs,
                 }
             };
             let y_inc = y_edge + sign * (crown_step + embrasure);
@@ -1537,16 +1543,20 @@ pub(crate) fn build_teeth(
             let y_mid = y_inc + (y_cej - y_inc) * 0.48;
             let y_collar = y_cej + sign * 0.00118 * fs;
 
-            // Softened warm natural interproximal depth (`-29.5%` valley AO with subtle warm-brown
-            // crevice tint on `[0.85, 0.80, 0.72]` warm ivory -> valley luma `~0.551 < 0.56`,
-            // eliminating stark black barcode stripes while keeping `count_crown_peaks >= 6`!).
-            let lat_dim = (1.0 - 0.10 * at * at) as f32;
+            // Readable 2-station warm interproximal contact crease (`seam_sharp = seam_u^4`,
+            // `-38%` central / `-48%` lateral-incisor & canine seams so all >= 6 anterior crowns
+            // read cleanly in live 512×512 PBR without blocky grooves), paired with deep buccal-
+            // corridor shading strictly behind the canines (`at > 0.62 -> 0.28`).
+            let post_buccal = ((at - 0.62) / 0.38).clamp(0.0, 1.0);
+            let post_buccal_s = post_buccal * post_buccal * (3.0 - 2.0 * post_buccal);
+            let lat_dim = ((1.0 - 0.06 * at * at) * (1.0 - 0.72 * post_buccal_s)) as f32;
             let valley_w = (seam_sharp * ant_w) as f32;
-            let valley_ao = 1.0 - 0.295 * valley_w;
+            let valley_depth = if ti == 0 { 0.40f32 } else { 0.50f32 };
+            let valley_ao = 1.0 - valley_depth * valley_w;
             let shade = valley_ao * lat_dim;
-            let gum_papilla_dim = (1.0 - 0.12 * valley_w) * lat_dim;
+            let gum_papilla_dim = (1.0 - 0.14 * valley_w) * lat_dim;
             let warm_ti = if ti == 2 { [0.98f32, 0.94, 0.89] } else { [1.0, 1.0, 1.0] };
-            let valley_tint = [1.0 + 0.02 * valley_w, 1.0 - 0.02 * valley_w, 1.0 - 0.07 * valley_w];
+            let valley_tint = [1.0 + 0.02 * valley_w, 1.0 - 0.02 * valley_w, 1.0 - 0.06 * valley_w];
 
             let mul_c = |c: Rgba, k: f32| [c[0] * k, c[1] * k, c[2] * k, 1.0];
             let mul_tooth = |c: Rgba, k: f32| [
@@ -1649,7 +1659,7 @@ pub(crate) fn build_teeth(
     let z_lo = z_up - 0.0034 * fs;
     push_arch(
         rx_lo,
-        0.0132 * fs,
+        0.0106 * fs,
         z_lo,
         stom[1] + 0.00105 * fs,
         stom[1] - 0.0071 * fs,
@@ -2166,10 +2176,13 @@ fn build_tear_meniscus(
 ) -> (Shape, Vec<[[f32; 2]; 3]>) {
     const N_ST: usize = 10;
     const SIDES: usize = 6;
-    let r_men = r + 0.00038 * fs;
-    let h_r_max = 0.00020 * fs; // inner >= r + 0.18 mm > r; outer <= r + 0.58 mm (clears lower lid!)
-    let h_y_max = 0.00038 * fs;
-    let col: Rgba = [0.92, 0.86, 0.84, 1.0];
+    // Bridge cleanly from `r + 0.15 mm` (strictly clear of the bare globe) outward to `r + 0.85 mm`
+    // so the wet conjunctival meniscus seals the lower-lid-to-eyeball gap smoothly without piercing
+    // either the globe (`r`) or the lower lid waterline (`r + 0.95..1.15 mm`).
+    let r_men = r + 0.00050 * fs;
+    let h_r_max = 0.00035 * fs;
+    let h_y_max = 0.00046 * fs;
+    let col: Rgba = [0.76, 0.56, 0.53, 1.0];
 
     let sample_arc = |t: f64| -> D3 {
         let x = ei[0] + (eo[0] - ei[0]) * t;

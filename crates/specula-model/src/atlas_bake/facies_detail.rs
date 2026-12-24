@@ -92,6 +92,22 @@ impl FaceMicro {
         }
     }
 
+    /// Smooth damping mask (`0..1`) over the upper nasal bridge & medial canthus border
+    /// (`|x| <= eye_in + 4 mm`, `y ∈ [tip .. sellion + 14 mm]`) so steep vertex-concavity AO
+    /// transitions (`t.cav`) at `eye_in` never paint a vertical dark baked-AO stripe along the
+    /// nasal sidewall while real eyelid/socket and nostril occlusion remain intact.
+    pub(super) fn nasal_bridge_cav_damp(&self, q: V3) -> f32 {
+        let (Some(ei), Some(sel), Some(tip)) = (self.eye_in, self.sellion, self.nose_tip) else {
+            return 0.0;
+        };
+        let s = (self.h / 0.12).clamp(0.4, 2.5);
+        let x_m = 1.0 - ss(ei[0] + 0.001 * s, ei[0] + 0.008 * s, q[0]);
+        let y_m = ss(tip[1] - 0.002 * s, tip[1] + 0.006 * s, q[1])
+            * (1.0 - ss(sel[1] + 0.008 * s, sel[1] + 0.018 * s, q[1]));
+        let z_m = ss(ei[2] - 0.014 * s, ei[2] - 0.002 * s, q[2]);
+        x_m * y_m * z_m
+    }
+
     /// Evaluates high-resolution facial micro-relief `(dh_m, dao, open_floor)` on mirrored `(q, n)`,
     /// modulating `a` with Fitzpatrick-aware 3-zone dermal chromatics and feathered cheek stubble.
     /// `open_floor` preserves high ORM openness/translucency on thin exposed anatomy (ears, nasal
@@ -107,10 +123,12 @@ impl FaceMicro {
 
         // 1. Unified single subtle supratarsal upper eyelid crease (aligned with `caelatura/face.rs`
         //    at `eu + 4.8 mm` so zero double-eyelid stripe appears!) + subtle natural lashline & socket depth.
+        //    Use a generous `tx ∈ [-0.95, 1.25]` evaluation domain so `med_hollow` decays smoothly
+        //    to zero across the nasal bridge without ever creating a 1-texel vertical AO step at `x = ±13.3 mm`!
         if let (Some(ei), Some(eo), Some(eu), Some(el)) = (self.eye_in, self.eye_out, self.eye_up, self.eye_lo) {
             let span_x = (eo[0] - ei[0]).max(0.015 * s);
             let tx = (q[0] - ei[0]) / span_x;
-            if (-0.15..=1.18).contains(&tx) && q[2] > ei[2] - 0.016 * s {
+            if (-0.95..=1.25).contains(&tx) && q[2] > ei[2] - 0.016 * s {
                 let tc = tx.clamp(0.0, 1.0);
                 let arch = 4.0 * tc * (1.0 - tc);
                 let arch_p = arch.max(0.0).sqrt();
@@ -118,14 +136,14 @@ impl FaceMicro {
                 // Soft arched supratarsal eyelid fold synchronized to `caelatura/face.rs`,
                 // fading medially and laterally so zero dark horizontal bar appears on rest eyes.
                 let y_crease = y_lid_up + (0.0048 * s) * (0.48 + 0.52 * arch_p);
-                let edge_fade = ss(0.10, 0.30, tx) * (1.0 - ss(0.56, 0.80, tx));
-                let dy_c = (q[1] - y_crease) / (0.0042 * s);
+                let edge_fade = ss(0.12, 0.34, tx) * (1.0 - ss(0.56, 0.80, tx));
+                let dy_c = (q[1] - y_crease) / (0.0052 * s);
                 let crease = dmath::exp(-(dy_c * dy_c)) * edge_fade;
-                dh -= 0.00012 * s * crease;
-                dao -= 0.042 * crease;
-                a[0] *= 1.0 - 0.008 * crease;
-                a[1] *= 1.0 - 0.010 * crease;
-                a[2] *= 1.0 - 0.010 * crease;
+                dh -= 0.00007 * s * crease;
+                dao -= 0.026 * crease;
+                a[0] *= 1.0 - 0.006 * crease;
+                a[1] *= 1.0 - 0.008 * crease;
+                a[2] *= 1.0 - 0.008 * crease;
                 // Subtle natural lash-root occlusion (3D lashes provide physical darkening).
                 let lash_fade = ss(0.04, 0.16, tx) * (1.0 - ss(0.72, 0.90, tx));
                 let dy_lash = (q[1] - y_lid_up) / (0.0013 * s);
@@ -155,33 +173,28 @@ impl FaceMicro {
                 a[0] *= 1.0 - tear_cool;
                 a[1] *= 1.0 - 0.55 * tear_cool;
                 a[2] *= 1.0 + 0.38 * tear_cool;
-                // Broad soft upper orbital transition & medial canthus depth (zero double-band shelf).
+                // Broad soft upper orbital transition & medial canthus depth (very gentle broad
+                // decay across `tx ∈ [-0.80..+0.25]` so zero vertical AO stripe forms at `eye_in`).
                 let y_roof = y_crease + 0.0065 * s;
-                let d_roof = (q[1] - y_roof) / (0.0110 * s);
+                let d_roof = (q[1] - y_roof) / (0.0140 * s);
                 let roof_ao = dmath::exp(-(d_roof * d_roof)) * edge_fade;
-                let med_x = (q[0] - (ei[0] - 0.002 * s)) / (0.0090 * s);
-                let med_y = (q[1] - (ei[1] + 0.004 * s)) / (0.0085 * s);
-                let med_hollow = dmath::exp(-(med_x * med_x + med_y * med_y));
-                let sock_ao = (0.11 * roof_ao + 0.20 * med_hollow).min(0.28);
+                let med_x = (q[0] - (ei[0] + 0.002 * s)) / (0.0180 * s);
+                let med_y = (q[1] - (ei[1] + 0.004 * s)) / (0.0155 * s);
+                let med_fade = ss(-0.85, 0.30, tx);
+                let med_hollow = dmath::exp(-(med_x * med_x + med_y * med_y)) * med_fade;
+                let sock_ao = (0.075 * roof_ao + 0.018 * med_hollow).min(0.12);
                 dao -= sock_ao;
-                a[0] *= 1.0 - 0.05 * sock_ao;
-                a[1] *= 1.0 - 0.06 * sock_ao;
-                a[2] *= 1.0 - 0.06 * sock_ao;
+                a[0] *= 1.0 - 0.03 * sock_ao;
+                a[1] *= 1.0 - 0.04 * sock_ao;
+                a[2] *= 1.0 - 0.04 * sock_ao;
             }
         }
 
-        // 2. Sheet 06: Crisp 16 mm nasal bridge planes + 3.5 mm alar-columellar crease + shadowed
-        //    oval nostril openings (8.5 x 12 mm) + subtle warm ear-helix subsurface translucency.
+        // 2. Sheet 06: Natural 3.5 mm alar-columellar crease + shadowed oval nostril openings
+        //    (8.5 x 12 mm) + subtle warm nasal/ear subsurface translucency (zero artificial
+        //    vertical AO/height stripe along the nasal bridge sidewalls!).
         if let (Some(sel), Some(tip), Some(ala), Some(sub)) = (self.sellion, self.nose_tip, self.nose_ala, self.subnasale) {
             if q[1] >= sub[1] - 0.006 * s && q[1] <= sel[1] + 0.005 * s && q[0] <= ala[0] * 1.45 && q[2] > ala[2] - 0.015 * s {
-                let y_t = ((q[1] - tip[1]) / (sel[1] - tip[1]).max(0.02 * s)).clamp(0.0, 1.0);
-                // Nasal bridge dorsum ridge (16 mm wide => 8 mm half-width).
-                let dorsum_hw = (0.0080 * s) * (1.0 - 0.14 * y_t);
-                let side_wall = dmath::exp(-(((q[0] - dorsum_hw) / (0.0028 * s)) * ((q[0] - dorsum_hw) / (0.0028 * s))))
-                    * ss(tip[1], tip[1] + 0.008 * s, q[1])
-                    * (1.0 - ss(sel[1] - 0.006 * s, sel[1], q[1]));
-                dh -= 0.0006 * s * side_wall;
-                dao -= 0.09 * side_wall;
                 // Alar-columellar crease flanking nasal wing (`ala`).
                 let da_x = (q[0] - ala[0] * 1.06) / (0.0026 * s);
                 let da_y = (q[1] - (sub[1] + 0.0045 * s)) / (0.0055 * s);
@@ -332,17 +345,15 @@ impl FaceMicro {
         //     and 4.5 mm hairline / 18–22 mm temple-to-sideburn vellus root fade.
         if let (Some(sel), Some(eo), Some(eu)) = (self.sellion, self.eye_out, self.eye_up) {
             if q[1] >= sel[1] - 0.024 * s && q[1] <= sel[1] + 0.125 * s && q[2] > sel[2] - 0.105 * s {
-                let fy = (q[1] - (sel[1] + 0.018 * s)) / (0.011 * s);
-                let fx = (q[0] - 0.52 * eo[0]) / (0.022 * s);
+                let fy = (q[1] - (sel[1] + 0.018 * s)) / (0.014 * s);
+                let fx = (q[0] - 0.62 * eo[0]) / (0.026 * s);
                 let brow_arch = dmath::exp(-(fx * fx + fy * fy));
-                let glab = dmath::exp(-((q[0] / (0.007 * s)) * (q[0] / (0.007 * s)) + ((q[1] - (sel[1] + 0.014 * s)) / (0.011 * s)) * ((q[1] - (sel[1] + 0.014 * s)) / (0.011 * s))));
-                // Gentle twin AU4 corrugator crease guides spaced 8 mm apart (±4 mm from midline).
-                let corr_x = (q[0] - 0.0040 * s) / (0.0016 * s);
-                let corr_y = (q[1] - (sel[1] + 0.015 * s)) / (0.0080 * s);
-                let corr = dmath::exp(-(corr_x * corr_x + corr_y * corr_y));
+                // Broad, soft glabella plane (no static rest-pose vertical AU4 groove at x = ±4 mm,
+                // eliminating vertical normal-map-delta stripes over the nasal bridge/glabella!).
+                let glab = dmath::exp(-((q[0] / (0.014 * s)) * (q[0] / (0.014 * s)) + ((q[1] - (sel[1] + 0.014 * s)) / (0.014 * s)) * ((q[1] - (sel[1] + 0.014 * s)) / (0.014 * s))));
                 let temple = dmath::exp(-(((q[0] - (eo[0] + 0.018 * s)) / (0.016 * s)) * ((q[0] - (eo[0] + 0.018 * s)) / (0.016 * s)) + ((q[1] - (sel[1] + 0.032 * s)) / (0.022 * s)) * ((q[1] - (sel[1] + 0.032 * s)) / (0.022 * s))));
-                dh += (0.00055 * brow_arch - 0.00045 * glab - 0.00014 * corr - 0.00055 * temple) * s;
-                dao -= 0.07 * glab + 0.025 * corr + 0.08 * temple;
+                dh += (0.00022 * brow_arch - 0.00012 * glab - 0.00055 * temple) * s;
+                dao -= 0.025 * glab + 0.08 * temple;
                 // Do NOT paint a static dark brow bar onto the upper eyelid (`eu + 10.2 mm`):
                 // real 3D eyebrow hair (`PART_BROWS`) sits above the supraorbital ridge and moves
                 // dynamically with AU1/AU2/AU4, whereas a static painted stripe beneath it creates

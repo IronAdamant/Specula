@@ -15,7 +15,7 @@
 
 use super::*;
 use crate::capture;
-use crate::steps::{Step, StepJob, StepStart};
+use crate::steps::{Ended, Step, StepJob, StepStart};
 use crate::tools::{check_keys, int_arg, num_in, FrameSpec};
 use specula_protocol::ToolDef;
 use std::collections::BTreeMap;
@@ -566,7 +566,10 @@ impl LightJob {
     }
 
     /// Submits the next render (no wait for the GPU: it lands in a later step).
-    fn submit(&mut self, e: &mut Engine) -> Result<(), ToolOutput> {
+    fn submit(&mut self, e: &mut Engine) -> Result<bool, ToolOutput> {
+        if !e.offscreen_slot_free() {
+            return Ok(false);
+        }
         let without = self.variants[self.drawn_now()].without;
         let overlays = crate::sight_overlay::Spec::default();
         let opts = capture::ViewOpts { include_ui: self.include_ui, lod: None, time_s: e.world.world_time(), overlays: &overlays, caption: None, ids: false, hud: true, fill: None };
@@ -581,7 +584,7 @@ impl LightJob {
             capture::Submitted::Flying(v) => e.captures.step_flight = Some(crate::capture::flight::StepFlight::View(std::rc::Rc::downgrade(&self.slot), v)),
         }
         self.flying = true;
-        Ok(())
+        Ok(true)
     }
 
     /// The render in flight once the GPU has finished it (`Ok(false)`: not yet).
@@ -599,7 +602,10 @@ impl LightJob {
                         Some(crate::capture::flight::StepFlight::View(_, v)) => e.render_view_land(*v),
                         _ => unreachable!("checked above"),
                     },
-                    Err(err) => Err(capture::gpu_failure("render", &err, e.windowed)),
+                    Err(err) => {
+                        let _ = e.captures.step_flight.take();
+                        Err(capture::gpu_failure("render", &err, e.windowed))
+                    }
                 }
             }
         };
@@ -794,11 +800,18 @@ impl StepJob for LightJob {
                 return Step::More;
             }
             return match self.submit(e) {
-                Ok(()) => Step::More,
+                Ok(true) => Step::More,
+                Ok(false) => Step::Wait,
                 Err(out) => Step::Done(out),
             };
         }
         Step::Done(self.finish(e))
+    }
+
+    fn on_end(&mut self, e: &mut Engine, _how: Ended) {
+        self.flying = false;
+        self.slot = std::rc::Rc::default();
+        e.poll_dead_step_flight();
     }
 }
 
@@ -1184,7 +1197,7 @@ mod tests {
             if !matches!(step, Step::Done(_)) {
                 assert_eq!(job.on_gpu(), in_flight, "the job says its render is{} on the GPU, and it is{}", if job.on_gpu() { "" } else { " not" }, if in_flight { "" } else { " not" });
                 if matches!(step, Step::Wait) && job.waited.is_some() {
-                    assert!(job.on_gpu(), "a step that waited with the view loaded did not wait on its render");
+                    assert!(job.on_gpu() || !e.offscreen_slot_free(), "a step that waited with the view loaded did not wait on its render or another offscreen flight");
                 }
             }
             match step {

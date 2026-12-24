@@ -101,24 +101,24 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64, is_female: bool) -> 
     let front = smoothstep_f64(-0.10, 0.30, nz);
     let back = smoothstep_f64(-0.10, 0.30, -nz);
     let side = smoothstep_f64(0.15, 0.65, nx);
-    // Continuous 3D superior-to-middle trapezius hood (`-0.20..0.55` on `n[1]`): eliminates the
-    // sharp horizontal shelf line where posterior upper-back normals cross a steep `n[1]` cliff,
-    // with calibrated peak lift (`13.2 mm`) so posterior upper-back depth & neck girth never inflate.
-    let top_up = smoothstep_f64(-0.20, 0.55, n[1]);
+    // Continuous 3D superior-to-middle trapezius hood (`-0.38..0.72` on `n[1]`): broad smooth
+    // normal ramp + wide lateral taper (`0.42..1.04 * half_sh`) eliminates the `(±0.144, 1.485)`
+    // grazing-rim ridge hotspot while preserving strong heroic trapezius fullness.
+    let top_up = smoothstep_f64(-0.38, 0.72, n[1]);
 
     let mut d = 0.0;
 
     // ---- SUPERIOR-TO-MIDDLE TRAPEZIUS HOOD (visible front & back) ----
     // Sweeps continuously from the mid-neck sides down to the acromion and blends smoothly into
-    // the upper-middle back without a horizontal step.
-    if top_up > 1e-4 && y >= y_sh - 0.075 * s && y <= y_neck + 0.085 * s {
-        let trap_y = smoothstep_f64(y_sh - 0.075 * s, y_sh + 0.020 * s, y)
-            * (1.0 - smoothstep_f64(y_neck + 0.035 * s, y_neck + 0.085 * s, y));
-        let trap_x = smoothstep_f64(0.024 * s, 0.056 * s, x)
-            * (1.0 - smoothstep_f64(half_sh * 0.60, half_sh * 0.98, x));
-        let trap_t = ((x - 0.036 * s) / (half_sh * 0.86).max(0.06 * s)).clamp(0.0, 1.0);
-        let trap_rise = (1.0 - trap_t) * (1.0 - 0.24 * trap_t);
-        d += 0.0132 * s * trap_x * trap_y * trap_rise * top_up;
+    // the upper-middle back without a horizontal step or sharp ~115° neck-to-trapezius corner.
+    if top_up > 1e-4 && y >= y_sh - 0.115 * s && y <= y_neck + 0.095 * s {
+        let trap_y = smoothstep_f64(y_sh - 0.115 * s, y_sh + 0.045 * s, y)
+            * (1.0 - smoothstep_f64(y_neck + 0.042 * s, y_neck + 0.095 * s, y));
+        let trap_x = smoothstep_f64(0.016 * s, 0.050 * s, x)
+            * (1.0 - smoothstep_f64(half_sh * 0.42, half_sh * 1.04, x));
+        let trap_t = ((x - 0.032 * s) / (half_sh * 0.92).max(0.06 * s)).clamp(0.0, 1.0);
+        let trap_rise = (1.0 - trap_t) * (1.0 - 0.18 * trap_t);
+        d += 0.0106 * s * trap_x * trap_y * trap_rise * top_up;
     }
 
     // ---- ANTERIOR TORSO (Sheet 03) ----
@@ -255,28 +255,33 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64, is_female: bool) -> 
     if back > 1e-4 {
         let mut post = 0.0;
 
-        // C7-L5 spinal furrow (deep crisp dorsal midline channel) + twin erector spinae columns.
+        // C7-L5 spinal furrow (shallow natural dorsal midline channel fading out cleanly BELOW C7
+        // so overhead noon / grazing rim lighting never excavates a dark pit at the neck base) +
+        // soft twin erector spinae columns.
         let spine_env = smoothstep_f64(y_pelv - 0.01 * s, y_pelv + 0.05 * s, y)
-            * (1.0 - smoothstep_f64(y_neck - 0.03 * s, y_neck + 0.01 * s, y));
-        post -= 0.0076 * s * gauss(x, 0.0, 0.016 * s) * spine_env;
+            * (1.0 - smoothstep_f64(y_neck - 0.088 * s, y_neck - 0.034 * s, y));
+        post -= 0.0044 * s * gauss(x, 0.0, 0.021 * s) * spine_env;
         let erector_env = smoothstep_f64(y_pelv + 0.01 * s, y_pelv + 0.07 * s, y)
             * (1.0 - smoothstep_f64(y_chest - 0.02 * s, y_chest + 0.05 * s, y));
-        post += 0.0056 * s * gauss(x, 0.038 * s, 0.022 * s) * erector_env;
+        post += 0.0044 * s * gauss(x, 0.038 * s, 0.026 * s) * erector_env;
 
-        // Upper trapezius shelf (neck base -> acromion) blending organically into mid-back & scapulae.
-        let trap_t = ((x - 0.018 * s) / (half_sh * 0.90).max(0.06 * s)).clamp(0.0, 1.0);
-        let trap_y = (y_neck - 0.006 * s) - trap_t * (y_neck - y_sh + 0.010 * s);
-        post += 0.0090 * s * gauss(y, trap_y, 0.052 * s)
-            * smoothstep_f64(0.008 * s, 0.034 * s, x)
-            * (1.0 - smoothstep_f64(half_sh * 0.74, half_sh * 1.00, x));
+        // Upper trapezius shelf (neck base -> acromion) blending organically into mid-back & scapulae
+        // with a wide lateral & downward ramp so `(±0.144, 1.485)`, C7, and the mid-scapular plane
+        // stay continuous and ridge-free across front-key, grazing-rim, and overhead-noon light.
+        let trap_t = ((x - 0.018 * s) / (half_sh * 0.92).max(0.06 * s)).clamp(0.0, 1.0);
+        let trap_y = (y_neck - 0.008 * s) - trap_t * (y_neck - y_sh + 0.014 * s);
+        post += 0.0062 * s * gauss(y, trap_y, 0.086 * s)
+            * smoothstep_f64(0.014 * s, 0.044 * s, x)
+            * (1.0 - smoothstep_f64(half_sh * 0.58, half_sh * 1.02, x));
 
-        // Scapular spine & infraspinatus plane (smooth anatomical contour, no sharp medial trench).
-        post += 0.0050 * s * gauss2(x, y, 0.095 * s, y_chest + 0.045 * s, 0.044 * s, 0.050 * s);
-        post -= 0.0018 * s * gauss2(x, y, 0.052 * s, y_chest + 0.035 * s, 0.024 * s, 0.046 * s);
+        // Scapular spine & infraspinatus plane (broad vertical roll blending smoothly into upper
+        // trapezius & latissimus so OVERHEAD NOON +10/78 never casts a horizontal mid-back shelf!).
+        post += 0.0032 * s * gauss2(x, y, 0.095 * s, y_chest + 0.038 * s, 0.058 * s, 0.096 * s);
+        post -= 0.0005 * s * gauss2(x, y, 0.052 * s, y_chest + 0.030 * s, 0.038 * s, 0.072 * s);
 
         // Latissimus dorsi V-taper flare (Sheet 03: lat breadth 31 cm, posterior axillary fold).
         let lat_x = 0.115 * s + 0.048 * s * smoothstep_f64(y_waist, y_chest + 0.02 * s, y);
-        post += 0.0096 * s * gauss2(x, y, lat_x, y_chest - 0.045 * s, 0.046 * s, 0.082 * s);
+        post += 0.0078 * s * gauss2(x, y, lat_x, y_chest - 0.042 * s, 0.052 * s, 0.106 * s);
 
         // Rounded athletic glutes (gluteus maximus dome + upper medius shelf), crisp intergluteal
         // cleft, lateral trochanteric dimple, and distinct subgluteal fold above the hamstring (Fix 4).

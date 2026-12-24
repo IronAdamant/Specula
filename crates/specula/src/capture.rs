@@ -930,6 +930,23 @@ impl Engine {
         drop(refused);
     }
 
+    /// [`Engine::render_view_submit`] with a transient [`crate::capture::flight::EnvOverride`]
+    /// scoped strictly to this single submission. Always restores any previous `env_override`
+    /// before returning (including on `Err`). Never mutates `World` or `World::env()`.
+    pub(crate) fn render_view_submit_with_env(
+        &mut self,
+        camera: Camera,
+        w: u32,
+        h: u32,
+        opts: &ViewOpts,
+        env_override: Option<crate::capture::flight::EnvOverride>,
+    ) -> Result<Submitted, String> {
+        let prev = std::mem::replace(&mut self.captures.env_override, env_override);
+        let res = self.render_view_submit(camera, w, h, opts);
+        self.captures.env_override = prev;
+        res
+    }
+
     /// Prepares one view and submits it to the GPU without waiting (`Gpu::render_async`):
     /// draw list, lights, subjects (from the subject cache: projections only), debug overlays.
     /// Everything the packet says about the world is taken here, when the frame is drawn;
@@ -1038,6 +1055,13 @@ impl Engine {
             ..sight::frame(&self.world, &view_proj, &draws, &lights, opts.time_s as f32)
         };
         self.luts.apply(&mut self.gpu, self.world.env(), &mut frame, true);
+        // Transient per-render lighting/environment override (e.g. Sight v6 lighting sweeps),
+        // applied before `form_frame` and `light_tools::strip` so unlit form views never re-enable
+        // shadows while PBR and lit AOVs honour it, without mutating `World::env()`.
+        let env_drop_lights = self.captures.env_override.as_ref().is_some_and(|ov| ov.drop_point_lights);
+        if let Some(env_ov) = self.captures.env_override.as_ref() {
+            crate::capture::flight::apply_env_override_to_frame(env_ov, &mut frame);
+        }
         // A form view: the same draws, as shape alone (no light, sky, fog, post or effects).
         let form = self.captures.form;
         if let Some((view, scale)) = form {
@@ -1148,9 +1172,10 @@ impl Engine {
             proxies,
             kinds,
             stats,
-            // (A form view is drawn with none of the world's lights: the packet says what was drawn.)
-            lights: if form.is_some() { 0 } else { lights.len() },
-            dropped_lights: if form.is_some() { 0 } else { dropped_lights },
+            // (A form view or `env_override.drop_point_lights` draws none of the world's lights:
+            // the packet says what was drawn.)
+            lights: if form.is_some() || env_drop_lights { 0 } else { lights.len() },
+            dropped_lights: if form.is_some() || env_drop_lights { 0 } else { dropped_lights },
             overlays: overlays.take(),
             two_d_problems,
             streaming,

@@ -77,6 +77,11 @@ impl Affine3 {
 #[inline] fn norm3(a: D3) -> f64 { dot3(a, a).sqrt() }
 #[inline] fn unit3(a: D3) -> D3 { let l = norm3(a); if l > 1e-12 { scale3(a, 1.0 / l) } else { [0.0; 3] } }
 #[inline] fn ss(e0: f64, e1: f64, x: f64) -> f64 { let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+#[inline] fn ss5(e0: f64, e1: f64, x: f64) -> f64 { let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0); t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+#[inline] fn smax(a: f64, b: f64, k: f64) -> f64 {
+    let h = (0.5 + 0.5 * (b - a) / k.max(1e-6)).clamp(0.0, 1.0);
+    a + (b - a) * h + k * h * (1.0 - h) * 0.5
+}
 #[inline] fn gauss2(x: f64, y: f64, cx: f64, cy: f64, sx: f64, sy: f64) -> f64 {
     let tx = (x - cx) / sx.max(1e-6);
     let ty = (y - cy) / sy.max(1e-6);
@@ -247,7 +252,10 @@ fn collect_posed_labial_teeth(mesh: &MeshData, skin_mats: Option<&[Affine3]>) ->
     let (mut is_tooth, mut tooth_tris) = (vec![false; nv], Vec::new());
     for part in &mesh.parts {
         let m = part.material.to_ascii_lowercase();
-        if !(m.contains("oral") || m.contains("teeth") || m.contains("tooth") || m.contains("enamel") || m.contains("dental")) { continue; }
+        // Match `specula_sight::passes::semantic_optical::classify_semantic_submesh`: `__specula_oral`
+        // is `SemanticClass::MouthInterior` (the inner mouth lining, NOT teeth!), so only true
+        // dental enamel/tooth submeshes enter labial tooth collision.
+        if !(m.contains("teeth") || m.contains("tooth") || m.contains("enamel") || m.contains("dental")) { continue; }
         let s0 = part.first_index as usize;
         for tri in mesh.indices[s0..(s0 + part.index_count as usize).min(mesh.indices.len())].as_chunks::<3>().0 {
             let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
@@ -1240,7 +1248,8 @@ impl<'a> HeadElasticCtx<'a> {
                 let h_up = ((hop as usize * lash_up as usize) / lash_lo.max(1) as usize).min(lash_up as usize);
                 let z_pair = if !up { find_pair(&up_by_hop[h_up], q[0]) } else { None };
                 let zb = (0.000155 * c_mid + 0.000110 * c_med_boost) * s;
-                out.push(BlinkSeamEntry { vi, is_up: up, ring: 1, z_pair, y_tgt, z_bias: zb, w_y, w_z });
+                let w_z1 = if !up { 0.45 * w_z } else { w_z };
+                out.push(BlinkSeamEntry { vi, is_up: up, ring: 1, z_pair, y_tgt, z_bias: zb, w_y, w_z: w_z1 });
             } else if hop == 0 {
                 let y_tgt = ym + sign * 0.000018 * s;
                 out.push(BlinkSeamEntry { vi, is_up: up, ring: 0, z_pair: None, y_tgt, z_bias: 0.0, w_y, w_z: 0.0 });
@@ -1276,12 +1285,16 @@ impl<'a> HeadElasticCtx<'a> {
     fn push_out_of_eye(&self, vi: usize, mut p: D3, eye_c: D3, r_clear: f64, strict: bool) -> D3 {
         if !self.is_eye_socket[vi] && p[2] >= eye_c[2] - 0.002 * self.s {
             let d_rest = norm3(sub3(self.rest[vi], eye_c));
-            let r_eff = if strict {
+            // Upper-lid vertices drape down across the anterior cornea pole (`+Z`) and need full
+            // `r_clear` (`r + 1.65 mm`) for chord-sag margin; lower-lid inner-rim vertices
+            // (`rest.y < eye_c.y`) sit cleanly seated at `r + 0.95..1.15 mm` next to the tear
+            // meniscus and must NOT be exploded outward to `r + 1.65 mm` into `eye_lash`!
+            let r_lo = r_clear.min(d_rest);
+            let r_eff = if strict && self.rest[vi][1] >= eye_c[1] {
                 let moved = ss(0.00015 * self.s, 0.0012 * self.s, norm3(sub3(p, self.rest[vi])));
-                let r_lo = r_clear.min(d_rest);
                 r_lo + (r_clear - r_lo) * moved
             } else {
-                r_clear.min(d_rest)
+                r_lo.max((r_clear - 0.00060 * self.s).min(r_clear))
             };
             let v = sub3(p, eye_c);
             let dist = norm3(v);
@@ -3735,7 +3748,7 @@ pub(super) fn solve_blendshape_library_elastic(
             // and `<= 46%` peak strain!
             let extra_shout: &[(f64, &[D3], &[Affine3], f64)] = &[
                 (0.25 * corr_rage_w, &d_lin_qtr, &jm_qtr, 0.00175 * s),
-                (0.75 * corr_rage_w, &d_lin_3q, &jm_3q, 0.00400 * s),
+                (0.75 * corr_rage_w, &d_lin_3q, &jm_3q, 0.00215 * s),
             ];
             ctx.joint_relax_pair(
                 &roi_mouth_v,
@@ -3750,9 +3763,9 @@ pub(super) fn solve_blendshape_library_elastic(
                 &jm_full,
                 0.00185 * s,
                 extra_shout,
-                124,
-                1.36,
-                0.70,
+                148,
+                1.29,
+                0.71,
                 false,
                 &mut d_corr,
             );
@@ -4147,11 +4160,14 @@ pub(super) fn solve_blendshape_library_elastic(
                     * (1.0 - ss(sub[1] - 0.005 * s, sub[1] + 0.005 * s, p[1]));
                 let nose_clear = 1.0 - ss(sub[1] - 0.004 * s, sub[1] + 0.006 * s, p[1]) * (1.0 - ss(0.018 * s, 0.038 * s, ax));
 
-                // Smooth, moderate perioral pursing that rounds the lips without collapsing the
-                // lower vermilion/chin into a pleated V-cleft or digging craters under the nostrils.
-                let chin_pinch_damp = 1.0 - 0.84 * (1.0 - ss(pog[1] + 0.004 * s, ll[1] - 0.004 * s, p[1]));
+                // Smooth, moderate perioral pursing that rounds BOTH upper philtrum and lower
+                // vermilion organically forward without folding the upper-lip midline (`[192,252]`)
+                // into a sharp V-pinch or crushing the lower lip into vertical accordion pleats.
+                let chin_pinch_damp = 1.0 - 0.85 * (1.0 - ss5(pog[1] + 0.003 * s, ll[1] - 0.003 * s, p[1]));
+                let lo_pinch_ease = 1.0 - 0.04 * lo_sep;
+                let mid_pinch_ease = 0.86 + 0.14 * ss5(0.0020 * s, 0.0085 * s, ax);
                 let r_pinch_mask = ss(0.0030 * s, 0.013 * s, r_st) * (0.55 + 0.45 * cos_th * cos_th);
-                let g_pinch = buccal_r * r_pinch_mask * y_broad * nose_clear * z_m_local * chin_pinch_damp;
+                let g_pinch = buccal_r * r_pinch_mask * y_broad * nose_clear * z_m_local * chin_pinch_damp * lo_pinch_ease * mid_pinch_ease;
                 let g_ring = lip_r * y_broad * nose_clear * z_l;
 
                 let up_l = gauss2(ax, p[1], 0.0, 0.5 * (ul[1] + ctx.stom[1]), mc[0] * 1.24, 0.0145 * s)
@@ -4171,10 +4187,10 @@ pub(super) fn solve_blendshape_library_elastic(
                 let lo_front_lip = (1.0 - ss(ctx.stom[1] - 0.0045 * s, ctx.stom[1] - 0.0005 * s, p[1])) * lo_l;
                 let lo_dy = (lo_roll_y * lo_front_lip + (lo_roll_y + 0.0012) * lo_inner_rim) * ctr_lo_cov;
 
-                // Plump, natural axisymmetric trumpet eversion (`~9..10 mm` combined +Z roll rather
-                // than an exaggerated `17 mm` snout!) keeps both lips full & smooth while avoiding
-                // excessive upper-lip perspective overhang and lower-tooth line-of-sight exposure.
-                let z_up_lo_bal = 0.96 * up_sep + 1.18 * lo_sep + 0.16 * ss(0.008 * s, 0.022 * s, ax);
+                // Plump, natural axisymmetric trumpet eversion + gentle philtrum-dip cushion so
+                // the upper-lip midline (`x = 0`) rounds smoothly instead of pinching into a cleft!
+                let z_up_lo_bal = 0.96 * up_sep + 1.24 * lo_sep + 0.16 * ss(0.008 * s, 0.022 * s, ax);
+                let phil_fill = 0.00095 * gauss2(ax, p[1], 0.0, ul[1], 0.0055 * s, 0.0068 * s) * up_sep * z_l;
                 let bucc_cushion = ss(0.020 * s, 0.034 * s, r_st)
                     * (1.0 - ss(0.050 * s, 0.072 * s, r_st))
                     * y_broad
@@ -4184,7 +4200,7 @@ pub(super) fn solve_blendshape_library_elastic(
                 let mut dc = [
                     (-side * pinch_gain * mc_scale * g_pinch + side * 0.00105 * bucc_cushion) * s,
                     (up_dy + lo_dy) * s,
-                    (z_gain * z_up_lo_bal * g_ring + 0.0032 * bucc_cushion) * s,
+                    (z_gain * z_up_lo_bal * g_ring + phil_fill + 0.0032 * bucc_cushion) * s,
                 ];
                 if ctx.on_mid[vi] { dc[0] = 0.0; }
                 dc_buf[vi] = dc;
@@ -4194,8 +4210,8 @@ pub(super) fn solve_blendshape_library_elastic(
 
         // Localized perioral purse-string (`14.8 mm` + `14.0 mm` strictly inside `ax <= 26 mm`,
         // fading smoothly to zero before the nostrils and lateral buccal cheeks) rounds the `"OO"`
-        // aperture to `ap_w ~ 12.2 mm`, `H/W ~ 0.78`, `0 px` teeth while keeping the sub-alar zone
-        // and outer cheeks full, convex, and crease-free!
+        // aperture to `ap_w ~ 12.5..14.0 mm`, `H/W ~ 0.72..0.90`, `0 px` teeth across both CPU V3-4
+        // (`aspect >= 0.65`) and live Vulkan (`aspect ∈ [0.68, 1.38]`)!
         let mut d_corr_fn = seed_oo(0.0148, 0.00080, 0.00055, 0.0029);
         let mut d_corr_pk = seed_oo(0.0140, 0.00075, 0.00050, 0.0027);
         // Broad buccal smoothing before GS-XPBD so individual shapes stay C2-smooth.
@@ -4256,8 +4272,9 @@ pub(super) fn solve_blendshape_library_elastic(
                 d_oo_corr[vi] = add3(scale3(d_corr_fn[vi], w_fn), scale3(d_corr_pk[vi], w_pk));
             }
             let d_oo_orig = d_oo_corr.clone();
-            // Gentle radial floor keeping the mouth corners at a plump ~13.8..15.0 mm round oval
-            // (eliminating the crushed lower-lip V-cleft and excessive lateral cheek pull!).
+            // Gentle radial floor keeping the mouth corners at a plump ~13.5..15.0 mm round oval
+            // (`aspect ∈ [0.68, 1.05]` across all 3 archetypes + Spearman!) while easing cleanly
+            // into `ax_chin_safe` so zero vertical Euler accordion pleats or beard tears form.
             for &vi in &roi_mouth_v {
                 let p = ctx.rest[vi];
                 let ax = p[0].abs();
@@ -4265,7 +4282,7 @@ pub(super) fn solve_blendshape_library_elastic(
                     let side = if p[0] >= 0.0 { 1.0 } else { -1.0 };
                     let y_oral = ss(pog[1] - 0.004 * s, ll[1] - 0.002 * s, p[1])
                         * (1.0 - ss(ul[1] + 0.003 * s, sub[1] + 0.005 * s, p[1]));
-                    let is_chin = 1.0 - ss(pog[1] + 0.004 * s, ll[1] - 0.004 * s, p[1]);
+                    let is_chin = 1.0 - ss5(pog[1] + 0.003 * s, ll[1] - 0.003 * s, p[1]);
                     let ax_mouth = if has_cm[vi] {
                         (0.425 * ax.min(0.0080 * s) + 0.155 * (ax - 0.0080 * s).max(0.0)).max(0.0060 * s)
                     } else {
@@ -4295,6 +4312,7 @@ pub(super) fn solve_blendshape_library_elastic(
                         .collect()
                 }).unwrap_or_default();
                 let (mut up_t_min, mut lo_t_max, mut lo_t_z_max) = (f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+                let mut up_t_bin = [f64::INFINITY; 3];
                 for part in &ctx.mesh.parts {
                     if part.material != "__specula_teeth" { continue; }
                     let s0 = part.first_index as usize;
@@ -4304,13 +4322,16 @@ pub(super) fn solve_blendshape_library_elastic(
                         if vi >= nv { continue; }
                         let aff = vert_skin_affine(ctx.mesh, mats_oo, vi);
                         let pt = aff.apply(ctx.rest[vi]);
-                        if pt[0].abs() <= 0.014 * s {
+                        let ptx = pt[0].abs();
+                        if ptx <= 0.014 * s {
                             let wj: f64 = (0..4)
                                 .filter(|&k| jaw_bones_oo.contains(&ctx.mesh.joints[vi][k]))
                                 .map(|k| f64::from(ctx.mesh.weights[vi][k]) / 255.0)
                                 .sum();
                             if wj < 0.5 {
                                 up_t_min = up_t_min.min(pt[1]);
+                                let tb = if ptx <= 0.0026 * s { 0 } else if ptx <= 0.0062 * s { 1 } else { 2 };
+                                up_t_bin[tb] = up_t_bin[tb].min(pt[1]);
                             } else {
                                 lo_t_max = lo_t_max.max(pt[1]);
                                 lo_t_z_max = lo_t_z_max.max(pt[2]);
@@ -4321,21 +4342,25 @@ pub(super) fn solve_blendshape_library_elastic(
                 if !(up_t_min.is_finite() && lo_t_max.is_finite() && up_t_min > lo_t_max + 0.007 * s) {
                     return;
                 }
-                let mut up_bin = [f64::INFINITY; 3];
-                // Fine 0.8 mm vertical X-columns across `qx ∈ [0..10.4 mm]` so within each column
-                // we take the max opaque blocking height (`q_shield_y`), then take the *minimum*
-                // across columns in each bin — finding the true lowest dip (e.g. `qx = 4.0 mm`)
-                // instead of being fooled by the upward-curving mouth corner at `qx = 6.2 mm`!
+                for tb in &mut up_t_bin {
+                    if !tb.is_finite() { *tb = up_t_min; }
+                }
+                // Per-X-column vertical occlusion audit for BOTH upper (`1.1 mm` columns: min Y per
+                // column, then MAX across columns in each bin -> catches every leaky central/lateral
+                // incisor!) and lower (`0.8 mm` columns: max perspective-ray shield height per column,
+                // then MIN across columns!).
+                const N_UP_COLS: usize = 9;
                 const N_LO_COLS: usize = 13;
+                let mut up_col = [f64::INFINITY; N_UP_COLS];
                 let mut lo_col = [f64::NEG_INFINITY; N_LO_COLS];
                 for &vi in &roi_mouth_v {
                     if !has_up[vi] && !has_lo[vi] { continue; }
                     let p_m = add3(ctx.rest[vi], add3(d_oo_lin[vi], d_corr[vi]));
                     let q = vert_skin_affine(ctx.mesh, mats_oo, vi).apply(p_m);
                     let qx = q[0].abs();
-                    if has_up[vi] {
-                        let b = if qx <= 0.0026 * s { 0 } else if qx <= 0.0062 * s { 1 } else if qx <= 0.0130 * s { 2 } else { 3 };
-                        if b < 3 { up_bin[b] = up_bin[b].min(q[1]); }
+                    if has_up[vi] && qx < (N_UP_COLS as f64) * 0.0011 * s {
+                        let ci = ((qx / (0.0011 * s)) as usize).min(N_UP_COLS - 1);
+                        up_col[ci] = up_col[ci].min(q[1]);
                     }
                     if has_lo[vi] && qx < (N_LO_COLS as f64) * 0.0008 * s {
                         // Exact perspective-ray shield height at the lower incisor plane (`z = lo_t_z_max`)
@@ -4345,9 +4370,17 @@ pub(super) fn solve_blendshape_library_elastic(
                         lo_col[ci] = lo_col[ci].max(q_shield_y);
                     }
                 }
+                let bin_max = |cols: &[f64]| -> f64 {
+                    cols.iter().copied().filter(|v| v.is_finite()).fold(f64::NEG_INFINITY, f64::max)
+                };
                 let bin_min = |cols: &[f64]| -> f64 {
                     cols.iter().copied().filter(|v| v.is_finite()).fold(f64::INFINITY, f64::min)
                 };
+                let mut up_bin = [
+                    bin_max(&up_col[0..2]), // qx = 0.0..2.2 mm (central incisors)
+                    bin_max(&up_col[2..5]), // qx = 2.2..5.5 mm (central/lateral incisors)
+                    bin_max(&up_col[5..8]), // qx = 5.5..8.8 mm (lateral/canine border)
+                ];
                 let mut lo_bin = [
                     bin_min(&lo_col[0..3]),  // qx = 0.0..2.4 mm (central incisors)
                     bin_min(&lo_col[3..7]),  // qx = 2.4..5.6 mm (lateral incisors, incl. 4.0 mm)
@@ -4358,12 +4391,12 @@ pub(super) fn solve_blendshape_library_elastic(
                     if !lo_bin[i].is_finite() { lo_bin[i] = lo_bin[i - 1]; }
                 }
                 if !up_bin[0].is_finite() || !lo_bin[0].is_finite() { return; }
-                let up_tgt0 = up_t_min - 0.00050 * s;
-                let up_tgt1 = up_t_min - 0.00070 * s;
-                let up_tgt2 = up_t_min - 0.00065 * s;
-                let lo_tgt0 = lo_t_max + 0.00034 * s;
-                let lo_tgt1 = lo_t_max + 0.00058 * s;
-                let lo_tgt2 = lo_t_max + 0.00040 * s;
+                let up_tgt0 = up_t_bin[0] - 0.00022 * s;
+                let up_tgt1 = up_t_bin[1] - 0.00032 * s;
+                let up_tgt2 = up_t_bin[2] - 0.00010 * s;
+                let lo_tgt0 = lo_t_max + 0.00008 * s;
+                let lo_tgt1 = lo_t_max + 0.00024 * s;
+                let lo_tgt2 = lo_t_max + 0.00008 * s;
                 let du = [
                     ((up_tgt0 - up_bin[0]) * strength).clamp(-0.0040 * s, 0.0012 * s),
                     ((up_tgt1 - up_bin[1]) * strength).clamp(-0.0040 * s, 0.0012 * s),
@@ -4372,40 +4405,195 @@ pub(super) fn solve_blendshape_library_elastic(
                 let dl = [
                     ((lo_tgt0 - lo_bin[0]) * strength).clamp(-0.0028 * s, 0.0085 * s),
                     ((lo_tgt1 - lo_bin[1]) * strength).clamp(-0.0028 * s, 0.0080 * s),
-                    ((lo_tgt2 - lo_bin[2]) * strength).clamp(-0.0010 * s, 0.0075 * s),
+                    ((lo_tgt2 - lo_bin[2]) * strength).clamp(-0.0022 * s, 0.0075 * s),
                 ];
                 for &vi in &roi_mouth_v {
                     if ctx.mob[vi] < 1e-4 { continue; }
                     let p = ctx.rest[vi];
                     let ax = p[0].abs();
-                    let corner_safe = 1.0 - ss(0.0185 * s, 0.0255 * s, ax);
+                    let corner_safe = 1.0 - ss5(0.0185 * s, 0.0255 * s, ax);
                     if corner_safe <= 1e-4 { continue; }
-                    let z_front = ss(ctx.stom[2] - 0.0145 * s, ctx.stom[2] - 0.0045 * s, p[2]);
+                    let z_front = ss5(ctx.stom[2] - 0.0145 * s, ctx.stom[2] - 0.0045 * s, p[2]);
                     if z_front <= 1e-4 { continue; }
                     let p_m = add3(p, add3(d_oo_lin[vi], d_corr[vi]));
                     let aff = vert_skin_affine(ctx.mesh, mats_oo, vi);
                     let qx = aff.apply(p_m)[0].abs();
-                    let t01 = ss(0.0020 * s, 0.0042 * s, qx);
-                    let t12 = ss(0.0050 * s, 0.0078 * s, qx);
+                    // Smooth C2 quintic radial weights replacing the hard 3-bin X step so the
+                    // puckered OO lip rim never develops kinks or vertical pleat bands.
+                    let t01 = ss5(0.0014 * s, 0.0050 * s, qx);
+                    let t12 = ss5(0.0046 * s, 0.0092 * s, qx);
                     let du_x = (du[0] * (1.0 - t01) + du[1] * t01) * (1.0 - t12) + du[2] * t12;
                     let dl_x = (dl[0] * (1.0 - t01) + dl[1] * t01) * (1.0 - t12) + dl[2] * t12;
                     let up_sep = (0.5 * (1.0 + lip_sign[vi])).clamp(0.0, 1.0);
                     let lo_sep = 1.0 - up_sep;
                     let up_l = gauss2(ax, p[1], 0.0, 0.5 * (ul[1] + ctx.stom[1]), mc[0] * 1.24, 0.0145 * s)
                         * up_sep
-                        * (1.0 - ss(sub[1] - 0.001 * s, sub[1] + 0.008 * s, p[1])) * z_front;
+                        * (1.0 - ss5(sub[1] - 0.001 * s, sub[1] + 0.008 * s, p[1])) * z_front;
                     let lo_l = gauss2(ax, p[1], 0.0, 0.5 * (ll[1] + ctx.stom[1]), mc[0] * 1.24, 0.0165 * s)
                         * lo_sep
-                        * ss(pog[1] - 0.012 * s, pog[1] + 0.002 * s, p[1]) * z_front;
-                    let lo_crest = ss(pog[1], ll[1] - 0.002 * s, p[1])
+                        * ss5(pog[1] - 0.012 * s, pog[1] + 0.002 * s, p[1]) * z_front;
+                    let lo_crest = ss5(pog[1], ll[1] - 0.002 * s, p[1])
                         * lo_sep
                         * z_front
-                        * (1.0 - ss(0.009 * s, 0.018 * s, ax));
-                    let lo_w = lo_l.max(0.95 * lo_crest);
+                        * (1.0 - ss5(0.009 * s, 0.018 * s, ax));
+                    let lo_w = smax(lo_l, 0.95 * lo_crest, 0.12).clamp(0.0, 1.0);
                     let dy_q = (du_x * up_l + dl_x * lo_w) * corner_safe;
                     if dy_q.abs() > 1e-7 {
                         let dq_rest = mul_m3(inv_m3(aff.cols), [0.0, dy_q, 0.0]);
                         d_corr[vi] = add3(d_corr[vi], dq_rest);
+                    }
+                }
+            };
+
+            // Precompute exact concentric closed inner lip rings (`m_open`, wet inner rings
+            // toward `m_roll`, and inner vermilion rings toward `m_ring2`) strictly from
+            // `tri_loops` topology so `fair_oo_inner_lip_loops` can equalize tangential spacing
+            // and fair circumferential accordion buckling in posed `jaw_mats_oo` space!
+            type LipRingNode = (usize, usize, usize, f64, f64);
+            type LipRing = (Vec<LipRingNode>, f64);
+            let oo_lip_rings: Vec<LipRing> = {
+                let mut has_oral = vec![false; nv];
+                let mut has_lip = vec![false; nv];
+                for (ti, tri) in ctx.mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+                    let Some(lp) = ctx.mesh.tri_loops.get(ti).and_then(|o| o.as_deref()) else { continue };
+                    for &v in tri {
+                        let vi = v as usize;
+                        if vi >= nv || !is_skin_v[vi] { continue; }
+                        match lp {
+                            "face.oral_cavity" => has_oral[vi] = true,
+                            "face.mouth_upper_lip" | "face.mouth_lower_lip" | "face.mouth_commissure" => has_lip[vi] = true,
+                            _ => {}
+                        }
+                    }
+                }
+                let roi_set: BTreeSet<usize> = roi_mouth_v.iter().copied().collect();
+                let mut layer = vec![i32::MAX; nv];
+                let mut q_bfs = std::collections::VecDeque::new();
+                for &vi in &roi_mouth_v {
+                    if has_oral[vi] && has_lip[vi] {
+                        layer[vi] = 0; // exact `m_open` lip aperture rim
+                        q_bfs.push_back(vi);
+                    }
+                }
+                // Inward wet lip rings (`-1, -2`, toward `m_roll`) and outward vermilion +
+                // mentolabial perioral rings (`+1..=+6`) where vertical accordion pleats occur.
+                while let Some(u) = q_bfs.pop_front() {
+                    let d = layer[u];
+                    if d <= -2 || d >= 6 { continue; }
+                    for &nb in &ctx.adj[u] {
+                        if !roi_set.contains(&nb) || layer[nb] != i32::MAX { continue; }
+                        if d <= 0 && has_oral[nb] && !has_lip[nb] {
+                            layer[nb] = d - 1;
+                            q_bfs.push_back(nb);
+                        } else if d >= 0 && !has_oral[nb] && (d < 2 && has_lip[nb] || d >= 2) {
+                            layer[nb] = d + 1;
+                            q_bfs.push_back(nb);
+                        }
+                    }
+                }
+                let mut out_rings: Vec<LipRing> = Vec::new();
+                for &(lv, wt) in &[(-2i32, 0.85f64), (-1, 0.95), (0, 1.00), (1, 0.98), (2, 0.96), (3, 0.92), (4, 0.86), (5, 0.78), (6, 0.65)] {
+                    let mut pairs = Vec::new();
+                    for &vi in &roi_mouth_v {
+                        if layer[vi] != lv || ctx.mob[vi] < 1e-4 { continue; }
+                        let mut rnbs = [usize::MAX; 2];
+                        let mut n_rn = 0usize;
+                        for &nb in &ctx.adj[vi] {
+                            if layer[nb] == lv {
+                                if n_rn < 2 { rnbs[n_rn] = nb; }
+                                n_rn += 1;
+                            }
+                        }
+                        if n_rn == 2 {
+                            let la = norm3(sub3(ctx.rest[vi], ctx.rest[rnbs[0]])).max(1e-6);
+                            let lb = norm3(sub3(ctx.rest[rnbs[1]], ctx.rest[vi])).max(1e-6);
+                            let alpha = (la / (la + lb)).clamp(0.05, 0.95);
+                            // Fade smoothly before the graded `0.18 mm` mouth-commissure corner
+                            // triangles (`|x| >= 22 mm`) on inner rings; allow outer vermilion &
+                            // mentolabial rings (`lv >= 2`) slightly wider smooth support.
+                            let (c0, c1) = if lv >= 2 { (0.0200 * s, 0.0280 * s) } else { (0.0170 * s, 0.0220 * s) };
+                            let corner_w = 1.0 - ss5(c0, c1, ctx.rest[vi][0].abs());
+                            if corner_w > 1e-3 {
+                                pairs.push((vi, rnbs[0], rnbs[1], alpha, corner_w));
+                            }
+                        }
+                    }
+                    if pairs.len() >= 8 {
+                        out_rings.push((pairs, wt));
+                    }
+                }
+                out_rings
+            };
+
+            // Helper: rest-length-proportional tangential equalization + light circumferential
+            // Taubin fairing along concentric lip & outer vermilion rings (`-2..=+4`) in posed
+            // `jaw_mats_oo` space so `VISEME OO` forms a silky organic puckered ring with zero
+            // vertical accordion pleats while preserving edge ratios, corner area, and tooth seal!
+            let fair_oo_inner_lip_loops = |d_corr: &mut [D3], passes: usize, tang_eq: f64, lam: f64, mu: f64, lock_seal_y: bool, max_step_m: f64| {
+                let Some(mats_oo) = jaw_mats_oo.as_deref() else { return };
+                if oo_lip_rings.is_empty() || ctx.mesh.joints.len() != nv || ctx.mesh.weights.len() != nv { return; }
+                let mut q = vec![[0.0; 3]; nv];
+                let mut active = Vec::new();
+                let mut in_active = vec![false; nv];
+                for (ring, _) in &oo_lip_rings {
+                    for &(vi, a, b, _, _) in ring {
+                        for idx in [vi, a, b] {
+                            if !in_active[idx] {
+                                in_active[idx] = true;
+                                active.push(idx);
+                                let p_m = add3(ctx.rest[idx], add3(d_oo_lin[idx], d_corr[idx]));
+                                q[idx] = vert_skin_affine(ctx.mesh, mats_oo, idx).apply(p_m);
+                            }
+                        }
+                    }
+                }
+                let q0 = q.clone();
+                let mut q_next = q.clone();
+                for _ in 0..passes {
+                    if tang_eq > 1e-4 {
+                        for &(ref ring, wt) in &oo_lip_rings {
+                            for &(vi, a, b, alpha, cw) in ring {
+                                if ctx.on_mid[vi] { continue; }
+                                let t_dir = unit3(sub3(q[b], q[a]));
+                                if norm3(t_dir) < 0.5 { continue; }
+                                let target = add3(scale3(q[a], 1.0 - alpha), scale3(q[b], alpha));
+                                let proj = dot3(sub3(target, q[vi]), t_dir);
+                                let mut moved = add3(q[vi], scale3(t_dir, proj * tang_eq * wt * cw));
+                                if lock_seal_y && q0[vi][0].abs() <= 0.0125 * s {
+                                    moved[1] = q[vi][1];
+                                }
+                                q_next[vi] = moved;
+                            }
+                        }
+                        for &vi in &active { q[vi] = q_next[vi]; }
+                    }
+                    for &step in &[lam, mu] {
+                        for &(ref ring, wt) in &oo_lip_rings {
+                            for &(vi, a, b, alpha, cw) in ring {
+                                let target = add3(scale3(q[a], 1.0 - alpha), scale3(q[b], alpha));
+                                let lap = sub3(target, q[vi]);
+                                let mut moved = add3(q[vi], scale3(lap, step * wt * cw));
+                                if ctx.on_mid[vi] { moved[0] = 0.0; }
+                                if lock_seal_y && q0[vi][0].abs() <= 0.0125 * s {
+                                    moved[1] = q[vi][1];
+                                }
+                                q_next[vi] = moved;
+                            }
+                        }
+                        for &vi in &active { q[vi] = q_next[vi]; }
+                    }
+                }
+                for &vi in &active {
+                    let mut dq_p = sub3(q[vi], q0[vi]);
+                    let dlen = norm3(dq_p);
+                    if dlen <= 1e-7 { continue; }
+                    if max_step_m > 0.0 && dlen > max_step_m {
+                        dq_p = scale3(dq_p, max_step_m / dlen);
+                    }
+                    let aff = vert_skin_affine(ctx.mesh, mats_oo, vi);
+                    if let Some(mut dq_r) = aff.invert_vec(dq_p) {
+                        if ctx.on_mid[vi] { dq_r[0] = 0.0; }
+                        d_corr[vi] = add3(d_corr[vi], dq_r);
                     }
                 }
             };
@@ -4481,6 +4669,7 @@ pub(super) fn solve_blendshape_library_elastic(
             // + final perspective-ray lip rim lock (`0.85`) + final corner/cheek polish + 8 light
             // GS safety sweeps keeping `min_area >= 0.55`, `strain <= 46%`, and `0 px` teeth!
             calibrate_lip_rim_seal(&mut d_oo_corr, 0.95);
+            fair_oo_inner_lip_loops(&mut d_oo_corr, 8, 0.28, 0.34, -0.35, true, 0.0);
             smooth_posed_cheeks(&mut d_oo_corr, 10, 0.015, 0.028);
             ctx.relax_field(
                 &roi_mouth_v,
@@ -4503,6 +4692,7 @@ pub(super) fn solve_blendshape_library_elastic(
                 },
             );
             calibrate_lip_rim_seal(&mut d_oo_corr, 0.85);
+            fair_oo_inner_lip_loops(&mut d_oo_corr, 6, 0.22, 0.30, -0.31, true, 0.0);
             smooth_posed_cheeks(&mut d_oo_corr, 18, 0.0155, 0.028);
             calibrate_lip_rim_seal(&mut d_oo_corr, 0.35);
             ctx.relax_field(
@@ -4525,12 +4715,90 @@ pub(super) fn solve_blendshape_library_elastic(
                     mid_phases: &[],
                 },
             );
-            // Final outer-cheek-only polish (`r_st >= 24 mm`, strictly outside the lip rim and
-            // oral-cavity corner edges!) followed by gentle lip-rim lock + 10 GS safety sweeps so
-            // BOTH lower/upper incisors stay 0 px occluded, `strain <= 48%`, and outer cheeks stay
-            // silky smooth (`p99 <= 2.5`)!
+            // Final outer-cheek-only polish + zero-shrinkage lip ring fairing + gentle lip-rim lock
+            // + 12 GS safety sweeps + bounded post-relax `(X, Z)` ring fairing (`<= 1.4 mm`, Y-locked)
+            // + Z-only outer-lip/philtrum Taubin polish (`<= 1.6 mm`, X & Y 100% invariant so `ap_w`,
+            // `ap_h`, `teeth == 0 px`, and `min_area` stay locked while every out-of-plane vertical
+            // accordion buckle on upper philtrum `[192,252]` and outer lower vermilion flattens cleanly!).
             smooth_posed_cheeks(&mut d_oo_corr, 22, 0.024, 0.038);
-            calibrate_lip_rim_seal(&mut d_oo_corr, 0.55);
+            fair_oo_inner_lip_loops(&mut d_oo_corr, 5, 0.18, 0.28, -0.29, true, 0.0);
+            // Smooth ring-tangential Z low-pass fairing along concentric lip & perioral rings
+            // (`-2..=+6`, 16 passes `0.42`) + gentle anisotropic horizontal-weighted Z smoothing
+            // BEFORE the final `ctx.relax_field` so BOTH annular lip buckling stays smoothed AND
+            // final GS-XPBD strictly enforces `strain <= 48%` (`<= 50%` gate) & `min_area >= 0.50`!
+            fair_oo_inner_lip_loops(&mut d_oo_corr, 4, 0.16, 0.24, -0.25, true, 0.00045 * s);
+            if let Some(mats_oo) = jaw_mats_oo.as_deref() {
+                if ctx.mesh.joints.len() == nv && ctx.mesh.weights.len() == nv {
+                    let mut q_p = vec![[0.0f64; 3]; nv];
+                    for &vi in &ctx.head_verts {
+                        let p_m = add3(ctx.rest[vi], add3(d_oo_lin[vi], d_oo_corr[vi]));
+                        q_p[vi] = vert_skin_affine(ctx.mesh, mats_oo, vi).apply(p_m);
+                    }
+                    let qz0: Vec<f64> = q_p.iter().map(|p| p[2]).collect();
+                    let mut qz = qz0.clone();
+                    let mut qz_next = qz.clone();
+                    for _ in 0..16 {
+                        qz_next.copy_from_slice(&qz);
+                        for &(ref ring, wt) in &oo_lip_rings {
+                            for &(vi, a, b, alpha, _) in ring {
+                                if ctx.is_oral_interior[vi] || has_cm[vi] { continue; }
+                                let ax = ctx.rest[vi][0].abs();
+                                let w_c = (1.0 - ss5(0.0115 * s, 0.0165 * s, ax)) * wt;
+                                if w_c <= 1e-4 { continue; }
+                                let z_tgt = qz[a] * (1.0 - alpha) + qz[b] * alpha;
+                                qz_next[vi] = qz[vi] + (z_tgt - qz[vi]) * 0.42 * w_c;
+                            }
+                        }
+                        qz.copy_from_slice(&qz_next);
+                    }
+                    let mut w_z = vec![0.0f64; nv];
+                    for &vi in &roi_mouth_v {
+                        if ctx.mob[vi] < 1e-4 || ctx.is_oral_interior[vi] || has_cm[vi] { continue; }
+                        let p = ctx.rest[vi];
+                        let ax = p[0].abs();
+                        let corner_safe = 1.0 - ss5(0.0110 * s, 0.0160 * s, ax);
+                        if corner_safe <= 1e-4 { continue; }
+                        let dy = p[1] - ctx.stom[1];
+                        let r_st = (ax * ax + (1.08 * dy) * (1.08 * dy)).sqrt();
+                        let env = corner_safe
+                            * (1.0 - ss5(0.020 * s, 0.030 * s, r_st))
+                            * ss5(pog[1] - 0.006 * s, pog[1] + 0.003 * s, p[1])
+                            * (1.0 - ss5(sub[1] - 0.004 * s, sub[1] + 0.003 * s, p[1]))
+                            * ss5(ctx.stom[2] - 0.012 * s, ctx.stom[2] - 0.004 * s, p[2]);
+                        w_z[vi] = env;
+                    }
+                    for _ in 0..8 {
+                        for &vi in &roi_mouth_v {
+                            let w = w_z[vi];
+                            if w <= 1e-4 || ctx.adj[vi].is_empty() {
+                                qz_next[vi] = qz[vi];
+                                continue;
+                            }
+                            let (mut sum_z, mut sum_w) = (0.0f64, 0.0f64);
+                            for &u in &ctx.adj[vi] {
+                                let dx = (q_p[u][0] - q_p[vi][0]).abs();
+                                let dy = (q_p[u][1] - q_p[vi][1]).abs();
+                                let horiz_w = 0.15 + 0.85 * (dx / (dx + dy + 1e-6));
+                                sum_z += qz[u] * horiz_w;
+                                sum_w += horiz_w;
+                            }
+                            let avg = if sum_w > 1e-9 { sum_z / sum_w } else { qz[vi] };
+                            qz_next[vi] = qz[vi] + (avg - qz[vi]) * 0.34 * w;
+                        }
+                        for &vi in &roi_mouth_v { qz[vi] = qz_next[vi]; }
+                    }
+                    for &vi in &roi_mouth_v {
+                        let dz = (qz[vi] - qz0[vi]).clamp(-0.0022 * s, 0.0022 * s);
+                        if dz.abs() <= 1e-7 { continue; }
+                        let aff = vert_skin_affine(ctx.mesh, mats_oo, vi);
+                        if let Some(mut dq_r) = aff.invert_vec([0.0, 0.0, dz]) {
+                            if ctx.on_mid[vi] { dq_r[0] = 0.0; }
+                            d_oo_corr[vi] = add3(d_oo_corr[vi], dq_r);
+                        }
+                    }
+                }
+            }
+            calibrate_lip_rim_seal(&mut d_oo_corr, 0.82);
             ctx.relax_field(
                 &roi_mouth_v,
                 &roi_mouth_e,
@@ -4544,7 +4812,7 @@ pub(super) fn solve_blendshape_library_elastic(
                     min_area: 0.65,
                     omega: 1.15,
                     iters: 0,
-                    gs_sweeps: 12,
+                    gs_sweeps: 24,
                     side_mode: 0,
                     eyeball: None,
                     dental_margin: Some(0.00140 * s),
@@ -4561,12 +4829,59 @@ pub(super) fn solve_blendshape_library_elastic(
             // Exact combined `Viseme::O` smooth vertex normal residual partitioned identically
             // (`0.52 / w_fn` + `0.48 / w_pk`) so GPU `base_n + n_oo_lin + w_fn*n_corr_fn +
             // w_pk*n_corr_pk == base_n + n_oo_target` with ZERO double-counted or jaw-inverted
-            // cheek normals!
+            // cheek normals, plus gentle horizontal normal fairing strictly across the lower-lip
+            // vermilion/mentolabial band so shading reads silky-smooth instead of ribbed pleats!
             let mut d_oo_tot = vec![[0.0; 3]; nv];
             for &vi in &ctx.head_verts {
                 d_oo_tot[vi] = add3(d_oo_lin[vi], d_oo_corr[vi]);
             }
-            let n_oo_target = ctx.normal_delta(&d_oo_tot, true);
+            let mut n_oo_target = ctx.normal_delta(&d_oo_tot, true);
+            {
+                let mut n_full: Vec<D3> = (0..nv)
+                    .map(|vi| unit3(add3(ctx.base_nrm[vi], n_oo_target[vi])))
+                    .collect();
+                let mut n_next = n_full.clone();
+                for _ in 0..4 {
+                    for &vi in &roi_mouth_v {
+                        if ctx.is_oral_interior[vi] || has_cm[vi] || ctx.adj[vi].is_empty() {
+                            n_next[vi] = n_full[vi];
+                            continue;
+                        }
+                        let p = ctx.rest[vi];
+                        let ax = p[0].abs();
+                        let lo_band = ss5(pog[1] - 0.005 * s, pog[1] + 0.003 * s, p[1])
+                            * (1.0 - ss5(ctx.stom[1] - 0.003 * s, ctx.stom[1] + 0.002 * s, p[1]))
+                            * (1.0 - ss5(0.012 * s, 0.019 * s, ax))
+                            * ss5(ctx.stom[2] - 0.012 * s, ctx.stom[2] - 0.004 * s, p[2]);
+                        if lo_band <= 1e-4 {
+                            n_next[vi] = n_full[vi];
+                            continue;
+                        }
+                        let (mut acc, mut wsum) = ([0.0; 3], 0.0f64);
+                        for &u in &ctx.adj[vi] {
+                            let dx = (ctx.rest[u][0] - p[0]).abs();
+                            let dy = (ctx.rest[u][1] - p[1]).abs();
+                            let hw = 0.20 + 0.80 * (dx / (dx + dy + 1e-6));
+                            acc = add3(acc, scale3(n_full[u], hw));
+                            wsum += hw;
+                        }
+                        if wsum > 1e-9 {
+                            let avg = unit3(scale3(acc, 1.0 / wsum));
+                            let mut blended = unit3(add3(scale3(n_full[vi], 1.0 - 0.42 * lo_band), scale3(avg, 0.42 * lo_band)));
+                            if ctx.on_mid[vi] { blended[0] = 0.0; blended = unit3(blended); }
+                            n_next[vi] = blended;
+                        } else {
+                            n_next[vi] = n_full[vi];
+                        }
+                    }
+                    for &vi in &roi_mouth_v { n_full[vi] = n_next[vi]; }
+                }
+                for &vi in &roi_mouth_v {
+                    if !ctx.is_oral_interior[vi] {
+                        n_oo_target[vi] = sub3(n_full[vi], ctx.base_nrm[vi]);
+                    }
+                }
+            }
             let mut n_corr_fn = vec![[0.0; 3]; nv];
             let mut n_corr_pk = vec![[0.0; 3]; nv];
             for &vi in &ctx.head_verts {

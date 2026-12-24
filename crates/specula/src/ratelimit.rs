@@ -486,11 +486,13 @@ pub fn is_disk_write_tool(tool: &str) -> bool {
                 | "sight_seam_cone"
                 | "sight_contour"
                 | "sight_lod_diff"
+                | "sight_temporal"
         )
 }
 
 /// Whether `tool` with `args` writes persistent/capture/export files on disk for `disk_quota_mb`
-/// (including `playtest_run` carrying `record`, `path`, or `replay`, and `sight_stream` open/sync).
+/// (including `playtest_run` carrying `record`, `path`, or `replay`, `sight_stream` open/sync/diff,
+/// and `sight_measure` with `mode == "spec_check"`).
 pub fn is_disk_write_call(tool: &str, args: &Json) -> bool {
     is_disk_write_tool(tool)
         || (tool == "playtest_run"
@@ -498,7 +500,9 @@ pub fn is_disk_write_call(tool: &str, args: &Json) -> bool {
                 .iter()
                 .any(|k| args.get(k).is_some_and(|v| !v.is_null())))
         || (tool == "sight_stream"
-            && matches!(args.get("action").and_then(Json::as_str), Some("open" | "sync")))
+            && matches!(args.get("action").and_then(Json::as_str), Some("open" | "sync" | "diff")))
+        || (tool == "sight_measure"
+            && args.get("mode").and_then(Json::as_str) == Some("spec_check"))
 }
 
 #[cfg(test)]
@@ -670,8 +674,14 @@ mod tests {
             "sight_seam_cone",
             "sight_contour",
             "sight_lod_diff",
+            "sight_temporal",
         ] {
             assert!(is_disk_write_tool(dw), "{dw} must count as a disk write tool");
         }
+        assert!(is_capture_tool("sight_temporal"));
+        assert!(is_disk_write_call("sight_stream", &Json::parse(r#"{"action":"diff"}"#).unwrap()));
+        assert!(!is_disk_write_call("sight_stream", &Json::parse(r#"{"action":"consensus"}"#).unwrap()));
+        assert!(is_disk_write_call("sight_measure", &Json::parse(r#"{"mode":"spec_check"}"#).unwrap()));
+        assert!(!is_disk_write_call("sight_measure", &Json::parse(r#"{"mode":"contact_graph"}"#).unwrap()));
     }
 }

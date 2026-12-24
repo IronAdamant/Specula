@@ -37,6 +37,17 @@ use crate::{world_error, Engine};
 
 impl Engine {
     pub(crate) fn handle_sight_measure(&mut self, spec: MeasureSpec, session: &SessionInfo, to: Answer) {
+        match spec.mode {
+            MeasureMode::ContactGraph(cg) => {
+                self.handle_sight_contact_graph(*cg, session, to);
+                return;
+            }
+            MeasureMode::SpecCheck(sc) => {
+                self.handle_sight_spec_check(*sc, session, to);
+                return;
+            }
+            _ => {}
+        }
         let time_s = spec.time_s.map_or_else(|| self.time_s(), f64::from);
         let id_a = match self.world.resolve(&spec.target_a) { Ok(id) => id, Err(e) => { let _ = to.reply.send(world_error(&e)); return; } };
         let mesh_a = match self.extract_entity_payload(id_a, spec.lod, time_s) { Ok(p) => p, Err(e) => { let _ = to.reply.send(ToolOutput::error(e)); return; } };
@@ -77,10 +88,11 @@ impl Engine {
                 let work = move |_: &crate::workers::Cancel| { let _ = reply.send(evaluate_chain_taper(&mesh_a, skel_payload.as_ref(), &chain_bones, slices, r_bound_m).map_or_else(ToolOutput::error, |j| ToolOutput::text(j.to_string()))); };
                 if let Err(e) = self.offload(job, work, move |_, r| { if let Err(f) = r { let _ = to.reply.send(f.to_output(JobKind::CaptureEncode)); } }) { refused.refuse(&e); }
             }
+            MeasureMode::ContactGraph(_) | MeasureMode::SpecCheck(_) => unreachable!("handled above"),
         }
     }
 
-    fn extract_taper_skeleton(&self, eid: u64, payload: &crate::sight_lab_engine::PosedEntityPayload, time_s: f64) -> Option<TaperSkeletonPayload> {
+    pub(crate) fn extract_taper_skeleton(&self, eid: u64, payload: &crate::sight_lab_engine::PosedEntityPayload, time_s: f64) -> Option<TaperSkeletonPayload> {
         let skel = payload.built.anims.as_ref().map(|a| a.skeleton.clone())
             .or_else(|| payload.built.model.rig.as_ref().and_then(|r| specula_anim::Skeleton::from_rig(r).ok()))?;
         let xform_pt = |p: [f32; 3], skin: Option<&[f32; 16]>| -> [f32; 3] {
@@ -190,7 +202,7 @@ impl Engine {
         let scopes = &session.auth.world_scopes;
         match call_op {
             StreamCall::List => {
-                let out = Json::obj([("streams", Json::Arr(self.sight_streams.list_for(&key, caller_auth, scopes))), ("total_bytes", Json::from(self.sight_streams.total_bytes()))]);
+                let out = Json::obj([("streams", Json::Arr(self.sight_streams.list_for(&key, &by, caller_auth, scopes))), ("total_bytes", Json::from(self.sight_streams.total_bytes()))]);
                 let _ = to.reply.send(ToolOutput::text(out.to_string()));
             }
             StreamCall::Close { name } => {
@@ -199,10 +211,13 @@ impl Engine {
                     Err(code) => { let _ = to.reply.send(stream_err(code, &name)); }
                 }
             }
+            StreamCall::Diff(spec) => self.handle_sight_stream_diff(*spec, session, to),
+            StreamCall::Bundle { name } => self.handle_sight_stream_bundle(name, session, to),
+            StreamCall::Consensus { name, quorum } => self.handle_sight_stream_consensus(name, quorum, session, to),
             StreamCall::Pin { name, pixel_uv, world_pos, provenance_handle, defect_class, note } => {
                 let resolved_pos = match world_pos {
                     Some(p) => p,
-                    None => match self.sight_streams.peek_for(&name, &key, caller_auth, scopes) {
+                    None => match self.sight_streams.peek_for(&name, &key, &by, caller_auth, scopes) {
                         Ok(s) => {
                             let (w, h) = (s.snapshot.width, s.snapshot.height);
                             let (px, py) = (((pixel_uv[0] * w as f32) as u32).min(w.saturating_sub(1)), ((pixel_uv[1] * h as f32) as u32).min(h.saturating_sub(1)));
@@ -216,21 +231,21 @@ impl Engine {
                         Err(code) => { let _ = to.reply.send(stream_err(code, &name)); return; }
                     },
                 };
-                let pin = StreamPin { pin_id: 0, snapshot_seq: 0, by, by_authority: auth, provenance: PinProvenance::AgentReported, pixel_uv, world_pos: resolved_pos, provenance_handle, defect_class, note };
-                match self.sight_streams.add_pin_for(&name, pin, &key, caller_auth, scopes) {
-                    Ok(pid) => { let _ = to.reply.send(ToolOutput::text(self.sight_streams.peek_for(&name, &key, caller_auth, scopes).ok().and_then(|s| s.pin(pid)).map(StreamPin::to_json).unwrap_or(Json::Null).to_string())); }
+                let pin = StreamPin { pin_id: 0, snapshot_seq: 0, by: by.clone(), by_authority: auth, provenance: PinProvenance::AgentReported, pixel_uv, world_pos: resolved_pos, provenance_handle, defect_class, note };
+                match self.sight_streams.add_pin_for(&name, pin, &key, &by, caller_auth, scopes) {
+                    Ok(pid) => { let _ = to.reply.send(ToolOutput::text(self.sight_streams.peek_for(&name, &key, &by, caller_auth, scopes).ok().and_then(|s| s.pin(pid)).map(StreamPin::to_json).unwrap_or(Json::Null).to_string())); }
                     Err(code) => { let _ = to.reply.send(stream_err(code, &name)); }
                 }
             }
-            StreamCall::Verdict { name, pin_id, decision, agent_reported, note } => {
-                let verdict = StreamVerdict { verdict_id: 0, pin_id, snapshot_seq: 0, by, by_authority: auth, decision, agent_reported, note };
-                match self.sight_streams.add_verdict_for(&name, verdict, &key, caller_auth, scopes) {
-                    Ok(vid) => { let _ = to.reply.send(ToolOutput::text(self.sight_streams.peek_for(&name, &key, caller_auth, scopes).ok().and_then(|s| s.verdicts.iter().find(|v| v.verdict_id == vid)).map(StreamVerdict::to_json).unwrap_or(Json::Null).to_string())); }
+            StreamCall::Verdict { name, pin_id, decision, agent_reported, note, evidence_ref } => {
+                let verdict = StreamVerdict { verdict_id: 0, pin_id, snapshot_seq: 0, by: by.clone(), by_authority: auth, decision, agent_reported, note, evidence_ref };
+                match self.sight_streams.add_verdict_for(&name, verdict, &key, &by, caller_auth, scopes) {
+                    Ok(vid) => { let _ = to.reply.send(ToolOutput::text(self.sight_streams.peek_for(&name, &key, &by, caller_auth, scopes).ok().and_then(|s| s.verdicts.iter().find(|v| v.verdict_id == vid)).map(StreamVerdict::to_json).unwrap_or(Json::Null).to_string())); }
                     Err(code) => { let _ = to.reply.send(stream_err(code, &name)); }
                 }
             }
             StreamCall::AutoAudit { name, preset, roi, forbidden_angle_band_deg, auto_pin } => {
-                let snap = match self.sight_streams.get_for(&name, &key, caller_auth, scopes) {
+                let snap = match self.sight_streams.get_for(&name, &key, &by, caller_auth, scopes) {
                     Ok(s) => s.snapshot.clone(),
                     Err(code) => { let _ = to.reply.send(stream_err(code, &name)); return; }
                 };
@@ -257,14 +272,22 @@ impl Engine {
                         let _ = reply.send(ToolOutput::error(err.to_string()));
                         return;
                     }
+                    let mut defect_classes: Vec<String> = Vec::new();
+                    for cand in &res.candidate_pins {
+                        if !defect_classes.contains(&cand.defect_class) { defect_classes.push(cand.defect_class.clone()); }
+                    }
+                    let audit_id = engine.sight_streams.record_audit_for(
+                        &name, audited_seq, res.preset.clone(), res.passed, res.metrics.clone(),
+                        res.failures.clone(), defect_classes, &key, &by, caller_auth, &scopes_owned,
+                    ).ok();
                     let (mut added_pins, mut pins_skipped) = (Vec::new(), None::<&'static str>);
                     if auto_pin && !res.candidate_pins.is_empty() {
-                        match engine.sight_streams.peek_for(&name, &key, caller_auth, &scopes_owned) {
+                        match engine.sight_streams.peek_for(&name, &key, &by, caller_auth, &scopes_owned) {
                             Ok(s) if s.snapshot.seq == audited_seq => {
                                 for cand in res.candidate_pins.into_iter().take(MAX_AUTO_PINS) {
                                     let pin = StreamPin { pin_id: 0, snapshot_seq: audited_seq, by: by.clone(), by_authority: auth, provenance: PinProvenance::EngineMeasured, pixel_uv: cand.pixel_uv, world_pos: cand.world_pos, provenance_handle: cand.provenance_handle, defect_class: cand.defect_class, note: cand.note };
-                                    match engine.sight_streams.add_pin_for(&name, pin, &key, caller_auth, &scopes_owned) {
-                                        Ok(pid) => if let Some(pj) = engine.sight_streams.peek_for(&name, &key, caller_auth, &scopes_owned).ok().and_then(|st| st.pin(pid)).map(StreamPin::to_json) { added_pins.push(pj); },
+                                    match engine.sight_streams.add_pin_for(&name, pin, &key, &by, caller_auth, &scopes_owned) {
+                                        Ok(pid) => if let Some(pj) = engine.sight_streams.peek_for(&name, &key, &by, caller_auth, &scopes_owned).ok().and_then(|st| st.pin(pid)).map(StreamPin::to_json) { added_pins.push(pj); },
                                         Err(code) => { pins_skipped = Some(code); break; }
                                     }
                                 }
@@ -274,27 +297,50 @@ impl Engine {
                         }
                     }
                     let mut out = Json::obj([("stream", Json::from(name.as_str())), ("seq", Json::from(audited_seq)), ("preset", Json::from(res.preset.as_str())), ("passed", Json::Bool(res.passed)), ("metrics", res.metrics), ("failures", Json::arr(res.failures.iter().map(|s| Json::from(s.as_str())))), ("auto_pins_added", Json::from(added_pins.len())), ("pins", Json::Arr(added_pins))]);
+                    if let Some(aid) = audit_id { out.set("audit_id", Json::from(aid.as_str())); }
                     if let Some(reason) = pins_skipped { out.set("pins_skipped", Json::from(reason)); }
                     let _ = reply.send(ToolOutput::text(out.to_string()));
                 };
                 if let Err(e) = self.offload(job, work, then) { refused.refuse(&e); }
             }
-            StreamCall::Open { name, frame, channels, refresh } => {
-                match self.sight_streams.get_for(&name, &key, caller_auth, scopes) {
-                    Ok(existing) if !refresh => {
-                        let mut summary = existing.summary_json();
-                        summary.set("reused", Json::Bool(true));
-                        let _ = to.reply.send(ToolOutput::text(summary.to_string()));
-                        return;
+            StreamCall::Open { name, frame, channels, refresh, share_with } => {
+                if !refresh {
+                    if let Some(sw) = share_with.as_ref() {
+                        match self.sight_streams.peek_manage_for(&name, &key, caller_auth, scopes) {
+                            Ok(_) => {
+                                match self.sight_streams.update_share_with_for(&name, sw.clone(), &key, caller_auth, scopes) {
+                                    Ok(mut summary) => {
+                                        summary.set("reused", Json::Bool(true));
+                                        let _ = to.reply.send(ToolOutput::text(summary.to_string()));
+                                    }
+                                    Err(err) => { let _ = to.reply.send(if err == "stream_access_denied" { stream_err("stream_access_denied", &name) } else { ToolOutput::error(err) }); }
+                                }
+                                return;
+                            }
+                            Err("stream_access_denied") => { let _ = to.reply.send(stream_err("stream_access_denied", &name)); return; }
+                            Err(_) => {}
+                        }
+                    } else {
+                        match self.sight_streams.get_for(&name, &key, &by, caller_auth, scopes) {
+                            Ok(existing) => {
+                                let mut summary = existing.summary_json();
+                                summary.set("reused", Json::Bool(true));
+                                let _ = to.reply.send(ToolOutput::text(summary.to_string()));
+                                return;
+                            }
+                            Err("stream_access_denied") => { let _ = to.reply.send(stream_err("stream_access_denied", &name)); return; }
+                            Err(_) => {}
+                        }
                     }
-                    Err("stream_access_denied") => { let _ = to.reply.send(stream_err("stream_access_denied", &name)); return; }
-                    _ => {}
+                } else if self.sight_streams.peek_manage_for(&name, &key, caller_auth, scopes).err() == Some("stream_access_denied") {
+                    let _ = to.reply.send(stream_err("stream_access_denied", &name));
+                    return;
                 }
                 let aov_count = channels.iter().filter(|c| c.as_str() != "pbr" && aov_channel_form(c).is_some()).count() as u64;
                 let prov_est = (self.world.len() as u64).saturating_mul((std::mem::size_of::<DrawProvenance>() + 64) as u64);
                 let est_bytes = u64::from(frame.width).saturating_mul(u64::from(frame.height)).saturating_mul(4).saturating_mul(3 + aov_count).saturating_add(prov_est);
                 if est_bytes > MAX_STREAM_BYTES as u64 { let _ = to.reply.send(stream_err("stream_memory_limit", &name)); return; }
-                SightLabJob::spawn_stream_open(self, name, &frame, channels, key, by, caller_auth, auth, session, to.call, to.reply, deadline);
+                SightLabJob::spawn_stream_open(self, name, &frame, channels, key, by, caller_auth, auth, share_with, session, to.call, to.reply, deadline);
             }
             StreamCall::Sync { name, channels, hires, heatmap_source } => {
                 let cur_rev = self.world.revision();
@@ -304,12 +350,12 @@ impl Engine {
                         "ascii" | "heatmap" => if heatmap_source == "ids" { "draw_ids" } else { "depth" },
                         _ => continue,
                     };
-                    if let Err(code) = self.sight_streams.check_channel_ready_for(&name, k, cur_rev, &key, caller_auth, scopes) {
+                    if let Err(code) = self.sight_streams.check_channel_ready_for(&name, k, cur_rev, &key, &by, caller_auth, scopes) {
                         let _ = to.reply.send(stream_err(code, &name));
                         return;
                     }
                 }
-                let s = match self.sight_streams.get_for(&name, &key, caller_auth, scopes) {
+                let s = match self.sight_streams.get_for(&name, &key, &by, caller_auth, scopes) {
                     Ok(s) => s,
                     Err(code) => { let _ = to.reply.send(stream_err(code, &name)); return; }
                 };
@@ -367,13 +413,13 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finish_sight_stream_open(
         &mut self, session: &SessionInfo, to: Answer, name: &str, owner_key: &str, opened_by: &str,
-        caller_auth: Authority, by_authority: WriterAuthority, camera_ref: Option<String>,
-        camera: Camera, cam_src: Json, w: u32, h: u32, time_s: f64,
+        caller_auth: Authority, by_authority: WriterAuthority, share_with: Option<Vec<String>>,
+        camera_ref: Option<String>, camera: Camera, cam_src: Json, w: u32, h: u32, time_s: f64,
         pbr: Vec<u8>, mut draw_ids: Vec<u32>, depth: Vec<f32>, raw_provs: Vec<DrawProvenance>,
         aovs: BTreeMap<String, Arc<Vec<u8>>>, mut gpu_warnings: Vec<Json>,
     ) -> Step {
         let scopes = &session.auth.world_scopes;
-        let existing_scopes = match self.sight_streams.peek_for(name, owner_key, caller_auth, scopes) {
+        let existing_scopes = match self.sight_streams.peek_manage_for(name, owner_key, caller_auth, scopes) {
             Ok(existing) => Some(existing.world_scopes.clone()),
             Err("stream_access_denied") => return Step::Done(stream_err("stream_access_denied", name)),
             Err(_) => None,
@@ -406,10 +452,10 @@ impl Engine {
         let cam_ver = cam_src.get("camera_version").and_then(Json::as_u64).unwrap_or(0);
         let numbers = Json::obj([("world_revision", Json::from(world_rev)), ("tick", Json::from(tick)), ("state_hash", Json::from(format!("{state_hash:016x}"))), ("entities", Json::from(entity_count)), ("camera", camera.to_json()), ("camera_source", cam_src)]);
         let snap = StreamSnapshot { seq: 0, world_revision: world_rev, tick, state_hash, camera_version: cam_ver, camera, width: w, height: h, pbr_rgba: Arc::new(pbr.clone()), draw_ids: Arc::new(draw_ids), depth: Arc::new(depth), draw_provenances: Arc::new(filtered_provs), aovs, numbers, nodes };
-        if let Err(err) = self.sight_streams.open_or_refresh(name.to_owned(), owner_key.to_owned(), opened_by.to_owned(), caller_auth, by_authority, scopes.clone(), camera_ref, snap) {
+        if let Err(err) = self.sight_streams.open_or_refresh(name.to_owned(), owner_key.to_owned(), opened_by.to_owned(), caller_auth, by_authority, scopes.clone(), share_with, camera_ref, snap) {
             return Step::Done(if err == "stream_access_denied" { stream_err("stream_access_denied", name) } else { ToolOutput::error(err) });
         }
-        let summary = self.sight_streams.peek_for(name, owner_key, caller_auth, scopes).expect("inserted").summary_json();
+        let summary = self.sight_streams.peek_for(name, owner_key, opened_by, caller_auth, scopes).expect("inserted").summary_json();
         let png_path = self.next_capture_path();
         self.offload_capture(session, to, (w, h, pbr), png_path, "sight_stream", move |png_bytes, saved, warnings| {
             let mut out = summary;
@@ -490,7 +536,7 @@ pub(crate) fn stream_err(code: &'static str, name: &str) -> ToolOutput {
     let msg = match code {
         "snapshot_superseded" => "world changed since stream snapshot; call sight_stream action=open refresh=true or sync only cached channels",
         "stream_not_found" => "no open sight stream with that name (sight_stream action=list shows open streams)",
-        "stream_access_denied" => "stream belongs to another agent or world_scope (only its owner or an operator-granted reviewer/lead/owner may access it)",
+        "stream_access_denied" => "stream belongs to another agent or world_scope (requires stream creator, shared collaborator for reads/annotations, or elevated authority within matching world_scopes)",
         "stream_memory_limit" => "stream payload exceeds MAX_STREAM_BYTES budget; reduce resolution or channel count",
         "pin_not_found" => "no pin with that pin_id exists on this stream",
         "max_pins_reached" => "stream reached maximum pin limit",

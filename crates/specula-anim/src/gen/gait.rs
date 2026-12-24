@@ -598,7 +598,7 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
     };
     let lift = o.num("lift", lift_def, 0.0, 3.0)?;
     let bounce_def = if idle {
-        (0.006 * hip_h).clamp(0.001, 0.02)
+        (0.0015 * hip_h).clamp(0.0005, 0.0015)
     } else if matches!(human_style, Some(HumanStyle::Walk)) {
         (0.022 * hip_h).clamp(0.008, 0.045)
     } else if matches!(human_style, Some(HumanStyle::Run)) {
@@ -615,7 +615,9 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
         (0.03 * hip_h).clamp(0.005, 0.10)
     };
     let bounce = o.num("bounce", bounce_def, 0.0, 2.0)?;
-    let sway_def = if is_splayed || is_hop {
+    let sway_def = if idle {
+        (0.0045 * hip_h).clamp(0.001, 0.0045)
+    } else if is_splayed || is_hop {
         (0.005 * hip_h).clamp(0.001, 0.01)
     } else if matches!(human_style, Some(HumanStyle::Run)) {
         (0.010 * hip_h).clamp(0.002, 0.025)
@@ -623,10 +625,14 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
         (0.015 * hip_h).clamp(0.002, 0.04)
     };
     let sway = o.num("sway", sway_def, 0.0, 2.0)?;
-    let roll_def = match human_style {
-        Some(HumanStyle::Walk | HumanStyle::Stairs) => human_curves::WALK_PELVIS_OBLIQUITY_DEG,
-        Some(HumanStyle::Run) => 3.5,
-        _ => if is_splayed || is_hop { 1.0 } else if body.legs.len() >= 4 { 2.5 } else { 4.0 },
+    let roll_def = if idle {
+        0.4
+    } else {
+        match human_style {
+            Some(HumanStyle::Walk | HumanStyle::Stairs) => human_curves::WALK_PELVIS_OBLIQUITY_DEG,
+            Some(HumanStyle::Run) => 3.5,
+            _ => if is_splayed || is_hop { 1.0 } else if body.legs.len() >= 4 { 2.5 } else { 4.0 },
+        }
     };
     let roll = o.num("roll", roll_def, -60.0, 60.0)?;
     let twist_def = match human_style {
@@ -774,6 +780,10 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
             -bounce * cos_turns(m) - limp * bounce * 2.5 * w1 * w1 - crouch
         } else if let Some(yh) = y_hip_human.filter(|_| !idle) {
             (yh - mean_rest_leg_h) - dy_roll_stance - limp * bounce * 2.5 * w1 * w1 - crouch
+        } else if idle {
+            // Downward-only subtle breathing settle (`[-bounce, 0]`) so standing idle never
+            // lifts the pelvis above rest leg reach or induces an unwanted knee squat.
+            -bounce * (0.5 - 0.5 * cos_turns(2.0 * m)) - limp * bounce * 2.5 * w1 * w1 - crouch
         } else {
             bounce * cos_turns(2.0 * m) * if walk { 1.0 } else { -1.0 } - limp * bounce * 2.5 * w1 * w1 - crouch
         };
@@ -1026,10 +1036,26 @@ pub(super) fn gait(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], dur
             }
             match solved {
                 Some(tr) => (tr, 0.0),
-                None => solve_all(skel, body, &make, times, true, "stride")?,
+                None => super::solve_all_with_reach(
+            skel,
+            body,
+            &make,
+            times,
+            true,
+            if idle { super::IDLE_MAX_REACH } else { super::MAX_REACH },
+            "stride",
+        )?,
             }
         }
-        None => solve_all(skel, body, &make, times, true, "stride")?,
+        None => super::solve_all_with_reach(
+            skel,
+            body,
+            &make,
+            times,
+            true,
+            if idle { super::IDLE_MAX_REACH } else { super::MAX_REACH },
+            "stride",
+        )?,
     };
     let events = match step_name {
         Some(nm) => footstep_events(body, skel, &phases, duration, &nm, 0.0),
@@ -1230,9 +1256,9 @@ fn gait_legacy(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], duratio
     let duty = o.num("duty", 0.6, 0.2, 0.9)?;
     let clear = o.num("clear", if duty >= 0.5 { 0.12 } else { 0.06 }, 0.0, 0.4)?;
     let lift = o.num("lift", if idle { 0.0 } else { 0.1 }, 0.0, 3.0)?;
-    let bounce = o.num("bounce", if idle { 0.006 } else { 0.03 }, 0.0, 2.0)?;
-    let sway = o.num("sway", if idle { 0.015 } else { 0.02 }, 0.0, 2.0)?;
-    let roll = o.num("roll", if idle { 1.5 } else { 4.0 }, -60.0, 60.0)?;
+    let bounce = o.num("bounce", if idle { 0.0014 } else { 0.03 }, 0.0, 2.0)?;
+    let sway = o.num("sway", if idle { 0.0045 } else { 0.02 }, 0.0, 2.0)?;
+    let roll = o.num("roll", if idle { 0.4 } else { 4.0 }, -60.0, 60.0)?;
     let twist = o.num("twist", if idle { 0.0 } else { 6.0 }, -60.0, 60.0)?;
     let lean = o.num("lean", 0.0, -80.0, 80.0)?;
     let nod = o.num("nod", if idle { 1.0 } else { 3.0 }, -45.0, 45.0)?;
@@ -1263,7 +1289,12 @@ fn gait_legacy(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], duratio
         let mut f = Frame::new(skel.len(), body.legs.len());
         let m = s - s0 - duty * 0.5; // 0 at leg 0's mid-stance
         let w1 = 0.5 - 0.5 * cos_turns(m); // 1 at the other leg's mid-stance
-        let vert = bounce * cos_turns(2.0 * m) * if walk { 1.0 } else { -1.0 } - limp * bounce * 2.5 * w1 * w1 - crouch;
+        let vert = if idle {
+            // Downward-only subtle breathing settle (`[-bounce, 0]`) so standing idle stays grounded.
+            -bounce * (0.5 - 0.5 * cos_turns(2.0 * m)) - limp * bounce * 2.5 * w1 * w1 - crouch
+        } else {
+            bounce * cos_turns(2.0 * m) * if walk { 1.0 } else { -1.0 } - limp * bounce * 2.5 * w1 * w1 - crouch
+        };
         let lateral = sway * side0 * cos_turns(m) * (1.0 + 0.8 * limp * w1);
         let roll_z = roll * side0 * cos_turns(m) * (1.0 + limp * w1);
         let yaw = -twist * side0 * sin_turns(m);
@@ -1332,7 +1363,15 @@ fn gait_legacy(o: &mut Obj, skel: &Skeleton, body: &Body, times: &[f32], duratio
     };
     let (frames, _crouch) = match fixed_crouch {
         Some(c) => solve_all(skel, body, &|t, _| make(t, c), times, false, "crouch")?,
-        None => solve_all(skel, body, &make, times, true, "stride")?,
+        None => super::solve_all_with_reach(
+            skel,
+            body,
+            &make,
+            times,
+            true,
+            if idle { super::IDLE_MAX_REACH } else { super::MAX_REACH },
+            "stride",
+        )?,
     };
     let phases: Vec<f32> = body.legs.iter().map(|l| l.phase).collect();
     let events = match step_name {
@@ -1405,6 +1444,83 @@ mod tests {
             let ar = pip_angle(dn, "r");
             assert!((40.0..=65.0).contains(&al), "{dn}_l PIP curl {al:.1}° out of athletic semi-fist band");
             assert!((al - ar).abs() < 0.25, "{dn} L/R asymmetry: L={al:.2}° vs R={ar:.2}°");
+        }
+    }
+
+    #[test]
+    fn idle_stands_tall_with_soft_knee_and_flat_untwisted_feet() {
+        let skel = symmetric_71_hand_biped();
+        for (label, json_str) in [
+            ("legacy_idle", r#"{"name":"idle","kind":"idle","body":"auto","duration":2.4,"loop":"loop"}"#),
+            ("enhanced_idle", r#"{"name":"idle_enh","kind":"idle","body":"auto","foot_posture":"plantigrade","duration":2.4,"loop":"loop"}"#),
+        ] {
+            let spec = Json::parse(json_str).unwrap();
+            let clip = generate(&spec, label, &skel).expect("generate idle");
+            let tb: Vec<u16> = clip.tracks.iter().map(|t| skel.find(&t.bone).unwrap() as u16).collect();
+            let hips = skel.find("hips").unwrap();
+            let rest_hips_y = skel.heads[hips][1];
+            let mut rest_m = Vec::new();
+            skel.model_space(&skel.rest_pose(), &mut rest_m);
+
+            let mut max_knee_deg = 0.0f32;
+            let mut max_foot_tilt_deg = 0.0f32;
+            let mut max_foot_float_mm = 0.0f32;
+            let mut max_hip_rise_mm = 0.0f32;
+            let mut max_hip_drop_mm = 0.0f32;
+
+            for step in 0..=24 {
+                let t = 2.4 * (step as f32 / 24.0);
+                let mut pose = skel.rest_pose();
+                sample(&skel, &clip, &tb, t, Base::Rest, &mut pose);
+                let mut model = Vec::new();
+                skel.model_space(&pose, &mut model);
+
+                let dy_mm = (model[hips].t[1] - rest_hips_y) * 1000.0;
+                max_hip_rise_mm = max_hip_rise_mm.max(dy_mm);
+                max_hip_drop_mm = max_hip_drop_mm.max(-dy_mm);
+
+                for suf in ["l", "r"] {
+                    let th = skel.find(&format!("thigh_{suf}")).unwrap();
+                    let sh = skel.find(&format!("shin_{suf}")).unwrap();
+                    let ft = skel.find(&format!("foot_{suf}")).unwrap();
+                    let v_th = math3::normalize(math3::sub(model[sh].t, model[th].t));
+                    let v_sh = math3::normalize(math3::sub(model[ft].t, model[sh].t));
+                    let knee_deg = specula_core::dmath::acos(math3::dot(v_th, v_sh).clamp(-1.0, 1.0)).to_degrees();
+                    max_knee_deg = max_knee_deg.max(knee_deg);
+
+                    // Foot float relative to rest ankle height.
+                    let float_mm = (model[ft].t[1] - rest_m[ft].t[1]).abs() * 1000.0;
+                    max_foot_float_mm = max_foot_float_mm.max(float_mm);
+
+                    // Foot sole tilt (pitch/roll deviation of local +Y from world +Y).
+                    let foot_up = math3::normalize(model[ft].apply_vector([0.0, 1.0, 0.0]));
+                    let tilt_deg = specula_core::dmath::acos(foot_up[1].clamp(-1.0, 1.0)).to_degrees();
+                    max_foot_tilt_deg = max_foot_tilt_deg.max(tilt_deg);
+                }
+            }
+            // At `IDLE_MAX_REACH = 0.994`, analytic 2-bone IK holds a soft relaxed standing knee
+            // (`2 * acos(0.994) = 12.6°`, up to `~15°` at peak 2 mm breathing settle, eliminating the
+            // ~28–30° forced squat of `MAX_REACH = 0.97` while never locking straight at `0°`).
+            assert!(
+                (3.0..=15.5).contains(&max_knee_deg),
+                "{label}: idle knee flexion {max_knee_deg:.1}° outside relaxed 3..=15.5° standing band (hip_drop={max_hip_drop_mm:.1} mm)"
+            );
+            assert!(
+                max_hip_drop_mm <= 7.5,
+                "{label}: idle hip drop {max_hip_drop_mm:.1} mm > 7.5 mm (forced crouch)"
+            );
+            assert!(
+                max_foot_tilt_deg <= 2.0,
+                "{label}: idle foot tilt {max_foot_tilt_deg:.2}° > 2.0° (twisted rear foot)"
+            );
+            assert!(
+                max_foot_float_mm <= 1.0,
+                "{label}: idle foot float {max_foot_float_mm:.2} mm > 1.0 mm"
+            );
+            assert!(
+                max_hip_rise_mm <= 0.5,
+                "{label}: idle pelvis rose +{max_hip_rise_mm:.2} mm (bounce must be downward-only)"
+            );
         }
     }
 }

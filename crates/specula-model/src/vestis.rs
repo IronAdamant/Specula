@@ -3125,8 +3125,8 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
         if accum.is_empty() { belt_skin } else { blend4_skin(&accum) }
     };
 
-    let cord_cols = 96usize;
-    let cord_r_base = 0.0040f32;
+    let cord_cols = 64usize;
+    let cord_r_base = 0.0030f32;
     let twist_turns = 8.0f32;
     let sample_env = |env: &[f32], f_idx: f32| -> f32 {
         let n = env.len();
@@ -3135,8 +3135,8 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
         let fr = f_idx - dmath::floor(f_idx);
         env[i0] * (1.0 - fr) + env[i1] * fr
     };
-    let sash_clear = (ease * 0.72).clamp(0.0036, 0.0056);
-    let sash_thick = thick.clamp(0.0020, 0.0028);
+    let sash_clear = (ease * 0.62).clamp(0.0030, 0.0046);
+    let sash_thick = thick.clamp(0.0020, 0.0026);
     // 1a. Soft gathered woven-linen hip waistband wrap (~66 mm front/rear draping organically
     //     deeper to ~86 mm over the lateral hips as soft side-drape overlaps instead of bare open
     //     hip cutouts), following the actual hip/trochanter envelope at each row height with exact
@@ -3182,7 +3182,7 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
             // Blend smoothly from exact waist envelope at v=1 down to the lower hip envelope at v=0.
             let r_surf = r_row_env * (1.0 - v) + r_top_env * v;
             let cz_blend = *cz_r * (1.0 - v) + cz_pelvis * v;
-            let local_clear = sash_clear + 0.0048 * (1.0 - v);
+            let local_clear = sash_clear + 0.0024 * (1.0 - v);
             // Gentle diagonal side-gather pleat modulation along the lateral hip drape (even in `sa`).
             let side_fold = 0.0015 * side_m * (1.0 - v) * dmath::cos(ca * std::f32::consts::PI * 2.0);
             let r_in = r_surf + local_clear + side_fold.max(0.0);
@@ -3220,10 +3220,10 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
     }
     mesh.add_solidified_ring_shell(&sash_out_rings, &sash_in_rings);
 
-    // 1b. Braided waist cord cinched cleanly over the wrapped linen waistband sash (`hip_gap ~15 mm`
+    // 1b. Braided waist cord cinched cleanly over the wrapped linen waistband sash (`hip_gap ~13 mm`
     //     snug inside 6..22 mm, zero air gap, zero hip kink, zero skin penetration).
-    let cord_radial_offset = sash_clear + sash_thick + 0.0008 + 1.36 * cord_r_base;
-    let cord_outer_offset = cord_radial_offset + 1.36 * cord_r_base;
+    let cord_radial_offset = sash_clear + sash_thick + 0.0007 + 1.22 * cord_r_base;
+    let cord_outer_offset = cord_radial_offset + 1.22 * cord_r_base;
     let mut cord_center = Vec::with_capacity(cord_cols);
     let mut cord_out = Vec::with_capacity(cord_cols);
     for c in 0..cord_cols {
@@ -3260,12 +3260,13 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
             let up_ref = [0.0f32, 1.0, 0.0];
             let u = unit_or(math3::sub(up_ref, math3::scale(tang, math3::dot(up_ref, tang))), cord_out[c]);
             let v = math3::normalize(math3::cross(tang, u));
-            let mut ring = Vec::with_capacity(8);
-            for s in 0..8 {
-                let a = (s as f32 / 8.0) * std::f32::consts::TAU;
+            let (cj, cw) = sample_pelvis_skin(cord_center[c]);
+            let mut ring = Vec::with_capacity(6);
+            for s in 0..6 {
+                let a = (s as f32 / 6.0) * std::f32::consts::TAU;
                 let (sa, ca) = (dmath::sin(a), dmath::cos(a));
                 let off = math3::add(math3::scale(u, cord_r_base * ca), math3::scale(v, cord_r_base * sa));
-                ring.push((math3::add(strand_pts[c], off), col, belt_skin.0, belt_skin.1));
+                ring.push((math3::add(strand_pts[c], off), col, cj, cw));
             }
             rings.push(ring);
         }
@@ -3285,8 +3286,8 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
     let sling_ctrl: [(f32, f32, f32); 7] = [
         // (y, z, half_width) contoured cleanly between medial thighs with realistic loose linen
         // drape below the inguinal crease so peak sprint hip flexion never clips the breech sling.
-        (front_top_y - 0.006, z_front_cord, 0.048),
-        (front_top_y - (front_top_y - crotch_y) * 0.42, z_front_mid + 0.006, 0.032),
+        (front_top_y - 0.006, z_front_cord + 0.002, 0.048),
+        (front_top_y - (front_top_y - crotch_y) * 0.42, z_front_mid + 0.009, 0.032),
         (crotch_y + 0.010, z_front_mid * 0.72 + cz_lo * 0.28, 0.018),
         (crotch_y - 0.024, cz_lo, 0.016),
         (crotch_y + 0.012, z_back_mid * 0.70 + cz_lo * 0.30, 0.022),
@@ -3334,23 +3335,49 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
     let segs = 4usize;
     let mut chains = Vec::new();
     let hip_half = pelvis_r.get(wrap_cols / 4).copied().unwrap_or(0.165).clamp(0.11, 0.24);
-    let top_half_w = (hip_half * 0.80).clamp(0.108, 0.152);
-    let bot_half_w = (top_half_w * 0.86).clamp(0.092, 0.130);
+    let top_half_w = (hip_half * 0.64).clamp(0.088, 0.126);
+    let bot_half_w = (top_half_w * 0.88).clamp(0.078, 0.112);
+
+    // Evaluates a bridged host radial envelope's exact surface Z at horizontal offset `x` on the
+    // front (`+1`) or rear (`-1`) side via monotonic 14-step angular bisection (`r(theta)*sin(theta)
+    // == |x|`) so oblate human pelvises (`hip_half > depth`) converge to < 0.05 mm with zero
+    // fixed-point oscillation!
+    let env_z_at = |cz: f32, rad: &[f32], x: f32, sign_z: f32, extra_r: f32| -> f32 {
+        let ax = x.abs();
+        let x_sgn = if x < 0.0 { -1.0f32 } else { 1.0f32 };
+        let eval_at = |theta: f32| -> (f32, f32) {
+            let world_ang = if sign_z > 0.0 {
+                (x_sgn * theta).rem_euclid(std::f32::consts::TAU)
+            } else {
+                (std::f32::consts::PI - x_sgn * theta).rem_euclid(std::f32::consts::TAU)
+            };
+            let f_bin = (world_ang / std::f32::consts::TAU) * wrap_cols as f32;
+            let r = (sample_env(rad, f_bin) + extra_r).max(0.05);
+            (r * dmath::sin(theta), r * dmath::cos(theta))
+        };
+        let (mut lo, mut hi) = (0.0f32, std::f32::consts::FRAC_PI_2 * 0.96);
+        let (x_hi, dz_hi) = eval_at(hi);
+        if ax >= x_hi {
+            return cz + sign_z * dz_hi;
+        }
+        for _ in 0..14 {
+            let mid = 0.5 * (lo + hi);
+            let (xm, _) = eval_at(mid);
+            if xm < ax {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let (_, dz) = eval_at(0.5 * (lo + hi));
+        cz + sign_z * dz
+    };
 
     // Evaluates the waist cord's exact outer surface Z at horizontal offset `x` on the front (`+1`)
     // or rear (`-1`) side so the folded linen apron top clears the braided cord cleanly across its
     // entire width with zero dark cord poke-through!
     let cord_outer_z_at = |x: f32, sign_z: f32| -> f32 {
-        let r0 = (pelvis_r[if sign_z > 0.0 { 0 } else { wrap_cols / 2 }] + cord_outer_offset).max(0.08);
-        let z_est = sign_z * (r0 * r0 - (x * x).min(r0 * r0 * 0.85)).max(1e-5).sqrt();
-        let mut ang = dmath::atan2(x, z_est);
-        if ang < 0.0 {
-            ang += std::f32::consts::TAU;
-        }
-        let f_bin = (ang / std::f32::consts::TAU) * wrap_cols as f32;
-        let r_outer = sample_env(&pelvis_r, f_bin) + cord_outer_offset;
-        let dz = (r_outer * r_outer - (x * x).min(r_outer * r_outer * 0.90)).max(1e-5).sqrt();
-        cz_pelvis + sign_z * dz
+        env_z_at(cz_pelvis, &pelvis_r, x, sign_z, cord_outer_offset)
     };
 
     let front_cols: [(&str, f32); 3] = [
@@ -3363,56 +3390,157 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
         ("loincloth_back_l", 0.52),
     ];
 
+    // Exact horizontal-plane surface sampler for upper-hip hugging (`u <= 0.35`): intersects
+    // non-arm host triangles directly with the plane `Y = y` (zero ±25 mm vertical slab inflation
+    // and zero angular neighbor smearing!), mirrors bilaterally for exact L/R symmetry, and runs
+    // a 1D suffix-max scan from the outer hip inward so the cloth bridges cleanly across the
+    // midline cleft while hugging the curved lateral pelvis tightly within `+6..10 mm`!
+    let slice_bins = 32usize;
+    let slice_max_x = (top_half_w + 0.015).max(0.14);
+    let sample_plane_z_profile = |y: f32, sign_z: f32, cz_fallback: f32, rad_fallback: &[f32]| -> Vec<f32> {
+        let mut prof = vec![f32::NEG_INFINITY; slice_bins];
+        for t in &host.body.tris {
+            let idx = [t[0] as usize, t[1] as usize, t[2] as usize];
+            if idx.iter().any(|&i| is_arm_leak(i)) {
+                continue;
+            }
+            let pts = idx.map(|i| host.body.positions[i]);
+            let min_y = pts[0][1].min(pts[1][1]).min(pts[2][1]);
+            let max_y = pts[0][1].max(pts[1][1]).max(pts[2][1]);
+            if y < min_y - 1e-4 || y > max_y + 1e-4 {
+                continue;
+            }
+            let mut hits: [(f32, f32); 3] = [(0.0, 0.0); 3];
+            let mut nh = 0usize;
+            for (a, b) in [(pts[0], pts[1]), (pts[1], pts[2]), (pts[2], pts[0])] {
+                let da = a[1] - y;
+                let db = b[1] - y;
+                if da * db <= 0.0 {
+                    let denom = b[1] - a[1];
+                    let s = if denom.abs() > 1e-6 { ((y - a[1]) / denom).clamp(0.0, 1.0) } else { 0.5 };
+                    let q = math3::lerp(a, b, s);
+                    if nh < 3 {
+                        hits[nh] = (q[0], q[2]);
+                        nh += 1;
+                    }
+                }
+            }
+            if nh >= 2 {
+                // Rasterize segment `(hits[0], hits[1])` (and `(hits[0], hits[2])` if degenerate)
+                // into the bilateral `|x|` profile bins using signed outward depth `sign_z * z`.
+                let segs_arr = [(hits[0], hits[1]), (hits[1], hits[2]), (hits[2], hits[0])];
+                let n_seg = if nh == 2 { 1 } else { 3 };
+                for &(p0, p1) in &segs_arr[..n_seg] {
+                    let (ax0, ax1) = (p0.0.abs(), p1.0.abs());
+                    let lo_x = if p0.0 * p1.0 < 0.0 { 0.0 } else { ax0.min(ax1) };
+                    let hi_x = ax0.max(ax1);
+                    if lo_x > slice_max_x {
+                        continue;
+                    }
+                    let b0 = dmath::floor((lo_x / slice_max_x) * (slice_bins - 1) as f32).max(0.0) as usize;
+                    let b1 = dmath::ceil((hi_x / slice_max_x) * (slice_bins - 1) as f32).min((slice_bins - 1) as f32) as usize;
+                    for (bi, slot) in prof.iter_mut().enumerate().take(b1 + 1).skip(b0) {
+                        let bx = (bi as f32 / (slice_bins - 1) as f32) * slice_max_x;
+                        for target_x in [bx, -bx] {
+                            let dx = p1.0 - p0.0;
+                            if dx.abs() > 1e-6 {
+                                let u_seg = (target_x - p0.0) / dx;
+                                if (-1e-3..=1.001).contains(&u_seg) {
+                                    let z_val = p0.1 + (p1.1 - p0.1) * u_seg.clamp(0.0, 1.0);
+                                    let depth = sign_z * z_val;
+                                    if depth > *slot {
+                                        *slot = depth;
+                                    }
+                                }
+                            } else if (target_x - p0.0).abs() <= (slice_max_x / slice_bins as f32) {
+                                let depth = (sign_z * p0.1).max(sign_z * p1.1);
+                                if depth > *slot {
+                                    *slot = depth;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Fill any missing outer bins from the fallback envelope, then run a 1D suffix-max from
+        // outer hip inward so midline clefts (gluteal/inguinal) bridge cleanly without inflating
+        // the lateral hip curve!
+        for (bi, slot) in prof.iter_mut().enumerate() {
+            if !slot.is_finite() {
+                let bx = (bi as f32 / (slice_bins - 1) as f32) * slice_max_x;
+                *slot = sign_z * env_z_at(cz_fallback, rad_fallback, bx, sign_z, 0.0);
+            }
+        }
+        for bi in (0..(slice_bins - 1)).rev() {
+            if prof[bi] < prof[bi + 1] {
+                prof[bi] = prof[bi + 1];
+            }
+        }
+        prof
+    };
+    let eval_slice_z = |prof: &[f32], x: f32, sign_z: f32, clear: f32| -> f32 {
+        let f = ((x.abs() / slice_max_x) * (slice_bins - 1) as f32).clamp(0.0, (slice_bins - 1) as f32);
+        let i0 = dmath::floor(f) as usize;
+        let i1 = (i0 + 1).min(slice_bins - 1);
+        let t = f - dmath::floor(f);
+        let depth = prof[i0] * (1.0 - t) + prof[i1] * t;
+        sign_z * (depth + clear)
+    };
+
     for (col_specs, sign_z, bin_idx, top_y, hem_y) in [
         (&front_cols[..], 1.0f32, 0usize, front_top_y, front_hem_y),
         (&back_cols[..], -1.0f32, wrap_cols / 2, back_top_y, back_hem_y),
     ] {
         let mut row_z = Vec::with_capacity(p_rows);
         let mut row_y = Vec::with_capacity(p_rows);
+        let mut row_slices: Vec<Vec<f32>> = Vec::with_capacity(p_rows);
         let p_band = ((top_y - hem_y) / p_rows as f32).max(0.025);
-        let top_lip_y = top_y + cord_r_base * 1.18;
-        let mut peak_z = pelvis_r[bin_idx] + cord_outer_offset + 0.0024;
+        let top_lip_y = top_y + cord_r_base * 0.90;
+        let mut peak_z = pelvis_r[bin_idx] + cord_outer_offset + 0.0014;
         for r in 0..p_rows {
             let u = r as f32 / (p_rows - 1) as f32;
             let y = top_lip_y - (top_lip_y - hem_y) * u;
             let (cz, rad) = sample_bridged_envelope(host, y, p_band, wrap_cols, 0.08);
-            // Take max radial extent across the front/rear arc (wider ±52° over upper hips, softly
-            // tapering to ±45° down the thighs so cloth follows legs naturally while clearing
-            // peak sprint quadriceps flexion with `0.00 mm` penetration).
+            // Project polar envelope radii onto the front/rear Z axis (`rad * cos(d_ang)`) so
+            // wide lateral hips at ±52° NEVER inflate front/rear apron Z by 35–55 mm!
             let arc_half = if u <= 0.40 { 7usize } else { 6usize };
             let mut r_arc = rad[bin_idx];
             for off in 1..=arc_half {
+                let d_ang = (off as f32 / wrap_cols as f32) * std::f32::consts::TAU;
+                let c_ang = dmath::cos(d_ang).max(0.0);
                 r_arc = r_arc
-                    .max(rad[(bin_idx + off) % wrap_cols])
-                    .max(rad[(bin_idx + wrap_cols - off) % wrap_cols]);
+                    .max(rad[(bin_idx + off) % wrap_cols] * c_ang)
+                    .max(rad[(bin_idx + wrap_cols - off) % wrap_cols] * c_ang);
             }
-            let r_surf = r_arc + (ease * 0.76).max(0.0062) + cord_r_base * (1.24 - 0.20 * u);
+            let r_surf = r_arc + (ease * 0.64).max(0.0048) + cord_r_base * (1.02 - 0.24 * u);
             peak_z = peak_z.max(r_surf);
             row_y.push(y);
             let z_env = cz + sign_z * r_surf;
-            let z_cord = cz_pelvis + sign_z * (pelvis_r[bin_idx] + cord_outer_offset + 0.0024);
+            let z_cord = cz_pelvis + sign_z * (pelvis_r[bin_idx] + cord_outer_offset + 0.0014);
             row_z.push(if sign_z > 0.0 { z_env.max(z_cord) } else { z_env.min(z_cord) });
+            row_slices.push(sample_plane_z_profile(y, sign_z, cz, &rad));
         }
         // Smooth gravity drape: wrap cleanly over the waist cord at u=0, hug the upper pelvic/glute
         // fullness, then drape naturally close along the thighs with zero sprint-thigh grazing.
         let z_top = row_z[0];
-        let z_peak = cz_lo + sign_z * (peak_z + 0.0045);
+        let z_peak = cz_lo + sign_z * (peak_z + 0.0026);
         for (r, rz) in row_z.iter_mut().enumerate().skip(1) {
             let u = r as f32 / (p_rows - 1) as f32;
             let smooth_u = u * u * (3.0 - 2.0 * u);
-            let target = z_top + (z_peak - z_top) * smooth_u + sign_z * (0.0052 * u * u);
+            let target = z_top + (z_peak - z_top) * smooth_u + sign_z * (0.0044 * u * u);
             *rz = if sign_z > 0.0 { rz.max(target) } else { rz.min(target) };
         }
 
         let eval_panel = |r: usize, v: f32| -> (V3, V3, f32) {
             let u = r as f32 / (p_rows - 1) as f32;
-            // Organic softly billowing woven-linen cloth width tapering smoothly to rounded corners.
+            // Organic softly billowing woven-linen cloth width tapering smoothly to rounded corners
+            // AND gently tucked upper shoulders (`top_tuck`) so the top of the apron emerges cleanly
+            // from the waist cord without stiff square cardboard tabs sticking into mid-air!
             let billow = 0.0055 * dmath::sin(u * std::f32::consts::PI);
-            let half_w = top_half_w * (1.0 - u) + bot_half_w * u + billow;
+            let top_tuck = 1.0 - 0.14 * (1.0 - u) * (1.0 - u);
+            let half_w = (top_half_w * (1.0 - u) + bot_half_w * u + billow) * top_tuck;
             let x = v * half_w;
-            // Natural hip-and-thigh wrapping contour (`v^2`) so lateral apron edges curve softly
-            // around the rounded quadriceps & glutes while staying clear of sprint hip flexion.
-            let curve_back = (0.0135 - 0.0050 * u) * v * v;
             // Smooth vertical catenary gather pleats strictly in low harmonics `k = 1..=3`
             // (pure k=1 + k=2 over the trimmed spectrum span `[-0.82, 0.82]` ->
             // `primary_drape_amp_mm ~ 8.0 mm`, `high_freq_energy_ratio <= 0.12`), gathered softly
@@ -3425,26 +3553,48 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
             let dfold_dv = -0.76 * dmath::sin(f1_arg) - 0.12 * dmath::sin(f2_arg);
             let fr_t = (u / 0.18).clamp(0.0, 1.0);
             let fold_ramp = fr_t * fr_t * (3.0 - 2.0 * fr_t);
-            let pleat = (0.0013 + 0.0046 * u) * fold * fold_ramp;
-            // Soft catenary rounded cloth hem + gentle vertical fold ripple at lower edge.
+            let pleat = (0.0012 + 0.0044 * u) * fold * fold_ramp;
+            // Soft catenary rounded cloth hem + gentle curved waist-cord follow in Y (+7 mm front)
+            // so the hip-pinned outer upper corners ride cleanly along the curved waistband clear
+            // of the flexing sprint quadriceps (`sprint_pen <= 0.5 mm`) with ZERO forward Z tab!
             let hem_curve = -0.016 * u * u * (1.0 - 0.86 * v * v) - 0.0022 * u * fold * fold_ramp;
-            let mut z = row_z[r] + sign_z * (-curve_back + pleat);
-            // Guarantee top fold rows (`u <= 0.28`) clear the exact curved waist-cord outer surface
-            // across the full apron width (zero top-center dark dash or corner clip).
-            if u <= 0.28 {
-                let clear_w = 1.0 - ((u - 0.14) / 0.14).clamp(0.0, 1.0);
-                let z_min = cord_outer_z_at(x, sign_z) + sign_z * (0.0026 * clear_w);
+            let top_cord_follow = (1.0 - u) * (1.0 - u) * v * v * (if sign_z > 0.0 { 0.008 } else { 0.005 });
+            // Sample the actual host pelvis/hip cross-section at `(r, x)` so the upper apron
+            // (`u <= 0.35`) hugs the curved lateral hips (`+4..8 mm`) with zero protruding corner
+            // tabs, then blends smoothly over `u ∈ [0.35, 0.58]` into the smooth quadratic
+            // gravity hang so lower-apron drape stays low-harmonic (`hf <= 0.25`, `amp 4..12 mm`)
+            // and peak sprint quadriceps/hamstring flexion clears with `sprint_pen <= 0.5 mm`!
+            let sprint_limb_clear = 0.0040 * (u / 0.24).clamp(0.0, 1.0);
+            let hip_hug_clear = (ease * 0.58).clamp(0.0040, 0.0056) + 0.0008 * (1.0 - u) + sprint_limb_clear;
+            let z_hip_hug = eval_slice_z(&row_slices[r], x, sign_z, hip_hug_clear);
+            let curve_back_hang = (0.0145 - 0.0050 * u) * v * v;
+            let z_hang = row_z[r] + sign_z * (0.0024 - curve_back_hang);
+            let ht = ((u - 0.35) / 0.25).clamp(0.0, 1.0);
+            let hang_w = ht * ht * (3.0 - 2.0 * ht);
+            let mut z = (z_hip_hug * (1.0 - hang_w) + z_hang * hang_w) + sign_z * pleat;
+            // Guarantee top fold rows (`u <= 0.22`) clear the braided waist cord cleanly over the
+            // center drape with a C1-smooth raised-bell taper across the FULL apron width & height
+            // (zero flat rectangular plateau or protruding polygonal tab!), smoothly tucking outer
+            // upper shoulders flush into `z_hip_hug` (`max_gap` tightened cleanly).
+            if u <= 0.22 {
+                let rope_t = 1.0 - (u / 0.22).clamp(0.0, 1.0);
+                let rope_u = rope_t * rope_t * (3.0 - 2.0 * rope_t);
+                let c_v = (1.0 - v * v).clamp(0.0, 1.0);
+                let lat_tuck = c_v * (2.0 - c_v);
+                let rope_w = rope_u * lat_tuck;
+                let z_cord_lim = cord_outer_z_at(x, sign_z) + sign_z * (0.0014 * rope_w);
+                let z_min = z_hip_hug * (1.0 - rope_w) + z_cord_lim * rope_w;
                 if sign_z > 0.0 {
                     z = z.max(z_min);
                 } else {
                     z = z.min(z_min);
                 }
             }
-            // True elliptical outward push direction + post-pleat clearance (`>= 5.8 mm` everywhere,
+            // True elliptical outward push direction + post-pleat clearance (`>= 4.4 mm` everywhere,
             // rising gently at upper lateral hip corners so iliac/trochanteric & sprint pen == 0.0 mm).
             let out_dir = math3::normalize([v * 0.58, 0.0, sign_z]);
-            let panel_clear = 0.0062 + 0.0028 * (1.0 - u) * v * v;
-            let p_in = push_clear([x, row_y[r] + hem_curve, z], out_dir, panel_clear);
+            let panel_clear = 0.0046 + 0.0028 * (1.0 - u) * v * v;
+            let p_in = push_clear([x, row_y[r] + hem_curve + top_cord_follow, z], out_dir, panel_clear);
             // Exact L/R mirror-symmetric outward normal using odd derivative `-dfold_dv`!
             let nrm = math3::normalize([v * 0.36 - 0.18 * dfold_dv * u * fold_ramp, 0.0, sign_z]);
             (p_in, nrm, fold)
@@ -3491,7 +3641,7 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
                 let v_raw = (c as f32 / (p_cols - 1) as f32) * 2.0 - 1.0;
                 let v = if sign_z > 0.0 { -v_raw } else { v_raw };
                 let (p_in, nrm, fold) = eval_panel(r, v);
-                let panel_clear = 0.0062 + 0.0028 * (1.0 - u) * v * v;
+                let panel_clear = 0.0046 + 0.0028 * (1.0 - u) * v * v;
                 let p_out = push_clear(math3::add(p_in, math3::scale(nrm, thick)), nrm, panel_clear + thick);
                 let fold_shade = (0.91 + 0.10 * fold) * (0.95 + 0.05 * (1.0 - u));
                 let raw_col = if r + 1 == p_rows {
@@ -4687,6 +4837,36 @@ mod tests {
             assert!(
                 max_pen_mm <= 1.5,
                 "{hname}: loincloth penetrates host skin by {max_pen_mm:.3} mm ({inside_cnt} verts inside; limit 1.5 mm)"
+            );
+
+            // Verify upper apron hugs host pelvis/hip curvature without floating 35-55 mm in mid-air:
+            // measure the lateral upper-hip apron band (`u ∈ [0.18..=0.35]` of front apron height,
+            // strictly below the braided waist cord) closest surface clearance to host body.
+            let front_apron_h = (front_top_y - (hm.knee_y + (hm.thigh_y - hm.knee_y) * 0.45)).max(0.18);
+            let upper_y_hi = front_top_y - 0.18 * front_apron_h;
+            let upper_y_lo = front_top_y - 0.35 * front_apron_h;
+            let mut max_upper_hover_mm = 0.0f64;
+            let mut worst_upper_p = [0.0f32; 3];
+            let mut upper_samples = 0usize;
+            for &p in &g.shape.positions {
+                if p[1] <= upper_y_hi && p[1] >= upper_y_lo && p[0].abs() >= 0.055 {
+                    let pt = [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])];
+                    if let Ok(side) = body_prox.side(pt) {
+                        if side.judged != Judged::Inside {
+                            upper_samples += 1;
+                            let d_mm = side.nearest.distance * 1000.0;
+                            if d_mm > max_upper_hover_mm {
+                                max_upper_hover_mm = d_mm;
+                                worst_upper_p = p;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(upper_samples >= 8, "{hname}: expected upper-hip apron samples");
+            assert!(
+                max_upper_hover_mm <= 16.0,
+                "{hname}: upper loincloth apron floats {max_upper_hover_mm:.2} mm off lateral hips at {worst_upper_p:?} (front_top_y={front_top_y:.4}, band=[{upper_y_lo:.4}, {upper_y_hi:.4}])"
             );
         }
     }

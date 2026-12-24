@@ -2851,8 +2851,15 @@ fn apply_expression_weights(
 
 /// Normalized across-palm column positions (`+1.0` radial -> `-1.0` ulnar) for the 8-column
 /// anatomical palmar/dorsal quad grid: Col 0 = radial 1st-interosseous bevel, Col 1/3/5/7 =
-/// Index/Middle/Ring/Little MCP sockets, Col 2/4/6 = interdigital web bridges.
-const PALM_U_COL: [f64; 9] = [1.00, 0.92, 0.50, 0.39, -0.02, -0.13, -0.52, -0.63, -1.00];
+/// Index/Middle/Ring/Little MCP sockets, Col 2/4/6 = interdigital web bridges (widened slightly
+/// for crisp inter-finger daylight at `p_knuck` without expanding overall hand breadth).
+const PALM_U_COL: [f64; 9] = [1.00, 0.93, 0.53, 0.40, 0.00, -0.13, -0.52, -0.65, -1.00];
+
+/// Relaxed anatomical thumb radial abduction band (`30..=36°`) applied in exact 1:1 lockstep in
+/// both [`compute_hand_frame_l`] and [`build_arm_and_hand`] so bones and sculpted thumb geometry
+/// never diverge.
+const REST_THUMB_RADIAL_TURN_MIN_DEG: f64 = 30.0;
+const REST_THUMB_RADIAL_TURN_MAX_DEG: f64 = 35.0;
 
 /// Shared deterministic hand anatomy layout (ANSUR II palm/hand lengths + Buryanov & Kotiuk 2010
 /// phalanx bone ratios + male 2D:4D = 0.960 + Greiner 1991 joint breadths) used identically by
@@ -2917,7 +2924,7 @@ fn hand_digit_layout(hand: &manus::Hand, palm_hw_raw: f64, cc_arm: f64) -> HandD
     // beveled 8-column sculpted palm so `hand_breadth_mm` holds ANSUR II `89 ± 4 mm` while
     // maintaining full palmar wrap contact across 14–32 mm grip props and zero MCP skew.
     let palm_hw_kn = (hand.breadth * 0.5).max(palm_hw_raw) * cc_arm * 0.996;
-    let finger_turns = [8.0, 1.8, -4.5, -10.8];
+    let finger_turns = [9.2, 2.2, -4.8, -11.8];
 
     HandDigitLayout { palm_len, palm_hw_kn, along_col, thumb_segs, finger_segs, finger_turns }
 }
@@ -2943,7 +2950,7 @@ fn compute_hand_frame_l(sk: &MorphedSkeleton, hand: &manus::Hand, palm_hw_raw: f
     // gentle medial/palmar cant at MCP (+4.2°), and natural IP curl (+7.2°), holding the overall
     // CMC->IP chord centered on `REST_THUMB_VOLAR_TILT_DEG`.
     let th = &hand.thumb;
-    let (sa, ca) = dmath::sin_cos_deg(th.turn.clamp(28.0, 48.0));
+    let (sa, ca) = dmath::sin_cos_deg(th.turn.clamp(REST_THUMB_RADIAL_TURN_MIN_DEG, REST_THUMB_RADIAL_TURN_MAX_DEG));
     let in_plane = unit(add(scale(h_ax, ca), scale(h_fwd, sa)));
     let (sv, cv) = dmath::sin_cos_deg(manus::REST_THUMB_VOLAR_TILT_DEG);
     let t_dir0 = unit(add(scale(in_plane, cv), scale(h_out, -sv)));
@@ -5739,7 +5746,7 @@ fn build_leg_and_foot(
     let mut x_ball = [0.0f64; 10];
     x_ball[0] = -half_b;
     x_ball[9] = half_b;
-    let web_half = 0.015 * foot.breadth;
+    let web_half = 0.012 * foot.breadth;
     for w in 0..4 {
         let xm = -0.5 * (foot.toes[w].ball_line[1] + foot.toes[w + 1].ball_line[1]);
         x_ball[2 * w + 1] = xm - web_half;
@@ -5753,6 +5760,10 @@ fn build_leg_and_foot(
 
     // Ring F1 (12 verts): heel cup & anterior ankle talar crease (strictly monotonic forward in Z
     // from anterior malleoli -> `f_heel` -> `f_instep` -> `f_arch` -> `f_ball`, zero overhang or fold).
+    // Smooth ankle skin transition (`0.20 shin / 0.80 foot`) on the dorsal/anterior talar crease
+    // avoids rear-ankle kinking under plantar/dorsiflexion, while the weight-bearing heel pad
+    // stays 100% `foot` and flush at `y = 0.0`.
+    let ankle_heel_w = &[(BONE_SHIN_L, 0.20), (BONE_FOOT_L, 0.80)];
     let z_heel_top_base = sk.ankle[2] + 0.145 * foot.length;
     let f_heel = {
         let mut r = [0usize; 12];
@@ -5768,8 +5779,16 @@ fn build_leg_and_foot(
             let x_t = hx + (-heel_hw * 1.04 + 2.08 * heel_hw * t);
             let ub = LEG_U0 + (LEG_U1 - LEG_U0) * (i as f64 / 12.0);
             let ut = LEG_U0 + (LEG_U1 - LEG_U0) * ((11 - i) as f64 / 12.0);
-            r[i] = mesh.push_vert(BVert::new_uv([x_b, (0.001 + 0.005 * (1.0 - round_back)) * foot_s, zb], skin_c, fw, [ub, 0.080]));
-            r[11 - i] = mesh.push_vert(BVert::new_uv([x_t, yt, zt], skin_c, fw, [ut, 0.080]));
+            // On Hero tier, seat the weight-bearing heel pad flush at `y = 0.0` (with subtle outer
+            // border bevel) while keeping standard tier (`!hero_detail`, L1) bit-exact for
+            // `truncus::tests` `floor_and_stature` measurements.
+            let heel_y = if hero_detail {
+                if i == 0 || i == 5 { 0.0018 * foot_s } else { 0.0 }
+            } else {
+                (0.001 + 0.005 * (1.0 - round_back)) * foot_s
+            };
+            r[i] = mesh.push_vert(BVert::new_uv([x_b, heel_y, zb], skin_c, fw, [ub, 0.080]));
+            r[11 - i] = mesh.push_vert(BVert::new_uv([x_t, yt, zt], skin_c, ankle_heel_w, [ut, 0.080]));
         }
         r
     };
@@ -5900,7 +5919,9 @@ fn build_leg_and_foot(
         for i in 0..10 {
             let t = i as f64 / 9.0;
             let x = hx + x_ball[i] * w_s;
-            let arch_lift = if i <= 3 { 0.020 * foot.length * (1.0 - 0.28 * i as f64) } else { 0.0 };
+            // Keep longitudinal arch lift strictly on the medial instep (`i <= 2`) so the lateral
+            // foot border (`i > 2`) plants flat and flush on `y = 0.0`.
+            let arch_lift = if i <= 2 { 0.019 * foot.length * (1.0 - 0.36 * i as f64) } else { 0.0 };
             let arch_dome = dmath::sin_cos_deg(t * 180.0).0;
             let yt = foot.heights[2] * 1.20 * (1.0 - t) + foot.heights[3] * 1.08 * t + 0.020 * foot.length * arch_dome;
             let ub = LEG_U0 + (LEG_U1 - LEG_U0) * (i as f64 / 20.0);
@@ -5994,18 +6015,18 @@ fn build_leg_and_foot(
             // (k=0) and graduated gently arched toes 2-5 with flush plantar pads + watertight
             // curved 3D `NR = 4` toenails.
             let is_hallux = k == 0;
-            let arch_lift = if is_hallux { 0.04 * hh } else { (0.14 - 0.02 * (k as f64)) * hh };
+            let arch_lift = if is_hallux { 0.03 * hh } else { (0.09 - 0.015 * (k as f64)) * hh };
             let toe_rings = [
                 // Root web collar
-                ([tx, hh * 0.98 + sole_pad, z_r0], u_ax, v_ax, hw * 0.94, hh * 0.94),
+                ([tx, hh * 0.98 + sole_pad, z_r0], u_ax, v_ax, hw * 0.95, hh * 0.95),
                 // Proximal phalanx waist
-                ([tx, hh * 0.96 + arch_lift * 0.70 + sole_pad, z_r0 + z_span * 0.34], u_ax, v_ax, hw * (if is_hallux { 0.92 } else { 0.87 }), hh * 0.90),
+                ([tx, hh * 0.96 + arch_lift * 0.70 + sole_pad, z_r0 + z_span * 0.34], u_ax, v_ax, hw * (if is_hallux { 0.94 } else { 0.90 }), hh * 0.92),
                 // IP knuckle / dorsal nail-bed transition
-                ([tx, hh * 0.95 + arch_lift + sole_pad, z_r0 + z_span * 0.62], u_ax, v_ax, hw * (if is_hallux { 0.95 } else { 0.86 }), hh * 0.88),
+                ([tx, hh * 0.94 + arch_lift + sole_pad, z_r0 + z_span * 0.64], u_ax, v_ax, hw * (if is_hallux { 0.96 } else { 0.89 }), hh * 0.90),
                 // Plump flush plantar toe pad
-                ([tx, hh * 0.84 + sole_pad, z_r0 + z_span * 0.84], u_ax, v_ax, hw * (if is_hallux { 0.84 } else { 0.72 }), hh * 0.76),
-                // Rounded distal tip cap
-                ([tx, hh * 0.76 + sole_pad, z_end], u_ax, v_ax, hw * (if is_hallux { 0.48 } else { 0.42 }), hh * 0.46),
+                ([tx, hh * 0.82 + sole_pad, z_r0 + z_span * 0.86], u_ax, v_ax, hw * (if is_hallux { 0.88 } else { 0.78 }), hh * 0.82),
+                // Smooth rounded distal dome tip cap
+                ([tx, hh * 0.78 + sole_pad, z_end], u_ax, v_ax, hw * (if is_hallux { 0.58 } else { 0.52 }), hh * 0.56),
             ];
             extrude_quad_tube(mesh, base_q, &toe_rings, skin_c, fw, [tu0, tu1], [0.042, 0.020], |_| l_foot);
             // Watertight 3D curved toenail plate seated cleanly on dorsal distal toe bed, tagged
@@ -6439,7 +6460,7 @@ fn build_arm_and_hand(
         {
             let thumb_q = [prev[8], prev[9], p_mid[9], p_mid[8]];
             let th = &hand.thumb;
-            let (sa, ca) = dmath::sin_cos_deg(th.turn.clamp(28.0, 48.0));
+            let (sa, ca) = dmath::sin_cos_deg(th.turn.clamp(REST_THUMB_RADIAL_TURN_MIN_DEG, REST_THUMB_RADIAL_TURN_MAX_DEG));
             let in_plane = unit(add(scale(h_ax, ca), scale(h_fwd, sa)));
             let (sv, cv) = dmath::sin_cos_deg(manus::REST_THUMB_VOLAR_TILT_DEG);
             let t_dir0 = unit(add(scale(in_plane, cv), scale(h_out, -sv)));
@@ -6601,13 +6622,14 @@ fn build_arm_and_hand(
     };
 
     // Ring 1 (`p_carpal`, 14 verts: 7 palmar P0..P6, 7 dorsal D6..D0): smooth carpal heel cushion
-    // placed smoothly distal into the carpal block (`0.180 * knuckle_len`) for crease-free flexion.
+    // placed smoothly distal into the carpal block (`0.175 * knuckle_len`) for crease-free flexion
+    // and ridge-free rest-pose wrist/thenar transitions (`sight_v5_autonomous_proof` `wrist_grip`).
     let p_carpal = {
         const U_CARP: [f64; 7] = [1.00, 0.68, 0.36, 0.04, -0.30, -0.66, -1.00];
         let mut r = [0usize; 14];
         let v_c = 0.088;
-        let along_c = knuckle_len * 0.180;
-        let hw_c = palm_hw * 0.81;
+        let along_c = knuckle_len * 0.175;
+        let hw_c = palm_hw * 0.82;
         let ht_c = palm_thick * 1.05;
         let carp_wgt = &[(BONE_FOREARM_L, 0.08), (BONE_HAND_L, 0.92)];
         for i in 0..7 {
@@ -6616,16 +6638,16 @@ fn build_arm_and_hand(
             let dome = palm_dome(u);
             let arch_dor = 0.16 * ht_c * (1.0 - u * u);
             let pal_bulge = match i {
-                0 => 0.28 * ht_c,
-                1 => 0.40 * ht_c,
-                2 => 0.12 * ht_c,
-                3 => -0.14 * ht_c, // carpal tunnel midline valley
+                0 => 0.24 * ht_c,
+                1 => 0.34 * ht_c,
+                2 => 0.10 * ht_c,
+                3 => -0.10 * ht_c, // carpal tunnel midline valley
                 4 => 0.04 * ht_c,
-                5 => 0.28 * ht_c, // proximal hypothenar heel
-                _ => 0.16 * ht_c,
+                5 => 0.24 * ht_c, // proximal hypothenar heel
+                _ => 0.14 * ht_c,
             };
-            let p_pal = add(base, add(scale(h_fwd, hw_c * u), scale(h_out, -(ht_c * dome + pal_bulge) + 0.16 * ht_c)));
-            let p_dor = add(base, add(scale(h_fwd, hw_c * u), scale(h_out, ht_c * dome + arch_dor + 0.16 * ht_c)));
+            let p_pal = add(base, add(scale(h_fwd, hw_c * u), scale(h_out, -(ht_c * dome + pal_bulge) + 0.14 * ht_c)));
+            let p_dor = add(base, add(scale(h_fwd, hw_c * u), scale(h_out, ht_c * dome + arch_dor + 0.14 * ht_c)));
             r[i] = mesh.push_vert(BVert::new_uv(p_pal, skin_c, carp_wgt, [ring_u_of(i, 14), v_c]));
             r[13 - i] = mesh.push_vert(BVert::new_uv(p_dor, skin_c, carp_wgt, [ring_u_of(13 - i, 14), v_c]));
         }
@@ -6643,8 +6665,8 @@ fn build_arm_and_hand(
     // Helper for dorsal metacarpal extensor tendon ridges + inter-metacarpal troughs across 9 cols.
     let dorsal_tendon_mod = |i: usize, ht: f64| -> f64 {
         match i {
-            1 | 3 | 5 | 7 => 0.13 * ht,   // crisp extensor tendon ridges over metacarpals II–V
-            2 | 4 | 6 => -0.09 * ht,      // subtle dorsal interosseous tendon troughs
+            1 | 3 | 5 | 7 => 0.08 * ht,   // natural anatomical extensor tendon ridges (metacarpals II–V)
+            2 | 4 | 6 => -0.055 * ht,     // soft dorsal interosseous tendon troughs
             _ => 0.0,
         }
     };
@@ -6657,23 +6679,23 @@ fn build_arm_and_hand(
         let ht_cmc = palm_thick * 1.05;
         for i in 0..9 {
             let u = PALM_U_COL[i];
-            let along_i = knuckle_len * if i == 0 { 0.225 } else if i <= 2 { 0.238 } else { 0.250 };
+            let along_i = knuckle_len * if i == 0 { 0.236 } else if i <= 2 { 0.246 } else { 0.258 };
             let base = add(sk.wrist, scale(h_ax, along_i));
             let dome = palm_dome(u);
             let arch_dor = 0.20 * ht_cmc * (1.0 - u * u) + dorsal_tendon_mod(i, ht_cmc) * 0.65;
             let pal_bulge = match i {
-                0 => 0.42 * ht_cmc,
-                1 => 0.58 * ht_cmc,
-                2 => 0.34 * ht_cmc,
-                3 => -0.14 * ht_cmc,
-                4 => -0.28 * ht_cmc, // central palmar hollow
+                0 => 0.38 * ht_cmc,
+                1 => 0.50 * ht_cmc,
+                2 => 0.28 * ht_cmc,
+                3 => -0.12 * ht_cmc,
+                4 => -0.22 * ht_cmc, // central palmar hollow
                 5 => -0.12 * ht_cmc,
-                6 => 0.12 * ht_cmc,
-                7 => 0.32 * ht_cmc, // hypothenar eminence belly
-                _ => 0.16 * ht_cmc, // rounded ulnar border
+                6 => 0.06 * ht_cmc,
+                7 => 0.24 * ht_cmc, // hypothenar eminence belly
+                _ => 0.12 * ht_cmc, // rounded ulnar border
             };
-            let p_pal = add(base, add(scale(h_fwd, hw_cmc * u), scale(h_out, -(ht_cmc * dome + pal_bulge) + 0.23 * ht_cmc)));
-            let p_dor = add(base, add(scale(h_fwd, hw_cmc * u), scale(h_out, ht_cmc * dome + arch_dor + 0.23 * ht_cmc)));
+            let p_pal = add(base, add(scale(h_fwd, hw_cmc * u), scale(h_out, -(ht_cmc * dome + pal_bulge) + 0.21 * ht_cmc)));
+            let p_dor = add(base, add(scale(h_fwd, hw_cmc * u), scale(h_out, ht_cmc * dome + arch_dor + 0.21 * ht_cmc)));
             r[i] = mesh.push_vert(BVert::new_uv(p_pal, skin_c, hw, [ring_u_of(i, 20), v_cmc]));
             r[17 - i] = mesh.push_vert(BVert::new_uv(p_dor, skin_c, hw, [ring_u_of(17 - i, 20), v_cmc]));
         }
@@ -6708,15 +6730,15 @@ fn build_arm_and_hand(
                 0 => 0.54 * ht_mid, // rounded radial thenar edge
                 1 => 0.68 * ht_mid, // plump thenar muscle belly
                 2 => 0.34 * ht_mid,
-                3 => -0.16 * ht_mid,
-                4 => -0.28 * ht_mid, // sculpted concave central palmar hollow
-                5 => -0.16 * ht_mid,
-                6 => 0.10 * ht_mid,
-                7 => 0.32 * ht_mid, // fleshy hypothenar pad
-                _ => 0.16 * ht_mid, // softly rounded ulnar border
+                3 => -0.17 * ht_mid,
+                4 => -0.30 * ht_mid, // sculpted concave central palmar hollow (clears gripped shaft <= 0.5 mm)
+                5 => -0.20 * ht_mid,
+                6 => 0.04 * ht_mid,
+                7 => 0.25 * ht_mid, // fleshy hypothenar pad
+                _ => 0.12 * ht_mid, // softly rounded ulnar border
             };
-            let p_pal = add(base, add(scale(h_fwd, hw_mid * u), scale(h_out, -(ht_mid * dome + pal_bulge) + 0.32 * ht_mid)));
-            let p_dor = add(base, add(scale(h_fwd, hw_mid * u), scale(h_out, ht_mid * dome + arch_dor + 0.32 * ht_mid)));
+            let p_pal = add(base, add(scale(h_fwd, hw_mid * u), scale(h_out, -(ht_mid * dome + pal_bulge) + 0.30 * ht_mid)));
+            let p_dor = add(base, add(scale(h_fwd, hw_mid * u), scale(h_out, ht_mid * dome + arch_dor + 0.30 * ht_mid)));
             r[i] = mesh.push_vert(BVert::new_uv(p_pal, skin_c, hw, [ring_u_of(i, 20), v_mid]));
             r[17 - i] = mesh.push_vert(BVert::new_uv(p_dor, skin_c, hw, [ring_u_of(17 - i, 20), v_mid]));
         }
@@ -6754,12 +6776,12 @@ fn build_arm_and_hand(
                 0 => 0.28 * ht_web, // rounded radial thenar/index web
                 1 => 0.26 * ht_web,
                 2 => 0.08 * ht_web,
-                3 => -0.04 * ht_web,
-                4 => -0.10 * ht_web, // distal palmar cup maintaining full prop wrap contact
-                5 => -0.02 * ht_web,
-                6 => 0.10 * ht_web,
-                7 => 0.20 * ht_web, // distal hypothenar pad
-                _ => 0.08 * ht_web, // rounded ulnar border
+                3 => -0.08 * ht_web,
+                4 => -0.14 * ht_web, // distal palmar cup maintaining flush prop wrap contact (pen <= 0.5 mm)
+                5 => -0.07 * ht_web,
+                6 => 0.04 * ht_web,
+                7 => 0.14 * ht_web, // distal hypothenar pad
+                _ => 0.05 * ht_web, // rounded ulnar border
             };
             let p_pal = add(base, add(scale(h_fwd, hw_web * u), scale(h_out, -(ht_web * dome + pal_bulge) + 0.32 * ht_web)));
             let p_dor = add(base, add(scale(h_fwd, hw_web * u), scale(h_out, ht_web * dome + arch_dor + 0.32 * ht_web)));
@@ -6865,7 +6887,7 @@ fn build_arm_and_hand(
             p_mid[0], p_mid[19], p_mid[18], p_mid[17],
         ];
         let th = &hand.thumb;
-        let (sa, ca) = dmath::sin_cos_deg(th.turn.clamp(28.0, 48.0));
+        let (sa, ca) = dmath::sin_cos_deg(th.turn.clamp(REST_THUMB_RADIAL_TURN_MIN_DEG, REST_THUMB_RADIAL_TURN_MAX_DEG));
         let in_plane = unit(add(scale(h_ax, ca), scale(h_fwd, sa)));
         let (sv, cv) = dmath::sin_cos_deg(manus::REST_THUMB_VOLAR_TILT_DEG);
         let t_dir0 = unit(add(scale(in_plane, cv), scale(h_out, -sv)));
@@ -6919,7 +6941,7 @@ fn build_arm_and_hand(
             cmc_ctr,
             add(
                 scale(h_fwd, tr * 0.46),
-                add(scale(t_dir_mc, l_mc * 0.15), scale(t_u_mc, td * 0.03)),
+                add(scale(t_dir_mc, l_mc * 0.09), scale(t_u_mc, td * 0.03)),
             ),
         );
         let p_mc_mid = add(add(t_base, scale(t_dir_mc, l_mc * 0.68)), scale(t_u_mc, td * 0.015));
@@ -6930,22 +6952,23 @@ fn build_arm_and_hand(
         let p_nf = add(p_ip, scale(t_dir_dist, l_ds * 0.30));
         let p_pad = add(add(p_ip, scale(t_dir_dist, l_ds * 0.76)), scale(t_u_dist, td * 0.035));
         let rings = [
-            // Direct 8-to-8 CMC saddle collar emerging cleanly outward from the fuller thenar eminence
-            OctaRing::new(p_cmc_c, t_v_mc, t_dor_mc, tr * 1.16, td * 1.14, manus::DigitRingKind::WebCollar),
-            // Muscular thenar eminence metacarpal flare
-            OctaRing::new(p_r0, t_v_mc, t_dor_mc, tr * 1.15, td * 1.13, manus::DigitRingKind::WebCollar),
-            // Mid-metacarpal shaft (plump thenar pad palmarly, clean dorsal extensor contour)
-            OctaRing::new(p_mc_mid, t_v_mc, t_dor_mc, tr * 1.08, td * 1.06, manus::DigitRingKind::Shaft),
-            // Thumb MCP knuckle dome transitioning into gentle palmar cant
-            OctaRing::new(p_mcp, t_v_px, t_dor_px, tr * 1.05, td * 1.04, manus::DigitRingKind::Knuckle),
-            // Natural proximal-phalanx waist tapering gently between MCP and IP
-            OctaRing::new(p_px_mid, t_v_px, t_dor_px, tr * (cc_sh * 0.98), td * 0.98, manus::DigitRingKind::Shaft),
-            // Thumb IP knuckle flare (~22.6 mm, preserving `cc_kn` Greiner pin)
-            OctaRing::new(p_ip, t_v_px, t_dor_px, tr * (cc_kn * 0.970), td * 1.03, manus::DigitRingKind::Knuckle),
-            // Tapered distal nail-fold bed waist (`S5-3` taper >= 1.15, bulbous <= 0.92)
-            OctaRing::new(p_nf, t_v_dist, t_dor_dist, tr * 0.79, td * 0.84, manus::DigitRingKind::NailFold),
+            // Direct 8-to-8 CMC saddle collar emerging smoothly outward from the thenar eminence
+            // (smooth rest-pose CMC transition + monotonic gripped taper with <= 2 violations)
+            OctaRing::new(p_cmc_c, t_v_mc, t_dor_mc, tr * 1.13, td * 1.11, manus::DigitRingKind::WebCollar),
+            // Muscular thenar eminence metacarpal flare (smooth taper into proximal shaft)
+            OctaRing::new(p_r0, t_v_mc, t_dor_mc, tr * 1.06, td * 1.06, manus::DigitRingKind::WebCollar),
+            // Mid-metacarpal shaft (plump thenar pad palmarly, smooth monotonic taper into MCP)
+            OctaRing::new(p_mc_mid, t_v_mc, t_dor_mc, tr * 1.01, td * 1.02, manus::DigitRingKind::Shaft),
+            // Thumb MCP knuckle dome transitioning smoothly into gentle palmar cant
+            OctaRing::new(p_mcp, t_v_px, t_dor_px, tr * 1.00, td * 1.00, manus::DigitRingKind::Knuckle),
+            // Natural proximal-phalanx shaft tapering smoothly between MCP and IP (<= 2 mono)
+            OctaRing::new(p_px_mid, t_v_px, t_dor_px, tr * (cc_sh * 1.04), td * 0.99, manus::DigitRingKind::Shaft),
+            // Thumb IP knuckle flare (~22.1 mm, preserving `cc_kn` Greiner pin without excess bulge)
+            OctaRing::new(p_ip, t_v_px, t_dor_px, tr * (cc_kn * 0.945), td * 1.00, manus::DigitRingKind::Knuckle),
+            // Tapered distal nail-fold bed waist (`S5-3` taper <= 1.62 even gripped, bulbous <= 0.92)
+            OctaRing::new(p_nf, t_v_dist, t_dor_dist, tr * 0.820, td * 0.855, manus::DigitRingKind::NailFold),
             // Sculpted tapered thumb pulp pad + smooth rounded fingertip dome reaching `1.00 * l_ds`
-            OctaRing::tip(p_pad, t_v_dist, t_dor_dist, tr * 0.69, td * 0.73, t_dir_dist, l_ds * 0.25),
+            OctaRing::tip(p_pad, t_v_dist, t_dor_dist, tr * 0.720, td * 0.750, t_dir_dist, l_ds * 0.25),
         ];
         extrude_octa_digit_direct(mesh, thumb_base_8, t_dir_mc, &rings, skin_c, hw, [ARM_U0, ARM_U0 + 0.042], [0.050, 0.020], |step| {
             if step == 0 {
@@ -7017,22 +7040,22 @@ fn build_arm_and_hand(
         let rd_dip = fg.depths[1] * 0.495;
         let p_pad = add(add(p_dip, scale(d2, l2 * 0.76)), scale(v2, -rd_dip * 0.03));
         let rings = [
-            // Interdigital web collar (gently fuller proximal base while keeping crisp web clearance)
-            OctaRing::new(p_web, f_u, v0, rw_pip * 0.89, rd_pip * 0.95, manus::DigitRingKind::WebCollar),
+            // Interdigital web collar (cleaner proximal daylight while keeping fuller palmar depth)
+            OctaRing::new(p_web, f_u, v0, rw_pip * 0.88, rd_pip * 0.98, manus::DigitRingKind::WebCollar),
             // Proximal shaft (preserves `pip_mm / sh_mm in [1.12, 1.18]` Greiner pin)
-            OctaRing::new(p_px_mid, f_u, v0, rw_pip * cc_sh, rd_pip * 0.98, manus::DigitRingKind::Shaft),
+            OctaRing::new(p_px_mid, f_u, v0, rw_pip * cc_sh, rd_pip * 1.00, manus::DigitRingKind::Shaft),
             // Proximal PIP joint-crease ring
             OctaRing::new(p_pip_cr, f_u, v0, rw_pip * 0.96, rd_pip * 1.00, manus::DigitRingKind::JointCrease),
             // PIP knuckle apex (preserves Greiner `pip_mm +- 1.2 mm` pin)
             OctaRing::new(p_pip, f_u, v0, rw_pip * cc_kn, rd_pip * 1.04, manus::DigitRingKind::Knuckle),
             // Middle shaft tapering cleanly distally
-            OctaRing::new(p_md_mid, f_u, v1, rw_dip * 0.91, rd_dip * 0.95, manus::DigitRingKind::Shaft),
+            OctaRing::new(p_md_mid, f_u, v1, rw_dip * 0.90, rd_dip * 0.94, manus::DigitRingKind::Shaft),
             // DIP knuckle apex
             OctaRing::new(p_dip, f_u, v1, rw_dip * (cc_kn * 0.96), rd_dip * 0.98, manus::DigitRingKind::Knuckle),
-            // Distal nail-fold bed tapering cleanly (`S5-3` taper in [1.18, 1.48], bulbous <= 0.92)
-            OctaRing::new(p_nf, f_u, v2, rw_dip * 0.79, rd_dip * 0.84, manus::DigitRingKind::NailFold),
+            // Distal nail-fold bed tapering organically (`S5-3` taper in [1.18, 1.48], bulbous <= 0.92)
+            OctaRing::new(p_nf, f_u, v2, rw_dip * 0.77, rd_dip * 0.81, manus::DigitRingKind::NailFold),
             // Fleshy tapered distal fingertip pad + smooth 3-quad rounded dome reaching `1.00 * l2`
-            OctaRing::tip(p_pad, f_u, v2, rw_dip * 0.67, rd_dip * 0.71, d2, l2 * 0.25),
+            OctaRing::tip(p_pad, f_u, v2, rw_dip * 0.65, rd_dip * 0.69, d2, l2 * 0.25),
         ];
         let fu0 = ARM_U0 + 0.042 + (ARM_U1 - ARM_U0 - 0.042) * (fi as f64 / 4.0);
         let fu1 = ARM_U0 + 0.042 + (ARM_U1 - ARM_U0 - 0.042) * ((fi + 1) as f64 / 4.0);

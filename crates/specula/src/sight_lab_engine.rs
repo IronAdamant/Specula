@@ -60,8 +60,18 @@ impl Engine {
                 SightLabCall::LodDiff(s) => self.check_entity_key_scope(scopes, &s.key, "sight_lod_diff"),
                 SightLabCall::Measure(s) => self.check_entity_key_scope(scopes, &s.target_a, "sight_measure").and_then(|()| match &s.mode {
                     MeasureMode::BetweenTargets { target_b: MeasureTargetB::Entity(k) } => self.check_entity_key_scope(scopes, k, "sight_measure"),
+                    MeasureMode::ContactGraph(cg) => {
+                        for k in &cg.targets {
+                            self.check_entity_key_scope(scopes, k, "sight_measure")?;
+                        }
+                        Ok(())
+                    }
                     _ => Ok(()),
                 }),
+                SightLabCall::Temporal(s) => match &s.target {
+                    Some(k) => self.check_entity_key_scope(scopes, k, "sight_temporal"),
+                    None => Ok(()),
+                },
                 _ => Ok(()),
             };
             if let Err(e) = check { let _ = reply.send(world_error(&e)); return; }
@@ -70,6 +80,9 @@ impl Engine {
         self.capture_sync();
         match lab {
             SightLabCall::Probe(s) => SightLabJob::spawn_probe(self, s, &session, call, reply, deadline),
+            SightLabCall::Aov(s) if s.preset.as_deref() == Some("lighting_sweep") => {
+                crate::sight_lighting_sweep::SightLightingSweep::spawn(self, s, &session, call, reply, deadline);
+            }
             SightLabCall::Aov(s) => SightLabJob::spawn_aov(self, s, &session, call, reply, deadline),
             SightLabCall::Clarify(s) => SightLabJob::spawn_clarify(self, s, &session, call, reply, deadline),
             SightLabCall::Measure(s) => self.handle_sight_measure(s, &session, Answer { reply, call }),
@@ -77,6 +90,7 @@ impl Engine {
             SightLabCall::Contour(s) => self.handle_sight_contour(s, &session, Answer { reply, call }),
             SightLabCall::LodDiff(s) => self.handle_sight_lod_diff(s, &session, Answer { reply, call }),
             SightLabCall::Stream(s) => self.handle_sight_stream(s, &session, Answer { reply, call }, deadline),
+            SightLabCall::Temporal(s) => crate::sight_temporal_job::SightTemporalJob::spawn(self, s, &session, call, reply, deadline),
         }
     }
 
@@ -100,10 +114,10 @@ impl Engine {
     ) -> Result<(), String> {
         let target = self.offscreen_target(w, h)?;
         let eff_h = lod_h.unwrap_or(h);
-        let _ = self.stream_capture(&[(camera, w, eff_h, lod)]);
+        let streaming_waiting = self.stream_capture(&[(camera, w, eff_h, lod)]);
         let view_proj = vp_override.unwrap_or_else(|| camera.view_proj(w, h));
         let (mut draws, mut owners, mut draws_2d, mut owners_2d, mut lights) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        self.build_draws(camera, eff_h, include_ui, lod, false, time_s, &mut draws, Some(&mut owners));
+        let (lod_stats, _) = self.build_draws(camera, eff_h, include_ui, lod, false, time_s, &mut draws, Some(&mut owners));
         let mut provenances = self.build_draw_provenances(&owners, camera, eff_h, lod);
         self.build_draws_2d(&view_proj, include_ui, time_s as f32, &mut draws_2d, Some(&mut owners_2d));
         self.append_2d_provenances(&owners_2d, draws.len(), &mut provenances);
@@ -128,6 +142,9 @@ impl Engine {
             ..sight::frame(&self.world, &view_proj, &draws, &lights, time_s as f32)
         };
         self.luts.apply(&mut self.gpu, self.world.env(), &mut frame, true);
+        if let Some(env_ov) = self.captures.env_override.as_ref() {
+            crate::capture::flight::apply_env_override_to_frame(env_ov, &mut frame);
+        }
         let res = self.gpu.render_async_with_ids_depth(target, &frame, &draw_ids, copy_color)
             .map_err(|e| gpu_failure("render_async_with_ids_depth", &e, self.windowed));
         self.models.put_bones(bones);
@@ -135,7 +152,7 @@ impl Engine {
         self.terrain.frame = terrains;
         res?;
         self.captures.step_flight = Some(StepFlight::IdsDepth {
-            slot, target, roi, sparse, copy_color, provenances, width: w, height: h,
+            slot, target, roi, sparse, copy_color, provenances, width: w, height: h, lod_stats, streaming_waiting,
         });
         Ok(())
     }

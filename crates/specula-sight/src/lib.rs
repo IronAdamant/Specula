@@ -28,6 +28,11 @@ pub use passes::boundary_contrast::{
     BoundaryContrastConfig, BoundaryContrastReport, BoundaryHotspot,
 };
 pub use passes::camera_framing::{frame_target_camera, ray_bundle_occlusion, FramedCamera};
+pub use passes::contact_graph::{
+    audit_contact_graph, ContactGraphConfig, ContactGraphReport, ContactPairReport,
+    ContactPartMesh, ContactPin, ExpectedContactRule, ForbiddenPenRule, GROUND_PART_NAME,
+    MAX_GRAPH_PAIRS, MAX_GRAPH_PARTS,
+};
 pub use passes::contour_mode::{
     audit_contour_mode, audit_organic_alpha_canvas, render_organic_contour_canvas,
     run_contour_mode, ContourMode, ContourModeReport,
@@ -65,6 +70,12 @@ pub use passes::hand_audit::{
     audit_hand_grip, CylinderHandle, DigitFlexionMetrics, HandAuditReport,
 };
 pub use passes::lod_diff::{audit_lod_chain, LodDiffReport, LodLevelReport};
+pub use passes::loop_buckling::{
+    audit_annular_normal_buckling, audit_mesh_loop_buckling, audit_projected_loop_angularity,
+    audit_silhouette_angularity, AnnularBucklingConfig, AnnularBucklingReport, BucklingHotspot,
+    MeshLoopBucklingConfig, MeshLoopBucklingReport, SilhouetteAngularityConfig,
+    SilhouetteAngularityReport,
+};
 pub use passes::loop_overlay::{render_loop_overlay, LoopOverlayOptions, LoopOverlaySummary};
 pub use passes::macro_audit::{
     audit_eye_macro, audit_hairline_brow_macro, audit_hand_knuckle_macro, audit_mouth_teeth_macro,
@@ -97,6 +108,17 @@ pub use passes::semantic_optical::{
     audit_live_scene_semantic_optical, audit_semantic_optical, classify_semantic_submesh,
     SemanticClass, SemanticOpticalReport, SubmeshOpticalStats,
 };
+pub use passes::snapshot_diff::{
+    audit_seed_divergence, compose_visual_delta_strip, diff_metric_tables, flatten_json_numbers,
+    MetricDiffEntry, MetricDiffReport, MetricDiffRule, MetricDiffStatus, MetricPolarity,
+    SeedDivergenceConfig, SeedDivergenceReport, SeedPairMetric, SeedSnapshotInput,
+    VisualDiffOutput,
+};
+pub use passes::spec_check::{
+    evaluate_spec_sheet, render_spec_blueprint, resolve_endpoint, ResolvedEndpoint,
+    SpecCheckReport, SpecRule, SpecRuleKind, SpecRuleResult, SpecSheetV1, SpecSubjectMesh,
+    MAX_SPEC_RULES,
+};
 pub use passes::surface_continuity::{
     audit_surface_continuity, RidgeHotspot, SurfaceContinuityConfig, SurfaceContinuityReport,
 };
@@ -107,9 +129,19 @@ pub use passes::taper_profile::{
 pub use passes::temporal_sight::{
     evaluate_temporal_motion, evaluate_temporal_positions, TemporalFrameMetrics, TemporalReport,
 };
+pub use passes::temporal_vulkan::{
+    audit_temporal_lod_sweep, audit_temporal_motion, audit_temporal_orbit, linear_depth_m,
+    LodStepMetric, TemporalFrameInput, TemporalLodConfig, TemporalLodReport, TemporalMotionConfig,
+    TemporalMotionReport, TemporalOrbitConfig, TemporalOrbitReport, DEFAULT_NEAR_M, ORTHO_FAR_M,
+};
 pub use passes::topo_flow_audit::{
     audit_topo_flow, AdjacentEdgeRatio, LoopFlowAlignment, PoleZoneAudit, TopoFlowAuditReport,
     TopoPoleFinding,
+};
+pub use passes::translucent_fringe::{
+    audit_alpha_card_host_clip, audit_aperture_fringe_tears, audit_translucent_fringe,
+    ApertureFringeConfig, ApertureFringeReport, CardHostClipConfig, CardHostClipReport,
+    FringeHotspot, TranslucentFringeConfig, TranslucentFringeReport,
 };
 pub use raster::{Camera, Canvas, Projection, Rgba8, TURNAROUND_VIEWS};
 pub use turnaround::{

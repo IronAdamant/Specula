@@ -622,8 +622,9 @@ fn superhuman_sight_zones_report_and_overlays() {
     let elastic = audit_facial_elasticity(&shout_ir, &ir.geometry.positions, &shout_pos);
     assert!(!elastic.top_hotspots.is_empty(), "elastic audit must report strain hotspots");
 
-    // 3. Zone 2: Real `solve_scene` multi-prop hand grip audit across ALL 4 handle diameters:
-    //    14 mm cup (r=7 mm), 24 mm spear (r=12 mm), 28 mm hammer (r=14 mm), 32 mm sword (r=16 mm).
+    // 3. Zone 2: Real `solve_scene` multi-prop hand grip audit across ALL 5 handle diameters:
+    //    14 mm cup (r=7 mm), 24 mm spear (r=12 mm), 28 mm hammer (r=14 mm), 32 mm sword (r=16 mm),
+    //    and 35 mm ancient spear shaft (r=17.5 mm — C6 regression guard!).
     let (hand_cup_pos, cup_cyl, _) =
         solve_real_hand_grip(&ir, Some(blend_lib), &built.extras.morphs, &skel, &built.extras.landmarks, 0.0070);
     let hand_cup = audit_hand_grip(&ir, &ir.geometry.positions, &hand_cup_pos, "r", Some(cup_cyl));
@@ -636,6 +637,10 @@ fn superhuman_sight_zones_report_and_overlays() {
     let (hand_sword_pos, sword_cyl, _) =
         solve_real_hand_grip(&ir, Some(blend_lib), &built.extras.morphs, &skel, &built.extras.landmarks, 0.0160);
     let hand_sword = audit_hand_grip(&ir, &ir.geometry.positions, &hand_sword_pos, "r", Some(sword_cyl));
+    let (hand_thick_spear_pos, thick_spear_cyl, _) =
+        solve_real_hand_grip(&ir, Some(blend_lib), &built.extras.morphs, &skel, &built.extras.landmarks, 0.0175);
+    let hand_thick_spear =
+        audit_hand_grip(&ir, &ir.geometry.positions, &hand_thick_spear_pos, "r", Some(thick_spear_cyl));
 
     // 4. Zone 3 & 4: Clean neutral CPU portrait (zero header/wireframe corruption) + framed loop overlays.
     let head_h = skel.heads[skel.find("head").expect("head")];
@@ -806,6 +811,7 @@ fn superhuman_sight_zones_report_and_overlays() {
                 ("spear_24mm_r", hand_spear.to_json()),
                 ("hammer_28mm_r", hand_hammer.to_json()),
                 ("sword_32mm_r", hand_sword.to_json()),
+                ("spear_35mm_r", hand_thick_spear.to_json()),
             ]),
         ),
         ("hand_spear_r", hand_spear.to_json()),
@@ -887,6 +893,7 @@ fn superhuman_sight_zones_report_and_overlays() {
         ("spear_24mm", &hand_spear),
         ("hammer_28mm", &hand_hammer),
         ("sword_32mm", &hand_sword),
+        ("spear_35mm", &hand_thick_spear),
     ] {
         println!(
             "  Hand {:<11}: ring={} | pinch={:.3} | break={:.1}deg | web={:.3} | contact={:.1}% | pen={:.2}mm [{}]",
@@ -917,6 +924,102 @@ fn superhuman_sight_zones_report_and_overlays() {
         retopo_perm.rms_surface_delta_mm,
         retopo_perm.hausdorff_max_mm
     );
+
+    // Always guard the real ancient spear shaft radius (`r = 0.0175 m`) so C6 never regresses silently!
+    assert!(
+        hand_thick_spear.passed_anatomical_hand_gate,
+        "C6 35mm spear grip (`r = 0.0175 m`) anatomical hand gate failed: {}",
+        hand_thick_spear.to_json().to_pretty()
+    );
+    let spear_35_max_digit_gap = hand_thick_spear
+        .digits
+        .iter()
+        .map(|d| d.prop_min_gap_mm)
+        .fold(0.0f32, f32::max);
+    assert!(
+        spear_35_max_digit_gap <= 1.5,
+        "C6 35mm spear max per-digit gap {:.2} mm > 1.5 mm: {:?}",
+        spear_35_max_digit_gap,
+        hand_thick_spear.digits
+    );
+    // Measure local-proximity shaft-facing volar contact (`<= 12 mm` proximity band, facing the
+    // cylinder axis, matching S6-4 `contact_graph`) so C6's `>= 55%` snug wrap is directly verified!
+    {
+        let skin = ir.geometry.skin.as_ref().expect("skin weights");
+        let hand_jids: Vec<u16> = [
+            "hand_r", "thumb_1_r", "thumb_2_r", "thumb_3_r",
+            "index_1_r", "index_2_r", "index_3_r",
+            "middle_1_r", "middle_2_r", "middle_3_r",
+            "ring_1_r", "ring_2_r", "ring_3_r",
+            "pinky_1_r", "pinky_2_r", "pinky_3_r",
+        ]
+        .iter()
+        .filter_map(|n| skel.find(n).map(|i| i as u16))
+        .collect();
+        let is_hand_v = |vi: usize| -> bool {
+            match skin {
+                specula_asset_ir::SkinWeightsIR::Four { joints, weights } => {
+                    (0..4).filter(|&k| hand_jids.contains(&joints[vi][k])).map(|k| weights[vi][k]).sum::<f32>() >= 0.45
+                }
+                specula_asset_ir::SkinWeightsIR::Eight { joints, weights } => {
+                    (0..8).filter(|&k| hand_jids.contains(&joints[vi][k])).map(|k| weights[vi][k]).sum::<f32>() >= 0.45
+                }
+            }
+        };
+        let mut posed_nrm = vec![[0.0f32; 3]; hand_thick_spear_pos.len()];
+        let mut is_hand_tri_v = vec![false; hand_thick_spear_pos.len()];
+        for t in ir.geometry.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+            if is_hand_v(a) && is_hand_v(b) && is_hand_v(c) {
+                let fnrm = math3::cross(
+                    math3::sub(hand_thick_spear_pos[b], hand_thick_spear_pos[a]),
+                    math3::sub(hand_thick_spear_pos[c], hand_thick_spear_pos[a]),
+                );
+                for v in [a, b, c] {
+                    is_hand_tri_v[v] = true;
+                    posed_nrm[v] = math3::add(posed_nrm[v], fnrm);
+                }
+            }
+        }
+        let (mut prox_n, mut contact_n) = (0usize, 0usize);
+        let ax_u = math3::normalize(thick_spear_cyl.axis_dir);
+        for (v, &p) in hand_thick_spear_pos.iter().enumerate() {
+            if !is_hand_tri_v[v] {
+                continue;
+            }
+            let d = math3::sub(p, thick_spear_cyl.axis_origin);
+            let z = math3::dot(d, ax_u);
+            if z.abs() > thick_spear_cyl.half_len_m {
+                continue;
+            }
+            let rad_v = math3::sub(d, math3::scale(ax_u, z));
+            let r_dist = math3::length(rad_v);
+            if r_dist < 1e-5 {
+                continue;
+            }
+            let sd_mm = (r_dist - thick_spear_cyl.radius_m) * 1000.0;
+            let n_v = math3::normalize(posed_nrm[v]);
+            let inward = math3::scale(rad_v, -1.0 / r_dist);
+            if sd_mm <= 6.0 && math3::dot(n_v, inward) >= 0.25 {
+                prox_n += 1;
+                if (-1.5..=2.5).contains(&sd_mm) {
+                    contact_n += 1;
+                }
+            }
+        }
+        let local_contact_pct = if prox_n > 0 { 100.0 * contact_n as f32 / prox_n as f32 } else { 0.0 };
+        println!(
+            "  C6 Spear 35mm Local Wrap: prox_verts={} | contact_verts={} | local_contact={:.1}% | max_digit_gap={:.2}mm | pen={:.2}mm",
+            prox_n, contact_n, local_contact_pct, spear_35_max_digit_gap, hand_thick_spear.max_prop_penetration_mm
+        );
+        assert!(
+            local_contact_pct >= 55.0,
+            "C6 35mm spear local wrap contact {:.1}% < 55.0% ({}/{})",
+            local_contact_pct,
+            contact_n,
+            prox_n
+        );
+    }
 
     // Also verify V3-4 (`Viseme::O`, `LEFT WINK`, `AU4`) on the actual tall/tilted-eye
     // `SPEARMAN_RECIPE` (`eye.height=10.4mm, eye.tilt=3.5deg`) so custom eye geometry never leaks.
@@ -983,6 +1086,7 @@ fn superhuman_sight_zones_report_and_overlays() {
             ("spear_24mm", &hand_spear),
             ("hammer_28mm", &hand_hammer),
             ("sword_32mm", &hand_sword),
+            ("spear_35mm", &hand_thick_spear),
         ] {
             assert!(
                 rep.passed_anatomical_hand_gate,

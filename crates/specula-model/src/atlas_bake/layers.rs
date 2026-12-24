@@ -67,6 +67,7 @@ struct Mouth {
     w: f32,
     hu: f32,
     hl: f32,
+    y_corner: f32,
     z_corner: f32,
 }
 
@@ -317,23 +318,29 @@ impl BodyAnatomy {
             }
         }
 
-        // 2. Torso posterior (softer feminine contour on female, full athletic detail on male).
+        // 2. Torso posterior (softer feminine contour on female, organic athletic detail on male —
+        //    shallow dorsal furrow fading cleanly below C7 so zero black pit forms under overhead noon,
+        //    and broad scapular transition with zero horizontal mid-scapula crease!).
         let limb_k = if self.is_female { 0.55 } else { 1.0 };
         if back > 0.0 && q[1] >= self.hips[1] - 0.12 * torso_h && q[1] <= self.neck[1] + 0.06 * torso_h && q[0] <= sh_x * 1.35 {
             let y_u = (q[1] - self.hips[1]) / torso_h;
-            let spine_g = dmath::exp(-((q[0] / (0.017 * s)) * (q[0] / (0.017 * s)))) * ss(0.05, 0.16, y_u) * (1.0 - ss(0.88, 0.96, y_u));
-            h -= 0.0030 * s * limb_k * spine_g * back;
-            ao -= 0.12 * limb_k * spine_g * back;
+            let spine_g = dmath::exp(-((q[0] / (0.022 * s)) * (q[0] / (0.022 * s))))
+                * ss(0.06, 0.18, y_u)
+                * (1.0 - ss(0.76, 0.87, y_u));
+            h -= 0.0014 * s * limb_k * spine_g * back;
+            ao -= 0.045 * limb_k * spine_g * back;
             // Erector spinae twin columns flanking the spinal furrow.
-            let erector = dmath::exp(-(((q[0] - 0.036 * s) / (0.024 * s)) * ((q[0] - 0.036 * s) / (0.024 * s)))) * ss(0.08, 0.22, y_u) * (1.0 - ss(0.75, 0.88, y_u));
-            h += 0.0020 * s * limb_k * erector * back;
-            // Soft scapular pad & organic lower transition (no harsh horizontal stencil stripe).
+            let erector = dmath::exp(-(((q[0] - 0.038 * s) / (0.028 * s)) * ((q[0] - 0.038 * s) / (0.028 * s))))
+                * ss(0.08, 0.22, y_u)
+                * (1.0 - ss(0.72, 0.85, y_u));
+            h += 0.0013 * s * limb_k * erector * back;
+            // Broad soft scapular pad with gentle continuous lower blend (zero horizontal shelf).
             let scap_x = sh_x * 0.56;
-            let scap = dmath::exp(-(((q[0] - scap_x) / (0.052 * s)) * ((q[0] - scap_x) / (0.052 * s)) + ((y_u - 0.74) / 0.12) * ((y_u - 0.74) / 0.12)));
-            h += 0.0016 * s * limb_k * scap * back;
-            let scap_lo = dmath::exp(-(((q[0] - scap_x) / (0.048 * s)) * ((q[0] - scap_x) / (0.048 * s)) + ((y_u - 0.61) / 0.045) * ((y_u - 0.61) / 0.045)));
-            h -= 0.0007 * s * limb_k * scap_lo * back;
-            ao -= 0.025 * limb_k * scap_lo * back;
+            let scap = dmath::exp(-(((q[0] - scap_x) / (0.058 * s)) * ((q[0] - scap_x) / (0.058 * s)) + ((y_u - 0.74) / 0.15) * ((y_u - 0.74) / 0.15)));
+            h += 0.0011 * s * limb_k * scap * back;
+            let scap_lo = dmath::exp(-(((q[0] - scap_x) / (0.055 * s)) * ((q[0] - scap_x) / (0.055 * s)) + ((y_u - 0.61) / 0.075) * ((y_u - 0.61) / 0.075)));
+            h -= 0.00025 * s * limb_k * scap_lo * back;
+            ao -= 0.008 * limb_k * scap_lo * back;
         }
 
         // 3. Legs (Sheets 04 & 05: quadriceps sweep, patella, gastrocnemius twin calf heads, Achilles hollows).
@@ -449,12 +456,12 @@ impl Skin {
         }
         let mut cavity: Vec<(V3, f32, f32, bool)> = Vec::new();
         let mut cav = |c: Option<(V3, f32)>, depth: f32, under: bool| cavity.extend(c.map(|(p, r)| (p, r, depth, under)));
-        // Tight orbital/conchal/nostril cavities keep deep creases crisp while leaving thin
-        // translucent outer anatomy (eyelid margins, outer ear helix/lobule, nasal alae) open.
-        cav(at("head.eye_l.upper", 0.048), 0.32, false);
-        cav(at("head.eye_l.lower", 0.040), 0.20, false);
-        cav(off("head.eye_l.upper", [0.0, 0.058, -0.02], 0.072), 0.32, false);
-        cav(off("head.brow_l.peak", [0.0, -0.05, 0.0], 0.10), 0.20, true);
+        // Soft orbital/conchal/nostril cavities keep deep creases natural without creating sharp
+        // vertical baked-AO steps right beside the nasal bridge / medial canthus (`eye_in`).
+        cav(at("head.eye_l.upper", 0.072), 0.18, false);
+        cav(at("head.eye_l.lower", 0.065), 0.12, false);
+        cav(off("head.eye_l.upper", [0.0, 0.058, -0.02], 0.095), 0.18, false);
+        cav(off("head.brow_l.peak", [0.0, -0.05, 0.0], 0.12), 0.14, true);
         let nostril = pt("head.nose.ala_l").zip(pt("head.face.subnasale")).map(|(a, s)| ([a[0] * 0.55, 0.5 * (a[1] + s[1]), 0.5 * (a[2] + s[2])], 0.052 * h));
         cav(nostril, 0.64, true);
         let s_head = (h / 0.12).clamp(0.4, 2.5);
@@ -517,6 +524,7 @@ impl Skin {
                 w: corner.map_or(0.2 * h, |c| (c[0] - st[0]).abs()).max(0.004),
                 hu: pt("head.mouth.upper_mid").map_or(0.07 * h, |u| u[1] - st[1]).max(0.002),
                 hl: pt("head.mouth.lower_mid").map_or(0.08 * h, |l| st[1] - l[1]).max(0.002),
+                y_corner: corner.map_or(st[1], |c| c[1]),
                 z_corner: corner.map_or(st[2] - 0.09 * h, |c| c[2]),
             }
         });
@@ -746,24 +754,39 @@ impl Skin {
             open_floor = open_floor.max(0.86 * web);
         }
         // Detect recessed inner-lip mucosa strictly inside the shallow oral pocket behind the curved
-        // exterior lip plane (`m_open -> m_roll`), bounded posteriorly (`z_seam - 38 mm`) and by
-        // forward-facing normal (`n[2] > -0.35`) so the posterior neck/occiput is NEVER darkened!
+        // exterior lip plane (`m_open -> m_roll`), spanning all the way to the inner mouth corner
+        // (`m_roll[8]` at `ax = 0.98 * m.w`, `z = z_seam - 2.8 mm` & `m_roll[9]` at `-1.8 mm`,
+        // regardless of sideways/inward corner normal!) while `front_bound` (`z_seam - 28 mm`)
+        // excludes the posterior neck/occiput by >60 mm and exterior rest lips (`z = z_seam`) stay clean!
         let (lip, crease, roll) = self.lips(q);
         let inner_oral = self.mouth.as_ref().map_or(0.0f32, |m| {
             let ax = (q[0] - m.st[0]).abs();
             let tx = (ax / m.w).clamp(0.0, 1.0);
+            let y_seam = m.st[1] + (m.y_corner - m.st[1]) * tx * tx;
             let z_seam = m.st[2] + (m.z_corner - m.st[2]) * tx * tx;
-            let in_x = 1.0 - ss(m.w * 0.78, m.w * 0.96, ax);
-            let in_y = 1.0 - ss(0.008, 0.015, (q[1] - m.st[1]).abs());
-            let back_z = ss(z_seam - 0.0032, z_seam - 0.0068, q[2]);
-            let front_bound = ss(z_seam - 0.038, z_seam - 0.020, q[2]);
-            let facing_fwd = ss(-0.35, 0.05, n[2]);
-            in_x * in_y * back_z * front_bound * facing_fwd
+            let in_x = 1.0 - ss(m.w * 0.99, m.w * 1.08, ax);
+            let in_y = 1.0 - ss(0.008, 0.015, (q[1] - y_seam).abs());
+            let z_off = 0.0024 - 0.0020 * ss(0.55, 0.88, tx);
+            let back_z = ss(z_seam - z_off, z_seam - (z_off + 0.0011), q[2]);
+            let front_bound = ss(z_seam - 0.028, z_seam - 0.016, q[2]);
+            // Recessed modiolus corner crevice (`m_open[8]` -> `m_roll[7..9]`): centered on
+            // `y_seam` (true `head.mouth.corner_l` Y, ~4.5 mm below stomion!) so the stretched
+            // inner mouth-corner triangle bakes dark matte mucosa in wide shouts while exterior
+            // cheek/lip skin (`ax > 1.055 * m.w` or `z > z_seam + 1.2 mm`) stays 100% clean.
+            let corner_pocket = ss(0.84, 0.94, tx)
+                * (1.0 - ss(m.w * 1.01, m.w * 1.055, ax))
+                * (1.0 - ss(0.0022, 0.0052, (q[1] - y_seam).abs()))
+                * ss(z_seam + 0.0012, z_seam - 0.0002, q[2])
+                * front_bound;
+            (in_x * in_y * back_z * front_bound).max(corner_pocket)
         });
-        // Reduce extreme mesh-concavity AO on the exterior closed lip seam & digit UV strip so
-        // resting neutral lips stay cleanly sealed (`rest_lip_cavity_leak_px == 0`) and nail-plate
-        // UV overlap never paints a dark border rectangle across the finger shafts.
-        let cav_keep = (1.0 - 0.74 * lip * (1.0 - inner_oral)) * (1.0 - 0.85 * digit_w);
+        // Reduce extreme mesh-concavity AO on the exterior closed lip seam, digit UV strip, AND
+        // medial nasal-orbital border (`eye_in`) so resting neutral lips stay cleanly sealed,
+        // nail-plate UV overlap never paints dark borders, and the nose bridge has zero AO stripe.
+        let nasal_damp = if self.anime { 0.0 } else { self.face_micro.nasal_bridge_cav_damp(q) };
+        let cav_keep = (1.0 - 0.74 * lip * (1.0 - inner_oral))
+            * (1.0 - 0.85 * digit_w)
+            * (1.0 - 1.00 * nasal_damp);
         ao -= (t.cav * 1.5).clamp(0.0, 0.45) * cav_keep;
         if digit_w > 0.0 && !self.anime {
             // Subtle anatomical dorsal knuckle flexion creases + fine hand skin grain evaluated in
@@ -891,7 +914,10 @@ impl Skin {
         // Smooth C1-feathered vermilion roughness blend eliminates any sharp oval glossy lip border
         // while keeping central vermilion moist (`0.28..0.34`, `66..=90` u8).
         let lip_r_blend = lip * lip * (3.0 - 2.0 * lip);
-        rough += (lip_r - rough) * (0.35 * lip + 0.65 * lip_r_blend);
+        rough += (lip_r - rough) * (0.35 * lip + 0.65 * lip_r_blend) * (1.0 - inner_oral);
+        if inner_oral > 0.01 {
+            rough += (0.58 - rough) * inner_oral;
+        }
         if digit_w > 0.0 {
             let uv_r = fbm3(self.seed ^ 0x62a, [t.uv[0] * 85.0, t.uv[1] * 85.0, 1.1], 2);
             let tip_gloss = ss(0.84, 1.0, digit_t);
@@ -915,7 +941,7 @@ impl Skin {
             // grids or corduroy striping on forehead/cheeks; crisp photographic pore shimmer >= 0.018).
             let fine = (0.00105 * self.pore_scale * (1.20 - 0.30 * face)).max(1.85 * fp);
             let (f1, _, _) = worley3(self.seed ^ 0x9e, math3::scale(p_pore, 1.0 / fine));
-            let pore_boost = 0.55 + 0.45 * face + 0.30 * tz;
+            let pore_boost = 0.55 + 0.45 * face + 0.15 * tz;
             height -= 0.000125 * (1.0 - ss(0.0, 0.42, f1)) * pore_boost * (1.0 - lip);
             let grain = (0.0021 * self.pore_scale).max(2.05 * fp);
             let (g1, _, _) = worley3(self.seed ^ 0x6c, math3::scale(p_pore, 1.0 / grain));
@@ -980,24 +1006,25 @@ pub(super) fn creature(t: &Texel, coat: CoatKind, seed: u64) -> Shaded {
 pub(super) fn eye(uv: (f32, f32), iris: Rgba, sclera: Rgba, iris_v: f32, seed: u64) -> (Shaded, [f32; 3]) {
     let (u, v) = uv;
     if v >= 0.935 {
-        // Subtle moist lower-lid tear meniscus blended warmly into conjunctival waterline pink
-        // (no pale grey-blue tape!) while preserving crisp catchlight sparkle (`tear_line_spec_luma`).
+        // Glossy moist pink-flesh lower-lid tear meniscus bridging eyeball to waterline
+        // (`rough = 0.10` for crisp catchlight sparkle `tear_line_spec_luma >= 110`, warm
+        // conjunctival pink-flesh `[0.76, 0.56, 0.53]` with zero chalky grey-white tape!).
         let ripple = 0.010 * dmath::sin(u * TAU * 7.0);
-        let waterline_pink = [0.85f32, 0.62, 0.58];
+        let waterline_pink = [0.76f32, 0.56, 0.53];
         let warm_sc = [
-            (sclera[0] * 0.92).clamp(0.0, 1.0),
-            (sclera[1] * 0.84).clamp(0.0, 1.0),
-            (sclera[2] * 0.78).clamp(0.0, 1.0),
+            (sclera[0] * 0.88).clamp(0.0, 1.0),
+            (sclera[1] * 0.72).clamp(0.0, 1.0),
+            (sclera[2] * 0.66).clamp(0.0, 1.0),
         ];
         let a = [
-            (warm_sc[0] * 0.52 + waterline_pink[0] * 0.48).clamp(0.0, 1.0),
-            (warm_sc[1] * 0.52 + waterline_pink[1] * 0.48).clamp(0.0, 1.0),
-            (warm_sc[2] * 0.52 + waterline_pink[2] * 0.48).clamp(0.0, 1.0),
+            (warm_sc[0] * 0.25 + waterline_pink[0] * 0.75).clamp(0.0, 1.0),
+            (warm_sc[1] * 0.25 + waterline_pink[1] * 0.75).clamp(0.0, 1.0),
+            (warm_sc[2] * 0.25 + waterline_pink[2] * 0.75).clamp(0.0, 1.0),
             1.0,
         ];
         return (
-            Shaded { albedo: a, height: 0.0, ao: 0.82, rough: 0.24 },
-            math3::normalize([ripple, 0.14, 0.99]),
+            Shaded { albedo: a, height: 0.0, ao: 0.86, rough: 0.22 },
+            math3::normalize([ripple, 0.22, 0.97]),
         );
     }
     if v >= 0.845 {

@@ -222,6 +222,7 @@ impl Engine {
         // Before the empty queue's return: a job the last pass dropped with its render on the
         // GPU may have been the only one queued (review 2, M1).
         self.land_orphans();
+        self.poll_dead_step_flight();
         if self.steps.queue.is_empty() {
             self.steps.credit_ms = MAX_CREDIT_MS;
             return false;
@@ -343,6 +344,10 @@ impl Engine {
             let _ = self.gpu.settle_offscreen(true);
             self.land_orphans();
         }
+        if self.captures.step_flight.as_ref().is_some_and(crate::capture::flight::StepFlight::is_dead) {
+            let _ = self.gpu.settle_offscreen(true);
+            self.poll_dead_step_flight();
+        }
     }
 
     /// A render target whose job ended with its render on the GPU: back to the engine's target
@@ -399,6 +404,7 @@ impl Engine {
     pub(crate) fn steps_pass(&mut self) -> bool {
         self.steps.credit_ms = MAX_CREDIT_MS;
         self.land_orphans();
+        self.poll_dead_step_flight();
         self.run_steps(false)
     }
 

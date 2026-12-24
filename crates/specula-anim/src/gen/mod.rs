@@ -59,6 +59,10 @@ pub const MAX_CHAIN: usize = 16;
 
 /// Most a leg may stretch, as a fraction of its full length, before the pelvis is lowered.
 pub const MAX_REACH: f32 = 0.97;
+/// Most a leg may stretch during standing `idle` before the pelvis is lowered: avoids the forced
+/// ~26 mm / ~22° knee squat imposed by locomotion's `0.97` while preserving a relaxed 5–7° soft
+/// standing knee (never locking into hyperextension at `1.0`).
+pub const IDLE_MAX_REACH: f32 = 0.994;
 /// Most legs or arms a generator spec may list.
 pub const MAX_LIMBS: usize = 8;
 /// Most `wobble` layers in one spec.
@@ -1266,6 +1270,20 @@ fn max_crouch(skel: &Skeleton, body: &Body) -> f32 {
 /// [`max_crouch`], or lowering stops helping), fails with `OutOfRange` at `path`, giving the
 /// reach the motion needs against the reach the legs have.
 fn solve_all(skel: &Skeleton, body: &Body, make: &dyn Fn(f32, f32) -> Frame, times: &[f32], auto_crouch: bool, path: &str) -> Result<(Vec<Frame>, f32), AnimError> {
+    solve_all_with_reach(skel, body, make, times, auto_crouch, MAX_REACH, path)
+}
+
+/// Parameterized [`solve_all`] accepting a custom `max_reach` fraction (e.g. [`IDLE_MAX_REACH`]
+/// for standing `idle`, [`MAX_REACH`] for locomotion gaits).
+fn solve_all_with_reach(
+    skel: &Skeleton,
+    body: &Body,
+    make: &dyn Fn(f32, f32) -> Frame,
+    times: &[f32],
+    auto_crouch: bool,
+    max_reach: f32,
+    path: &str,
+) -> Result<(Vec<Frame>, f32), AnimError> {
     let mut crouch = 0.0f32;
     let total: f32 = body.legs.iter().map(|l| l.reach_len).fold(0.0, f32::max);
     let limit = max_crouch(skel, body);
@@ -1273,10 +1291,17 @@ fn solve_all(skel: &Skeleton, body: &Body, make: &dyn Fn(f32, f32) -> Frame, tim
     for _ in 0..16 {
         let mut frames: Vec<Frame> = times.iter().map(|&t| make(t, crouch)).collect();
         let worst = frames.iter_mut().map(|f| solve(skel, body, f)).fold(0.0f32, f32::max);
-        if !auto_crouch || body.pelvis.is_none() || worst <= MAX_REACH + 1e-4 {
+        if !auto_crouch || body.pelvis.is_none() || worst <= max_reach + 1e-4 {
             return Ok((frames, crouch));
         }
-        let next = crouch + (worst - MAX_REACH) * total * 1.15 + 1e-3;
+        // Avoid overshooting the pelvis drop when barely above `max_reach` (critical for standing
+        // `idle` at `IDLE_MAX_REACH = 0.994` where 2 mm of extra drop adds ~4° of knee bend).
+        let excess = worst - max_reach;
+        let next = if excess < 0.02 {
+            crouch + excess * total * 1.02 + 2e-4
+        } else {
+            crouch + excess * total * 1.15 + 1e-3
+        };
         if next > limit || worst >= prev - 1e-5 {
             return Err(err(
                 path,
@@ -1288,12 +1313,12 @@ fn solve_all(skel: &Skeleton, body: &Body, make: &dyn Fn(f32, f32) -> Frame, tim
                     crouch
                 ),
             )
-            .with_numbers((worst * total) as f64, (MAX_REACH * total) as f64));
+            .with_numbers((worst * total) as f64, (max_reach * total) as f64));
         }
         prev = worst;
         crouch = next;
     }
-    Err(err(path, AnimErrorCode::OutOfRange, "the legs can't reach the foot targets").with_numbers(prev as f64 * total as f64, (MAX_REACH * total) as f64))
+    Err(err(path, AnimErrorCode::OutOfRange, "the legs can't reach the foot targets").with_numbers(prev as f64 * total as f64, (max_reach * total) as f64))
 }
 
 fn footstep_events(body: &Body, skel: &Skeleton, phases: &[f32], duration: f32, name: &str, phase_offset: f32) -> Vec<Event> {

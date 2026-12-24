@@ -236,7 +236,7 @@ fn sampled_poses_are_bit_identical_pinned() {
     assert_eq!(format!("{:016x}", h.finish()), PINNED, "Sepulcra creature motion changed");
 }
 
-const PINNED: &str = "80f31428d61d6110";
+const PINNED: &str = "f1d1f1ddda1b45f8";
 
 /// The generation budget fits Sepulcra comfortably (each set uses well under a quarter of it).
 #[test]

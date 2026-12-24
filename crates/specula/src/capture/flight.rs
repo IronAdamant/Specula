@@ -109,6 +109,73 @@ pub(crate) struct Flight {
     taken: Taken,
 }
 
+/// Transient per-render lighting and environment override for offscreen captures (e.g. Sight v6
+/// multi-angle lighting sweeps). Applied to [`specula_gpu::FrameDesc`] after LUT setup and before
+/// `sight::form_frame` / `light_tools::strip`, without mutating `World` or `World::env()`.
+///
+/// Convention: `sun_direction` is a world-space vector pointing **towards** the sun
+/// (`dot(normal, sun_direction) > 0` for a lit face, matching `specula_gpu::Environment` and
+/// `frame.spesh`). Non-finite or near-zero vectors are ignored.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EnvOverride {
+    /// World direction **towards** the sun (normalized safely on apply; zero/NaN ignored).
+    pub sun_direction: Option<[f32; 3]>,
+    /// sRGB sun colour (`Environment::sun_color`, finite and non-negative).
+    pub sun_color: Option<[f32; 3]>,
+    /// Sun light intensity (`Environment::sun_intensity`, finite and non-negative).
+    pub sun_intensity: Option<f32>,
+    /// Ambient light intensity (`Environment::ambient_intensity`, finite and non-negative).
+    pub ambient_intensity: Option<f32>,
+    /// Override directional sun shadows (`Environment::shadow.enabled`).
+    pub force_shadows: Option<bool>,
+    /// Drop scene point lights for this render (`frame.lights = &[]`, `ViewInFlight.lights = 0`).
+    pub drop_point_lights: bool,
+    /// Clear baked GI for this render (`frame.gi = Default::default()`).
+    pub drop_gi: bool,
+}
+
+/// Applies a transient [`EnvOverride`] to `frame` without mutating `World::env()`.
+///
+/// Must be called after `luts.apply` and **before** `sight::form_frame` and `light_tools::strip`,
+/// so unlit `FormView`s never re-enable shadows while PBR and lit AOVs honour the override.
+pub(crate) fn apply_env_override_to_frame(env_ov: &EnvOverride, frame: &mut specula_gpu::FrameDesc<'_>) {
+    if let Some(d) = env_ov.sun_direction {
+        if d.iter().all(|c| c.is_finite()) {
+            let len_sq = f64::from(d[0]) * f64::from(d[0])
+                + f64::from(d[1]) * f64::from(d[1])
+                + f64::from(d[2]) * f64::from(d[2]);
+            if len_sq > 1e-12 && len_sq.is_finite() {
+                let inv = (1.0 / len_sq.sqrt()) as f32;
+                frame.environment.sun_direction = [d[0] * inv, d[1] * inv, d[2] * inv];
+            }
+        }
+    }
+    if let Some(c) = env_ov.sun_color {
+        if c.iter().all(|v| v.is_finite() && *v >= 0.0) {
+            frame.environment.sun_color = c;
+        }
+    }
+    if let Some(i) = env_ov.sun_intensity {
+        if i.is_finite() && i >= 0.0 {
+            frame.environment.sun_intensity = i;
+        }
+    }
+    if let Some(a) = env_ov.ambient_intensity {
+        if a.is_finite() && a >= 0.0 {
+            frame.environment.ambient_intensity = a;
+        }
+    }
+    if let Some(sh) = env_ov.force_shadows {
+        frame.environment.shadow.enabled = sh;
+    }
+    if env_ov.drop_point_lights {
+        frame.lights = &[];
+    }
+    if env_ov.drop_gi {
+        frame.gi = Default::default();
+    }
+}
+
 /// Captures waiting for their turn on the GPU, oldest first: new calls, and orbits between views.
 #[derive(Default)]
 pub struct CaptureQueue {
@@ -126,6 +193,9 @@ pub struct CaptureQueue {
     /// The light the view being submitted is drawn without (`perf_light`, `sight_clarify`): set for
     /// that one render, as the form view is.
     pub(crate) light: Option<crate::light_tools::Without>,
+    /// Transient lighting/environment override scoped to a single offscreen submission (never
+    /// mutates `World::env()`). Always swapped and restored via `std::mem::replace`.
+    pub(crate) env_override: Option<EnvOverride>,
     /// When true, the offscreen render records GPU timings only without pixel readback (`perf_light`).
     pub(crate) timings_only: bool,
     /// Optional off-axis sub-frustum `view_proj` override for cropped ROI passes (`sight_clarify`).
@@ -193,6 +263,11 @@ pub(crate) struct IdsDepthRendered {
     pub(crate) provenances: Vec<crate::sight_probe::DrawProvenance>,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    /// Ground-truth model draw statistics (`histogram: [u32; 4]` for LOD 0/1/2/3+, `triangles`,
+    /// `not_resident`, `coarser`) captured by `build_draws` for this pass.
+    pub(crate) lod_stats: crate::models::LodStats,
+    /// Number of in-view models still waiting for streaming residency at submit time.
+    pub(crate) streaming_waiting: usize,
 }
 
 /// A step job's landed IDs+depth(+optional color) pass, in the slot the job owns.
@@ -210,6 +285,8 @@ pub(crate) enum StepFlight {
         provenances: Vec<crate::sight_probe::DrawProvenance>,
         width: u32,
         height: u32,
+        lod_stats: crate::models::LodStats,
+        streaming_waiting: usize,
     },
 }
 
@@ -220,6 +297,14 @@ impl StepFlight {
 
     pub(crate) fn is_ids_depth_slot(&self, slot: &std::rc::Rc<IdsDepthTile>) -> bool {
         matches!(self, StepFlight::IdsDepth { slot: s, .. } if std::ptr::eq(s.as_ptr(), std::rc::Rc::as_ptr(slot)))
+    }
+
+    /// True once the owning `StepJob` has dropped its slot (`Rc`), leaving this flight orphaned.
+    pub(crate) fn is_dead(&self) -> bool {
+        match self {
+            StepFlight::View(s, _) => s.strong_count() == 0,
+            StepFlight::IdsDepth { slot: s, .. } => s.strong_count() == 0,
+        }
     }
 }
 
@@ -270,6 +355,40 @@ impl CaptureQueue {
 }
 
 impl Engine {
+    /// Polls a dead [`StepFlight`] (whose owning `StepJob` already ended and dropped its slot)
+    /// without blocking the engine thread, clearing it once its GPU fence has settled without
+    /// reading back unused pixels or IDs.
+    pub(crate) fn poll_dead_step_flight(&mut self) {
+        if !self.captures.step_flight.as_ref().is_some_and(StepFlight::is_dead) {
+            return;
+        }
+        if self.captures.flight.is_some() {
+            // Defensive: a regular capture owns the active fence, so the stale slot has no GPU work.
+            self.captures.step_flight = None;
+            return;
+        }
+        match self.gpu.settle_offscreen_within(Some(Duration::ZERO)) {
+            Ok(false) => {}
+            Ok(true) => {
+                self.captures.step_flight = None;
+            }
+            Err(e) => {
+                specula_core::trace_event!(&crate::trace_sink::SIGHT, Warn, "sight.dead_step_flight_failed", error = e.to_string());
+                self.captures.step_flight = None;
+            }
+        }
+    }
+
+    /// True when the single shared offscreen GPU slot is idle (no active `sight_*` capture flight,
+    /// no live or unsettled `StepFlight`, and no pending offscreen GPU fence). Polls any orphaned
+    /// dead `StepFlight` first without blocking.
+    pub(crate) fn offscreen_slot_free(&mut self) -> bool {
+        self.poll_dead_step_flight();
+        self.captures.flight.is_none()
+            && self.captures.step_flight.is_none()
+            && !self.gpu.offscreen_pending()
+    }
+
     /// A capture job whose models are ready: started now when the GPU is free and nothing waits
     /// before it, else queued (in order).
     pub(super) fn capture_job(&mut self, job: Job, session: &SessionInfo, wait: CaptureWait, reply: crate::jobs::Reply, call: u64, deadline: Instant) {
@@ -277,7 +396,13 @@ impl Engine {
         // own on the next pass, not part of the call that worked out its views: each stays
         // within the render budget (20,000 entities at 2048 x 2048 took 35-55 ms together).
         let light = self.world.len() <= INLINE_START_ENTITIES;
-        if light && !self.captures.busy() && self.subject_cache.ready(&self.world, self.world_generation) {
+        self.poll_dead_step_flight();
+        if light
+            && !self.captures.busy()
+            && self.captures.step_flight.is_none()
+            && !self.gpu.offscreen_pending()
+            && self.subject_cache.ready(&self.world, self.world_generation)
+        {
             self.start_capture(job, session, wait, reply, call, specula_core::trace::Ctx::current(), deadline);
             return;
         }
@@ -381,6 +506,25 @@ impl Engine {
             return;
         };
         let (camera, w, h) = (view.camera, view.width, view.height);
+        self.poll_dead_step_flight();
+        if (self.gpu.offscreen_pending() || self.captures.step_flight.is_some())
+            && self.captures.flight.is_none()
+            && self.captures.studio_waits < TURN_PASSES
+        {
+            // Another offscreen render (a GPU step job or the asset studio) is on the GPU: defer
+            // this view to a later pass rather than stalling here, up to `TURN_PASSES` passes so
+            // neither starves.
+            self.captures.studio_waits += 1;
+            self.captures.end_pass = true;
+            self.captures.waiting.push_front(Waiting::Next(Box::new(p)));
+            return;
+        }
+        self.captures.studio_waits = 0;
+        if self.captures.step_flight.is_some() {
+            // Land any live or dead step job render before proceeding so `captures.flight` and
+            // `captures.step_flight` can never both own the offscreen fence simultaneously.
+            self.land_capture_flight();
+        }
         if !self.targets.iter().any(|(size, _)| *size == (w, h)) {
             // A new size's target and readback buffer are made in a pass of their own (allocating
             // a 2048 x 2048 one took over 10 ms on the iGPU); the view goes next.
@@ -397,17 +541,6 @@ impl Engine {
             self.captures.waiting.push_front(Waiting::Next(Box::new(p)));
             return;
         }
-        if self.gpu.offscreen_pending() && self.captures.flight.is_none() && self.captures.step_flight.is_none() && self.captures.studio_waits < TURN_PASSES {
-            // The asset studio's render is on the GPU (its pump lands it without waiting): this
-            // view goes on a later pass rather than waiting for it here, a few passes at most. A
-            // step job's tile (`timeline_preview`) is landed by the render path itself, so a capture
-            // never waits for one.
-            self.captures.studio_waits += 1;
-            self.captures.end_pass = true;
-            self.captures.waiting.push_front(Waiting::Next(Box::new(p)));
-            return;
-        }
-        self.captures.studio_waits = 0;
         if self.captures.cold == Some((w, h)) {
             // The new size's render graph images (depth, post chain, SSAO, ID buffers), a slice a
             // pass, predicted from the world's environment and the latest frame's content; the
@@ -562,6 +695,7 @@ impl Engine {
     pub(crate) fn pump_captures(&mut self) {
         // Flash feeds that ran on workers since (the latest report, failures as events).
         self.flash.absorb();
+        self.poll_dead_step_flight();
         let (share, most) = if self.windowed { (WINDOW_PASS, WINDOW_WAIT) } else { (HEADLESS_PASS, HEADLESS_WAIT) };
         let end = Instant::now() + share;
         self.captures.last_pass = PassEnd::Idle;
@@ -729,6 +863,11 @@ impl Engine {
         // A step job's view or IDs+depth render too (it shares the targets and the ID buffers).
         if let Some(sf) = self.captures.step_flight.take() {
             let settled = self.gpu.settle_offscreen(true).map_err(|e| gpu_failure("render", &e, self.windowed));
+            if sf.is_dead() {
+                // Its job already ended and dropped its slot; settling freed the fence and target,
+                // so skip unused readbacks and flash feeds.
+                return;
+            }
             match sf {
                 StepFlight::View(slot, v) => {
                     let landed = settled.and_then(|_| self.render_view_land(*v));
@@ -738,12 +877,12 @@ impl Engine {
                         *slot.borrow_mut() = Some(landed);
                     }
                 }
-                StepFlight::IdsDepth { slot, target, roi, sparse, copy_color, provenances, width, height } => {
+                StepFlight::IdsDepth { slot, target, roi, sparse, copy_color, provenances, width, height, lod_stats, streaming_waiting } => {
                     let landed = settled.and_then(|_| {
                         let (ids, depth, color) = self.gpu
                             .land_ids_depth(target, roi, sparse.as_deref(), copy_color)
                             .map_err(|e| gpu_failure("land_ids_depth", &e, self.windowed))?;
-                        Ok(IdsDepthRendered { ids, depth, color, provenances, width, height })
+                        Ok(IdsDepthRendered { ids, depth, color, provenances, width, height, lod_stats, streaming_waiting })
                     });
                     if let Some(slot) = slot.upgrade() {
                         *slot.borrow_mut() = Some(landed);
@@ -1713,5 +1852,155 @@ mod tests {
         let text = format!("{:?}", out[0].content);
         assert!(!text.contains("effect instance"), "{text}");
         assert!(e.vfx.capture.instances == 1 && e.vfx.capture.not_drawn == 0, "{}", e.vfx.capture.to_json());
+    }
+
+    /// `apply_env_override_to_frame` normalizes `sun_direction` (pointing towards the sun),
+    /// guards degenerate/NaN values, drops point lights and GI when asked, and honours ordering
+    /// before `sight::form_frame` (unlit form views still disable shadows; lit AOVs keep them).
+    #[test]
+    fn env_override_normalizes_and_respects_form_frame_order() {
+        let lights = [specula_gpu::PointLight { position: [1.0, 2.0, 3.0], color: [1.0, 1.0, 1.0], intensity: 4.0, range: 10.0 }];
+        let probes = [[0u32; 12]; 8];
+        let gi_vol = [specula_gpu::GiVolume {
+            origin: [0.0; 3],
+            spacing: 1.0,
+            dims: [2, 2, 2],
+            intensity: 1.0,
+            probes: &probes,
+        }];
+        let mut frame = specula_gpu::FrameDesc {
+            lights: &lights,
+            gi: specula_gpu::GiFrame { volumes: &gi_vol, ..Default::default() },
+            ..Default::default()
+        };
+        let orig_sun = frame.environment.sun_direction;
+
+        // Zero and NaN vectors / negative intensities are safely ignored.
+        let bad = EnvOverride {
+            sun_direction: Some([0.0, 0.0, 0.0]),
+            sun_color: Some([f32::NAN, 1.0, 1.0]),
+            sun_intensity: Some(-2.0),
+            ambient_intensity: Some(f32::INFINITY),
+            force_shadows: None,
+            drop_point_lights: false,
+            drop_gi: false,
+        };
+        apply_env_override_to_frame(&bad, &mut frame);
+        assert_eq!(frame.environment.sun_direction, orig_sun);
+        assert_eq!(frame.lights.len(), 1);
+        assert_eq!(frame.gi.volumes.len(), 1);
+
+        // Valid overrides normalize sun_direction towards the sun and drop point lights / GI.
+        let ov = EnvOverride {
+            sun_direction: Some([0.0, 3.0, 4.0]),
+            sun_color: Some([1.0, 0.9, 0.8]),
+            sun_intensity: Some(2.5),
+            ambient_intensity: Some(0.15),
+            force_shadows: Some(true),
+            drop_point_lights: true,
+            drop_gi: true,
+        };
+        apply_env_override_to_frame(&ov, &mut frame);
+        assert!((frame.environment.sun_direction[0]).abs() < 1e-6);
+        assert!((frame.environment.sun_direction[1] - 0.6).abs() < 1e-6);
+        assert!((frame.environment.sun_direction[2] - 0.8).abs() < 1e-6);
+        assert_eq!(frame.environment.sun_color, [1.0, 0.9, 0.8]);
+        assert_eq!(frame.environment.sun_intensity, 2.5);
+        assert_eq!(frame.environment.ambient_intensity, 0.15);
+        assert!(frame.environment.shadow.enabled);
+        assert!(frame.lights.is_empty());
+        assert!(frame.gi.volumes.is_empty());
+
+        // Ordering check: unlit Clay clears shadows even after force_shadows=true;
+        // lit AOV DiffuseSss preserves the overridden sun_direction and shadow flag.
+        let mut clay_frame = frame;
+        sight::form_frame(&mut clay_frame, specula_gpu::FormView::Clay, 0.05);
+        assert!(!clay_frame.environment.shadow.enabled);
+
+        let mut lit_aov_frame = frame;
+        sight::form_frame(&mut lit_aov_frame, specula_gpu::FormView::DiffuseSss, 0.05);
+        assert!(lit_aov_frame.environment.shadow.enabled);
+        assert!((lit_aov_frame.environment.sun_direction[1] - 0.6).abs() < 1e-6);
+        assert!((lit_aov_frame.environment.sun_direction[2] - 0.8).abs() < 1e-6);
+    }
+
+    /// A cancelled/dropped `StepJob` leaves a dead `StepFlight` whose `Weak` slot has
+    /// `strong_count() == 0`. `poll_dead_step_flight` / `steps_pass` clears it non-blockingly so
+    /// `offscreen_slot_free` recovers without deadlock; concurrent `sight_frame` queues cleanly
+    /// while a `StepFlight` is active; `IdsDepthRendered` carries `lod_stats` and
+    /// `streaming_waiting`; and `render_view_submit_with_env` restores `env_override` without
+    /// mutating `World::env()`.
+    #[test]
+    fn dead_step_flight_cleans_up_without_deadlock_and_env_override_restores() {
+        let Some(mut e) = engine("step_slot_v6") else { return };
+        let cam = crate::sight::Camera::new(specula_core::math::Vec3::new(2.0, 2.0, 8.0), specula_core::math::Vec3::new(2.0, 0.0, 2.0), 45.0);
+
+        // 1. Live `IdsDepth` flight: carries `lod_stats` and `streaming_waiting` when landed.
+        let live_slot: std::rc::Rc<IdsDepthTile> = std::rc::Rc::default();
+        e.render_ids_depth_submit(cam, 96, 96, false, None, 0.0, None, None, [0, 0, 96, 96], None, true, std::rc::Rc::downgrade(&live_slot)).expect("submit ids_depth");
+        assert!(e.captures.step_flight.as_ref().is_some_and(|sf| !sf.is_dead()));
+        assert!(!e.offscreen_slot_free(), "live StepFlight holds the offscreen slot");
+        // A concurrent `sight_frame` queues instead of stalling inline.
+        let frame_rx = ask(&mut e, "sight_frame", r#"{"width": 96, "height": 96, "eye": [2, 2, 8], "target": [2, 0, 2]}"#, 1, soon());
+        assert!(e.captures.flight.is_none() && e.captures.counts().1 == 1, "sight_frame queued behind live StepFlight");
+        // Land the live flight cleanly and inspect `IdsDepthRendered`.
+        e.land_capture_flight();
+        let landed = live_slot.borrow_mut().take().expect("landed into slot").expect("ok");
+        assert_eq!((landed.width, landed.height), (96, 96));
+        assert_eq!(landed.ids.len(), 96 * 96);
+        assert_eq!(landed.streaming_waiting, 0);
+        assert_eq!(landed.lod_stats.missing, 0);
+        // Let the queued `sight_frame` complete cleanly.
+        let (_, out) = run(&mut e, &[&frame_rx], |_| {});
+        assert!(!out[0].is_error, "{:?}", out[0].content);
+        assert!(e.offscreen_slot_free());
+
+        // 2. Dead `StepFlight` cleanup: drop the owning `Rc` immediately (as `on_end` does) and
+        // confirm non-blocking polling frees `offscreen_slot_free()` with zero deadlock.
+        {
+            let doomed_slot: std::rc::Rc<IdsDepthTile> = std::rc::Rc::default();
+            e.render_ids_depth_submit(cam, 96, 96, false, None, 0.0, None, None, [0, 0, 96, 96], None, false, std::rc::Rc::downgrade(&doomed_slot)).expect("submit doomed ids_depth");
+            assert!(e.captures.step_flight.as_ref().is_some_and(|sf| !sf.is_dead()));
+        }
+        assert!(e.captures.step_flight.as_ref().is_some_and(StepFlight::is_dead), "dropped Rc marks StepFlight dead");
+        let start = Instant::now();
+        while !e.offscreen_slot_free() {
+            e.steps_pass();
+            assert!(start.elapsed() < Duration::from_secs(60), "dead StepFlight deadlocked offscreen_slot_free");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(e.captures.step_flight.is_none(), "dead StepFlight cleared");
+
+        // 3. `render_view_submit_with_env` applies `drop_point_lights` to `ViewInFlight.lights`,
+        // restores `env_override`, and never mutates `World::env()`.
+        let mut lamp = crate::world::SpawnSpec::new(crate::world::Shape::Cube);
+        lamp.name = Some("lamp".into());
+        lamp.light = Some(crate::world::LightSpec { color: Some([1.0, 0.9, 0.7]), intensity: 5.0, range: 12.0, offset: Vec3::ZERO });
+        e.world.commit(&mut e.swarm, 0, Writer::new("t", Some("t")), journal::Kind::Spawn, crate::write_policy::Rule::World, |wd| wd.spawn(lamp, "t").map(|x| x.id)).unwrap();
+        let env_before = e.world.env().light;
+        let rev_before = e.world.revision();
+        let none = ov::Spec::default();
+        let opts = ViewOpts { include_ui: false, lod: None, time_s: 0.0, overlays: &none, caption: None, ids: false, hud: false, fill: None };
+        let env_ov = EnvOverride {
+            sun_direction: Some([0.0, 1.0, 1.0]),
+            sun_intensity: Some(1.8),
+            ambient_intensity: Some(0.05),
+            force_shadows: Some(true),
+            drop_point_lights: true,
+            drop_gi: true,
+            ..Default::default()
+        };
+        let sub = e.render_view_submit_with_env(cam, 96, 96, &opts, Some(env_ov)).expect("submit with env_override");
+        assert!(e.captures.env_override.is_none(), "env_override restored after submit");
+        assert_eq!(e.world.env().light, env_before, "World::env() untouched");
+        assert_eq!(e.world.revision(), rev_before, "World revision untouched");
+        let rendered = match sub {
+            Submitted::Done(r) => *r,
+            Submitted::Flying(v) => {
+                e.gpu.settle_offscreen(true).expect("settle");
+                e.render_view_land(*v).expect("land")
+            }
+        };
+        assert_eq!(rendered.lights, 0, "drop_point_lights reflected in Rendered::lights");
     }
 }

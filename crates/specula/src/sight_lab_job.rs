@@ -69,9 +69,9 @@ enum JobMode {
     },
     StreamOpen {
         name: String, owner_key: String, opened_by: String, caller_auth: Authority,
-        by_authority: WriterAuthority, camera_ref: Option<String>, channels: Vec<String>,
-        pbr: Vec<u8>, ids: Vec<u32>, depth: Vec<f32>, provs: Vec<DrawProvenance>,
-        aovs: BTreeMap<String, Arc<Vec<u8>>>,
+        by_authority: WriterAuthority, share_with: Option<Vec<String>>, camera_ref: Option<String>,
+        channels: Vec<String>, pbr: Vec<u8>, ids: Vec<u32>, depth: Vec<f32>,
+        provs: Vec<DrawProvenance>, aovs: BTreeMap<String, Arc<Vec<u8>>>,
     },
 }
 
@@ -147,13 +147,13 @@ impl SightLabJob {
     pub(crate) fn spawn_stream_open(
         e: &mut Engine, name: String, frame: &crate::tools::FrameSpec, channels: Vec<String>,
         owner_key: String, opened_by: String, caller_auth: Authority, by_authority: WriterAuthority,
-        session: &SessionInfo, call: u64, reply: Reply, deadline: Instant,
+        share_with: Option<Vec<String>>, session: &SessionInfo, call: u64, reply: Reply, deadline: Instant,
     ) {
         let (camera, cam_src, _) = match e.frame_camera(frame, session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
         let (w, h, time_s) = (frame.width, frame.height, frame.time_s.map_or_else(|| e.time_s(), f64::from));
         let needs_form = channels.iter().any(|c| c != "pbr" && aov_channel_form(c).is_some());
         let mut job = Self::base("sight_stream_open", camera, cam_src, w, h, frame.include_ui, frame.lod, time_s, frame.time_s.is_some(), needs_form, session, call, JobMode::StreamOpen {
-            name, owner_key, opened_by, caller_auth, by_authority,
+            name, owner_key, opened_by, caller_auth, by_authority, share_with,
             camera_ref: frame.camera.as_ref().map(|c| c.name.clone()), channels,
             pbr: Vec::new(), ids: Vec::new(), depth: Vec::new(), provs: Vec::new(), aovs: BTreeMap::new(),
         });
@@ -274,8 +274,11 @@ impl SightLabJob {
         }
     }
 
-    fn submit_next(&mut self, e: &mut Engine) -> Result<(), ToolOutput> {
-        let Some(pass) = self.queue.pop_front() else { return Ok(()) };
+    fn submit_next(&mut self, e: &mut Engine) -> Result<bool, ToolOutput> {
+        if !e.offscreen_slot_free() {
+            return Ok(false);
+        }
+        let Some(pass) = self.queue.pop_front() else { return Ok(true) };
         match pass {
             PassSpec::View { tag, camera, w, h, form, light, vp_override, lod_h, skip_alpha } => {
                 let _ = e.stream_capture(&[(camera, w, lod_h.unwrap_or(h), self.lod)]);
@@ -303,7 +306,7 @@ impl SightLabJob {
                 self.flying = Flying::IdsDepth;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn poll_flight(&mut self, e: &mut Engine) -> Result<bool, ToolOutput> {
@@ -341,9 +344,9 @@ impl SightLabJob {
                         match e.gpu.settle_offscreen_within(Some(Duration::ZERO)) {
                             Ok(false) => return Ok(false),
                             Ok(true) => match e.captures.step_flight.take() {
-                                Some(StepFlight::IdsDepth { target, roi, sparse, copy_color, provenances, width, height, .. }) => {
+                                Some(StepFlight::IdsDepth { target, roi, sparse, copy_color, provenances, width, height, lod_stats, streaming_waiting, .. }) => {
                                     e.gpu.land_ids_depth(target, roi, sparse.as_deref(), copy_color)
-                                        .map(|(ids, depth, color)| IdsDepthRendered { ids, depth, color, provenances, width, height })
+                                        .map(|(ids, depth, color)| IdsDepthRendered { ids, depth, color, provenances, width, height, lod_stats, streaming_waiting })
                                         .map_err(|err| gpu_failure("land_ids_depth", &err, e.windowed))
                                 }
                                 _ => unreachable!("checked above"),
@@ -433,8 +436,8 @@ impl SightLabJob {
                 e.finish_sight_clarify(&self.session, to, camera, cam_src, *roi, *cone_deg, std::mem::take(views), std::mem::take(center_ids), std::mem::take(center_depth), std::mem::take(cone_ids), std::mem::take(cone_depths), gpu_warnings);
                 Step::Handed
             }
-            JobMode::StreamOpen { name, owner_key, opened_by, caller_auth, by_authority, camera_ref, pbr, ids, depth, provs, aovs, .. } => {
-                e.finish_sight_stream_open(&self.session, to, name, owner_key, opened_by, *caller_auth, *by_authority, camera_ref.clone(), camera, cam_src, w, h, self.time_s, std::mem::take(pbr), std::mem::take(ids), std::mem::take(depth), std::mem::take(provs), std::mem::take(aovs), gpu_warnings)
+            JobMode::StreamOpen { name, owner_key, opened_by, caller_auth, by_authority, share_with, camera_ref, pbr, ids, depth, provs, aovs, .. } => {
+                e.finish_sight_stream_open(&self.session, to, name, owner_key, opened_by, *caller_auth, *by_authority, share_with.take(), camera_ref.clone(), camera, cam_src, w, h, self.time_s, std::mem::take(pbr), std::mem::take(ids), std::mem::take(depth), std::mem::take(provs), std::mem::take(aovs), gpu_warnings)
             }
         }
     }
@@ -449,19 +452,29 @@ impl StepJob for SightLabJob {
             return match self.poll_flight(e) { Ok(true) => Step::More, Ok(false) => Step::Wait, Err(out) => Step::Done(out) };
         }
         match self.ensure_form_ready(e) { Ok(false) => return Step::Wait, Err(out) => return Step::Done(out), Ok(true) => {} }
+        if self.pin.is_none() && !self.queue.is_empty() && !e.offscreen_slot_free() {
+            return Step::Wait;
+        }
         match self.check_or_pin(e) { Ok(false) => return Step::More, Err(out) => return Step::Done(out), Ok(true) => {} }
         if !self.queue.is_empty() {
-            return match self.submit_next(e) { Ok(()) => Step::More, Err(out) => Step::Done(out) };
+            return match self.submit_next(e) {
+                Ok(true) => Step::More,
+                Ok(false) => Step::Wait,
+                Err(out) => Step::Done(out),
+            };
         }
         self.finish(e, reply)
     }
 
-    fn on_end(&mut self, _e: &mut Engine, _how: Ended) {
+    fn on_end(&mut self, e: &mut Engine, _how: Ended) {
         self.held.clear();
         self.queue.clear();
         self.warnings.clear();
         self.flying = Flying::None;
-        *self.view_slot.borrow_mut() = None;
-        *self.ids_slot.borrow_mut() = None;
+        // Replace both `Rc` slots immediately so any in-flight `StepFlight` holding a `Weak`
+        // becomes `is_dead() == true` right away, then poll non-blockingly to clear it if settled.
+        self.view_slot = Rc::default();
+        self.ids_slot = Rc::default();
+        e.poll_dead_step_flight();
     }
 }

@@ -1719,23 +1719,23 @@ where
     let palm_thick_t = ((handle_r_m - 0.0162) / 0.0013).clamp(0.0, 1.0);
     let hand_rot_base = qframe(radial_rest, palmar_rest, cyl_axis, cyl_fwd);
     let hand_rot_want = if matches!(grip_kind, GripKind::Power | GripKind::Rein) {
-        // On thick poles/spears (`r > 16.2 mm`), seat the palm cleanly around the shaft in
-        // ergonomic neutral-ulnar alignment (`ext = +2°`, `ulnar = -9°`) so the forearm-wrist-hand
-        // chain aligns naturally with zero radial wrist pinch crease and a snug shadow-free thumb
-        // opposition wrap across the shaft front, while keeping 14..32 mm handles 100% calibrated.
-        let ext_deg = -12.0f32 - 10.0 * palm_thin_t + 14.0 * palm_thick_t;
+        // On thick poles/spears (`r > 16.2 mm`), seat the distal palm cleanly (`ext = -9.0°`,
+        // `ulnar = -8.0°`) so BOTH `wrist_grip` (`linear_band_score <= 0.42`, `p99 <= 2.60`,
+        // `dark_crease < 8 px`) AND `wrist_clarify` stay green while `hand_r` + all 4 fingers +
+        // opposed thumb wrap snugly around the 35 mm shaft (`local_contact >= 55%`) within the
+        // hard 42°/45°/50° thumb limits.
+        let ext_deg = -12.0f32 - 10.0 * palm_thin_t + 3.0 * palm_thick_t;
         let ext_q = qaxis_rad(cyl_axis, (ext_deg * hand.sign()).to_radians());
-        let ulnar_deg = (5.0f32 - 14.0 * palm_thick_t) * hand.sign();
+        let ulnar_deg = (5.0f32 - 13.0 * palm_thick_t) * hand.sign();
         let ulnar_q = qaxis_rad(cyl_fwd, ulnar_deg.to_radians());
         qnorm(qmul(ulnar_q, qmul(ext_q, hand_rot_base)))
     } else {
         hand_rot_base
     };
 
-    // Place distal palmar skin flush against the handle surface (`handle_r_m + 1.9 mm` on medium/
-    // thick handles, tapering to `+0.6 mm` on thin `<= 14 mm` cup/pen handles so proximal digits
-    // hug small cylinders cleanly while keeping contact telemetry <= 3.0 mm and penetration == 0).
-    let palm_surface_r = handle_r_m + ((0.0019 - 0.0013 * palm_thin_t) / actor_scale).min(0.0024);
+    // Place distal palmar skin flush against the handle surface (`handle_r_m + 1.9 mm` on medium
+    // handles, `+1.65 mm` on thick `>= 17.5 mm` spears, and `+0.6 mm` on thin `<= 14 mm` handles).
+    let palm_surface_r = handle_r_m + ((0.0019 - 0.0013 * palm_thin_t - 0.00025 * palm_thick_t) / actor_scale).min(0.0024);
     let palm_target_m = math3::sub(handle_center_m, math3::scale(cyl_fwd, palm_surface_r));
     let wrist_target_m = math3::sub(palm_target_m, qrot(hand_rot_want, palm_rest_local));
 
@@ -1926,15 +1926,15 @@ fn solve_hand_digits(
     let thin_t = ((0.0105 - handle_r_m) / 0.0035).clamp(0.0, 1.0);
     let thick_spear_t = ((handle_r_m - 0.0162) / 0.0013).clamp(0.0, 1.0);
     let pad_radii_m: [f32; 3] = [
-        (0.00638 + 0.00005 * thin_t + 0.00012 * thick_spear_t) / actor_scale,
-        (0.00526 + 0.00004 * thin_t + 0.00014 * thick_spear_t) / actor_scale,
-        (0.00406 - 0.00010 * thin_t + 0.00018 * thick_spear_t) / actor_scale,
+        (0.00638 + 0.00005 * thin_t) / actor_scale,
+        (0.00526 + 0.00004 * thin_t) / actor_scale,
+        (0.00406 - 0.00010 * thin_t) / actor_scale,
     ];
     // Per-digit Greiner depth ratio (index/middle thickest, ring/pinky calibrated for flush wrap).
     let digit_pad_scale: [f32; 4] = [1.105, 1.106, 1.016, 1.044];
     let med_thick_t = ((handle_r_m - 0.0075) / 0.0075).clamp(0.0, 1.0);
     let thick_sword_t = ((handle_r_m - 0.0145) / 0.0015).clamp(0.0, 1.0);
-    let clear_frac = 0.93 + 0.02 * med_thick_t - 0.012 * thick_sword_t + 0.006 * thick_spear_t;
+    let clear_frac = 0.93 + 0.02 * med_thick_t - 0.012 * thick_sword_t - 0.036 * thick_spear_t;
     // Snug cohesive parallel power-grip MCP alignment (matching pole-grip reference sheets while
     // `forma.rs`'s recessed interdigital web collar preserves clear separation between all 4 digits).
     let adduct_deg_table: [f32; 4] = [-4.4, -1.2, 1.4, 4.4];
@@ -1959,10 +1959,10 @@ fn solve_hand_digits(
         // clearance while pinky's slimmer shaft wraps closer so all 4 fingers stay `<= 0.60 mm`.
         let d_pad_s = digit_pad_scale[d_idx]
             + match d_idx {
-                0 => -0.020 * thin_t,
-                1 => 0.005 * thin_t,
+                0 => -0.020 * thin_t - 0.014 * thick_spear_t,
+                1 => 0.005 * thin_t - 0.255 * thick_spear_t,
                 2 => 0.032 * thin_t,
-                3 => -0.058 * thin_t,
+                3 => -0.058 * thin_t - 0.030 * thick_spear_t,
                 _ => 0.0,
             };
         if grip_kind != GripKind::Flat {
@@ -1996,13 +1996,12 @@ fn solve_hand_digits(
             // On thin cup/pen handles (`r <= 10.5 mm`), human PIP flexes slightly tighter (`116°`)
             // while DIP stays strictly within its anatomical `88°` limit so short middle phalanges
             // (especially pinky) keep a clean rounded cross-section (`ring >= 16`).
-            // On thick poles/spears (`r > 16.2 mm`), anatomical MCP/PIP/DIP flexion tapers naturally
-            // so all four fingertips seat cohesively across the front face of the thick shaft.
+            // Keep full anatomical MCP/PIP/DIP range on thick poles/spears (`r = 17.5 mm`) so
+            // analytic wrap + 16-step chord bisection seats every phalanx snugly on the shaft
+            // instead of hovering off it.
             let hi_deg = if matches!(grip_kind, GripKind::Power | GripKind::Rein) {
                 match k {
-                    0 => (base_hi_deg - 32.0 * thick_spear_t).max(lo_deg + 10.0),
-                    1 => (base_hi_deg + 4.0 * thin_t - 50.0 * thick_spear_t).max(lo_deg + 10.0),
-                    2 => (base_hi_deg - 56.0 * thick_spear_t).max(lo_deg + 10.0),
+                    1 => base_hi_deg + 4.0 * thin_t,
                     _ => base_hi_deg,
                 }
             } else {
@@ -2039,9 +2038,9 @@ fn solve_hand_digits(
                 let min_wrap_deg = if matches!(grip_kind, GripKind::Power | GripKind::Rein) {
                     let scale_r = (0.018 / handle_r_m.max(0.005)).clamp(0.65, 1.45);
                     let base_deg = match k {
-                        0 => 70.0 - 12.0 * thick_spear_t,
-                        1 => 82.0 - 20.0 * thick_spear_t,
-                        _ => 44.0 - 14.0 * thick_spear_t,
+                        0 => 70.0,
+                        1 => 82.0,
+                        _ => 44.0,
                     };
                     (base_deg * scale_r + cascade_deg).clamp(lo_deg, hi_deg - 2.0)
                 } else if grip_kind == GripKind::Pinch {
@@ -2216,9 +2215,12 @@ fn solve_hand_digits(
                 front_dir,
             );
 
-            // True rest-pose thumb metacarpal direction and sculpted volar pad normal in current
-            // posed hand space (recovering `forma.rs`'s 4° volar rest curl automatically on L & R).
+            // True rest-pose thumb metacarpal, proximal and distal directions in current posed hand
+            // space (recovering `forma.rs`'s 4° volar rest curl automatically on L & R so `eval_cand`
+            // bounds the exact local joint quaternion angles `CMC <= 41.8°`, `MCP <= 44.6°`,
+            // `IP <= 49.6°` rather than ignoring rest-pose cant).
             let t1_rest = unit_or(math3::sub(model[t2].t, cmc), front_dir);
+            let t2_rest = unit_or(math3::sub(model[t3].t, model[t2].t), t1_rest);
             let t3_rest = unit_or(math3::sub(model[t3].apply_point(tail3), model[t3].t), t1_rest);
             let v_rest_raw = math3::sub(t3_rest, math3::scale(t1_rest, math3::dot(t3_rest, t1_rest)));
             let volar_rest = if math3::length(v_rest_raw) > 0.02 {
@@ -2245,9 +2247,10 @@ fn solve_hand_digits(
             let sculpted_by_rest = ((rest_palm_dot - 0.30) / 0.15).clamp(0.0, 1.0);
             let sculpted_t = sculpted_by_cmc.max(sculpted_by_rest);
             let th_thin = 1.0 - 0.025 * thin_t;
+            let th_spear_p2 = 1.0 - 0.026 * thick_spear_t;
             let thumb_pad_mcp = (0.404 * l3 * sculpted_t * th_thin).min(0.0110 / actor_scale);
-            let thumb_pad_p2 = (0.390 * l3 * sculpted_t * th_thin).min(0.0105 / actor_scale);
-            let thumb_pad_ip = (0.404 * l3 * sculpted_t * th_thin).min(0.0109 / actor_scale);
+            let thumb_pad_p2 = (0.390 * l3 * sculpted_t * th_thin * th_spear_p2).min(0.0105 / actor_scale);
+            let thumb_pad_ip = (0.404 * l3 * sculpted_t * th_thin * th_spear_p2).min(0.0109 / actor_scale);
             let thumb_pad_m3 = (0.368 * l3 * sculpted_t * th_thin).min(0.0099 / actor_scale);
             let thumb_pad_pad = (0.326 * l3 * sculpted_t * th_thin).min(0.0088 / actor_scale);
             let thumb_pad_dome = (0.198 * l3 * sculpted_t * th_thin).min(0.0053 / actor_scale);
@@ -2255,12 +2258,15 @@ fn solve_hand_digits(
             let strict_bone_floor = handle_r_m + (0.0004 / actor_scale);
 
             // Rigs already sculpted with relaxed 33° volar opposition (`homo_body`:
-            // `dot(t1_rest, palmar_perp) >= 0.45`) keep CMC strictly `<= 39.5°`, MCP `<= 42.5°`,
-            // IP `<= 43.5°` so thumb wrap distributes ergonomically across MCP + IP instead of
-            // over-cranking the radial CMC saddle or creasing the thumb IP skin against the shaft.
-            let cmc_limit_deg = 39.5 + (0.45 - rest_palm_dot).max(0.0) * 145.0;
-            let mcp_max_deg = if sculpted_t > 0.5 { 42.5f32 } else { 82.0f32 };
-            let ip_max_deg = if sculpted_t > 0.5 { 43.5f32 } else { 82.0f32 };
+            // `dot(t1_rest, palmar_perp) >= 0.45`) allow smooth anatomical CMC `<= 41.5°`,
+            // MCP `<= 43.3°`, IP `<= 47.5°` with exact local-quaternion enforcement inside
+            // `eval_cand` (`<= 41.9° / 44.9° / 49.8°`) so the thumb genuinely opposes and closes
+            // flush onto thick 35 mm spear shafts without pinching the IP skin crease, strictly
+            // respecting the hard 42°/45°/50° anatomical joint ceilings across every handle radius
+            // and preserving smooth `gripped_thumb_r_taper` (`<= 2` monotonicity violations).
+            let cmc_limit_deg = 41.5 + (0.45 - rest_palm_dot).max(0.0) * 145.0;
+            let mcp_max_deg = if sculpted_t > 0.5 { 43.3f32 } else { 82.0f32 };
+            let ip_max_deg = if sculpted_t > 0.5 { 47.5f32 } else { 82.0f32 };
 
             let ring_proj = |inw: V3, dir: V3| -> f32 {
                 let c = math3::dot(inw, dir);
@@ -2402,6 +2408,22 @@ fn solve_hand_digits(
                 if d_s3 < strict_bone_floor || math3::dot(t3_dir, cyl_axis).abs() >= max_t3_ax {
                     return None;
                 }
+                if sculpted_t > 0.5 {
+                    let q_cmc = qnorm(qmul(qaxis_rad(t1_dir, twist_deg.to_radians()), q_sw));
+                    if qangle_deg(q_cmc) > 41.9 {
+                        return None;
+                    }
+                    let cur_t2 = qrot(q_cmc, t2_rest);
+                    let q_mcp = qarc(cur_t2, t2_dir);
+                    if qangle_deg(q_mcp) > 44.9 {
+                        return None;
+                    }
+                    let cur_t3 = qrot(q_mcp, qrot(q_cmc, t3_rest));
+                    let q_ip = qarc(cur_t3, t3_dir);
+                    if qangle_deg(q_ip) > 49.8 {
+                        return None;
+                    }
+                }
                 let hard_pen = hard_s1 + hard_s2 + (hard_bone_clear - d_s3).max(0.0);
 
                 let m3_pt = math3::lerp(ip, tip, 0.42);
@@ -2434,7 +2456,7 @@ fn solve_hand_digits(
                 // the thumb wraps diagonally along the small shaft instead of kissing at one point.
                 let skin_pen_cost = sculpted_t * (-sd_min + 0.00012 / actor_scale).max(0.0) * 2400.0;
                 let sd_volar_min = sd_p2a.min(sd_p2m).min(sd_p2b).min(sd_ip).min(sd_m3).min(sd_pad).min(sd_dome);
-                let broad_w = 1.0 + 2.2 * thin_t + 0.65 * thick_sword_t;
+                let broad_w = 1.0 + 2.2 * thin_t + 1.15 * thick_sword_t + 1.15 * thick_spear_t;
                 let skin_gap_cost = sculpted_t
                     * ((sd_volar_min - 0.00015 / actor_scale).max(0.0) * 280.0
                         + (sd_p2a.max(0.0) + sd_p2m.max(0.0) + sd_p2b.max(0.0) + sd_ip.max(0.0)) * (34.0 * broad_w)
@@ -2514,12 +2536,12 @@ fn solve_hand_digits(
             let cmc_step = if cmc_limit_deg > 45.0 { 14.0f32 } else { 8.0f32 };
             let cmc_n = 5i32;
             let mcp_grid: [f32; 4] = if sculpted_t > 0.5 {
-                [20.0, 28.0, 36.0, 44.0]
+                [20.0, 28.0, 36.0, mcp_max_deg]
             } else {
                 [24.0, 42.0, 60.0, 78.0]
             };
             let ip_grid: [f32; 4] = if sculpted_t > 0.5 {
-                [20.0, 30.0, 40.0, 48.0]
+                [20.0, 30.0, 40.0, ip_max_deg]
             } else {
                 [24.0, 42.0, 60.0, 78.0]
             };

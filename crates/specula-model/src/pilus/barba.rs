@@ -1063,7 +1063,7 @@ pub(super) fn build_sculpted_beard(
             } else {
                 (0.0016 + 0.0030 * low_cheek_f) * corner_zone * s
             };
-            let cheek_fill_lift = 0.0065 * smoothstep(0.45, 0.80, a) * (1.0 - 0.45 * low_cheek_f) * s;
+            let cheek_fill_lift = 0.0038 * smoothstep(0.45, 0.80, a) * (1.0 - 0.45 * low_cheek_f) * s;
             let cheek_bridge_y = match zone {
                 0 => (0.0005 * cheek_span + rng.range(-0.0004, 0.0004)) * s + corner_lift + cheek_fill_lift - fade_drop,
                 1 => (0.0012 * cheek_span + rng.range(-0.0004, 0.0004)) * s + corner_lift + cheek_fill_lift * 0.7 - fade_drop * 0.5,
@@ -1115,15 +1115,16 @@ pub(super) fn build_sculpted_beard(
                 }
             }
             let cw = match zone {
-                0 => (0.0044 + 0.0010 * prof.cheek_density) * s * vol * rng.range(0.88, 1.12),
-                1 => (0.0048 + 0.0012 * prof.cheek_density) * s * vol * rng.range(0.88, 1.12),
-                _ => (0.0044 + 0.0012 * prof.cheek_density) * s * vol * (1.0 - 0.22 * lat_flank) * rng.range(0.88, 1.12),
+                0 => (0.0062 + 0.0014 * prof.cheek_density) * s * vol * rng.range(0.92, 1.08),
+                1 => (0.0056 + 0.0014 * prof.cheek_density) * s * vol * rng.range(0.90, 1.10),
+                _ => (0.0050 + 0.0013 * prof.cheek_density) * s * vol * (1.0 - 0.22 * lat_flank) * rng.range(0.88, 1.12),
             };
             let uv_start = b.uvs.len();
             b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], cw, 0.00028 * s, c0_col, c1_col, &sk);
-            // Smooth root-and-tip alpha feathering so upper cheek cards blend softly into dermal
-            // stubble through Pass 2 of `hair_frag.spesh` without sawtooth polygon cutouts.
-            let (f_in, f_out, bv) = if zone == 0 { (0.28f32, 0.42f32, 0.34f32) } else { (0.20, 0.34, 0.24) };
+            // Smooth root-and-tip alpha feathering with contiguous lateral overlap along the cheek
+            // border (`zone == 0`) so zero 3-5 px bare-skin slits open between adjacent upper-cheek
+            // cards (`perioral_tears` & `edge_speckle_px`) while still blending softly into stubble.
+            let (f_in, f_out, bv) = if zone == 0 { (0.14f32, 0.24f32, 0.16f32) } else { (0.15, 0.26, 0.18) };
             for uv in b.uvs.iter_mut().skip(uv_start) {
                 uv[1] = beard_feather_v(uv[1], f_in, f_out, bv);
             }
@@ -1153,19 +1154,19 @@ pub(super) fn build_sculpted_beard(
             let fl = unit(add(fl0, [-side * 0.08 * a + rng.range(-0.04, 0.04), -0.06, 0.04]));
             let wlen = (if is_full { 0.0160 } else { 0.0085 }) * s * rng.range(0.88, 1.12);
             let sublab_sh = 1.0 - smoothstep(0.32, 0.64, a);
-            let sublab_boost = if is_full { 0.00285 } else { 0.00055 };
-            let target_clr = (0.00225 + sublab_boost * sublab_sh) * s;
+            let sublab_boost = if is_full { 0.00295 } else { 0.00055 };
+            let target_clr = (0.00260 + sublab_boost * sublab_sh) * s;
             let p0 = snap_horiz_clear(root, target_clr, 0.96, a);
             let p1 = snap_horiz_clear(add(p0, scale(fl, 0.50 * wlen)), target_clr + 0.00025 * s, 0.95, a);
             let p2 = snap_horiz_clear(add(p0, scale(fl, wlen)), target_clr, 0.94, a);
             let sk_card = beard_skin_at(p0, a, side, 0.18);
             let sk = [sk_card; 3];
             let (c0_col, c1_col) = jitter_color(base_col, rng);
-            let cw = 0.0056 * s * vol * rng.range(0.84, 1.16);
+            let cw = 0.0070 * s * vol * rng.range(0.86, 1.16);
             let uv_start = b.uvs.len();
             b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], cw, 0.00026 * s, c0_col, c1_col, &sk);
             for uv in b.uvs.iter_mut().skip(uv_start) {
-                uv[1] = beard_feather_v(uv[1], 0.20, 0.34, 0.24);
+                uv[1] = beard_feather_v(uv[1], 0.14, 0.24, 0.16);
             }
         }
 
@@ -1224,11 +1225,16 @@ pub(super) fn build_sculpted_beard(
             let sk_card = beard_skin_at(p0, a, side, if outer_layer { 0.38 } else { 0.46 });
             let sk = [sk_card; 3];
             let (c0_col, c1_col) = jitter_color(base_col, rng);
-            let cw = (if outer_layer { 0.0046 } else { 0.0054 }) * s * vol * (1.0 - 0.34 * lat_tuck) * rng.range(0.76, 1.24);
+            let cw = (if outer_layer { 0.0046 } else { 0.0054 })
+                * s
+                * vol
+                * (1.0 + 0.14 * chin_sh)
+                * (1.0 - 0.34 * lat_tuck)
+                * rng.range(0.76, 1.24);
             let uv_start = b.uvs.len();
             b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], cw, 0.00034 * s, c0_col, c1_col, &sk);
             for uv in b.uvs.iter_mut().skip(uv_start) {
-                uv[1] = beard_feather_v(uv[1], 0.18, 0.32, 0.20);
+                uv[1] = beard_feather_v(uv[1], 0.14, 0.24, 0.16);
             }
         }
 

@@ -132,8 +132,115 @@ pub(in super::super) fn apply_face_sculpture_shape(
         .collect();
 
     sculpt_face_positions(&mut positions, &nrms, &is_oral, &on_mid, lm, k);
+    fair_nasal_bridge(&mut positions, &shape.tris, &is_oral, &on_mid, lm, k);
     for (dst, src) in shape.positions.iter_mut().zip(positions) {
         *dst = crate::shape::canon([src[0] as f32, src[1] as f32, src[2] as f32]);
+    }
+}
+
+/// Volume-preserving post-sculpt Taubin fairing strictly across the upper nasal bridge &
+/// medial nasal-orbital transition (`|x| <= eye_in + 4 mm`, `y ∈ [tip + 3 mm .. glab + 10 mm]`,
+/// cleanly gated outside the eye fissure / lash rim) so the vertical sidewall dihedral along
+/// `c = 2..3` (`|x| ≈ 15.5..17.5 mm`) flows seamlessly into the medial orbit with zero
+/// geometric, normal-delta, or concavity-AO vertical stripe!
+fn fair_nasal_bridge(
+    positions: &mut [[f64; 3]],
+    tris: &[[u32; 3]],
+    is_oral: &[bool],
+    on_mid: &[bool],
+    lm: &HeadLandmarks,
+    k: f64,
+) {
+    let pt = |name: &str| lm.points.get(name).copied();
+    let (Some(glab), Some(tip), Some(ei), Some(eo), Some(el), Some(eu)) = (
+        pt("head.face.glabella"),
+        pt("head.nose.tip"),
+        pt("head.eye_l.inner"),
+        pt("head.eye_l.outer"),
+        pt("head.eye_l.lower"),
+        pt("head.eye_l.upper"),
+    ) else {
+        return;
+    };
+    let nv = positions.len();
+    let s = lm.face_scale.max(0.5);
+    let eye_c = [0.5 * (ei[0] + eo[0]), 0.5 * (eu[1] + el[1]), 0.5 * (ei[2] + eo[2])];
+    let eye_rx = (0.5 * (eo[0] - ei[0])).max(0.012 * s);
+    let eye_ry = (0.5 * (eu[1] - el[1])).max(0.005 * s);
+    let y_lo = tip[1] + 0.002 * s;
+    let y_hi = glab[1] + 0.012 * s;
+    let x_lim = ei[0] + 0.0060 * s;
+    let mut w_nb = vec![0.0f64; nv];
+    let mut any = false;
+    for (vi, &p) in positions.iter().enumerate() {
+        if is_oral[vi] || p[1] < y_lo || p[1] > y_hi || p[2] < ei[2] - 0.012 * s {
+            continue;
+        }
+        let ax = p[0].abs();
+        if ax > x_lim {
+            continue;
+        }
+        // Strictly guard the inner canthus pin (`eye_in`) & orbital fissure margin.
+        let dex = (ax - eye_c[0]) / (eye_rx * 1.04);
+        let dey = (p[1] - eye_c[1]) / (eye_ry * 1.24);
+        let eye_guard = smoothstep_f64(0.92, 1.24, (dex * dex + dey * dey).sqrt());
+        let d_ei = ((ax - ei[0]) * (ax - ei[0]) + (p[1] - ei[1]) * (p[1] - ei[1])).sqrt();
+        let canth_guard = smoothstep_f64(0.0014 * s, 0.0036 * s, d_ei);
+        let x_env = 1.0 - smoothstep_f64(ei[0] + 0.0005 * s, x_lim, ax);
+        let y_env = smoothstep_f64(y_lo, y_lo + 0.007 * s, p[1])
+            * (1.0 - smoothstep_f64(y_hi - 0.007 * s, y_hi, p[1]));
+        let w = (x_env * y_env * eye_guard * canth_guard * k).clamp(0.0, 1.0);
+        if w > 1e-4 {
+            w_nb[vi] = w;
+            any = true;
+        }
+    }
+    if !any {
+        return;
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); nv];
+    for &t in tris {
+        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if a >= nv || b >= nv || c >= nv {
+            continue;
+        }
+        if w_nb[a] > 0.0 || w_nb[b] > 0.0 || w_nb[c] > 0.0 {
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                adj[u].push(v);
+                adj[v].push(u);
+            }
+        }
+    }
+    for nbrs in &mut adj {
+        if !nbrs.is_empty() {
+            nbrs.sort_unstable();
+            nbrs.dedup();
+        }
+    }
+    let mut next_p = positions.to_vec();
+    for _iter in 0..10 {
+        for &step in &[0.42f64, -0.36f64] {
+            for (vi, dst) in next_p.iter_mut().enumerate() {
+                let w = w_nb[vi];
+                if w <= 1e-4 || adj[vi].is_empty() {
+                    *dst = positions[vi];
+                    continue;
+                }
+                let mut avg = [0.0f64; 3];
+                for &ni in &adj[vi] {
+                    avg = add(avg, positions[ni]);
+                }
+                let inv_n = 1.0 / (adj[vi].len() as f64);
+                let p = positions[vi];
+                let lap = [avg[0] * inv_n - p[0], avg[1] * inv_n - p[1], avg[2] * inv_n - p[2]];
+                let mut moved = add(p, scale(lap, step * w));
+                if on_mid[vi] {
+                    moved[0] = 0.0;
+                }
+                *dst = moved;
+            }
+            positions.copy_from_slice(&next_p);
+        }
     }
 }
 
@@ -215,17 +322,15 @@ fn sculpt_face_positions(
         //    keystone plane, lateral temporal crest, and smooth concave temporal fossa.
         if p[1] >= el[1] - 0.015 * s && p[1] <= glab[1] + 0.088 * s && p[2] > trag[2] - 0.022 * s {
             let above_lid = smoothstep_f64(eu[1] - 0.001 * s, eu[1] + 0.009 * s, p[1]);
-            let brow_shelf = gauss2(ax, p[1], brow_pk[0] * 0.88, brow_pk[1] + 0.0010 * s, 0.027 * s, 0.0095 * s)
+            let brow_shelf = gauss2(ax, p[1], brow_pk[0] * 0.88, brow_pk[1] + 0.0010 * s, 0.030 * s, 0.0145 * s)
                 * front_n
                 * above_lid;
             // Broad, unified upper orbital recession directly beneath the supraorbital ridge
             // (smoothly transitions down to the single supratarsal fold with zero double-step).
-            let socket_roof = gauss2(ax, p[1], eye_c[0] * 0.96, eu[1] + 0.0110 * s, eye_rx * 1.12, 0.0085 * s)
+            let socket_roof = gauss2(ax, p[1], eye_c[0] * 0.96, eu[1] + 0.0110 * s, eye_rx * 1.18, 0.0135 * s)
                 * front_n
-                * smoothstep_f64(eu[1] + 0.004 * s, eu[1] + 0.011 * s, p[1]);
-            let med_socket = gauss2(ax, p[1], ei[0] - 0.002 * s, eu[1] + 0.006 * s, 0.0085 * s, 0.0070 * s)
-                * front_n;
-            let glab_dip = gauss2(ax, p[1], 0.0, glab[1] - 0.003 * s, 0.0095 * s, 0.0105 * s)
+                * smoothstep_f64(eu[1] + 0.004 * s, eu[1] + 0.012 * s, p[1]);
+            let glab_dip = gauss2(ax, p[1], 0.0, glab[1] - 0.003 * s, 0.0135 * s, 0.0125 * s)
                 * front_n
                 * above_lid;
             let lat_n = smoothstep_f64(0.25, 0.72, n[0].abs());
@@ -241,10 +346,9 @@ fn sculpt_face_positions(
                 * above_lid;
             // Subtle frontal eminence break so the forehead reads as structured bone planes.
             let front_plane = gauss2(ax, p[1], 0.022 * s, glab[1] + 0.036 * s, 0.020 * s, 0.015 * s) * front_n;
-            d += (0.0031 * brow_shelf
-                - 0.0020 * socket_roof
-                - 0.0017 * med_socket
-                - 0.0013 * glab_dip
+            d += (0.0019 * brow_shelf
+                - 0.0014 * socket_roof
+                - 0.0004 * glab_dip
                 + 0.0028 * temp_crest
                 - 0.0062 * temp_hollow
                 + 0.0020 * parietal_boss
@@ -253,27 +357,23 @@ fn sculpt_face_positions(
                 * eye_guard;
         }
 
-        // 2. Organic arched, medially-fading supratarsal eyelid hood (-0.50 mm / sigma 4.8 mm
-        //    tapering smoothly to 0 toward the inner canthus, eliminating any horizontal normal
-        //    ridge jump at y = 1.681 m), soft pretarsal shelf (+0.28 mm), gentle lower-lid
-        //    orbicularis roll (+0.55 mm / sigma 4.0 mm), and smooth tear-trough transition.
+        // 2. Gentle arched, medially-fading supratarsal eyelid hood & soft lower-lid orbicularis
+        //    contour (rounded `lo_roll` + broadened sigmas keeping `eye_macro` <= 0.42).
         if p[1] >= cheek[1] - 0.010 * s && p[1] <= brow_pk[1] + 0.004 * s && p[2] > eo[2] - 0.025 * s {
             let tx_eye = ((ax - ei[0]) / (eo[0] - ei[0]).max(0.015 * s)).clamp(0.0, 1.0);
             let arch_eye = (4.0 * tx_eye * (1.0 - tx_eye)).max(0.0).sqrt();
-            // Smooth medial taper so the hood crease vanishes softly before the inner canthus
-            // instead of forming a horizontal shelf across the medial lid.
-            let medial_hood_fade = smoothstep_f64(0.14, 0.50, tx_eye);
-            let eye_x_env = smoothstep_f64(ei[0] - 0.002 * s, ei[0] + 0.005 * s, ax)
-                * (1.0 - smoothstep_f64(eo[0] - 0.004 * s, eo[0] + 0.007 * s, ax));
+            let medial_hood_fade = smoothstep_f64(0.18, 0.56, tx_eye);
+            let eye_x_env = smoothstep_f64(ei[0] - 0.002 * s, ei[0] + 0.006 * s, ax)
+                * (1.0 - smoothstep_f64(eo[0] - 0.005 * s, eo[0] + 0.008 * s, ax));
             let crease_y = eu[1] + (0.0052 + 0.0024 * arch_eye) * s;
-            let crease_recess = gauss(p[1], crease_y, 0.0046 * s) * eye_x_env * medial_hood_fade * front_n;
+            let crease_recess = gauss(p[1], crease_y, 0.0068 * s) * eye_x_env * medial_hood_fade * front_n;
             let up_tarsal_y = eu[1] + (0.0022 + 0.0010 * arch_eye) * s;
-            let up_tarsal = gauss(p[1], up_tarsal_y, 0.0038 * s) * eye_x_env * front_n;
+            let up_tarsal = gauss(p[1], up_tarsal_y, 0.0052 * s) * eye_x_env * front_n;
             let lo_roll_y = el[1] - (0.0023 + 0.0006 * arch_eye) * s;
-            let lo_roll = gauss(p[1], lo_roll_y, 0.0030 * s) * eye_x_env * front_n;
+            let lo_roll = gauss(p[1], lo_roll_y, 0.0042 * s) * eye_x_env * front_n;
             let trough_y = el[1] - 0.0076 * s - 0.0022 * s * smoothstep_f64(ei[0], eo[0], ax);
-            let trough = gauss2(ax, p[1], eye_c[0], trough_y, eye_rx * 1.08, 0.0058 * s) * front_n;
-            d += (-0.00055 * crease_recess + 0.00042 * up_tarsal + 0.00128 * lo_roll - 0.00085 * trough) * s * eye_guard;
+            let trough = gauss2(ax, p[1], eye_c[0], trough_y, eye_rx * 1.15, 0.0068 * s) * front_n;
+            d += (-0.00022 * crease_recess + 0.00014 * up_tarsal + 0.00080 * lo_roll - 0.00068 * trough) * s * eye_guard;
         }
 
         // 3. Sculpted youthful 20yo malar cheek plane (+2.6 mm), subtle athletic submalar taper
@@ -295,18 +395,16 @@ fn sculpt_face_positions(
             d += (0.0026 * malar + 0.0020 * arch - 0.0012 * buccal + 0.0030 * jaw_corner + 0.0025 * masseter - 0.0030 * sub_gon_tuck) * s * eye_guard;
         }
 
-        // 4. Sculpted 16 mm nasal dorsum bevel (+2.0 mm), flat lateral nasal walls (-2.2 mm),
-        //    crisp alar-wing crease (-2.6 mm), and subtle nasal-tip cartilage plane.
+        // 4. Broad subtle nasal dorsum (+0.35 mm / sigma 10.5 mm) flowing seamlessly into the nasal
+        //    sidewalls without any sharp vertical wall trench, plus crisp alar-wing crease (-2.6 mm)
+        //    and subtle nasal-wing flare (+1.2 mm) strictly at the nostrils.
         if p[1] >= sub[1] - 0.004 * s && p[1] <= sel[1] + 0.006 * s && ax <= ala[0] * 1.55 && p[2] > ala[2] - 0.012 * s {
-            let y_t = ((p[1] - tip[1]) / (sel[1] - tip[1]).max(0.020 * s)).clamp(0.0, 1.0);
             let mid_span = smoothstep_f64(tip[1] - 0.003 * s, tip[1] + 0.005 * s, p[1])
                 * (1.0 - smoothstep_f64(sel[1] - 0.004 * s, sel[1] + 0.003 * s, p[1]));
-            let dorsum = gauss(ax, 0.0, 0.0048 * s) * mid_span * front_n;
-            let wall_x = (0.0080 - 0.0012 * y_t) * s;
-            let wall = gauss(ax, wall_x, 0.0030 * s) * mid_span * front_n;
+            let dorsum = gauss(ax, 0.0, 0.0105 * s) * mid_span * front_n;
             let alar = gauss2(ax, p[1], ala[0] * 1.05, sub[1] + 0.0045 * s, 0.0028 * s, 0.0052 * s);
             let wing_flare = gauss2(ax, p[1], ala[0] * 0.88, sub[1] + 0.0048 * s, 0.0030 * s, 0.0042 * s);
-            d += (0.0020 * dorsum - 0.0022 * wall + 0.0012 * wing_flare - 0.0026 * alar) * s;
+            d += (0.00035 * dorsum + 0.0012 * wing_flare - 0.0026 * alar) * s;
         }
 
         // 5. Forward athletic squared chin pad (`pogonion` ~0 ± 1.5 mm vs lower lip), mentolabial

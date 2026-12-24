@@ -8,7 +8,7 @@ use specula_sight::{ContourMode, SeamExpectation};
 
 use crate::sight_aov::AOV_CHANNELS;
 use crate::sight_clarify::MAX_CLARIFY_ROI;
-use crate::sight_stream::{VerdictDecision, MAX_STREAM_NAME_LEN};
+use crate::sight_stream::{VerdictDecision, MAX_EVIDENCE_REF_LEN, MAX_STREAM_NAME_LEN};
 use crate::tools::{bool_arg, check_keys, entity_key, int_arg, key_value, num_in, parse_frame, string_arg, vec3_arg, FrameSpec};
 use crate::world::EntityKey;
 
@@ -20,16 +20,16 @@ const MAX_NOTE_CHARS: usize = 512;
 const MAX_HANDLE_CHARS: usize = 128;
 const MAX_CLASS_CHARS: usize = 64;
 const MAX_REPORTED_BYTES: usize = 4096;
-const VIEW_KEYS: &[&str] = &["width", "height", "eye", "target", "fov_y_deg", "ortho", "view_2d", "camera", "camera_of", "time_s", "include_ui", "lod"];
+pub(crate) const VIEW_KEYS: &[&str] = &["width", "height", "eye", "target", "fov_y_deg", "ortho", "view_2d", "camera", "camera_of", "time_s", "include_ui", "lod"];
 const DEFAULT_AOV_CHANNELS: &[&str] = &["pbr", "geo_clay", "clay", "geo_normals", "normals", "albedo", "orm"];
 const DEFAULT_STREAM_OPEN_CHANNELS: &[&str] = &["pbr", "geo_clay", "geo_normals", "albedo", "albedo_no_alpha", "orm"];
 const SYNC_CHANNELS: &[&str] = &["pbr", "aov", "heatmap", "ascii", "nodes", "numbers"];
 const HEATMAP_SOURCES: &[&str] = &["depth", "diff", "ids"];
-pub const AUTO_AUDIT_PRESETS: &[&str] = &["general", "back_trap", "viseme_oo", "chin_beard", "hairline", "crown_shingle", "eye_macro", "wrist_grip"];
+pub const AUTO_AUDIT_PRESETS: &[&str] = &["general", "back_trap", "viseme_oo", "chin_beard", "hairline", "crown_shingle", "eye_macro", "wrist_grip", "translucent_fringe", "loop_buckling", "silhouette_smoothness", "stripe_audit"];
 const MAX_CHAIN_BONES: usize = 32;
 const MAX_AXIS_SEGMENTS: usize = 64;
 
-/// Parsed engine command for all 8 Sight v4 tools.
+/// Parsed engine command for all 9 Sight v4/v6 tools.
 pub enum SightLabCall {
     Probe(ProbeSpec),
     Aov(AovSpec),
@@ -39,6 +39,7 @@ pub enum SightLabCall {
     Measure(MeasureSpec),
     LodDiff(LodDiffSpec),
     Stream(StreamCall),
+    Temporal(crate::sight_v6_tools::TemporalSpec),
 }
 
 pub struct ProbeSpec { pub frame: FrameSpec, pub pixels: Vec<[u32; 2]>, pub roi: Option<[u32; 4]>, pub include_aov: bool }
@@ -60,21 +61,26 @@ pub enum MeasureMode {
     BetweenTargets { target_b: MeasureTargetB },
     ChainTaper { chain_bones: Vec<String>, slices: usize, r_bound_m: f32 },
     AxisTaper { axis_segments: Vec<[f32; 3]>, slices: usize, r_bound_m: f32 },
+    ContactGraph(Box<crate::sight_v6_tools::ContactGraphSpec>),
+    SpecCheck(Box<crate::sight_v6_tools::SpecCheckSpec>),
 }
 pub struct MeasureSpec { pub target_a: EntityKey, pub mode: MeasureMode, pub lod: usize, pub time_s: Option<f32> }
 pub struct LodDiffSpec { pub key: EntityKey, pub size: u32 }
 
 pub enum StreamCall {
-    Open { name: String, frame: Box<FrameSpec>, channels: Vec<String>, refresh: bool },
+    Open { name: String, frame: Box<FrameSpec>, channels: Vec<String>, refresh: bool, share_with: Option<Vec<String>> },
     Sync { name: String, channels: Vec<String>, hires: bool, heatmap_source: String },
     Pin { name: String, pixel_uv: [f32; 2], world_pos: Option<[f32; 3]>, provenance_handle: String, defect_class: String, note: String },
-    Verdict { name: String, pin_id: u64, decision: VerdictDecision, agent_reported: Json, note: String },
+    Verdict { name: String, pin_id: u64, decision: VerdictDecision, agent_reported: Json, note: String, evidence_ref: Option<String> },
     AutoAudit { name: String, preset: String, roi: Option<[u32; 4]>, forbidden_angle_band_deg: Option<[f32; 2]>, auto_pin: bool },
+    Diff(Box<crate::sight_diff_engine::StreamDiffSpec>),
+    Bundle { name: String },
+    Consensus { name: String, quorum: u32 },
     List,
     Close { name: String },
 }
 
-/// Parses any Sight v4 tool call; returns `None` when `name` is not in the `sight_lab` family.
+/// Parses any Sight v4/v6 tool call; returns `None` when `name` is not in the `sight_lab` family.
 pub fn parse(name: &str, args: &Json) -> Option<Result<SightLabCall, String>> {
     Some(match name {
         "sight_probe" => parse_probe(args).map(SightLabCall::Probe),
@@ -85,6 +91,7 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<SightLabCall, String>> {
         "sight_measure" => parse_measure(args).map(SightLabCall::Measure),
         "sight_lod_diff" => parse_lod_diff(args).map(SightLabCall::LodDiff),
         "sight_stream" => parse_stream(args).map(SightLabCall::Stream),
+        "sight_temporal" => crate::sight_v6_tools::parse_temporal(args).map(SightLabCall::Temporal),
         _ => return None,
     })
 }
@@ -122,7 +129,7 @@ fn bounded_str(args: &Json, key: &str, max_chars: usize, required: bool) -> Resu
     }
 }
 
-fn stream_name_arg(args: &Json) -> Result<String, String> {
+pub(crate) fn stream_name_arg(args: &Json) -> Result<String, String> {
     let n = bounded_str(args, "name", MAX_STREAM_NAME_LEN, true)?.expect("required");
     if !n.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) {
         return Err(format!("'name' must be 1..={MAX_STREAM_NAME_LEN} chars of A-Z a-z 0-9 _ - ."));
@@ -201,8 +208,8 @@ fn parse_aov(args: &Json) -> Result<AovSpec, String> {
     let channels = parse_channel_list(args, &AOV_CHANNELS, DEFAULT_AOV_CHANNELS, AOV_CHANNELS.len())?;
     let preset = match string_arg(args, "preset")? {
         None => None,
-        Some("human_portrait") => Some("human_portrait".to_owned()),
-        Some(other) => return Err(format!("'preset' must be \"human_portrait\", not '{}'", crate::bounds::echo(other))),
+        Some(p) if crate::sight_v6_tools::AOV_PRESETS.contains(&p) => Some(p.to_owned()),
+        Some(other) => return Err(format!("'preset' must be one of: {} (got '{}')", crate::sight_v6_tools::AOV_PRESETS.join(", "), crate::bounds::echo(other))),
     };
     Ok(AovSpec { frame, channels, preset })
 }
@@ -292,6 +299,9 @@ fn parse_contour(args: &Json) -> Result<ContourSpec, String> {
 }
 
 fn parse_measure(args: &Json) -> Result<MeasureSpec, String> {
+    if let Some(res) = crate::sight_v6_tools::parse_measure_v6(args) {
+        return res;
+    }
     check_keys(args, "sight_measure", &[&["target_a", "target_b", "chain_bones", "axis_segments", "slices", "r_bound_m", "lod", "time_s"]])?;
     let ta = args.get("target_a").filter(|v| !v.is_null()).ok_or("'target_a' is required")?;
     let tb = args.get("target_b").filter(|v| !v.is_null());
@@ -348,15 +358,19 @@ fn parse_lod_diff(args: &Json) -> Result<LodDiffSpec, String> {
 }
 
 fn parse_stream(args: &Json) -> Result<StreamCall, String> {
-    let action = string_arg(args, "action")?.ok_or("'action' is required: open, sync, pin, verdict, auto_audit, list, or close")?;
+    let action = string_arg(args, "action")?.ok_or("'action' is required: open, sync, pin, verdict, auto_audit, diff, bundle, consensus, list, or close")?;
+    if let Some(res) = crate::sight_v6_tools::parse_stream_v6(action, args) {
+        return res;
+    }
     match action {
         "open" => {
-            check_keys(args, "sight_stream open", &[&["action", "name", "channels", "refresh"], VIEW_KEYS])?;
+            check_keys(args, "sight_stream open", &[&["action", "name", "channels", "refresh", "share_with"], VIEW_KEYS])?;
             Ok(StreamCall::Open {
                 name: stream_name_arg(args)?,
                 frame: Box::new(parse_multipass_frame(args, "sight_stream open")?),
                 channels: parse_channel_list(args, &AOV_CHANNELS, DEFAULT_STREAM_OPEN_CHANNELS, AOV_CHANNELS.len())?,
                 refresh: bool_arg(args, "refresh")?.unwrap_or(false),
+                share_with: crate::sight_v6_tools::parse_share_with(args)?,
             })
         }
         "sync" => {
@@ -394,19 +408,21 @@ fn parse_stream(args: &Json) -> Result<StreamCall, String> {
             })
         }
         "verdict" => {
-            check_keys(args, "sight_stream verdict", &[&["action", "name", "pin_id", "decision", "agent_reported", "note"]])?;
-            let dec_s = string_arg(args, "decision")?.ok_or("'decision' is required: corroborate, refute, clarify, or resolved")?;
-            let decision = VerdictDecision::parse(dec_s).ok_or_else(|| format!("'decision' must be corroborate, refute, clarify, or resolved, not '{}'", crate::bounds::echo(dec_s)))?;
+            check_keys(args, "sight_stream verdict", &[&["action", "name", "pin_id", "decision", "agent_reported", "note", "evidence_ref"]])?;
+            let dec_s = string_arg(args, "decision")?.ok_or("'decision' is required: corroborate, refute, false_positive, clarify, or resolved")?;
+            let decision = VerdictDecision::parse(dec_s).ok_or_else(|| format!("'decision' must be corroborate, refute, false_positive, clarify, or resolved, not '{}'", crate::bounds::echo(dec_s)))?;
             let agent_reported = match args.get("agent_reported") {
                 None | Some(Json::Null) => Json::Null,
                 Some(v) if json_exceeds_bytes(v, MAX_REPORTED_BYTES) => return Err(format!("'agent_reported' must serialize to at most {MAX_REPORTED_BYTES} bytes")),
                 Some(v) => v.clone(),
             };
+            let evidence_ref = bounded_str(args, "evidence_ref", MAX_EVIDENCE_REF_LEN, false)?.filter(|s| !s.is_empty());
             Ok(StreamCall::Verdict {
                 name: stream_name_arg(args)?,
                 pin_id: int_arg(args, "pin_id", 1, u64::MAX >> 11)?.ok_or("'pin_id' is required")?,
                 decision, agent_reported,
                 note: bounded_str(args, "note", MAX_NOTE_CHARS, false)?.unwrap_or_default(),
+                evidence_ref,
             })
         }
         "auto_audit" => {
@@ -438,7 +454,7 @@ fn parse_stream(args: &Json) -> Result<StreamCall, String> {
         }
         "list" => check_keys(args, "sight_stream list", &[&["action"]]).map(|()| StreamCall::List),
         "close" => check_keys(args, "sight_stream close", &[&["action", "name"]]).and_then(|()| Ok(StreamCall::Close { name: stream_name_arg(args)? })),
-        other => Err(format!("'action' must be open, sync, pin, verdict, auto_audit, list, or close, not '{}'", crate::bounds::echo(other))),
+        other => Err(format!("'action' must be open, sync, pin, verdict, auto_audit, diff, bundle, consensus, list, or close, not '{}'", crate::bounds::echo(other))),
     }
 }
 
@@ -457,16 +473,16 @@ fn json_exceeds_bytes(v: &Json, limit: usize) -> bool {
     walk(v, &mut rem)
 }
 
-fn j_int(lo: u64, hi: u64, d: &str) -> Json { Json::obj([("type", Json::from("integer")), ("minimum", Json::from(lo)), ("maximum", Json::from(hi)), ("description", Json::from(d))]) }
-fn j_num(lo: f64, hi: f64, d: &str) -> Json { Json::obj([("type", Json::from("number")), ("minimum", Json::from(lo)), ("maximum", Json::from(hi)), ("description", Json::from(d))]) }
+pub(crate) fn j_int(lo: u64, hi: u64, d: &str) -> Json { Json::obj([("type", Json::from("integer")), ("minimum", Json::from(lo)), ("maximum", Json::from(hi)), ("description", Json::from(d))]) }
+pub(crate) fn j_num(lo: f64, hi: f64, d: &str) -> Json { Json::obj([("type", Json::from("number")), ("minimum", Json::from(lo)), ("maximum", Json::from(hi)), ("description", Json::from(d))]) }
 fn j_str(max: usize, d: &str) -> Json { Json::obj([("type", Json::from("string")), ("maxLength", Json::from(max)), ("description", Json::from(d))]) }
 fn j_bool(d: &str) -> Json { Json::obj([("type", Json::from("boolean")), ("description", Json::from(d))]) }
-fn j_enum(vals: &[&str], d: &str) -> Json { Json::obj([("type", Json::from("string")), ("enum", Json::arr(vals.iter().map(|v| Json::from(*v)))), ("description", Json::from(d))]) }
+pub(crate) fn j_enum(vals: &[&str], d: &str) -> Json { Json::obj([("type", Json::from("string")), ("enum", Json::arr(vals.iter().map(|v| Json::from(*v)))), ("description", Json::from(d))]) }
 fn j_arr_enum(vals: &[&str], max: usize, d: &str) -> Json { Json::obj([("type", Json::from("array")), ("minItems", Json::from(1)), ("maxItems", Json::from(max)), ("items", Json::obj([("type", Json::from("string")), ("enum", Json::arr(vals.iter().map(|v| Json::from(*v))))])), ("description", Json::from(d))]) }
 fn j_vec(n: usize, d: &str) -> Json { Json::obj([("type", Json::from("array")), ("items", Json::obj([("type", Json::from("number"))])), ("minItems", Json::from(n)), ("maxItems", Json::from(n)), ("description", Json::from(d))]) }
-fn schema_obj(props: Vec<(&str, Json)>, req: &[&str]) -> Json { Json::obj([("type", Json::from("object")), ("properties", Json::obj(props)), ("required", Json::arr(req.iter().map(|r| Json::from(*r))))]) }
+pub(crate) fn schema_obj(props: Vec<(&str, Json)>, req: &[&str]) -> Json { Json::obj([("type", Json::from("object")), ("properties", Json::obj(props)), ("required", Json::arr(req.iter().map(|r| Json::from(*r))))]) }
 
-fn view_props(max_dim: u64, def_w: u64, def_h: u64) -> Vec<(&'static str, Json)> {
+pub(crate) fn view_props(max_dim: u64, def_w: u64, def_h: u64) -> Vec<(&'static str, Json)> {
     vec![
         ("width", j_int(64, max_dim, &format!("Image width in pixels (64..{max_dim}, default {def_w})"))),
         ("height", j_int(64, max_dim, &format!("Image height in pixels (64..{max_dim}, default {def_h})"))),
@@ -497,7 +513,7 @@ pub fn definitions() -> Vec<ToolDef> {
         ("include_aov", j_bool("Also sample albedo_srgb and orm at each probed pixel (caps width/height to 1024)")),
     ]);
     let mut aov_p = view_props(u64::from(MAX_MULTIPASS_DIM), u64::from(DEFAULT_MULTIPASS_DIM), u64::from(DEFAULT_MULTIPASS_DIM));
-    aov_p.extend([("channels", j_arr_enum(&AOV_CHANNELS, AOV_CHANNELS.len(), "AOV channels to render on one frozen snapshot")), ("preset", j_enum(&["human_portrait"], "Optional plausibility preset"))]);
+    aov_p.extend([("channels", j_arr_enum(&AOV_CHANNELS, AOV_CHANNELS.len(), "AOV channels to render on one frozen snapshot")), ("preset", j_enum(crate::sight_v6_tools::AOV_PRESETS, "Optional preset (human_portrait or lighting_sweep)"))]);
     let mut clarify_p = view_props(2048, 960, 540);
     clarify_p.extend([("roi", roi_s(2048, "Bounded ROI [x, y, w, h] with w <= 64, h <= 64 (default centered 64x64)")), ("cone_deg", j_num(1.0, 15.0, "Cone parallax angle in degrees (1..15, default 8)"))]);
     let mut seam_p = entity_key_props();
@@ -521,7 +537,7 @@ pub fn definitions() -> Vec<ToolDef> {
     lod_p.push(("size", j_int(128, 1024, "Render size in pixels (128..1024, default 512)")));
     let mut stream_p = view_props(u64::from(MAX_MULTIPASS_DIM), u64::from(DEFAULT_MULTIPASS_DIM), u64::from(DEFAULT_MULTIPASS_DIM));
     stream_p.extend([
-        ("action", j_enum(&["open", "sync", "pin", "verdict", "auto_audit", "list", "close"], "Stream action")),
+        ("action", j_enum(&["open", "sync", "pin", "verdict", "auto_audit", "diff", "bundle", "consensus", "list", "close"], "Stream action")),
         ("name", j_str(MAX_STREAM_NAME_LEN, "Stream name (1..64 safe chars)")),
         ("channels", Json::obj([("type", Json::from("array")), ("minItems", Json::from(1)), ("maxItems", Json::from(AOV_CHANNELS.len())), ("items", Json::obj([("type", Json::from("string"))])), ("description", Json::from("Channels for open (AOVs) or sync (pbr|aov|heatmap|ascii|nodes|numbers)"))])),
         ("refresh", j_bool("Force a fresh locked capture on open")),
@@ -532,7 +548,7 @@ pub fn definitions() -> Vec<ToolDef> {
         ("provenance_handle", j_str(MAX_HANDLE_CHARS, "Provenance handle from sight_probe")),
         ("defect_class", j_str(MAX_CLASS_CHARS, "Defect class label")),
         ("pin_id", j_int(1, u64::MAX >> 11, "Existing pin_id for verdict")),
-        ("decision", j_enum(&["corroborate", "refute", "clarify", "resolved"], "Verdict decision")),
+        ("decision", j_enum(&["corroborate", "refute", "false_positive", "clarify", "resolved"], "Verdict decision")),
         ("agent_reported", Json::obj([("description", Json::from("Optional agent-reported verdict JSON payload (max 4 KiB; never shown as engine results)"))])),
         ("note", j_str(MAX_NOTE_CHARS, "Short inspection note (max 512 chars)")),
         ("preset", j_enum(AUTO_AUDIT_PRESETS, "Live-Vulkan auto_audit gate preset (default general)")),
@@ -540,7 +556,8 @@ pub fn definitions() -> Vec<ToolDef> {
         ("forbidden_angle_band_deg", j_vec(2, "Optional [center_deg, half_width_deg] ridge orientation band for auto_audit")),
         ("auto_pin", j_bool("When true, attaches up to 8 engine_measured defect pins to the stream (default false)")),
     ]);
-    let measure_p = vec![
+    stream_p.extend(crate::sight_v6_tools::stream_v6_props());
+    let mut measure_p = vec![
         ("target_a", Json::obj([("description", Json::from("First entity (path, id, or unique name)"))])),
         ("target_b", Json::obj([("description", Json::from("Second entity (path, id, unique name) or \"terrain\" (exclusive with chain_bones/axis_segments)"))])),
         ("chain_bones", Json::obj([("type", Json::from("array")), ("minItems", Json::from(1)), ("maxItems", Json::from(MAX_CHAIN_BONES)), ("items", j_str(MAX_HANDLE_CHARS, "bone name")), ("description", Json::from("Rigged bone chain names for isolated cross-section taper analysis"))])),
@@ -550,15 +567,17 @@ pub fn definitions() -> Vec<ToolDef> {
         ("lod", j_int(0, 3, "LOD level (0..3, default 0)")),
         ("time_s", j_num(0.0, 1.0e6, "Optional pose evaluation time in seconds")),
     ];
+    measure_p.extend(crate::sight_v6_tools::measure_v6_props());
     vec![
         ToolDef { name: "sight_probe".into(), description: "Exact pixel ray-hit probe returning entity, part, material, triangle, barycentrics, UV, normals, depth and provenance handle.".into(), input_schema: schema_obj(probe_p, &[]) },
         ToolDef { name: "sight_aov".into(), description: "Renders requested GPU AOV channels on one frozen snapshot, composes a contact sheet PNG, and audits physical plausibility.".into(), input_schema: schema_obj(aov_p, &[]) },
         ToolDef { name: "sight_clarify".into(), description: "Renders a bounded off-axis ROI across 5 orthogonal ablations (shadows, geo clay, clay, albedo/ORM, 2x SSAA, cone parallax) to classify visual anomalies.".into(), input_schema: schema_obj(clarify_p, &[]) },
         ToolDef { name: "sight_seam_cone".into(), description: "Evaluates a 9-view perspective seam cone and 3D rim closure contract on an entity's posed mesh, saving a 3x3 diagnostic sheet.".into(), input_schema: schema_obj(seam_p, &["expectation"]) },
         ToolDef { name: "sight_contour".into(), description: "Audits organic feathered alpha contours or hard-surface crease-segmented smooth patches on an entity, saving a diagnostic PNG.".into(), input_schema: schema_obj(contour_p, &["mode"]) },
-        ToolDef { name: "sight_measure".into(), description: "Exact 3D surface/terrain calipers and chain/polyline cross-section taper analyzer reporting distances, penetrations, and taper ratios in mm.".into(), input_schema: schema_obj(measure_p, &["target_a"]) },
+        ToolDef { name: "sight_measure".into(), description: "Exact 3D surface/terrain calipers, taper analyzer, contact_graph, and parametric spec_check blueprint comparator.".into(), input_schema: schema_obj(measure_p, &[]) },
         ToolDef { name: "sight_lod_diff".into(), description: "Audits an entity's LOD chain for surface RMS delta, normal drift, and silhouette IoU, saving a comparison sheet PNG.".into(), input_schema: schema_obj(lod_p, &[]) },
-        ToolDef { name: "sight_stream".into(), description: "Collaborative locked multi-stream inspection: open snapshots, sync ASCII/heatmap/nodes/numbers, run auto_audit, drop spatial pins, and record verdicts.".into(), input_schema: schema_obj(stream_p, &["action"]) },
+        ToolDef { name: "sight_stream".into(), description: "Collaborative locked multi-stream inspection: open snapshots, sync channels, auto_audit, diff, bundle, consensus, drop pins, and record verdicts.".into(), input_schema: schema_obj(stream_p, &["action"]) },
+        crate::sight_v6_tools::sight_temporal_tool_def(),
     ]
 }
 
@@ -571,7 +590,7 @@ mod tests {
     #[test]
     fn definitions_are_well_formed_and_space_clean() {
         let defs = definitions();
-        assert_eq!(defs.len(), 8);
+        assert_eq!(defs.len(), 9);
         for d in &defs {
             assert!(!d.description.contains("   ") && !d.input_schema.to_string().contains("   "), "{}", d.name);
             assert!(d.input_schema.get("properties").and_then(Json::as_object).is_some(), "{}", d.name);
@@ -613,6 +632,11 @@ mod tests {
         assert!(parse("sight_stream", &j(r#"{"action":"pin","name":"face_01","pixel_uv":[1.5,0.5]}"#)).unwrap().is_err());
         assert!(parse("sight_stream", &j(r#"{"action":"verdict","name":"face_01","pin_id":1,"decision":"corroborate","agent_reported":{"ok":true}}"#)).unwrap().is_ok());
         assert!(parse("sight_stream", &j(r#"{"action":"verdict","name":"face_01","pin_id":1,"decision":"corroborate","measured":{"ok":true}}"#)).unwrap().is_err());
+        assert!(parse("sight_stream", &j(r#"{"action":"open","name":"face_01","share_with":["helper_1"]}"#)).unwrap().is_ok());
+        assert!(parse("sight_stream", &j(r#"{"action":"diff","stream_a":"a","stream_b":"b","channel":"pbr"}"#)).unwrap().is_ok());
+        assert!(parse("sight_stream", &j(r#"{"action":"bundle","name":"face_01"}"#)).unwrap().is_ok());
+        assert!(parse("sight_stream", &j(r#"{"action":"consensus","name":"face_01","quorum":2}"#)).unwrap().is_ok());
+        assert!(parse("sight_temporal", &j(r#"{"mode":"orbit","frames":4,"orbit_deg":24}"#)).unwrap().is_ok());
         assert!(parse("sight_stream", &j(r#"{"action":"list"}"#)).unwrap().is_ok());
         assert!(parse("sight_stream", &j(r#"{"action":"close","name":"face_01"}"#)).unwrap().is_ok());
     }
