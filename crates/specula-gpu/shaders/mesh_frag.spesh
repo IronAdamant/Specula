@@ -515,9 +515,15 @@ fn shade_lit() -> vec4 {
     let ao: f32 = mix(1.0, cavity, 0.88);
     let amb_d: vec3 = if orm { amb * ao } else { amb };
     if (flags & EXT_SKIN_SSS) != 0u {
-        // Screen-space geometric surface curvature (m^-1 * 0.015, clamped to 0..1): high on thin
-        // curved anatomy (ears, nostrils, lips, eyelids, finger pads), low on broad bony planes.
-        let curv: f32 = clamp(length(fwidth(n_raw)) / max(length(fwidth(v_world)), 1e-4) * 0.015, 0.0, 1.0);
+        // Screen-space geometric surface curvature (m^-1 * 0.015): high on smooth thin curved
+        // anatomy (ears, nostrils, lips, eyelids, finger pads), softly damped where sharp
+        // sub-pixel creases/folds spike `fwidth(n_raw)` so outer-canthus squint/smile/shout folds
+        // never blow up into neon-salmon SSS streaks.
+        let dn_curv: f32 = length(fwidth(n_raw));
+        let dp_curv: f32 = max(length(fwidth(v_world)), 0.0006);
+        let crease_damp: f32 = 1.0 - smoothstep(0.24, 0.60, dn_curv);
+        let raw_curv: f32 = (dn_curv / dp_curv) * 0.015;
+        let curv: f32 = clamp((raw_curv / (1.0 + 0.55 * raw_curv)) * (0.22 + 0.78 * crease_damp), 0.0, 0.82);
         let sk: SkinTerms = SkinTerms {
             // An emissive skin's color2 is its emission: the default tint (linear [0.92, 0.30, 0.16]).
             scatter: if (flags & EXT_EMISSIVE_COLOR) != 0u { vec3(0.8276, 0.0732, 0.0220) } else { draw.color2.rgb },

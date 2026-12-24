@@ -510,6 +510,12 @@ fn live_vulkan_sight_lab_multistream_probe_aov_clarify() {
     assert!(b2_list.get("streams").and_then(Json::as_array).is_some_and(|a| a.is_empty()), "foreign agent must not see b1's stream: {b2_list}");
     let b2_sync = b2.call("sight_stream", Json::obj([("action", Json::from("sync")), ("name", Json::from("audit_cam"))])).expect("b2 sync");
     assert!(b2_sync.is_error && b2_sync.text.contains("stream_access_denied"), "foreign agent sync must be denied: {}", b2_sync.text);
+    let b2_pin = b2.call("sight_stream", Json::obj([("action", Json::from("pin")), ("name", Json::from("audit_cam")), ("pixel_uv", Json::arr([Json::from(0.5), Json::from(0.5)]))])).expect("b2 pin");
+    assert!(b2_pin.is_error && b2_pin.text.contains("stream_access_denied"), "foreign agent pin must be denied: {}", b2_pin.text);
+    let b2_verdict = b2.call("sight_stream", Json::obj([("action", Json::from("verdict")), ("name", Json::from("audit_cam")), ("pin_id", Json::from(1)), ("decision", Json::from("corroborate"))])).expect("b2 verdict");
+    assert!(b2_verdict.is_error && b2_verdict.text.contains("stream_access_denied"), "foreign agent verdict must be denied: {}", b2_verdict.text);
+    let b2_audit = b2.call("sight_stream", Json::obj([("action", Json::from("auto_audit")), ("name", Json::from("audit_cam")), ("preset", Json::from("general"))])).expect("b2 auto_audit");
+    assert!(b2_audit.is_error && b2_audit.text.contains("stream_access_denied"), "foreign agent auto_audit must be denied: {}", b2_audit.text);
     let b2_close = b2.call("sight_stream", Json::obj([("action", Json::from("close")), ("name", Json::from("audit_cam"))])).expect("b2 close");
     assert!(b2_close.is_error && b2_close.text.contains("stream_access_denied"), "foreign agent close must be denied: {}", b2_close.text);
     let mut b2_overwrite = cam();

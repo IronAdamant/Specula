@@ -93,18 +93,39 @@ pub fn extract_posed_positions_and_normals(
     } else {
         vec![[0.0, 1.0, 0.0]; positions.len()]
     };
+    let mut morphed_verts = vec![false; positions.len()];
+    let mut has_active_blend = false;
     if lod == 0 {
         if let Some(weights) = morph_weights.filter(|w| w.iter().any(|&x| x.is_finite() && x != 0.0)) {
             let n = positions.len();
             let base: Vec<Vertex> = (0..n).map(|i| Vertex { position: positions[i], normal: normals[i], color: [255; 4] }).collect();
             let pv: Option<Vec<Vec<MorphDeltaInput>>> = if let Some(lib) = &built.model.extras.blendshapes {
-                (!lib.is_empty()).then(|| lib.to_per_vertex_deltas(n).1)
+                if !lib.is_empty() {
+                    has_active_blend = true;
+                    Some(lib.to_per_vertex_deltas(n).1)
+                } else {
+                    None
+                }
             } else if !built.model.extras.morphs.is_empty() {
                 Some(legacy_morph_deltas(&built.model.extras.morphs, n, weights.len()))
             } else {
                 None
             };
             if let Some(pv) = pv {
+                if has_active_blend {
+                    // Mark every vertex belonging to any part with >=1 morph delta, matching
+                    // `facial_deform::build_facial_gpu_source`'s per-part `remap_facial_skin_to_head`.
+                    for (pi, _) in mesh.parts.iter().enumerate() {
+                        let idxs = mesh.part_indices(pi);
+                        if idxs.iter().any(|&vi| pv.get(vi as usize).is_some_and(|d| !d.is_empty())) {
+                            for &vi in idxs {
+                                if let Some(slot) = morphed_verts.get_mut(vi as usize) {
+                                    *slot = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 let slices: Vec<&[MorphDeltaInput]> = pv.iter().map(Vec::as_slice).collect();
                 if let Ok(csr) = pack_morph_csr(n, &slices) {
                     for ((dst_p, dst_n), v) in positions.iter_mut().zip(normals.iter_mut()).zip(eval_morph_cpu(&base, &csr.ranges, &csr.deltas, weights)) {
@@ -117,8 +138,27 @@ pub fn extract_posed_positions_and_normals(
     }
     if let Some(bones) = bone_matrices.filter(|b| !b.is_empty()) {
         if mesh.joints.len() == positions.len() && mesh.weights.len() == positions.len() {
+            // Mirror `facial_deform::remap_facial_skin_to_head` on morphed `BlendshapeLibrary` parts
+            // so `sight_probe` BVH rays and `sight_measure` calipers match live Vulkan GPU skinning
+            // with zero double-displacement on soft facial bones (`lip_lo`, `chin`, `mouth_l/r`, etc.).
+            let mut soft_remap = [None::<u8>; 256];
+            if has_active_blend {
+                if let Some(rig) = built.model.rig.as_ref() {
+                    if let Some(head_id) = rig.bones.iter().position(|b| b.name == "head").and_then(|i| u8::try_from(i).ok()) {
+                        let jaw_id = rig.bones.iter().position(|b| b.name == "jaw").and_then(|i| u8::try_from(i).ok()).unwrap_or(head_id);
+                        for (bi, b) in rig.bones.iter().enumerate().take(255) {
+                            if crate::facial_deform::HEAD_SOFT_FACIAL_BONES.contains(&b.name.as_str()) {
+                                soft_remap[bi] = Some(head_id);
+                            } else if crate::facial_deform::JAW_SOFT_FACIAL_BONES.contains(&b.name.as_str()) {
+                                soft_remap[bi] = Some(jaw_id);
+                            }
+                        }
+                    }
+                }
+            }
             for (i, (pos, nrm)) in positions.iter_mut().zip(normals.iter_mut()).enumerate() {
                 let (j, w) = (mesh.joints[i], mesh.weights[i]);
+                let remap_this = morphed_verts[i];
                 let sum = u32::from(w[0]) + u32::from(w[1]) + u32::from(w[2]) + u32::from(w[3]);
                 if sum == 0 { continue; }
                 let (inv, p, n_in) = (1.0 / (sum as f32), *pos, Vec3::new(nrm[0], nrm[1], nrm[2]));
@@ -127,7 +167,8 @@ pub fn extract_posed_positions_and_normals(
                 for k in 0..4 {
                     if w[k] == 0 { continue; }
                     let wk = f32::from(w[k]) * inv;
-                    if let Some(m) = bones.get(j[k] as usize) {
+                    let jid = if remap_this { soft_remap[j[k] as usize].unwrap_or(j[k]) } else { j[k] };
+                    if let Some(m) = bones.get(jid as usize) {
                         acc[0] += wk * (m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]);
                         acc[1] += wk * (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]);
                         acc[2] += wk * (m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]);

@@ -28,6 +28,7 @@ pub enum SemanticClass {
     Cloth = 7,
     Prop = 8,
     Other = 9,
+    Nail = 10,
 }
 
 impl SemanticClass {
@@ -43,6 +44,7 @@ impl SemanticClass {
             SemanticClass::Cloth => "cloth",
             SemanticClass::Prop => "prop",
             SemanticClass::Other => "other",
+            SemanticClass::Nail => "nail",
         }
     }
 
@@ -180,6 +182,19 @@ impl SemanticOpticalReport {
 pub fn classify_semantic_submesh(submesh_name: &str, material_name: &str) -> SemanticClass {
     let sm = submesh_name.to_ascii_lowercase();
     let mat = material_name.to_ascii_lowercase();
+    let sm_base = sm.split(':').next().unwrap_or("");
+    let mat_base = mat.split('+').next().unwrap_or("");
+    if sm.contains("__specula_nails")
+        || mat.contains("__specula_nails")
+        || sm.contains("fingernail")
+        || mat.contains("fingernail")
+        || sm.contains("toenail")
+        || mat.contains("toenail")
+        || sm_base == "nails"
+        || mat_base == "nails"
+    {
+        return SemanticClass::Nail;
+    }
     if sm.contains("tongue") || sm.contains("gum") || sm.contains("gingiva")
         || mat.contains("tongue") || mat.contains("gingiva")
     {
@@ -474,7 +489,7 @@ pub fn audit_live_scene_semantic_optical(
                 SemanticClass::FacialHair => rep.facial_hair_pixel_count += 1,
                 SemanticClass::Cloth => rep.cloth_pixel_count += 1,
                 SemanticClass::Prop => rep.prop_pixel_count += 1,
-                SemanticClass::Background | SemanticClass::Other => {}
+                SemanticClass::Background | SemanticClass::Other | SemanticClass::Nail => {}
             }
             if sm_i < sm_names.len() {
                 let e = sm_accum.entry(sm_i).or_default();

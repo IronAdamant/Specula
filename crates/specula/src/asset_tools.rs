@@ -46,8 +46,8 @@ pub const SIGHT_CAPTURE_SUBDIR: &str = "asset_sight";
 pub const MAX_RECIPE_BYTES: u64 = 1 << 20;
 /// Maximum number of transitive sibling `"include"` recipes resolved for a `.json` recipe in `asset_sight`.
 const MAX_RECIPE_INCLUDES: usize = 32;
-/// Supported diagnostic passes for `asset_sight` (all 16 [`PassKind`] variants).
-const SIGHT_PASSES: [&str; 16] = [
+/// Supported diagnostic passes for `asset_sight` (all 18 [`PassKind`] variants).
+const SIGHT_PASSES: [&str; 18] = [
     "turnaround",
     "region_id",
     "pose_strain",
@@ -64,6 +64,8 @@ const SIGHT_PASSES: [&str; 16] = [
     "seam_audit",
     "lod_diff",
     "contour_mode",
+    "surface_continuity",
+    "taper_profile",
 ];
 /// Supported export formats for `asset_export_ir`.
 const EXPORT_FORMATS: [&str; 6] = ["glb", "gltf", "obj", "stl_bin", "stl_ascii", "usda"];
@@ -1069,14 +1071,14 @@ pub fn definitions() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "asset_sight".into(),
-            description: "Run any of the 16 pure-CPU specula-sight diagnostic render passes on a .glb, .gltf, .obj, .stl, .usda, or procedural .json recipe inside the assets root. Writes PNG and metrics JSON under captures and returns safe relative handles plus bounded metrics.".into(),
+            description: "Run any of the 18 pure-CPU specula-sight diagnostic render passes on a .glb, .gltf, .obj, .stl, .usda, or procedural .json recipe inside the assets root. Writes PNG and metrics JSON under captures and returns safe relative handles plus bounded metrics.".into(),
             input_schema: Json::obj([
                 ("type", Json::from("object")),
                 (
                     "properties",
                     Json::obj([
                         ("path", str_bound("Relative path to an asset or procedural .json recipe inside the assets root")),
-                        ("pass", enum_str(&SIGHT_PASSES, "Diagnostic pass (16 passes, default turnaround)")),
+                        ("pass", enum_str(&SIGHT_PASSES, "Diagnostic pass (18 passes, default turnaround)")),
                         (
                             "size",
                             Json::obj([
@@ -1712,7 +1714,7 @@ mod tests {
     }
 
     #[test]
-    fn sight_passes_match_all_sixteen_pass_kinds() {
+    fn sight_passes_match_all_eighteen_pass_kinds() {
         assert_eq!(SIGHT_PASSES.len(), PassKind::ALL.len());
         for (name, kind) in SIGHT_PASSES.iter().zip(PassKind::ALL.iter()) {
             assert_eq!(*name, kind.as_str());
@@ -1727,7 +1729,7 @@ mod tests {
             .and_then(|p| p.get("enum"))
             .and_then(Json::as_array)
             .expect("pass enum");
-        assert_eq!(enum_vals.len(), 16);
+        assert_eq!(enum_vals.len(), 18);
     }
 
     #[test]
@@ -1753,7 +1755,7 @@ mod tests {
         assert_eq!(text_json(&audit_json).get("error").and_then(Json::as_str), Some("unsupported_format"));
 
         // asset_sight renders .json recipes across newly exposed passes.
-        for pass in ["curvature_zebra", "contour_mode", "seam_audit", "loop_overlay", "lod_diff"] {
+        for pass in ["curvature_zebra", "contour_mode", "seam_audit", "loop_overlay", "lod_diff", "surface_continuity", "taper_profile"] {
             let out = call(
                 &tools,
                 &session,

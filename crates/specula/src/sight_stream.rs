@@ -12,6 +12,7 @@ use specula_core::Json;
 
 use crate::authority::{path_in_world_scopes, Authority, WriterAuthority};
 use crate::sight::Camera;
+use crate::sight_probe::DrawProvenance;
 
 /// Maximum number of open streams held concurrently.
 pub const MAX_STREAMS: usize = 16;
@@ -41,18 +42,31 @@ pub struct StreamSnapshot {
     pub pbr_rgba: Arc<Vec<u8>>,
     pub draw_ids: Arc<Vec<u32>>,
     pub depth: Arc<Vec<f32>>,
+    pub draw_provenances: Arc<Vec<DrawProvenance>>,
     pub aovs: BTreeMap<String, Arc<Vec<u8>>>,
     pub numbers: Json,
     pub nodes: Json,
 }
 
+/// Estimated heap bytes held by a slice of [`DrawProvenance`] entries (struct slots + owned strings).
+pub fn draw_provenances_bytes(provs: &[DrawProvenance]) -> usize {
+    provs.iter().map(|p| {
+        std::mem::size_of::<DrawProvenance>()
+            + p.entity_path.len()
+            + p.part_name.len()
+            + p.material_name.len()
+            + p.provenance_prefix.len()
+    }).sum()
+}
+
 impl StreamSnapshot {
-    /// Estimated heap bytes held by this snapshot's cached pixel, ID, depth, AOV, and metadata buffers.
+    /// Estimated heap bytes held by this snapshot's cached pixel, ID, depth, provenance, AOV, and metadata buffers.
     pub fn estimated_bytes(&self) -> usize {
         let aov_bytes: usize = self.aovs.iter().map(|(k, v)| k.len() + v.len()).sum();
         self.pbr_rgba.len()
             + self.draw_ids.len() * 4
             + self.depth.len() * 4
+            + draw_provenances_bytes(&self.draw_provenances)
             + aov_bytes
             + json_approx_bytes(&self.numbers)
             + json_approx_bytes(&self.nodes)
@@ -84,6 +98,23 @@ impl StreamSnapshot {
     }
 }
 
+/// Origin of a [`StreamPin`] (AGENTS.md Rule 15: engine-measured facts vs agent-reported notes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PinProvenance {
+    EngineMeasured,
+    #[default]
+    AgentReported,
+}
+
+impl PinProvenance {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PinProvenance::EngineMeasured => "engine_measured",
+            PinProvenance::AgentReported => "agent_reported",
+        }
+    }
+}
+
 /// Spatial defect or inspection pin attached to a snapshot of a [`SightStream`].
 #[derive(Clone, Debug)]
 pub struct StreamPin {
@@ -91,6 +122,7 @@ pub struct StreamPin {
     pub snapshot_seq: u64,
     pub by: String,
     pub by_authority: WriterAuthority,
+    pub provenance: PinProvenance,
     pub pixel_uv: [f32; 2],
     pub world_pos: [f32; 3],
     pub provenance_handle: String,
@@ -109,6 +141,7 @@ impl StreamPin {
             ("snapshot_seq", Json::from(self.snapshot_seq)),
             ("by", Json::from(self.by.as_str())),
             ("by_authority", Json::from(self.by_authority.name())),
+            ("provenance", Json::from(self.provenance.as_str())),
             ("pixel_uv", Json::arr(self.pixel_uv.map(Json::from))),
             ("world_pos", Json::arr(self.world_pos.map(Json::from))),
             ("provenance_handle", Json::from(self.provenance_handle.as_str())),
@@ -129,21 +162,12 @@ pub enum VerdictDecision {
 
 impl VerdictDecision {
     pub fn as_str(self) -> &'static str {
-        match self {
-            VerdictDecision::Corroborate => "corroborate",
-            VerdictDecision::Refute => "refute",
-            VerdictDecision::Clarify => "clarify",
-            VerdictDecision::Resolved => "resolved",
-        }
+        match self { Self::Corroborate => "corroborate", Self::Refute => "refute", Self::Clarify => "clarify", Self::Resolved => "resolved" }
     }
-
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "corroborate" => Some(VerdictDecision::Corroborate),
-            "refute" => Some(VerdictDecision::Refute),
-            "clarify" => Some(VerdictDecision::Clarify),
-            "resolved" => Some(VerdictDecision::Resolved),
-            _ => None,
+            "corroborate" => Some(Self::Corroborate), "refute" => Some(Self::Refute),
+            "clarify" => Some(Self::Clarify), "resolved" => Some(Self::Resolved), _ => None,
         }
     }
 }
@@ -200,25 +224,14 @@ impl SightStream {
     /// stream owner OR operator-granted Reviewer/Lead/Owner (`Authority >= Authority::Reviewer`)
     /// whose `world_scopes` cover this stream's scopes.
     pub fn can_access(&self, caller_key: &str, caller_auth: Authority, caller_scopes: &[String]) -> bool {
-        if self.owner_key == caller_key {
-            return true;
-        }
-        if caller_auth < Authority::Reviewer {
-            return false;
-        }
-        if caller_scopes.is_empty() {
-            return true;
-        }
-        !self.world_scopes.is_empty() && self.world_scopes.iter().all(|s| path_in_world_scopes(caller_scopes, s))
+        if self.owner_key != caller_key && caller_auth < Authority::Reviewer { return false; }
+        caller_scopes.is_empty() || (!self.world_scopes.is_empty() && self.world_scopes.iter().all(|s| path_in_world_scopes(caller_scopes, s)))
     }
 
     /// Total estimated heap memory held by this stream (snapshot buffers + pins + verdicts).
     pub fn estimated_bytes(&self) -> usize {
-        self.name.len()
-            + self.owner_key.len()
-            + self.opened_by.len()
-            + self.world_scopes.iter().map(String::len).sum::<usize>()
-            + self.camera_ref.as_ref().map_or(0, String::len)
+        self.name.len() + self.owner_key.len() + self.opened_by.len()
+            + self.world_scopes.iter().map(String::len).sum::<usize>() + self.camera_ref.as_ref().map_or(0, String::len)
             + self.snapshot.estimated_bytes()
             + self.pins.iter().map(StreamPin::estimated_bytes).sum::<usize>()
             + self.verdicts.iter().map(StreamVerdict::estimated_bytes).sum::<usize>()
@@ -301,9 +314,13 @@ impl SightStreams {
                 return Err("stream_access_denied".into());
             }
         }
-        let snap_bytes = snap.estimated_bytes();
-        if snap_bytes > MAX_STREAM_BYTES {
-            return Err(format!("stream snapshot ({snap_bytes} bytes) exceeds MAX_STREAM_BYTES ({MAX_STREAM_BYTES})"));
+        let retained_bytes = self.streams.get(&name).map_or_else(
+            || name.len() + owner_key.len() + opened_by.len() + world_scopes.iter().map(String::len).sum::<usize>() + camera_ref.as_ref().map_or(0, String::len),
+            |e| e.estimated_bytes().saturating_sub(e.snapshot.estimated_bytes()),
+        );
+        let total_bytes = snap.estimated_bytes().saturating_add(retained_bytes);
+        if total_bytes > MAX_STREAM_BYTES {
+            return Err(format!("stream snapshot ({total_bytes} bytes) exceeds MAX_STREAM_BYTES ({MAX_STREAM_BYTES})"));
         }
         self.next_seq += 1;
         let seq = self.next_seq;
@@ -441,14 +458,15 @@ mod tests {
             seq: 0, world_revision: world_rev, tick: 10, state_hash: 0xabcd_1234, camera_version: 1,
             camera: Camera::new(Vec3::new(0.0, 1.5, 3.0), Vec3::ZERO, 50.0), width: 64, height: 64,
             pbr_rgba: Arc::new(vec![0u8; rgba_bytes]), draw_ids: Arc::new(Vec::new()), depth: Arc::new(Vec::new()),
-            aovs: BTreeMap::new(), numbers: Json::Null, nodes: Json::Null,
+            draw_provenances: Arc::new(Vec::new()), aovs: BTreeMap::new(), numbers: Json::Null, nodes: Json::Null,
         }
     }
 
     fn make_pin(by: &str, auth: WriterAuthority, handle: &str) -> StreamPin {
         StreamPin {
-            pin_id: 0, snapshot_seq: 0, by: by.into(), by_authority: auth, pixel_uv: [0.42, 0.31],
-            world_pos: [0.05, 1.48, 0.02], provenance_handle: handle.into(), defect_class: "clipping".into(), note: "clip".into(),
+            pin_id: 0, snapshot_seq: 0, by: by.into(), by_authority: auth, provenance: PinProvenance::AgentReported,
+            pixel_uv: [0.42, 0.31], world_pos: [0.05, 1.48, 0.02], provenance_handle: handle.into(),
+            defect_class: "clipping".into(), note: "clip".into(),
         }
     }
 
@@ -491,6 +509,27 @@ mod tests {
         assert!(store.list_for("k_other", Authority::Agent, &[]).is_empty());
         assert!(store.get_for("face", "k_rev", Authority::Reviewer, &["/team_a".into()]).is_ok());
         assert_eq!(store.get_for("face", "k_rev_b", Authority::Reviewer, &["/team_b".into()]).err(), Some("stream_access_denied"));
+    }
+
+    #[test]
+    fn cross_scope_refresh_cannot_broaden_or_bypass_owner_scopes() {
+        let mut store = SightStreams::default();
+        let team_a = vec!["/team_a".to_owned()];
+        let team_b = vec!["/team_b".to_owned()];
+        store.open_or_refresh("scoped".into(), "k_scout".into(), "scout".into(), Authority::Agent, WriterAuthority::Agent, team_a.clone(), None, sample_snap(1, 64)).unwrap();
+        // Same owner_key with a different or narrower scope cannot read or refresh the stream.
+        assert_eq!(store.get_for("scoped", "k_scout", Authority::Agent, &team_b).err(), Some("stream_access_denied"));
+        assert_eq!(store.open_or_refresh("scoped".into(), "k_scout".into(), "scout".into(), Authority::Agent, WriterAuthority::Agent, team_b.clone(), None, sample_snap(2, 64)), Err("stream_access_denied".into()));
+        // Unrestricted stream cannot be accessed or refreshed by same owner_key in a restricted session.
+        store.open_or_refresh("unscoped".into(), "k_scout".into(), "scout".into(), Authority::Agent, WriterAuthority::Agent, Vec::new(), None, sample_snap(1, 64)).unwrap();
+        assert_eq!(store.get_for("unscoped", "k_scout", Authority::Agent, &team_a).err(), Some("stream_access_denied"));
+        assert_eq!(store.open_or_refresh("unscoped".into(), "k_scout".into(), "scout".into(), Authority::Agent, WriterAuthority::Agent, team_a.clone(), None, sample_snap(2, 64)), Err("stream_access_denied".into()));
+        // Unrestricted reviewer refresh preserves existing stream's narrower world_scopes.
+        store.open_or_refresh("scoped".into(), "k_rev".into(), "rev".into(), Authority::Reviewer, WriterAuthority::Reviewer, Vec::new(), None, sample_snap(3, 64)).unwrap();
+        assert_eq!(store.peek_for("scoped", "k_rev", Authority::Reviewer, &[]).unwrap().world_scopes, team_a);
+        // Retained pins count toward MAX_STREAM_BYTES on refresh.
+        store.add_pin_for("scoped", make_pin("scout", WriterAuthority::Agent, "h"), "k_scout", Authority::Agent, &team_a).unwrap();
+        assert!(store.open_or_refresh("scoped".into(), "k_scout".into(), "scout".into(), Authority::Agent, WriterAuthority::Agent, team_a, None, sample_snap(4, MAX_STREAM_BYTES)).is_err());
     }
 
     #[test]

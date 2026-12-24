@@ -25,7 +25,7 @@ use specula_core::hash::StableHasher;
 
 use crate::dmath;
 use crate::math3::{self, V3};
-use crate::shape::{Rgba, Shape, TAG_ORAL};
+use crate::shape::{Rgba, Shape, TAG_NAIL, TAG_ORAL};
 use crate::texgraph::TextureSet;
 
 mod facies_detail;
@@ -528,7 +528,10 @@ fn rows<T: Send + Clone + Default>(size: usize, threads: usize, f: &(dyn Fn(usiz
 fn vertex_fields(mesh: &AtlasMesh) -> (Vec<V3>, Vec<f32>) {
     let nv = mesh.positions.len();
     let (mut nrm, mut sum, mut len, mut cnt) = (vec![[0.0f32; 3]; nv], vec![[0.0f32; 3]; nv], vec![0.0f32; nv], vec![0u32; nv]);
-    for t in mesh.tris {
+    for (ti, t) in mesh.tris.iter().enumerate() {
+        if mesh.tags.get(ti) == Some(&TAG_NAIL) {
+            continue;
+        }
         let p = t.map(|i| mesh.positions[i as usize]);
         let fnrm = math3::cross(math3::sub(p[1], p[0]), math3::sub(p[2], p[0]));
         for k in 0..3 {
@@ -560,6 +563,9 @@ fn rasterize(mesh: &AtlasMesh, s: usize, threads: usize, fallback_color: Rgba) -
     let mut bins: Vec<Vec<u32>> = vec![Vec::new(); s];
     let mut fp = vec![0.0f32; mesh.tris.len()];
     for (t, q) in px.iter().enumerate() {
+        if mesh.tags.get(t) == Some(&TAG_NAIL) {
+            continue;
+        }
         let area_px = 0.5 * ((q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]));
         if !area_px.is_finite() || area_px.abs() <= 1e-9 {
             continue;

@@ -12,12 +12,16 @@ use super::au::{Au, AuState};
 
 /// Number of canonical split L/R atomic facial blendshapes (ARKit-52 + FACS superset).
 pub const FACIAL_ATOMIC_COUNT: usize = 56;
-/// Number of body/hand pose-space deformation (PSD) atomic shapes.
+/// Number of hand pose-space deformation (PSD) atomic shapes.
 pub const HAND_PSD_COUNT: usize = 4;
-/// Total canonical atomic shapes (`56` facial + `4` hand PSD = `60`).
-pub const ATOMIC_SHAPE_COUNT: usize = FACIAL_ATOMIC_COUNT + HAND_PSD_COUNT;
+/// Number of body pose-space deformation (PSD) atomic shapes (driven by Quaternion Geodesic RBF).
+pub const BODY_PSD_COUNT: usize = 6;
+/// Total canonical atomic shapes (`56` facial + `4` hand PSD + `6` body PSD = `66`).
+pub const ATOMIC_SHAPE_COUNT: usize = FACIAL_ATOMIC_COUNT + HAND_PSD_COUNT + BODY_PSD_COUNT;
 /// Number of canonical nonlinear corrective combination shapes (`11` facial + `2` hand L/R = `13`).
 pub const CORRECTIVE_SHAPE_COUNT: usize = 13;
+/// Total canonical blendshapes (`66` atomic + `13` corrective = `79`).
+pub const TOTAL_SHAPE_COUNT: usize = ATOMIC_SHAPE_COUNT + CORRECTIVE_SHAPE_COUNT;
 
 /// Named indices into [`ATOMIC_SHAPES`] and [`BlendshapeWeights::atomic`].
 pub mod idx {
@@ -83,14 +87,21 @@ pub mod idx {
     pub const NECK_PLATYSMA_L: usize = 53;
     pub const NECK_PLATYSMA_R: usize = 54;
     pub const NOSTRIL_FLARE: usize = 55;
-    // Body / Hand PSD (4)
+    // Hand PSD (4)
     pub const HAND_GRIP_PAD_L: usize = 56;
     pub const HAND_GRIP_PAD_R: usize = 57;
     pub const THUMB_OPPOSE_WEB_L: usize = 58;
     pub const THUMB_OPPOSE_WEB_R: usize = 59;
+    // Body PSD (6) — driven by Quaternion Geodesic RBF (`rbf.rs`)
+    pub const WRIST_TWIST_PAD_L: usize = 60;
+    pub const WRIST_TWIST_PAD_R: usize = 61;
+    pub const SHOULDER_RAISE_PAD_L: usize = 62;
+    pub const SHOULDER_RAISE_PAD_R: usize = 63;
+    pub const HIP_FLEX_PAD_L: usize = 64;
+    pub const HIP_FLEX_PAD_R: usize = 65;
 }
 
-/// Canonical split Left/Right atomic blendshape vocabulary (`56` facial + `4` hand PSD = `60`).
+/// Canonical split Left/Right atomic blendshape vocabulary (`56` facial + `4` hand PSD + `6` body PSD = `66`).
 pub const ATOMIC_SHAPES: [&str; ATOMIC_SHAPE_COUNT] = [
     // Brows (5)
     "browDownL",
@@ -154,11 +165,18 @@ pub const ATOMIC_SHAPES: [&str; ATOMIC_SHAPE_COUNT] = [
     "neckPlatysmaL",
     "neckPlatysmaR",
     "nostrilFlare",
-    // Body / Hand PSD (4)
+    // Hand PSD (4)
     "handGripPadL",
     "handGripPadR",
     "thumbOpposeWebL",
     "thumbOpposeWebR",
+    // Body PSD (6)
+    "wristTwistPadL",
+    "wristTwistPadR",
+    "shoulderRaisePadL",
+    "shoulderRaisePadR",
+    "hipFlexPadL",
+    "hipFlexPadR",
 ];
 
 /// One multiplicative factor in a nonlinear [`CorrectiveRule`].
@@ -283,7 +301,7 @@ pub const CORRECTIVE_SHAPES: [CorrectiveRule; CORRECTIVE_SHAPE_COUNT] = [
     },
 ];
 
-/// Complete solved atomic (`60`) and nonlinear corrective (`13`) blendshape weights in `0.0..=1.5`.
+/// Complete solved atomic (`66`) and nonlinear corrective (`13`) blendshape weights in `0.0..=1.5`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlendshapeWeights {
     pub atomic: [f32; ATOMIC_SHAPE_COUNT],
@@ -349,8 +367,9 @@ fn clamp_unit(v: f32) -> f32 {
     if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
 }
 
-/// Deterministically solves all `60` atomic blendshape weights (preserving full Left/Right
-/// asymmetry) and all `13` nonlinear corrective combination weights in `0.0..=1.5`.
+/// Deterministically solves all `66` atomic blendshape weights (preserving full Left/Right
+/// asymmetry; body PSD slots `60..66` default to `0.0` until overridden by `BodyPsdRbfBank`)
+/// and all `13` nonlinear corrective combination weights in `0.0..=1.5`.
 pub fn solve_blendshape_weights(
     st: &AuState,
     hand_grip_lr: [f32; 2],

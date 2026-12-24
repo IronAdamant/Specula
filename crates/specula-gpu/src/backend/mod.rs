@@ -99,6 +99,20 @@ pub(crate) trait RenderBackend {
         ids: Option<(&[u32], &[[u32; 4]])>,
     ) -> Result<(), GpuError>;
     fn render_async_timings(&mut self, target: TargetId, frame: &FrameDesc) -> Result<(), GpuError>;
+    fn render_async_with_ids_depth(
+        &mut self,
+        target: TargetId,
+        frame: &FrameDesc,
+        ids: &[u32],
+        copy_color: bool,
+    ) -> Result<(), GpuError>;
+    fn land_ids_depth(
+        &mut self,
+        target: TargetId,
+        roi: [u32; 4],
+        sparse: Option<&[[u32; 2]]>,
+        copy_color: bool,
+    ) -> Result<crate::LandedIdsDepth, GpuError>;
     fn readbacks(&self) -> Readbacks;
     fn offscreen_pending(&self) -> bool;
     fn offscreen_pending_target(&self) -> Option<TargetId>;

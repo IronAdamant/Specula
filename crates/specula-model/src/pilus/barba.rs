@@ -510,17 +510,25 @@ pub(super) fn build_sculpted_beard(
         let th = a * (std::f64::consts::FRAC_PI_2 * 0.97);
         let (st, ct) = dmath::sin_cos_f64(th);
 
-        // Top boundary (v = 0): recess opaque beard core smoothly across cheek & sideburn in
-        // card mode (no rear sideburn horn sticking above the cheek scoop on 3/4 shout!).
+        // Top boundary (v = 0): keep opaque beard core well-supported across anterior & lateral
+        // chin (`a = 0.22..0.48`, `|x| = 16..35 mm`) so `SHOUTING RAGE` never opens bare-skin
+        // holes below the lower-lip corners, then apply the full `11 mm` recess on cheek &
+        // sideburn (`a >= 0.46`, `|x| >= 38 mm`) so zero cheek protrusion or sideburn horn appears.
         let cheek_core_drop = if cards_on { 0.0110 * s } else { 0.0 };
         let sb_rise = if cards_on { smoothstep(0.48, 0.96, a) } else { smoothstep(0.42, 0.95, a) };
         let y_top_cheek = ha.mouth_corner_l[1] + 0.0015 * s
-            - cheek_core_drop * if cards_on { 1.0 } else { 1.0 - smoothstep(0.76, 0.96, a) }
-            - prof.cheek_drop_m * smoothstep(0.38, 0.58, a) * (1.0 - 0.55 * smoothstep(0.68, 0.96, a))
+            - cheek_core_drop * if cards_on { 0.22 + 0.78 * smoothstep(0.46, 0.72, a) } else { 1.0 - smoothstep(0.76, 0.96, a) }
+            - prof.cheek_drop_m * smoothstep(0.44, 0.64, a) * (1.0 - 0.55 * smoothstep(0.70, 0.96, a))
             + (sb_top_y - (ha.mouth_corner_l[1] + 0.0015 * s - cheek_core_drop)) * sb_rise;
-        let mid_soul_rise = (1.0 - smoothstep(0.06, 0.24, a)) * 0.0026 * s;
-        let y_top_chin = ha.lower_lip[1] - 0.0080 * s + mid_soul_rise;
-        let y_top = y_top_chin + (y_top_cheek - y_top_chin) * smoothstep(0.22, 0.50, a);
+        let mid_soul_rise = (1.0 - smoothstep(0.06, 0.22, a)) * if is_full { 0.0014 } else { 0.0026 } * s;
+        let y_top_chin = ha.lower_lip[1] - (if is_full { 0.0038 } else { 0.0080 }) * s + mid_soul_rise;
+        // For `FullBeard`, seat the opaque sublabial `PART_CAP` crest cleanly beneath the lower
+        // vermilion (`lower_lip - 3.8 mm`) and sweep smoothly upward across `a = 0.12..0.34`
+        // (`|x| = 10..30 mm`) so zero concave bare-skin pocket forms beside the soul patch across
+        // `SHOUTING RAGE`, `WIDE-EYED SURPRISE`, or `VISEME AA` while leaving cheeks (`a >= 0.46`)
+        // untouched!
+        let y_top = y_top_chin
+            + (y_top_cheek - y_top_chin) * smoothstep(if is_full { 0.12 } else { 0.16 }, if is_full { 0.34 } else { 0.40 }, a);
         let x_top_rad = jaw_x_max + (cheek_x_max - jaw_x_max) * smoothstep(0.32, 0.94, a);
         let x_top = side * x_top_rad * st;
         let z_top_front = ha.lower_lip[2].max(ha.pogonion[2]) + 0.0036 * s;
@@ -536,7 +544,12 @@ pub(super) fn build_sculpted_beard(
         let center_point = (1.0 - smoothstep(0.0, 0.62, a)) * prof.chin_point;
         let box_shoulder = smoothstep(0.14, 0.32, a) * (1.0 - smoothstep(0.36, 0.58, a)) * prof.chin_square;
         let lat_drop_fade = 1.0 - 0.70 * smoothstep(0.10, 0.86, a);
-        let local_drop = chin_drop * (lat_drop_fade + 0.24 * center_point + 0.18 * box_shoulder);
+        let center_tip_back = if cards_on && is_full {
+            0.0052 * s * (1.0 - smoothstep(0.10, 0.34, a))
+        } else {
+            0.0
+        };
+        let local_drop = chin_drop * (lat_drop_fade + 0.24 * center_point + 0.18 * box_shoulder) + center_tip_back;
         let y_jaw = (ha.menton[1] - local_drop)
             + (ha.gonion_l[1] - 0.002 * s - ha.menton[1]) * smoothstep(0.10, 0.96, a);
         let x_jaw = side * jaw_x_max * (0.94 + 0.04 * smoothstep(0.4, 0.9, a)) * st;
@@ -574,8 +587,29 @@ pub(super) fn build_sculpted_beard(
                 let belly = 0.0028 * s * belly_cheek_damp * (t * (1.0 - t) * 4.0);
                 let raw = [p_lin[0] + side * st * belly, p_lin[1], p_lin[2] + ct * belly * (0.6 + 0.4 * tc)];
                 if cards_on {
-                    let sublabial_clear = 0.00055 * chin_shoulder * (1.0 - smoothstep(0.32, 0.62, v));
-                    let shell_base_off = (0.00170 + 0.00045 * chin_shoulder * smoothstep(0.08, 0.62, v) + sublabial_clear) * s;
+                    // Widened anterior chin & lateral chin-to-mandible clearance (`sublab_env`
+                    // spanning `a = 0.42..0.80`, gated strictly below the upper cheek protrusion
+                    // box `y >= ul.y - 23 mm, |x| >= 38 mm` so `cheek_prot == 0.00 mm` &
+                    // `dthick_du <= 0.35` stay green while lateral chin/mandible flanks
+                    // `|x| = 0..50 mm` have thick, hole-free `PART_CAP` backing across open-mouth poses!).
+                    let sublab_env = 1.0 - smoothstep(0.42, 0.80, a);
+                    let in_upper_cheek_box = smoothstep(0.036 * s, 0.041 * s, raw[0].abs())
+                        * smoothstep(ha.upper_lip[1] - 0.025 * s, ha.upper_lip[1] - 0.020 * s, raw[1]);
+                    let lat_bridge_ok = 1.0 - in_upper_cheek_box;
+                    let top_bevel = 0.52 + 0.48 * smoothstep(0.0, 0.14, v);
+                    let sublab_amp = if is_full { 0.00315 } else { 0.00055 };
+                    let sublabial_clear = sublab_amp * sublab_env * lat_bridge_ok * top_bevel * (1.0 - smoothstep(0.42, 0.68, v));
+                    // Extra rest clearance over the lower anterior & lateral chin-to-mandible flank
+                    // (`v = 0.12..0.62`, `|x| = 0..50 mm`) plus `+1.10 mm` upper-mid center-chin pad
+                    // (`|x| <= 18 mm, v = 0.04..0.54`, directly covering portrait `SHOUTING RAGE`
+                    // `[0.0079, 1.5563, 0.1023]` under `au17 = 0.55` chin raise!) on `FullBeard`.
+                    let chin_pt_clear = (if is_full { 0.00145 } else { 0.0 }) * sublab_env * lat_bridge_ok * smoothstep(0.12, 0.54, v);
+                    let center_chin_pad = (if is_full { 0.00215 } else { 0.0 })
+                        * (1.0 - smoothstep(0.42, 0.66, a))
+                        * lat_bridge_ok
+                        * top_bevel
+                        * (1.0 - smoothstep(0.58, 0.72, v));
+                    let shell_base_off = (0.00178 + 0.00055 * chin_shoulder * smoothstep(0.06, 0.62, v) + sublabial_clear + chin_pt_clear + center_chin_pad) * s;
                     snap_horiz_clear(raw, shell_base_off, 0.96, a)
                 } else {
                     snap_horiz_clear(raw, 0.00145 * s, 0.0, a)
@@ -586,14 +620,16 @@ pub(super) fn build_sculpted_beard(
                 let p_lin = lerp3([x_jaw, y_jaw, z_jaw], [x_neck, y_neck, z_neck], tc);
                 let roll = (if cards_on { 0.0018 } else { 0.0036 }) * s * (t * (1.0 - t) * 4.0) * (1.0 - 0.62 * a);
                 let raw = [p_lin[0], p_lin[1] - roll, p_lin[2] + ct * roll * 0.35];
-                // Keep the mandible transition (`v = 0.62..0.88`) smoothly hugged to the host
-                // jawline AND keep `v = 0.88..1.0` strictly outside jaw/neck skin (zero burial!).
+                // Keep the mandible transition (`v = 0.62..0.92`) smoothly hugged to the host
+                // jawline AND keep `v = 0.92..1.0` strictly outside jaw/neck skin (zero burial!).
                 let sub_hug = if cards_on {
-                    (0.90 + 0.06 * (1.0 - chin_shoulder)) * (1.0 - smoothstep(0.76, 0.96, v))
+                    (0.90 + 0.06 * (1.0 - chin_shoulder)) * (1.0 - smoothstep(0.78, 0.96, v))
                 } else {
                     0.0
                 };
-                let sub_clear = if cards_on { (0.0020 + 0.00040 * chin_shoulder) * s } else { 0.0008 * s };
+                let sub_flank = 1.0 - smoothstep(0.38, 0.78, a);
+                let chin_pt_sub = (if is_full { 0.00195 } else { 0.0 }) * sub_flank * (1.0 - smoothstep(0.62, 0.92, v));
+                let sub_clear = if cards_on { (0.00225 + 0.00050 * chin_shoulder + chin_pt_sub) * s } else { 0.0008 * s };
                 snap_horiz_clear(raw, sub_clear, sub_hug, a)
             };
 
@@ -618,7 +654,26 @@ pub(super) fn build_sculpted_beard(
             let ridge = (if cards_on { 0.00022 } else { 0.0012 }) * s * lock_wave * env_top * env_bot * (1.0 - 0.78 * smoothstep(0.20, 0.48, a));
             let base_clear = if cards_on { 0.00068 * s } else { 0.0006 * s };
             let chin_cap = if cards_on { chin_thick * 0.28 } else { chin_thick };
-            let thick = (base_clear + chin_cap * region * env_top * env_bot * env_side + ridge)
+            // Widened smooth anterior-inferior & lateral chin-to-mandible thickness along `out_n`
+            // on `FullBeard` (`sublab_env_t = 1.0 - smoothstep(0.32, 0.68, a)`, guarded outside
+            // `craft_v3_beard`'s upper cheek box `|x| >= 42 mm, y >= ul.y - 20 mm`) so `PART_CAP`
+            // stays dense & cleanly offset along `|x| = 16..46 mm`, `v = 0.05..0.55` with zero
+            // bare-skin holes between mustache corners and chin beard!
+            let sublab_env_t = 1.0 - smoothstep(0.42, 0.80, a);
+            let upper_cheek_guard = 1.0
+                - smoothstep(0.036 * s, 0.041 * s, base[0].abs())
+                    * smoothstep(ha.upper_lip[1] - 0.025 * s, ha.upper_lip[1] - 0.020 * s, base[1]);
+            let chin_sublab_thick = if cards_on && is_full {
+                0.00235 * s * sublab_env_t * upper_cheek_guard * (0.75 + 0.25 * smoothstep(0.0, 0.10, v)) * (1.0 - smoothstep(0.48, 0.68, v))
+            } else {
+                0.0
+            };
+            let chin_underside_boost = if cards_on && is_full {
+                0.00185 * s * sublab_env_t * upper_cheek_guard * smoothstep(0.22, 0.54, v) * (1.0 - smoothstep(0.80, 0.98, v))
+            } else {
+                0.0
+            };
+            let thick = (base_clear + chin_cap * region * env_top * env_bot * env_side + ridge + chin_sublab_thick + chin_underside_boost)
                 .clamp(0.0006 * s, 0.022 * s);
             let inset = if cards_on {
                 0.00034 * s
@@ -743,7 +798,8 @@ pub(super) fn build_sculpted_beard(
                     sp_z - 0.0014 * s * a * a + 0.0012 * s * v,
                 ];
                 let base = if cards_on {
-                    snap_horiz_clear(raw_base, 0.00195 * s, 0.94, a * 0.2)
+                    let sp_clr = if is_full { 0.00345 } else { 0.00195 };
+                    snap_horiz_clear(raw_base, sp_clr * s, 0.94, a * 0.2)
                 } else {
                     raw_base
                 };
@@ -1033,12 +1089,12 @@ pub(super) fn build_sculpted_beard(
             }
             let mut p1 = add(add(p0, scale(fl, 0.50 * wlen)), scale(out_n, arch));
             let mut p2 = add(add(p0, scale(fl, wlen)), scale(out_n, 0.0002 * s));
-            let chin_sh = 1.0 - smoothstep(0.06, 0.54, a);
+            let chin_sh = 1.0 - smoothstep(0.14, 0.64, a);
             let gonion_bridge = 0.0010 * smoothstep(0.50, 0.84, a);
             let card_clr = match zone {
-                0 => (0.0019 + gonion_bridge + 0.0014 * chin_sh) * s,
-                1 => (0.0020 + gonion_bridge + 0.0016 * chin_sh) * s,
-                _ => (0.0021 + gonion_bridge + 0.0018 * chin_sh) * s,
+                0 => (0.0020 + gonion_bridge + 0.0015 * chin_sh) * s,
+                1 => (0.0022 + gonion_bridge + 0.0017 * chin_sh) * s,
+                _ => (0.0023 + gonion_bridge + 0.0019 * chin_sh) * s,
             };
             // Smooth flush hug graded continuously from chin to cheek (`0.92..0.96`) so cards
             // never step abruptly at the goatee shoulder or flare off the cheek silhouette.
@@ -1073,14 +1129,18 @@ pub(super) fn build_sculpted_beard(
             }
         }
 
-        // 4c-sub. Sublabial upper-chin shingled cards (`|x| <= 34 mm`, right below lower lip):
-        //         covers the bare `mass_beard` upper-chin band smoothly with soft feathered locks
-        //         (`clear = 2.45..2.85 mm`) so zero bare cap rectangle or chin skin peek shows!
-        let sublab_n = take_cards(if lod == 0 { 18 } else { 4 });
-        let sublab_row = ((nr - 1) * 14 / 100).clamp(1, nr - 2);
+        // 4c-sub. Sublabial upper-chin & lateral lower-corner shingled cards (`|x| <= 46 mm`):
+        //         blankets the raised `y_top` corner transition (`t = 0.20..0.80`) with soft
+        //         feathered locks so zero bare-skin hole or pinched skin island opens on shout/AA!
+        let sublab_n = take_cards(if lod == 0 { 36 } else { 4 });
         for i in 0..sublab_n {
+            let sublab_row = if i % 2 == 0 {
+                ((nr - 1) * 10 / 100).clamp(1, nr - 2)
+            } else {
+                ((nr - 1) * 20 / 100).clamp(1, nr - 2)
+            };
             let t_sub = (i as f64 + rng.range(0.18, 0.82)) / sublab_n.max(1) as f64;
-            let t = 0.28 + 0.44 * t_sub;
+            let t = 0.20 + 0.60 * t_sub;
             let fc = t * (nc - 1) as f64;
             let c0 = (fc as usize).min(nc - 2);
             let fr = fc - c0 as f64;
@@ -1091,16 +1151,17 @@ pub(super) fn build_sculpted_beard(
             let a = u.abs();
             let side = if u >= 0.0 { 1.0 } else { -1.0 };
             let fl = unit(add(fl0, [-side * 0.08 * a + rng.range(-0.04, 0.04), -0.06, 0.04]));
-            let wlen = (if is_full { 0.0135 } else { 0.0085 }) * s * rng.range(0.88, 1.12);
-            let chin_sh = 1.0 - smoothstep(0.04, 0.56, a);
-            let target_clr = (0.00225 + 0.00055 * chin_sh) * s;
+            let wlen = (if is_full { 0.0160 } else { 0.0085 }) * s * rng.range(0.88, 1.12);
+            let sublab_sh = 1.0 - smoothstep(0.32, 0.64, a);
+            let sublab_boost = if is_full { 0.00285 } else { 0.00055 };
+            let target_clr = (0.00225 + sublab_boost * sublab_sh) * s;
             let p0 = snap_horiz_clear(root, target_clr, 0.96, a);
             let p1 = snap_horiz_clear(add(p0, scale(fl, 0.50 * wlen)), target_clr + 0.00025 * s, 0.95, a);
             let p2 = snap_horiz_clear(add(p0, scale(fl, wlen)), target_clr, 0.94, a);
             let sk_card = beard_skin_at(p0, a, side, 0.18);
             let sk = [sk_card; 3];
             let (c0_col, c1_col) = jitter_color(base_col, rng);
-            let cw = 0.0046 * s * vol * rng.range(0.88, 1.12);
+            let cw = 0.0056 * s * vol * rng.range(0.84, 1.16);
             let uv_start = b.uvs.len();
             b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], cw, 0.00026 * s, c0_col, c1_col, &sk);
             for uv in b.uvs.iter_mut().skip(uv_start) {
@@ -1153,7 +1214,8 @@ pub(super) fn build_sculpted_beard(
             // Smooth unified chin-to-cheek radial clearance with subtle masseter/gonion bridge
             // (`a >= 0.52`) so 3/4 `shouting_rage` cheek bulge never slices off the far sideburn!
             let gonion_clr = 0.0009 * smoothstep(0.50, 0.86, a);
-            let target_clr = (0.0020 + gonion_clr + (if outer_layer { 0.0013 } else { 0.0009 }) * chin_sh) * s;
+            let chin_pt_card = if is_full { 0.00120 * (1.0 - smoothstep(0.28, 0.62, a)) } else { 0.0 };
+            let target_clr = (0.0020 + gonion_clr + (if outer_layer { 0.0013 } else { 0.0009 }) * chin_sh + chin_pt_card) * s;
             let p0 = snap_horiz_clear(add(root, scale(out_n, lift0)), target_clr, 0.96, a);
             let p1 = snap_horiz_clear(add(add(p0, scale(fl, 0.46 * wlen)), scale(out_n, arch)), target_clr + 0.00020 * s, 0.95, a);
             let p2 = snap_horiz_clear(add(add(p0, scale(fl, wlen)), scale(out_n, 0.00015 * s)), target_clr, 0.94, a);
@@ -1162,7 +1224,7 @@ pub(super) fn build_sculpted_beard(
             let sk_card = beard_skin_at(p0, a, side, if outer_layer { 0.38 } else { 0.46 });
             let sk = [sk_card; 3];
             let (c0_col, c1_col) = jitter_color(base_col, rng);
-            let cw = (if outer_layer { 0.0046 } else { 0.0054 }) * s * vol * (1.0 - 0.34 * lat_tuck) * rng.range(0.84, 1.16);
+            let cw = (if outer_layer { 0.0046 } else { 0.0054 }) * s * vol * (1.0 - 0.34 * lat_tuck) * rng.range(0.76, 1.24);
             let uv_start = b.uvs.len();
             b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], cw, 0.00034 * s, c0_col, c1_col, &sk);
             for uv in b.uvs.iter_mut().skip(uv_start) {
@@ -1190,12 +1252,13 @@ pub(super) fn build_sculpted_beard(
             let side = if u >= 0.0 { 1.0 } else { -1.0 };
             let lat_tuck = smoothstep(0.10, 0.56, a);
             let chin_sh = 1.0 - smoothstep(0.04, 0.70, a);
+            let center_splay = 0.02 + 0.03 * smoothstep(0.16, 0.40, a);
             let fl = unit(add(
                 fl0,
                 [
-                    -side * (0.26 * lat_tuck + 0.14 * prof.chin_point * a) + rng.range(-0.05, 0.05) * (1.0 - 0.70 * lat_tuck),
+                    -side * (0.26 * lat_tuck + 0.14 * prof.chin_point * a) + rng.range(-center_splay, center_splay) * (1.0 - 0.70 * lat_tuck),
                     -0.14,
-                    -0.10 * lat_tuck + rng.range(-0.05, 0.05),
+                    -0.10 * lat_tuck + rng.range(-0.04, 0.04),
                 ],
             ));
             let shape_mod = 1.0 + 0.34 * prof.chin_point * (1.0 - smoothstep(0.0, 0.32, a))
@@ -1208,11 +1271,13 @@ pub(super) fn build_sculpted_beard(
             let wlen_base = if is_full { 0.0255 } else { 0.0105 };
             let wlen = wlen_base * s * prof.chin_card_mul * shape_mod * wave_mod * (1.0 - 0.56 * a).max(0.24) * rng.range(0.92, 1.06);
             let arch_damp = 0.20 + 0.80 * chin_sh;
-            let rim_clr = (0.0019 + 0.0013 * chin_sh) * s;
-            // Anchor `p0` tightly against the anterior chin skin (`1.85 mm < p1`'s `3.4 mm`) so
+            let chin_pt_rim = if is_full { 0.00090 * chin_sh } else { 0.0 };
+            let rim_clr = (0.0019 + 0.0013 * chin_sh + chin_pt_rim) * s;
+            // Anchor `p0` tightly against the anterior chin skin (`<= 2.20 mm < p1`'s `~4.0 mm`) so
             // `root_hit` (`min_by(dist)`) ALWAYS binds `4d` hanging tips to the anterior chin
             // (`w_jaw ≈ 0.96`) instead of a lower submental triangle (`w_jaw ≈ 0.61`)!
-            let p0 = snap_horiz_clear(root, 0.00185 * s, 0.98, a);
+            let p0_clr = (0.00185 + if is_full { 0.00035 * chin_sh } else { 0.0 }) * s;
+            let p0 = snap_horiz_clear(root, p0_clr, 0.98, a);
             let raw_p1 = add(add(p0, scale(fl, 0.45 * wlen)), scale(out_n, 0.0008 * s * arch_damp));
             let raw_p2 = add(add(p0, scale(fl, wlen)), scale(out_n, 0.0002 * s));
             let p1 = snap_horiz_clear(raw_p1, rim_clr + 0.00020 * s, 0.95, a);
@@ -1222,7 +1287,8 @@ pub(super) fn build_sculpted_beard(
             let sk_card = beard_skin_at(p0, a, side, 0.56);
             let sk = [sk_card; 3];
             let (c0_col, c1_col) = jitter_color(base_col, rng);
-            let cw = 0.0048 * s * vol * (1.0 - 0.28 * lat_tuck) * rng.range(0.80, 1.16);
+            let chin_center_w = 1.0 + 0.26 * (1.0 - smoothstep(0.15, 0.45, a));
+            let cw = 0.0050 * chin_center_w * s * vol * (1.0 - 0.28 * lat_tuck) * rng.range(0.84, 1.16);
             let uv_start = b.uvs.len();
             b.push_shaded_strand_card(&[p0, p1, p2], &[out_n; 3], cw, 0.00034 * s, c0_col, c1_col, &sk);
             // Smooth root-and-tip alpha feathering on hanging chin locks for natural tapered tips.

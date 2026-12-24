@@ -1597,6 +1597,65 @@ impl GpuInner {
         self.render_frame(target, frame, None, false, false)
     }
 
+    /// [`GpuInner::render_with_ids_depth`] submitted without waiting; optionally piggybacks the
+    /// colour readback copy in the same GPU submission (`copy_color`).
+    pub fn render_async_with_ids_depth(
+        &mut self,
+        target: TargetId,
+        frame: &FrameDesc,
+        ids: &[u32],
+        copy_color: bool,
+    ) -> Result<(), GpuError> {
+        check_ids(frame, ids, &[])?;
+        let cap = crate::idbuffer::IdCapture { ids, occluders: &[], depth: true };
+        self.render_frame(target, frame, Some(cap), false, copy_color)
+    }
+
+    /// Reads the settled output of [`GpuInner::render_async_with_ids_depth`] from mapped host
+    /// memory without waiting on the GPU or recording a copy.
+    pub fn land_ids_depth(
+        &mut self,
+        target: TargetId,
+        roi: [u32; 4],
+        sparse: Option<&[[u32; 2]]>,
+        copy_color: bool,
+    ) -> Result<crate::LandedIdsDepth, GpuError> {
+        if self.pending.is_some() {
+            return Err(GpuError::new("land_ids_depth: an asynchronous render is still in flight (settle_offscreen first)"));
+        }
+        let t = self.targets.get(&target.0).ok_or_else(|| GpuError::unknown(crate::IdKind::Target, target.0, ""))?;
+        if copy_color && (!t.rendered || !t.copied) {
+            return Err(GpuError::new(format!(
+                "land_ids_depth: target {}'s last render did not copy colour in its submission (pass copy_color=true)",
+                target.0
+            )));
+        }
+        let (ids, depth) = if let Some(pts) = sparse {
+            let (mut ids_out, mut dep_out) = (Vec::with_capacity(pts.len()), Vec::with_capacity(pts.len()));
+            for &[px, py] in pts {
+                let iv = self.ids.ids_roi(target.0, px, py, 1, 1)?;
+                let dv = self.ids.depth_rect(target.0, px, py, 1, 1)?;
+                ids_out.push(iv.first().copied().unwrap_or(0));
+                dep_out.push(dv.first().copied().unwrap_or(0.0));
+            }
+            (ids_out, dep_out)
+        } else {
+            let [rx, ry, rw, rh] = roi;
+            (self.ids.ids_roi(target.0, rx, ry, rw, rh)?, self.ids.depth_rect(target.0, rx, ry, rw, rh)?)
+        };
+        let color = if copy_color {
+            let len = t.extent.width as usize * t.extent.height as usize * 4;
+            // SAFETY: persistently mapped coherent memory of `len` bytes; the settled render copied
+            // colour into it in its own submission (`self.pending.is_none()` and `t.copied` hold).
+            let c = unsafe { std::slice::from_raw_parts(t.readback.mapped as *const u8, len) }.to_vec();
+            self.readbacks.host_reads += 1;
+            Some(c)
+        } else {
+            None
+        };
+        Ok((ids, depth, color))
+    }
+
     /// What offscreen images were copied back, and read, since start-up ([`Readbacks`]).
     pub fn readbacks(&self) -> Readbacks {
         self.readbacks

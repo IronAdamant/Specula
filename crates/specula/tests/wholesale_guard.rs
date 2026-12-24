@@ -49,6 +49,7 @@ const FIELDS: &[(&str, Class)] = &[
     ("watch", Keyed("(world_generation, revision)")),
     ("cameras", Reset("self.cameras")),
     ("marks", Keyed("each mark records world_generation: a diff across a replacement matches no ids")),
+    ("sight_streams", Reset("self.sight_streams")),
     ("studio", NoIds("build ids and pins")),
     ("labeler", NoIds("the font atlas")),
     ("last_gc", NoIds("a time and a mesh epoch")),

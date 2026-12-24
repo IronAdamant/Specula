@@ -22,9 +22,12 @@ const MAX_CLASS_CHARS: usize = 64;
 const MAX_REPORTED_BYTES: usize = 4096;
 const VIEW_KEYS: &[&str] = &["width", "height", "eye", "target", "fov_y_deg", "ortho", "view_2d", "camera", "camera_of", "time_s", "include_ui", "lod"];
 const DEFAULT_AOV_CHANNELS: &[&str] = &["pbr", "geo_clay", "clay", "geo_normals", "normals", "albedo", "orm"];
-const DEFAULT_STREAM_OPEN_CHANNELS: &[&str] = &["pbr", "geo_clay", "albedo", "orm"];
+const DEFAULT_STREAM_OPEN_CHANNELS: &[&str] = &["pbr", "geo_clay", "geo_normals", "albedo", "albedo_no_alpha", "orm"];
 const SYNC_CHANNELS: &[&str] = &["pbr", "aov", "heatmap", "ascii", "nodes", "numbers"];
 const HEATMAP_SOURCES: &[&str] = &["depth", "diff", "ids"];
+pub const AUTO_AUDIT_PRESETS: &[&str] = &["general", "back_trap", "viseme_oo", "chin_beard", "hairline", "crown_shingle", "eye_macro", "wrist_grip"];
+const MAX_CHAIN_BONES: usize = 32;
+const MAX_AXIS_SEGMENTS: usize = 64;
 
 /// Parsed engine command for all 8 Sight v4 tools.
 pub enum SightLabCall {
@@ -53,7 +56,12 @@ pub struct SeamConeSpec {
 }
 pub struct ContourSpec { pub key: EntityKey, pub mode: ContourMode, pub size: u32, pub time_s: Option<f32> }
 pub enum MeasureTargetB { Terrain, Entity(EntityKey) }
-pub struct MeasureSpec { pub target_a: EntityKey, pub target_b: MeasureTargetB, pub lod: usize, pub time_s: Option<f32> }
+pub enum MeasureMode {
+    BetweenTargets { target_b: MeasureTargetB },
+    ChainTaper { chain_bones: Vec<String>, slices: usize, r_bound_m: f32 },
+    AxisTaper { axis_segments: Vec<[f32; 3]>, slices: usize, r_bound_m: f32 },
+}
+pub struct MeasureSpec { pub target_a: EntityKey, pub mode: MeasureMode, pub lod: usize, pub time_s: Option<f32> }
 pub struct LodDiffSpec { pub key: EntityKey, pub size: u32 }
 
 pub enum StreamCall {
@@ -61,6 +69,7 @@ pub enum StreamCall {
     Sync { name: String, channels: Vec<String>, hires: bool, heatmap_source: String },
     Pin { name: String, pixel_uv: [f32; 2], world_pos: Option<[f32; 3]>, provenance_handle: String, defect_class: String, note: String },
     Verdict { name: String, pin_id: u64, decision: VerdictDecision, agent_reported: Json, note: String },
+    AutoAudit { name: String, preset: String, roi: Option<[u32; 4]>, forbidden_angle_band_deg: Option<[f32; 2]>, auto_pin: bool },
     List,
     Close { name: String },
 }
@@ -283,13 +292,51 @@ fn parse_contour(args: &Json) -> Result<ContourSpec, String> {
 }
 
 fn parse_measure(args: &Json) -> Result<MeasureSpec, String> {
-    check_keys(args, "sight_measure", &[&["target_a", "target_b", "lod", "time_s"]])?;
+    check_keys(args, "sight_measure", &[&["target_a", "target_b", "chain_bones", "axis_segments", "slices", "r_bound_m", "lod", "time_s"]])?;
     let ta = args.get("target_a").filter(|v| !v.is_null()).ok_or("'target_a' is required")?;
-    let tb = args.get("target_b").filter(|v| !v.is_null()).ok_or("'target_b' is required")?;
-    let target_b = if tb.as_str() == Some("terrain") { MeasureTargetB::Terrain } else { MeasureTargetB::Entity(key_value(tb, "target_b")?) };
+    let tb = args.get("target_b").filter(|v| !v.is_null());
+    let cb = args.get("chain_bones").filter(|v| !v.is_null());
+    let ax = args.get("axis_segments").filter(|v| !v.is_null());
+    let mode_count = usize::from(tb.is_some()) + usize::from(cb.is_some()) + usize::from(ax.is_some());
+    if mode_count != 1 {
+        return Err("sight_measure requires exactly one of 'target_b', 'chain_bones', or 'axis_segments'".into());
+    }
+    let slices = int_arg(args, "slices", 3, 64)?.unwrap_or(16) as usize;
+    let r_bound_m = num_in(args, "r_bound_m", 0.002..=2.0)?.unwrap_or(0.08);
+    let mode = if let Some(tb) = tb {
+        let target_b = if tb.as_str() == Some("terrain") { MeasureTargetB::Terrain } else { MeasureTargetB::Entity(key_value(tb, "target_b")?) };
+        MeasureMode::BetweenTargets { target_b }
+    } else if let Some(cb) = cb {
+        let Some(arr) = cb.as_array().filter(|a| !a.is_empty() && a.len() <= MAX_CHAIN_BONES) else {
+            return Err(format!("'chain_bones' must hold 1..={MAX_CHAIN_BONES} bone names"));
+        };
+        let mut chain_bones = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Some(s) = item.as_str().filter(|s| !s.is_empty() && s.chars().count() <= MAX_HANDLE_CHARS) else {
+                return Err(format!("'chain_bones' entries must be non-empty strings (<= {MAX_HANDLE_CHARS} chars)"));
+            };
+            chain_bones.push(s.to_owned());
+        }
+        MeasureMode::ChainTaper { chain_bones, slices, r_bound_m }
+    } else {
+        let ax = ax.expect("checked mode_count == 1");
+        let Some(arr) = ax.as_array().filter(|a| a.len() >= 2 && a.len() <= MAX_AXIS_SEGMENTS) else {
+            return Err(format!("'axis_segments' must hold 2..={MAX_AXIS_SEGMENTS} [x, y, z] points"));
+        };
+        let mut axis_segments = Vec::with_capacity(arr.len());
+        for item in arr {
+            let pts: Option<Vec<f32>> = item.as_array().filter(|p| p.len() == 3)
+                .and_then(|p| p.iter().map(|n| n.as_f64().filter(|v| v.is_finite() && v.abs() <= 1e6).map(|v| v as f32)).collect());
+            match pts.as_deref() {
+                Some(&[x, y, z]) => axis_segments.push([x, y, z]),
+                _ => return Err("'axis_segments' entries must be finite [x, y, z] metres".into()),
+            }
+        }
+        MeasureMode::AxisTaper { axis_segments, slices, r_bound_m }
+    };
     Ok(MeasureSpec {
         target_a: key_value(ta, "target_a")?,
-        target_b,
+        mode,
         lod: int_arg(args, "lod", 0, 3)?.unwrap_or(0) as usize,
         time_s: num_in(args, "time_s", 0.0..=1.0e6)?,
     })
@@ -301,7 +348,7 @@ fn parse_lod_diff(args: &Json) -> Result<LodDiffSpec, String> {
 }
 
 fn parse_stream(args: &Json) -> Result<StreamCall, String> {
-    let action = string_arg(args, "action")?.ok_or("'action' is required: open, sync, pin, verdict, list, or close")?;
+    let action = string_arg(args, "action")?.ok_or("'action' is required: open, sync, pin, verdict, auto_audit, list, or close")?;
     match action {
         "open" => {
             check_keys(args, "sight_stream open", &[&["action", "name", "channels", "refresh"], VIEW_KEYS])?;
@@ -362,9 +409,36 @@ fn parse_stream(args: &Json) -> Result<StreamCall, String> {
                 note: bounded_str(args, "note", MAX_NOTE_CHARS, false)?.unwrap_or_default(),
             })
         }
+        "auto_audit" => {
+            check_keys(args, "sight_stream auto_audit", &[&["action", "name", "preset", "roi", "forbidden_angle_band_deg", "auto_pin"]])?;
+            let preset = match string_arg(args, "preset")? {
+                None => "general".to_owned(),
+                Some(p) if AUTO_AUDIT_PRESETS.contains(&p) => p.to_owned(),
+                Some(other) => return Err(format!("'preset' must be one of: {} (got '{}')", AUTO_AUDIT_PRESETS.join(", "), crate::bounds::echo(other))),
+            };
+            let roi = parse_roi(args, MAX_MULTIPASS_DIM, u64::from(MAX_MULTIPASS_DIM) * u64::from(MAX_MULTIPASS_DIM))?;
+            let forbidden_angle_band_deg = match args.get("forbidden_angle_band_deg").filter(|v| !v.is_null()) {
+                None => None,
+                Some(v) => {
+                    let pair = v.as_array().filter(|a| a.len() == 2)
+                        .and_then(|a| Some([a[0].as_f64()? as f32, a[1].as_f64()? as f32]));
+                    match pair {
+                        Some([c, hw]) if c.is_finite() && hw.is_finite() && (-180.0..=180.0).contains(&c) && (1.0..=90.0).contains(&hw) => Some([c, hw]),
+                        _ => return Err("'forbidden_angle_band_deg' must be [center_deg (-180..=180), half_width_deg (1..=90)]".into()),
+                    }
+                }
+            };
+            Ok(StreamCall::AutoAudit {
+                name: stream_name_arg(args)?,
+                preset,
+                roi,
+                forbidden_angle_band_deg,
+                auto_pin: bool_arg(args, "auto_pin")?.unwrap_or(false),
+            })
+        }
         "list" => check_keys(args, "sight_stream list", &[&["action"]]).map(|()| StreamCall::List),
         "close" => check_keys(args, "sight_stream close", &[&["action", "name"]]).and_then(|()| Ok(StreamCall::Close { name: stream_name_arg(args)? })),
-        other => Err(format!("'action' must be open, sync, pin, verdict, list, or close, not '{}'", crate::bounds::echo(other))),
+        other => Err(format!("'action' must be open, sync, pin, verdict, auto_audit, list, or close, not '{}'", crate::bounds::echo(other))),
     }
 }
 
@@ -415,17 +489,17 @@ fn entity_key_props() -> Vec<(&'static str, Json)> {
 
 /// MCP [`ToolDef`] list for all 8 Sight v4 deep-inspection tools.
 pub fn definitions() -> Vec<ToolDef> {
-    let roi_s = |d: &str| Json::obj([("type", Json::from("array")), ("minItems", Json::from(4)), ("maxItems", Json::from(4)), ("items", j_int(0, 2048, "px")), ("description", Json::from(d))]);
+    let roi_s = |max: u64, d: &str| Json::obj([("type", Json::from("array")), ("minItems", Json::from(4)), ("maxItems", Json::from(4)), ("items", j_int(0, max, "px")), ("description", Json::from(d))]);
     let mut probe_p = view_props(2048, 960, 540);
     probe_p.extend([
         ("pixels", Json::obj([("type", Json::from("array")), ("minItems", Json::from(1)), ("maxItems", Json::from(MAX_PROBE_PIXELS)), ("items", Json::obj([("type", Json::from("array")), ("minItems", Json::from(2)), ("maxItems", Json::from(2)), ("items", j_int(0, 2047, "px"))])), ("description", Json::from("1..=16 screen pixels [[x, y], ...] to probe"))])),
-        ("roi", roi_s("Bounded ROI [x, y, w, h] with w*h <= 4096 pixels (returns summary + at most 64 hits)")),
+        ("roi", roi_s(2048, "Bounded ROI [x, y, w, h] with w*h <= 4096 pixels (returns summary + at most 64 hits)")),
         ("include_aov", j_bool("Also sample albedo_srgb and orm at each probed pixel (caps width/height to 1024)")),
     ]);
     let mut aov_p = view_props(u64::from(MAX_MULTIPASS_DIM), u64::from(DEFAULT_MULTIPASS_DIM), u64::from(DEFAULT_MULTIPASS_DIM));
     aov_p.extend([("channels", j_arr_enum(&AOV_CHANNELS, AOV_CHANNELS.len(), "AOV channels to render on one frozen snapshot")), ("preset", j_enum(&["human_portrait"], "Optional plausibility preset"))]);
     let mut clarify_p = view_props(2048, 960, 540);
-    clarify_p.extend([("roi", roi_s("Bounded ROI [x, y, w, h] with w <= 64, h <= 64 (default centered 64x64)")), ("cone_deg", j_num(1.0, 15.0, "Cone parallax angle in degrees (1..15, default 8)"))]);
+    clarify_p.extend([("roi", roi_s(2048, "Bounded ROI [x, y, w, h] with w <= 64, h <= 64 (default centered 64x64)")), ("cone_deg", j_num(1.0, 15.0, "Cone parallax angle in degrees (1..15, default 8)"))]);
     let mut seam_p = entity_key_props();
     seam_p.extend([
         ("expectation", Json::obj([("type", Json::from("object")), ("description", Json::from("Seam contract: {kind: sealed_occluder|contact_band|gap_band, part names, tolerances}"))])),
@@ -447,9 +521,9 @@ pub fn definitions() -> Vec<ToolDef> {
     lod_p.push(("size", j_int(128, 1024, "Render size in pixels (128..1024, default 512)")));
     let mut stream_p = view_props(u64::from(MAX_MULTIPASS_DIM), u64::from(DEFAULT_MULTIPASS_DIM), u64::from(DEFAULT_MULTIPASS_DIM));
     stream_p.extend([
-        ("action", j_enum(&["open", "sync", "pin", "verdict", "list", "close"], "Stream action")),
+        ("action", j_enum(&["open", "sync", "pin", "verdict", "auto_audit", "list", "close"], "Stream action")),
         ("name", j_str(MAX_STREAM_NAME_LEN, "Stream name (1..64 safe chars)")),
-        ("channels", Json::obj([("type", Json::from("array")), ("minItems", Json::from(1)), ("maxItems", Json::from(9)), ("items", Json::obj([("type", Json::from("string"))])), ("description", Json::from("Channels for open (AOVs) or sync (pbr|aov|heatmap|ascii|nodes|numbers)"))])),
+        ("channels", Json::obj([("type", Json::from("array")), ("minItems", Json::from(1)), ("maxItems", Json::from(AOV_CHANNELS.len())), ("items", Json::obj([("type", Json::from("string"))])), ("description", Json::from("Channels for open (AOVs) or sync (pbr|aov|heatmap|ascii|nodes|numbers)"))])),
         ("refresh", j_bool("Force a fresh locked capture on open")),
         ("ascii_mode", j_enum(&["default", "hires"], "ASCII grid size: default (48x24) or hires (64x32)")),
         ("heatmap_source", j_enum(HEATMAP_SOURCES, "Scalar heatmap source: depth, diff, or ids")),
@@ -461,10 +535,18 @@ pub fn definitions() -> Vec<ToolDef> {
         ("decision", j_enum(&["corroborate", "refute", "clarify", "resolved"], "Verdict decision")),
         ("agent_reported", Json::obj([("description", Json::from("Optional agent-reported verdict JSON payload (max 4 KiB; never shown as engine results)"))])),
         ("note", j_str(MAX_NOTE_CHARS, "Short inspection note (max 512 chars)")),
+        ("preset", j_enum(AUTO_AUDIT_PRESETS, "Live-Vulkan auto_audit gate preset (default general)")),
+        ("roi", roi_s(u64::from(MAX_MULTIPASS_DIM), "Optional bounded ROI [x, y, w, h] for auto_audit")),
+        ("forbidden_angle_band_deg", j_vec(2, "Optional [center_deg, half_width_deg] ridge orientation band for auto_audit")),
+        ("auto_pin", j_bool("When true, attaches up to 8 engine_measured defect pins to the stream (default false)")),
     ]);
     let measure_p = vec![
         ("target_a", Json::obj([("description", Json::from("First entity (path, id, or unique name)"))])),
-        ("target_b", Json::obj([("description", Json::from("Second entity (path, id, unique name) or \"terrain\""))])),
+        ("target_b", Json::obj([("description", Json::from("Second entity (path, id, unique name) or \"terrain\" (exclusive with chain_bones/axis_segments)"))])),
+        ("chain_bones", Json::obj([("type", Json::from("array")), ("minItems", Json::from(1)), ("maxItems", Json::from(MAX_CHAIN_BONES)), ("items", j_str(MAX_HANDLE_CHARS, "bone name")), ("description", Json::from("Rigged bone chain names for isolated cross-section taper analysis"))])),
+        ("axis_segments", Json::obj([("type", Json::from("array")), ("minItems", Json::from(2)), ("maxItems", Json::from(MAX_AXIS_SEGMENTS)), ("items", j_vec(3, "3D point [x, y, z] in metres")), ("description", Json::from("Unrigged polyline axis points for capsule-isolated taper analysis"))])),
+        ("slices", j_int(3, 64, "Cross-section slice count for taper mode (3..64, default 16)")),
+        ("r_bound_m", j_num(0.002, 2.0, "Local capsule radius bound in metres for taper mode (0.002..2.0, default 0.08)")),
         ("lod", j_int(0, 3, "LOD level (0..3, default 0)")),
         ("time_s", j_num(0.0, 1.0e6, "Optional pose evaluation time in seconds")),
     ];
@@ -474,9 +556,9 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef { name: "sight_clarify".into(), description: "Renders a bounded off-axis ROI across 5 orthogonal ablations (shadows, geo clay, clay, albedo/ORM, 2x SSAA, cone parallax) to classify visual anomalies.".into(), input_schema: schema_obj(clarify_p, &[]) },
         ToolDef { name: "sight_seam_cone".into(), description: "Evaluates a 9-view perspective seam cone and 3D rim closure contract on an entity's posed mesh, saving a 3x3 diagnostic sheet.".into(), input_schema: schema_obj(seam_p, &["expectation"]) },
         ToolDef { name: "sight_contour".into(), description: "Audits organic feathered alpha contours or hard-surface crease-segmented smooth patches on an entity, saving a diagnostic PNG.".into(), input_schema: schema_obj(contour_p, &["mode"]) },
-        ToolDef { name: "sight_measure".into(), description: "Exact 3D surface-to-surface or surface-to-terrain calipers reporting minimum distance, intersecting triangle pairs, and penetration depth in mm.".into(), input_schema: schema_obj(measure_p, &["target_a", "target_b"]) },
+        ToolDef { name: "sight_measure".into(), description: "Exact 3D surface/terrain calipers and chain/polyline cross-section taper analyzer reporting distances, penetrations, and taper ratios in mm.".into(), input_schema: schema_obj(measure_p, &["target_a"]) },
         ToolDef { name: "sight_lod_diff".into(), description: "Audits an entity's LOD chain for surface RMS delta, normal drift, and silhouette IoU, saving a comparison sheet PNG.".into(), input_schema: schema_obj(lod_p, &[]) },
-        ToolDef { name: "sight_stream".into(), description: "Collaborative locked multi-stream inspection: open snapshots, sync ASCII/heatmap/nodes/numbers, drop spatial pins, and record verified verdicts.".into(), input_schema: schema_obj(stream_p, &["action"]) },
+        ToolDef { name: "sight_stream".into(), description: "Collaborative locked multi-stream inspection: open snapshots, sync ASCII/heatmap/nodes/numbers, run auto_audit, drop spatial pins, and record verdicts.".into(), input_schema: schema_obj(stream_p, &["action"]) },
     ]
 }
 
@@ -514,11 +596,19 @@ mod tests {
         assert!(parse("sight_contour", &j(r#"{"path":"/hero","mode":"hard_surface","crease_angle_deg":35}"#)).unwrap().is_ok());
         assert!(parse("sight_contour", &j(r#"{"path":"/hero","mode":"hard_surface","crease_angle_deg":90}"#)).unwrap().is_err());
         assert!(parse("sight_measure", &j(r#"{"target_a":"/a","target_b":"terrain","lod":1}"#)).unwrap().is_ok());
+        assert!(parse("sight_measure", &j(r#"{"target_a":"/a","chain_bones":["index_1_r","index_2_r"],"slices":12,"r_bound_m":0.03}"#)).unwrap().is_ok());
+        assert!(parse("sight_measure", &j(r#"{"target_a":"/a","axis_segments":[[0,0,0],[0,1,0]],"slices":8}"#)).unwrap().is_ok());
+        assert!(parse("sight_measure", &j(r#"{"target_a":"/a","target_b":"/b","chain_bones":["b0"]}"#)).unwrap().is_err());
+        assert!(parse("sight_measure", &j(r#"{"target_a":"/a"}"#)).unwrap().is_err());
         assert!(parse("sight_measure", &j(r#"{"target_a":"/a","target_b":"/b","lod":9}"#)).unwrap().is_err());
         assert!(parse("sight_lod_diff", &j(r#"{"path":"/hero","size":256}"#)).unwrap().is_ok());
         assert!(parse("sight_stream", &j(r#"{"action":"open","name":"face_01"}"#)).unwrap().is_ok());
         assert!(parse("sight_stream", &j(r#"{"action":"open","name":"big","width":2048,"height":2048}"#)).unwrap().is_err());
         assert!(parse("sight_stream", &j(r#"{"action":"sync","name":"face_01","ascii_mode":"hires","heatmap_source":"ids"}"#)).unwrap().is_ok());
+        assert!(parse("sight_stream", &j(r#"{"action":"auto_audit","name":"face_01","preset":"back_trap","auto_pin":true}"#)).unwrap().is_ok());
+        assert!(parse("sight_stream", &j(r#"{"action":"auto_audit","name":"face_01","preset":"bogus"}"#)).unwrap().is_err());
+        assert!(parse("sight_stream", &j(r#"{"action":"auto_audit","name":"face_01","forbidden_angle_band_deg":[0,18]}"#)).unwrap().is_ok());
+        assert!(parse("sight_stream", &j(r#"{"action":"auto_audit","name":"face_01","forbidden_angle_band_deg":[0,0.5]}"#)).unwrap().is_err());
         assert!(parse("sight_stream", &j(r#"{"action":"pin","name":"face_01","pixel_uv":[0.5,0.5]}"#)).unwrap().is_ok());
         assert!(parse("sight_stream", &j(r#"{"action":"pin","name":"face_01","pixel_uv":[1.5,0.5]}"#)).unwrap().is_err());
         assert!(parse("sight_stream", &j(r#"{"action":"verdict","name":"face_01","pin_id":1,"decision":"corroborate","agent_reported":{"ok":true}}"#)).unwrap().is_ok());

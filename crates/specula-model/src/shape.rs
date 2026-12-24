@@ -38,6 +38,9 @@ pub const TAG_FACET: u8 = 2;
 /// Inner oral-cavity triangle (tagged explicitly by `homo::caput` so post-LOD material splitting
 /// can route mouth-interior geometry to untextured `"__specula_oral"` without RGB heuristics).
 pub const TAG_ORAL: u8 = 3;
+/// Keratin fingernail / toenail plate triangle (tagged explicitly by `homo::forma` so skin atlas
+/// baking skips it and post-LOD material splitting routes nails to `"__specula_nails"`).
+pub const TAG_NAIL: u8 = 4;
 /// Two faces whose unit normals are within a degree of each other (their dot product at least
 /// cos 1Â°) are one surface at a shared corner, tagged or not: a facet never creases against a
 /// face within a degree of its plane. (Untagged faces already share within a degree: the smooth

@@ -385,6 +385,26 @@ impl RenderBackend for VulkanBackend {
         self.inner.render_async_timings(target, frame)
     }
 
+    fn render_async_with_ids_depth(
+        &mut self,
+        target: TargetId,
+        frame: &FrameDesc,
+        ids: &[u32],
+        copy_color: bool,
+    ) -> Result<(), GpuError> {
+        self.inner.render_async_with_ids_depth(target, frame, ids, copy_color)
+    }
+
+    fn land_ids_depth(
+        &mut self,
+        target: TargetId,
+        roi: [u32; 4],
+        sparse: Option<&[[u32; 2]]>,
+        copy_color: bool,
+    ) -> Result<crate::LandedIdsDepth, GpuError> {
+        self.inner.land_ids_depth(target, roi, sparse, copy_color)
+    }
+
     fn readbacks(&self) -> Readbacks {
         self.inner.readbacks()
     }

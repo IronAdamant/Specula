@@ -888,7 +888,7 @@ impl Engine {
     }
 
     /// The GPU's validation messages since the last capture, as warnings (and traced).
-    fn validation_warnings(&mut self) -> Vec<Json> {
+    pub(crate) fn validation_warnings(&mut self) -> Vec<Json> {
         let mut warnings = Vec::new();
         for m in self.gpu.take_validation_messages() {
             if m.severity >= Severity::Warning {
@@ -1105,7 +1105,7 @@ impl Engine {
             if second_render {
                 let rendered = if opts.ids { self.gpu.render_with_ids_occluded(target, &frame, &ids, &occluders) } else { self.gpu.render(target, &frame) };
                 rendered.map_err(|e| gpu_failure("render", &e, self.windowed))
-            } else if self.captures.light.is_some() && !opts.ids {
+            } else if self.captures.timings_only && !opts.ids {
                 // A measuring render of `perf_light` wants its timings alone: its image is not
                 // copied back, on the GPU or by the host.
                 self.gpu.render_async_timings(target, &frame).map_err(|e| gpu_failure("render", &e, self.windowed))
@@ -1161,7 +1161,7 @@ impl Engine {
             gi_stretch,
             rgba: None,
             gpu: None,
-            timings_only: self.captures.light.is_some(),
+            timings_only: self.captures.timings_only,
         };
         if !second_render {
             self.models.put_bones(bones);

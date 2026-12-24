@@ -572,11 +572,13 @@ impl LightJob {
         let opts = capture::ViewOpts { include_ui: self.include_ui, lod: None, time_s: e.world.world_time(), overlays: &overlays, caption: None, ids: false, hud: true, fill: None };
         // Set for this one render, as a form view is.
         e.captures.light = Some(without);
+        e.captures.timings_only = true;
         let submitted = e.render_view_submit(self.camera, self.size.0, self.size.1, &opts);
+        e.captures.timings_only = false;
         e.captures.light = None;
         match submitted.map_err(ToolOutput::error)? {
             capture::Submitted::Done(r) => *self.slot.borrow_mut() = Some(Ok(*r)),
-            capture::Submitted::Flying(v) => e.captures.step_flight = Some((std::rc::Rc::downgrade(&self.slot), v)),
+            capture::Submitted::Flying(v) => e.captures.step_flight = Some(crate::capture::flight::StepFlight::View(std::rc::Rc::downgrade(&self.slot), v)),
         }
         self.flying = true;
         Ok(())
@@ -588,15 +590,15 @@ impl LightJob {
         let landed = match taken {
             Some(r) => r,
             None => {
-                if !e.captures.step_flight.as_ref().is_some_and(|(s, _)| std::ptr::eq(s.as_ptr(), std::rc::Rc::as_ptr(&self.slot))) {
+                if !e.captures.step_flight.as_ref().is_some_and(|sf| sf.is_view_slot(&self.slot)) {
                     return Err(error("render_unavailable", "a measuring render was lost in flight"));
                 }
                 match e.gpu.settle_offscreen_within(Some(std::time::Duration::ZERO)) {
                     Ok(false) => return Ok(false),
-                    Ok(true) => {
-                        let (_, v) = e.captures.step_flight.take().expect("checked above");
-                        e.render_view_land(*v)
-                    }
+                    Ok(true) => match e.captures.step_flight.take() {
+                        Some(crate::capture::flight::StepFlight::View(_, v)) => e.render_view_land(*v),
+                        _ => unreachable!("checked above"),
+                    },
                     Err(err) => Err(capture::gpu_failure("render", &err, e.windowed)),
                 }
             }
@@ -1178,7 +1180,7 @@ mod tests {
         loop {
             let flying = job.flying;
             let step = job.step(e, reply);
-            let in_flight = e.captures.step_flight.as_ref().is_some_and(|(s, _)| std::ptr::eq(s.as_ptr(), std::rc::Rc::as_ptr(&job.slot))) || job.slot.borrow().is_some();
+            let in_flight = e.captures.step_flight.as_ref().is_some_and(|sf| sf.is_view_slot(&job.slot)) || job.slot.borrow().is_some();
             if !matches!(step, Step::Done(_)) {
                 assert_eq!(job.on_gpu(), in_flight, "the job says its render is{} on the GPU, and it is{}", if job.on_gpu() { "" } else { " not" }, if in_flight { "" } else { " not" });
                 if matches!(step, Step::Wait) && job.waited.is_some() {

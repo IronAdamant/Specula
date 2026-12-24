@@ -115,33 +115,32 @@ impl FaceMicro {
                 let arch = 4.0 * tc * (1.0 - tc);
                 let arch_p = arch.max(0.0).sqrt();
                 let y_lid_up = ei[1] * (1.0 - tc) + eo[1] * tc + (eu[1] - 0.5 * (ei[1] + eo[1])) * arch_p;
-                // Single soft supratarsal crease synchronized to exact 3D fold height (`4.8 mm`),
-                // tapering cleanly well before the lateral canthus so zero double-eyelid stripe
-                // or reddish outer-corner slash appears on rest eyes.
+                // Soft arched supratarsal eyelid fold synchronized to `caelatura/face.rs`,
+                // fading medially and laterally so zero dark horizontal bar appears on rest eyes.
                 let y_crease = y_lid_up + (0.0048 * s) * (0.48 + 0.52 * arch_p);
-                let edge_fade = ss(-0.04, 0.14, tx) * (1.0 - ss(0.50, 0.74, tx));
-                let dy_c = (q[1] - y_crease) / (0.0028 * s);
+                let edge_fade = ss(0.10, 0.30, tx) * (1.0 - ss(0.56, 0.80, tx));
+                let dy_c = (q[1] - y_crease) / (0.0042 * s);
                 let crease = dmath::exp(-(dy_c * dy_c)) * edge_fade;
-                dh -= 0.00028 * s * crease;
-                dao -= 0.095 * crease;
-                a[0] *= 1.0 - 0.020 * crease;
-                a[1] *= 1.0 - 0.024 * crease;
-                a[2] *= 1.0 - 0.024 * crease;
-                // Gentle natural lash-root rim (3D lashes provide physical darkening; avoid thick eyeliner).
-                let lash_fade = ss(0.02, 0.14, tx) * (1.0 - ss(0.72, 0.90, tx));
-                let dy_lash = (q[1] - y_lid_up) / (0.0012 * s);
+                dh -= 0.00012 * s * crease;
+                dao -= 0.042 * crease;
+                a[0] *= 1.0 - 0.008 * crease;
+                a[1] *= 1.0 - 0.010 * crease;
+                a[2] *= 1.0 - 0.010 * crease;
+                // Subtle natural lash-root occlusion (3D lashes provide physical darkening).
+                let lash_fade = ss(0.04, 0.16, tx) * (1.0 - ss(0.72, 0.90, tx));
+                let dy_lash = (q[1] - y_lid_up) / (0.0013 * s);
                 let lash = dmath::exp(-(dy_lash * dy_lash)) * lash_fade;
-                a[0] *= 1.0 - 0.15 * lash;
-                a[1] *= 1.0 - 0.18 * lash;
-                a[2] *= 1.0 - 0.20 * lash;
-                dao -= 0.16 * lash;
+                a[0] *= 1.0 - 0.09 * lash;
+                a[1] *= 1.0 - 0.11 * lash;
+                a[2] *= 1.0 - 0.12 * lash;
+                dao -= 0.10 * lash;
                 // Soft lower lid tarsal border (~3.2 mm below lower lid margin) + neutral central
                 // pretarsal openness (zero reddish tint laterally off the outer eyelid fold).
                 let y_lid_lo = ei[1] * (1.0 - tc) + eo[1] * tc + (el[1] - 0.5 * (ei[1] + eo[1])) * arch_p;
-                let dy_lo = (q[1] - (y_lid_lo - 0.0032 * s)) / (0.0026 * s);
+                let dy_lo = (q[1] - (y_lid_lo - 0.0032 * s)) / (0.0032 * s);
                 let lo_fold = dmath::exp(-(dy_lo * dy_lo)) * edge_fade;
-                dh -= 0.00022 * s * lo_fold;
-                dao -= 0.042 * lo_fold;
+                dh -= 0.00012 * s * lo_fold;
+                dao -= 0.028 * lo_fold;
                 let lid_center = dmath::exp(-(((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0048 * s)) * ((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0048 * s))))
                     * ss(0.10, 0.24, tx)
                     * (1.0 - ss(0.46, 0.64, tx));
@@ -289,18 +288,18 @@ impl FaceMicro {
                 dao -= 0.11 * mento;
             }
         }
-        // Sculpted bilateral modiolus corner pits framing closed & smiling lips cleanly.
+        // Soft bilateral modiolus corner shading framing closed & smiling lips organically.
         if let Some(mc) = self.mouth_corner {
-            let dmx = (q[0] - (mc[0] + 0.0010 * s)) / (0.0042 * s);
-            let dmy = (q[1] - (mc[1] - 0.0005 * s)) / (0.0038 * s);
-            let dmz = (q[2] - mc[2]) / (0.010 * s);
+            let dmx = (q[0] - (mc[0] + 0.0010 * s)) / (0.0050 * s);
+            let dmy = (q[1] - (mc[1] - 0.0005 * s)) / (0.0045 * s);
+            let dmz = (q[2] - mc[2]) / (0.011 * s);
             let modiolus = dmath::exp(-(dmx * dmx + dmy * dmy + dmz * dmz));
             if modiolus > 0.01 {
-                dh -= 0.00090 * s * modiolus;
-                dao -= 0.28 * modiolus;
-                a[0] *= 1.0 - 0.09 * modiolus;
-                a[1] *= 1.0 - 0.10 * modiolus;
-                a[2] *= 1.0 - 0.09 * modiolus;
+                dh -= 0.00050 * s * modiolus;
+                dao -= 0.16 * modiolus;
+                a[0] *= 1.0 - 0.045 * modiolus;
+                a[1] *= 1.0 - 0.050 * modiolus;
+                a[2] *= 1.0 - 0.045 * modiolus;
             }
         }
         // Submental / neck-jaw crease AO strictly along the downward-facing mandibular underside.
@@ -350,9 +349,9 @@ impl FaceMicro {
                 // an uncanny double-eyelid / double-eyebrow illusion in rest & surprise expressions!
                 let _ = eu;
 
-                // Organic 6–8 mm frontal scalp hairline baby-hair transition synchronized directly
-                // to canonical `head.hair.trichion` (with `glabella + 0.44 * (vertex - glabella)`
-                // fallback matching `pilus.rs` & Sight v3; leaves mid/lower forehead 100% clean!).
+                // Pull scalp-root micro-follicle fade strictly UNDER the 3D hair roots (`<= 2.5 mm`
+                // irregular fade tucked behind the 3D baby-hair cards) so bare forehead `albedo_no_alpha`
+                // stays 100% clean with zero painted double-hairline tan band (`pre_seam_band_mm <= 3.5 mm`).
                 let y_trich = if let Some(tr) = self.trichion {
                     tr[1]
                 } else if let (Some(gl), Some(vt)) = (self.glabella, self.vertex) {
@@ -362,11 +361,10 @@ impl FaceMicro {
                 } else {
                     sel[1] + 0.060 * s
                 };
-                let hl_wave = fbm3(self.seed ^ 0x7c31, math3::scale(p_world, 1.0 / (0.020 * s)), 2) * (0.0024 * s);
-                let y_hl = y_trich + 0.0025 * s - 0.0065 * s * ss(0.030 * s, 0.062 * s, q[0]) + hl_wave;
-                // Soft 7.5 mm baby-hair follicle breakup (`y_hl - 7.5 mm .. y_hl + 1.5 mm`)
-                // transitioning organically into the scalp root shadow across Fitzpatrick I–VI.
-                let front_hl = ss(y_hl - 0.0075 * s, y_hl + 0.0015 * s, q[1])
+                let hl_wave = fbm3(self.seed ^ 0x7c31, math3::scale(p_world, 1.0 / (0.016 * s)), 2) * (0.0016 * s);
+                let y_hl = y_trich + 0.0095 * s - 0.0025 * s * ss(0.035 * s, 0.064 * s, q[0]) + hl_wave;
+                // Narrow irregular `<= 2.5 mm` micro-follicle transition strictly tucked under 3D hair.
+                let front_hl = ss(y_hl - 0.0022 * s, y_hl + 0.0018 * s, q[1])
                     * (1.0 - ss(y_hl + 0.0140 * s, y_hl + 0.0320 * s, q[1]) * 0.20)
                     * ss(sel[2] - 0.105 * s, sel[2] - 0.062 * s, q[2]);
                 let fol_vis = (0.64 + 0.36 * (1.0 - melanin)).clamp(0.60, 1.0);
@@ -386,12 +384,12 @@ impl FaceMicro {
                                 2,
                             );
                     let strand_mod = (0.54 + 0.46 * wisp_fine) * (0.82 + 0.30 * wisp_tuft);
-                    let k_hl = (0.42 * fol_vis * front_hl * strand_mod).clamp(0.0, 0.44);
+                    let k_hl = (0.20 * fol_vis * front_hl * strand_mod).clamp(0.0, 0.22);
                     a[0] *= 1.0 - k_hl * 0.82;
                     a[1] *= 1.0 - k_hl * 0.92;
                     a[2] *= 1.0 - k_hl;
-                    dao -= 0.16 * front_hl;
-                    dh += 0.000055 * s * front_hl * (wisp_fine - 0.45);
+                    dao -= 0.08 * front_hl;
+                    dh += 0.000038 * s * front_hl * (wisp_fine - 0.45);
                 }
                 if self.stubble > 0.001 {
                     let side_fade = ss(eo[0] + 0.010 * s, eo[0] + 0.024 * s, q[0])

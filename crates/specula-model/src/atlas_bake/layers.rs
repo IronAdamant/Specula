@@ -387,6 +387,8 @@ pub(super) struct Skin {
     hand_anchor: Option<V3>,
     hand_dorsal: Option<HandDorsalFrame>,
     hand_joints: Vec<V3>,
+    foot_anchor: Option<V3>,
+    toe_joints: Vec<V3>,
     tzone: Vec<(V3, f32)>,
     face: Vec<(V3, f32)>,
     freckle_zone: Vec<(V3, f32)>,
@@ -489,6 +491,13 @@ impl Skin {
             })
             .map(|m| ab(m.pos))
             .collect();
+        let foot_anchor = pt("bone.foot_l").or_else(|| pt("bone.toe_l"));
+        let toe_joints: Vec<V3> = look
+            .landmarks
+            .iter()
+            .filter(|m| is_primary_side(&m.name) && (m.name.contains("toe") || m.name.contains("foot_l")))
+            .map(|m| ab(m.pos))
+            .collect();
         let tzone = [
             ("head.face.glabella", 0.24),
             ("head.face.sellion", 0.16),
@@ -565,6 +574,8 @@ impl Skin {
             hand_anchor,
             hand_dorsal,
             hand_joints,
+            foot_anchor,
+            toe_joints,
             tzone,
             face,
             freckle_zone,
@@ -603,10 +614,10 @@ impl Skin {
         let bow = 0.92 + 0.16 * dmath::exp(-((dx - 0.28) / 0.16) * ((dx - 0.28) / 0.16));
         let bound = (if dy >= 0.0 { m.hu * bow } else { m.hl } * prof).max(1e-5);
         let s = dy.abs() / bound;
-        let side = 1.0 - ss(0.82, 1.02, dx);
-        let lip = (1.0 - ss(0.62, 1.18, s)) * side;
+        let side = 1.0 - ss(0.78, 1.04, dx);
+        let lip = (1.0 - ss(0.50, 1.24, s)) * side;
         let crease = dmath::exp(-(dy / (0.16 * m.hu.min(m.hl))) * (dy / (0.16 * m.hu.min(m.hl)))) * (1.0 - ss(0.75, 0.98, dx));
-        let roll = if dy > 0.0 { dmath::exp(-((s - 1.12) / 0.16) * ((s - 1.12) / 0.16)) * side } else { 0.0 };
+        let roll = if dy > 0.0 { dmath::exp(-((s - 1.12) / 0.18) * ((s - 1.12) / 0.18)) * side } else { 0.0 };
         (lip, crease, roll)
     }
 
@@ -639,9 +650,22 @@ impl Skin {
             let kn_mcp = dmath::exp(-((digit_t - 0.05) / 0.14) * ((digit_t - 0.05) / 0.14));
             let kn_pip = dmath::exp(-((digit_t - 0.42) / 0.13) * ((digit_t - 0.42) / 0.13));
             let kn_dip = dmath::exp(-((digit_t - 0.75) / 0.12) * ((digit_t - 0.75) / 0.12));
-            let tip_blush = ss(0.76, 1.0, digit_t);
-            let f_digit = (0.42 * kn_mcp + 0.36 * kn_pip + 0.32 * kn_dip + 0.45 * tip_blush).clamp(0.0, 1.0);
+            let tip_blush = ss(0.74, 1.0, digit_t);
+            let f_digit = (0.52 * kn_mcp + 0.46 * kn_pip + 0.42 * kn_dip + 0.56 * tip_blush).clamp(0.0, 1.0);
             f = f * (1.0 - digit_w) + f_digit * digit_w;
+        }
+        // Subtle toe knuckle warmth and toe-tip blush on foot digits (`bone.foot_l` / `toe`).
+        if let Some(fa) = self.foot_anchor {
+            if q[1] <= fa[1] + 0.045 && q[2] >= fa[2] + 0.035 && (q[0] - fa[0]).abs() < 0.085 {
+                let toe_z = ss(fa[2] + 0.040, fa[2] + 0.135, q[2]);
+                let tip_z = ss(fa[2] + 0.105, fa[2] + 0.165, q[2]);
+                let toe_prox = self
+                    .toe_joints
+                    .iter()
+                    .fold(0.0f32, |m, &tj| m.max(gauss(q, tj, 0.045)));
+                let toe_f = ((0.38 * toe_z + 0.48 * tip_z) * (0.45 + 0.55 * toe_prox)).clamp(0.0, 0.85);
+                f = f.max(toe_f);
+            }
         }
         f *= self.blush * (1.0 - 0.55 * self.melanin);
         a = [a[0] * (1.0 + 0.068 * f), a[1] * (1.0 - 0.055 * f), a[2] * (1.0 - 0.045 * f), 1.0];
@@ -685,9 +709,26 @@ impl Skin {
                     let areola = (1.0 - ss(r_in, r_out, dr)) * front_n;
                     if areola > 0.001 {
                         let papilla = (1.0 - ss(p_in, p_out, dr)) * front_n;
-                        let tint = [a[0] * 0.78, a[1] * 0.64, a[2] * 0.60, 1.0];
-                        a = mix(a, tint, 0.58 * areola);
-                        anat_h += (0.00035 * areola + 0.00095 * papilla) * body.scale;
+                        let tint = [a[0] * 0.76, a[1] * 0.62, a[2] * 0.58, 1.0];
+                        a = mix(a, tint, 0.60 * areola);
+                        anat_h += (0.00038 * areola + 0.00100 * papilla) * body.scale;
+                    }
+                    // Subtle anatomical navel (umbilicus) dimple, superior hood overhang, and warm
+                    // shadow cue on the anterior abdominal midline at `body.spine[1]` (`y_waist` =
+                    // omphalion in `forma.rs` / `truncus.rs`).
+                    let navel_y = body.spine[1];
+                    let dx_n = q[0];
+                    let dy_n = q[1] - navel_y;
+                    let r_nav = dmath::hypot(dx_n / (0.0075 * body.scale), dy_n / (0.0095 * body.scale));
+                    if r_nav < 2.2 {
+                        let pit = (1.0 - ss(0.35, 1.15, r_nav)) * front_n;
+                        let hy = (dy_n - 0.0075 * body.scale) / (0.0052 * body.scale);
+                        let hx = dx_n / (0.0095 * body.scale);
+                        let hood = dmath::exp(-(hy * hy + hx * hx)) * front_n;
+                        anat_h += (-0.00135 * pit + 0.00038 * hood) * body.scale;
+                        ao -= 0.14 * pit;
+                        let nav_tint = [a[0] * 0.84, a[1] * 0.76, a[2] * 0.72, 1.0];
+                        a = mix(a, nav_tint, 0.38 * pit);
                     }
                 }
             }
@@ -733,13 +774,20 @@ impl Skin {
             let pip_lines = dmath::cos((digit_t - 0.42) * 145.0) * pip_env;
             let dip_lines = dmath::cos((digit_t - 0.75) * 155.0) * dip_env;
             let mcp_lines = dmath::cos((digit_t - 0.05) * 130.0) * mcp_env;
-            let kn_crease = pip_lines + 0.80 * dip_lines + 0.70 * mcp_lines;
-            anat_h += 0.00014 * digit_w * kn_crease;
-            ao -= 0.045 * digit_w * (pip_env + 0.85 * dip_env + 0.75 * mcp_env) * (0.5 - 0.5 * kn_crease.clamp(-1.0, 1.0));
-            // Gentle continuous hand-skin tonal warmth + dorsal crease micro-variation.
+            let kn_crease = pip_lines + 0.85 * dip_lines + 0.72 * mcp_lines;
+            anat_h += 0.00018 * digit_w * kn_crease;
+            ao -= 0.055 * digit_w * (pip_env + 0.90 * dip_env + 0.75 * mcp_env) * (0.5 - 0.5 * kn_crease.clamp(-1.0, 1.0));
+            // Subtle warm articular tint over dorsal PIP/DIP knuckles & gentle fingertip blush.
+            let kn_warm = (0.65 * pip_env + 0.55 * dip_env + 0.45 * mcp_env) * digit_w * (1.0 - 0.52 * self.melanin);
+            let tip_w = ss(0.78, 1.0, digit_t) * digit_w * (1.0 - 0.52 * self.melanin);
             let uv_grain = fbm3(self.seed ^ 0x4e7, [t.uv[0] * 110.0, t.uv[1] * 110.0, 0.3], 2);
             let tone = 1.0 + 0.022 * digit_w * uv_grain;
-            a = [a[0] * tone, a[1] * tone, a[2] * tone, 1.0];
+            a = [
+                (a[0] * tone * (1.0 + 0.042 * kn_warm + 0.048 * tip_w)).clamp(0.0, 1.0),
+                (a[1] * tone * (1.0 - 0.024 * kn_warm - 0.026 * tip_w)).clamp(0.0, 1.0),
+                (a[2] * tone * (1.0 - 0.026 * kn_warm - 0.022 * tip_w)).clamp(0.0, 1.0),
+                1.0,
+            ];
         }
         // Dedicated 3D `HandDorsalFrame` dorsal metacarpal relief block strictly gated on the
         // dorsal hand UV band (`v in [0.048, 0.102]`) and outward dorsal normal (`dot(n_mir,
@@ -827,28 +875,30 @@ impl Skin {
         let pore_pit = 1.0 - ss(0.08, 0.52, rp1);
         let tz = Self::zone(&self.tzone, q);
         let face_w = Self::zone(&self.face, q);
-        // Regional sebum map + meso/micro-pore roughness variation (strictly inside 0.30..=0.595):
-        // oilier T-zone (central forehead, nasal bridge/tip, chin: ~0.34..0.41) transitioning into
-        // matte cheeks, temples & jaw (~0.48..0.585), plus fine pore roughness jitter so forehead
-        // & cheek roughness std stay well above 0.018 / 0.016 (zero uniform plastic sheen).
+        // Regional matte-living sebum map + meso/micro-pore roughness variation (strictly inside
+        // 0.30..=0.598): forehead T-zone ~0.500 transitioning into matte cheeks, jaw & body ~0.585,
+        // preserving cheek > forehead and roughness std >= 0.020 (zero waxy plastic sheen).
         let dark_skin = ss(0.45, 0.85, self.melanin);
         let micro_r = if self.anime {
             0.0
         } else {
-            (0.044 * nlo + 0.032 * nmid + 0.034 * (pore_pit - 0.30)) * (0.45 + 0.55 * face_w)
+            (0.050 * nlo + 0.036 * nmid + 0.036 * (pore_pit - 0.30)) * (0.50 + 0.50 * face_w)
         };
-        let cheek_base = (0.535 + 0.025 * dark_skin + micro_r).clamp(0.468, 0.595);
-        let tzone_base = (0.355 + 0.075 * dark_skin + 0.90 * micro_r).clamp(0.305, 0.475);
+        let cheek_base = (0.585 + 0.008 * dark_skin + micro_r).clamp(0.515, 0.598);
+        let tzone_base = (0.500 + 0.018 * dark_skin + 1.15 * micro_r).clamp(0.415, 0.558);
         let mut rough = cheek_base + (tzone_base - cheek_base) * tz * (1.0 - lip);
-        let lip_r = (0.320 + 0.018 * nlo + 0.010 * nmid).clamp(0.285, 0.342);
-        rough += (lip_r - rough) * lip;
+        let lip_r = (0.312 + 0.016 * nlo + 0.010 * nmid).clamp(0.280, 0.338);
+        // Smooth C1-feathered vermilion roughness blend eliminates any sharp oval glossy lip border
+        // while keeping central vermilion moist (`0.28..0.34`, `66..=90` u8).
+        let lip_r_blend = lip * lip * (3.0 - 2.0 * lip);
+        rough += (lip_r - rough) * (0.35 * lip + 0.65 * lip_r_blend);
         if digit_w > 0.0 {
             let uv_r = fbm3(self.seed ^ 0x62a, [t.uv[0] * 85.0, t.uv[1] * 85.0, 1.1], 2);
             let tip_gloss = ss(0.84, 1.0, digit_t);
-            let hand_r = (0.505 + 0.030 * uv_r - 0.095 * tip_gloss).clamp(0.36, 0.58);
+            let hand_r = (0.535 + 0.030 * uv_r - 0.085 * tip_gloss).clamp(0.40, 0.595);
             rough = rough * (1.0 - digit_w) + hand_r * digit_w;
         }
-        rough = rough.clamp(0.30, 0.595);
+        rough = rough.clamp(0.30, 0.598);
         let mut height = anat_h;
         if !self.anime {
             let face = face_w;
@@ -861,18 +911,18 @@ impl Skin {
             } else {
                 t.p
             };
-            // Smooth, strictly isotropic multi-scale dermal micro-pores (zero periodic sine grids
-            // or corduroy striping on forehead/cheeks; crisp photographic pore shimmer >= 0.018).
-            let fine = (0.00125 * self.pore_scale * (1.22 - 0.30 * face)).max(1.85 * fp);
+            // Finer, strictly isotropic multi-scale dermal micro-pore breakup (zero periodic sine
+            // grids or corduroy striping on forehead/cheeks; crisp photographic pore shimmer >= 0.018).
+            let fine = (0.00105 * self.pore_scale * (1.20 - 0.30 * face)).max(1.85 * fp);
             let (f1, _, _) = worley3(self.seed ^ 0x9e, math3::scale(p_pore, 1.0 / fine));
-            let pore_boost = 0.55 + 0.45 * face + 0.28 * tz;
-            height -= 0.000115 * (1.0 - ss(0.0, 0.45, f1)) * pore_boost * (1.0 - lip);
-            let grain = (0.0024 * self.pore_scale).max(2.1 * fp);
+            let pore_boost = 0.55 + 0.45 * face + 0.30 * tz;
+            height -= 0.000125 * (1.0 - ss(0.0, 0.42, f1)) * pore_boost * (1.0 - lip);
+            let grain = (0.0021 * self.pore_scale).max(2.05 * fp);
             let (g1, _, _) = worley3(self.seed ^ 0x6c, math3::scale(p_pore, 1.0 / grain));
-            height -= 0.000052 * (1.0 - ss(0.0, 0.48, g1)) * (0.50 + 0.50 * face) * (1.0 - lip);
-            let line_scale = (0.0034 * self.pore_scale).max(2.2 * fp);
+            height -= 0.000050 * (1.0 - ss(0.0, 0.46, g1)) * (0.50 + 0.50 * face) * (1.0 - lip);
+            let line_scale = (0.0030 * self.pore_scale).max(2.15 * fp);
             let micro_grain = fbm3(self.seed ^ 0x2b, math3::scale(p_pore, 1.0 / line_scale), 2);
-            height += 0.000055 * micro_grain * (0.45 + 0.55 * face) * (1.0 - lip);
+            height += 0.000048 * micro_grain * (0.45 + 0.55 * face) * (1.0 - lip);
             // Very delicate organic fine lip micro-grain (zero ribbed vertical corduroy stripes!).
             let lip_scale = (0.0028 * self.pore_scale).max(2.2 * fp);
             let lip_grain = fbm3(self.seed ^ 0x91d, [t.p[0] / lip_scale, t.p[1] / (lip_scale * 2.2), t.p[2] / (lip_scale * 2.2)], 2);
@@ -930,23 +980,23 @@ pub(super) fn creature(t: &Texel, coat: CoatKind, seed: u64) -> Shaded {
 pub(super) fn eye(uv: (f32, f32), iris: Rgba, sclera: Rgba, iris_v: f32, seed: u64) -> (Shaded, [f32; 3]) {
     let (u, v) = uv;
     if v >= 0.935 {
-        // Subtle moist tear-line meniscus hugging the lower eyelid waterline: warm sclera/conjunctiva
-        // blend with controlled roughness (0.24) and gentle normal tilt so studio sky never reflects
-        // as a harsh metallic-cyan wire across the lower sclera.
-        let ripple = 0.012 * dmath::sin(u * TAU * 7.0);
+        // Subtle moist lower-lid tear meniscus blended warmly into conjunctival waterline pink
+        // (no pale grey-blue tape!) while preserving crisp catchlight sparkle (`tear_line_spec_luma`).
+        let ripple = 0.010 * dmath::sin(u * TAU * 7.0);
+        let waterline_pink = [0.85f32, 0.62, 0.58];
         let warm_sc = [
-            (sclera[0] * 0.84).clamp(0.0, 1.0),
-            (sclera[1] * 0.76).clamp(0.0, 1.0),
-            (sclera[2] * 0.72).clamp(0.0, 1.0),
+            (sclera[0] * 0.92).clamp(0.0, 1.0),
+            (sclera[1] * 0.84).clamp(0.0, 1.0),
+            (sclera[2] * 0.78).clamp(0.0, 1.0),
         ];
         let a = [
-            (warm_sc[0] * 0.78 + 0.16).clamp(0.0, 1.0),
-            (warm_sc[1] * 0.78 + 0.12).clamp(0.0, 1.0),
-            (warm_sc[2] * 0.78 + 0.11).clamp(0.0, 1.0),
+            (warm_sc[0] * 0.52 + waterline_pink[0] * 0.48).clamp(0.0, 1.0),
+            (warm_sc[1] * 0.52 + waterline_pink[1] * 0.48).clamp(0.0, 1.0),
+            (warm_sc[2] * 0.52 + waterline_pink[2] * 0.48).clamp(0.0, 1.0),
             1.0,
         ];
         return (
-            Shaded { albedo: a, height: 0.0, ao: 0.80, rough: 0.24 },
+            Shaded { albedo: a, height: 0.0, ao: 0.82, rough: 0.24 },
             math3::normalize([ripple, 0.14, 0.99]),
         );
     }

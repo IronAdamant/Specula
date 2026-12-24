@@ -49,14 +49,18 @@ pub const ALL_MORPH_NAMES: [&str; 10] = [
 
 /// Number of canonical split Left/Right atomic facial blendshapes (ARKit-52 + FACS superset).
 pub const FACIAL_ATOMIC_COUNT: usize = 56;
-/// Number of body/hand pose-space deformation (PSD) atomic shapes.
+/// Number of hand pose-space deformation (PSD) atomic shapes.
 pub const HAND_PSD_COUNT: usize = 4;
-/// Total canonical atomic shapes (`56` facial + `4` hand PSD = `60`).
-pub const ATOMIC_SHAPE_COUNT: usize = FACIAL_ATOMIC_COUNT + HAND_PSD_COUNT;
+/// Number of body pose-space deformation (PSD) atomic shapes (driven by Quaternion Geodesic RBF).
+pub const BODY_PSD_COUNT: usize = 6;
+/// Total canonical atomic shapes (`56` facial + `4` hand PSD + `6` body PSD = `66`).
+pub const ATOMIC_SHAPE_COUNT: usize = FACIAL_ATOMIC_COUNT + HAND_PSD_COUNT + BODY_PSD_COUNT;
 /// Number of canonical nonlinear corrective combination shapes (`11` facial + `2` hand = `13`).
 pub const CORRECTIVE_SHAPE_COUNT: usize = 13;
+/// Total canonical blendshapes (`66` atomic + `13` corrective = `79`).
+pub const TOTAL_SHAPE_COUNT: usize = ATOMIC_SHAPE_COUNT + CORRECTIVE_SHAPE_COUNT;
 
-/// Canonical split Left/Right atomic blendshape vocabulary (`56` facial + `4` hand PSD = `60`),
+/// Canonical split Left/Right atomic blendshape vocabulary (`56` facial + `4` hand PSD + `6` body PSD = `66`),
 /// aligned 1:1 with `specula_anim::facial::blendshape::ATOMIC_SHAPES`.
 pub const ATOMIC_SHAPES: [&str; ATOMIC_SHAPE_COUNT] = [
     // Brows (5)
@@ -121,11 +125,18 @@ pub const ATOMIC_SHAPES: [&str; ATOMIC_SHAPE_COUNT] = [
     "neckPlatysmaL",
     "neckPlatysmaR",
     "nostrilFlare",
-    // Body / Hand PSD (4)
+    // Hand PSD (4)
     "handGripPadL",
     "handGripPadR",
     "thumbOpposeWebL",
     "thumbOpposeWebR",
+    // Body PSD (6)
+    "wristTwistPadL",
+    "wristTwistPadR",
+    "shoulderRaisePadL",
+    "shoulderRaisePadR",
+    "hipFlexPadL",
+    "hipFlexPadR",
 ];
 
 /// Canonical 13 nonlinear corrective combination shape names, aligned 1:1 with
@@ -525,6 +536,161 @@ pub fn apply_morphs(
     }
 }
 
+/// Deterministic orthonormal vertex tangent-bitangent-normal frame `(t, b, n)` used for
+/// build-time / retarget-time tangent-space blendshape transfer (`M5-7`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VertexTbnFrame {
+    pub t: V3,
+    pub b: V3,
+    pub n: V3,
+}
+
+/// Sparse per-vertex blendshape delta expressed in local orthonormal `(t, b, n)` coordinates
+/// (`[du, dv, dw]`) so deltas transfer cleanly across retargeted proportions before reconstructing
+/// standard 32-byte model-space [`MorphDelta`] / `MorphDeltaGpu` buffers (zero GPU ABI change).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TangentMorphDelta {
+    pub vert: u32,
+    pub dpos_tbn: V3,
+    pub dnrm_tbn: V3,
+}
+
+/// Branchless Frisvad/Duff (2017) orthonormal tangent fallback for a unit normal `n` at UV poles
+/// or meshes without valid UV derivatives. Pure deterministic `f32`, zero libm transcendentals.
+#[inline]
+fn frisvad_duff_tangent(n: V3) -> V3 {
+    let sign = if n[2] >= 0.0 { 1.0f32 } else { -1.0f32 };
+    let a = -1.0f32 / (sign + n[2]);
+    let b = n[0] * n[1] * a;
+    math3::normalize([1.0 + sign * n[0] * n[0] * a, sign * b, -sign * n[0]])
+}
+
+/// Builds deterministic right-handed orthonormal `(t, b, n)` frames for every vertex of a mesh.
+///
+/// Accumulates area-weighted UV tangents when `uvs` and `indices` are provided, Gram-Schmidt
+/// orthogonalizes against each vertex normal, and falls back smoothly to the branchless
+/// Frisvad/Duff (2017) orthonormal basis at degenerate UV poles or untextured meshes.
+pub fn build_vertex_tbn_frames(
+    positions: &[V3],
+    normals: &[V3],
+    uvs: Option<&[[f32; 2]]>,
+    indices: &[u32],
+) -> Vec<VertexTbnFrame> {
+    let nv = positions.len();
+    let mut t_acc = vec![[0.0f32; 3]; nv];
+
+    if let Some(uv) = uvs.filter(|u| u.len() == nv) {
+        for tri in indices.as_chunks::<3>().0 {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if i0 >= nv || i1 >= nv || i2 >= nv {
+                continue;
+            }
+            let e1 = math3::sub(positions[i1], positions[i0]);
+            let e2 = math3::sub(positions[i2], positions[i0]);
+            let du1 = uv[i1][0] - uv[i0][0];
+            let dv1 = uv[i1][1] - uv[i0][1];
+            let du2 = uv[i2][0] - uv[i0][0];
+            let dv2 = uv[i2][1] - uv[i0][1];
+            let det = du1 * dv2 - du2 * dv1;
+            if !det.is_finite() || det.abs() < 1e-10 {
+                continue;
+            }
+            let inv_det = 1.0 / det;
+            let tx = (dv2 * e1[0] - dv1 * e2[0]) * inv_det;
+            let ty = (dv2 * e1[1] - dv1 * e2[1]) * inv_det;
+            let tz = (dv2 * e1[2] - dv1 * e2[2]) * inv_det;
+            let t_tri = [tx, ty, tz];
+            if !t_tri.iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let t_len = math3::length(t_tri);
+            if !t_len.is_finite() || t_len <= 1e-9 {
+                continue;
+            }
+            let t_unit = math3::scale(t_tri, 1.0 / t_len);
+            let area = 0.5 * math3::length(math3::cross(e1, e2));
+            if area <= 1e-12 || !area.is_finite() {
+                continue;
+            }
+            let w_t = math3::scale(t_unit, area);
+            for &vi in &[i0, i1, i2] {
+                t_acc[vi] = math3::add(t_acc[vi], w_t);
+            }
+        }
+    }
+
+    let mut frames = Vec::with_capacity(nv);
+    for (vi, &ta) in t_acc.iter().enumerate() {
+        let raw_n = normals.get(vi).copied().unwrap_or([0.0, 0.0, 1.0]);
+        let n_len = math3::length(raw_n);
+        let n = if n_len > 1e-8 && raw_n.iter().all(|v| v.is_finite()) {
+            math3::scale(raw_n, 1.0 / n_len)
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let ortho = math3::sub(ta, math3::scale(n, math3::dot(ta, n)));
+        let o_len = math3::length(ortho);
+        let t = if o_len > 1e-6 && ortho.iter().all(|v| v.is_finite()) {
+            math3::scale(ortho, 1.0 / o_len)
+        } else {
+            frisvad_duff_tangent(n)
+        };
+        let b = math3::normalize(math3::cross(n, t));
+        frames.push(VertexTbnFrame { t, b, n });
+    }
+    frames
+}
+
+/// Projects model-space [`MorphDelta`]s into local orthonormal [`VertexTbnFrame`] coordinates
+/// (`[dot(v, t), dot(v, b), dot(v, n)]`) for build-time / retarget-time transfer.
+pub fn encode_tangent_space_deltas(
+    deltas: &[MorphDelta],
+    frames: &[VertexTbnFrame],
+) -> Vec<TangentMorphDelta> {
+    let mut out = Vec::with_capacity(deltas.len());
+    for d in deltas {
+        let vi = d.vert as usize;
+        let Some(f) = frames.get(vi) else {
+            continue;
+        };
+        out.push(TangentMorphDelta {
+            vert: d.vert,
+            dpos_tbn: [math3::dot(d.dpos, f.t), math3::dot(d.dpos, f.b), math3::dot(d.dpos, f.n)],
+            dnrm_tbn: [math3::dot(d.dnrm, f.t), math3::dot(d.dnrm, f.b), math3::dot(d.dnrm, f.n)],
+        });
+    }
+    out
+}
+
+/// Reconstructs standard model-space [`MorphDelta`]s from tangent-space [`TangentMorphDelta`]s
+/// against target [`VertexTbnFrame`]s (producing standard 32-byte `MorphDeltaGpu` payloads with
+/// zero GPU shader ABI changes and zero per-frame cost).
+pub fn decode_tangent_space_deltas(
+    deltas: &[TangentMorphDelta],
+    frames: &[VertexTbnFrame],
+) -> Vec<MorphDelta> {
+    let mut out = Vec::with_capacity(deltas.len());
+    for d in deltas {
+        let vi = d.vert as usize;
+        let Some(f) = frames.get(vi) else {
+            continue;
+        };
+        let reconstruct = |c: V3| -> V3 {
+            [
+                c[0] * f.t[0] + c[1] * f.b[0] + c[2] * f.n[0],
+                c[0] * f.t[1] + c[1] * f.b[1] + c[2] * f.n[1],
+                c[0] * f.t[2] + c[1] * f.b[2] + c[2] * f.n[2],
+            ]
+        };
+        out.push(MorphDelta {
+            vert: d.vert,
+            dpos: reconstruct(d.dpos_tbn),
+            dnrm: reconstruct(d.dnrm_tbn),
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -629,12 +795,117 @@ mod tests {
     #[test]
     fn canonical_shape_counts_and_uniqueness() {
         use std::collections::BTreeSet;
-        assert_eq!(ATOMIC_SHAPES.len(), 60);
+        assert_eq!(FACIAL_ATOMIC_COUNT, 56);
+        assert_eq!(HAND_PSD_COUNT, 4);
+        assert_eq!(BODY_PSD_COUNT, 6);
+        assert_eq!(ATOMIC_SHAPE_COUNT, 66);
+        assert_eq!(ATOMIC_SHAPES.len(), 66);
         assert_eq!(CORRECTIVE_SHAPE_NAMES.len(), 13);
+        assert_eq!(TOTAL_SHAPE_COUNT, 79);
         let a_set: BTreeSet<&str> = ATOMIC_SHAPES.iter().copied().collect();
         let c_set: BTreeSet<&str> = CORRECTIVE_SHAPE_NAMES.iter().copied().collect();
-        assert_eq!(a_set.len(), 60);
+        assert_eq!(a_set.len(), 66);
         assert_eq!(c_set.len(), 13);
         assert!(a_set.is_disjoint(&c_set));
+    }
+
+    #[test]
+    fn tangent_space_morph_round_trip_and_uv_pole_stability() {
+        // Mix of valid-UV triangles and degenerate UV poles (north +Z, south -Z, +Y).
+        let positions: Vec<V3> = vec![
+            [0.0, 0.0, 0.0],
+            [0.02, 0.0, 0.005],
+            [0.0, 0.02, 0.003],
+            [0.0, 0.0, -0.05], // south pole (-Z) with degenerate UV
+            [0.0, 0.05, 0.0],  // north pole (+Y) with no triangles
+        ];
+        let normals: Vec<V3> = vec![
+            math3::normalize([0.25, -0.35, 0.90]),
+            math3::normalize([-0.40, 0.50, 0.77]),
+            math3::normalize([0.60, 0.20, 0.77]),
+            [0.0, 0.0, -1.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let uvs: Vec<[f32; 2]> = vec![
+            [0.1, 0.2],
+            [0.5, 0.2],
+            [0.1, 0.6],
+            [0.5, 0.5], // degenerate UV
+            [0.5, 0.5],
+        ];
+        let indices: Vec<u32> = vec![0, 1, 2, 3, 3, 3];
+        let frames = build_vertex_tbn_frames(&positions, &normals, Some(&uvs), &indices);
+        assert_eq!(frames.len(), positions.len());
+        for (vi, f) in frames.iter().enumerate() {
+            assert!(f.t.iter().chain(&f.b).chain(&f.n).all(|v| v.is_finite()), "non-finite frame at v{vi}");
+            assert!((math3::length(f.t) - 1.0).abs() < 1e-5, "unit t at v{vi}");
+            assert!((math3::length(f.b) - 1.0).abs() < 1e-5, "unit b at v{vi}");
+            assert!((math3::length(f.n) - 1.0).abs() < 1e-5, "unit n at v{vi}");
+            assert!(math3::dot(f.t, f.b).abs() < 1e-5, "t perp b at v{vi}");
+            assert!(math3::dot(f.t, f.n).abs() < 1e-5, "t perp n at v{vi}");
+            assert!(math3::dot(f.b, f.n).abs() < 1e-5, "b perp n at v{vi}");
+        }
+
+        let src: Vec<MorphDelta> = (0..positions.len() as u32)
+            .map(|vert| MorphDelta {
+                vert,
+                dpos: [0.004 * (vert as f32 + 1.0), -0.003 * (vert as f32 + 0.5), 0.006],
+                dnrm: [0.12, -0.08, 0.05],
+            })
+            .collect();
+        let encoded = encode_tangent_space_deltas(&src, &frames);
+        let decoded = decode_tangent_space_deltas(&encoded, &frames);
+        assert_eq!(decoded.len(), src.len());
+        for (a, b) in src.iter().zip(&decoded) {
+            assert_eq!(a.vert, b.vert);
+            assert!(
+                math3::length(math3::sub(a.dpos, b.dpos)) < 1e-5,
+                "dpos round-trip drift > 1e-5 at v{}: {:?} vs {:?}",
+                a.vert,
+                a.dpos,
+                b.dpos
+            );
+            assert!(
+                math3::length(math3::sub(a.dnrm, b.dnrm)) < 1e-5,
+                "dnrm round-trip drift > 1e-5 at v{}: {:?} vs {:?}",
+                a.vert,
+                a.dnrm,
+                b.dnrm
+            );
+        }
+
+        // Retargeting check: rotating a vertex frame by 90 deg around +Y rotates a normal-aligned
+        // delta cleanly from +Z to +X.
+        let src_f = [VertexTbnFrame { t: [1.0, 0.0, 0.0], b: [0.0, 1.0, 0.0], n: [0.0, 0.0, 1.0] }];
+        let dst_f = [VertexTbnFrame { t: [0.0, 0.0, -1.0], b: [0.0, 1.0, 0.0], n: [1.0, 0.0, 0.0] }];
+        let d_in = [MorphDelta { vert: 0, dpos: [0.0, 0.0, 0.01], dnrm: [0.0, 0.1, 0.0] }];
+        let d_out = decode_tangent_space_deltas(&encode_tangent_space_deltas(&d_in, &src_f), &dst_f);
+        assert!(math3::length(math3::sub(d_out[0].dpos, [0.01, 0.0, 0.0])) < 1e-6);
+        assert!(math3::length(math3::sub(d_out[0].dnrm, [0.0, 0.1, 0.0])) < 1e-6);
+
+        // Near-degenerate UV triangle (det ~ 1e-9) must NOT amplify outliers over a healthy neighbor.
+        let deg_pos: Vec<V3> = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-0.01, 0.0, 0.0],
+            [0.0, -0.01, 0.0],
+        ];
+        let deg_nrm: Vec<V3> = vec![[0.0, 0.0, 1.0]; 5];
+        let deg_uvs: Vec<[f32; 2]> = vec![
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            // Tiny sliver triangle with rotated UV & det ~ 1e-9:
+            [0.0, 5e-5],
+            [-2e-5, 0.0],
+        ];
+        let deg_idx: Vec<u32> = vec![0, 1, 2, 0, 3, 4];
+        let deg_frames = build_vertex_tbn_frames(&deg_pos, &deg_nrm, Some(&deg_uvs), &deg_idx);
+        assert!(
+            deg_frames[0].t[0] > 0.999,
+            "degenerate-UV neighbor must not hijack vertex 0 tangent: {:?}",
+            deg_frames[0].t
+        );
     }
 }

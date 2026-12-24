@@ -45,6 +45,7 @@ pub mod interact;
 pub mod math;
 pub mod measure;
 pub mod play;
+pub mod rbf;
 pub mod secondary;
 pub mod set;
 pub mod skeleton;

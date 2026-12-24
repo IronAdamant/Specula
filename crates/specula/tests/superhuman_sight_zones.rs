@@ -579,11 +579,11 @@ fn superhuman_sight_zones_report_and_overlays() {
         .extras
         .blendshapes
         .as_ref()
-        .expect("homo_body must populate 73-shape BlendshapeLibrary");
+        .expect("homo_body must populate 79-shape BlendshapeLibrary");
     assert_eq!(
         blend_lib.shape_count(),
-        73,
-        "expected 60 atomic + 13 corrective = 73 shapes, got {}",
+        79,
+        "expected 66 atomic + 13 corrective = 79 shapes, got {}",
         blend_lib.shape_count()
     );
 
@@ -952,7 +952,7 @@ fn superhuman_sight_zones_report_and_overlays() {
         if spearman_v3_4.passed_brow_au4_gate { "PASS" } else { "FAIL" }
     );
 
-    if std::env::var("SPECULA_ENFORCE_V3_GATES").is_ok() {
+    if std::env::var("SPECULA_SKIP_V3_GATES").is_err() {
         assert!(
             spearman_v3_4.passed_v3_4_gate,
             "Spearman tall/tilted-eye V3-4 gate failed: {}",
@@ -1208,7 +1208,7 @@ fn build_sprint_drape_frames(
 #[test]
 fn superhuman_sight_v3_craft_baselines() {
     let style = Style::parse(V3_STYLE_JSON).expect("v3 style");
-    let enforce_v3 = std::env::var("SPECULA_ENFORCE_V3_GATES").is_ok();
+    let enforce_v3 = std::env::var("SPECULA_SKIP_V3_GATES").is_err();
     let archetypes = [
         ArchetypeSpec {
             label: "male_fitz3_spearman",

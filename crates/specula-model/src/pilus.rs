@@ -4012,13 +4012,13 @@ fn build_human_brows(
     let brow_arch_idx = ((params.seed ^ (params.seed >> 8)) & 3) as u8;
     let (arch_lift_m, tail_drop_m, brow_full, peak_shift_m) = match brow_arch_idx {
         // 0: Straight low athletic masculine brow, medium-full body.
-        0 => (b_rng.range(-0.0009, -0.0003) * s, b_rng.range(-0.0003, 0.0005) * s, b_rng.range(0.95, 1.07), b_rng.range(-0.0016, 0.0004) * s),
+        0 => (b_rng.range(-0.0009, -0.0003) * s, b_rng.range(-0.0003, 0.0005) * s, b_rng.range(0.94, 1.07), b_rng.range(-0.0018, 0.0004) * s),
         // 1: Fuller warrior brow with sculpted lateral peak and softly descending tail.
-        1 => (b_rng.range(0.0007, 0.0015) * s, b_rng.range(-0.0018, -0.0009) * s, b_rng.range(1.06, 1.18), b_rng.range(0.0005, 0.0022) * s),
+        1 => (b_rng.range(0.0007, 0.0014) * s, b_rng.range(-0.0017, -0.0009) * s, b_rng.range(1.05, 1.16), b_rng.range(0.0005, 0.0022) * s),
         // 2: Bold dense straight-arch brow with horizontal outer tail.
-        2 => (b_rng.range(0.0002, 0.0008) * s, b_rng.range(0.0002, 0.0010) * s, b_rng.range(1.08, 1.20), b_rng.range(-0.0008, 0.0010) * s),
+        2 => (b_rng.range(0.0002, 0.0008) * s, b_rng.range(0.0002, 0.0010) * s, b_rng.range(1.07, 1.18), b_rng.range(-0.0009, 0.0011) * s),
         // 3: Classic refined male brow with gentle mid-arch and tapered outer tail.
-        _ => (b_rng.range(0.0005, 0.0012) * s, b_rng.range(-0.0012, -0.0004) * s, b_rng.range(0.92, 1.04), b_rng.range(-0.0020, 0.0000) * s),
+        _ => (b_rng.range(0.0005, 0.0012) * s, b_rng.range(-0.0012, -0.0004) * s, b_rng.range(0.90, 1.03), b_rng.range(-0.0022, 0.0000) * s),
     };
     let asym_side_y = b_rng.range(-0.00035, 0.00035) * s;
 
@@ -4144,20 +4144,32 @@ fn build_human_brows(
                 2 => 0.00009 * s,
                 _ => 0.00006 * s,
             } + (0.00003 * mc2.abs() + rng.range(0.0, 0.00002)) * s;
-            let au4_cushion = (0.00018 * m_blend + 0.00008 * (1.0 - lateral)) * s;
+            let au4_cushion = (0.00020 * m_blend + 0.00009 * (1.0 - lateral)) * s;
 
             let mut pts = Vec::with_capacity(n_seg + 1);
             let mut nrms = Vec::with_capacity(n_seg + 1);
             let mut sk = Vec::with_capacity(n_seg + 1);
+            // Subtle organic arch peak around `t ~ 0.62` tapering naturally down into a feathered
+            // lateral tail so brows never read as straight painted bars.
+            let ss = |e0: f64, e1: f64, x: f64| -> f64 {
+                let u = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+                u * u * (3.0 - 2.0 * u)
+            };
+            let arch_curve = |t: f64| -> f64 {
+                let d_pk = (t - 0.62) / 0.24;
+                let pk_lift = 0.00038 * dmath::exp_f64(-0.5 * d_pk * d_pk);
+                let tail_drop = -0.00042 * ss(0.66, 1.0, t);
+                (pk_lift + tail_drop) * s
+            };
             for k in 0..=n_seg {
                 let f = k as f64 / n_seg as f64;
                 let t = t0 + (t1 - t0) * f;
                 let base_p = eval_brow(t);
                 let mut p = base_p;
-                let dy = (y_flow * f + row_off * (1.0 - 0.36 * f)).clamp(-0.0033 * s, 0.0033 * s);
+                let dy = (y_flow * f + row_off * (1.0 - 0.36 * f) + arch_curve(t)).clamp(-0.0035 * s, 0.0036 * s);
                 p[1] += dy;
                 let arch_lift = (0.00018 + 0.00003 * (row == 2) as u8 as f64) * (4.0 * f * (1.0 - f));
-                let clear_m = (0.00094 + arch_lift + 0.00004 * f) * s + layer_lift + au4_cushion;
+                let clear_m = (0.00096 + arch_lift + 0.00004 * f) * s + layer_lift + au4_cushion;
                 p = seat_brow(p, clear_m);
                 if k == n_seg {
                     let prev = pts[k - 1];
@@ -4167,7 +4179,7 @@ fn build_human_brows(
                         if ext[0].abs() > x_out + 0.0004 * s {
                             ext[0] = side * (x_out + 0.0004 * s);
                         }
-                        p = seat_brow(ext, 0.00098 * s + layer_lift + au4_cushion);
+                        p = seat_brow(ext, 0.00100 * s + layer_lift + au4_cushion);
                     }
                 }
                 pts.push(p);
@@ -4185,7 +4197,7 @@ fn build_human_brows(
             // Individual-fibre + micro-cluster melanin contrast across the 4-tier directional weave:
             // anchored core spine stays richer; lower/upper border micro-tufts and feathered medial
             // & tail hairs lift slightly for crisp per-hair separation under directional light.
-            let strand_mel = (rng.range(0.84, 1.17) as f32) * cluster_mel;
+            let strand_mel = (rng.range(0.78, 1.22) as f32) * cluster_mel;
             let row_tint = match row {
                 1 => 0.94f32,
                 2 => 1.00,
@@ -4201,30 +4213,30 @@ fn build_human_brows(
             c1[1] = (c1[1] * tip_lift * 0.99).min(0.95);
             c1[2] = (c1[2] * tip_lift * 0.95).min(0.95);
 
-            let head_ramp = (0.72 + 0.28 * (frac / 0.18).min(1.0)).min(1.0);
-            let tail_taper = (1.0 - 0.46 * ((frac - 0.52).max(0.0) / 0.48)).clamp(0.46, 1.0);
-            let medial_w_mul = 1.0 - 0.14 * medial;
+            let head_ramp = (0.58 + 0.42 * ss(0.0, 0.22, frac)).min(1.0);
+            let tail_taper = (1.0 - 0.56 * ss(0.50, 1.0, frac)).clamp(0.36, 1.0);
+            let medial_w_mul = 1.0 - 0.18 * medial;
             let row_w_mul = match row {
                 1 => 1.00,
                 2 => 0.92,
-                0 => 0.84,
-                _ => 0.70,
+                0 => 0.82,
+                _ => 0.66,
             };
             let w_jitter = rng.range(0.84, 1.16);
             let taper = head_ramp * tail_taper * medial_w_mul * row_w_mul * w_jitter;
             if use_cards {
-                // Fuller anatomical male directional hair tufts (~1.30x fuller than prior eyeliner
-                // stripes, tapering gracefully at the tail without collapsing into needle pins).
+                // Fuller anatomical directional hair tufts with softer feathered medial root and
+                // gracefully tapered lateral tail.
                 let base_w = 0.00192 * s * vol * w_mult * taper * brow_full;
-                let w_min = if lateral > 0.45 || row == 3 { 0.00076 * s } else { 0.00105 * s };
-                let tip_narrow = 0.44 + 0.10 * medial + 0.06 * (row == 3) as u8 as f64;
+                let w_min = if lateral > 0.40 || medial > 0.45 || row == 3 { 0.00062 * s } else { 0.00098 * s };
+                let tip_narrow = 0.48 + 0.14 * medial + 0.12 * lateral + 0.06 * (row == 3) as u8 as f64;
                 let widths: Vec<f64> = (0..=n_seg)
                     .map(|k| {
                         let f = k as f64 / n_seg as f64;
                         let st_taper = if f < 0.20 {
-                            0.86 + 0.70 * f
+                            0.78 + 1.10 * f
                         } else {
-                            (1.0 - ((f - 0.20) / 0.80) * tip_narrow).max(0.38)
+                            (1.0 - ((f - 0.20) / 0.80) * tip_narrow).max(0.32)
                         };
                         (base_w * st_taper).max(w_min)
                     })
@@ -4232,9 +4244,9 @@ fn build_human_brows(
                 let uv_start = b.uvs.len();
                 b.push_mass_card(&pts, &nrms, &widths, 0.00024 * s, c0, c1, &sk, &nrms);
                 // Per-tier individual-fibre alpha contrast so core spine stays full while border
-                // micro-tufts, medial ascending hairs, and lateral tail read as distinct strands.
-                let (f_in, f_out, body_v) = if medial > 0.35 || lateral > 0.50 {
-                    (0.28f32, 0.54f32, 0.41f32)
+                // micro-tufts, medial ascending hairs, and lateral tail feather softly into skin.
+                let (f_in, f_out, body_v) = if medial > 0.30 || lateral > 0.46 {
+                    (0.32f32, 0.58f32, 0.44f32)
                 } else {
                     match row {
                         1 => (0.24, 0.46, 0.26),

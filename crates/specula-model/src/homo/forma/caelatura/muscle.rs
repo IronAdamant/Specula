@@ -101,22 +101,24 @@ fn trunk_relief(p: D3, n: D3, sk: &MorphedSkeleton, s: f64, is_female: bool) -> 
     let front = smoothstep_f64(-0.10, 0.30, nz);
     let back = smoothstep_f64(-0.10, 0.30, -nz);
     let side = smoothstep_f64(0.15, 0.65, nx);
-    let top_up = smoothstep_f64(0.12, 0.60, n[1]);
+    // Continuous 3D superior-to-middle trapezius hood (`-0.20..0.55` on `n[1]`): eliminates the
+    // sharp horizontal shelf line where posterior upper-back normals cross a steep `n[1]` cliff,
+    // with calibrated peak lift (`13.2 mm`) so posterior upper-back depth & neck girth never inflate.
+    let top_up = smoothstep_f64(-0.20, 0.55, n[1]);
 
     let mut d = 0.0;
 
-    // ---- SUPERIOR TRAPEZIUS NECK-TO-SHOULDER SLOPE (Fix 3, visible front & back) ----
-    // Sweeps continuously from the mid-neck sides down to the acromion in a strong convex athletic
-    // trapezius slope (~26-30 deg) with a C1 vertical fade (eliminating any horizontal shelf line
-    // across the upper back while preserving the athletic neck-to-shoulder silhouette).
-    if top_up > 1e-4 && y >= y_sh - 0.055 * s && y <= y_neck + 0.085 * s {
-        let trap_y = smoothstep_f64(y_sh - 0.055 * s, y_sh + 0.020 * s, y)
+    // ---- SUPERIOR-TO-MIDDLE TRAPEZIUS HOOD (visible front & back) ----
+    // Sweeps continuously from the mid-neck sides down to the acromion and blends smoothly into
+    // the upper-middle back without a horizontal step.
+    if top_up > 1e-4 && y >= y_sh - 0.075 * s && y <= y_neck + 0.085 * s {
+        let trap_y = smoothstep_f64(y_sh - 0.075 * s, y_sh + 0.020 * s, y)
             * (1.0 - smoothstep_f64(y_neck + 0.035 * s, y_neck + 0.085 * s, y));
         let trap_x = smoothstep_f64(0.024 * s, 0.056 * s, x)
             * (1.0 - smoothstep_f64(half_sh * 0.60, half_sh * 0.98, x));
         let trap_t = ((x - 0.036 * s) / (half_sh * 0.86).max(0.06 * s)).clamp(0.0, 1.0);
         let trap_rise = (1.0 - trap_t) * (1.0 - 0.24 * trap_t);
-        d += 0.0205 * s * trap_x * trap_y * trap_rise * top_up;
+        d += 0.0132 * s * trap_x * trap_y * trap_rise * top_up;
     }
 
     // ---- ANTERIOR TORSO (Sheet 03) ----

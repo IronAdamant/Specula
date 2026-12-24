@@ -134,7 +134,7 @@ fn all_eight_passes_and_turnaround_decode_and_are_bit_identical() {
         tags: BTreeMap::new(),
     });
 
-    assert_eq!(PassKind::ALL.len(), 16, "PassKind::ALL must expose all 16 promoted passes");
+    assert_eq!(PassKind::ALL.len(), 18, "PassKind::ALL must expose all 18 promoted passes");
     for kind in PassKind::ALL {
         assert_eq!(PassKind::parse(kind.as_str()), Some(kind), "roundtrip parse {}", kind.as_str());
         let out1 = run_pass(kind, &asset, 192, None, None);

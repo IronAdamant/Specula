@@ -7,8 +7,8 @@ use specula_core::math::Vec3;
 use specula_core::Json;
 
 /// Canonical AOV channel names supported by `sight_aov_bundle`.
-pub const AOV_CHANNELS: [&str; 9] = [
-    "pbr", "geo_clay", "clay", "geo_normals", "normals", "albedo", "orm", "diffuse_sss", "specular",
+pub const AOV_CHANNELS: [&str; 10] = [
+    "pbr", "geo_clay", "clay", "geo_normals", "normals", "albedo", "albedo_no_alpha", "orm", "diffuse_sss", "specular",
 ];
 
 /// Input RGBA8 / ID slices for an AOV bundle plausibility audit.
@@ -22,6 +22,7 @@ pub struct AovBundleInput<'a> {
     pub geo_normals: Option<&'a [u8]>,
     pub normals: Option<&'a [u8]>,
     pub albedo: Option<&'a [u8]>,
+    pub albedo_no_alpha: Option<&'a [u8]>,
     pub orm: Option<&'a [u8]>,
     pub diffuse_sss: Option<&'a [u8]>,
     pub specular: Option<&'a [u8]>,
@@ -87,11 +88,12 @@ pub fn audit_aov_bundle(input: &AovBundleInput<'_>, preset: Option<&str>) -> Aov
     let min_bytes = n_px.saturating_mul(4);
     let (pbr, geo_clay, clay) = (slice_ok(input.pbr, min_bytes), slice_ok(input.geo_clay, min_bytes), slice_ok(input.clay, min_bytes));
     let (geo_normals, normals) = (slice_ok(input.geo_normals, min_bytes), slice_ok(input.normals, min_bytes));
-    let (albedo, orm) = (slice_ok(input.albedo, min_bytes), slice_ok(input.orm, min_bytes));
+    let albedo_no_alpha = slice_ok(input.albedo_no_alpha, min_bytes);
+    let (albedo, orm) = (slice_ok(input.albedo, min_bytes).or(albedo_no_alpha), slice_ok(input.orm, min_bytes));
     let (diffuse_sss, specular) = (slice_ok(input.diffuse_sss, min_bytes), slice_ok(input.specular, min_bytes));
     let mask_ids = input.mask_ids.filter(|m| m.len() >= n_px);
 
-    let fg_ref = geo_clay.or(clay).or(albedo).or(orm).or(geo_normals).or(normals).or(pbr);
+    let fg_ref = geo_clay.or(clay).or(albedo).or(albedo_no_alpha).or(orm).or(geo_normals).or(normals).or(pbr);
     let fg_indices: Vec<usize> = (0..n_px)
         .filter(|&i| mask_ids.map_or_else(|| fg_ref.is_some_and(|b| !is_form_bg(rgba_at(b, i))), |ids| ids[i] != 0))
         .collect();
@@ -365,7 +367,7 @@ mod tests {
         let spec = make_tile(w, h, bg, |_, _| [50, 50, 50, 255]);
         let rep = audit_aov_bundle(&AovBundleInput {
             width: w, height: h, pbr: Some(&pbr), geo_clay: Some(&clay), clay: Some(&clay),
-            geo_normals: Some(&gn), normals: Some(&sn), albedo: Some(&albedo), orm: Some(&orm),
+            geo_normals: Some(&gn), normals: Some(&sn), albedo: Some(&albedo), albedo_no_alpha: None, orm: Some(&orm),
             diffuse_sss: Some(&diff), specular: Some(&spec), mask_ids: None,
         }, None);
         assert!(rep.passed, "failures={:?}", rep.failures);
@@ -413,6 +415,9 @@ mod tests {
         let sn = make_tile(w, h, bg, |_, _| [255, 128, 128, 255]);
         let rep = audit_aov_bundle(&AovBundleInput { width: w, height: h, geo_normals: Some(&gn), normals: Some(&sn), ..Default::default() }, None);
         assert!((rep.normal_map_delta_mean - 90.0).abs() < 1.5);
+        let alb_no_a = make_tile(w, h, bg, |_, _| [135, 115, 100, 255]);
+        let rep_no_a = audit_aov_bundle(&AovBundleInput { width: w, height: h, albedo_no_alpha: Some(&alb_no_a), ..Default::default() }, None);
+        assert!(rep_no_a.passed && rep_no_a.foreground_px == 16 && rep_no_a.albedo_luma_mean > 0.1);
         let (sw, sh, buf) = compose_aov_strip(&[("gn", &gn), ("sn", &sn)], w, h);
         assert_eq!((sw, sh, buf.len()), (w * 2 + 2, h, ((w * 2 + 2) * h * 4) as usize));
     }

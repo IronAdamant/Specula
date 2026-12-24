@@ -44,8 +44,25 @@ fn decode_signed(b: u8) -> f32 {
     (f32::from(b) - 128.0) / 127.0
 }
 
+/// Exact Barré-Brisebois & Hill Reoriented Normal Mapping (RNM) blending a unit tangent-space
+/// base normal `n_base` (`n_base.z >= 1e-4`) with a tangent-space detail normal `n_detail`.
+///
+/// Rotates `n_detail` from `+Z` into the frame aligned with `n_base` via minimal quaternion
+/// reorientation, preserving crease slope amplitude and base surface tilt without UDN flattening.
+#[inline]
+fn rnm_blend(n_base: V3, n_detail: V3) -> V3 {
+    let t = [n_base[0], n_base[1], n_base[2] + 1.0];
+    let u = [-n_detail[0], -n_detail[1], n_detail[2]];
+    let d = math3::dot(t, u);
+    math3::normalize([
+        t[0] * d - u[0] * t[2],
+        t[1] * d - u[1] * t[2],
+        t[2] * d - u[2] * t[2],
+    ])
+}
+
 /// Applies a pre-weighted scalar crease height field `h` (`n × n`) onto copies of `base_normal`
-/// and `base_orm`, perturbing tangent-space normals and deepening recessed crease cavity AO.
+/// and `base_orm`, perturbing tangent-space normals via exact RNM and deepening crease cavity AO.
 fn composite_height_field(
     n: usize,
     h: &[f32],
@@ -64,7 +81,9 @@ fn composite_height_field(
             let xm = x.saturating_sub(1);
             let xp = (x + 1).min(n - 1);
             let dhx = (h[y * n + xp] - h[y * n + xm]) * 0.5 * slope_scale;
-            let dhy = (h[yp * n + x] - h[ym * n + x]) * 0.5 * slope_scale;
+            // Top-row-first image coordinates (`y = 0` at top = `+V` in `layers::height_normal`,
+            // matching `mesh_frag.spesh`'s `b = -∂p/∂v`): upward height derivative is `h[y-1] - h[y+1]`.
+            let dhy = (h[ym * n + x] - h[yp * n + x]) * 0.5 * slope_scale;
             if dhx.abs() < 1e-4 && dhy.abs() < 1e-4 && hc >= -0.02 {
                 continue;
             }
@@ -72,8 +91,10 @@ fn composite_height_field(
             if b + 3 < out_nrm.len() {
                 let nx0 = (f32::from(out_nrm[b]) / 255.0) * 2.0 - 1.0;
                 let ny0 = (f32::from(out_nrm[b + 1]) / 255.0) * 2.0 - 1.0;
-                let nz0 = (f32::from(out_nrm[b + 2]) / 255.0) * 2.0 - 1.0;
-                let nn = math3::normalize([nx0 - dhx, ny0 - dhy, nz0.max(0.2)]);
+                let nz0 = ((f32::from(out_nrm[b + 2]) / 255.0) * 2.0 - 1.0).max(1e-4);
+                let n_base = math3::normalize([nx0, ny0, nz0]);
+                let n_detail = math3::normalize([-dhx, -dhy, 1.0]);
+                let nn = rnm_blend(n_base, n_detail);
                 out_nrm[b] = ((nn[0] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
                 out_nrm[b + 1] = ((nn[1] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
                 out_nrm[b + 2] = ((nn[2] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
@@ -150,7 +171,7 @@ impl WrinkleAtlas {
             }
         }
 
-        // Zone 2: Outer-canthus crow's-feet (-25°, 0°, +25°, 14 mm) + infraorbital lower-lid fold (AU6+AU7).
+        // Zone 2: Soft natural outer-canthus crow's-feet fan (-32°, -8°, +16°, 14 mm) + infraorbital lower-lid fold (AU6+AU7).
         if let (Some(ei), Some(eo), Some(el)) =
             (pt("head.eye_l.inner"), pt("head.eye_l.outer"), pt("head.eye_l.lower"))
         {
@@ -160,10 +181,12 @@ impl WrinkleAtlas {
                 let ry = q[1] - eo[1];
                 let r_env = ss(0.001 * s, 0.004 * s, rx) * (1.0 - ss(0.010 * s, 0.016 * s, rx)) * front;
                 let mut rays = 0.0f32;
-                for slope in [-0.466_f32, 0.0, 0.466] {
-                    rays = rays.max(gauss(ry, rx * slope, 0.0011 * s));
+                // Fan naturally outward at -32°, -8°, +16° (no flat 0.0° horizontal slash!)
+                // with wider `0.0024 * s` sigma and gentle `-0.35` depth.
+                for slope in [-0.6249_f32, -0.1405, 0.2867] {
+                    rays = rays.max(gauss(ry, rx * slope, 0.0024 * s));
                 }
-                z2 -= 0.90 * rays * r_env;
+                z2 -= 0.35 * rays * r_env;
             }
             if q[0] >= ei[0] - 0.002 * s && q[0] <= eo[0] + 0.006 * s && q[1] >= el[1] - 0.012 * s && q[1] <= el[1] + 0.001 * s {
                 let fold = gauss(q[1], el[1] - 0.0048 * s, 0.0016 * s)
@@ -647,5 +670,59 @@ mod tests {
             }
         }
         assert!(l2 > 20 && r2 == 0, "unilateral neck_platysma_l must crease only left side (l={l2}, r={r2})");
+    }
+
+    #[test]
+    fn rnm_blend_preserves_tilted_base_orientation_and_unit_length() {
+        // 1. Flat base + detail = exact detail; tilted base + flat detail = exact base.
+        let det = math3::normalize([-0.35, 0.22, 1.0]);
+        let r_flat = rnm_blend([0.0, 0.0, 1.0], det);
+        assert!(math3::length(math3::sub(r_flat, det)) < 1e-6);
+
+        let base = math3::normalize([0.65, -0.25, 0.72]);
+        let r_ident = rnm_blend(base, [0.0, 0.0, 1.0]);
+        assert!(math3::length(math3::sub(r_ident, base)) < 1e-6);
+
+        // 2. Under a steeply tilted base normal, symmetric +/- detail perturbations stay unit
+        //    length and average strictly back onto `base` (no UDN flattening toward +Z!).
+        let d_pos = math3::normalize([-0.45, 0.0, 1.0]);
+        let d_neg = math3::normalize([0.45, 0.0, 1.0]);
+        let r_pos = rnm_blend(base, d_pos);
+        let r_neg = rnm_blend(base, d_neg);
+        assert!((math3::length(r_pos) - 1.0).abs() < 1e-5);
+        assert!((math3::length(r_neg) - 1.0).abs() < 1e-5);
+        let avg = math3::normalize(math3::add(r_pos, r_neg));
+        assert!(
+            math3::dot(avg, base) > 0.9999,
+            "RNM symmetric perturbations must preserve tilted base orientation (dot={})",
+            math3::dot(avg, base)
+        );
+        // Also verify Y-slope sign convention matches `n_detail = normalize([-dhx, -dhy, 1.0])`.
+        let slope_y = rnm_blend([0.0, 0.0, 1.0], math3::normalize([0.0, -0.5, 1.0]));
+        assert!(slope_y[1] < -0.4 && slope_y[2] > 0.8);
+    }
+
+    #[test]
+    fn composite_height_field_horizontal_valley_tilts_normals_into_valley() {
+        let n = 16usize;
+        let y0 = 8usize;
+        let mut h = vec![0.0f32; n * n];
+        // Horizontal valley along row `y0` (recessed height = -1.0).
+        for x in 0..n {
+            h[y0 * n + x] = -1.0;
+        }
+        let base_nrm: Vec<u8> = [128u8, 128, 255, 255].repeat(n * n);
+        let base_orm: Vec<u8> = [240u8, 140, 0, 255].repeat(n * n);
+        let (out_nrm, _) = composite_height_field(n, &h, &base_nrm, &base_orm);
+        let ny_at = |x: usize, y: usize| -> f32 {
+            let b = (y * n + x) * 4;
+            (f32::from(out_nrm[b + 1]) / 255.0) * 2.0 - 1.0
+        };
+        // Row `y0 + 1` is BELOW the valley in top-down image coords -> normal tilts UP (`n.y > 0`) INTO valley.
+        let ny_below = ny_at(8, y0 + 1);
+        // Row `y0 - 1` is ABOVE the valley in top-down image coords -> normal tilts DOWN (`n.y < 0`) INTO valley.
+        let ny_above = ny_at(8, y0 - 1);
+        assert!(ny_below > 0.35, "row below horizontal valley must tilt upward into valley (n.y={ny_below})");
+        assert!(ny_above < -0.35, "row above horizontal valley must tilt downward into valley (n.y={ny_above})");
     }
 }

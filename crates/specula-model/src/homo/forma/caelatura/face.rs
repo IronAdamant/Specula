@@ -220,9 +220,9 @@ fn sculpt_face_positions(
                 * above_lid;
             // Broad, unified upper orbital recession directly beneath the supraorbital ridge
             // (smoothly transitions down to the single supratarsal fold with zero double-step).
-            let socket_roof = gauss2(ax, p[1], eye_c[0] * 0.96, eu[1] + 0.0102 * s, eye_rx * 1.05, 0.0064 * s)
+            let socket_roof = gauss2(ax, p[1], eye_c[0] * 0.96, eu[1] + 0.0110 * s, eye_rx * 1.12, 0.0085 * s)
                 * front_n
-                * smoothstep_f64(eu[1] + 0.004 * s, eu[1] + 0.009 * s, p[1]);
+                * smoothstep_f64(eu[1] + 0.004 * s, eu[1] + 0.011 * s, p[1]);
             let med_socket = gauss2(ax, p[1], ei[0] - 0.002 * s, eu[1] + 0.006 * s, 0.0085 * s, 0.0070 * s)
                 * front_n;
             let glab_dip = gauss2(ax, p[1], 0.0, glab[1] - 0.003 * s, 0.0095 * s, 0.0105 * s)
@@ -241,10 +241,10 @@ fn sculpt_face_positions(
                 * above_lid;
             // Subtle frontal eminence break so the forehead reads as structured bone planes.
             let front_plane = gauss2(ax, p[1], 0.022 * s, glab[1] + 0.036 * s, 0.020 * s, 0.015 * s) * front_n;
-            d += (0.0033 * brow_shelf
-                - 0.0026 * socket_roof
-                - 0.0019 * med_socket
-                - 0.0014 * glab_dip
+            d += (0.0031 * brow_shelf
+                - 0.0020 * socket_roof
+                - 0.0017 * med_socket
+                - 0.0013 * glab_dip
                 + 0.0028 * temp_crest
                 - 0.0062 * temp_hollow
                 + 0.0020 * parietal_boss
@@ -253,23 +253,27 @@ fn sculpt_face_positions(
                 * eye_guard;
         }
 
-        // 2. Sculpted upper supratarsal eyelid crease (-2.0 mm crisp fold at eu + 6.4 mm), subtle
-        //    upper pretarsal shelf (+1.0 mm), palpable pretarsal lower-lid orbicularis margin
-        //    bevel (+1.7 mm), and clean tear-trough separation (sculpted plane-breaks in clay!).
+        // 2. Organic arched, medially-fading supratarsal eyelid hood (-0.50 mm / sigma 4.8 mm
+        //    tapering smoothly to 0 toward the inner canthus, eliminating any horizontal normal
+        //    ridge jump at y = 1.681 m), soft pretarsal shelf (+0.28 mm), gentle lower-lid
+        //    orbicularis roll (+0.55 mm / sigma 4.0 mm), and smooth tear-trough transition.
         if p[1] >= cheek[1] - 0.010 * s && p[1] <= brow_pk[1] + 0.004 * s && p[2] > eo[2] - 0.025 * s {
             let tx_eye = ((ax - ei[0]) / (eo[0] - ei[0]).max(0.015 * s)).clamp(0.0, 1.0);
             let arch_eye = (4.0 * tx_eye * (1.0 - tx_eye)).max(0.0).sqrt();
-            let eye_x_env = smoothstep_f64(ei[0] - 0.003 * s, ei[0] + 0.004 * s, ax)
-                * (1.0 - smoothstep_f64(eo[0] - 0.004 * s, eo[0] + 0.006 * s, ax));
-            let crease_y = eu[1] + (0.0056 + 0.0014 * arch_eye) * s;
-            let crease_recess = gauss(p[1], crease_y, 0.0017 * s) * eye_x_env * front_n;
-            let up_tarsal_y = eu[1] + (0.0024 + 0.0007 * arch_eye) * s;
-            let up_tarsal = gauss(p[1], up_tarsal_y, 0.0016 * s) * eye_x_env * front_n;
-            let lo_roll_y = el[1] - (0.0023 + 0.0005 * arch_eye) * s;
-            let lo_roll = gauss(p[1], lo_roll_y, 0.0018 * s) * eye_x_env * front_n;
-            let trough_y = el[1] - 0.0074 * s - 0.0022 * s * smoothstep_f64(ei[0], eo[0], ax);
-            let trough = gauss2(ax, p[1], eye_c[0], trough_y, eye_rx * 1.05, 0.0046 * s) * front_n;
-            d += (-0.0020 * crease_recess + 0.0010 * up_tarsal + 0.0017 * lo_roll - 0.0010 * trough) * s * eye_guard;
+            // Smooth medial taper so the hood crease vanishes softly before the inner canthus
+            // instead of forming a horizontal shelf across the medial lid.
+            let medial_hood_fade = smoothstep_f64(0.14, 0.50, tx_eye);
+            let eye_x_env = smoothstep_f64(ei[0] - 0.002 * s, ei[0] + 0.005 * s, ax)
+                * (1.0 - smoothstep_f64(eo[0] - 0.004 * s, eo[0] + 0.007 * s, ax));
+            let crease_y = eu[1] + (0.0052 + 0.0024 * arch_eye) * s;
+            let crease_recess = gauss(p[1], crease_y, 0.0046 * s) * eye_x_env * medial_hood_fade * front_n;
+            let up_tarsal_y = eu[1] + (0.0022 + 0.0010 * arch_eye) * s;
+            let up_tarsal = gauss(p[1], up_tarsal_y, 0.0038 * s) * eye_x_env * front_n;
+            let lo_roll_y = el[1] - (0.0023 + 0.0006 * arch_eye) * s;
+            let lo_roll = gauss(p[1], lo_roll_y, 0.0030 * s) * eye_x_env * front_n;
+            let trough_y = el[1] - 0.0076 * s - 0.0022 * s * smoothstep_f64(ei[0], eo[0], ax);
+            let trough = gauss2(ax, p[1], eye_c[0], trough_y, eye_rx * 1.08, 0.0058 * s) * front_n;
+            d += (-0.00055 * crease_recess + 0.00042 * up_tarsal + 0.00128 * lo_roll - 0.00085 * trough) * s * eye_guard;
         }
 
         // 3. Sculpted youthful 20yo malar cheek plane (+2.6 mm), subtle athletic submalar taper
@@ -329,12 +333,12 @@ fn sculpt_face_positions(
             let white_roll_trough = gauss(p[1], bow_y + 0.0024 * s, 0.0015 * s) * front_n;
             let lo_border_y = stom[1] - (stom[1] - sublab[1]).max(0.012 * s) * 0.56 + 0.0018 * s * bow_t * bow_t;
             let white_roll_lo = gauss(p[1], lo_border_y, 0.0017 * s) * front_n;
-            let up_bow_peak = gauss2(ax, p[1], 0.0045 * s, 0.5 * (stom[1] + ul[1]) + 0.0010 * s, 0.0050 * s, 0.0024 * s) * front_n;
-            let up_tubercle = gauss2(ax, p[1], 0.0, stom[1] + 0.0036 * s, 0.0042 * s, 0.0022 * s) * front_n;
-            let lo_cushion = gauss2(ax, p[1], 0.0072 * s, stom[1] - 0.0050 * s, 0.0078 * s, 0.0030 * s) * front_n;
+            let up_bow_peak = gauss2(ax, p[1], 0.0046 * s, 0.5 * (stom[1] + ul[1]) + 0.0010 * s, 0.0054 * s, 0.0026 * s) * front_n;
+            let up_tubercle = gauss2(ax, p[1], 0.0, stom[1] + 0.0035 * s, 0.0048 * s, 0.0025 * s) * front_n;
+            let lo_cushion = gauss2(ax, p[1], 0.0074 * s, stom[1] - 0.0051 * s, 0.0084 * s, 0.0033 * s) * front_n;
             let lo_mid_dip = gauss2(ax, p[1], 0.0, stom[1] - 0.0046 * s, 0.0030 * s, 0.0026 * s) * front_n;
-            d += (0.0011 * white_roll_up - 0.0005 * white_roll_trough + 0.0009 * white_roll_lo
-                + 0.0010 * up_bow_peak + 0.0009 * up_tubercle + 0.0015 * lo_cushion - 0.0004 * lo_mid_dip)
+            d += (0.0011 * white_roll_up - 0.0004 * white_roll_trough + 0.0009 * white_roll_lo
+                + 0.00115 * up_bow_peak + 0.00125 * up_tubercle + 0.00185 * lo_cushion - 0.00035 * lo_mid_dip)
                 * s
                 * lip_x_env
                 * stom_seam_guard;

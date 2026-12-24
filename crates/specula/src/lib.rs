@@ -220,7 +220,13 @@ pub mod sight_lab_tools;
 #[cfg(feature = "agent")]
 mod sight_lab_engine;
 #[cfg(feature = "agent")]
+mod sight_lab_job;
+#[cfg(feature = "agent")]
 mod sight_lab_stream;
+#[cfg(feature = "agent")]
+mod sight_taper_engine;
+#[cfg(feature = "agent")]
+pub mod sight_vulkan_gate;
 #[cfg(feature = "agent")]
 mod stream_tools;
 #[cfg(feature = "agent")]
@@ -3064,6 +3070,11 @@ impl Engine {
         // A decision press right after must not decide what the human hasn't seen.
         #[cfg(feature = "agent")]
         self.review_ui.world_replaced(&self.swarm.review);
+        // Sight streams cache per-draw entity provenance & snapshots from the old world.
+        #[cfg(feature = "agent")]
+        {
+            self.sight_streams = sight_stream::SightStreams::default();
+        }
         // Notes, critiques and tasks on entities need nothing: they hold identities, which
         // attach only to the very entities (`entity_ref`; the swarm's row in wholesale_guard).
         // Live Lex runs presented into the old world (world_load and save_read stop them first and
@@ -4519,8 +4530,24 @@ impl Engine {
                 self.models.set_lip_flaps(flaps);
             }
         }
-        self.models.sync_facial_deforms(&mut self.gpu, &self.world);
-        self.models.sync_interactions(&self.world, &self.library);
+        // M5-7 frame execution reorder: solve interaction IK (`sync_interactions_for_view`) FIRST,
+        // then run the view-aware `LOD0`-only local-`Pose` RBF + facial morph/wrinkle pass so
+        // `LOD0` grips/gaits drive body PSD morphs, `LOD1+` skips GPU morph/wrinkle completely,
+        // `LOD3` skips facial rigs, and `window == false` captures never evict window `LOD0` caches.
+        self.models.sync_interactions_for_view(
+            &self.world,
+            &self.library,
+            Some((camera.eye, camera.fov_y_deg, viewport_h, lod)),
+        );
+        self.models.sync_facial_deforms_for_view(
+            &mut self.gpu,
+            &self.world,
+            camera.eye,
+            camera.fov_y_deg,
+            viewport_h,
+            lod,
+            window,
+        );
         // HLOD (see `hlod`): the view's proxies first (the window switches cells in and out),
         // then every entity except those a proxy draws (the view's cover bits), then the proxies.
         let mut proxies = std::mem::take(&mut self.stream.scratch);

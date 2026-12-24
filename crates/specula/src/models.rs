@@ -4696,6 +4696,29 @@ struct AnimFrame {
     posed_bounds: Vec<(u64, (Vec3, Vec3))>,
     /// Reusable scratch buffer for periodic idle animator eviction in `begin_frame`.
     idle_scratch: Vec<u64>,
+    /// Per-frame pre-draw evaluated view LOD per entity (`sync_interactions_for_view` /
+    /// `sync_facial_deforms_for_view`), cleared each frame.
+    frame_lods: BTreeMap<u64, u8>,
+    /// Remembered per-entity window LOD hysteresis slots (`window == true`, `fixed_lod == None`),
+    /// kept in lockstep with `draw_cache` so pre-draw passes and `draw_model_with_overrides` agree.
+    window_lods: BTreeMap<u64, u8>,
+    /// Per-frame 6-channel body PSD RBF weights computed before `sync_facial_deforms_for_view`,
+    /// cleared each frame (used for `LOD0` morph admission & `snapshot_frame_poses` parity).
+    rbf_overrides: BTreeMap<u64, [f32; 6]>,
+    /// Reusable scratch pose buffer for lightweight local-`Pose`-only pre-draw RBF evaluation
+    /// (never steps `SecondaryChainSolver`).
+    rbf_pose_scratch: Pose,
+    /// Number of `LOD3` facial evaluations skipped across all 4 facial sites during the current frame.
+    lod3_facial_skips: u32,
+}
+
+/// Wrapper providing `Default` via [`specula_anim::rbf::BodyPsdRbfBank::standard`].
+struct StandardRbfBank(specula_anim::rbf::BodyPsdRbfBank);
+
+impl Default for StandardRbfBank {
+    fn default() -> Self {
+        Self(specula_anim::rbf::BodyPsdRbfBank::standard())
+    }
 }
 
 /// Model → world of an entity, as the animation library's affine.
@@ -4740,7 +4763,21 @@ impl AnimFrame {
 
     /// Layers an entity's presentation-only [`FacialController`] (plus real-time audio
     /// `lip_flap`) over `base_pose` (or `skel.rest` when `None`) and updates `self.model`/`skin`.
-    fn apply_facial_if_present(&mut self, entity_id: u64, skel: &specula_anim::Skeleton, base_pose: Option<&Pose>) -> bool {
+    /// When `skip_facial` is true (`LOD3` static-head crowd tier), skips facial rig evaluation
+    /// completely and records a deterministic `lod3_facial_skips` count if a controller was active.
+    fn apply_facial_if_present(
+        &mut self,
+        entity_id: u64,
+        skel: &specula_anim::Skeleton,
+        base_pose: Option<&Pose>,
+        skip_facial: bool,
+    ) -> bool {
+        if skip_facial {
+            if self.facial.contains_key(&entity_id) {
+                self.lod3_facial_skips = self.lod3_facial_skips.saturating_add(1);
+            }
+            return false;
+        }
         let Some(ctrl) = self.facial.get(&entity_id) else { return false };
         let flap = self.lip_flaps.get(&entity_id).copied().unwrap_or(0.0);
         match base_pose {
@@ -4951,12 +4988,95 @@ impl AnimFrame {
         true
     }
 
+    /// Lightweight local-`Pose`-only clip/graph evaluator used by the pre-draw `LOD0` RBF pass
+    /// and CPU `morph_weights_for` parity: fills `self.rbf_pose_scratch` with local joint rotations
+    /// and NEVER steps `SecondaryChainSolver` or pushes GPU bone matrices.
+    fn evaluate_local_pose_only(&mut self, e: &Entity, build: u64, set: &AnimSet) -> bool {
+        if let Some(x) = self.externals.get(&e.id).filter(|x| x.pose.local.len() == set.skeleton.len()) {
+            let plays_it = e
+                .anim
+                .as_ref()
+                .and_then(|a| a.graph.as_ref())
+                .and_then(|g| set.graph(&g.graph))
+                .is_some_and(|g| g.nodes.iter().any(|n| matches!(n, specula_anim::graph::Node::External)));
+            if x.direct || !plays_it {
+                self.rbf_pose_scratch.local.clone_from(&x.pose.local);
+                return true;
+            }
+        }
+        let Some(a) = &e.anim else { return false };
+        let t = self.time;
+        if a.graph.is_some() || a.from.as_deref().is_some_and(|f| f.graph.is_some()) {
+            self.entry(e, build, set);
+            let AnimFrame { entities, ground, fade_player, fade_pose, rbf_pose_scratch, externals, .. } = self;
+            let entry = entities.get_mut(&e.id).expect("made by entry");
+            let to_world = affine_of(&e.model());
+            let scale = crate::anim::entity_scale(e);
+            let external = externals.get(&e.id).map(|x| &*x.pose);
+            let around = Surroundings {
+                to_world: Some(to_world),
+                ground: ground.as_deref().map(|g| g as &dyn specula_anim::ik::Ground),
+                external,
+            };
+            let pose_of = |spec: &AnimSpec, player: &mut GraphPlayer, animator: &mut Animator, out: &mut Pose| -> bool {
+                match &spec.graph {
+                    Some(gp) => {
+                        let Some(graph) = set.graph(&gp.graph) else { return false };
+                        let pose = player.evaluate(
+                            Graphed { set, graph, scale },
+                            gp,
+                            Timing { anchor: spec.start.unwrap_or(0.0), speed: spec.speed },
+                            t,
+                            &around,
+                        );
+                        out.local.clone_from(&pose.local);
+                        true
+                    }
+                    None => match playback(set, spec, t) {
+                        Some(p) => {
+                            animator.seek(p, None);
+                            out.local.clone_from(&animator.evaluate(set).local);
+                            true
+                        }
+                        None => false,
+                    },
+                }
+            };
+            let player = entry.graph.get_or_insert_with(Default::default);
+            if !pose_of(a, player, &mut entry.animator, rbf_pose_scratch) {
+                return false;
+            }
+            let w = a.fade_weight(t);
+            if let Some(from) = a.from.as_deref().filter(|_| w < 1.0) {
+                if pose_of(from, fade_player, &mut entry.animator, fade_pose) {
+                    specula_anim::blend::blend(fade_pose, rbf_pose_scratch, w, None);
+                    std::mem::swap(rbf_pose_scratch, fade_pose);
+                }
+            }
+            return true;
+        }
+        let Some(base) = playback(set, a, t) else { return false };
+        let fade = a
+            .from
+            .as_deref()
+            .filter(|_| a.crossfade > 0.0)
+            .and_then(|f| playback(set, f, t))
+            .map(|p| (p, (t - a.start.unwrap_or(0.0)) as f32, a.crossfade));
+        self.entry(e, build, set);
+        let AnimFrame { entities, rbf_pose_scratch, .. } = self;
+        let entry = entities.get_mut(&e.id).expect("made by entry");
+        entry.animator.seek(base, fade);
+        let evaluated = entry.animator.evaluate(set);
+        rbf_pose_scratch.local.clone_from(&evaluated.local);
+        true
+    }
+
     /// A graph-mode (or graph-involving) anim: the graph's pose with IK, crossfaded with `from`
     /// when it fades. Leaves the pose in `self.model` / `self.skin`. Reuses every buffer.
-    fn evaluate_graph(&mut self, e: &Entity, build: u64, set: &AnimSet, a: &AnimSpec) -> bool {
+    fn evaluate_graph(&mut self, e: &Entity, build: u64, set: &AnimSet, a: &AnimSpec, skip_facial: bool) -> bool {
         let t = self.time;
         self.entry(e, build, set);
-        let AnimFrame { entities, model, skin, ground, fade_player, fade_pose, own_pose, externals, facial, lip_flaps, .. } = self;
+        let AnimFrame { entities, model, skin, ground, fade_player, fade_pose, own_pose, externals, facial, lip_flaps, lod3_facial_skips, .. } = self;
         let entry = entities.get_mut(&e.id).expect("made by entry");
         let to_world = affine_of(&e.model());
         let scale = crate::anim::entity_scale(e);
@@ -4993,9 +5113,13 @@ impl AnimFrame {
                 std::mem::swap(own_pose, fade_pose);
             }
         }
-        if let Some(ctrl) = facial.get(&e.id) {
-            let flap = lip_flaps.get(&e.id).copied().unwrap_or(0.0);
-            ctrl.evaluate(&set.skeleton, t, flap, own_pose);
+        if !skip_facial {
+            if let Some(ctrl) = facial.get(&e.id) {
+                let flap = lip_flaps.get(&e.id).copied().unwrap_or(0.0);
+                ctrl.evaluate(&set.skeleton, t, flap, own_pose);
+            }
+        } else if facial.contains_key(&e.id) {
+            *lod3_facial_skips = lod3_facial_skips.saturating_add(1);
         }
         set.skeleton.model_space(own_pose, model);
         set.skeleton.skin_matrices(model, skin);
@@ -5012,8 +5136,9 @@ impl AnimFrame {
         build: u64,
         set: &AnimSet,
         chains_meta: &[specula_model::SecondaryChainMeta],
+        skip_facial: bool,
     ) -> bool {
-        let base_ok = self.evaluate(e, build, set);
+        let base_ok = self.evaluate(e, build, set, skip_facial);
         if chains_meta.is_empty() {
             return base_ok;
         }
@@ -5024,7 +5149,7 @@ impl AnimFrame {
 
     /// Leaves entity `e`'s pose at the frame's time in `self.model` / `self.skin`. False when it
     /// has no clip of `set` to play (it draws the bind pose).
-    fn evaluate(&mut self, e: &Entity, build: u64, set: &AnimSet) -> bool {
+    fn evaluate(&mut self, e: &Entity, build: u64, set: &AnimSet, skip_facial: bool) -> bool {
         // A ragdoll's pose (physics, A4) plays through the graph's external nodes; an anim
         // without any (or no anim at all) shows it as it is.
         if let Some(x) = self.externals.get(&e.id).filter(|x| x.pose.local.len() == set.skeleton.len()) {
@@ -5038,14 +5163,14 @@ impl AnimFrame {
             }
         }
         let Some(a) = &e.anim else {
-            return self.apply_facial_if_present(e.id, &set.skeleton, None);
+            return self.apply_facial_if_present(e.id, &set.skeleton, None, skip_facial);
         };
         if a.graph.is_some() || a.from.as_deref().is_some_and(|f| f.graph.is_some()) {
-            return self.evaluate_graph(e, build, set, a);
+            return self.evaluate_graph(e, build, set, a, skip_facial);
         }
         let t = self.time;
         let Some(base) = playback(set, a, t) else {
-            return self.apply_facial_if_present(e.id, &set.skeleton, None);
+            return self.apply_facial_if_present(e.id, &set.skeleton, None, skip_facial);
         };
         let fade = a
             .from
@@ -5054,18 +5179,26 @@ impl AnimFrame {
             .and_then(|f| playback(set, f, t))
             .map(|p| (p, (t - a.start.unwrap_or(0.0)) as f32, a.crossfade));
         self.entry(e, build, set);
-        let AnimFrame { entities, model, skin, facial, lip_flaps, facial_pose, last_pose, .. } = self;
+        let AnimFrame { entities, model, skin, facial, lip_flaps, facial_pose, last_pose, lod3_facial_skips, .. } = self;
         let entry = entities.get_mut(&e.id).expect("made by entry");
         entry.animator.seek(base, fade);
         let evaluated = entry.animator.evaluate(set);
-        if let Some(ctrl) = facial.get(&e.id) {
-            let flap = lip_flaps.get(&e.id).copied().unwrap_or(0.0);
-            facial_pose.local.clone_from(&evaluated.local);
-            ctrl.evaluate(&set.skeleton, t, flap, facial_pose);
-            last_pose.local.clone_from(&facial_pose.local);
-            set.skeleton.model_space(facial_pose, model);
-            set.skeleton.skin_matrices(model, skin);
+        if !skip_facial {
+            if let Some(ctrl) = facial.get(&e.id) {
+                let flap = lip_flaps.get(&e.id).copied().unwrap_or(0.0);
+                facial_pose.local.clone_from(&evaluated.local);
+                ctrl.evaluate(&set.skeleton, t, flap, facial_pose);
+                last_pose.local.clone_from(&facial_pose.local);
+                set.skeleton.model_space(facial_pose, model);
+                set.skeleton.skin_matrices(model, skin);
+            } else {
+                last_pose.local.clone_from(&evaluated.local);
+                entry.animator.skin(set, model, skin);
+            }
         } else {
+            if facial.contains_key(&e.id) {
+                *lod3_facial_skips = lod3_facial_skips.saturating_add(1);
+            }
             last_pose.local.clone_from(&evaluated.local);
             entry.animator.skin(set, model, skin);
         }
@@ -5113,9 +5246,41 @@ pub struct GpuModels {
     /// Builds uploaded since start-up (by the sync and by offscreen renders): a test counts a
     /// build uploaded twice, which it reads as no clock can.
     uploads: u64,
+    /// Monotonic counter bumped whenever presentation-only state (`set_facial`, `set_hidden_zones`,
+    /// `set_secondary_anchor`) changes so async multi-pass Sight captures can detect mid-capture drift.
+    presentation_epoch: std::cell::Cell<u64>,
+    /// Pre-solved 6-joint quaternion geodesic RBF bank driving `wristTwistPadL/R`,
+    /// `shoulderRaisePadL/R`, and `hipFlexPadL/R` (zero per-frame allocations).
+    rbf_bank: StandardRbfBank,
+    /// Deterministic telemetry counter: number of GPU `dispatch_morph` calls issued during the
+    /// most recent `sync_facial_deforms_for_view` pass (zero for `LOD1+` crowd tiers).
+    pub last_frame_morph_dispatches: u32,
 }
 
 impl GpuModels {
+    /// Number of GPU `dispatch_morph` calls executed in the last `sync_facial_deforms_for_view` pass.
+    pub fn last_frame_morph_dispatches(&self) -> u32 {
+        self.last_frame_morph_dispatches
+    }
+
+    /// Number of `LOD3` facial evaluations skipped across all 4 facial sites during the last frame.
+    pub fn last_frame_lod3_facial_skips(&self) -> u32 {
+        self.anim.borrow().lod3_facial_skips
+    }
+
+    /// Number of currently resident `EntityFacialGpu` entries in `facial_cache`.
+    pub fn facial_cache_len(&self) -> usize {
+        self.facial_cache.len()
+    }
+    /// Current presentation-state epoch (bumped on `set_facial`, `set_hidden_zones`, `set_secondary_anchor`).
+    pub fn presentation_epoch(&self) -> u64 {
+        self.presentation_epoch.get()
+    }
+
+    fn bump_presentation_epoch(&self) {
+        self.presentation_epoch.set(self.presentation_epoch.get().wrapping_add(1));
+    }
+
     /// Builds uploaded since start-up ([`GpuModels::sync`] and [`GpuModels::posed_draws`]).
     pub fn uploads(&self) -> u64 {
         self.uploads
@@ -5139,7 +5304,7 @@ impl GpuModels {
                 self.sync_anim_sets(&lib, world, true);
             }
             drop(lib);
-            self.sync_facial_deforms(gpu, world);
+            self.retire_despawned_facial(gpu, world);
             return Vec::new();
         }
         self.synced = Some(key);
@@ -5162,6 +5327,7 @@ impl GpuModels {
         // once held a window frame 10-20 ms), the rest go on the next frames.
         let started = Instant::now();
         let mut left = false;
+        let mut uploaded_any = false;
         for (&id, built) in &wanted {
             if self.uploaded.contains_key(&id) || self.failed.contains_key(&id) {
                 continue;
@@ -5175,6 +5341,7 @@ impl GpuModels {
             match upload(gpu, built) {
                 Ok(m) => {
                     self.uploads += 1;
+                    uploaded_any = true;
                     self.uploaded.insert(id, m);
                 }
                 Err(UploadError::Released) => {
@@ -5242,7 +5409,10 @@ impl GpuModels {
             }
         }
         self.sync_anim_sets(&library.lock(), world, true);
-        self.sync_facial_deforms(gpu, world);
+        self.retire_despawned_facial(gpu, world);
+        if uploaded_any || self.by_handle != before {
+            self.bump_presentation_epoch();
+        }
         if left {
             // Sync again next frame for the rest.
             self.synced = None;
@@ -5250,75 +5420,220 @@ impl GpuModels {
         errors
     }
 
-    /// Updates per-entity GPU compute FACS/ARKit-52 blendshape meshes & dynamic split L/R 6-zone
-    /// wrinkle normal/ORM textures whenever an entity's live
-    /// [`specula_anim::facial::FacialController`] AU or grip weights change (zero CPU/GPU work
-    /// when quantized weights are unchanged).
-    pub(crate) fn sync_facial_deforms(&mut self, gpu: &mut Gpu, world: &World) {
-        let mut active: BTreeMap<u64, (u64, specula_anim::facial::AuState, [f32; 2], Option<f32>)> = BTreeMap::new();
-        {
-            let a = self.anim.borrow();
-            let t = a.time;
-            for (&entity_id, ctrl) in &a.facial {
-                let Some(e) = world.get(entity_id) else { continue };
-                let Some(h) = e.resolved_model().map(|r| r.handle) else { continue };
-                let Some(build_id) = self.by_handle.get(h as usize).copied().flatten() else { continue };
-                if self.uploaded.get(&build_id).and_then(|m| m.facial_assets.as_ref()).is_none() {
-                    continue;
-                }
-                let flap = a.lip_flaps.get(&entity_id).copied().unwrap_or(0.0);
-                let au = ctrl.evaluate_au(t, flap);
-                active.insert(entity_id, (build_id, au, [0.0, 0.0], ctrl.params().jaw_deg));
-            }
+    /// Retires `facial_cache` entries for despawned entities during camera-less `GpuModels::sync`
+    /// without ever promoting new `LOD0` caches outside `Engine::build_draws`.
+    fn retire_despawned_facial(&mut self, gpu: &mut Gpu, world: &World) {
+        if self.facial_cache.is_empty() {
+            return;
         }
-        // Also enable live volar finger-pad flattening (`grip_pad_l` / `grip_pad_r`) on any entity
-        // carrying an active `InteractionContract::Grip` on that hand!
-        for e in world.entities() {
-            let mut gl = 0.0f32;
-            let mut gr = 0.0f32;
-            for c in &e.interactions {
-                if let crate::world::InteractionContract::Grip { hand, .. } = c {
-                    match hand {
-                        crate::world::HandSide::Left => gl = 1.0,
-                        crate::world::HandSide::Right => gr = 1.0,
-                    }
-                }
-            }
-            if gl <= 0.0 && gr <= 0.0 {
-                continue;
-            }
-            let Some(h) = e.resolved_model().map(|r| r.handle) else { continue };
-            let Some(build_id) = self.by_handle.get(h as usize).copied().flatten() else { continue };
-            if self.uploaded.get(&build_id).and_then(|m| m.facial_assets.as_ref()).is_none() {
-                continue;
-            }
-            active
-                .entry(e.id)
-                .and_modify(|(_, _, lr, _)| {
-                    lr[0] = lr[0].max(gl);
-                    lr[1] = lr[1].max(gr);
-                })
-                .or_insert((build_id, specula_anim::facial::AuState::default(), [gl, gr], None));
-        }
-        let stale: Vec<u64> = self
+        let gone: Vec<u64> = self
             .facial_cache
             .keys()
             .copied()
-            .filter(|id| !active.contains_key(id))
+            .filter(|&id| world.get(id).is_none())
             .collect();
-        for id in stale {
+        for id in gone {
             if let Some(old) = self.facial_cache.remove(&id) {
                 old.retire(gpu);
             }
         }
-        for (entity_id, (build_id, au, grip_lr, jaw_deg)) in active {
-            let Some(src) = self.uploaded.get(&build_id).and_then(|m| m.facial_assets.clone()) else {
+    }
+
+    /// Computes an entity's `(chosen, effective)` view LOD level (respecting `fixed_lod`,
+    /// optional remembered window hysteresis `previous`, and `model.resident_from`).
+    #[allow(clippy::too_many_arguments)]
+    fn view_lod_of(
+        &self,
+        world_mat: &Mat4,
+        model: &GpuModel,
+        eye: Vec3,
+        fov_y_deg: f32,
+        viewport_h: u32,
+        fixed_lod: Option<usize>,
+        previous: Option<usize>,
+    ) -> (usize, usize) {
+        let count = model.lods.len().max(1);
+        let chosen = match fixed_lod {
+            Some(l) => l.min(count - 1),
+            None => select_lod(sphere_px(world_mat, max_axis_scale(world_mat), model, eye, fov_y_deg, viewport_h), count, previous),
+        };
+        (chosen, chosen.max(model.resident_from).min(count - 1))
+    }
+
+    /// Computes 6-channel body PSD RBF weights for entity `e` from its local posed skeleton
+    /// (respecting `interaction_poses` at matching frame time and `externals` first, then
+    /// clip/graph local rotations — NEVER stepping `SecondaryChainSolver`!).
+    fn eval_body_psd_local(&self, e: &Entity, build_id: u64, model: &GpuModel, time_s: f64) -> [f32; 6] {
+        let mut a = self.anim.borrow_mut();
+        if time_s.to_bits() == a.time.to_bits() {
+            if let Some((_, Some(pose))) = a.interaction_poses.get(&e.id) {
+                if let Some(set) = self.set_of(build_id, model) {
+                    return crate::facial_deform::evaluate_body_psd_rbf(&self.rbf_bank.0, &set.skeleton, pose);
+                }
+                if let Some(skel) = a.rig_skels.get(&build_id) {
+                    return crate::facial_deform::evaluate_body_psd_rbf(&self.rbf_bank.0, skel, pose);
+                }
+            }
+        }
+        let Some(set) = self.set_of(build_id, model) else {
+            if let (Some(skel), Some(ext)) = (a.rig_skels.get(&build_id), a.externals.get(&e.id)) {
+                if ext.pose.local.len() == skel.len() {
+                    return crate::facial_deform::evaluate_body_psd_rbf(&self.rbf_bank.0, skel, &ext.pose);
+                }
+            }
+            return [0.0; 6];
+        };
+        if e.anim.is_none() && !a.externals.contains_key(&e.id) {
+            return [0.0; 6];
+        }
+        let saved_time = a.time;
+        let restore_time = time_s.to_bits() != saved_time.to_bits();
+        if restore_time {
+            a.time = time_s;
+        }
+        let ok = a.evaluate_local_pose_only(e, build_id, set);
+        let out = if ok {
+            crate::facial_deform::evaluate_body_psd_rbf(&self.rbf_bank.0, &set.skeleton, &a.rbf_pose_scratch)
+        } else {
+            [0.0; 6]
+        };
+        if restore_time {
+            a.time = saved_time;
+        }
+        out
+    }
+
+    /// View-aware crowd facial LOD0/1-2/3 sync & pre-draw local-`Pose` RBF weight pass (`M5-7`):
+    /// - Strictly skips `LOD1+` (zero `dispatch_morph`, zero `1024×1024` wrinkle upload!).
+    /// - Admits `LOD0` morph-capable entities (`facial_assets.is_some()`) with `FacialController`
+    ///   OR `InteractionContract::Grip` OR any `BodyPsdRbfBank` weight `> 1e-3` (defaulting
+    ///   `AuState::zero()` + `[0.0, 0.0]` grip when no `FacialController` is attached), plus
+    ///   already-cached `LOD0` entries so returning to rest cleanly resets their persistent buffers.
+    /// - Runs `facial_cache` hysteresis countdown & retirement ONLY on `window == true` frames
+    ///   (plus despawn cleanup); `window == false` captures only promote/update `LOD0` entries seen
+    ///   by that capture and NEVER evict main-window `LOD0` caches!
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sync_facial_deforms_for_view(
+        &mut self,
+        gpu: &mut Gpu,
+        world: &World,
+        eye: Vec3,
+        fov_y_deg: f32,
+        viewport_h: u32,
+        fixed_lod: Option<usize>,
+        window: bool,
+    ) {
+        struct ActiveFacialSync {
+            build_id: u64,
+            au: specula_anim::facial::AuState,
+            grip_lr: [f32; 2],
+            jaw_deg: Option<f32>,
+            body_psd: [f32; 6],
+        }
+        self.last_frame_morph_dispatches = 0;
+        self.retire_despawned_facial(gpu, world);
+        let time_s = self.anim.borrow().time;
+        let mut active: BTreeMap<u64, ActiveFacialSync> = BTreeMap::new();
+        let mut lod0_seen: BTreeSet<u64> = BTreeSet::new();
+
+        for e in world.model_entities() {
+            if !e.shown() {
+                continue;
+            }
+            let Some((build_id, model)) = self.model_of(e) else { continue };
+            let (world_mat, prev_lod) = {
+                let a = self.anim.borrow();
+                let wm = a.interaction_poses.get(&e.id).map(|(w, _)| *w).unwrap_or_else(|| e.model());
+                let prev = (window && fixed_lod.is_none()).then(|| a.window_lods.get(&e.id).map(|&l| usize::from(l))).flatten();
+                (wm, prev)
+            };
+            let (chosen, level) = self.view_lod_of(&world_mat, model, eye, fov_y_deg, viewport_h, fixed_lod, prev_lod);
+            {
+                let mut a = self.anim.borrow_mut();
+                a.frame_lods.insert(e.id, level.min(usize::from(u8::MAX)) as u8);
+                if window && fixed_lod.is_none() {
+                    a.window_lods.insert(e.id, chosen.min(usize::from(u8::MAX)) as u8);
+                }
+            }
+            if level > 0 || model.facial_assets.is_none() {
+                continue;
+            }
+
+            let mut grip_lr = [0.0f32; 2];
+            for c in &e.interactions {
+                if let crate::world::InteractionContract::Grip { hand, .. } = c {
+                    match hand {
+                        crate::world::HandSide::Left => grip_lr[0] = 1.0,
+                        crate::world::HandSide::Right => grip_lr[1] = 1.0,
+                    }
+                }
+            }
+            let body_psd = self.eval_body_psd_local(e, build_id, model, time_s);
+            let any_rbf = body_psd.iter().any(|&w| w > 1e-3);
+            if any_rbf {
+                self.anim.borrow_mut().rbf_overrides.insert(e.id, body_psd);
+            }
+
+            let (has_facial, au, jaw_deg) = {
+                let a = self.anim.borrow();
+                if let Some(ctrl) = a.facial.get(&e.id) {
+                    let flap = a.lip_flaps.get(&e.id).copied().unwrap_or(0.0);
+                    (true, ctrl.evaluate_au(time_s, flap), ctrl.params().jaw_deg)
+                } else {
+                    (false, specula_anim::facial::AuState::zero(), None)
+                }
+            };
+            let has_grip = grip_lr[0] > 0.0 || grip_lr[1] > 0.0;
+            let needs_reset = self.facial_cache.get(&e.id).is_some_and(|entry| {
+                entry.morph_active || entry.normal_tex.is_some() || entry.mr_tex.is_some()
+            });
+            if has_facial || has_grip || any_rbf {
+                lod0_seen.insert(e.id);
+                active.insert(e.id, ActiveFacialSync { build_id, au, grip_lr, jaw_deg, body_psd });
+            } else if needs_reset {
+                active.insert(e.id, ActiveFacialSync { build_id, au, grip_lr, jaw_deg, body_psd });
+            }
+        }
+
+        for (entity_id, item) in active {
+            let Some(src) = self.uploaded.get(&item.build_id).and_then(|m| m.facial_assets.clone()) else {
                 continue;
             };
             let mut slot = self.facial_cache.remove(&entity_id);
-            crate::facial_deform::sync_entity_facial(gpu, build_id, &src, &au, grip_lr, jaw_deg, &mut slot);
+            let dispatches = crate::facial_deform::sync_entity_facial(
+                gpu,
+                item.build_id,
+                &src,
+                &item.au,
+                item.grip_lr,
+                item.jaw_deg,
+                item.body_psd,
+                &mut slot,
+            );
+            self.last_frame_morph_dispatches = self.last_frame_morph_dispatches.saturating_add(dispatches);
             if let Some(updated) = slot {
                 self.facial_cache.insert(entity_id, updated);
+            }
+        }
+
+        // Window-only hysteresis countdown & retirement: captures (`window == false`) NEVER evict
+        // main-window `LOD0` caches!
+        if window {
+            let mut to_retire = Vec::new();
+            for (&eid, entry) in &mut self.facial_cache {
+                if lod0_seen.contains(&eid) {
+                    entry.lod_miss_frames = 0;
+                } else {
+                    entry.lod_miss_frames = entry.lod_miss_frames.saturating_add(1);
+                    if entry.lod_miss_frames >= crate::facial_deform::FACIAL_LOD_HYSTERESIS_FRAMES {
+                        to_retire.push(eid);
+                    }
+                }
+            }
+            for eid in to_retire {
+                if let Some(old) = self.facial_cache.remove(&eid) {
+                    old.retire(gpu);
+                }
             }
         }
     }
@@ -5374,6 +5689,7 @@ impl GpuModels {
         a.frame_skins.clear();
         a.skin_hosts.clear();
         a.posed_bounds.clear();
+        a.window_lods.clear();
     }
 
     /// Reads the world's ground and anim assets again when an entity that matters changed, and
@@ -5559,6 +5875,9 @@ impl GpuModels {
         if !a.hidden_zones_overrides.is_empty() {
             a.hidden_zones_overrides.retain(|&eid, _| world.get(eid).is_some());
         }
+        if !a.window_lods.is_empty() {
+            a.window_lods.retain(|&eid, _| world.get(eid).is_some());
+        }
         // Accumulate `masks_zones` from visible equipped garment entities onto their `skin_host`
         // so separate garment entities suppress interior body skin zones automatically.
         a.equipped_masks.clear();
@@ -5596,6 +5915,9 @@ impl GpuModels {
         a.interaction_poses.clear();
         a.skin_hosts.clear();
         a.posed_bounds.clear();
+        a.frame_lods.clear();
+        a.rbf_overrides.clear();
+        a.lod3_facial_skips = 0;
         if a.frame.is_multiple_of(64) {
             // Entities not drawn for a while (deleted, hidden, off screen) give their animators back.
             let frame = a.frame;
@@ -5635,16 +5957,18 @@ impl GpuModels {
     }
 
     /// Evaluates active blendshape/morph weights for `e` at `time_s` (for CPU-side posing in
-    /// `sight_probe`, `sight_measure`, `sight_seam_cone`, and `sight_contour`).
+    /// `sight_probe`, `sight_measure`, `sight_seam_cone`, and `sight_contour`), including exact
+    /// 6-channel quaternion-RBF body PSD parity (`slots 60..66`) from the posed local skeleton.
     pub(crate) fn morph_weights_for(&self, e: &Entity, time_s: f64) -> Option<Vec<f32>> {
-        let (_, model) = self.model_of(e)?;
+        let (build_id, model) = self.model_of(e)?;
         let src = model.facial_assets.as_ref()?;
-        let a = self.anim.borrow();
-        let (au, jaw_deg) = a
-            .facial
-            .get(&e.id)
-            .map(|c| (c.evaluate_au(time_s, a.lip_flaps.get(&e.id).copied().unwrap_or(0.0)), c.params().jaw_deg))
-            .unwrap_or_default();
+        let (au, jaw_deg) = {
+            let a = self.anim.borrow();
+            a.facial
+                .get(&e.id)
+                .map(|c| (c.evaluate_au(time_s, a.lip_flaps.get(&e.id).copied().unwrap_or(0.0)), c.params().jaw_deg))
+                .unwrap_or_default()
+        };
         let mut grip_lr = [0.0f32; 2];
         for c in &e.interactions {
             if let crate::world::InteractionContract::Grip { hand, .. } = c {
@@ -5654,7 +5978,8 @@ impl GpuModels {
                 }
             }
         }
-        let weights = src.eval_weights(&au, grip_lr, jaw_deg);
+        let body_psd = self.eval_body_psd_local(e, build_id, model, time_s);
+        let weights = src.eval_weights(&au, grip_lr, jaw_deg, body_psd);
         weights.iter().any(|&w| w.is_finite() && w != 0.0).then_some(weights)
     }
 
@@ -5698,34 +6023,50 @@ impl GpuModels {
                     }
                 }
             }
+            let is_lod0 = a.frame_lods.get(&e.id).copied().unwrap_or(0) == 0;
             let mut mw_map: BTreeMap<String, f32> = BTreeMap::new();
-            let au_opt = a.facial.get(&e.id).map(|ctrl| {
-                let flap = a.lip_flaps.get(&e.id).copied().unwrap_or(0.0);
-                ctrl.evaluate_au(t, flap)
-            });
-            if let Some(ref au) = au_opt {
-                let mw = specula_anim::facial::solve_morph_weights(au);
-                for (i, &name) in specula_model::morph::FACS_MORPH_NAMES.iter().enumerate() {
-                    if mw[i] > 1e-4 {
-                        mw_map.insert(name.to_owned(), mw[i]);
+            if is_lod0 {
+                let (au_opt, jaw_deg) = a.facial.get(&e.id).map_or((None, None), |ctrl| {
+                    let flap = a.lip_flaps.get(&e.id).copied().unwrap_or(0.0);
+                    (Some(ctrl.evaluate_au(t, flap)), ctrl.params().jaw_deg)
+                });
+                if let Some(ref au) = au_opt {
+                    let mw = specula_anim::facial::solve_morph_weights(au);
+                    for (i, &name) in specula_model::morph::FACS_MORPH_NAMES.iter().enumerate() {
+                        if mw[i] > 1e-4 {
+                            mw_map.insert(name.to_owned(), mw[i]);
+                        }
                     }
                 }
-            }
-            if grip_lr[0] > 1e-4 {
-                mw_map.insert("grip_pad_l".into(), grip_lr[0]);
-            }
-            if grip_lr[1] > 1e-4 {
-                mw_map.insert("grip_pad_r".into(), grip_lr[1]);
-            }
-            if au_opt.is_some() || grip_lr[0] > 1e-4 || grip_lr[1] > 1e-4 {
-                let au = au_opt.unwrap_or_default();
-                let thumb_lr = [
-                    crate::facial_deform::thumb_oppose_from_grip(grip_lr[0]),
-                    crate::facial_deform::thumb_oppose_from_grip(grip_lr[1]),
-                ];
-                let bw = specula_anim::facial::solve_blendshape_weights(&au, grip_lr, thumb_lr);
-                for (name, w) in bw.to_weight_map(1e-4) {
-                    mw_map.insert(name, w);
+                if grip_lr[0] > 1e-4 {
+                    mw_map.insert("grip_pad_l".into(), grip_lr[0]);
+                }
+                if grip_lr[1] > 1e-4 {
+                    mw_map.insert("grip_pad_r".into(), grip_lr[1]);
+                }
+                let body_psd = a.rbf_overrides.get(&e.id).copied().unwrap_or([0.0; 6]);
+                let any_rbf = body_psd.iter().any(|&w| w > 1e-4);
+                let has_jaw = jaw_deg.is_some_and(|v| v.is_finite() && v > 0.0);
+                if au_opt.is_some() || grip_lr[0] > 1e-4 || grip_lr[1] > 1e-4 || any_rbf || has_jaw {
+                    let au = au_opt.unwrap_or_default();
+                    let thumb_lr = [
+                        crate::facial_deform::thumb_oppose_from_grip(grip_lr[0]),
+                        crate::facial_deform::thumb_oppose_from_grip(grip_lr[1]),
+                    ];
+                    let mut bw = specula_anim::facial::solve_blendshape_weights(&au, grip_lr, thumb_lr);
+                    crate::facial_deform::apply_body_psd_weights(&mut bw, body_psd);
+                    if let Some(deg) = jaw_deg.filter(|v| v.is_finite() && *v > 0.0) {
+                        let jw = (deg / 24.0).clamp(0.0, 1.5);
+                        if jw > bw.atomic[specula_anim::facial::blendshape::idx::JAW_OPEN] {
+                            bw.atomic[specula_anim::facial::blendshape::idx::JAW_OPEN] = jw;
+                            for (i, r) in specula_anim::facial::CORRECTIVE_SHAPES.iter().enumerate() {
+                                bw.corrective[i] = r.evaluate(&bw.atomic);
+                            }
+                        }
+                    }
+                    for (name, w) in bw.to_weight_map(1e-4) {
+                        mw_map.insert(name, w);
+                    }
                 }
             }
             let mw_fields: Vec<(&str, Json)> = mw_map
@@ -5818,6 +6159,7 @@ impl GpuModels {
                 }
             },
         }
+        self.bump_presentation_epoch();
     }
 
     /// Reads the active presentation-only facial parameters for `entity_id`, if any.
@@ -5834,7 +6176,11 @@ impl GpuModels {
 
     /// Stores the current frame's presentation-only live mouth openness (`0..=1`) per entity id.
     pub fn set_lip_flaps(&self, flaps: BTreeMap<u64, f32>) {
-        self.anim.borrow_mut().lip_flaps = flaps;
+        let mut a = self.anim.borrow_mut();
+        if a.lip_flaps != flaps {
+            a.lip_flaps = flaps;
+            self.bump_presentation_epoch();
+        }
     }
 
     /// Returns the last sampled live mouth openness (`0..=1`) for `entity_id`.
@@ -5866,6 +6212,7 @@ impl GpuModels {
                 a.interaction_anchors.remove(&(entity_id, chain_idx));
             }
         }
+        self.bump_presentation_epoch();
     }
 
     /// Sets or clears (`mask == 0`) a presentation-side anatomical `hidden_zones` override for
@@ -5877,6 +6224,7 @@ impl GpuModels {
         } else {
             a.hidden_zones_overrides.insert(entity_id, mask);
         }
+        self.bump_presentation_epoch();
     }
 
     /// Returns the bone palette offset written for `entity_id` during the current frame, if any
@@ -5890,6 +6238,17 @@ impl GpuModels {
     /// Fast no-op with zero heap allocations when no visible modelled entity declares interactions
     /// or `parent_socket`.
     pub fn sync_interactions(&self, world: &World, library: &SharedLibrary) {
+        self.sync_interactions_for_view(world, library, None);
+    }
+
+    /// View-aware [`Self::sync_interactions`] threading `skip_facial` (`level >= 3`) into
+    /// interaction actor evaluation so `LOD3` crowd entities keep a strictly static head bone.
+    pub fn sync_interactions_for_view(
+        &self,
+        world: &World,
+        library: &SharedLibrary,
+        view: Option<(Vec3, f32, u32, Option<usize>)>,
+    ) {
         let mut active_ids = std::collections::BTreeSet::new();
         let mut skin_host_links: Vec<(u64, u64)> = Vec::new();
         for e in world.model_entities() {
@@ -5964,23 +6323,23 @@ impl GpuModels {
                 let mut skeleton: Option<Arc<specula_anim::Skeleton>> = None;
                 let mut base_pose: Option<Pose> = None;
 
+                let mut skip_facial = false;
                 if let Some((build_id, gm)) = self.model_of(e) {
+                    if let Some((eye, fov_y_deg, viewport_h, fixed_lod)) = view {
+                        let prev = if fixed_lod.is_none() {
+                            self.anim.borrow().window_lods.get(&id).map(|&l| usize::from(l))
+                        } else {
+                            None
+                        };
+                        let (_, level) = self.view_lod_of(&e.model(), gm, eye, fov_y_deg, viewport_h, fixed_lod, prev);
+                        skip_facial = level >= 3;
+                        self.anim.borrow_mut().frame_lods.insert(id, level.min(usize::from(u8::MAX)) as u8);
+                    }
                     if let Some(set) = self.set_of(build_id, gm) {
                         skeleton = Some(Arc::new(set.skeleton.clone()));
-                        if e.anim.is_some() {
-                            let mut a = self.anim.borrow_mut();
-                            if a.evaluate(e, build_id, set) {
-                                let p = if e.anim.as_ref().is_some_and(|an| an.graph.is_some() || an.from.as_deref().is_some_and(|f| f.graph.is_some())) {
-                                    a.own_pose.clone()
-                                } else if let Some(x) = a.externals.get(&e.id).filter(|x| x.pose.local.len() == set.skeleton.len()) {
-                                    (*x.pose).clone()
-                                } else {
-                                    a.entities.get_mut(&e.id).map(|ea| ea.animator.evaluate(set).clone()).unwrap_or_else(|| set.skeleton.rest_pose())
-                                };
-                                base_pose = Some(p);
-                            } else {
-                                base_pose = Some(set.skeleton.rest_pose());
-                            }
+                        let mut a = self.anim.borrow_mut();
+                        if (e.anim.is_some() || a.externals.contains_key(&e.id)) && a.evaluate_local_pose_only(e, build_id, set) {
+                            base_pose = Some(a.rbf_pose_scratch.clone());
                         } else {
                             base_pose = Some(set.skeleton.rest_pose());
                         }
@@ -6000,10 +6359,19 @@ impl GpuModels {
                         }
                     }
                 }
-                let a = self.anim.borrow();
-                let facial = a.facial.get(&id).cloned();
-                let lip_flap = a.lip_flaps.get(&id).copied().unwrap_or(0.0);
-                drop(a);
+                let (facial, lip_flap) = {
+                    let mut a = self.anim.borrow_mut();
+                    let fac = if skip_facial {
+                        if a.facial.contains_key(&id) {
+                            a.lod3_facial_skips = a.lod3_facial_skips.saturating_add(1);
+                        }
+                        None
+                    } else {
+                        a.facial.get(&id).cloned()
+                    };
+                    let flap = a.lip_flaps.get(&id).copied().unwrap_or(0.0);
+                    (fac, flap)
+                };
 
                 owned.push(OwnedActor {
                     entity_id: id,
@@ -6269,11 +6637,12 @@ impl GpuModels {
             }
             return Some(a.commit_skin(host_id, skel));
         }
+        let skip_facial = self.anim.borrow().frame_lods.get(&host_id).is_some_and(|&l| l >= 3);
         let animated = (host.anim.is_some() || self.has_facial(host_id)).then_some(host);
         match (self.set_of(id, model), animated) {
             (Some(set), Some(e)) => {
                 let mut a = self.anim.borrow_mut();
-                if a.evaluate_with_secondary(e, id, set, &model.secondary_chains) {
+                if a.evaluate_with_secondary(e, id, set, &model.secondary_chains, skip_facial) {
                     Some(a.commit_skin(host_id, FrameSkel::Set(Arc::clone(set))))
                 } else {
                     None
@@ -6281,7 +6650,7 @@ impl GpuModels {
             }
             (Some(set), None) => {
                 let mut a = self.anim.borrow_mut();
-                let facial_ok = a.apply_facial_if_present(host_id, &set.skeleton, None);
+                let facial_ok = a.apply_facial_if_present(host_id, &set.skeleton, None, skip_facial);
                 let base = if facial_ok { SecondaryBase::LastPose } else { SecondaryBase::Rest };
                 let sec_ok = a.apply_secondary_if_present(host_id, id, &set.skeleton, &model.secondary_chains, to_world, base);
                 if facial_ok || sec_ok {
@@ -6293,7 +6662,7 @@ impl GpuModels {
             (None, _) => {
                 let mut a = self.anim.borrow_mut();
                 let skel = a.rig_skels.get(&id).cloned()?;
-                let facial_ok = a.apply_facial_if_present(host_id, &skel, None);
+                let facial_ok = a.apply_facial_if_present(host_id, &skel, None, skip_facial);
                 let base = if facial_ok { SecondaryBase::LastPose } else { SecondaryBase::Rest };
                 let sec_ok = a.apply_secondary_if_present(host_id, id, &skel, &model.secondary_chains, to_world, base);
                 if facial_ok || sec_ok {
@@ -6351,26 +6720,46 @@ impl GpuModels {
     /// rig skeleton and is actively posed (animation, ragdoll, or facial controller).
     pub fn bone_transforms(&self, e: &Entity, time_s: f64) -> Option<(Vec<String>, Vec<Affine>, Vec<Affine>)> {
         let (id, model) = self.model_of(e)?;
+        let world = self.interaction_world(e.id, e.skin_host).unwrap_or_else(|| e.model());
+        let to_world = affine_of(&world);
         let mut a = self.anim.borrow_mut();
         let saved = a.time;
         let isolate_secondary = time_s.to_bits() != saved.to_bits();
         let saved_secondary = isolate_secondary.then(|| a.secondary.get(&e.id).cloned());
+        let solved_pose = (!isolate_secondary)
+            .then(|| a.interaction_poses.get(&e.id).and_then(|(_, p)| p.clone()))
+            .flatten();
         a.time = time_s;
-        let to_world = affine_of(&e.model());
         let result = if let Some(set) = self.set_of(id, model) {
-            if a.evaluate_with_secondary(e, id, set, &model.secondary_chains) {
+            if let Some(ipose) = solved_pose.filter(|p| p.local.len() == set.skeleton.len()) {
+                if !a.apply_secondary_if_present(e.id, id, &set.skeleton, &model.secondary_chains, to_world, SecondaryBase::Explicit(&ipose)) {
+                    let AnimFrame { model: m_buf, skin: s_buf, .. } = &mut *a;
+                    set.skeleton.model_space(&ipose, m_buf);
+                    set.skeleton.skin_matrices(m_buf, s_buf);
+                }
+                Some((set.skeleton.names.clone(), a.model.clone(), a.skin.clone()))
+            } else if a.evaluate_with_secondary(e, id, set, &model.secondary_chains, false) {
                 Some((set.skeleton.names.clone(), a.model.clone(), a.skin.clone()))
             } else {
                 None
             }
         } else if let Some(skel) = a.rig_skels.get(&id).cloned() {
-            let facial_ok = a.apply_facial_if_present(e.id, &skel, None);
-            let base = if facial_ok { SecondaryBase::LastPose } else { SecondaryBase::Rest };
-            let sec_ok = a.apply_secondary_if_present(e.id, id, &skel, &model.secondary_chains, to_world, base);
-            if facial_ok || sec_ok {
+            if let Some(ipose) = solved_pose.filter(|p| p.local.len() == skel.len()) {
+                if !a.apply_secondary_if_present(e.id, id, &skel, &model.secondary_chains, to_world, SecondaryBase::Explicit(&ipose)) {
+                    let AnimFrame { model: m_buf, skin: s_buf, .. } = &mut *a;
+                    skel.model_space(&ipose, m_buf);
+                    skel.skin_matrices(m_buf, s_buf);
+                }
                 Some((skel.names.clone(), a.model.clone(), a.skin.clone()))
             } else {
-                None
+                let facial_ok = a.apply_facial_if_present(e.id, &skel, None, false);
+                let base = if facial_ok { SecondaryBase::LastPose } else { SecondaryBase::Rest };
+                let sec_ok = a.apply_secondary_if_present(e.id, id, &skel, &model.secondary_chains, to_world, base);
+                if facial_ok || sec_ok {
+                    Some((skel.names.clone(), a.model.clone(), a.skin.clone()))
+                } else {
+                    None
+                }
             }
         } else {
             None
@@ -6389,20 +6778,33 @@ impl GpuModels {
         result
     }
 
-    /// Entity `e`'s bones in world space at render time `time_s` (its animation's pose, or the
-    /// bind pose), as (name, joint position), parents before children: for the sight skeleton
-    /// overlay. `None` for entities without an uploaded rigged model with an anim set.
+    /// Entity `e`'s bones in world space at render time `time_s` (its animation's pose, live
+    /// interaction IK pose, or the bind pose), as (name, joint position), parents before children:
+    /// for the sight skeleton overlay and stream nodes. `None` for entities without an uploaded
+    /// rigged model with an anim set.
     pub fn bone_positions(&self, e: &Entity, time_s: f64) -> Option<Vec<(String, Vec3)>> {
         let (id, model) = self.model_of(e)?;
+        let world = self.interaction_world(e.id, e.skin_host).unwrap_or_else(|| e.model());
+        let to_world = affine_of(&world);
         let mut a = self.anim.borrow_mut();
         let saved = a.time;
         let isolate_secondary = time_s.to_bits() != saved.to_bits();
         let saved_secondary = isolate_secondary.then(|| a.secondary.get(&e.id).cloned());
+        let solved_pose = (!isolate_secondary)
+            .then(|| a.interaction_poses.get(&e.id).and_then(|(_, p)| p.clone()))
+            .flatten();
         a.time = time_s;
-        let world = e.model();
-        let to_world = affine_of(&world);
         let out = if let Some(set) = self.set_of(id, model) {
-            let posed = a.evaluate_with_secondary(e, id, set, &model.secondary_chains);
+            let posed = if let Some(ipose) = solved_pose.filter(|p| p.local.len() == set.skeleton.len()) {
+                if !a.apply_secondary_if_present(e.id, id, &set.skeleton, &model.secondary_chains, to_world, SecondaryBase::Explicit(&ipose)) {
+                    let AnimFrame { model: m_buf, skin: s_buf, .. } = &mut *a;
+                    set.skeleton.model_space(&ipose, m_buf);
+                    set.skeleton.skin_matrices(m_buf, s_buf);
+                }
+                true
+            } else {
+                a.evaluate_with_secondary(e, id, set, &model.secondary_chains, false)
+            };
             let heads: Vec<Vec3> = if posed {
                 a.model.iter().map(|m| Vec3::new(m.t[0], m.t[1], m.t[2])).collect()
             } else {
@@ -6410,10 +6812,19 @@ impl GpuModels {
             };
             Some(set.skeleton.names.iter().zip(heads).map(|(n, p)| (n.clone(), world.transform_point(p))).collect())
         } else if let Some(skel) = a.rig_skels.get(&id).cloned() {
-            let facial_ok = a.apply_facial_if_present(e.id, &skel, None);
-            let base = if facial_ok { SecondaryBase::LastPose } else { SecondaryBase::Rest };
-            let sec_ok = a.apply_secondary_if_present(e.id, id, &skel, &model.secondary_chains, to_world, base);
-            let posed = facial_ok || sec_ok;
+            let posed = if let Some(ipose) = solved_pose.filter(|p| p.local.len() == skel.len()) {
+                if !a.apply_secondary_if_present(e.id, id, &skel, &model.secondary_chains, to_world, SecondaryBase::Explicit(&ipose)) {
+                    let AnimFrame { model: m_buf, skin: s_buf, .. } = &mut *a;
+                    skel.model_space(&ipose, m_buf);
+                    skel.skin_matrices(m_buf, s_buf);
+                }
+                true
+            } else {
+                let facial_ok = a.apply_facial_if_present(e.id, &skel, None, false);
+                let base = if facial_ok { SecondaryBase::LastPose } else { SecondaryBase::Rest };
+                let sec_ok = a.apply_secondary_if_present(e.id, id, &skel, &model.secondary_chains, to_world, base);
+                facial_ok || sec_ok
+            };
             let heads: Vec<Vec3> = if posed {
                 a.model.iter().map(|m| Vec3::new(m.t[0], m.t[1], m.t[2])).collect()
             } else {
@@ -6591,6 +7002,7 @@ impl GpuModels {
                 if previous != Some(level) {
                     levels.insert(m.id, level as u8);
                 }
+                self.anim.borrow_mut().window_lods.insert(m.id, level as u8);
                 level
             }
             LodChoice::Slot(slot) => {
@@ -6598,6 +7010,7 @@ impl GpuModels {
                 let previous = (**slot != u8::MAX).then_some(**slot as usize);
                 let level = select_lod(px, count, previous);
                 **slot = level as u8;
+                self.anim.borrow_mut().window_lods.insert(m.id, level as u8);
                 level
             }
         };
@@ -6704,10 +7117,12 @@ impl GpuModels {
                 None
             }
         } else {
+            // Crowd LOD3 static-head tier (`level >= 3`): skip facial rig across all evaluation sites.
+            let skip_facial = level >= 3;
             match (self.set_of(id, model), animated) {
                 (Some(set), Some(e)) => {
                     let mut a = self.anim.borrow_mut();
-                    if a.evaluate_with_secondary(e, id, set, &model.secondary_chains) {
+                    if a.evaluate_with_secondary(e, id, set, &model.secondary_chains, skip_facial) {
                         let first = a.commit_skin(m.id, FrameSkel::Set(Arc::clone(set)));
                         posed = Some(a);
                         Some(first)
@@ -6717,7 +7132,7 @@ impl GpuModels {
                 }
                 (Some(set), None) => {
                     let mut a = self.anim.borrow_mut();
-                    let facial_ok = a.apply_facial_if_present(m.id, &set.skeleton, None);
+                    let facial_ok = a.apply_facial_if_present(m.id, &set.skeleton, None, skip_facial);
                     let base = if facial_ok { SecondaryBase::LastPose } else { SecondaryBase::Rest };
                     let sec_ok = a.apply_secondary_if_present(m.id, id, &set.skeleton, &model.secondary_chains, to_world, base);
                     if facial_ok || sec_ok {
@@ -6732,7 +7147,7 @@ impl GpuModels {
                     let mut a = self.anim.borrow_mut();
                     let skel = a.rig_skels.get(&id).cloned();
                     if let Some(skel) = skel {
-                        let facial_ok = a.apply_facial_if_present(m.id, &skel, None);
+                        let facial_ok = a.apply_facial_if_present(m.id, &skel, None, skip_facial);
                         let base = if facial_ok { SecondaryBase::LastPose } else { SecondaryBase::Rest };
                         let sec_ok = a.apply_secondary_if_present(m.id, id, &skel, &model.secondary_chains, to_world, base);
                         if facial_ok || sec_ok {
@@ -10541,5 +10956,176 @@ mod tests {
         assert!(af.apply_secondary_if_present(1, 1, &skel, &meta, Affine::IDENTITY, SecondaryBase::Rest));
         let reset_skin: Vec<[f32; 16]> = af.skin.iter().map(Affine::to_cols_array).collect();
         assert_eq!(reset_skin, root_only_skin, "removing secondary anchor must reset solver back to RootOnly");
+    }
+
+    #[test]
+    fn m5_7_crowd_facial_lod_hysteresis_and_rbf_parity() {
+        use specula_anim::facial::FacialParams;
+        use specula_gpu::GpuOptions;
+        use specula_model::morph::{BlendshapeLibrary, MorphDelta, MorphTarget};
+
+        let mut gpu = Gpu::new_null(&GpuOptions::default()).expect("null gpu");
+        let bone = |name: &str, parent: Option<usize>, y: f32| specula_model::Bone {
+            name: name.into(),
+            parent,
+            head: [0.0, y, 0.0],
+            tail: [0.0, y + 0.1, 0.0],
+        };
+        let rig = specula_model::Rig {
+            bones: vec![
+                bone("hips", None, 0.9),
+                bone("head", Some(0), 1.6),
+                bone("jaw", Some(1), 1.55),
+                bone("upperarm_l", Some(0), 1.4),
+            ],
+        };
+        let skel = specula_anim::Skeleton::from_rig(&rig).expect("skel");
+        // Clip raising `upperarm_l` by 75 deg so `shoulderRaisePadL` RBF fires (~1.0).
+        let set = Arc::new(
+            specula_anim::AnimSet::load(
+                r#"{
+                    "anims": 1,
+                    "clips": [{
+                        "clip": 1, "name": "raise", "duration": 1.0, "loop": "loop",
+                        "tracks": [{
+                            "bone": "upperarm_l", "channel": "rotation", "interp": "linear",
+                            "times": [0.0, 1.0], "values": [[0, 0, 75], [0, 0, 75]]
+                        }]
+                    }]
+                }"#,
+                skel,
+            )
+            .expect("animset"),
+        );
+        let mk = "skin_lod_test".to_owned();
+        let make_lod = || specula_model::MeshData {
+            positions: vec![[0.0, 1.5, 0.0], [0.1, 1.5, 0.0], [0.0, 1.6, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            colors: vec![[200, 160, 140, 255]; 3],
+            indices: vec![0, 1, 2],
+            parts: vec![specula_model::Part { material: mk.clone(), first_index: 0, index_count: 3, zone_bit: None }],
+            joints: vec![[1, 0, 0, 0]; 3],
+            weights: vec![[255, 0, 0, 0]; 3],
+            uvs: vec![[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]],
+            tangents: Vec::new(),
+            tri_loops: Vec::new(),
+        };
+        let preset = specula_model::MaterialPreset {
+            kind: specula_model::MaterialKind::Standard,
+            color: [0.8, 0.62, 0.52, 1.0],
+            roughness: 0.5,
+            metallic: 0.0,
+            emissive: 0.0,
+            specular: 0.5,
+            opacity: 1.0,
+        };
+        let lib = BlendshapeLibrary {
+            atomic: vec![
+                MorphTarget { name: "jawOpen".into(), deltas: vec![MorphDelta { vert: 0, dpos: [0.0, -0.02, 0.0], dnrm: [0.0; 3] }] },
+                MorphTarget { name: "shoulderRaisePadL".into(), deltas: vec![MorphDelta { vert: 1, dpos: [0.0, 0.015, 0.0], dnrm: [0.0; 3] }] },
+            ],
+            correctives: Vec::new(),
+        };
+        let built = Built {
+            id: 77,
+            content: 1,
+            build_ms: 0.0,
+            style: PathBuf::new(),
+            anims: Some(Arc::clone(&set)),
+            anim_note: None,
+            textures: Vec::new(),
+            materials: BTreeMap::new(),
+            warnings: Vec::new(),
+            model: specula_model::Model {
+                name: "crowd_lod_char".into(),
+                bounds: specula_model::Bounds { min: [-0.3, 0.0, -0.3], max: [0.3, 1.8, 0.3] },
+                open_edges: 0,
+                lods: vec![make_lod(), make_lod(), make_lod(), make_lod()],
+                lod_ratios: vec![1.0, 0.5, 0.25, 0.1],
+                collider: specula_model::Collider::None,
+                materials: vec![(mk, preset)],
+                hash: 1,
+                params: Vec::new(),
+                seed: 1,
+                budget: (None, None),
+                notes: Vec::new(),
+                rig: Some(rig),
+                extras: specula_model::ModelExtras { blendshapes: Some(lib), ..specula_model::ModelExtras::default() },
+                wind: None,
+            },
+        };
+        let uploaded = upload(&mut gpu, &built).ok().expect("upload");
+        assert!(uploaded.facial_assets.is_some());
+
+        let mut gm = GpuModels {
+            ready: PipelineVariants { skinned: true, textured: true, form: true, gi: false, gi_pixel: false, terrain: false, failed: None },
+            ..Default::default()
+        };
+        gm.uploaded.insert(77, uploaded);
+        gm.by_handle = vec![Some(77)];
+
+        let mut world = World::default();
+        world.set_model_source(Some(Arc::new(StubHandles(BTreeMap::from([("recipes/crowd.json".to_owned(), 0u32)])))));
+        let mut sp = crate::world::SpawnSpec::model(crate::world::ModelSpec::new("recipes/crowd.json"));
+        sp.name = Some("npc".into());
+        // Entity has ONLY a body clip raising `upperarm_l` (NO FacialController, NO Grip!).
+        sp.anim = Some(AnimSpec::new("raise"));
+        let eid = world.spawn(sp, "t").unwrap().id;
+
+        // 1. LOD0: admitted purely by BodyPsdRbfBank (`shoulderRaisePadL > 1e-3`) + CPU/GPU parity!
+        gm.begin_frame(0.5);
+        gm.sync_facial_deforms_for_view(&mut gpu, &world, Vec3::new(0.0, 1.0, 2.0), 50.0, 1080, Some(0), true);
+        assert_eq!(gm.last_frame_morph_dispatches(), 1, "LOD0 must dispatch morph for RBF-only entity");
+        assert_eq!(gm.facial_cache_len(), 1);
+        let cpu_w = gm.morph_weights_for(world.get(eid).unwrap(), 0.5).expect("CPU RBF weights");
+        assert!(cpu_w[1] > 0.90, "CPU morph_weights_for must match shoulderRaisePadL RBF (~1.0), got {cpu_w:?}");
+
+        // 2. LOD1+ on `window == false` captures: ZERO dispatch_morph AND NEVER evicts main-window LOD0 cache!
+        for _ in 0..12 {
+            gm.begin_frame(0.5);
+            gm.sync_facial_deforms_for_view(&mut gpu, &world, Vec3::new(0.0, 1.0, 50.0), 50.0, 1080, Some(1), false);
+            assert_eq!(gm.last_frame_morph_dispatches(), 0, "LOD1+ must issue ZERO dispatch_morph");
+            assert_eq!(gm.facial_cache_len(), 1, "window==false capture must NEVER retire main-window LOD0 cache");
+        }
+
+        // 3. LOD1+ on `window == true` frames: retires cleanly after FACIAL_LOD_HYSTERESIS_FRAMES (8).
+        for step in 1..crate::facial_deform::FACIAL_LOD_HYSTERESIS_FRAMES {
+            gm.begin_frame(0.5);
+            gm.sync_facial_deforms_for_view(&mut gpu, &world, Vec3::new(0.0, 1.0, 50.0), 50.0, 1080, Some(1), true);
+            assert_eq!(gm.last_frame_morph_dispatches(), 0);
+            assert_eq!(gm.facial_cache_len(), 1, "must stay resident at miss {step} < 8");
+        }
+        gm.begin_frame(0.5);
+        gm.sync_facial_deforms_for_view(&mut gpu, &world, Vec3::new(0.0, 1.0, 50.0), 50.0, 1080, Some(1), true);
+        assert_eq!(gm.facial_cache_len(), 0, "must retire after 8 window frames at LOD1+");
+
+        // 4. LOD3 static-head skip: attach FacialController, draw at LOD3 -> skips facial rig!
+        let fp = FacialParams { jaw_deg: Some(20.0), ..Default::default() };
+        gm.set_facial(eid, None, Some(fp), 0.5, 0.0);
+        gm.begin_frame(0.5);
+        gm.sync_facial_deforms_for_view(&mut gpu, &world, Vec3::new(0.0, 1.0, 100.0), 50.0, 1080, Some(3), true);
+        assert_eq!(gm.last_frame_morph_dispatches(), 0, "LOD3 must issue ZERO dispatch_morph");
+        let ent = world.get(eid).unwrap();
+        let mut draws = Vec::new();
+        gm.draw_model(&ModelDraw::of(ent), Some(ent), Vec3::new(0.0, 1.0, 100.0), 50.0, 1080, &mut LodChoice::Fixed(3), &mut LodStats::default(), &mut draws);
+        assert!(gm.last_frame_lod3_facial_skips() >= 1, "LOD3 draw must skip facial rig and increment lod3_facial_skips");
+
+        // 5. Idle LOD0 entity retires cleanly after FACIAL_LOD_HYSTERESIS_FRAMES (8) window frames!
+        let mut idle_sp = crate::world::SpawnSpec::model(crate::world::ModelSpec::new("recipes/crowd.json"));
+        idle_sp.name = Some("idle_lod0".into());
+        let idle_eid = world.spawn(idle_sp, "t").unwrap().id;
+        gm.set_facial(idle_eid, None, Some(FacialParams { jaw_deg: Some(18.0), ..Default::default() }), 0.5, 0.0);
+        gm.begin_frame(0.5);
+        gm.sync_facial_deforms_for_view(&mut gpu, &world, Vec3::new(0.0, 1.0, 2.0), 50.0, 1080, Some(0), true);
+        assert!(gm.facial_cache.contains_key(&idle_eid), "LOD0 entity with facial controller must allocate cache");
+        gm.set_facial(idle_eid, None, None, 0.6, 0.0);
+        for step in 1..crate::facial_deform::FACIAL_LOD_HYSTERESIS_FRAMES {
+            gm.begin_frame(0.6);
+            gm.sync_facial_deforms_for_view(&mut gpu, &world, Vec3::new(0.0, 1.0, 2.0), 50.0, 1080, Some(0), true);
+            assert!(gm.facial_cache.contains_key(&idle_eid), "idle LOD0 entity must stay resident at miss {step} < 8");
+        }
+        gm.begin_frame(0.6);
+        gm.sync_facial_deforms_for_view(&mut gpu, &world, Vec3::new(0.0, 1.0, 2.0), 50.0, 1080, Some(0), true);
+        assert!(!gm.facial_cache.contains_key(&idle_eid), "idle LOD0 entity must retire cleanly after 8 window frames");
     }
 }

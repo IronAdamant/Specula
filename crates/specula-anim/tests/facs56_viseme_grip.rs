@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use specula_anim::facial::blendshape::idx;
+use specula_anim::facial::blendshape::{idx, BODY_PSD_COUNT, TOTAL_SHAPE_COUNT};
 use specula_anim::facial::{
     blend_viseme_sequence, preset_au, solve_blendshape_weights, solve_morph_weights,
     solve_wrinkle_weights, solve_wrinkle_weights_lr, solve_wrinkle_zones_lr, viseme_to_au,
@@ -28,10 +28,12 @@ use specula_model::{Bone, ModelLandmark, Rig};
 fn atomic_and_corrective_vocabularies_are_canonical_and_unique() {
     assert_eq!(FACIAL_ATOMIC_COUNT, 56);
     assert_eq!(HAND_PSD_COUNT, 4);
-    assert_eq!(ATOMIC_SHAPE_COUNT, 60);
-    assert_eq!(ATOMIC_SHAPES.len(), 60);
+    assert_eq!(BODY_PSD_COUNT, 6);
+    assert_eq!(ATOMIC_SHAPE_COUNT, 66);
+    assert_eq!(ATOMIC_SHAPES.len(), 66);
     assert_eq!(CORRECTIVE_SHAPE_COUNT, 13);
     assert_eq!(CORRECTIVE_SHAPES.len(), 13);
+    assert_eq!(TOTAL_SHAPE_COUNT, 79);
 
     let atomic_set: BTreeSet<&str> = ATOMIC_SHAPES.iter().copied().collect();
     assert_eq!(atomic_set.len(), ATOMIC_SHAPE_COUNT, "duplicate atomic blendshape name");
@@ -46,6 +48,12 @@ fn atomic_and_corrective_vocabularies_are_canonical_and_unique() {
     assert_eq!(ATOMIC_SHAPES[idx::NOSTRIL_FLARE], "nostrilFlare");
     assert_eq!(ATOMIC_SHAPES[idx::HAND_GRIP_PAD_L], "handGripPadL");
     assert_eq!(ATOMIC_SHAPES[idx::THUMB_OPPOSE_WEB_R], "thumbOpposeWebR");
+    assert_eq!(ATOMIC_SHAPES[idx::WRIST_TWIST_PAD_L], "wristTwistPadL");
+    assert_eq!(ATOMIC_SHAPES[idx::WRIST_TWIST_PAD_R], "wristTwistPadR");
+    assert_eq!(ATOMIC_SHAPES[idx::SHOULDER_RAISE_PAD_L], "shoulderRaisePadL");
+    assert_eq!(ATOMIC_SHAPES[idx::SHOULDER_RAISE_PAD_R], "shoulderRaisePadR");
+    assert_eq!(ATOMIC_SHAPES[idx::HIP_FLEX_PAD_L], "hipFlexPadL");
+    assert_eq!(ATOMIC_SHAPES[idx::HIP_FLEX_PAD_R], "hipFlexPadR");
 }
 
 #[test]

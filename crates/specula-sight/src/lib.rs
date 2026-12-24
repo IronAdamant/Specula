@@ -23,6 +23,10 @@ pub use geom::{parse_live_pose_snapshot, skin_positions_live, JointOverride, Liv
 pub use passes::aov_audit::{
     audit_aov_channels, compose_aov_sheet, AovAuditReport, AovChannelSet,
 };
+pub use passes::boundary_contrast::{
+    audit_pre_seam_boundary, audit_shingle_periodicity, audit_skin_roughness_realism,
+    BoundaryContrastConfig, BoundaryContrastReport, BoundaryHotspot,
+};
 pub use passes::camera_framing::{frame_target_camera, ray_bundle_occlusion, FramedCamera};
 pub use passes::contour_mode::{
     audit_contour_mode, audit_organic_alpha_canvas, render_organic_contour_canvas,
@@ -93,6 +97,13 @@ pub use passes::semantic_optical::{
     audit_live_scene_semantic_optical, audit_semantic_optical, classify_semantic_submesh,
     SemanticClass, SemanticOpticalReport, SubmeshOpticalStats,
 };
+pub use passes::surface_continuity::{
+    audit_surface_continuity, RidgeHotspot, SurfaceContinuityConfig, SurfaceContinuityReport,
+};
+pub use passes::taper_profile::{
+    analyze_polyline_taper, analyze_rigged_chain_taper, TaperBounds, TaperProfileReport,
+    TaperSliceMetric,
+};
 pub use passes::temporal_sight::{
     evaluate_temporal_motion, evaluate_temporal_positions, TemporalFrameMetrics, TemporalReport,
 };
@@ -150,10 +161,12 @@ pub enum PassKind {
     SeamAudit,
     LodDiff,
     ContourMode,
+    SurfaceContinuity,
+    TaperProfile,
 }
 
 impl PassKind {
-    pub const ALL: [PassKind; 16] = [
+    pub const ALL: [PassKind; 18] = [
         PassKind::Turnaround,
         PassKind::RegionId,
         PassKind::PoseStrain,
@@ -170,6 +183,8 @@ impl PassKind {
         PassKind::SeamAudit,
         PassKind::LodDiff,
         PassKind::ContourMode,
+        PassKind::SurfaceContinuity,
+        PassKind::TaperProfile,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -190,6 +205,8 @@ impl PassKind {
             PassKind::SeamAudit => "seam_audit",
             PassKind::LodDiff => "lod_diff",
             PassKind::ContourMode => "contour_mode",
+            PassKind::SurfaceContinuity => "surface_continuity",
+            PassKind::TaperProfile => "taper_profile",
         }
     }
 
@@ -211,6 +228,8 @@ impl PassKind {
             "seam_audit" => Some(PassKind::SeamAudit),
             "lod_diff" => Some(PassKind::LodDiff),
             "contour_mode" => Some(PassKind::ContourMode),
+            "surface_continuity" => Some(PassKind::SurfaceContinuity),
+            "taper_profile" => Some(PassKind::TaperProfile),
             _ => None,
         }
     }
@@ -245,6 +264,8 @@ pub fn run_pass(
         PassKind::SeamAudit => passes::seam_audit::run(asset, size),
         PassKind::LodDiff => passes::lod_diff::run(asset, target, size),
         PassKind::ContourMode => passes::contour_mode::run_default(asset, size),
+        PassKind::SurfaceContinuity => passes::surface_continuity::run(asset, size),
+        PassKind::TaperProfile => passes::taper_profile::run(asset, size),
     }
 }
 

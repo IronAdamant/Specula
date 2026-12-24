@@ -199,10 +199,10 @@ pub fn viseme_to_au(v: Viseme, strength: f32) -> AuState {
             st.set(Au::Au10, 0.20 * s);
         }
         Viseme::O => {
-            st.set(Au::Au22, 0.98 * s);
-            st.set(Au::Au18, 0.82 * s);
-            st.set(Au::Au25, 0.34 * s);
-            st.set(Au::Au26, 0.78 * s);
+            st.set(Au::Au22, 1.00 * s);
+            st.set(Au::Au18, 0.90 * s);
+            st.set(Au::Au25, 0.35 * s);
+            st.set(Au::Au26, 0.98 * s);
         }
         Viseme::U => {
             st.set(Au::Au18, 1.00 * s);

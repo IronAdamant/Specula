@@ -3,6 +3,7 @@
 //! FEM-style unified 4-panel `diagnostic_board` with exact millimeter calipers & plane slices).
 
 pub mod aov_audit;
+pub mod boundary_contrast;
 pub mod camera_framing;
 pub mod contour_mode;
 pub mod contour_sight;
@@ -41,7 +42,9 @@ pub mod seam_cone;
 pub mod semantic_optical;
 pub mod silhouette_diff;
 pub mod socket_sweep;
+pub mod surface_continuity;
 pub mod symmetry_diff;
+pub mod taper_profile;
 pub mod temporal_sight;
 pub mod topo_flow_audit;
 pub mod topo_texel;

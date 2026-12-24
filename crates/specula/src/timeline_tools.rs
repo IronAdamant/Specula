@@ -766,7 +766,7 @@ impl PreviewJob {
             capture::Submitted::Done(r) => {
                 *self.slot.borrow_mut() = Some(Ok(*r));
             }
-            capture::Submitted::Flying(v) => e.captures.step_flight = Some((std::rc::Rc::downgrade(&self.slot), v)),
+            capture::Submitted::Flying(v) => e.captures.step_flight = Some(crate::capture::flight::StepFlight::View(std::rc::Rc::downgrade(&self.slot), v)),
         }
         self.flying = Some(pose);
         Ok(())
@@ -778,15 +778,15 @@ impl PreviewJob {
         let landed = match taken {
             Some(r) => r,
             None => {
-                if !e.captures.step_flight.as_ref().is_some_and(|(s, _)| std::ptr::eq(s.as_ptr(), std::rc::Rc::as_ptr(&self.slot))) {
+                if !e.captures.step_flight.as_ref().is_some_and(|sf| sf.is_view_slot(&self.slot)) {
                     return Err(error("render_unavailable", "the preview's tile was lost in flight"));
                 }
                 match e.gpu.settle_offscreen_within(Some(std::time::Duration::ZERO)) {
                     Ok(false) => return Ok(false),
-                    Ok(true) => {
-                        let (_, v) = e.captures.step_flight.take().expect("checked above");
-                        e.render_view_land(*v)
-                    }
+                    Ok(true) => match e.captures.step_flight.take() {
+                        Some(crate::capture::flight::StepFlight::View(_, v)) => e.render_view_land(*v),
+                        _ => unreachable!("checked above"),
+                    },
                     Err(err) => Err(capture::gpu_failure("render", &err, e.windowed)),
                 }
             }

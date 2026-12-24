@@ -1511,6 +1511,9 @@ pub struct Gpu {
     _not_send: std::marker::PhantomData<*mut c_void>,
 }
 
+/// Settled readback from [`Gpu::render_async_with_ids_depth`]: `(draw_ids, depth, optional_rgba8)`.
+pub type LandedIdsDepth = (Vec<u32>, Vec<f32>, Option<Vec<u8>>);
+
 impl Gpu {
     /// Create the instance (validation per `options`), pick an adapter that supports Vulkan 1.3
     /// with dynamic rendering + synchronization2 and a graphics queue, and create the device.
@@ -1778,6 +1781,32 @@ impl Gpu {
     /// buffer left out of its submission; a later [`Gpu::read_rgba8`] of the target makes it.
     pub fn render_async_timings(&mut self, target: TargetId, frame: &FrameDesc) -> Result<(), GpuError> {
         self.inner.render_async_timings(target, frame)
+    }
+
+    /// [`Gpu::render_with_ids_depth`] submitted without waiting: renders opaque draw IDs +
+    /// `D32_SFLOAT` depth copy (and, when `copy_color` is true, piggybacks the colour readback
+    /// copy in the exact same GPU submission). Poll [`Gpu::settle_offscreen`] and read with
+    /// [`Gpu::land_ids_depth`].
+    pub fn render_async_with_ids_depth(
+        &mut self,
+        target: TargetId,
+        frame: &FrameDesc,
+        ids: &[u32],
+        copy_color: bool,
+    ) -> Result<(), GpuError> {
+        self.inner.render_async_with_ids_depth(target, frame, ids, copy_color)
+    }
+
+    /// Reads the settled output of [`Gpu::render_async_with_ids_depth`] without waiting or
+    /// recording any GPU copy: returns `(ids, depth, optional_rgba8)`.
+    pub fn land_ids_depth(
+        &mut self,
+        target: TargetId,
+        roi: [u32; 4],
+        sparse: Option<&[[u32; 2]]>,
+        copy_color: bool,
+    ) -> Result<LandedIdsDepth, GpuError> {
+        self.inner.land_ids_depth(target, roi, sparse, copy_color)
     }
 
     /// Offscreen images copied back on the GPU, and read by the host, since start-up.

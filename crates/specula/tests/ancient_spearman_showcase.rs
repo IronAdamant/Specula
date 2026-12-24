@@ -41,9 +41,9 @@ const ANCIENT_STYLE_JSON: &str = r##"{
     "skin_warrior": {
       "color": "#b3907c",
       "roughness": 0.98,
-      "specular": 0.22,
+      "specular": 0.16,
       "micro_detail": { "preset": "skin", "size": 64, "seed": 29 },
-      "skin": { "preset": "fitzpatrick_3", "scatter_strength": 0.45, "dual_spec_lobe": 0.20 }
+      "skin": { "preset": "fitzpatrick_3", "scatter_strength": 0.45, "dual_spec_lobe": 0.10 }
     },
     "clay_neutral": {
       "color": "#909090",
@@ -636,6 +636,100 @@ impl RunningEngine {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn run_sight_stream_audit(
+        &mut self,
+        name: &str,
+        eye: [f64; 3],
+        target: [f64; 3],
+        fov: f64,
+        preset: &str,
+        time_s: Option<f64>,
+        roi: Option<[u32; 4]>,
+    ) -> Json {
+        let chs = if preset == "wrist_grip" {
+            vec![Json::from("pbr"), Json::from("geo_normals")]
+        } else {
+            vec![
+                Json::from("pbr"),
+                Json::from("geo_normals"),
+                Json::from("albedo_no_alpha"),
+                Json::from("orm"),
+            ]
+        };
+        let mut open_fields = vec![
+            ("action", Json::from("open")),
+            ("name", Json::from(name)),
+            ("refresh", Json::from(true)),
+            ("width", Json::from(384)),
+            ("height", Json::from(384)),
+            ("fov_y_deg", Json::from(fov)),
+            ("eye", v3(eye)),
+            ("target", v3(target)),
+            ("channels", Json::arr(chs)),
+        ];
+        if let Some(t) = time_s {
+            open_fields.push(("time_s", Json::from(t)));
+        }
+        self.ok("sight_stream", Json::obj(open_fields));
+        let mut audit_fields = vec![
+            ("action", Json::from("auto_audit")),
+            ("name", Json::from(name)),
+            ("preset", Json::from(preset)),
+            ("auto_pin", Json::from(true)),
+        ];
+        if let Some([rx, ry, rw, rh]) = roi {
+            audit_fields.push((
+                "roi",
+                Json::arr([Json::from(rx), Json::from(ry), Json::from(rw), Json::from(rh)]),
+            ));
+        }
+        let audit = self.ok("sight_stream", Json::obj(audit_fields));
+        let _ = self.ok(
+            "sight_stream",
+            Json::obj([("action", Json::from("close")), ("name", Json::from(name))]),
+        );
+        audit
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_sight_clarify(
+        &mut self,
+        eye: [f64; 3],
+        target: [f64; 3],
+        fov: f64,
+        w: u32,
+        h: u32,
+        roi: [u32; 4],
+        time_s: Option<f64>,
+    ) -> Json {
+        let mut fields = vec![
+            ("eye", v3(eye)),
+            ("target", v3(target)),
+            ("fov_y_deg", Json::from(fov)),
+            ("width", Json::from(w)),
+            ("height", Json::from(h)),
+            ("roi", Json::arr(roi.map(Json::from))),
+        ];
+        if let Some(t) = time_s {
+            fields.push(("time_s", Json::from(t)));
+        }
+        self.ok("sight_clarify", Json::obj(fields))
+    }
+
+    fn measure_chain_taper(&mut self, target_a: &str, bones: &[&str], r_bound_m: f64, time_s: Option<f64>) -> Json {
+        let mut fields = vec![
+            ("target_a", Json::from(target_a)),
+            ("chain_bones", Json::arr(bones.iter().map(|&b| Json::from(b)))),
+            ("slices", Json::from(12)),
+            ("r_bound_m", Json::from(r_bound_m)),
+        ];
+        if let Some(t) = time_s {
+            fields.push(("time_s", Json::from(t)));
+        }
+        self.ok("sight_measure", Json::obj(fields))
+    }
+
     fn audit_validation(&self) -> Vec<String> {
         let lines = self.stderr_lines.lock().map(|g| g.clone()).unwrap_or_default();
         lines
@@ -680,6 +774,14 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
     };
 
     eng.ok("agent_hello", Json::obj([("name", Json::from("ancient_builder"))]));
+    // Activate `sight_lab` (`sight_stream`, `sight_measure`) for live-Vulkan S5-4 GPU veto gates.
+    eng.ok(
+        "tools_activate",
+        Json::obj([
+            ("tools", Json::arr([Json::from("sight_lab")])),
+            ("schemas", Json::from(false)),
+        ]),
+    );
     // Freeze the world simulation clock at t=0 BEFORE spawning any animated entities so
     // `anim_check` starts from identical deterministic timestamps across cold & hot runs.
     eng.ok("time_control", Json::obj([("action", Json::from("pause"))]));
@@ -843,6 +945,42 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
             image: eng.render([-0.10, 1.16, 0.78], [-0.34, 1.07, 0.24], 26.0, 500, 560, Some(0.0)),
         },
     ];
+    // S5-4 Live-Vulkan GPU veto on exact `15-BONE OPPOSED-THUMB SPEAR GRIP` camera (`pbr` + `geo_normals`).
+    let grip_cam_eye = [-0.10, 1.16, 0.78];
+    let grip_cam_tgt = [-0.34, 1.07, 0.24];
+    let grip_cam_fov = 26.0;
+    let v5_wrist_grip = eng.run_sight_stream_audit(
+        "v5_wrist_grip",
+        grip_cam_eye,
+        grip_cam_tgt,
+        grip_cam_fov,
+        "wrist_grip",
+        Some(0.0),
+        Some([200, 92, 128, 128]),
+    );
+    // Live `sight_clarify` on radial wrist / thumb-base ROI verifying no shadow acne or mesh dent.
+    let v5_wrist_clarify = eng.run_sight_clarify(
+        grip_cam_eye,
+        grip_cam_tgt,
+        grip_cam_fov,
+        384,
+        384,
+        [232, 124, 64, 64],
+        Some(0.0),
+    );
+    // Live `sight_measure chain_bones` taper on gripped `/warrior` honoring live `anim_interact` IK poses.
+    let v5_gripped_index_taper = eng.measure_chain_taper(
+        "/warrior",
+        &["index_1_r", "index_2_r", "index_3_r"],
+        0.028,
+        Some(0.0),
+    );
+    let v5_gripped_thumb_taper = eng.measure_chain_taper(
+        "/warrior",
+        &["thumb_1_r", "thumb_2_r", "thumb_3_r"],
+        0.032,
+        Some(0.0),
+    );
 
     // Live walk cycle with wind blowing hair + loincloth aprons while holding the spear!
     eng.setup_ancient_studio(3.6);
@@ -943,9 +1081,21 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         ("WIDE-EYED SURPRISE (SHEET 10)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("surprised")), ("intensity", Json::from(0.85)), ("blend_s", Json::from(0.0))])),
         ("CONTEMPT / SNEER (SHEET 11)", Json::obj([("id", Json::from(portrait_id)), ("preset", Json::from("contempt")), ("intensity", Json::from(1.0)), ("blend_s", Json::from(0.0))])),
     ];
+    let mut v5_chin_beard_surprise = Json::Null;
     for (lbl, args) in expressions {
         eng.ok("anim_expression", args);
         let img = eng.render([0.14, 1.685, 0.65], [0.0, 1.645, 0.04], 25.0, 500, 480, Some(0.0));
+        if lbl.starts_with("WIDE-EYED SURPRISE") {
+            v5_chin_beard_surprise = eng.run_sight_stream_audit(
+                "v5_chin_beard_surprise",
+                [0.14, 1.685, 0.65],
+                [0.0, 1.645, 0.04],
+                25.0,
+                "chin_beard",
+                Some(0.0),
+                None,
+            );
+        }
         expr_tiles.push(Tile { label: lbl.into(), image: img });
     }
     save_contact_sheet(
@@ -971,9 +1121,17 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         .as_ref()
         .map(|r| specula_anim::Skeleton::from_rig(r).expect("build skeleton"));
     let asset_ir = specula_asset_ir::AssetIR::from_specula_model(&built_ir, skel_ir.as_ref()).expect("AssetIR bridge");
-    let (sight_v2_json, aov_passed, macro_all_passed) =
-        capture_live_sight_v2_boards(&mut eng, portrait_id, &asset_ir, &out_dir);
+    let early_v5 = EarlyV5Audits {
+        wrist_grip: v5_wrist_grip,
+        wrist_clarify: v5_wrist_clarify,
+        gripped_index_taper: v5_gripped_index_taper,
+        gripped_thumb_taper: v5_gripped_thumb_taper,
+        chin_beard_surprise: v5_chin_beard_surprise,
+    };
+    let (sight_v2_json, sight_v5_json, aov_passed, macro_all_passed, v5_all_passed) =
+        capture_live_sight_v2_boards(&mut eng, portrait_id, &asset_ir, &out_dir, early_v5);
     write_file(&out_dir, "ANCIENT_SPEARMAN_SIGHT_V2.json", &sight_v2_json.to_pretty());
+    write_file(&out_dir, "ANCIENT_SPEARMAN_SIGHT_V5.json", &sight_v5_json.to_pretty());
 
     eng.ok("world_delete", Json::obj([("id", Json::from(portrait_id))]));
 
@@ -1057,15 +1215,23 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         .replace("\"material\": \"ash_shaft\"", "\"material\": \"clay_prop\"")
         .replace("\"material\": \"rawhide_leather\"", "\"material\": \"clay_prop\"")
         .replace("\"material\": \"hammered_bronze\"", "\"material\": \"clay_prop\"");
-    write_file(&proj, "assets/recipes/ancient_spearman_clay.json", &clay_recipe);
-    write_file(&proj, "assets/recipes/ancient_spear_clay.json", &clay_spear_recipe);
-    eng.ok("model_build", Json::obj([("recipe", Json::from("recipes/ancient_spearman_clay.json"))]));
-    eng.ok("model_build", Json::obj([("recipe", Json::from("recipes/ancient_spear_clay.json"))]));
+    // Dedicated clay `style.json` overriding `__specula_nails` to neutral matte grey without
+    // touching the main PBR warrior's natural keratin nails.
+    let clay_style_json = ANCIENT_STYLE_JSON.replace(
+        "\"clay_neutral\": {\n      \"color\": \"#909090\",\n      \"roughness\": 0.90,\n      \"specular\": 0.14\n    },",
+        "\"clay_neutral\": {\n      \"color\": \"#909090\",\n      \"roughness\": 0.90,\n      \"specular\": 0.14\n    },\n    \"__specula_nails\": {\n      \"color\": \"#909090\",\n      \"roughness\": 0.90,\n      \"specular\": 0.14\n    },",
+    );
+    assert!(clay_style_json.contains("\"__specula_nails\""), "clay style must override __specula_nails");
+    write_file(&proj, "assets/recipes/clay/style.json", &clay_style_json);
+    write_file(&proj, "assets/recipes/clay/ancient_spearman_clay.json", &clay_recipe);
+    write_file(&proj, "assets/recipes/clay/ancient_spear_clay.json", &clay_spear_recipe);
+    eng.ok("model_build", Json::obj([("recipe", Json::from("recipes/clay/ancient_spearman_clay.json"))]));
+    eng.ok("model_build", Json::obj([("recipe", Json::from("recipes/clay/ancient_spear_clay.json"))]));
     let clay_man_id = eng
         .ok("world_spawn", Json::obj([
             ("name", Json::from("warrior_clay")),
             ("shape", Json::from("model")),
-            ("recipe", Json::from("recipes/ancient_spearman_clay.json")),
+            ("recipe", Json::from("recipes/clay/ancient_spearman_clay.json")),
             ("position", v3([0.0, 0.0, 0.0])),
             ("anim", Json::obj([("clip", Json::from("idle")), ("speed", Json::from(1.0))])),
         ]))
@@ -1076,7 +1242,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         .ok("world_spawn", Json::obj([
             ("name", Json::from("spear_clay")),
             ("shape", Json::from("model")),
-            ("recipe", Json::from("recipes/ancient_spear_clay.json")),
+            ("recipe", Json::from("recipes/clay/ancient_spear_clay.json")),
             ("position", v3([-0.34, 0.0, 0.24])),
             ("rotation_deg", v3([10.0, 0.0, -5.0])),
         ]))
@@ -1161,6 +1327,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         ("grip_check", grip_check),
         ("aov_gate_passed", Json::from(aov_passed)),
         ("macro_suite_all_passed", Json::from(macro_all_passed)),
+        ("sight_v5_all_passed", Json::from(v5_all_passed)),
         ("validation_errors", Json::from(val_errs.len())),
     ]);
     write_file(&out_dir, "ANCIENT_SPEARMAN_SUMMARY.json", &summary.to_pretty());
@@ -1172,8 +1339,14 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
     );
     assert!(
         macro_all_passed,
-        "Phase 6D 4x Macro suite gate failed: {}",
-        sight_v2_json.get("macro_suite").map_or_else(String::new, Json::to_pretty)
+        "Phase 6D 4x Macro suite (CPU + live-Vulkan GPU veto) gate failed: {}\nSight v5: {}",
+        sight_v2_json.get("macro_suite").map_or_else(String::new, Json::to_pretty),
+        sight_v5_json.to_pretty()
+    );
+    assert!(
+        v5_all_passed,
+        "Sight v5 S5-4 live-Vulkan GPU veto gate failed: {}",
+        sight_v5_json.to_pretty()
     );
 
     if custom_out.is_none() {
@@ -1293,16 +1466,26 @@ fn rasterize_semantic_roi_masks(
     (skin, hair)
 }
 
+struct EarlyV5Audits {
+    wrist_grip: Json,
+    wrist_clarify: Json,
+    gripped_index_taper: Json,
+    gripped_thumb_taper: Json,
+    chin_beard_surprise: Json,
+}
+
 /// Captures the 3 live Vulkan Phase 6 Sight v2 sheets (`ancient_spearman_aov_sheet.png`,
-/// `ancient_spearman_macro_quad.png`, `ancient_spearman_asymmetry_visemes.png`) plus runs
-/// `audit_aov_channels`, all 4 `audit_*_macro` passes, and `audit_spatial_frequency` on the
-/// live standing portrait actor, returning the full structured Sight v2 metrics JSON.
+/// `ancient_spearman_macro_quad.png`, `ancient_spearman_asymmetry_visemes.png`), runs all S5-4
+/// live-Vulkan GPU veto gates + `sight_measure` rigged digit tapers (combining CPU + live GPU
+/// verdicts into truthful `[PASS]`/`[FAIL]` macro quad badges), and returns both Sight v2 and
+/// Sight v5 structured metrics JSON.
 fn capture_live_sight_v2_boards(
     eng: &mut RunningEngine,
     portrait_id: u64,
     ir: &specula_asset_ir::AssetIR,
     out_dir: &Path,
-) -> (Json, bool, bool) {
+    early: EarlyV5Audits,
+) -> (Json, Json, bool, bool, bool) {
     use specula_anim::facial::{viseme_to_au, Viseme};
     use specula_sight::{
         audit_aov_channels, audit_eye_macro, audit_hairline_brow_macro, audit_hand_knuckle_macro,
@@ -1322,6 +1505,40 @@ fn capture_live_sight_v2_boards(
             ("micro_life", Json::from(false)),
             ("blend_s", Json::from(0.0)),
         ]),
+    );
+
+    // S5-3 Live `sight_measure` rigged chain taper on standing portrait (`index_1_r..3_r`, `thumb_1_r..3_r`).
+    let v5_index_taper = eng.measure_chain_taper(
+        "/ancient_spearman_portrait",
+        &["index_1_r", "index_2_r", "index_3_r"],
+        0.028,
+        Some(0.0),
+    );
+    let v5_thumb_taper = eng.measure_chain_taper(
+        "/ancient_spearman_portrait",
+        &["thumb_1_r", "thumb_2_r", "thumb_3_r"],
+        0.032,
+        Some(0.0),
+    );
+
+    // S5-4 Live-Vulkan rear upper-back (`back_trap`) & rear crown (`crown_shingle`) veto gates.
+    let v5_back_trap = eng.run_sight_stream_audit(
+        "v5_back_trap",
+        [0.0, 1.46, -0.82],
+        [0.0, 1.40, 0.0],
+        38.0,
+        "back_trap",
+        Some(0.0),
+        None,
+    );
+    let v5_crown_shingle = eng.run_sight_stream_audit(
+        "v5_crown_shingle",
+        [0.0, 1.76, -0.45],
+        [0.0, 1.72, 0.0],
+        36.0,
+        "crown_shingle",
+        Some(0.0),
+        None,
     );
 
     // 1. 2×3 6-Panel GPU AOV Contact Sheet + 3-Band Spatial Frequency Realism Meter on Neutral PBR.
@@ -1386,7 +1603,21 @@ fn capture_live_sight_v2_boards(
     let hairline_macro_img = eng.render(hl_e, hl_t, hl_f, macro_sz, macro_sz, Some(0.0));
     let hand_macro_img = eng.render(hnd_e, hnd_t, hnd_f, macro_sz, macro_sz, Some(0.0));
 
-    let eye_audit = audit_eye_macro(
+    // S5-4 Live-Vulkan `eye_macro` (exact `01 EYE MACRO` camera `rig.eye`, ROI excluding the
+    // extreme right-edge background ear helix corner while auditing 100% of eye/eyelids/brow/cheek)
+    // & `hairline` (exact `03 HAIRLINE & BROW` camera `rig.hairline`).
+    let v5_eye_macro = eng.run_sight_stream_audit(
+        "v5_eye_macro",
+        eye_e,
+        eye_t,
+        eye_f,
+        "eye_macro",
+        Some(0.0),
+        Some([16, 16, 336, 352]),
+    );
+    let v5_hairline = eng.run_sight_stream_audit("v5_hairline", hl_e, hl_t, hl_f, "hairline", Some(0.0), None);
+
+    let mut eye_audit = audit_eye_macro(
         ir,
         &ir.geometry.positions,
         &eye_macro_img.rgba,
@@ -1404,7 +1635,7 @@ fn capture_live_sight_v2_boards(
         &rig.mouth,
         true,
     );
-    let hairline_audit = audit_hairline_brow_macro(
+    let mut hairline_audit = audit_hairline_brow_macro(
         ir,
         &ir.geometry.positions,
         &hairline_macro_img.rgba,
@@ -1412,7 +1643,7 @@ fn capture_live_sight_v2_boards(
         macro_sz,
         &rig.hairline,
     );
-    let hand_audit = audit_hand_knuckle_macro(
+    let mut hand_audit = audit_hand_knuckle_macro(
         ir,
         &ir.geometry.positions,
         &hand_macro_img.rgba,
@@ -1422,7 +1653,7 @@ fn capture_live_sight_v2_boards(
         "r",
     );
 
-    // Pose shouting rage (`blend_s: 0.0`) for anterior tooth-crown & gingiva macro audit.
+    // Pose shouting rage (`blend_s: 0.0`) for anterior tooth-crown, gingiva & live `chin_beard` veto.
     eng.ok(
         "anim_expression",
         Json::obj([
@@ -1449,6 +1680,15 @@ fn capture_live_sight_v2_boards(
         ]),
     );
     let mouth_shout_img = eng.render(mth_e, mth_t, mth_f, macro_sz, macro_sz, Some(0.0));
+    let v5_chin_beard = eng.run_sight_stream_audit(
+        "v5_chin_beard",
+        mth_e,
+        mth_t,
+        mth_f,
+        "chin_beard",
+        Some(0.0),
+        None,
+    );
     let mouth_shout_audit = audit_mouth_teeth_macro(
         ir,
         &ir.geometry.positions,
@@ -1458,26 +1698,6 @@ fn capture_live_sight_v2_boards(
         &rig.mouth,
         false,
     );
-
-    let combined_mouth = MouthTeethMacroReport {
-        rest_lip_cavity_leak_px: mouth_rest_audit.rest_lip_cavity_leak_px,
-        visible_tooth_crowns: mouth_shout_audit.visible_tooth_crowns,
-        gingiva_contrast: mouth_shout_audit.gingiva_contrast,
-        oral_interior_darkness: mouth_shout_audit.oral_interior_darkness,
-        passed: mouth_rest_audit.passed && mouth_shout_audit.passed,
-    };
-    let macro_suite = MacroAuditSuite::new(eye_audit, combined_mouth, hairline_audit, hand_audit);
-    let macro_frames = MacroQuadFrames {
-        width: macro_sz,
-        height: macro_sz,
-        eye_rgba: &eye_macro_img.rgba,
-        mouth_rgba: &mouth_shout_img.rgba,
-        hairline_rgba: &hairline_macro_img.rgba,
-        hand_rgba: &hand_macro_img.rgba,
-    };
-    let macro_sheet = compose_macro_quad_sheet(&macro_frames, Some(&macro_suite), macro_sz);
-    std::fs::write(out_dir.join("ancient_spearman_macro_quad.png"), macro_sheet.to_png())
-        .expect("write ancient_spearman_macro_quad.png");
 
     // 3. 2×3 Split L/R Asymmetry & Speech Viseme Proof Sheet (`blend_s: 0.0`, zero micro-life).
     let vis_pp = au_state_to_overrides_json(&viseme_to_au(Viseme::PP, 1.0));
@@ -1493,6 +1713,8 @@ fn capture_live_sight_v2_boards(
     ];
     let mut asym_tiles = Vec::with_capacity(asym_cases.len());
     let mut asym_meta = Vec::with_capacity(asym_cases.len());
+    let mut v5_viseme_oo = Json::Null;
+    let mut v5_chin_beard_viseme_aa = Json::Null;
     for (label, overrides) in asym_cases {
         eng.ok(
             "anim_expression",
@@ -1508,6 +1730,29 @@ fn capture_live_sight_v2_boards(
         );
         // Front centered portrait so Left vs Right asymmetry & lip shapes read side-by-side.
         let img = eng.render([0.0, 1.675, 0.65], [0.0, 1.645, 0.04], 24.0, 500, 480, Some(0.0));
+        if label.starts_with("VISEME AA") {
+            // S5-4 Live-Vulkan `chin_beard` veto on the exact `VISEME AA` open-vowel pose & camera!
+            v5_chin_beard_viseme_aa = eng.run_sight_stream_audit(
+                "v5_chin_beard_viseme_aa",
+                [0.0, 1.675, 0.65],
+                [0.0, 1.645, 0.04],
+                24.0,
+                "chin_beard",
+                Some(0.0),
+                None,
+            );
+        } else if label.starts_with("VISEME OO") {
+            // S5-4 Live-Vulkan `viseme_oo` veto on the exact `VISEME OO` pose & camera!
+            v5_viseme_oo = eng.run_sight_stream_audit(
+                "v5_viseme_oo",
+                [0.0, 1.675, 0.65],
+                [0.0, 1.645, 0.04],
+                24.0,
+                "viseme_oo",
+                Some(0.0),
+                None,
+            );
+        }
         asym_tiles.push(Tile { label: label.into(), image: img });
         asym_meta.push(Json::obj([("label", Json::from(label)), ("au_overrides", overrides)]));
     }
@@ -1519,11 +1764,123 @@ fn capture_live_sight_v2_boards(
     )
     .expect("save asymmetry & visemes sheet");
 
+    // S5-4 #7 Truthful Badges: each tile's `[PASS]` requires BOTH CPU `MacroAuditSuite` AND its
+    // corresponding live-Vulkan GPU veto (`eye_macro`, `chin_beard`+`viseme_oo`, `hairline`+`crown_shingle`,
+    // `wrist_grip`+`sight_clarify`+rigged digit tapers) to pass — never a CPU-only `[PASS]` if live Vulkan fails!
+    let j_passed = |j: &Json| j.get("passed").and_then(Json::as_bool).unwrap_or(false);
+    let taper_passed = |j: &Json| {
+        j.get("taper")
+            .and_then(|t| t.get("passed"))
+            .and_then(Json::as_bool)
+            .unwrap_or(false)
+    };
+    let gpu_back_trap_ok = j_passed(&v5_back_trap);
+    let gpu_hairline_ok = j_passed(&v5_hairline);
+    let gpu_crown_shingle_ok = j_passed(&v5_crown_shingle);
+    let gpu_eye_macro_ok = j_passed(&v5_eye_macro);
+    let gpu_viseme_oo_ok = j_passed(&v5_viseme_oo);
+    let gpu_chin_beard_shout_ok = j_passed(&v5_chin_beard);
+    let gpu_chin_beard_surprise_ok = j_passed(&early.chin_beard_surprise);
+    let gpu_chin_beard_aa_ok = j_passed(&v5_chin_beard_viseme_aa);
+    let gpu_chin_beard_ok = gpu_chin_beard_shout_ok && gpu_chin_beard_surprise_ok && gpu_chin_beard_aa_ok;
+    let gpu_wrist_grip_ok = j_passed(&early.wrist_grip);
+    let clarify_obj = early.wrist_clarify.get("clarify");
+    let clarify_cause = clarify_obj.and_then(|c| c.get("primary_cause")).and_then(Json::as_str).unwrap_or("");
+    let clarify_shadow_ok = clarify_obj.and_then(|c| c.get("shadow_delta")).and_then(Json::as_f64).is_some_and(f64::is_finite);
+    let gpu_wrist_clarify_ok = clarify_shadow_ok
+        && !clarify_cause.is_empty()
+        && clarify_cause != "shadow_acne"
+        && clarify_cause != "mesh_dent";
+    let gpu_index_taper_ok = taper_passed(&v5_index_taper);
+    let gpu_thumb_taper_ok = taper_passed(&v5_thumb_taper);
+    let gpu_gripped_index_taper_ok = taper_passed(&early.gripped_index_taper);
+    let gpu_gripped_thumb_taper_ok = taper_passed(&early.gripped_thumb_taper);
+    let gpu_taper_ok = gpu_index_taper_ok
+        && gpu_thumb_taper_ok
+        && gpu_gripped_index_taper_ok
+        && gpu_gripped_thumb_taper_ok;
+
+    let cpu_eye_ok = eye_audit.passed;
+    let cpu_mouth_ok = mouth_rest_audit.passed && mouth_shout_audit.passed;
+    let cpu_hairline_ok = hairline_audit.passed;
+    let cpu_hand_ok = hand_audit.passed;
+
+    eye_audit.passed = cpu_eye_ok && gpu_eye_macro_ok;
+    let combined_mouth = MouthTeethMacroReport {
+        rest_lip_cavity_leak_px: mouth_rest_audit.rest_lip_cavity_leak_px,
+        visible_tooth_crowns: mouth_shout_audit.visible_tooth_crowns,
+        gingiva_contrast: mouth_shout_audit.gingiva_contrast,
+        oral_interior_darkness: mouth_shout_audit.oral_interior_darkness,
+        passed: cpu_mouth_ok && gpu_chin_beard_ok && gpu_viseme_oo_ok,
+    };
+    hairline_audit.passed = cpu_hairline_ok && gpu_hairline_ok && gpu_crown_shingle_ok;
+    hand_audit.passed = cpu_hand_ok && gpu_wrist_grip_ok && gpu_wrist_clarify_ok && gpu_taper_ok;
+
+    let macro_suite = MacroAuditSuite::new(eye_audit, combined_mouth, hairline_audit, hand_audit);
+    let macro_frames = MacroQuadFrames {
+        width: macro_sz,
+        height: macro_sz,
+        eye_rgba: &eye_macro_img.rgba,
+        mouth_rgba: &mouth_shout_img.rgba,
+        hairline_rgba: &hairline_macro_img.rgba,
+        hand_rgba: &hand_macro_img.rgba,
+    };
+    let macro_sheet = compose_macro_quad_sheet(&macro_frames, Some(&macro_suite), macro_sz);
+    std::fs::write(out_dir.join("ancient_spearman_macro_quad.png"), macro_sheet.to_png())
+        .expect("write ancient_spearman_macro_quad.png");
+
     assert!(aov_audit.skin_pixel_count > 0, "AOV portrait must contain visible skin pixels");
     assert!(freq_skin.roi_pixel_count > 0, "Frequency audit skin ROI must contain visible pixels");
 
     let aov_passed = aov_audit.passed_aov_gate;
     let macro_all_passed = macro_suite.all_passed;
+    let v5_all_passed = gpu_back_trap_ok
+        && gpu_hairline_ok
+        && gpu_crown_shingle_ok
+        && gpu_eye_macro_ok
+        && gpu_viseme_oo_ok
+        && gpu_chin_beard_ok
+        && gpu_wrist_grip_ok
+        && gpu_wrist_clarify_ok
+        && gpu_taper_ok;
+
+    let v5_payload = Json::obj([
+        ("back_trap", v5_back_trap),
+        ("hairline", v5_hairline),
+        ("crown_shingle", v5_crown_shingle),
+        ("eye_macro", v5_eye_macro),
+        ("viseme_oo", v5_viseme_oo),
+        ("chin_beard", v5_chin_beard),
+        ("chin_beard_surprise", early.chin_beard_surprise),
+        ("chin_beard_viseme_aa", v5_chin_beard_viseme_aa),
+        ("wrist_grip", early.wrist_grip),
+        ("wrist_clarify", early.wrist_clarify),
+        ("wrist_clarify_passed", Json::from(gpu_wrist_clarify_ok)),
+        ("index_r_taper", v5_index_taper),
+        ("thumb_r_taper", v5_thumb_taper),
+        ("gripped_index_r_taper", early.gripped_index_taper),
+        ("gripped_thumb_r_taper", early.gripped_thumb_taper),
+        (
+            "truthful_macro_badges",
+            Json::obj([
+                ("eye_cpu_passed", Json::from(cpu_eye_ok)),
+                ("eye_gpu_passed", Json::from(gpu_eye_macro_ok)),
+                ("eye_badge_passed", Json::from(macro_suite.eye.passed)),
+                ("mouth_cpu_passed", Json::from(cpu_mouth_ok)),
+                ("mouth_gpu_passed", Json::from(gpu_chin_beard_ok && gpu_viseme_oo_ok)),
+                ("mouth_badge_passed", Json::from(macro_suite.mouth_teeth.passed)),
+                ("hairline_cpu_passed", Json::from(cpu_hairline_ok)),
+                ("hairline_gpu_passed", Json::from(gpu_hairline_ok && gpu_crown_shingle_ok)),
+                ("hairline_badge_passed", Json::from(macro_suite.hairline_brow.passed)),
+                ("hand_cpu_passed", Json::from(cpu_hand_ok)),
+                ("hand_gpu_passed", Json::from(gpu_wrist_grip_ok && gpu_wrist_clarify_ok && gpu_taper_ok)),
+                ("hand_badge_passed", Json::from(macro_suite.hand_knuckle.passed)),
+            ]),
+        ),
+        ("all_vulkan_veto_gates_passed", Json::from(v5_all_passed)),
+    ]);
+    println!("ANCIENT_SPEARMAN_SIGHT_V5={}", v5_payload.to_pretty());
+
     let payload = Json::obj([
         ("aov_audit", aov_audit.to_json()),
         ("macro_suite", macro_suite.to_json()),
@@ -1534,7 +1891,7 @@ fn capture_live_sight_v2_boards(
         ("frequency_audit_hair", freq_hair.to_json()),
         ("asymmetry_viseme_tiles", Json::arr(asym_meta)),
     ]);
-    (payload, aov_passed, macro_all_passed)
+    (payload, v5_payload, aov_passed, macro_all_passed, v5_all_passed)
 }
 
 /// Evaluates the spearman's canonical `AssetIR`, solves the exact 41-bone `SHOUTING RAGE` FACS

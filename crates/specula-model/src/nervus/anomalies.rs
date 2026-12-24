@@ -25,7 +25,7 @@ use crate::nervus::inspect::{self, InspectReport};
 use crate::nervus::planum_data::{self, BodyPlanData, BuiltPlanBody, PlanInspectData};
 use crate::nervus::proximus::{Judged, Proximus};
 use crate::rig::Rig;
-use crate::shape::{Shape, TAG_ORAL};
+use crate::shape::{Shape, TAG_NAIL, TAG_ORAL};
 
 /// Most anomalies one inspection keeps (worst first).
 pub const MAX_ANOMALIES: usize = 16;
@@ -494,11 +494,11 @@ pub fn check_organic_sharp_crease(
     }
     let cos_thresh = dmath::sin_cos_deg(SHARP_CREASE_ANGLE_DEG).1;
 
-    // Precompute triangle unit normals and organic eligibility (skip TAG_ORAL & nostril rims).
+    // Precompute triangle unit normals and organic eligibility (skip TAG_ORAL, TAG_NAIL & nostril rims).
     let mut normals = vec![[0.0_f64; 3]; n_tris];
     let mut eligible = vec![false; n_tris];
     for (ti, &[i0, i1, i2]) in shape.tris.iter().enumerate() {
-        if shape.tags.get(ti).copied().unwrap_or(0) == TAG_ORAL {
+        if matches!(shape.tags.get(ti).copied().unwrap_or(0), TAG_ORAL | TAG_NAIL) {
             continue;
         }
         let p0 = shape.positions[i0 as usize].map(f64::from);
@@ -821,7 +821,7 @@ fn max_edge_stretch(rest: &Shape, posed: &Shape) -> (f64, D3) {
     let mut max_ratio = 1.0_f64;
     let mut worst_at = [0.0; 3];
     for (ti, &t) in rest.tris.iter().enumerate() {
-        if rest.tags.get(ti).copied().unwrap_or(0) == TAG_ORAL {
+        if matches!(rest.tags.get(ti).copied().unwrap_or(0), TAG_ORAL | TAG_NAIL) {
             continue;
         }
         for k in 0..3 {

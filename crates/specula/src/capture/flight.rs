@@ -123,22 +123,23 @@ pub struct CaptureQueue {
     /// The form view the view being submitted is drawn as, with its curvature scale (`sight_frame
     /// form`): set for that one render, as the GI view is.
     pub(crate) form: Option<(specula_gpu::FormView, f32)>,
-    /// The light the view being submitted is drawn without (`perf_light`): set for that one
-    /// render, as the form view is.
+    /// The light the view being submitted is drawn without (`perf_light`, `sight_clarify`): set for
+    /// that one render, as the form view is.
     pub(crate) light: Option<crate::light_tools::Without>,
+    /// When true, the offscreen render records GPU timings only without pixel readback (`perf_light`).
+    pub(crate) timings_only: bool,
     /// Optional off-axis sub-frustum `view_proj` override for cropped ROI passes (`sight_clarify`).
     pub(crate) view_proj_override: Option<Mat4>,
     /// Optional viewport height override for LOD selection in cropped ROI passes (`sight_clarify`).
     pub(crate) lod_viewport_h: Option<u32>,
     /// When true, omits alpha-masked / glass / hair draws for `sight_clarify`'s `clay_no_alpha` pass.
     pub(crate) skip_alpha_draws: bool,
-    /// A step job's view in flight (`timeline_preview`'s tiles), with the job's own slot: submitted
-    /// in one step and landed in a later one, so the GPU's work never holds the engine thread.
-    /// Landed like the flight before any other offscreen render ([`Engine::land_capture_flight`]),
-    /// into its job's slot. The queue holds the slot weakly: a live job's tile is never dropped,
-    /// however many jobs submit after it, and a tile whose job ended goes with it (lead review R2:
-    /// a shared map kept the newest 8, so more than about 9 concurrent previews lost tiles).
-    pub(crate) step_flight: Option<(std::rc::Weak<StepTile>, Box<ViewInFlight>)>,
+    /// A step job's render in flight (`timeline_preview`, `perf_light`, `sight_lab_job`), with
+    /// the job's own slot: submitted in one step and landed in a later one, so the GPU's work
+    /// never holds the engine thread. Landed like the flight before any other offscreen render
+    /// ([`Engine::land_capture_flight`]), into its job's slot. The queue holds the slot weakly so
+    /// a live job's tile is never dropped and a tile whose job ended goes with it.
+    pub(crate) step_flight: Option<StepFlight>,
     /// The size whose target was just made: its render graph's images are made a slice per pass
     /// ([`specula_gpu::Gpu::prewarm_target`]) before its first view renders.
     cold: Option<(u32, u32)>,
@@ -183,6 +184,44 @@ pub(crate) enum PassEnd {
 
 /// A step job's landed tile, in the slot the job owns ([`CaptureQueue::step_flight`]).
 pub(crate) type StepTile = std::cell::RefCell<Option<Result<Rendered, String>>>;
+
+/// Landed output of an async `render_ids_depth` pass (optionally with piggybacked PBR color).
+pub(crate) struct IdsDepthRendered {
+    pub(crate) ids: Vec<u32>,
+    pub(crate) depth: Vec<f32>,
+    pub(crate) color: Option<Vec<u8>>,
+    pub(crate) provenances: Vec<crate::sight_probe::DrawProvenance>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// A step job's landed IDs+depth(+optional color) pass, in the slot the job owns.
+pub(crate) type IdsDepthTile = std::cell::RefCell<Option<Result<IdsDepthRendered, String>>>;
+
+/// A step job's offscreen GPU pass currently in flight on the offscreen fence.
+pub(crate) enum StepFlight {
+    View(std::rc::Weak<StepTile>, Box<ViewInFlight>),
+    IdsDepth {
+        slot: std::rc::Weak<IdsDepthTile>,
+        target: specula_gpu::TargetId,
+        roi: [u32; 4],
+        sparse: Option<Vec<[u32; 2]>>,
+        copy_color: bool,
+        provenances: Vec<crate::sight_probe::DrawProvenance>,
+        width: u32,
+        height: u32,
+    },
+}
+
+impl StepFlight {
+    pub(crate) fn is_view_slot(&self, slot: &std::rc::Rc<StepTile>) -> bool {
+        matches!(self, StepFlight::View(s, _) if std::ptr::eq(s.as_ptr(), std::rc::Rc::as_ptr(slot)))
+    }
+
+    pub(crate) fn is_ids_depth_slot(&self, slot: &std::rc::Rc<IdsDepthTile>) -> bool {
+        matches!(self, StepFlight::IdsDepth { slot: s, .. } if std::ptr::eq(s.as_ptr(), std::rc::Rc::as_ptr(slot)))
+    }
+}
 
 /// Passes the capture flight and the asset studio give way to each other's render on the GPU
 /// before taking their turn.
@@ -687,13 +726,29 @@ impl Engine {
             let _c = f.pending.trace.enter();
             self.land_flight(f, settled.map(|_| ()));
         }
-        // A step job's view too (it shares the targets and the ID buffers).
-        if let Some((slot, v)) = self.captures.step_flight.take() {
-            let landed = self.gpu.settle_offscreen(true).map_err(|e| gpu_failure("render", &e, self.windowed)).and_then(|_| self.render_view_land(*v));
-            // Into its job's slot; a job that ended (timed out, its session closed) dropped its
-            // slot, and its tile goes now.
-            if let Some(slot) = slot.upgrade() {
-                *slot.borrow_mut() = Some(landed);
+        // A step job's view or IDs+depth render too (it shares the targets and the ID buffers).
+        if let Some(sf) = self.captures.step_flight.take() {
+            let settled = self.gpu.settle_offscreen(true).map_err(|e| gpu_failure("render", &e, self.windowed));
+            match sf {
+                StepFlight::View(slot, v) => {
+                    let landed = settled.and_then(|_| self.render_view_land(*v));
+                    // Into its job's slot; a job that ended (timed out, its session closed) dropped its
+                    // slot, and its tile goes now.
+                    if let Some(slot) = slot.upgrade() {
+                        *slot.borrow_mut() = Some(landed);
+                    }
+                }
+                StepFlight::IdsDepth { slot, target, roi, sparse, copy_color, provenances, width, height } => {
+                    let landed = settled.and_then(|_| {
+                        let (ids, depth, color) = self.gpu
+                            .land_ids_depth(target, roi, sparse.as_deref(), copy_color)
+                            .map_err(|e| gpu_failure("land_ids_depth", &e, self.windowed))?;
+                        Ok(IdsDepthRendered { ids, depth, color, provenances, width, height })
+                    });
+                    if let Some(slot) = slot.upgrade() {
+                        *slot.borrow_mut() = Some(landed);
+                    }
+                }
             }
         }
     }

@@ -1873,7 +1873,9 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         if !materials.iter().any(|(n, _): &(String, MaterialPreset)| n == &p.material) {
             // A textured part's key is `preset+texture`.
             let preset = p.material.split('+').next().unwrap_or(&p.material);
-            let mat = if preset == "__specula_eyes" {
+            let mat = if let Some(custom) = params.style.materials.get(preset) {
+                custom.clone()
+            } else if preset == "__specula_eyes" {
                 MaterialPreset {
                     kind: crate::style::MaterialKind::Standard,
                     color: [1.0, 1.0, 1.0, 1.0],
@@ -1914,6 +1916,17 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
                     metallic: 0.0,
                     emissive: 0.0,
                     specular: 0.25,
+                    opacity: 1.0,
+                }
+            } else if preset == "__specula_nails" {
+                // Natural translucent-sheen keratin fingernails and toenails (`TAG_NAIL`).
+                MaterialPreset {
+                    kind: crate::style::MaterialKind::Standard,
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    roughness: 0.30,
+                    metallic: 0.0,
+                    emissive: 0.0,
+                    specular: 0.38,
                     opacity: 1.0,
                 }
             } else if preset == "__specula_creature_extras" {
@@ -3401,26 +3414,32 @@ fn fill_uv_tangents(m: &mut MeshData) {
     }
 }
 
-/// Partitions a post-LOD closed `Shape` strictly by explicit `TAG_ORAL` (set by `homo::caput`),
-/// returning `(outer_shape, oral_shape)` while preserving shared boundary vertex positions verbatim
-/// so `MeshData::open_edge_count() == 0` across every LOD and dark skin tones are never misclassified.
-fn partition_by_oral_tag(shape: &Shape) -> Option<(Shape, Shape)> {
-    if !shape.tags.contains(&crate::shape::TAG_ORAL) {
+/// Partitions a post-LOD closed `Shape` strictly by explicit `TAG_ORAL` and `TAG_NAIL`,
+/// returning `(outer_shape, oral_shape, nail_shape)` while preserving shared boundary vertex
+/// positions verbatim so `MeshData::open_edge_count() == 0` across every LOD and dark skin tones
+/// or finger/toe skin texels are never misclassified.
+fn partition_by_surface_tags(shape: &Shape) -> Option<(Shape, Option<Shape>, Option<Shape>)> {
+    let has_oral = shape.tags.contains(&crate::shape::TAG_ORAL);
+    let has_nail = shape.tags.contains(&crate::shape::TAG_NAIL);
+    if !has_oral && !has_nail {
         return None;
     }
     let has_zones = shape.zones.len() == shape.tris.len();
     let mut oral_tris = Vec::new();
+    let mut nail_tris = Vec::new();
     let mut outer_tris = Vec::new();
     for (ti, &t) in shape.tris.iter().enumerate() {
         let tag = shape.tags.get(ti).copied().unwrap_or(crate::shape::TAG_FACE);
         let zone = if has_zones { shape.zones[ti] } else { crate::shape::ZONE_NONE };
         if tag == crate::shape::TAG_ORAL {
             oral_tris.push((t, tag, zone));
+        } else if tag == crate::shape::TAG_NAIL {
+            nail_tris.push((t, tag, zone));
         } else {
             outer_tris.push((t, tag, zone));
         }
     }
-    if oral_tris.is_empty() || outer_tris.is_empty() {
+    if outer_tris.is_empty() || (oral_tris.is_empty() && nail_tris.is_empty()) {
         return None;
     }
     let build_sub = |tris: &[([u32; 3], u8, u16)]| -> Shape {
@@ -3453,14 +3472,21 @@ fn partition_by_oral_tag(shape: &Shape) -> Option<(Shape, Shape)> {
         }
         Shape { positions, colors, tris: out_t, tags: out_tags, bevel_tint: shape.bevel_tint, owners: Vec::new(), zones: out_zones }
     };
-    Some((build_sub(&outer_tris), build_sub(&oral_tris)))
+    Some((
+        build_sub(&outer_tris),
+        (!oral_tris.is_empty()).then(|| build_sub(&oral_tris)),
+        (!nail_tris.is_empty()).then(|| build_sub(&nail_tris)),
+    ))
 }
 
 /// Partitions a post-LOD `build_teeth` [`Shape`] into `(enamel_shape, gingiva_tongue_shape)` by
-/// vertex-color chromaticity while preserving shared cervical boundary vertex positions verbatim
-/// (`open_edge_count() == 0` across every LOD).
+/// explicit triangle tag (`TAG_FACE` enamel vs `TAG_ORAL` gingiva/tongue) when present, falling
+/// back to vertex-color chromaticity for legacy untagged arches while preserving shared cervical
+/// boundary vertex positions verbatim (`open_edge_count() == 0` across every LOD).
 fn partition_teeth_enamel_vs_gingiva(shape: &Shape) -> Option<(Shape, Shape)> {
     let has_zones = shape.zones.len() == shape.tris.len();
+    let has_explicit_tags =
+        shape.tags.contains(&crate::shape::TAG_FACE) && shape.tags.contains(&crate::shape::TAG_ORAL);
     let is_enamel_vert = |vi: usize| -> bool {
         let c = shape.colors.get(vi).copied().unwrap_or([0.0; 4]);
         c[0] >= 0.18 && c[1] >= 0.14 && c[0] <= c[1] * 1.38
@@ -3470,10 +3496,15 @@ fn partition_teeth_enamel_vs_gingiva(shape: &Shape) -> Option<(Shape, Shape)> {
     for (ti, &t) in shape.tris.iter().enumerate() {
         let tag = shape.tags.get(ti).copied().unwrap_or(crate::shape::TAG_ORAL);
         let zone = if has_zones { shape.zones[ti] } else { crate::shape::ZONE_NONE };
-        let en_votes = usize::from(is_enamel_vert(t[0] as usize))
-            + usize::from(is_enamel_vert(t[1] as usize))
-            + usize::from(is_enamel_vert(t[2] as usize));
-        if en_votes >= 2 {
+        let is_enamel = if has_explicit_tags {
+            tag == crate::shape::TAG_FACE
+        } else {
+            let en_votes = usize::from(is_enamel_vert(t[0] as usize))
+                + usize::from(is_enamel_vert(t[1] as usize))
+                + usize::from(is_enamel_vert(t[2] as usize));
+            en_votes >= 2
+        };
+        if is_enamel {
             enamel_tris.push((t, tag, zone));
         } else {
             gum_tris.push((t, tag, zone));
@@ -3636,21 +3667,23 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
             .as_deref()
             .filter(|v| v.len() == shape.tris.len())
             .map(Vec::as_slice);
-        let split_loops = |loops: Option<&[Option<String>]>| -> (Vec<Option<String>>, Vec<Option<String>>) {
+        type LoopList = Vec<Option<String>>;
+        let split_loops = |loops: Option<&[Option<String>]>| -> (LoopList, LoopList, LoopList) {
             match loops {
                 Some(ls) => {
                     let mut outer = Vec::new();
                     let mut oral = Vec::new();
+                    let mut nail = Vec::new();
                     for (ti, l) in ls.iter().enumerate() {
-                        if shape.tags.get(ti).copied().unwrap_or(crate::shape::TAG_FACE) == crate::shape::TAG_ORAL {
-                            oral.push(l.clone());
-                        } else {
-                            outer.push(l.clone());
+                        match shape.tags.get(ti).copied().unwrap_or(crate::shape::TAG_FACE) {
+                            crate::shape::TAG_ORAL => oral.push(l.clone()),
+                            crate::shape::TAG_NAIL => nail.push(l.clone()),
+                            _ => outer.push(l.clone()),
                         }
                     }
-                    (outer, oral)
+                    (outer, oral, nail)
                 }
-                None => (Vec::new(), Vec::new()),
+                None => (Vec::new(), Vec::new(), Vec::new()),
             }
         };
         let attach_loops = |m: &mut MeshData, loops: Vec<Option<String>>| {
@@ -3667,21 +3700,33 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
                 full_uvs = transfer_tri_uvs_to_lod(&info.shape, tuvs, shape);
                 &full_uvs
             };
-            if let Some((outer_s, oral_s)) = partition_by_oral_tag(shape) {
+            if let Some((outer_s, oral_opt, nail_opt)) = partition_by_surface_tags(shape) {
                 let outer_uvs: Vec<[[f32; 2]; 3]> = shape
                     .tris
                     .iter()
                     .enumerate()
-                    .filter(|(ti, _)| shape.tags.get(*ti).copied().unwrap_or(crate::shape::TAG_FACE) != crate::shape::TAG_ORAL)
+                    .filter(|(ti, _)| {
+                        !matches!(
+                            shape.tags.get(*ti).copied().unwrap_or(crate::shape::TAG_FACE),
+                            crate::shape::TAG_ORAL | crate::shape::TAG_NAIL
+                        )
+                    })
                     .map(|(ti, _)| active_uvs[ti])
                     .collect();
-                let (outer_loops, oral_loops) = split_loops(part_loops);
+                let (outer_loops, oral_loops, nail_loops) = split_loops(part_loops);
                 let (mut m_outer, outer_zones) = outer_s.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, &outer_uvs, info.weld);
-                let (mut m_oral, oral_zones) = oral_s.finalize_welded_with_zones(info.smooth_angle, "__specula_oral", None, info.weld);
                 attach_loops(&mut m_outer, outer_loops);
-                attach_loops(&mut m_oral, oral_loops);
                 sub_entries.push((m_outer, outer_zones, true));
-                sub_entries.push((m_oral, oral_zones, false));
+                if let Some(oral_s) = oral_opt {
+                    let (mut m_oral, oral_zones) = oral_s.finalize_welded_with_zones(info.smooth_angle, "__specula_oral", None, info.weld);
+                    attach_loops(&mut m_oral, oral_loops);
+                    sub_entries.push((m_oral, oral_zones, false));
+                }
+                if let Some(nail_s) = nail_opt {
+                    let (mut m_nail, nail_zones) = nail_s.finalize_welded_with_zones(info.smooth_angle, "__specula_nails", None, info.weld);
+                    attach_loops(&mut m_nail, nail_loops);
+                    sub_entries.push((m_nail, nail_zones, false));
+                }
             } else {
                 let (mut m, tri_zones) = shape.finalize_with_tri_uvs_and_zones(info.smooth_angle, &info.material, active_uvs, info.weld);
                 if let Some(ls) = part_loops {
@@ -3690,14 +3735,21 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
                 sub_entries.push((m, tri_zones, true));
             }
         } else if info.uv_scale.is_some() {
-            if let Some((outer_s, oral_s)) = partition_by_oral_tag(shape) {
-                let (outer_loops, oral_loops) = split_loops(part_loops);
+            if let Some((outer_s, oral_opt, nail_opt)) = partition_by_surface_tags(shape) {
+                let (outer_loops, oral_loops, nail_loops) = split_loops(part_loops);
                 let (mut m_outer, outer_zones) = outer_s.finalize_welded_with_zones(info.smooth_angle, &info.material, info.uv_scale, info.weld);
-                let (mut m_oral, oral_zones) = oral_s.finalize_welded_with_zones(info.smooth_angle, "__specula_oral", None, info.weld);
                 attach_loops(&mut m_outer, outer_loops);
-                attach_loops(&mut m_oral, oral_loops);
                 sub_entries.push((m_outer, outer_zones, true));
-                sub_entries.push((m_oral, oral_zones, false));
+                if let Some(oral_s) = oral_opt {
+                    let (mut m_oral, oral_zones) = oral_s.finalize_welded_with_zones(info.smooth_angle, "__specula_oral", None, info.weld);
+                    attach_loops(&mut m_oral, oral_loops);
+                    sub_entries.push((m_oral, oral_zones, false));
+                }
+                if let Some(nail_s) = nail_opt {
+                    let (mut m_nail, nail_zones) = nail_s.finalize_welded_with_zones(info.smooth_angle, "__specula_nails", None, info.weld);
+                    attach_loops(&mut m_nail, nail_loops);
+                    sub_entries.push((m_nail, nail_zones, false));
+                }
             }
         }
         if sub_entries.is_empty() && info.material == "__specula_teeth_arch" {
@@ -3712,11 +3764,28 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
             }
         }
         if sub_entries.is_empty() {
-            let (mut m, tri_zones) = shape.finalize_welded_with_zones(info.smooth_angle, &info.material, info.uv_scale, info.weld);
-            if let Some(ls) = part_loops {
-                attach_loops(&mut m, ls.to_vec());
+            if let Some((outer_s, oral_opt, nail_opt)) = partition_by_surface_tags(shape) {
+                let (outer_loops, oral_loops, nail_loops) = split_loops(part_loops);
+                let (mut m_outer, outer_zones) = outer_s.finalize_welded_with_zones(info.smooth_angle, &info.material, info.uv_scale, info.weld);
+                attach_loops(&mut m_outer, outer_loops);
+                sub_entries.push((m_outer, outer_zones, true));
+                if let Some(oral_s) = oral_opt {
+                    let (mut m_oral, oral_zones) = oral_s.finalize_welded_with_zones(info.smooth_angle, "__specula_oral", None, info.weld);
+                    attach_loops(&mut m_oral, oral_loops);
+                    sub_entries.push((m_oral, oral_zones, false));
+                }
+                if let Some(nail_s) = nail_opt {
+                    let (mut m_nail, nail_zones) = nail_s.finalize_welded_with_zones(info.smooth_angle, "__specula_nails", None, info.weld);
+                    attach_loops(&mut m_nail, nail_loops);
+                    sub_entries.push((m_nail, nail_zones, false));
+                }
+            } else {
+                let (mut m, tri_zones) = shape.finalize_welded_with_zones(info.smooth_angle, &info.material, info.uv_scale, info.weld);
+                if let Some(ls) = part_loops {
+                    attach_loops(&mut m, ls.to_vec());
+                }
+                sub_entries.push((m, tri_zones, true));
             }
-            sub_entries.push((m, tri_zones, true));
         }
         let mut part_verts = 0usize;
         for (mut m, tri_zones, allow_attrs) in sub_entries {

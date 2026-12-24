@@ -206,7 +206,11 @@ fn part_only_mesh(mesh: &MeshData, part_material: Option<&str>) -> MeshData {
             return false;
         }
         let base = pm.split('+').next().unwrap_or(pm);
-        base == mat || base == "__specula_eyes" || base == "__specula_oral" || base == "__specula_creature_extras"
+        base == mat
+            || base == "__specula_eyes"
+            || base == "__specula_oral"
+            || base == "__specula_nails"
+            || base == "__specula_creature_extras"
     };
     let mut kept_indices = Vec::new();
     for p in &mesh.parts {

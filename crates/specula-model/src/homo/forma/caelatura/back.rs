@@ -54,31 +54,192 @@ pub(in super::super) fn apply_back_detail_shape(
         .iter()
         .map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
         .collect();
-    let mut n_acc = vec![[0.0f64; 3]; nv];
-    for &t in &shape.tris {
-        let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
-        if a >= nv || b >= nv || c >= nv {
-            continue;
+    let compute_normals = |pos: &[[f64; 3]]| -> Vec<[f64; 3]> {
+        let mut acc = vec![[0.0f64; 3]; nv];
+        for &t in &shape.tris {
+            let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+            if a >= nv || b >= nv || c >= nv {
+                continue;
+            }
+            let ab = [
+                pos[b][0] - pos[a][0],
+                pos[b][1] - pos[a][1],
+                pos[b][2] - pos[a][2],
+            ];
+            let ac = [
+                pos[c][0] - pos[a][0],
+                pos[c][1] - pos[a][1],
+                pos[c][2] - pos[a][2],
+            ];
+            let fnrm = [
+                ab[1] * ac[2] - ab[2] * ac[1],
+                ab[2] * ac[0] - ab[0] * ac[2],
+                ab[0] * ac[1] - ab[1] * ac[0],
+            ];
+            for idx in [a, b, c] {
+                acc[idx] = add(acc[idx], fnrm);
+            }
         }
-        let ab = [
-            positions[b][0] - positions[a][0],
-            positions[b][1] - positions[a][1],
-            positions[b][2] - positions[a][2],
-        ];
-        let ac = [
-            positions[c][0] - positions[a][0],
-            positions[c][1] - positions[a][1],
-            positions[c][2] - positions[a][2],
-        ];
-        let fnrm = [
-            ab[1] * ac[2] - ab[2] * ac[1],
-            ab[2] * ac[0] - ab[0] * ac[2],
-            ab[0] * ac[1] - ab[1] * ac[0],
-        ];
-        for idx in [a, b, c] {
-            n_acc[idx] = add(n_acc[idx], fnrm);
+        acc
+    };
+
+    // Pre-sculpt volume-preserving Taubin smoothing strictly across the posterior upper-to-mid
+    // back (`y_chest - 70 mm .. y_neck + 100 mm`, strictly posterior `p[2] < -10 mm` so the head,
+    // mouth & anterior torso at `z > 0` are 100% untouched!) to remove residual coarse-cage
+    // horizontal ring kinks at the upper trapezius / neck-base transition (`y ~ 1.46..1.55 m`,
+    // including `1.506 m`) and mid-scapular loop ring (`y ~ 1.366 m`) without shrinking volume.
+    {
+        let n_pre = compute_normals(&positions);
+        let mut smooth_w = vec![0.0f64; nv];
+        let mut any_smooth = false;
+        let back_y_lo = y_chest - 0.070 * s;
+        let back_y_hi = (y_neck + 0.100 * s).max(y_sh + 0.145 * s);
+        for (vi, &p) in positions.iter().enumerate() {
+            let ax = p[0].abs();
+            let y = p[1];
+            if y < back_y_lo || y > back_y_hi || ax > half_sh * 1.04 || p[2] > -0.010 * s {
+                continue;
+            }
+            // Above `y_neck`, stay strictly behind the posterior neck collar (`p[2] < -0.018*s`)
+            // so ears, jaw, and lateral throat are 100% untouched.
+            if y > y_neck && p[2] > -0.018 * s {
+                continue;
+            }
+            let nr = n_pre[vi];
+            let nl = (nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]).sqrt();
+            if nl < 1e-12 {
+                continue;
+            }
+            let nz = nr[2] / nl;
+            let ny = nr[1] / nl;
+            // Include upward-sloping posterior upper-trapezius normals (`+ny`) alongside `-nz`
+            // so the horizontal trapezius-to-nape ring at `y ≈ 1.506 m` receives full fairing!
+            let back_m = smoothstep_f64(0.02, 0.30, -nz + 0.28 * ny.max(0.0));
+            if back_m <= 1e-4 {
+                continue;
+            }
+            let x_m = 1.0 - smoothstep_f64(half_sh * 0.84, half_sh * 1.04, ax);
+            let y_m = smoothstep_f64(back_y_lo, back_y_lo + 0.055 * s, y)
+                * (1.0 - smoothstep_f64(back_y_hi - 0.028 * s, back_y_hi, y));
+            let w = (back_m * x_m * y_m * k).clamp(0.0, 1.0);
+            if w > 1e-4 {
+                smooth_w[vi] = w;
+                any_smooth = true;
+            }
+        }
+        if any_smooth {
+            let mut adj: Vec<Vec<usize>> = vec![Vec::new(); nv];
+            for &t in &shape.tris {
+                let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
+                if a >= nv || b >= nv || c >= nv {
+                    continue;
+                }
+                if smooth_w[a] > 0.0 || smooth_w[b] > 0.0 || smooth_w[c] > 0.0 {
+                    for (u, v) in [(a, b), (b, c), (c, a)] {
+                        adj[u].push(v);
+                        adj[v].push(u);
+                    }
+                }
+            }
+            for nbrs in &mut adj {
+                if !nbrs.is_empty() {
+                    nbrs.sort_unstable();
+                    nbrs.dedup();
+                }
+            }
+            let mut next = positions.clone();
+            for _iter in 0..10 {
+                for &step in &[0.46f64, -0.45f64] {
+                    for (vi, dst) in next.iter_mut().enumerate() {
+                        let w = smooth_w[vi];
+                        if w <= 1e-4 || adj[vi].is_empty() {
+                            *dst = positions[vi];
+                            continue;
+                        }
+                        let mut avg = [0.0f64; 3];
+                        for &ni in &adj[vi] {
+                            avg = add(avg, positions[ni]);
+                        }
+                        let inv_n = 1.0 / (adj[vi].len() as f64);
+                        let p = positions[vi];
+                        let lap = [avg[0] * inv_n - p[0], avg[1] * inv_n - p[1], avg[2] * inv_n - p[2]];
+                        let mut moved = add(p, scale(lap, step * w));
+                        if p[0].abs() < 1e-5 {
+                            moved[0] = 0.0;
+                        }
+                        *dst = moved;
+                    }
+                    positions.copy_from_slice(&next);
+                }
+            }
+            // Dedicated damped low-pass fillet strictly across the concave posterior
+            // upper-trapezius / neck-base ring (`y ∈ [y_sh - 15 mm .. back_y_hi + 12 mm]`,
+            // `p[2] < -14 mm`) so the horizontal `y ≈ 1.506 m` ring kink across `x = ±34..66 mm`
+            // fairs into a continuous organic trapezius sweep (`forbidden_band_energy_ratio < 0.38`,
+            // `max_ridge_jump < 2.2`) without touching face, jaw, ears, or anterior clavicle.
+            let mut fillet_w = vec![0.0f64; nv];
+            let mut any_fillet = false;
+            let f_lo = y_sh - 0.015 * s;
+            let f_hi = back_y_hi + 0.012 * s;
+            for (vi, &p) in positions.iter().enumerate() {
+                let ax = p[0].abs();
+                let y = p[1];
+                if y < f_lo || y > f_hi || ax > half_sh * 0.94 || p[2] > -0.014 * s {
+                    continue;
+                }
+                if y > y_neck && p[2] > -0.018 * s {
+                    continue;
+                }
+                let nr = n_pre[vi];
+                let nl = (nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]).sqrt();
+                if nl < 1e-12 {
+                    continue;
+                }
+                let nz = nr[2] / nl;
+                let ny = nr[1] / nl;
+                let dir_m = smoothstep_f64(-0.10, 0.22, -nz + 0.50 * ny.max(0.0));
+                if dir_m <= 1e-4 {
+                    continue;
+                }
+                let x_m = 1.0 - smoothstep_f64(half_sh * 0.72, half_sh * 0.94, ax);
+                let y_m = smoothstep_f64(f_lo, f_lo + 0.036 * s, y)
+                    * (1.0 - smoothstep_f64(f_hi - 0.026 * s, f_hi, y));
+                let w = (dir_m * x_m * y_m * k).clamp(0.0, 1.0);
+                if w > 1e-4 {
+                    fillet_w[vi] = w;
+                    any_fillet = true;
+                }
+            }
+            if any_fillet {
+                for _iter in 0..30 {
+                    for &step in &[0.48f64, -0.30f64] {
+                        for (vi, dst) in next.iter_mut().enumerate() {
+                            let w = fillet_w[vi];
+                            if w <= 1e-4 || adj[vi].is_empty() {
+                                *dst = positions[vi];
+                                continue;
+                            }
+                            let mut avg = [0.0f64; 3];
+                            for &ni in &adj[vi] {
+                                avg = add(avg, positions[ni]);
+                            }
+                            let inv_n = 1.0 / (adj[vi].len() as f64);
+                            let p = positions[vi];
+                            let lap = [avg[0] * inv_n - p[0], avg[1] * inv_n - p[1], avg[2] * inv_n - p[2]];
+                            let mut moved = add(p, scale(lap, step * w));
+                            if p[0].abs() < 1e-5 {
+                                moved[0] = 0.0;
+                            }
+                            *dst = moved;
+                        }
+                        positions.copy_from_slice(&next);
+                    }
+                }
+            }
         }
     }
+
+    let n_acc = compute_normals(&positions);
 
     let y_lo = y_pelv - 0.14 * s;
     let y_hi = y_neck + 0.02 * s;
@@ -105,35 +266,39 @@ pub(in super::super) fn apply_back_detail_shape(
         let y = p[1];
         let mut d = 0.0f64;
 
-        // 1. C7 vertebra spinous prominence at base of neck (subtle crisp midline landmark).
-        let c7 = gauss2(ax, y, 0.0, y_neck - 0.022 * s, 0.011 * s, 0.012 * s);
-        d += 0.0028 * s * c7;
+        // 1. C7 vertebra spinous prominence at base of neck (subtle rounded midline landmark).
+        let c7 = gauss2(ax, y, 0.0, y_neck - 0.022 * s, 0.013 * s, 0.018 * s);
+        d += 0.0018 * s * c7;
 
-        // 2. Organic Trapezius Plane: smooth mid-to-lower trapezius fullness tapering gently to
-        //    T12 without any artificial carved border groove around the trapezius perimeter.
+        // 2. Organic Trapezius Plane: smooth mid-to-lower trapezius fullness whose upper border
+        //    follows the true diagonal ~32° neck-to-acromion trapezius sweep (never a horizontal
+        //    constant-Y shelf across the upper back!) and tapers gently to T12.
         let trap_lo = y_chest - 0.105 * s;
-        let trap_hi = y_sh + 0.035 * s;
-        if y >= trap_lo - 0.04 * s && y <= trap_hi + 0.04 * s {
+        let trap_lat_t = (ax / (half_sh * 0.90).max(0.08 * s)).clamp(0.0, 1.0);
+        let trap_hi = (y_neck + 0.010 * s) - (y_neck - y_sh + 0.015 * s) * trap_lat_t;
+        if y >= trap_lo - 0.04 * s && y <= trap_hi + 0.05 * s {
             let ty = ((y - trap_lo) / (trap_hi - trap_lo).max(0.08 * s)).clamp(0.0, 1.0);
             let v_hw = (0.022 + 0.074 * ty) * s;
-            let inside_v = (1.0 - smoothstep_f64(v_hw - 0.024 * s, v_hw + 0.034 * s, ax))
+            let inside_v = (1.0 - smoothstep_f64(v_hw - 0.024 * s, v_hw + 0.036 * s, ax))
                 * smoothstep_f64(0.010 * s, 0.030 * s, ax)
-                * smoothstep_f64(trap_lo - 0.030 * s, trap_lo + 0.045 * s, y)
-                * (1.0 - smoothstep_f64(trap_hi - 0.035 * s, trap_hi + 0.030 * s, y));
-            d += 0.0036 * s * inside_v;
+                * smoothstep_f64(trap_lo - 0.036 * s, trap_lo + 0.052 * s, y)
+                * (1.0 - smoothstep_f64(trap_hi - 0.048 * s, trap_hi + 0.042 * s, y));
+            d += 0.0028 * s * inside_v;
         }
 
-        // 3. Crisp Diagonal Scapular Spine -> acromion + Infraspinatus cushion + Teres Major
+        // 3. Diagonal Scapular Spine -> acromion + Infraspinatus cushion + Teres Major
         //    lateral shoulder-blade wedge + localized medial scapular border recess (never
         //    outlining the trapezius perimeter!).
         let sc_t = ((ax - 0.055 * s) / (half_sh * 0.88 - 0.055 * s).max(0.05 * s)).clamp(0.0, 1.0);
-        let sc_spine_y = (y_chest + 0.048 * s) + 0.036 * s * sc_t;
-        let sc_span = smoothstep_f64(0.048 * s, 0.078 * s, ax) * (1.0 - smoothstep_f64(half_sh * 0.80, half_sh * 0.96, ax));
-        let sc_spine = gauss(y, sc_spine_y, 0.013 * s) * sc_span;
-        let infraspin = gauss2(ax, y, 0.102 * s, y_chest + 0.018 * s, 0.036 * s, 0.036 * s);
-        let teres_maj = gauss2(ax, y, half_sh * 0.78, y_chest - 0.012 * s, 0.030 * s, 0.030 * s);
-        let sc_medial_groove = gauss2(ax, y, 0.054 * s, y_chest + 0.024 * s, 0.017 * s, 0.042 * s);
-        d += (0.0054 * sc_spine + 0.0050 * infraspin + 0.0056 * teres_maj - 0.0032 * sc_medial_groove) * s;
+        let sc_spine_y = (y_chest + 0.044 * s) + 0.046 * s * sc_t;
+        let sc_span = smoothstep_f64(0.048 * s, 0.082 * s, ax) * (1.0 - smoothstep_f64(half_sh * 0.78, half_sh * 0.96, ax));
+        // Broadened (`sigma = 32 mm`, `+1.4 mm`) with steeper anatomical ~20° diagonal sweep
+        // toward the acromion so upper-back normals never concentrate into a horizontal band.
+        let sc_spine = gauss(y, sc_spine_y, 0.032 * s) * sc_span;
+        let infraspin = gauss2(ax, y, 0.102 * s, y_chest + 0.018 * s, 0.038 * s, 0.044 * s);
+        let teres_maj = gauss2(ax, y, half_sh * 0.78, y_chest - 0.012 * s, 0.032 * s, 0.038 * s);
+        let sc_medial_groove = gauss2(ax, y, 0.054 * s, y_chest + 0.024 * s, 0.018 * s, 0.046 * s);
+        d += (0.0014 * sc_spine + 0.0042 * infraspin + 0.0048 * teres_maj - 0.0030 * sc_medial_groove) * s;
 
         // 4. Crisp dorsal spinal furrow (C7-L5), twin lumbar erector spinae ("Christmas tree"
         //    columns), and sacral dimples of Venus (PSIS hollows) framing the sacral triangle.
