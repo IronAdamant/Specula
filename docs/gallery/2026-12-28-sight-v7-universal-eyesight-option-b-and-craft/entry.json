@@ -1,0 +1,104 @@
+{
+  "date": "2026-12-28",
+  "time": "11:12",
+  "date_source": "",
+  "approximate": false,
+  "milestone": "M6",
+  "commit": "5c78e9b9",
+  "subject": "assets",
+  "topic": "3D asset",
+  "title": "Sight v7 Universal Fairness/Optical Eyesight, Option B Architecture & Class-A Human Craft (7,054-Test Gate Pass)",
+  "note": "Sight v7 universal fairness/optical eyesight (S7-1..S7-6: zebra/isophote kink, 6-angle grazing lit-shelf, mesh dihedral & 3D silhouette fairness, SO(3)-invariant eyelid/orbit spec, 5-digit hand proportions, optical teeth/gingiva/commissure-spike/catchlight/hairline-veil), Option B modular architecture (opt_sweep.rs, fairness_cage.rs, pilus_wrap.rs, all <=500 code LOC), and unlocked Class-A human craft overhaul (hero ears 13.36 deg zebra, TORSO_ROWS=15 smooth back 0.00 deg & chest/nipples 6.99 deg, 9-view sealed wink 0 px leak / 0 normal flips across 4 archetypes, 5-digit hands & 8-sided hero toes, 20 discrete 3D teeth on pink gums, hair_frag.spesh backlit UB guard, Windows AppContainer mutex). Verified on RTX 4090: 13-sheet --release showcase (22/22 Sight v7 sub-audits, 0 validation errors), 4/4 universal proof, 4x 6/6 chaos (0 flakes), 60/60 shaders, Win+Linux clippy clean, and full examen gate PASS (7,054 passed, 0 failed).",
+  "source": "crates/specula/tests/ancient_spearman_showcase.rs",
+  "adapter": "discrete",
+  "images": [
+    {
+      "file": "01-ancient-spearman-full-action.jpg",
+      "caption": "Full action & spear grip: smooth TORSO_ROWS=15 back/chest with 3D nipples, 5-digit hands, hero 8-sided toes, grounded feet (RTX 4090)",
+      "original": "ancient_spearman_full_action.png",
+      "width": 640,
+      "height": 514,
+      "bytes": 41731
+    },
+    {
+      "file": "02-ancient-spearman-clay-sheet.jpg",
+      "caption": "Neutral grey clay form sheet: hero ear curvature, smooth back/traps, fairness-caged hands, grounded feet and spear grip",
+      "original": "ancient_spearman_clay_sheet.png",
+      "width": 640,
+      "height": 500,
+      "bytes": 40929
+    },
+    {
+      "file": "03-ancient-spearman-expressions.jpg",
+      "caption": "79-shape FACS expressions with 20 discrete 3D tooth crowns, pink gingival ridges, 0 commissure spikes and pilus-wrapped beard",
+      "original": "ancient_spearman_expressions.png",
+      "width": 640,
+      "height": 447,
+      "bytes": 44364
+    },
+    {
+      "file": "04-ancient-spearman-asymmetry-visemes.jpg",
+      "caption": "Split L/R asymmetry & speech visemes: sealed 9-view wink (0 px leak, 0 normal flips), unilateral sneer/smirk, AA and OO",
+      "original": "ancient_spearman_asymmetry_visemes.png",
+      "width": 640,
+      "height": 447,
+      "bytes": 43833
+    },
+    {
+      "file": "05-ancient-spearman-macro-quad.jpg",
+      "caption": "4x Macro Close-Up Audit (4/4 PASS): eye/catchlight (15.46 deg zebra), 20 3D teeth/pink gums, soft hairline/glabella, smoothed dorsal hand tendons",
+      "original": "ancient_spearman_macro_quad.png",
+      "width": 640,
+      "height": 654,
+      "bytes": 45087
+    },
+    {
+      "file": "06-ancient-spearman-hair-beard-seeds.jpg",
+      "caption": "4-seed sculpted warrior-crop hair & beard individuality: per-seed crown whorl divergence and curved U-profile ribbons",
+      "original": "ancient_spearman_hair_beard_seeds.png",
+      "width": 640,
+      "height": 353,
+      "bytes": 34228
+    },
+    {
+      "file": "07-ancient-spearman-aov-sheet.jpg",
+      "caption": "PBR AOV sheet: albedo, world normals, roughness, cavity AO, diffuse+SSS and wet-cornea specular",
+      "original": "ancient_spearman_aov_sheet.png",
+      "width": 640,
+      "height": 419,
+      "bytes": 30507
+    },
+    {
+      "file": "08-ancient-spearman-shout-ab.jpg",
+      "caption": "Shout A/B comparison: Var A (35.04 mm, 26 px gingiva) vs Var B (41.04 mm, 40 px gingiva), 0.00 mm clip, 0 commissure spikes",
+      "original": "ancient_spearman_shout_ab.png",
+      "width": 640,
+      "height": 668,
+      "bytes": 61603
+    },
+    {
+      "file": "09-ancient-spearman-lighting-sweep.jpg",
+      "caption": "Sight v7 multi-angle grazing lighting sweep & lit-shelf audit confirming 0.00 deg back/neck shelf contrast across all sun angles",
+      "original": "ancient_spearman_lighting_sweep.png",
+      "width": 640,
+      "height": 213,
+      "bytes": 13444
+    },
+    {
+      "file": "10-ancient-spearman-spec-blueprint.jpg",
+      "caption": "Sight v7 spec-check blueprint overlay verifying SO(3)-invariant eyelid/orbit arc, thickness, and aperture tolerances",
+      "original": "ancient_spearman_spec_blueprint.png",
+      "width": 640,
+      "height": 226,
+      "bytes": 27260
+    },
+    {
+      "file": "11-ancient-spearman-zebra-curvature.jpg",
+      "caption": "Sight v7 Zebra/isophote curvature sheet: Back 0.00 deg, Chest 6.99 deg, Hero Ear 13.36 deg max kink",
+      "original": "ancient_spearman_zebra_curvature.png",
+      "width": 640,
+      "height": 742,
+      "bytes": 88112
+    }
+  ]
+}
