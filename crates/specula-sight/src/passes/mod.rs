@@ -23,18 +23,24 @@ pub mod diagnostic_anthro;
 pub mod diagnostic_board;
 pub mod diagnostic_caliper;
 pub mod diagnostic_slice;
+pub mod dihedral_fairness;
 pub mod distance_strip;
 pub mod elastic_audit;
 pub mod envelope_audit;
 pub mod feature_audit;
 pub mod frequency_audit;
 pub mod hand_audit;
+pub mod hand_proportions;
+pub mod lit_shelf;
 pub mod lod_diff;
 pub mod loop_buckling;
 #[cfg(test)]
 mod loop_buckling_tests;
 pub mod loop_overlay;
 pub mod macro_audit;
+pub mod mouth_optical_v7;
+#[cfg(test)]
+mod mouth_optical_v7_tests;
 pub mod optical_audit;
 pub mod photometric_audit;
 pub mod pose_strain;
@@ -52,6 +58,9 @@ pub mod snapshot_diff;
 mod snapshot_diff_tests;
 pub mod socket_sweep;
 pub mod spec_check;
+pub mod spec_check_arc;
+#[cfg(test)]
+mod spec_check_arc_tests;
 #[cfg(test)]
 mod spec_check_tests;
 pub mod surface_continuity;
@@ -67,3 +76,4 @@ pub mod translucent_fringe;
 #[cfg(test)]
 mod translucent_fringe_tests;
 pub mod xray_clearance;
+pub mod zebra_isophote;

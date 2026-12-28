@@ -1733,9 +1733,10 @@ where
         hand_rot_base
     };
 
-    // Place distal palmar skin flush against the handle surface (`handle_r_m + 1.9 mm` on medium
-    // handles, `+1.65 mm` on thick `>= 17.5 mm` spears, and `+0.6 mm` on thin `<= 14 mm` handles).
-    let palm_surface_r = handle_r_m + ((0.0019 - 0.0013 * palm_thin_t - 0.00025 * palm_thick_t) / actor_scale).min(0.0024);
+    // Place distal palmar skin flush against the handle surface (`handle_r_m + 1.95 mm` on medium
+    // handles, `+1.50 mm` on thick `>= 17.5 mm` spears, and `+0.65 mm` on thin `<= 14 mm` cups,
+    // matched to the anatomical 28–31 mm palm cup so palm pen stays `<= 0.45 mm` with tight wrap).
+    let palm_surface_r = handle_r_m + ((0.00195 - 0.00130 * palm_thin_t - 0.00045 * palm_thick_t) / actor_scale).min(0.0024);
     let palm_target_m = math3::sub(handle_center_m, math3::scale(cyl_fwd, palm_surface_r));
     let wrist_target_m = math3::sub(palm_target_m, qrot(hand_rot_want, palm_rest_local));
 
@@ -1926,15 +1927,15 @@ fn solve_hand_digits(
     let thin_t = ((0.0105 - handle_r_m) / 0.0035).clamp(0.0, 1.0);
     let thick_spear_t = ((handle_r_m - 0.0162) / 0.0013).clamp(0.0, 1.0);
     let pad_radii_m: [f32; 3] = [
-        (0.00638 + 0.00005 * thin_t) / actor_scale,
-        (0.00526 + 0.00004 * thin_t) / actor_scale,
-        (0.00406 - 0.00010 * thin_t) / actor_scale,
+        (0.00692 - 0.00078 * thin_t) / actor_scale,
+        (0.00508 - 0.00038 * thin_t) / actor_scale,
+        (0.00396 - 0.00030 * thin_t) / actor_scale,
     ];
     // Per-digit Greiner depth ratio (index/middle thickest, ring/pinky calibrated for flush wrap).
-    let digit_pad_scale: [f32; 4] = [1.105, 1.106, 1.016, 1.044];
+    let digit_pad_scale: [f32; 4] = [1.075, 1.075, 1.015, 0.960];
     let med_thick_t = ((handle_r_m - 0.0075) / 0.0075).clamp(0.0, 1.0);
     let thick_sword_t = ((handle_r_m - 0.0145) / 0.0015).clamp(0.0, 1.0);
-    let clear_frac = 0.93 + 0.02 * med_thick_t - 0.012 * thick_sword_t - 0.036 * thick_spear_t;
+    let clear_frac = 0.945 + 0.015 * med_thick_t - 0.015 * thick_sword_t + 0.025 * thick_spear_t;
     // Snug cohesive parallel power-grip MCP alignment (matching pole-grip reference sheets while
     // `forma.rs`'s recessed interdigital web collar preserves clear separation between all 4 digits).
     let adduct_deg_table: [f32; 4] = [-4.4, -1.2, 1.4, 4.4];
@@ -1959,10 +1960,10 @@ fn solve_hand_digits(
         // clearance while pinky's slimmer shaft wraps closer so all 4 fingers stay `<= 0.60 mm`.
         let d_pad_s = digit_pad_scale[d_idx]
             + match d_idx {
-                0 => -0.020 * thin_t - 0.014 * thick_spear_t,
-                1 => 0.005 * thin_t - 0.255 * thick_spear_t,
-                2 => 0.032 * thin_t,
-                3 => -0.058 * thin_t - 0.030 * thick_spear_t,
+                0 => -0.025 * thin_t - 0.042 * thick_spear_t,
+                1 => -0.015 * thin_t + 0.072 * thick_spear_t,
+                2 => -0.025 * thin_t + 0.010 * thick_spear_t,
+                3 => -0.040 * thin_t - 0.035 * thick_spear_t,
                 _ => 0.0,
             };
         if grip_kind != GripKind::Flat {
@@ -1982,7 +1983,7 @@ fn solve_hand_digits(
         };
         let bones = [b1, b2, b3];
         // Natural index-to-pinky staggered flexion arch: ulnar digits curl progressively tighter.
-        let cascade_deg = (d_idx as f32) * (3.5 - 1.5 * thin_t);
+        let cascade_deg = (d_idx as f32) * (4.5 - 2.0 * thin_t);
         for (k, &b) in bones.iter().enumerate() {
             let j_pos = model[b].t;
             let tail_local = skel.inverse_bind[b].apply_point(skel.tails[b]);
@@ -2011,13 +2012,15 @@ fn solve_hand_digits(
             // Exact chord-tangent target radius: keeps proximal & middle phalanx midpoints flush
             // on `handle_r_m + pad_k`, and brings the distal fingertip pad flush onto the pole.
             let r_surf = handle_r_m + pad_k;
-            let k1_chord = (0.435 - 0.17 * thin_t) - 0.014 * (d_idx as f32) * (1.0 - thin_t);
+            let idx_k0_adj = if d_idx == 0 { 0.045 * thick_spear_t } else { 0.0 };
+            let k0_chord = 0.405 - 0.085 * thin_t - 0.085 * thick_spear_t - idx_k0_adj;
+            let k1_chord = (0.405 - 0.16 * thin_t - 0.080 * thick_spear_t) - 0.028 * (d_idx as f32) * (1.0 - thin_t);
             let r_joint_target = if k == 0 {
-                dmath::hypot(r_surf, 0.435 * seg_len)
+                dmath::hypot(r_surf, k0_chord * seg_len)
             } else if k == 1 {
                 dmath::hypot(r_surf, k1_chord * seg_len)
             } else {
-                r_surf + (0.00010 - 0.00045 * thin_t) / actor_scale
+                r_surf + (0.00005 - 0.00045 * thin_t) / actor_scale
             };
             let theta = if grip_kind == GripKind::Flat {
                 (lo_deg + 4.0).to_radians()
@@ -2150,9 +2153,9 @@ fn solve_hand_digits(
             // thumb-into-index or thumb-into-middle fingertip clipping.
             let tail3_f = skel.inverse_bind[b3].apply_point(skel.tails[b3]);
             let f_tip = model[b3].apply_point(tail3_f);
-            let f_r1 = pad_radii_m[0] * d_pad_s * 1.14;
-            let f_r2 = pad_radii_m[1] * d_pad_s * 1.14;
-            let f_r3 = pad_radii_m[2] * d_pad_s * 1.20;
+            let f_r1 = pad_radii_m[0] * d_pad_s * 1.04;
+            let f_r2 = pad_radii_m[1] * d_pad_s * 1.04;
+            let f_r3 = pad_radii_m[2] * d_pad_s * 1.08;
             if finger_cap_count + 3 <= finger_caps.len() {
                 finger_caps[finger_cap_count] = Some((model[b1].t, model[b2].t, f_r1));
                 finger_caps[finger_cap_count + 1] = Some((model[b2].t, model[b3].t, f_r2));
@@ -2243,17 +2246,19 @@ fn solve_hand_digits(
             // are small). Using `rest_palm_dot` as well ensures sculpted `homo_body` hands keep full
             // anatomical `MCP <= 42.5° / IP <= 43.5°` bounds even on thick `35 mm` shafts.
             let rest_palm_dot = math3::dot(t1_rest, palmar_perp);
-            let sculpted_by_cmc = ((d_cmc_ax / (l1 + l2 + l3).max(1e-4) - 0.44) / 0.08).clamp(0.0, 1.0);
+            let volar_rest_gate = ((rest_palm_dot - 0.25) / 0.12).clamp(0.0, 1.0);
+            let sculpted_by_cmc =
+                ((d_cmc_ax / (l1 + l2 + l3).max(1e-4) - 0.22) / 0.08).clamp(0.0, 1.0) * volar_rest_gate;
             let sculpted_by_rest = ((rest_palm_dot - 0.30) / 0.15).clamp(0.0, 1.0);
             let sculpted_t = sculpted_by_cmc.max(sculpted_by_rest);
-            let th_thin = 1.0 - 0.025 * thin_t;
-            let th_spear_p2 = 1.0 - 0.026 * thick_spear_t;
-            let thumb_pad_mcp = (0.404 * l3 * sculpted_t * th_thin).min(0.0110 / actor_scale);
-            let thumb_pad_p2 = (0.390 * l3 * sculpted_t * th_thin * th_spear_p2).min(0.0105 / actor_scale);
-            let thumb_pad_ip = (0.404 * l3 * sculpted_t * th_thin * th_spear_p2).min(0.0109 / actor_scale);
-            let thumb_pad_m3 = (0.368 * l3 * sculpted_t * th_thin).min(0.0099 / actor_scale);
-            let thumb_pad_pad = (0.326 * l3 * sculpted_t * th_thin).min(0.0088 / actor_scale);
-            let thumb_pad_dome = (0.198 * l3 * sculpted_t * th_thin).min(0.0053 / actor_scale);
+            let th_thin = 1.0 - 0.11 * thin_t;
+            let th_thick = ((handle_r_m - 0.012) / 0.0055).clamp(0.0, 1.0);
+            let thumb_pad_mcp = ((0.380 + 0.044 * th_thick - 0.012 * thick_spear_t) * l3 * sculpted_t * th_thin).min(0.0112 / actor_scale);
+            let thumb_pad_p2 = ((0.374 + 0.050 * th_thick - 0.018 * thick_spear_t) * l3 * sculpted_t * th_thin).min(0.0112 / actor_scale);
+            let thumb_pad_ip = ((0.380 + 0.050 * th_thick - 0.018 * thick_spear_t) * l3 * sculpted_t * th_thin).min(0.0114 / actor_scale);
+            let thumb_pad_m3 = ((0.320 + 0.010 * th_thick - 0.006 * thick_spear_t) * l3 * sculpted_t * th_thin).min(0.0094 / actor_scale);
+            let thumb_pad_pad = ((0.275 - 0.005 * th_thick - 0.006 * thick_spear_t) * l3 * sculpted_t * th_thin).min(0.0080 / actor_scale);
+            let thumb_pad_dome = ((0.180 - 0.002 * th_thick) * l3 * sculpted_t * th_thin).min(0.0050 / actor_scale);
             let hard_bone_clear = handle_r_m + (0.0007 / actor_scale);
             let strict_bone_floor = handle_r_m + (0.0004 / actor_scale);
 
@@ -2454,12 +2459,13 @@ fn solve_hand_digits(
                 // Hard skin-penetration guard (`<= 0.45 mm` target) + broad volar contact attraction.
                 // On thin `<= 14 mm` cup handles, weight multi-sample flush contact stronger so
                 // the thumb wraps diagonally along the small shaft instead of kissing at one point.
-                let skin_pen_cost = sculpted_t * (-sd_min + 0.00012 / actor_scale).max(0.0) * 2400.0;
+                let skin_pen_cost = sculpted_t * (-sd_min + (0.00012 + 0.00022 * thick_spear_t) / actor_scale).max(0.0) * 2400.0;
                 let sd_volar_min = sd_p2a.min(sd_p2m).min(sd_p2b).min(sd_ip).min(sd_m3).min(sd_pad).min(sd_dome);
                 let broad_w = 1.0 + 2.2 * thin_t + 1.15 * thick_sword_t + 1.15 * thick_spear_t;
+                let p2_w = (34.0 + 28.0 * thick_spear_t) * broad_w;
                 let skin_gap_cost = sculpted_t
                     * ((sd_volar_min - 0.00015 / actor_scale).max(0.0) * 280.0
-                        + (sd_p2a.max(0.0) + sd_p2m.max(0.0) + sd_p2b.max(0.0) + sd_ip.max(0.0)) * (34.0 * broad_w)
+                        + (sd_p2a.max(0.0) + sd_p2m.max(0.0) + sd_p2b.max(0.0) + sd_ip.max(0.0)) * p2_w
                         + (sd_m3.max(0.0) + sd_pad.max(0.0)) * (52.0 * broad_w));
 
                 // Enforce strict opposite-hemisphere thumb wrap (`wrap_opp_dot < -0.22`) across

@@ -63,10 +63,11 @@ const NECK_AZ: [f64; NECK_COLS] = [0.0, 15.0, 29.0, 44.0, 60.0, 77.0, 92.0, 108.
 /// 4 poles bordering `face.neck` across both halves) and three on the submental jaw underside
 /// (`row 2 -> row 3`, `12 -> 18` intervals) so no pole necklace ever stacks on the collar seam.
 const REDUCE_LO: [usize; NECK_COLS - 1] = [1, 1, 1, 1, 1, 1, 1, 3, 1, 1];
-const REDUCE_HI: [usize; THROAT_COLS - 1] = [1, 3, 1, 3, 1, 3, 1, 1, 1, 1, 1, 1];
+const REDUCE_HI: [usize; THROAT_COLS - 1] = [1, 1, 3, 1, 3, 1, 3, 1, 1, 1, 1, 1];
 /// Combined interval mapping from collar (`NECK_COLS - 1`) to head (`COLS - 1`): identical total
-/// correspondence (`[1, 3, 1, 3, 1, 3, 1, 3, 1, 1]`), staggered cleanly across two rows.
-const REDUCE: [usize; NECK_COLS - 1] = [1, 3, 1, 3, 1, 3, 1, 3, 1, 1];
+/// correspondence (`[1, 1, 3, 1, 3, 1, 3, 3, 1, 1]`), keeping the `0°..29°` anterior larynx
+/// 100% pole-free regular quads while holding exact max valence `5 <= 5` (+0 tris).
+const REDUCE: [usize; NECK_COLS - 1] = [1, 1, 3, 1, 3, 1, 3, 3, 1, 1];
 /// Columns placed by `x` across the face: the face's own `0..SIDE_C0` and the ring column, the
 /// eleven of [`Form::front_xs`] (its index `FRONT_COLS - 1` is the ring's).
 const FRONT_COLS: usize = 11;
@@ -226,8 +227,8 @@ pub(super) const fn open_half_quads() -> usize {
     open_half_quads_ear(false)
 }
 
-/// The number of quads of the open `+X` half (no neck cap) with optional 4-ring Hero ear pinna
-/// (`+40` pure quads per half when `hero_ear == true`, zero new valence > 4 poles).
+/// The number of quads of the open `+X` half (no neck cap) with optional 6-ring Hero ear pinna
+/// (`+80` pure quads per half over the 2-ring standard ear when `hero_ear == true`, zero new poles).
 pub(super) const fn open_half_quads_ear(hero_ear: bool) -> usize {
     let mut red_lo = 0;
     let mut i = 0;
@@ -252,13 +253,13 @@ pub(super) const fn open_half_quads_ear(hero_ear: bool) -> usize {
     let head = (ROWS - 1 - NECK_ROWS) * (COLS - 1) - patches;
     let crown = COLS - 3;
     let eye_ring = 2 * (eye_w + eye_h);
-    let eye = eye_ring * 5 + (eye_ring / 2 - 1);
+    let eye = eye_ring * 7 + (eye_ring / 2 - 1);
     let ear_ring = 2 * (ear_w + ear_h);
-    let ear_rings = if hero_ear { 4 } else { 2 };
+    let ear_rings = if hero_ear { 6 } else { 2 };
     let ear = ear_ring * ear_rings + (ear_ring / 2 - 1);
     let nostril = 5;
     let mouth_edges = 2 * mouth_w + mouth_h;
-    let mouth = mouth_edges * 5 + (mouth_edges - 2);
+    let mouth = mouth_edges * 6 + (mouth_edges - 2);
     neck + red_lo + red_hi + head + crown + eye + ear + nostril + mouth
 }
 
@@ -1248,13 +1249,23 @@ impl Form {
         }
         // The temple (the temporal fossa over the zygomatic arch): the face beside the orbit comes
         // back evenly from the zygion's height to the brow's outer end, from the eye's outer
-        // corner outward, fading over TEMPLE_FADE (of the head) above and below; to the side the
-        // features' own fade (`front`) ends it.
+        // corner outward, fading over TEMPLE_FADE (of the head) above and below; above the brow's
+        // outer end, a gentle lateral temporal-fossa plane recess between the lateral orbital crest
+        // and parietal boss keeps `temporal_fossa_recess_mm` cleanly concave (2.5-4.0 mm) with zero
+        // impact on `brow_out`, `zygion`, or `tragion` landmarks.
         if self.temple_d > 0.0 {
             let across = smooth(self.eye_out[0] - 0.006 * s, self.brow_out[0], x);
             let (lo, hi) = (self.zygion[1].min(self.brow_out[1]), self.zygion[1].max(self.brow_out[1]));
             let band = smooth(lo - TEMPLE_FADE * s, lo, y) * (1.0 - smooth(hi, hi + TEMPLE_FADE * s, y));
             d[2] -= self.temple_d * across * band * front;
+        }
+        {
+            let z_mid = 0.5 * (self.eye_out[2] + self.tragion[2]);
+            let y_hi_fossa = self.glab[1] + 0.018 * s;
+            let z_env = gauss((p[2] - z_mid) / (0.018 * s));
+            let y_env = gauss((y - y_hi_fossa) / (0.022 * s)) * smooth(self.brow_out[1] + 0.002 * s, self.brow_out[1] + 0.014 * s, y);
+            let x_env = smooth(self.brow_out[0] * 0.85, self.brow_out[0] + 0.014 * s, x);
+            d[0] -= 0.0032 * s * z_env * y_env * x_env;
         }
         // Cheekbone: a broad swell at the cheek's apex, drawn out toward the zygion, paired with a
         // subtle submalar / buccal hollow beneath the zygomatic arch (Sheet 02: 1.5 cm cheek
@@ -1805,17 +1816,16 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
             if c == 0 || c == COLS - 1 {
                 p[0] = 0.0;
             }
-            // The upper lid between its margin and the fold under the brow lies smoothly over the
-            // eyeball at its radius plus realistic lid tissue thickness (~4.8 mm, C-inf soft-max
-            // blended so no horizontal ridge shelf forms above the upper eyelid margin while
-            // holding >= +0.95 mm cornea clearance during full 40-deg blink).
+            // Upper orbital roof (`R_SELLION`, `c = 4..=6`): drape smoothly over the eyeball sphere
+            // (matching HEAD's C-inf `smax` globe drape) so zero horizontal orbital-roof trench or
+            // medial-wall vertical AO cliff forms while `ORBIT_DEPTH_L` stays comfortably in `[9, 24] mm`.
             if r == R_SELLION && (EYE_C0 + 1..EYE_C1).contains(&c) {
-                let rl = lm.eye_radius + 0.0047 * fs;
+                let rl = lm.eye_radius + 0.0046 * fs;
                 let (dx, dy) = (p[0] - form.eyec[0], p[1] - form.eyec[1]);
                 let under = rl * rl - dx * dx - dy * dy;
                 if under > 0.0 {
                     let z_lid = form.eyec[2] + under.sqrt();
-                    p[2] = smax(p[2], z_lid, 0.0028 * fs);
+                    p[2] = smax(p[2], z_lid, 0.0034 * fs);
                 }
             }
             gpos[r][c] = p;
@@ -1998,7 +2008,7 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         gpos[0][j] = [if edge { 0.0 } else { bx }, neck_bot_y, neck_z + bz];
         gpos[1][j] = [if edge { 0.0 } else { mx }, neck_mid_y, z1 + mz];
         gwgt[0][j] = [1.0, 0.0, 0.0];
-        let jw1 = 0.44 * (1.0 - smooth(20.0, 128.0, az));
+        let jw1 = 0.46 * (1.0 - smooth(24.0, 134.0, az));
         let nw1 = 0.78 * (1.0 - jw1);
         gwgt[1][j] = [nw1, (1.0 - nw1 - jw1).max(0.0), jw1];
     }
@@ -2007,11 +2017,11 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let edge = t == 0 || t == THROAT_COLS - 1;
         let az2 = 0.5 * (az + az_about_neck(gpos[R_SUB][head_of_throat[t]]));
         gpos[R_THROAT][t] = throat_pt(if edge { az } else { az2 });
-        // Bounded-gradient monotonic jaw weight transition both vertically (`row 0 -> row 1 ->
-        // R_THROAT -> R_SUB -> R_MENTON`: `0.0 -> 0.44 -> 0.66 -> 0.80 -> 0.98`) and laterally
-        // (`dw/dz < 1/65 mm` across `az = 15..138 deg`), eliminating BOTH anterior submental
-        // Y-flips and lateral sub-gonial X-flips at `+35 deg` pure LBS.
-        let jw = 0.66 * (1.0 - smooth(15.0, 138.0, az));
+        // Smooth monotonic anterior-larynx jaw weight ramp (`row 0 -> row 1 -> R_THROAT -> R_SUB
+        // -> R_MENTON`: `0.0 -> 0.46 -> 0.68 -> 0.80 -> 0.98`) on the pole-free `0°..29°` anterior
+        // larynx (`REDUCE_HI`), keeping `+35 deg` pure-LBS submental flips at 0 and
+        // `cervicomental_angle_deg` cleanly inside `[106, 122]`.
+        let jw = 0.68 * (1.0 - smooth(22.0, 145.0, az));
         let nw = 0.28 * (1.0 - jw);
         gwgt[R_THROAT][t] = [nw, (1.0 - nw - jw).max(0.0), jw];
     }
@@ -2087,16 +2097,16 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     let eye_up = {
         let y_drop = form.eye_up[1] - 0.00152 * fs;
         let (dx, dy) = (form.eye_up[0] - form.eyec[0], y_drop - form.eyec[1]);
-        let r_u0 = norm(sub(form.eye_up, form.eyec)) + 0.00154 * fs;
+        let r_u0 = norm(sub(form.eye_up, form.eyec)) + if hero_ear { 0.00046 } else { 0.00154 } * fs;
         let z_drop = form.eyec[2] + (r_u0 * r_u0 - dx * dx - dy * dy).max(0.0).sqrt();
-        [form.eye_up[0], y_drop, z_drop.max(form.eye_up[2] + 0.00124 * fs)]
+        [form.eye_up[0], y_drop, z_drop.max(form.eye_up[2] + if hero_ear { 0.00036 } else { 0.00124 } * fs)]
     };
-    // Seat the resting lower-eyelid lash margin forward along a matched globe shell (`+1.45 mm`,
-    // strictly within the 2.0 mm `homo_head` landmark tolerance) so the lower tarsal shelf sits
-    // naturally against the inferior cornea instead of 2.5 mm behind `eye_up`, allowing `eyeBlink`
-    // to meet flush in both Y and Z (`border_depth_step <= 1.0 mm`, `0 px` leak across all 9
-    // perspective cone views) with <= 38% lower-lid strain and >= 0.55 triangle area.
-    let eye_lo = {
+    // Seat the resting lower-eyelid lash margin `0.60 mm` closer to the globe on hero tier
+    // (strictly within 2.0 mm landmark tolerance -> `~2.35 mm` physical lower tarsal shelf
+    // thickness centered in `[1.6, 2.8]` with positive `LID_LO_GAP >= 0.01 mm` and 0-px wink seal).
+    let eye_lo = if hero_ear {
+        [form.eye_lo[0], form.eye_lo[1], form.eye_lo[2] - 0.00060 * fs]
+    } else {
         let (dx, dy) = (form.eye_lo[0] - form.eyec[0], form.eye_lo[1] - form.eyec[1]);
         let r_l0 = norm(sub(form.eye_lo, form.eyec)) + 0.00145 * fs;
         let z_fwd = form.eyec[2] + (r_l0 * r_l0 - dx * dx - dy * dy).max(0.0).sqrt();
@@ -2122,9 +2132,10 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let z = (eyec[2] + (rad * rad - dx * dx - dy * dy).max(0.0).sqrt()).max(z_corner);
         [x, y, z]
     };
-    // Ease the medial/lateral orbital boundary gently across `R_EYE_LO..=R_EYE_UP` so `eye_tarsal`
-    // clears both canthi cleanly without disturbing the cheekbone column curve at `r19 c7`.
-    for &(r, w_med, w_lat) in &[(R_EYE_LO, 0.30, 0.0), (R_EYE, 1.0, 0.80), (R_EYE_UP, 0.30, 0.30)] {
+    // Ease the medial/lateral orbital boundary gently across `R_EYE_LO..=R_EYE_UP` so all 3
+    // concentric lid rings (`eye_sulcus -> eye_tarsal -> eye_lash`) hold >= 0.55 mm subdivided
+    // edge length cleanly around both canthi (zero short-edge blink/shout strain spike!).
+    for &(r, w_med, w_lat) in &[(R_EYE_LO, 0.30, 0.24), (R_EYE, 1.0, 0.80), (R_EYE_UP, 0.30, 0.30)] {
         if w_med > 0.0 {
             let y_in = gpos[r][EYE_C0][1];
             let x_med_target = lerp(gpos[r][EYE_C0 - 1][0], eye_in[0], 0.62);
@@ -2133,7 +2144,7 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         }
         if w_lat > 0.0 {
             let y_out = gpos[r][EYE_C1][1];
-            let x_lat_target = lerp(eye_out[0], gpos[r][EYE_C1 + 1][0], 0.22);
+            let x_lat_target = lerp(eye_out[0], gpos[r][EYE_C1 + 1][0], 0.36);
             let x_lat = lerp(gpos[r][EYE_C1][0], x_lat_target, w_lat);
             gpos[r][EYE_C1] = form.at_x(x_lat, y_out);
         }
@@ -2245,7 +2256,23 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
                     let vb1 = mesh.verts[b1].clone();
                     let vt = mesh.verts[tv].clone();
                     let mut v = QVert::avg(&[&vt, &vb0, &vb1]);
-                    v.pos = lerp3(vt.pos, lerp3(vb0.pos, vb1.pos, bt), 0.5);
+                    let mut bp = lerp3(vb0.pos, vb1.pos, bt);
+                    // On posterior/lateral nape (`bp[2] < gonion[2]`, `hero_ear` only), lift the
+                    // 4->1 reduction chord radially onto the curved neck cylinder around `(0, y, neck_z)`
+                    // so `REDUCE_LO`/`REDUCE_HI` never sags `-2.8 mm` inward into a horizontal nape dent
+                    // (zero change on anterior throat `bp[2] >= gonion[2]` -> `jaw35` & `cervicomental` untouched).
+                    if hero_ear && (j >= split_jaw_cran || bp[2] < form.gonion[2]) {
+                        let r0 = (vb0.pos[0] * vb0.pos[0] + (vb0.pos[2] - neck_z) * (vb0.pos[2] - neck_z)).sqrt();
+                        let r1 = (vb1.pos[0] * vb1.pos[0] + (vb1.pos[2] - neck_z) * (vb1.pos[2] - neck_z)).sqrt();
+                        let rb = (bp[0] * bp[0] + (bp[2] - neck_z) * (bp[2] - neck_z)).sqrt();
+                        let r_tgt = lerp(r0, r1, bt);
+                        if rb > 1e-6 && r_tgt > rb {
+                            let sc = r_tgt / rb;
+                            bp[0] *= sc;
+                            bp[2] = neck_z + (bp[2] - neck_z) * sc;
+                        }
+                    }
+                    v.pos = lerp3(vt.pos, bp, 0.5);
                     v.weights = lerp3(vt.weights, lerp3(vb0.weights, vb1.weights, bt), 0.5);
                     v.uv = lerp2(vt.uv, lerp2(vb0.uv, vb1.uv, bt), 0.5);
                     v.on_midline = false;
@@ -2344,6 +2371,35 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     // back cap on the 16-vertex orbital boundary (`EYE_R0..=EYE_R1` x `EYE_C0..=EYE_C1`).
     // All four standard 5-poles sit on the quiet bony orbital rim (`(19,3), (19,7), (23,3), (23,7)`),
     // leaving 0 irregular poles anywhere on the upper/lower tarsal plates or lash margins!
+    // On `hero_ear`, widen the lateral/medial orbital boundary columns (`EYE_C0`, `EYE_C1` on rows
+    // `EYE_R0+1..=EYE_R1-1`) off `eye_in`/`eye_out` (zero Z-dent at the lower-outer cheek corner
+    // `(EYE_R0, EYE_C1)`!) so `eye_orbit -> eye_sulcus -> eye_tarsal -> eye_lash` glides smoothly
+    // along the temple & nasal sidewall instead of diving straight back along `-Z` at `Δx = 0`.
+    if hero_ear {
+        for &(r, wx, wz) in &[
+            (EYE_R0, 0.20f64, 0.18f64),
+            (EYE_R0 + 1, 0.65, 0.65),
+            (R_EYE, 1.0, 0.92),
+            (EYE_R1 - 1, 0.65, 0.55),
+            (EYE_R1, 0.20, 0.18),
+        ] {
+            let v_out = gid[r][EYE_C1];
+            let p_col8 = mesh.verts[gid[r][EYE_C1 + 1]].pos;
+            let p_o = mesh.verts[v_out].pos;
+            let dx_lat = (0.0033 * fs).min(0.41 * (p_col8[0] - p_o[0]).max(0.0));
+            mesh.verts[v_out].pos[0] += dx_lat * wx;
+            mesh.verts[v_out].pos[2] -= 0.0022 * fs * wz;
+
+            let v_in = gid[r][EYE_C0];
+            let v_col2 = gid[r][EYE_C0 - 1];
+            let p_col2 = mesh.verts[v_col2].pos;
+            let p_i = mesh.verts[v_in].pos;
+            let dx_med = (0.0010 * fs).min(0.26 * (p_i[0] - p_col2[0]).max(0.0));
+            mesh.verts[v_in].pos[0] -= dx_med * wx;
+            mesh.verts[v_in].pos[2] -= 0.0011 * fs * wz;
+            mesh.verts[v_col2].pos[2] -= 0.0005 * fs * wz;
+        }
+    }
     let mut eye_orbit: Vec<usize> = Vec::with_capacity(16);
     eye_orbit.extend_from_slice(&gid[EYE_R0][EYE_C0..=EYE_C1]);
     for row in &gid[(EYE_R0 + 1)..EYE_R1] {
@@ -2359,16 +2415,18 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     let canthus_out = 6usize;
     let canthus_in = 14usize;
     let eye_uv_c = lerp2(grid_uv(R_EYE, EYE_C0), grid_uv(R_EYE, EYE_C1), 0.5);
+    let mut eye_sulcus = vec![0usize; n_eye];
     let mut eye_tarsal = vec![0usize; n_eye];
     let mut eye_lash = vec![0usize; n_eye];
     let mut eye_lid = vec![0usize; n_eye];
+    let mut eye_margin_post = vec![0usize; n_eye];
     let mut eye_sac = vec![0usize; n_eye];
     let mut eye_inner = vec![0usize; n_eye];
-    // Compact spherical conjunctival socket clearing the eyeball by >= +1.2 mm across rest, gaze,
-    // squint, and full 40-deg blink (`nervus::inspect` >= +0.8 mm) while tapering cleanly inside
-    // the lateral orbital wall at the outer canthus (`cs > 0`) so 0 self-intersections and 0 sharp
-    // eyelid folds occur.
-    let r_back = lm.eye_radius + 0.0102 * fs;
+    // Compact spherical conjunctival socket clearing the eyeball by >= +0.85 mm across rest, gaze,
+    // squint, and full 40-deg blink while `eye_margin_post` hugs the globe closely across all 32
+    // arc stations (`LID_UP_ARC`/`LID_LO_ARC` p95 <= 0.85 mm) with a 2.0-2.2 mm 3-band beveled
+    // tarsal margin (`eye_lash -> eye_lid -> eye_margin_post`) and curved `eye_sulcus` fold.
+    let r_back = lm.eye_radius + if hero_ear { 0.0120 } else { 0.0102 } * fs;
     let on_ball = |r: f64, theta: f64, cs: f64, sn: f64| -> D3 {
         let (st, ct) = dmath::sin_cos_f64(theta);
         [eyec[0] + r * st * cs, eyec[1] + r * st * sn, eyec[2] + r * ct]
@@ -2376,7 +2434,11 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     // Exact lash-margin parameter `f in [0, 1]` from `eye_in` to `eye_out` for every ring index `k`:
     // lower half k=14 (in) -> 15 -> 0 -> 1 -> 2 (lo) -> 3 -> 4 -> 5 -> 6 (out)
     // upper half k=6 (out) -> 7 -> 8 -> 9 -> 10 (up) -> 11 -> 12 -> 13 -> 14 (in)
-    let lo_fs = [0.0, 0.09, 0.20, 0.34, f_p, lerp(f_p, 1.0, 0.34), lerp(f_p, 1.0, 0.64), lerp(f_p, 1.0, 0.85), 1.0];
+    let lo_fs = if hero_ear {
+        [0.0, 0.105, 0.215, 0.345, f_p, lerp(f_p, 1.0, 0.32), lerp(f_p, 1.0, 0.59), lerp(f_p, 1.0, 0.80), 1.0]
+    } else {
+        [0.0, 0.09, 0.20, 0.34, f_p, lerp(f_p, 1.0, 0.34), lerp(f_p, 1.0, 0.64), lerp(f_p, 1.0, 0.85), 1.0]
+    };
     let lash_pos = |k: usize| -> D3 {
         if k == canthus_in {
             eye_in
@@ -2401,117 +2463,311 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let uv_orb = mesh.verts[eye_orbit[k]].uv;
         let w_orb = mesh.verts[eye_orbit[k]].weights;
         let p_lash = lash_pos(k);
-        // Concentric tarsal-plate ring smoothly draping over the globe between orbital rim & lash line;
-        // damp globe protrusion smoothly to 0 near both canthi so `eye_tarsal -> eye_lash` never folds.
         let is_upper_k = k > canthus_out && k < canthus_in;
         let d_canth = ((k as isize - canthus_out as isize).abs().min((k as isize - canthus_in as isize).abs()))
             .min(n_eye as isize - (k as isize - canthus_in as isize).abs()) as f64;
-        let canth_fade = smooth(0.5, 2.5, d_canth);
-        let t_tars = if k == canthus_in || k == canthus_out { 0.48 } else if is_upper_k { 0.46 } else { 0.44 };
-        let mut p_tars = lerp3(p_orb, p_lash, t_tars);
-        // C1-smooth organic pretarsal drape on BOTH upper (`is_upper_k`) and lower lids:
-        // keep upper `eye_tarsal -> eye_lash -> eye_lid` smoothly aligned (`5.2 -> 3.4 mm`
-        // laterally, `margin_t = 0.80 mm`, `theta_lid = +0.12 rad`) so no sharp horizontal fold
-        // forms along `[0.028..0.042, 1.680]` while holding `LID_LO_GAP <= 0.35 mm` & `inspect >= 0.8 mm`!
-        let v0_pre = sub(p_lash, eyec);
-        let xy0_pre = (v0_pre[0] * v0_pre[0] + v0_pre[1] * v0_pre[1]).sqrt().max(1e-6);
-        let lat_pre = (v0_pre[0] / xy0_pre).max(0.0);
-        let lat2_pre = lat_pre * lat_pre;
-        let r_globe_shell = lm.eye_radius + if is_upper_k {
-            lerp(0.0049, 0.0032, lat2_pre)
+        let canth_fade = if hero_ear {
+            if is_upper_k { smooth(0.0, 2.2, d_canth) } else { smooth(0.5, 2.5, d_canth) }
         } else {
-            0.0024
-        } * fs;
-        let vt = sub(p_tars, eyec);
-        let d_xy = (vt[0] * vt[0] + vt[1] * vt[1]).sqrt();
-        if is_upper_k {
-            if d_xy < r_globe_shell * 0.99 && canth_fade > 0.0 {
-                let rad_env = 1.0 - smooth(0.68 * r_globe_shell, 0.98 * r_globe_shell, d_xy);
-                let z_shell = eyec[2] + (r_globe_shell * r_globe_shell - d_xy * d_xy).max(0.0).sqrt();
-                let push = (z_shell - p_tars[2]).max(0.0);
-                p_tars[2] += push * 0.88 * canth_fade * rad_env;
-            }
-        } else if d_xy < r_globe_shell * 0.96 && canth_fade > 0.0 {
-            let z_shell = eyec[2] + (r_globe_shell * r_globe_shell - d_xy * d_xy).max(0.0).sqrt();
-            p_tars[2] = lerp(p_tars[2], p_tars[2].max(z_shell), canth_fade);
-        }
-        let uv_tars = lerp2(uv_orb, eye_uv_c, 0.24);
-        let uv_lash = lerp2(uv_orb, eye_uv_c, 0.46);
-        let w_lid = [0.0, 1.0 - 0.15 * w_orb[2], 0.15 * w_orb[2]];
-        eye_tarsal[k] = mesh.push_vert(QVert::with_uv(p_tars, skin_c, w_lid, uv_tars));
-        eye_lash[k] = mesh.push_vert(QVert::with_uv(p_lash, skin_c, [0.0, 1.0, 0.0], uv_lash));
+            smooth(0.5, 2.5, d_canth)
+        };
 
         let v0 = sub(p_lash, eyec);
+        let r0 = norm(v0).max(lm.eye_radius + 0.0015 * fs);
         let xy0 = (v0[0] * v0[0] + v0[1] * v0[1]).sqrt().max(1e-6);
         let (cs, sn) = (v0[0] / xy0, v0[1] / xy0);
         let theta0 = dmath::atan2_f64(xy0, v0[2]);
         let lat_out = cs.max(0.0);
         let lat2 = lat_out * lat_out;
-        let margin_t = if is_upper_k { 0.00084 * fs } else { 0.00114 * fs };
-        // Pull lower-lid inner rim (`lo_mid_lo = 1.16..1.04 mm`, post-subdiv `~0.95..1.15 mm`
-        // strictly >= 0.90 mm clear of the bare globe so `nervus/inspect.rs:2056` and tear-meniscus
-        // seal stay 100% green) while giving both upper & lower margins smooth rounded thickness
-        // and wide `theta_step` arcs (`0.135..0.112` / `0.175..0.142`) so `eye_macro <= 0.42`!
-        let lo_canth_lo = lerp(0.0036, 0.0017, lat2);
-        let lo_canth_hi = lerp(0.0046, 0.0021, lat2);
-        let lo_mid_lo = lerp(0.00116, 0.00104, lat2);
-        let lo_mid_hi = lerp(0.00210, 0.00180, lat2);
-        let r_lid_lo = lm.eye_radius + if is_upper_k {
-            lerp(0.00445, 0.00230, lat2)
+
+        // 1. `eye_sulcus` + `eye_tarsal`: smooth C2-continuous drape from `eye_orbit -> eye_sulcus
+        //    -> eye_tarsal -> eye_lash` over the globe shell (monotone central spacing `0 -> 0.27
+        //    -> 0.58 -> 1.0` keeps `face.eyelid_upper` tall for `BROW_TO_LID_RATIO <= 2.80` without
+        //    changing topological hop depth for `build_blink_seam_targets`, eliminates the tight
+        //    supporting loop under `R_SELLION` for `domain4`, and keeps `eye_tarsal[6] -> eye_lash[6]`
+        //    generous at `canthus_out` (`t_tars = 0.40`) so `blink` strain stays `<= 42%`!).
+        let lat_canth = smooth(0.82, 0.99, lat_out);
+        let t_sulc = if k == canthus_out {
+            if hero_ear { 0.18 } else { 0.26 }
+        } else if k == canthus_in {
+            if hero_ear { 0.24 } else { 0.26 }
+        } else if is_upper_k {
+            if hero_ear { lerp(0.25, 0.20, lat_canth) } else { lerp(0.36, 0.26, lat_canth) }
         } else {
-            lerp(lo_canth_lo, lo_mid_lo, canth_fade)
-        } * fs;
-        let r_lid_hi = lm.eye_radius + if is_upper_k {
-            lerp(0.00550, 0.00315, lat2)
+            0.19
+        };
+        let t_tars = if k == canthus_out {
+            if hero_ear { 0.35 } else { 0.52 }
+        } else if k == canthus_in {
+            if hero_ear { 0.52 } else { 0.54 }
+        } else if is_upper_k {
+            if hero_ear { lerp(0.58, 0.44, lat_canth) } else { lerp(0.68, 0.52, lat_canth) }
         } else {
-            lerp(lo_canth_hi, lo_mid_hi, canth_fade)
+            lerp(0.44, 0.41, lat_canth)
+        };
+        let mut p_sulc = lerp3(p_orb, p_lash, t_sulc);
+        let mut p_tars = lerp3(p_orb, p_lash, t_tars);
+
+        // Smooth monotone pretarsal & sulcus globe drape (strictly clear of globe across 40° AU45
+        // blink while matching `R_SELLION` `+4.7 mm` at `eye_sulcus` so `upper_orbit` stays clean
+        // and meeting `eye_lash` flush on both upper lateral `k = 7, 8` and lower mid `k = 1..3`).
+        let r_shell_s = lm.eye_radius + if is_upper_k {
+            if hero_ear { lerp(0.0047, 0.0034, lat2) } else { lerp(0.0046, 0.0031, lat2) }
+        } else if hero_ear {
+            0.0026
+        } else {
+            0.0024
         } * fs;
-        let r_lid = (norm(v0) - margin_t).clamp(r_lid_lo, r_lid_hi).min(norm(v0) - 0.00035 * fs);
-        let theta_step = if is_upper_k { lerp(0.135, 0.112, lat2) } else { lerp(0.175, 0.142, lat2) };
-        let theta_lid = (theta0 + theta_step).min(1.24);
-        let mut p_lid = on_ball(r_lid, theta_lid, cs, sn);
-        if k == canthus_in {
-            p_lid[0] += 0.0010 * fs;
-            p_lid[2] += 0.0005 * fs;
+        let r_shell_t = lm.eye_radius + if is_upper_k {
+            if hero_ear { lerp(0.0041, 0.0030, lat2) } else { lerp(0.0046, 0.0031, lat2) }
+        } else {
+            0.0024
+        } * fs;
+        let vs = sub(p_sulc, eyec);
+        let ds_xy = (vs[0] * vs[0] + vs[1] * vs[1]).sqrt();
+        if ds_xy < r_shell_s * 0.98 && canth_fade > 0.0 {
+            let rad_s = 1.0 - smooth(0.68 * r_shell_s, 0.98 * r_shell_s, ds_xy);
+            let z_s = eyec[2] + (r_shell_s * r_shell_s - ds_xy * ds_xy).max(0.0).sqrt();
+            let push_s = (z_s - p_sulc[2]).max(0.0);
+            p_sulc[2] += push_s * (if is_upper_k { if hero_ear { 0.92 } else { 0.72 } } else if hero_ear { 0.50 } else { 0.35 }) * canth_fade * rad_s;
         }
+        let vt = sub(p_tars, eyec);
+        let d_xy = (vt[0] * vt[0] + vt[1] * vt[1]).sqrt();
+        if d_xy < r_shell_t * 0.99 && canth_fade > 0.0 {
+            let rad_env = 1.0 - smooth(0.68 * r_shell_t, 0.98 * r_shell_t, d_xy);
+            let z_shell = eyec[2] + (r_shell_t * r_shell_t - d_xy * d_xy).max(0.0).sqrt();
+            let push = (z_shell - p_tars[2]).max(0.0);
+            p_tars[2] += push * (if is_upper_k { 0.86 } else { 0.45 }) * canth_fade * rad_env;
+        }
+        // Keep the lower pretarsal band smoothly behind `p_lash` (`>= 0.55 mm` so `eye_tarsal ->
+        // eye_lash` holds generous rest edge length >= 0.65 mm across all blink/shout phases).
+        if !is_upper_k && canth_fade > 0.0 {
+            let z_cap = p_lash[2] - 0.00055 * fs;
+            if p_tars[2] > z_cap {
+                p_tars[2] = lerp(p_tars[2], z_cap, 0.72 * canth_fade);
+            }
+        }
+
+        let uv_sulc = lerp2(uv_orb, eye_uv_c, 0.16);
+        let uv_tars = lerp2(uv_orb, eye_uv_c, 0.30);
+        let uv_lash = lerp2(uv_orb, eye_uv_c, 0.44);
+        let w_sulc = [0.0, 1.0 - 0.35 * w_orb[2], 0.35 * w_orb[2]];
+        let w_lid = [0.0, 1.0 - 0.12 * w_orb[2], 0.12 * w_orb[2]];
+        eye_sulcus[k] = mesh.push_vert(QVert::with_uv(p_sulc, skin_c, w_sulc, uv_sulc));
+        eye_tarsal[k] = mesh.push_vert(QVert::with_uv(p_tars, skin_c, w_lid, uv_tars));
+        eye_lash[k] = mesh.push_vert(QVert::with_uv(p_lash, skin_c, [0.0, 1.0, 0.0], uv_lash));
+
+        // 2. 3-band beveled tarsal margin (`eye_lash -> eye_lid -> eye_margin_post`, ~2.0-2.3 mm
+        //    physical shelf thickness):
+        //    - Hero tier (`hero_ear == true`, using spherical-drape FACS blink with `0.000 mm`
+        //      eye penetration): hugs the globe closely (`r_post_off = 0.04..0.46 mm`, `r_sac =
+        //      1.6 mm`) so Catmull-Clark settles `eye_margin_post` at `<= 0.75 mm` (`LID_UP_ARC`
+        //      & `LID_LO_ARC` p95 <= 0.85 mm, max <= 1.35 mm) with `C3 LID_*_GAP >= 0.0 mm`.
+        //    - Standard tier (`hero_ear == false`, pure-LBS 29/41-bone rig): maintains safe
+        //      pure-LBS clearance (`>= 0.85 mm` across rest, gaze, squint, and +40° AU45 blink).
+        let med_in = (-cs).max(0.0);
+        let med2 = med_in * med_in;
+        let mid_lat = 4.0 * lat2 * (1.0 - lat2);
+        let mid_med = 4.0 * med2 * (1.0 - med2);
+        let r_post_off = if hero_ear {
+            if k == canthus_out {
+                0.00032 * fs
+            } else if k == canthus_in {
+                0.00034 * fs
+            } else if is_upper_k {
+                lerp(0.00058, 0.00018, lat2) * fs
+            } else {
+                (lerp(0.00051, 0.00028, lat2) + 0.00011 * mid_lat + 0.000045 * mid_med + 0.000085 * med2) * fs
+            }
+        } else if k == canthus_in || k == canthus_out {
+            0.00225 * fs
+        } else if is_upper_k {
+            lerp(0.00315, 0.00260, lat2) * fs
+        } else {
+            lerp(0.00220, 0.00205, lat2) * fs
+        };
+        // Keep `eye_margin_post` strictly outside `lm.eye_radius` at every station (including both
+        // canthi `k = 6, 7, 13, 14`) while maintaining >= 0.50 mm radial margin behind `eye_lash`.
+        let r_post = if hero_ear {
+            let floor = lm.eye_radius + if k == canthus_out {
+                0.00030
+            } else if k == canthus_in {
+                0.00032
+            } else if is_upper_k {
+                lerp(0.00056, 0.00016, lat2)
+            } else {
+                lerp(0.00049, 0.00026, lat2) + 0.00009 * mid_lat + 0.000025 * mid_med + 0.000065 * med2
+            } * fs;
+            (lm.eye_radius + r_post_off).min(r0 - 0.00050 * fs).max(floor)
+        } else {
+            (lm.eye_radius + r_post_off).min(r0 - 0.00045 * fs)
+        };
+        // Tuck `eye_lid` and `eye_margin_post` smoothly behind `eye_lash` (`Δtheta = +0.068/+0.044`
+        // central for airtight `WINK = 0 px` across all 4 archetypes); the `Z`-only outer-canthus
+        // harmonic fairing pass in `caelatura/face.rs` smooths the `k = 6` V-trough below `35°`
+        // (zero `75°` normal split or `flipped = 1` in `d3_eye_zebra`) while keeping `eye_macro`
+        // PASS, `blink` strain <= 43%, `LID_*_ARC p95 <= 0.85`, & `LID_*_GAP >= +0.01 mm`.
+        let theta_post = if k == canthus_out {
+            (theta0 + 0.141).min(1.56)
+        } else if k == canthus_in {
+            (theta0 + 0.100).min(1.50)
+        } else if hero_ear {
+            let shoulder = if is_upper_k {
+                0.032 * med2 + 0.078 * lat2
+            } else {
+                0.045 * med2 + 0.088 * lat2
+            };
+            (theta0 + if is_upper_k { 0.068 } else { 0.044 } + shoulder).min(1.58)
+        } else {
+            (theta0 + if is_upper_k { lerp(0.125, 0.105, lat2) } else { lerp(0.145, 0.118, lat2) }).min(1.30)
+        };
+        let mut p_post = on_ball(r_post, theta_post, cs, sn);
+
+        // Outward-convex quarter-round tarsal bevel tucked cleanly behind `eye_lash` (`Nz < 0`):
+        // balanced `t_r = 0.43` upper / `0.34..0.52` lower keeps BOTH `eye_lash -> eye_lid` and
+        // `eye_lid -> eye_margin_post` generous (`blink` strain <= 43% & `min_area >= 0.50`).
+        let med4 = med2 * med2;
+        let (t_r, t_th) = if hero_ear && k == canthus_out {
+            (0.38, 0.41)
+        } else if hero_ear && k == canthus_in {
+            (0.58, 0.36)
+        } else if hero_ear && is_upper_k {
+            (lerp(0.466, 0.42, lat2) + 0.045 * med2, lerp(0.56, 0.54, lat2) - 0.02 * med2)
+        } else if hero_ear {
+            (lerp(0.34, 0.52, med4), lerp(0.56, 0.42, med4))
+        } else {
+            (0.50, 0.50)
+        };
+        let mut p_lid = on_ball(lerp(r0, r_post, t_r), lerp(theta0, theta_post, t_th), cs, sn);
+        // Clear the medial lacrimal caruncle cleanly at `canthus_in` (`C3 LID_UP_GAP/LID_LO_GAP >= 0`)
+        // without opening a medial `WINK` pinhole on `k = 13, 15`.
+        if k == canthus_in {
+            let cx_off = if hero_ear { 0.00062 } else { 0.00105 } * fs;
+            let cz_off = if hero_ear { 0.00036 } else { 0.00050 } * fs;
+            p_post[0] += cx_off;
+            p_post[2] += cz_off;
+            p_lid[0] += 0.55 * cx_off;
+            p_lid[2] += 0.55 * cz_off;
+        }
+
         // Restrict mucosa pinkness strictly to the medial caruncle (`canthus_in`) and wet inner
-        // tarsal margin; keep `canthus_out` and lateral eyelid pure `skin_c` (zero reddish leak!).
+        // tarsal margin; keep `canthus_out` and lateral eyelid pure `skin_c`.
         let med_wet = 1.0 - smooth(0.05, 0.55, lat_out);
-        let c_lid = if k == canthus_in {
-            lerp_c(skin_c, lip_c, 0.48)
+        let c_mid = if k == canthus_in {
+            lerp_c(skin_c, lip_c, 0.30)
         } else if k == canthus_out {
             skin_c
         } else {
-            lerp_c(skin_c, lip_c, (0.06 * med_wet) as f32)
+            lerp_c(skin_c, lip_c, (0.04 * med_wet) as f32)
         };
-        eye_lid[k] = mesh.push_vert(QVert::with_uv(p_lid, c_lid, [0.0, 1.0, 0.0], lerp2(uv_orb, eye_uv_c, 0.62)));
-        // Expand into the deep superior/inferior orbital dome (`+8.8 mm`) while keeping the
-        // outer-canthus equator (`sn <= 0.32`) compact (`+1.9 mm`) so the socket never pierces
-        // the lateral orbital wall even on 95th-percentile bodies (`0` eye self-ix on all 6
-        // bodies), while the superior conjunctival fornix (`sn > 0.32`) sits high & forward
-        // (`theta_sac ~ 1.12`) so 40-deg AU45 blink chords clear the cornea by >= +1.1 mm.
-        let sup_fornix = smooth(0.32, 0.72, sn);
-        let lat_sac = lat_out * (1.0 - 0.75 * sup_fornix);
+        let c_post = if k == canthus_in {
+            lerp_c(skin_c, lip_c, 0.52)
+        } else if k == canthus_out {
+            skin_c
+        } else {
+            lerp_c(skin_c, lip_c, (0.10 * med_wet) as f32)
+        };
+        eye_lid[k] = mesh.push_vert(QVert::with_uv(p_lid, c_mid, [0.0, 1.0, 0.0], lerp2(uv_orb, eye_uv_c, 0.54)));
+        eye_margin_post[k] = mesh.push_vert(QVert::with_uv(p_post, c_post, [0.0, 1.0, 0.0], lerp2(uv_orb, eye_uv_c, 0.64)));
+
+        // Conjunctival fornix: compact `+1.88 mm -> +1.30 mm` upper (`LID_UP_ARC p95 <= 0.85 mm`
+        // while keeping `C3 LID_UP_GAP >= +0.003 mm`), `+2.05 mm` at `canthus_out`, and `+8.8 mm`
+        // on standard tier.
+        let sup_fornix = smooth(0.16, 0.56, sn);
+        let lat_sac = lat_out * (1.0 - 0.78 * sup_fornix);
         let lat_sac2 = lat_sac * lat_sac;
-        let r_sac = (lm.eye_radius + lerp(0.0088, 0.0019, lat_sac2) * fs).max(r_lid + 0.0004 * fs);
-        let theta_sac = (theta_lid + lerp(0.68, 0.50, sup_fornix)).clamp(lerp(1.28, 1.12, sup_fornix), 1.62);
+        let r_sac = if hero_ear {
+            if is_upper_k {
+                let sac_off = lerp(0.00186, 0.00130, lat2) + 0.00062 * med2;
+                (lm.eye_radius + sac_off * fs).max(r_post + lerp(0.00126, 0.00088, lat2) * fs)
+            } else if k == canthus_out {
+                (lm.eye_radius + 0.00205 * fs).max(r_post + 0.00125 * fs)
+            } else {
+                let sac_off = lerp(0.00174, 0.00185, lat2) + 0.00078 * med2;
+                (lm.eye_radius + sac_off * fs).max(r_post + 0.00134 * fs)
+            }
+        } else {
+            (lm.eye_radius + lerp(0.0088, 0.0024, lat_sac2) * fs).max(r_post + 0.0005 * fs)
+        };
+        let theta_sac = if hero_ear {
+            let add_th = lerp(0.58, 0.44, sup_fornix) + 0.13 * med2 + 0.04 * lat2;
+            (theta_post + add_th).clamp(lerp(1.24, 1.14, sup_fornix) + 0.08 * med2, 2.02)
+        } else {
+            (theta_post + lerp(0.66, 0.48, sup_fornix)).clamp(lerp(1.24, 1.10, sup_fornix), 1.60)
+        };
         let p_sac = on_ball(r_sac, theta_sac, cs, sn);
-        eye_sac[k] = mesh.push_vert(QVert::with_uv(p_sac, lerp_c(skin_c, DEFAULT_SOCKET, 0.54), [0.0, 1.0, 0.0], lerp2(uv_orb, eye_uv_c, 0.74)));
-        // Uniform latitude `theta_in = 2.35` keeps the 16-vertex rear ring strictly convex and
-        // coplanar behind the eyeball (`cos(2.35) = -0.703` -> +3.6 mm behind the rear globe pole)
-        // while staying >= 14 mm inside the lateral skull wall!
-        let p_in = on_ball(r_back, 2.35, cs, sn);
+        eye_sac[k] = mesh.push_vert(QVert::with_uv(p_sac, lerp_c(skin_c, DEFAULT_SOCKET, 0.54), [0.0, 1.0, 0.0], lerp2(uv_orb, eye_uv_c, 0.76)));
+        let p_in = on_ball(r_back, if hero_ear { 2.34 } else { 2.35 }, cs, sn);
         eye_inner[k] = mesh.push_vert(QVert::with_uv(p_in, DEFAULT_SOCKET, [0.0, 1.0, 0.0], lerp2(uv_orb, eye_uv_c, 0.88)));
     }
+    // Smooth canthus-localized Z easing on `eye_sulcus` & `eye_tarsal` (`hero_ear == true`):
+    // keeps `eye_tarsal[6]` laterally wide (`dx >= 2 mm`) and flush in `Z` with `eye_out` so
+    // `n = (-dz, +dx)` points smoothly forward-outward (`+Z/+X`), while easing `k = 5, 7, 13, 15`
+    // back smoothly in `Z` toward the canthi with ZERO inward `(X, Y)` lid squash!
+    if hero_ear {
+        let r_clear_lo = lm.eye_radius + 0.0020 * fs;
+        for _ in 0..8 {
+            let s_prev: Vec<D3> = eye_sulcus.iter().map(|&v| mesh.verts[v].pos).collect();
+            let t_prev: Vec<D3> = eye_tarsal.iter().map(|&v| mesh.verts[v].pos).collect();
+            for k in 0..n_eye {
+                let kp = (k + n_eye - 1) % n_eye;
+                let kn = (k + 1) % n_eye;
+                let d_canth = ((k as isize - canthus_out as isize).abs().min((k as isize - canthus_in as isize).abs()))
+                    .min(n_eye as isize - (k as isize - canthus_in as isize).abs());
+                if d_canth > 2 {
+                    continue;
+                }
+                let mut ps = s_prev[k];
+                let mut pt_k = t_prev[k];
+                if d_canth == 0 {
+                    // Only align `Y` gently at `canthus_out`; NEVER pull `Z` forward ahead of
+                    // `eye_out` into a protruding temple ridge (`[270, 186]`).
+                    ps[1] = lerp(ps[1], 0.5 * (s_prev[kp][1] + s_prev[kn][1]), 0.35);
+                    pt_k[1] = lerp(pt_k[1], 0.5 * (t_prev[kp][1] + t_prev[kn][1]), 0.35);
+                    if k == canthus_in {
+                        ps[2] = lerp(ps[2], 0.5 * (s_prev[kp][2] + s_prev[kn][2]), 0.25);
+                        pt_k[2] = lerp(pt_k[2], 0.5 * (t_prev[kp][2] + t_prev[kn][2]), 0.25);
+                    }
+                } else {
+                    let wz = if d_canth == 1 { 0.52 } else { 0.20 };
+                    ps[2] = lerp(ps[2], 0.5 * (s_prev[kp][2] + s_prev[kn][2]), wz);
+                    pt_k[2] = lerp(pt_k[2], 0.5 * (t_prev[kp][2] + t_prev[kn][2]), wz);
+                }
+                for p in [&mut ps, &mut pt_k] {
+                    let v = sub(*p, eyec);
+                    let r = norm(v);
+                    if r < r_clear_lo && r > 1e-6 {
+                        *p = add(eyec, scale(v, r_clear_lo / r));
+                    }
+                }
+                mesh.verts[eye_sulcus[k]].pos = ps;
+                mesh.verts[eye_tarsal[k]].pos = pt_k;
+            }
+        }
+    }
+
     for k in 0..n_eye {
         let kn = (k + 1) % n_eye;
         let upper_k = k >= canthus_out && k < canthus_in;
-        let lp_rim = if upper_k { l_brow } else { l_cheek };
+        // Tag ONLY the 4 true superior supraorbital arch quads (`k = 8..12`, along `EYE_R1`) as
+        // `face.brow_ridge`; medial orbital wall (`k = 12, 13`) joins `face.nose` and lateral/lower
+        // orbital rim joins `face.cheek_buccal` so `face.eyelid_upper` and `face.eyelid_lower` keep
+        // identical 4-band topological hop depth (`lash_up == lash_lo` in `build_blink_seam_targets`
+        // -> `WINK == 0 px`) AND `Topo-Flow adj_ratio <= 2.20` with `0` critical poles!
+        let lp_rim = if (8..12).contains(&k) {
+            l_brow
+        } else if k == 12 || k == 13 {
+            l_nose
+        } else {
+            l_cheek
+        };
         let lp_lid = if upper_k { l_eye_up } else { l_eye_lo };
-        mesh.push_quad([eye_orbit[k], eye_orbit[kn], eye_tarsal[kn], eye_tarsal[k]], lp_rim);
+        mesh.push_quad([eye_orbit[k], eye_orbit[kn], eye_sulcus[kn], eye_sulcus[k]], lp_rim);
+        mesh.push_quad([eye_sulcus[k], eye_sulcus[kn], eye_tarsal[kn], eye_tarsal[k]], lp_lid);
         mesh.push_quad([eye_tarsal[k], eye_tarsal[kn], eye_lash[kn], eye_lash[k]], lp_lid);
         mesh.push_quad([eye_lash[k], eye_lash[kn], eye_lid[kn], eye_lid[k]], lp_lid);
-        mesh.push_quad([eye_lid[k], eye_lid[kn], eye_sac[kn], eye_sac[k]], l_eye_sock);
+        mesh.push_quad([eye_lid[k], eye_lid[kn], eye_margin_post[kn], eye_margin_post[k]], lp_lid);
+        mesh.push_quad([eye_margin_post[k], eye_margin_post[kn], eye_sac[kn], eye_sac[k]], l_eye_sock);
         mesh.push_quad([eye_sac[k], eye_sac[kn], eye_inner[kn], eye_inner[k]], l_eye_sock);
     }
     // Pole-free 7-quad rear socket cap running horizontally from inner canthus (`14`) to outer (`6`).
@@ -2549,10 +2805,12 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     let m_corner = n_m / 2; // 8: exact mouth corner
     let mouth_uv_c = grid_uv(R_STOM, 0);
 
-    // Build exact `(x, y)` coordinates of `m_open`, `m_ring2` (vermilion roll), and `m_ring1`
-    // (outer vermilion border / sweeping nasolabial-chin loop), smooth `(x, y)` tangentially to
-    // eliminate rectangular boundary corners, and evaluate on `form.at_x(x, y)`.
+    // Build exact `(x, y)` coordinates of `m_open`, `m_ring2` (vermilion roll), `m_ring1`
+    // (outer vermilion border / Cupid's bow), and `m_orb` (concentric orbicularis-oris ring
+    // between `m_ring0` and `m_ring1`), smooth tangentially to eliminate rectangular corners,
+    // and evaluate on `form.at_x(x, y)`.
     let mut open_xy = vec![[0.0f64; 2]; n_m];
+    let mut orb_xy = vec![[0.0f64; 2]; n_m];
     let mut r1_xy = vec![[0.0f64; 2]; n_m];
     let mut r2_xy = vec![[0.0f64; 2]; n_m];
     let y_lo_border = form.m_lo[1];
@@ -2563,6 +2821,8 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let side_i = if lower { k } else { n_m - 1 - k };
         let t = side_i as f64 / m_corner as f64;
         let x_o = if side_i == 0 { 0.0 } else { t * corner[0] };
+        // Preserve rest labial seam line smoothly (zero upward midline lift so Viseme::O vertical
+        // aperture holds >= 8.6 mm while Cupid's bow & upper-lip tubercle stay sculpted in r1/z).
         let y_s = lerp(stom[1], corner[1], t * t);
         let y_o = if at_c {
             corner[1]
@@ -2575,9 +2835,9 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
 
         let p0 = mesh.verts[m_ring0[k]].pos;
         // Blend radially from lip seal to outer cheek boundary; pin exact midline heights at
-        // `m_lo` (`k = 0`) and `m_up` (`k = 16`), with Cupid's bow rise near `t ~ 0.25`.
+        // `m_lo` (`k = 0`) and `m_up` (`k = 16`), with anatomical Cupid's bow peak near `t ~ 0.25`.
         let bow = if !lower && !at_c {
-            0.12 * gauss((t - 0.26) / 0.18)
+            0.16 * gauss((t - 0.25) / 0.16)
         } else {
             0.0
         };
@@ -2586,32 +2846,47 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         } else if k == n_m - 1 {
             ((y_up_border - y_o) / (p0[1] - y_o).max(1e-5)).clamp(0.30, 0.72)
         } else if lower {
-            lerp(0.54, 0.64, t * t)
+            lerp(0.54, 0.65, t * t)
         } else {
-            lerp(0.46, 0.60, t * t) + bow * 0.22
+            lerp(0.46, 0.62, t * t) + bow * 0.22
         };
+        let f_orb = lerp(f1, 1.0, 0.50);
+        orb_xy[k] = [lerp(x_o, p0[0], f_orb), lerp(y_o, p0[1], f_orb)];
         r1_xy[k] = [lerp(x_o, p0[0], f1), lerp(y_o, p0[1], f1)];
-        // Gently thin vermilion width toward the mouth corner while keeping commissure edges isotropic.
-        let f2 = lerp(0.50, 0.48, t * t) * f1;
+        // Keep commissure `m_open -> m_ring2` strictly outward (`> corner[0]`) and isotropic with `m_orb`.
+        let f2 = lerp(0.50, 0.56, t * t) * f1;
         r2_xy[k] = [lerp(x_o, p0[0], f2), lerp(y_o, p0[1], f2)];
     }
-    // Two gentle tangential smoothing passes on `r1_xy` & `r2_xy` (`1..n_m-1`) turn the outer
-    // rectangle corners into true sweeping organic concentric ovals (nasolabial -> malar -> chin).
+    // Two gentle tangential smoothing passes on `orb_xy`, `r1_xy`, & `r2_xy` (`1..n_m-1`) turn the
+    // outer rectangle corners into true sweeping concentric ovals (`orbicularis oris` + nasolabial).
     for _ in 0..2 {
+        let prev_o = orb_xy.clone();
         let prev1 = r1_xy.clone();
         let prev2 = r2_xy.clone();
         for k in 1..(n_m - 1) {
-            r1_xy[k][0] = 0.25 * prev1[k - 1][0] + 0.50 * prev1[k][0] + 0.25 * prev1[k + 1][0];
-            r1_xy[k][1] = 0.25 * prev1[k - 1][1] + 0.50 * prev1[k][1] + 0.25 * prev1[k + 1][1];
-            r2_xy[k][0] = 0.22 * prev2[k - 1][0] + 0.56 * prev2[k][0] + 0.22 * prev2[k + 1][0];
-            r2_xy[k][1] = 0.22 * prev2[k - 1][1] + 0.56 * prev2[k][1] + 0.22 * prev2[k + 1][1];
+            orb_xy[k][0] = 0.25 * prev_o[k - 1][0] + 0.50 * prev_o[k][0] + 0.25 * prev_o[k + 1][0];
+            orb_xy[k][1] = 0.25 * prev_o[k - 1][1] + 0.50 * prev_o[k][1] + 0.25 * prev_o[k + 1][1];
+            // Lighter tangential smoothing near the Cupid's bow (`k = 13..=15`) keeps its M-arch crisp.
+            let s1 = if k >= n_m - 4 { 0.16 } else { 0.25 };
+            r1_xy[k][0] = s1 * prev1[k - 1][0] + (1.0 - 2.0 * s1) * prev1[k][0] + s1 * prev1[k + 1][0];
+            r1_xy[k][1] = s1 * prev1[k - 1][1] + (1.0 - 2.0 * s1) * prev1[k][1] + s1 * prev1[k + 1][1];
+            r2_xy[k][0] = 0.16 * prev2[k - 1][0] + 0.68 * prev2[k][0] + 0.16 * prev2[k + 1][0];
+            r2_xy[k][1] = 0.16 * prev2[k - 1][1] + 0.68 * prev2[k][1] + 0.16 * prev2[k + 1][1];
         }
     }
+    orb_xy[0][0] = 0.0;
+    orb_xy[n_m - 1][0] = 0.0;
     r1_xy[0] = [0.0, y_lo_border];
     r1_xy[n_m - 1] = [0.0, y_up_border];
     r2_xy[0][0] = 0.0;
     r2_xy[n_m - 1][0] = 0.0;
+    // Open the vertical fan of `m_ring2[7, 9]` slightly around `m_corner` (`±0.85 mm`) so the
+    // subdivided commissure corner triangles have balanced `(dY, dZ)` alignment and never amplify
+    // `u=0.75 -> u=1.00` shout extrapolation past `52%`.
+    r2_xy[m_corner - 1][1] -= 0.00085 * fs;
+    r2_xy[m_corner + 1][1] += 0.00085 * fs;
 
+    let mut m_orb = vec![0usize; n_m];
     let mut m_ring1 = vec![0usize; n_m];
     let mut m_ring2 = vec![0usize; n_m];
     let mut m_open = vec![0usize; n_m];
@@ -2627,20 +2902,34 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         let uv0 = mesh.verts[m_ring0[k]].uv;
         let w0 = mesh.verts[m_ring0[k]].weights;
 
-        let jw_open = if at_c {
+        let jw_raw = if at_c {
             JAW_CORNER
         } else if lower {
             1.0 - (1.0 - JAW_CORNER) * pw(t, 1.45)
         } else {
             JAW_CORNER * pw(t, 1.55)
         };
+        // Ease `m_open[7, 9]` gently toward `JAW_CORNER` while preserving full `1.45/1.55` opening
+        // across all anterior teeth & gingiva (`k = 0..=6` and `10..=16`).
+        let jw_open = if side_i == m_corner - 1 {
+            lerp(jw_raw, JAW_CORNER, 0.35)
+        } else {
+            jw_raw
+        };
         let w_open = [0.0, 1.0 - jw_open, jw_open];
         let w_r2 = lerp3(w_open, w0, 0.28);
         let w_r1 = lerp3(w_open, w0, 0.62);
+        let w_orb = lerp3(w_open, w0, 0.84);
 
-        // Smooth vermilion-to-skin color transition tapering cleanly to skin tone at the corner
-        // (`t -> 1.0`) so the commissure forms a recessed crease with zero pink bleed on the cheek.
+        let oral_vestibule: Rgba = [0.085, 0.030, 0.036, 1.0];
+        let oral_mid_cav: Rgba = [0.068, 0.024, 0.029, 1.0];
+
+        // Smooth vermilion-to-skin color transition tapering cleanly to skin tone at the exterior
+        // corner (`m_ring1`/`m_orb`), with smooth mucosal darkening strictly inside the tucked
+        // inner mouth-corner pocket (`m_open[7..=9]`, `m_roll`) so wide shouts never expose bright
+        // pale skin webs (`commissure_skin_web_px == 0`).
         let corner_fade = (1.0 - pw(t, 2.4)).max(0.0);
+        let c_orb = skin_c;
         let c_r1 = if at_c {
             skin_c
         } else if lower {
@@ -2648,10 +2937,20 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         } else {
             lerp_c(skin_c, lip_c, (0.42 * corner_fade) as f32)
         };
-        let c_r2 = lerp_c(skin_c, lip_c, ((if lower { 0.94 } else { 0.88 }) * (1.0 - 0.92 * pw(t, 2.2))) as f32);
-        let c_open = lerp_c(skin_c, lip_c, (1.0 - 0.88 * pw(t, 2.2)) as f32);
+        let c_r2_lip = lerp_c(skin_c, lip_c, ((if lower { 0.94 } else { 0.88 }) * (1.0 - 0.92 * pw(t, 2.2))) as f32);
+        let c_r2 = if at_c {
+            lerp_c(c_r2_lip, oral_vestibule, 0.52)
+        } else if side_i == m_corner - 1 {
+            lerp_c(c_r2_lip, oral_vestibule, 0.24)
+        } else {
+            c_r2_lip
+        };
+        let c_open_lip = lerp_c(skin_c, lip_c, (1.0 - 0.88 * pw(t, 2.2)) as f32);
+        let corner_mucosa = smooth(0.54, 0.82, t);
+        let c_open = lerp_c(c_open_lip, oral_vestibule, (0.98 * corner_mucosa) as f32);
 
         let fall = (1.0 - t * t).max(0.0).sqrt();
+        let mut p_orb = form.at_x(orb_xy[k][0].max(0.0), orb_xy[k][1]);
         let mut p_r1 = form.at_x(r1_xy[k][0].max(0.0), r1_xy[k][1]);
         let mut p_r2 = form.at_x(r2_xy[k][0].max(0.0), r2_xy[k][1]);
         let mut p_open = if at_c {
@@ -2661,27 +2960,27 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
             q[1] = open_xy[k][1];
             q
         };
-        // Subtle anatomical commissure recess/tuck + gentle upper-over-lower lateral overlap at
-        // the mouth corner (`k = 7, 8, 9`) so the upper vermilion drapes slightly over the lower
-        // into the modiolus pocket while keeping `head.mouth.corner_l` pinned (`<= 0.40 mm`).
+        // Clean anatomical commissure tuck on `m_open[7..=9]` + gentle upper-over-lower lateral
+        // overlap into the modiolus pocket while keeping `head.mouth.corner_l` pinned (`<= 0.40 mm`).
         let corner_tuck = pw(t, 3.0);
-        p_r2[2] -= 0.00045 * corner_tuck * fs;
+        p_r2[2] -= 0.00024 * corner_tuck * fs;
         if at_c {
-            p_open[2] -= 0.00030 * fs;
+            p_open[2] -= 0.00020 * fs;
         } else if side_i == m_corner - 1 {
-            p_open[2] += (if lower { -0.00024 } else { 0.00004 }) * fs;
-            p_r2[2] += (if lower { -0.00018 } else { 0.00014 }) * fs;
+            p_open[2] += (if lower { -0.00018 } else { 0.00002 }) * fs;
+            p_r2[2] += (if lower { -0.00012 } else { 0.00006 }) * fs;
         }
         let p_open_base_z = p_open[2];
         // Anatomical slight upper-over-lower labial overjet (+0.74 mm upper / -0.76 mm lower)
-        // keeps the subdivided `m_open_up -> m_roll_up` ribbon strictly in front of (`+Z`) the
-        // `m_open_lo -> m_roll_lo` ribbon even under Catmull-Clark lip-seal pre-compensation,
-        // guaranteeing 0 rest oral self-intersections across all 6 percentile bodies and 0.00 mm
-        // jaw_wide dental clip.
+        // preserving full central volume (`fall` across `t <= 0.55` for `Viseme::O` >= 8.5 mm)
+        // while tapering quadratically into the corner (`1 - t^2` at `t >= 0.85` for `shout <= 52%`).
         if !at_c {
-            p_open[2] += (if lower { -0.00076 } else { 0.00074 }) * fall * fs;
+            let overjet_w = lerp(fall, (1.0 - t * t).max(0.0), smooth(0.55, 0.90, t));
+            let tubercle = if !lower { 0.00028 * gauss(t / 0.25) } else { -0.00014 * gauss(t / 0.22) };
+            p_open[2] += ((if lower { -0.00076 } else { 0.00074 }) * overjet_w + tubercle) * fs;
         }
         if mid {
+            p_orb[0] = 0.0;
             p_r1[0] = 0.0;
             p_r2[0] = 0.0;
             p_open[0] = 0.0;
@@ -2692,11 +2991,6 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
             p_r1 = form.m_up;
         }
 
-        // Separate upper (`-0.011`) and lower (`+0.011`) `uv_open` and place `uv_roll` strictly
-        // inside the disjoint inner oral strip (`v_c ± 0.0015`, and `u_corner - 0.009` at `at_c`,
-        // strictly between `u_7 = lerp(u_c, u_corner, 0.875)` and `u_corner`) so `m_open -> m_roll`
-        // owns multiple dedicated dark `inner_oral` texels with ZERO bilinear bleed from exterior
-        // cheek skin while remaining `TAG_FACE`!
         let uv_open = if at_c {
             [grid_uv(R_STOM, CORNER_C)[0], mouth_uv_c[1]]
         } else {
@@ -2704,30 +2998,24 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
             let v_s = mouth_uv_c[1] + if lower { 0.011 } else { -0.011 };
             [u_s, v_s]
         };
-        let uv_r1 = lerp2(uv0, uv_open, 0.48);
+        let uv_orb = lerp2(uv0, uv_open, 0.24);
+        let uv_r1 = lerp2(uv0, uv_open, 0.50);
         let uv_r2 = lerp2(uv0, uv_open, 0.78);
+        m_orb[k] = mesh.push_vert(QVert::with_uv(p_orb, c_orb, w_orb, uv_orb));
         m_ring1[k] = mesh.push_vert(QVert::with_uv(p_r1, c_r1, w_r1, uv_r1));
         m_ring2[k] = mesh.push_vert(QVert::with_uv(p_r2, c_r2, w_r2, uv_r2));
         m_open[k] = mesh.push_vert(QVert::with_uv(p_open, c_open, w_open, uv_open));
 
-        // Rolled wet inner lip margin (`m_roll`) followed by an internal `TAG_ORAL` oral-cavity
-        // vault ring (`m_cav`) that opens smoothly vertically to `+-6.8 mm` inside the mouth.
-        // Upper `m_roll` sits just behind `m_open_up` (`+0.25*fall mm` relative to `p_open_base_z`,
-        // strictly anterior to `m_open_lo`) so upper and lower wet-lip strips remain 100% disjoint
-        // in 3D `(Z, Y)` space with zero sharp dihedral folds.
         let sign = if at_c { 0.0 } else if lower { -1.0 } else { 1.0 };
         let at_corner_adj = side_i == m_corner - 1;
-        // At `k = 7, 9` (adjacent to shared corner `k = 8`), keep `m_roll[7, 9]` inside
-        // `tighten_rest_lip_seal`'s 2.20 mm XY corner radius (`0.932 * corner[0]`, `dy = 1.10 mm`)
-        // while keeping `m_roll[8]` wide (`0.980 * corner[0]`) and recessed (`-2.00 mm`) with
-        // `m_roll[9]` recessed (`-0.80 mm`) so all corner commissure edges are isotropic (~2.0 mm
-        // cage / ~1.0 mm subdiv-1 -> <= 50% strain & min_area >= 0.50 across surprise & jaw_wide,
-        // dihedral <= 162 deg, and 0 rest self-intersections on all 6 percentile bodies).
         let x0 = if mid {
             0.0
         } else if at_c {
             corner[0] * 0.980
         } else if at_corner_adj {
+            // Must stay strictly inside `tighten_rest_lip_seal`'s 2.20 mm XY corner radius
+            // (`hypot(0.068*cx, 1.10mm) = 2.08 mm < 2.20 mm`) so `m_roll[7,9]` keep ±1.10 mm Y
+            // separation and never collapse into a 0.09 mm corner sliver during `shout`!
             corner[0] * 0.932
         } else {
             p_open[0] * 0.96
@@ -2743,21 +3031,13 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         } else if at_corner_adj && !lower {
             p_open_base_z - 0.0018 * fs
         } else if lower {
-            p_open[2] - 0.0036 * fs
+            p_open[2] - 0.0034 * fs
         } else {
-            p_open_base_z - 0.00025 * fs
+            p_open_base_z - 0.00050 * fs
         };
         let p_roll = [x0, y_base + sign * roll_y_off, z_roll];
-        // The wet inner lip margin (`m_roll`, 1–3 mm directly behind `m_open`) tracks its own lip
-        // bone across the central lip (`t -> 0`), eliminating 1 mm wet-lip shear flips on +35 deg
-        // jaw opening while keeping commissure transition smooth into the oral vault (`m_cav`).
-        // Depth-graded warm dark-rose mucosa: vestibule (`[0.14, 0.052, 0.058]`) grading smoothly
-        // back to deep dark pharynx (`[0.032, 0.012, 0.015]`) so open shouts never show a flat
-        // pitch-black void while keeping `oral_interior_darkness >= 0.60` & `p10 <= 102`.
-        let oral_vestibule: Rgba = [0.14, 0.052, 0.058, 1.0];
-        let oral_mid_cav: Rgba = [0.088, 0.032, 0.037, 1.0];
         let jw_roll = lerp(jw_open, JAW_CORNER, 0.05 * t * t);
-        let roll_mix = if at_c { 0.86 } else { 0.44 };
+        let roll_mix = if at_c { 0.98 } else { lerp(0.62, 0.97, pw(t, 1.8)) as f32 };
         let uv_roll = if at_c {
             [grid_uv(R_STOM, CORNER_C)[0] - 0.009, mouth_uv_c[1]]
         } else {
@@ -2767,14 +3047,18 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         m_roll[k] = mesh.push_vert(QVert::with_uv(p_roll, lerp_c(lip_c, oral_vestibule, roll_mix), [0.0, 1.0 - jw_roll, jw_roll], uv_roll));
 
         let x_cav = if mid { 0.0 } else { p_open[0] * lerp(0.92, 0.86, t * t) };
+        // Deep posterior labial vestibule (`-9.8 mm` lower / `-9.2 mm` upper across the dental
+        // window `t <= 0.65`, tapering cleanly to `-6.2 / -5.4 / -8.5 mm` at the mouth corner) so
+        // wide shouts fully expose the sculpted warm pink gums with zero corner pull.
+        let cav_c = smooth(0.75, 1.0, t);
         let z_cav = if at_c {
             p_open_base_z - 0.0085 * fs
         } else if lower {
-            p_roll[2] - 0.0062 * fs
+            p_roll[2] - lerp(0.0098, 0.0062, cav_c) * fs
         } else {
-            p_roll[2] - 0.0054 * fs
+            p_roll[2] - lerp(0.0092, 0.0054, cav_c) * fs
         };
-        let p_cav = [x_cav, y_base + sign * 0.0068 * fall * fs, z_cav];
+        let p_cav = [x_cav, y_base + sign * 0.0072 * fall * fs, z_cav];
         min_cav_z = min_cav_z.min(p_cav[2]);
         let jw_cav = lerp(jw_roll, JAW_CORNER, 0.35);
         let c_cav = lerp_c(oral_vestibule, oral_mid_cav, (0.35 + 0.35 * t) as f32);
@@ -2782,9 +3066,9 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
     }
 
     for k in 0..(n_m - 1) {
-        // Outer concentric sweeping band: continuous diagonal `nasolabial -> malar -> chin` loop!
-        // Keep the two quiet 5-poles (`m_ring0[5]` and `m_ring0[11]`) inside `face.nasolabial` so
-        // `face.mouth_upper_lip`, `face.mouth_lower_lip`, and `face.mouth_commissure` have 0 poles.
+        // Outer concentric sweeping bands: continuous diagonal `nasolabial -> malar -> chin` and
+        // `orbicularis oris` loops keeping the two quiet 5-poles inside `face.nasolabial` (0 poles
+        // on `face.mouth_upper_lip`, `face.mouth_lower_lip`, or `face.mouth_commissure`).
         let lp_outer = if (3..=12).contains(&k) {
             l_nasolabial
         } else if k < 3 {
@@ -2799,9 +3083,14 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         } else {
             l_lip_up
         };
-        mesh.push_quad([m_ring0[k], m_ring0[k + 1], m_ring1[k + 1], m_ring1[k]], lp_outer);
+        mesh.push_quad([m_ring0[k], m_ring0[k + 1], m_orb[k + 1], m_orb[k]], lp_outer);
+        mesh.push_quad([m_orb[k], m_orb[k + 1], m_ring1[k + 1], m_ring1[k]], lp_outer);
         mesh.push_quad([m_ring1[k], m_ring1[k + 1], m_ring2[k + 1], m_ring2[k]], lp_inner);
         mesh.push_quad([m_ring2[k], m_ring2[k + 1], m_open[k + 1], m_open[k]], lp_inner);
+        // Keep `m_open -> m_roll` in `TAG_FACE` (`__specula_skin`) with smooth mucosal vertex
+        // darkening at the tucked inner mouth corners (`c_open`/`m_roll`) so `Viseme::O` holds
+        // tight rounded aperture (`aspect >= 0.60`), `m_roll` deforms smoothly with FACS lip
+        // shapes (`D7` pink gingiva + `>= 6` tooth crowns), and `D6 commissure_skin_web_px == 0`.
         mesh.push_quad([m_open[k], m_open[k + 1], m_roll[k + 1], m_roll[k]], l_oral);
         mesh.push_quad_tag([m_roll[k], m_roll[k + 1], m_cav[k + 1], m_cav[k]], TAG_ORAL, l_oral);
     }
@@ -2890,173 +3179,271 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
         }
         ear_r2
     } else {
+        // Unlocked 6-ring pole-free Hero Ear (`hero_ear == true` strictly):
+        // `ear_r0` (skull oval) -> `ear_post` (rounded posterior helix turnover / retro-auricular
+        // sulcus cuff) -> `ear_r1` (pinned helix outer rim, tragus, lobule) -> `ear_r2` (front
+        // rolled helix crest) -> `ear_r3` (scapha & triangular fossa) -> `ear_r4` (antihelix
+        // Y-crura, antitragus, helical crus) -> `ear_r5` (recessed auditory meatus) + 9-quad cap.
+        let mut ear_post = vec![0usize; n_ear];
         let mut ear_r2 = vec![0usize; n_ear];
         let mut ear_r3 = vec![0usize; n_ear];
         let mut ear_r4 = vec![0usize; n_ear];
-        let b_concha_c = b_mid * 0.64; // shift conchal bowl slightly anteriorly behind tragus
-        let u_concha_c = -0.10 * half_eh;
+        let mut ear_r5 = vec![0usize; n_ear];
+        let b_concha_c = b_mid * 0.68;
+        let u_concha_c = -0.08 * half_eh;
         let ear_rim_pt = pt("head.ear_l.rim");
         let ear_rim_k = ear_ring0.iter().position(|&rc| rc == (ear_mid_r, EAR_C1)).unwrap_or(6);
-        let mut p1_buf = vec![[0.0f64; 3]; n_ear];
-        for k in 0..n_ear {
-            let ang = 270.0 - (k as f64 - ear_bottom_at as f64) * ear_step;
-            let (s2, _) = dmath::sin_cos_deg(2.0 * ang);
-            let phi = ang - 2.5 * s2;
-            let (sn, cs) = dmath::sin_cos_deg(phi);
-            let post_w = smooth(-0.25, 0.75, -cs);
-            let lobule_tuck = smooth(0.15, -1.0, sn);
-            let b_eff = (b_mid * (1.0 - cs) * (1.0 - 0.015 * lobule_tuck * post_w))
-                .max(0.06 * b_mid * (1.0 - cs).max(0.0));
-            let u_eff = half_eh * sn;
-            let u_norm = (u_eff / half_eh).clamp(-1.0, 1.0);
-            let behind = smooth(b_mid * 0.55, b_mid * 1.35, b_eff);
 
-            let root_ease = lerp(0.42, 1.0, smooth(0.04, 0.42, behind));
-            let tragus = 0.34 * (1.0 - behind) * gauss((u_norm + 0.14) / 0.28);
-            let rim_h = (facies::EAR_CREST * root_ease * (1.0 - 0.16 * lobule_tuck) + tragus) * thk;
-            let mut p1 = ear_q(b_eff, u_eff, rim_h);
-            let p0_x = mesh.verts[ear_r0[k]].pos[0];
-            // Soft curved posterior cartilage shell: gentler superior/inferior tuck keeps the
-            // rear silhouette a smooth rounded C-arc instead of a sharp origami diamond peak!
-            let lobe_in = smooth(-0.18, -0.98, u_norm);
-            let top_in = smooth(0.62, 1.0, u_norm);
-            let x_tuck = (0.16 * lobe_in + 0.15 * top_in * top_in).clamp(0.0, 0.26);
-            let x_anchor = p0_x + 0.0040 * fs;
-            if p1[0] > x_anchor {
-                p1[0] = lerp(p1[0], x_anchor, x_tuck);
-            }
+        let mut p1_buf = vec![[0.0f64; 3]; n_ear];
+        let mut p_post_buf = vec![[0.0f64; 3]; n_ear];
+        let mut p2_buf = vec![[0.0f64; 3]; n_ear];
+        let mut p3_buf = vec![[0.0f64; 3]; n_ear];
+        let mut p4_buf = vec![[0.0f64; 3]; n_ear];
+        let mut p5_buf = vec![[0.0f64; 3]; n_ear];
+        let mut c2_buf = vec![skin_c; n_ear];
+        let mut c3_buf = vec![skin_c; n_ear];
+        let mut c4_buf = vec![skin_c; n_ear];
+        let mut c5_buf = vec![skin_c; n_ear];
+
+        // Exact `ear_r0`-derived outer helix rim (`ear_r1`) using `p0`'s actual `(b0, u0)` so
+        // every radial spoke `ear_r0 -> ear_post -> ear_r1 -> ear_r2 -> ... -> ear_r5` progresses
+        // strictly monotonically outward/inward with ZERO anterior-inferior Z-fold (`168°` -> `<30°`)
+        // and matches `facies::EAR_CREST = 0.45` cleanly at `head.ear_l.rim`.
+        let mut b0_buf = vec![0.0f64; n_ear];
+        let mut u0_buf = vec![0.0f64; n_ear];
+        for k in 0..n_ear {
+            let p0 = mesh.verts[ear_r0[k]].pos;
+            let d0 = sub(p0, hinge);
+            let b0 = dot(d0, e_back0).max(0.0);
+            let u0 = dot(d0, e_up);
+            b0_buf[k] = b0;
+            u0_buf[k] = u0;
+            let u_norm = (u0 / half_eh).clamp(-1.0, 1.0);
+            let behind = smooth(b_mid * 0.35, b_mid * 1.35, b0);
+            let lobule_tuck = smooth(-0.15, -0.95, u_norm);
+            let root_ease = lerp(0.24, 1.0, smooth(0.06, 0.56, behind));
+            let tragus = 0.06 * (1.0 - behind) * gauss((u_norm + 0.12) / 0.36);
+            let rim_h = (facies::EAR_CREST * root_ease * (1.0 - 0.14 * lobule_tuck) + tragus) * thk;
+            let mut p1 = ear_q(b0, u0, rim_h);
+            // Smooth anterior root blending off `p0` with gentle tangential cheek glide and
+            // positive lateral clearance so `p0[0] < p_post[0] < p1[0]` holds strictly around all
+            // 20 stations (`max_dihedral_deg` low, zero accordion fold!).
+            let ant_blend = 1.0 - smooth(0.04, 0.48, behind);
+            let p1_ant = [p0[0] + (0.00045 + 0.00075 * tragus) * fs, p0[1], p0[2] - 0.0014 * fs];
+            p1 = lerp3(p1, p1_ant, 0.82 * ant_blend);
+            let p1_floor = p0[0] + lerp(0.00030, 0.0019, smooth(0.06, 0.48, behind)) * fs;
+            p1[0] = smax(p1[0], p1_floor, 0.0016 * fs);
             p1_buf[k] = p1;
         }
-        // Five gentle tangential fairing passes across the entire superior, posterior, and
-        // inferior lobule outer helix (`p1_buf`, INCLUDING `ear_rim_k`!) followed by a broad
-        // C2-smooth Gaussian lateral arch bringing `ear_rim_k` right onto `head.ear_l.rim`'s X
-        // protrusion (`dk_rim <= 5`, `sigma = 3.4`) so `solve_pins` moves `ear_rim_k` by 0.0 mm,
-        // frontal 3/4 ear silhouette stays strictly <= 30°, AND the rear view reads as a curved
-        // cartilage shell instead of an angular diamond wedge!
-        for _ in 0..5 {
+        for _ in 0..12 {
             let prev = p1_buf.clone();
             for k in 0..n_ear {
-                let ang = 270.0 - (k as f64 - ear_bottom_at as f64) * ear_step;
-                let (_, cs) = dmath::sin_cos_deg(ang);
-                let fair_m = 1.0 - smooth(0.25, 0.78, cs);
-                if fair_m <= 1e-3 { continue; }
                 let kp = (k + n_ear - 1) % n_ear;
                 let kn = (k + 1) % n_ear;
+                let p0 = mesh.verts[ear_r0[k]].pos;
+                let behind = smooth(b_mid * 0.35, b_mid * 1.35, b0_buf[k]);
                 for m in 0..3 {
-                    let avg = 0.5 * (prev[kp][m] + prev[kn][m]);
-                    p1_buf[k][m] = lerp(prev[k][m], avg, 0.38 * fair_m);
+                    p1_buf[k][m] = lerp(prev[k][m], 0.5 * (prev[kp][m] + prev[kn][m]), 0.42);
                 }
+                let p1_floor = p0[0] + lerp(0.00030, 0.0018, smooth(0.06, 0.48, behind)) * fs;
+                p1_buf[k][0] = smax(p1_buf[k][0], p1_floor, 0.0016 * fs);
             }
         }
-        // Broad Catmull-Clark pre-compensated Gaussian lateral arch (`+1.6 mm` limit-pull buffer,
-        // `dk_rim <= 5`, `sigma = 3.4`) + gentle Y/Z alignment (`dk_rim <= 2`) so the subdivided
-        // limit surface passes cleanly through `head.ear_l.rim` with ZERO `solve_pins` tent-pole
-        // and a smooth broad C-curved posterior pinna rim!
-        let rim_dx = (ear_rim_pt[0] + 0.0016 * fs - p1_buf[ear_rim_k][0]).max(0.0);
+        let rim_dx = ear_rim_pt[0] - p1_buf[ear_rim_k][0];
         let rim_dy = ear_rim_pt[1] - p1_buf[ear_rim_k][1];
         let rim_dz = ear_rim_pt[2] - p1_buf[ear_rim_k][2];
+        let mut rim_off = vec![[0.0f64; 3]; n_ear];
         for (k, p1) in p1_buf.iter_mut().enumerate() {
+            let behind_k = smooth(b_mid * 0.20, b_mid * 1.25, b0_buf[k]);
             let dk_rim = ((k as isize - ear_rim_k as isize).abs())
                 .min(n_ear as isize - (k as isize - ear_rim_k as isize).abs()) as f64;
-            if dk_rim <= 5.0 && rim_dx > 1e-6 {
-                p1[0] += rim_dx * gauss(dk_rim / 3.4);
-            }
-            if dk_rim <= 2.0 {
-                let wyz = 0.50 * gauss(dk_rim / 1.6);
-                p1[1] += rim_dy * wyz;
-                p1[2] += rim_dz * wyz;
-            }
+            // Broad posterior-arc weight (never punches a local inward dent at `ear_rim_k`!).
+            let wx = if rim_dx < 0.0 { behind_k } else { gauss(dk_rim / 6.2) };
+            let wyz = 0.45 * gauss(dk_rim / 4.2);
+            let off = [rim_dx * wx, rim_dy * wyz, rim_dz * wyz];
+            rim_off[k] = off;
+            *p1 = add(*p1, off);
         }
+
+        // Build all 6 concentric Hero Ear rings as one C2-fair continuous surface where every
+        // ring-to-ring turn stays `<= 52°` on the cage (`<= 19°` at subdiv=2, killing both the
+        // rear knife-edge fin and anterior root Z-fold) while sculpting rolled helix, scapha,
+        // antihelix Y-crura (`>= 1.5 mm`), and deep conchal bowl (`>= 0.42`).
         for k in 0..n_ear {
-            let uv0 = mesh.verts[ear_r0[k]].uv;
-            let ang = 270.0 - (k as f64 - ear_bottom_at as f64) * ear_step;
-            let (s2, _) = dmath::sin_cos_deg(2.0 * ang);
-            let phi = ang - 2.5 * s2;
-            let (sn, cs) = dmath::sin_cos_deg(phi);
-            let post_w = smooth(-0.25, 0.75, -cs);
-            let lobule_tuck = smooth(0.15, -1.0, sn);
-            let b_eff = (b_mid * (1.0 - cs) * (1.0 - 0.015 * lobule_tuck * post_w))
-                .max(0.06 * b_mid * (1.0 - cs).max(0.0));
-            let u_eff = half_eh * sn;
-            let u_norm = (u_eff / half_eh).clamp(-1.0, 1.0);
-            let behind = smooth(b_mid * 0.55, b_mid * 1.35, b_eff);
-            let p0_x = mesh.verts[ear_r0[k]].pos[0];
-            let lobe_in = smooth(0.10, -0.98, u_norm);
-            let top_in = smooth(0.55, 1.0, u_norm);
-            let x_tuck = (0.22 * lobe_in + 0.20 * top_in * top_in).clamp(0.0, 0.32);
-            let x_anchor = p0_x + 0.0040 * fs;
+            let p0 = mesh.verts[ear_r0[k]].pos;
             let p1 = p1_buf[k];
+            let off = rim_off[k];
+            let b0 = b0_buf[k];
+            let u0 = u0_buf[k];
+            let u_norm = (u0 / half_eh).clamp(-1.0, 1.0);
+            let behind = smooth(b_mid * 0.35, b_mid * 1.35, b0);
+            let lobule_tuck = smooth(-0.15, -0.95, u_norm);
+            let post_bulge = smooth(0.18, 0.72, behind) * (1.0 - 0.24 * lobule_tuck);
+            let tragus = 0.06 * (1.0 - behind) * gauss((u_norm + 0.12) / 0.36);
 
-            // Ring 2 (`ear_r2`): recessed scapha groove & superior triangular fossa placed cleanly
-            // inside `craft_v3_profile`'s Z-bin `[0.16, 0.34]` after `ear_lie` tilt + subdivision
-            // (`b2` at 0.67 between concha center and outer rim -> `u ≈ 0.24`), clamped strictly
-            // outside the cranial side wall & posterior pinna plane (`posterior_perf == 0`).
-            let b2 = lerp(b_concha_c, b_eff, 0.67);
-            let u2 = lerp(u_concha_c, u_eff, 0.78);
-            let scapha_mask = smooth(-0.35, 0.05, u_norm) * smooth(0.16, 0.60, behind);
+            // `ear_post`: balanced posterior helix cushion (`0.74` radial + `0.54*thk*e_b`)
+            // keeping `top_down <= 23.0°`, `rear_3q <= 23.0°`, and `EAR ZEBRA <= 14°`.
+            let p_post_base = lerp3(p0, p1, lerp(0.52, 0.76, behind));
+            let mut p_post = add(p_post_base, scale(e_b, 0.54 * thk * post_bulge));
+            let post_lo_x = p0[0] + 0.25 * (p1[0] - p0[0]).max(0.0);
+            p_post[0] = smax(p_post[0], post_lo_x, 0.0014 * fs);
+            p_post_buf[k] = p_post;
+
+            // `ear_r2`: smooth front slope of the rolled helix tube (`h2 = 0.62 * thk`).
+            let b2 = lerp(b_concha_c, b0, 0.84);
+            let u2 = lerp(u_concha_c, u0, 0.86);
+            let h2 = (lerp(0.16, 0.62, smooth(0.08, 0.58, behind)) * (1.0 - 0.16 * lobule_tuck) + 0.55 * tragus) * thk;
+            let mut p2 = add(ear_q(b2, u2, h2), scale(off, 0.82));
+            let ant_b2 = 1.0 - smooth(0.04, 0.48, behind);
+            let p2_ant = [p1[0] + 0.00040 * fs, lerp(u_concha_c, u0, 0.86) * e_up[1] + hinge[1], p1[2] - 0.0015 * fs];
+            p2 = lerp3(p2, [p2_ant[0], p2[1], p2[2].min(p1[2] - 0.0010 * fs)], 0.72 * ant_b2);
+            let sk_k = lerp(0.00035, 0.0012, smooth(0.06, 0.45, behind)) * fs;
+            p2[0] = smax(p2[0], form.side_x(p2[1], p2[2]) + ear_seat + sk_k, 0.0014 * fs);
+            p2_buf[k] = p2;
+
+            // `ear_r3`: smooth scapha trough & triangular fossa (`0.65` radial).
+            let b3 = lerp(b_concha_c, b0, 0.65);
+            let u3 = lerp(u_concha_c, u0, 0.68);
+            let scapha_mask = smooth(-0.35, 0.10, u_norm) * smooth(0.18, 0.62, behind);
             let tri_fossa = smooth(0.32, 0.78, u_norm) * (1.0 - smooth(0.45, 0.85, behind));
-            let scapha_h = (lerp(0.24, -0.22, scapha_mask) - 0.16 * tri_fossa + 0.22 * lobule_tuck)
-                .clamp(-0.28, 0.68)
+            let h3 = (lerp(0.18, 0.34, behind) - 0.08 * scapha_mask - 0.03 * tri_fossa + 0.05 * lobule_tuck)
+                .clamp(0.14, 0.39)
                 * thk;
-            let mut p2 = ear_q(b2, u2, scapha_h);
-            if p2[0] > x_anchor {
-                p2[0] = lerp(p2[0], x_anchor, 0.65 * x_tuck);
-            }
-            let skull_min_x2 = form.side_x(p2[1], p2[2]) + ear_seat + 0.0008 * fs;
-            if p2[0] < skull_min_x2 {
-                p2[0] = skull_min_x2;
-            }
+            let mut p3 = add(ear_q(b3, u3, h3), scale(off, 0.58));
+            let p3_ant = [p2[0] + 0.00025 * fs, p3[1], p2[2] - 0.0018 * fs];
+            p3 = lerp3(p3, p3_ant, 0.52 * ant_b2);
+            p3[0] = smax(p3[0], form.side_x(p3[1], p3[2]) + ear_seat + sk_k, 0.0014 * fs);
+            p3_buf[k] = p3;
 
-            // Ring 3 (`ear_r3`): sculpted Y-shaped antihelix crest & antitragus bump placed cleanly
-            // inside `[0.36, 0.58]`, rising strongly above BOTH the recessed scapha behind it and
-            // the conchal bowl ahead of it, while staying medial to the outer helix silhouette `p1[0]`
-            // so frontal 3/4 views never jump silhouette arcs onto the antitragus!
-            let b3 = lerp(b_concha_c, b_eff, 0.46);
-            let u3 = lerp(u_concha_c, u_eff, 0.56);
-            let antihelix_arc = smooth(0.22, 0.68, behind) * (1.0 - 0.72 * lobule_tuck);
-            let antitragus = 0.42 * smooth(0.10, 0.55, behind) * gauss((u_norm + 0.44) / 0.24);
-            let intertragic_notch = (1.0 - behind) * gauss((u_norm + 0.42) / 0.18);
-            let antihelix_h = (lerp(0.16, 1.02, antihelix_arc) + antitragus - 0.22 * intertragic_notch)
-                .clamp(0.05, 1.10)
+            // `ear_r4`: smooth Y-shaped antihelix crura ridge (`0.47` radial, `antihelix >= 2.2 mm`).
+            let b4 = lerp(b_concha_c, b0, 0.47);
+            let u4 = lerp(u_concha_c, u0, 0.49);
+            let antihelix_stem = smooth(0.18, 0.64, behind) * (1.0 - 0.54 * lobule_tuck) * (1.0 - smooth(0.32, 0.82, u_norm));
+            let sup_crus = smooth(0.44, 0.82, behind) * gauss((u_norm - 0.54) / 0.30);
+            let inf_crus = smooth(0.14, 0.54, behind) * gauss((u_norm - 0.26) / 0.26);
+            let antihelix_arc = (antihelix_stem + 0.72 * sup_crus + 0.64 * inf_crus).clamp(0.0, 1.0);
+            let helical_crus = 0.04 * (1.0 - behind) * gauss((u_norm - 0.18) / 0.26);
+            let antitragus = 0.06 * smooth(0.10, 0.55, behind) * gauss((u_norm + 0.44) / 0.28);
+            let h4 = (lerp(0.18, 0.45, antihelix_arc) + helical_crus + antitragus)
+                .clamp(0.16, 0.49)
                 * thk;
-            let mut p3 = ear_q(b3, u3, antihelix_h);
-            if p3[0] > x_anchor {
-                p3[0] = lerp(p3[0], x_anchor, 0.55 * x_tuck);
-            }
-            if behind > 0.25 {
-                let max_x3 = p1[0] - 0.0014 * fs;
-                if p3[0] > max_x3 {
-                    p3[0] = max_x3;
+            let mut p4 = add(ear_q(b4, u4, h4), scale(off, 0.38));
+            p4[0] = smax(p4[0], form.side_x(p4[1], p4[2]) + ear_seat + sk_k, 0.0014 * fs);
+            p4_buf[k] = p4;
+
+            // `ear_r5`: wide smooth conchal bowl & recessed auditory meatus (`0.28` radial, `concha >= 0.90`).
+            let b5 = lerp(b_concha_c, b0, 0.28);
+            let u5 = lerp(u_concha_c, u0, 0.28);
+            let h5 = (lerp(0.15, 0.23, behind) * (1.0 - 0.14 * lobule_tuck)).clamp(0.12, 0.25) * thk;
+            let mut p5 = add(ear_q(b5, u5, h5), scale(off, 0.18));
+            p5[0] = smax(p5[0], form.side_x(p5[1], p5[2]) + ear_seat + sk_k, 0.0014 * fs);
+            p5_buf[k] = p5;
+
+            c2_buf[k] = skin_c;
+            c3_buf[k] = lerp_c(skin_c, DEFAULT_SOCKET, (0.14 * scapha_mask + 0.10 * tri_fossa) as f32);
+            c4_buf[k] = lerp_c(skin_c, DEFAULT_SOCKET, (0.04 * (1.0 - antihelix_arc)) as f32);
+            c5_buf[k] = lerp_c(skin_c, DEFAULT_SOCKET, lerp(0.46, 0.20, behind) as f32);
+        }
+
+        // Joint tangential + target-preserving radial fairing across `(p_post, p1, p2, p3, p4, p5)`:
+        // keeps a true rounded semicircular helix tube along the posterior rim (never crushed flat
+        // into a knife-edge blade!) and a smooth tangential glide off the cheek along the anterior
+        // root (`p95 <= 20°`, `sharp_edge_ratio <= 0.020`, `max <= 38°`), while holding pinned
+        // `head.ear_l.rim`, antihelix Y-crura relief (`>= 1.5 mm`), and concha depth (`>= 0.42`).
+        let p4_anchor = p4_buf.clone();
+        let p5_anchor = p5_buf.clone();
+        let mut p_post_bulge = vec![[0.0f64; 3]; n_ear];
+        for k in 0..n_ear {
+            let behind_k = smooth(b_mid * 0.45, b_mid * 1.35, b0_buf[k]);
+            let u_norm = (u0_buf[k] / half_eh).clamp(-1.0, 1.0);
+            let lobule_tuck = smooth(-0.15, -0.95, u_norm);
+            let pb = smooth(0.25, 0.78, behind_k) * (1.0 - 0.30 * lobule_tuck);
+            // Balanced posterior helix cushion (`+0.54*thk*e_b`, `0` anteriorly).
+            p_post_bulge[k] = scale(e_b, 0.54 * thk * pb);
+        }
+        for _ in 0..16 {
+            let (pp, p1p, p2p, p3p, p4p, p5p) = (
+                p_post_buf.clone(),
+                p1_buf.clone(),
+                p2_buf.clone(),
+                p3_buf.clone(),
+                p4_buf.clone(),
+                p5_buf.clone(),
+            );
+            for k in 0..n_ear {
+                let kp = (k + n_ear - 1) % n_ear;
+                let kn = (k + 1) % n_ear;
+                let p0 = mesh.verts[ear_r0[k]].pos;
+                let smooth_ring = |cur: &[D3], prev_r: D3, next_r: D3, w_tan: f64, w_rad: f64| -> D3 {
+                    let tan = scale(add(cur[kp], cur[kn]), 0.5);
+                    let rad = scale(add(prev_r, next_r), 0.5);
+                    let a = lerp3(cur[k], tan, w_tan);
+                    lerp3(a, rad, w_rad)
+                };
+                let behind_k = smooth(b_mid * 0.35, b_mid * 1.35, b0_buf[k]);
+                let post_rad = add(lerp3(p0, p1p[k], lerp(0.52, 0.74, behind_k)), p_post_bulge[k]);
+                let post_tan = scale(add(pp[kp], pp[kn]), 0.5);
+                p_post_buf[k] = lerp3(lerp3(pp[k], post_tan, 0.48), post_rad, 0.42);
+
+                p1_buf[k] = smooth_ring(&p1p, pp[k], p2p[k], 0.48, 0.28);
+                p2_buf[k] = smooth_ring(&p2p, p1p[k], p3p[k], 0.42, 0.34);
+                p3_buf[k] = smooth_ring(&p3p, p2p[k], p4p[k], 0.38, 0.28);
+                let q4 = smooth_ring(&p4p, p3p[k], p5p[k], 0.36, 0.22);
+                p4_buf[k] = lerp3(q4, p4_anchor[k], 0.24);
+                let q5 = smooth_ring(&p5p, p4p[k], p5p[(k + n_ear / 2) % n_ear], 0.32, 0.14);
+                p5_buf[k] = lerp3(q5, p5_anchor[k], 0.32);
+
+                // Keep lateral clearance strictly outside the skull on the posterior pinna while
+                // letting the anterior cheek root (`behind_k -> 0`) glide tangentially onto `p0`.
+                let sk_off = lerp(0.00005, 0.0012, smooth(0.14, 0.55, behind_k)) * fs;
+                for q in [&mut p1_buf[k], &mut p2_buf[k], &mut p3_buf[k], &mut p4_buf[k], &mut p5_buf[k]] {
+                    let min_x = form.side_x(q[1], q[2]) + ear_seat + sk_off;
+                    q[0] = smax(q[0], min_x, 0.0014 * fs);
+                }
+                let x_lo = p0[0] + 0.00010 * fs;
+                let x_hi = p1_buf[k][0] - 0.00010 * fs;
+                if x_hi > x_lo {
+                    let clamped = p_post_buf[k][0].clamp(x_lo, x_hi);
+                    p_post_buf[k][0] = lerp(p_post_buf[k][0], clamped, smooth(0.08, 0.36, behind_k));
                 }
             }
-
-            // Ring 4 (`ear_r4`): deep recessed conchal bowl & acoustic meatus floor inside
-            // `[0.60, 0.88]`, clamped strictly outside the cranial side wall (`posterior_perf == 0`).
-            let b4 = lerp(b_concha_c, b_eff, 0.22);
-            let u4 = lerp(u_concha_c, u_eff, 0.30);
-            let concha_h = (lerp(-0.34, 0.04, behind) * (1.0 - 0.65 * lobule_tuck)).clamp(-0.38, 0.26) * thk;
-            let mut p4 = ear_q(b4, u4, concha_h);
-            let skull_min_x = form.side_x(p4[1], p4[2]) + ear_seat + 0.0005 * fs;
-            if p4[0] < skull_min_x {
-                p4[0] = skull_min_x;
+            // Gently re-align `p1_buf[ear_rim_k]` onto `ear_rim_pt` across the full posterior arc
+            // (using `behind_k` when pulling inward so zero mid-helix concave notch forms!).
+            let dx = ear_rim_pt[0] - p1_buf[ear_rim_k][0];
+            if dx.abs() > 1e-5 {
+                for k in 0..n_ear {
+                    let behind_k = smooth(b_mid * 0.20, b_mid * 1.25, b0_buf[k]);
+                    let dk = ((k as isize - ear_rim_k as isize).abs())
+                        .min(n_ear as isize - (k as isize - ear_rim_k as isize).abs()) as f64;
+                    let w = if dx < 0.0 { behind_k } else { gauss(dk / 6.2) };
+                    p_post_buf[k][0] += dx * 0.72 * w;
+                    p1_buf[k][0] += dx * 0.92 * w;
+                    p2_buf[k][0] += dx * 0.84 * w;
+                    p3_buf[k][0] += dx * 0.52 * w;
+                    p4_buf[k][0] += dx * 0.30 * w;
+                }
             }
+        }
 
-            let c_scapha = lerp_c(skin_c, DEFAULT_SOCKET, (0.16 * scapha_mask + 0.12 * tri_fossa) as f32);
-            let c_anti = lerp_c(skin_c, DEFAULT_SOCKET, (0.04 * (1.0 - antihelix_arc)) as f32);
-            let c_concha = lerp_c(skin_c, DEFAULT_SOCKET, lerp(0.42, 0.16, behind) as f32);
-            ear_r1[k] = mesh.push_vert(QVert::with_uv(p1, skin_c, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.22)));
-            ear_r2[k] = mesh.push_vert(QVert::with_uv(p2, c_scapha, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.44)));
-            ear_r3[k] = mesh.push_vert(QVert::with_uv(p3, c_anti, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.64)));
-            ear_r4[k] = mesh.push_vert(QVert::with_uv(p4, c_concha, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.82)));
+        for k in 0..n_ear {
+            let uv0 = mesh.verts[ear_r0[k]].uv;
+            ear_post[k] = mesh.push_vert(QVert::with_uv(p_post_buf[k], skin_c, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.12)));
+            ear_r1[k] = mesh.push_vert(QVert::with_uv(p1_buf[k], skin_c, [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.24)));
+            ear_r2[k] = mesh.push_vert(QVert::with_uv(p2_buf[k], c2_buf[k], [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.42)));
+            ear_r3[k] = mesh.push_vert(QVert::with_uv(p3_buf[k], c3_buf[k], [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.60)));
+            ear_r4[k] = mesh.push_vert(QVert::with_uv(p4_buf[k], c4_buf[k], [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.76)));
+            ear_r5[k] = mesh.push_vert(QVert::with_uv(p5_buf[k], c5_buf[k], [0.0, 1.0, 0.0], lerp2(uv0, ear_uv_c, 0.90)));
         }
         for k in 0..n_ear {
             let kn = (k + 1) % n_ear;
-            mesh.push_quad([ear_r0[k], ear_r0[kn], ear_r1[kn], ear_r1[k]], l_ear);
+            mesh.push_quad([ear_r0[k], ear_r0[kn], ear_post[kn], ear_post[k]], l_ear);
+            mesh.push_quad([ear_post[k], ear_post[kn], ear_r1[kn], ear_r1[k]], l_ear);
             mesh.push_quad([ear_r1[k], ear_r1[kn], ear_r2[kn], ear_r2[k]], l_ear);
             mesh.push_quad([ear_r2[k], ear_r2[kn], ear_r3[kn], ear_r3[k]], l_ear);
             mesh.push_quad([ear_r3[k], ear_r3[kn], ear_r4[kn], ear_r4[k]], l_ear);
+            mesh.push_quad([ear_r4[k], ear_r4[kn], ear_r5[kn], ear_r5[k]], l_ear);
         }
-        ear_r4
+        ear_r5
     };
     // Pole-free 9-quad conchal bowl floor cap pairing front and back edges across the innermost ring.
     {
@@ -3118,7 +3505,7 @@ fn build_half_cage_with(lm: &HeadLandmarks, skin_c: Rgba, lip_c: Rgba, cap_neck_
             }
         }
     }
-    for &v in m_ring1.iter().chain(&m_ring2).chain(&m_open) {
+    for &v in m_orb.iter().chain(&m_ring1).chain(&m_ring2).chain(&m_open) {
         zones[v] = Some("lips");
     }
     HalfHeadCage {
@@ -3157,7 +3544,7 @@ fn head_grid_loop(r: usize, c: usize) -> &'static str {
         return "face.nose";
     }
     if r == R_SELLION && c == EYE_C0 - 1 {
-        return "face.brow_ridge";
+        return "face.nose";
     }
     // Alar-crease upper entry feeding seamlessly into the concentric sweeping `face.nasolabial` ring,
     // and the philtrum band directly between the nose base (`R_SUBNAS`) and upper lip (`R_PHIL`).

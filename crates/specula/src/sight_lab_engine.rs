@@ -66,6 +66,8 @@ impl Engine {
                         }
                         Ok(())
                     }
+                    MeasureMode::MeshFairness(mf) => self.check_entity_key_scope(scopes, &mf.target_a, "sight_measure"),
+                    MeasureMode::HandProportions(hp) => self.check_entity_key_scope(scopes, &hp.target_a, "sight_measure"),
                     _ => Ok(()),
                 }),
                 SightLabCall::Temporal(s) => match &s.target {
@@ -82,6 +84,9 @@ impl Engine {
             SightLabCall::Probe(s) => SightLabJob::spawn_probe(self, s, &session, call, reply, deadline),
             SightLabCall::Aov(s) if s.preset.as_deref() == Some("lighting_sweep") => {
                 crate::sight_lighting_sweep::SightLightingSweep::spawn(self, s, &session, call, reply, deadline);
+            }
+            SightLabCall::Aov(s) if s.preset.as_deref() == Some("zebra_curvature") => {
+                crate::sight_zebra_aov::SightZebraAov::spawn(self, s, &session, call, reply, deadline);
             }
             SightLabCall::Aov(s) => SightLabJob::spawn_aov(self, s, &session, call, reply, deadline),
             SightLabCall::Clarify(s) => SightLabJob::spawn_clarify(self, s, &session, call, reply, deadline),

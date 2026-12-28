@@ -46,6 +46,14 @@ impl Engine {
                 self.handle_sight_spec_check(*sc, session, to);
                 return;
             }
+            MeasureMode::MeshFairness(mf) => {
+                self.handle_sight_mesh_fairness(*mf, session, to);
+                return;
+            }
+            MeasureMode::HandProportions(hp) => {
+                self.handle_sight_hand_proportions(*hp, session, to);
+                return;
+            }
             _ => {}
         }
         let time_s = spec.time_s.map_or_else(|| self.time_s(), f64::from);
@@ -88,7 +96,7 @@ impl Engine {
                 let work = move |_: &crate::workers::Cancel| { let _ = reply.send(evaluate_chain_taper(&mesh_a, skel_payload.as_ref(), &chain_bones, slices, r_bound_m).map_or_else(ToolOutput::error, |j| ToolOutput::text(j.to_string()))); };
                 if let Err(e) = self.offload(job, work, move |_, r| { if let Err(f) = r { let _ = to.reply.send(f.to_output(JobKind::CaptureEncode)); } }) { refused.refuse(&e); }
             }
-            MeasureMode::ContactGraph(_) | MeasureMode::SpecCheck(_) => unreachable!("handled above"),
+            MeasureMode::ContactGraph(_) | MeasureMode::SpecCheck(_) | MeasureMode::MeshFairness(_) | MeasureMode::HandProportions(_) => unreachable!("handled above"),
         }
     }
 
@@ -107,7 +115,9 @@ impl Engine {
         let bone_world_tails: Vec<[f32; 3]> = skel.tails.iter().enumerate().map(|(i, &t)| xform_pt(t, payload.bones.as_deref().and_then(|b| b.get(i)))).collect();
         if let Some(posed) = self.world.get(eid).and_then(|e| self.models.bone_positions(e, time_s)) {
             let (names, pts): (Vec<String>, Vec<[f32; 3]>) = posed.into_iter().map(|(n, p)| (n, [p.x, p.y, p.z])).unzip();
-            return Some(TaperSkeletonPayload { bone_names: names, bone_world_positions: pts, bone_world_tails, parents: skel.parents });
+            if names.len() == bone_world_tails.len() && names.len() == skel.parents.len() {
+                return Some(TaperSkeletonPayload { bone_names: names, bone_world_positions: pts, bone_world_tails, parents: skel.parents });
+            }
         }
         let pts = skel.heads.iter().enumerate().map(|(i, &h)| xform_pt(h, payload.bones.as_deref().and_then(|b| b.get(i)))).collect();
         Some(TaperSkeletonPayload { bone_names: skel.names, bone_world_positions: pts, bone_world_tails, parents: skel.parents })

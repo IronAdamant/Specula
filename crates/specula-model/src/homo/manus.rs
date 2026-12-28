@@ -252,54 +252,54 @@ pub enum DigitRingKind {
 pub const fn digit_ring_profile(kind: DigitRingKind) -> [[f64; 2]; DIGIT_RING_VERTS] {
     match kind {
         DigitRingKind::WebCollar => [
-            [-0.93, -0.44],
+            [-0.94, -0.44],
             [-0.42, -0.92],
             [0.42, -0.92],
-            [0.93, -0.44],
-            [0.90, 0.42],
-            [0.36, 0.96],
-            [-0.36, 0.96],
-            [-0.90, 0.42],
+            [0.94, -0.44],
+            [0.89, 0.46],
+            [0.28, 1.00],
+            [-0.28, 1.00],
+            [-0.89, 0.46],
         ],
         DigitRingKind::Shaft => [
-            [-0.94, -0.46],
-            [-0.44, -0.93],
-            [0.44, -0.93],
-            [0.94, -0.46],
-            [0.88, 0.42],
-            [0.34, 0.97],
-            [-0.34, 0.97],
-            [-0.88, 0.42],
+            [-0.95, -0.45],
+            [-0.44, -0.92],
+            [0.44, -0.92],
+            [0.95, -0.45],
+            [0.88, 0.47],
+            [0.28, 1.01],
+            [-0.28, 1.01],
+            [-0.88, 0.47],
         ],
         DigitRingKind::JointCrease => [
-            [-0.94, -0.42],
+            [-0.95, -0.42],
             [-0.42, -0.84],
             [0.42, -0.84],
-            [0.94, -0.42],
-            [0.90, 0.44],
-            [0.32, 1.00],
-            [-0.32, 1.00],
-            [-0.90, 0.44],
+            [0.95, -0.42],
+            [0.90, 0.47],
+            [0.27, 1.03],
+            [-0.27, 1.03],
+            [-0.90, 0.47],
         ],
         DigitRingKind::Knuckle => [
-            [-0.98, -0.44],
+            [-0.99, -0.44],
             [-0.44, -0.90],
             [0.44, -0.90],
-            [0.98, -0.44],
-            [0.92, 0.42],
-            [0.28, 1.035],
-            [-0.28, 1.035],
-            [-0.92, 0.42],
+            [0.99, -0.44],
+            [0.92, 0.46],
+            [0.25, 1.05],
+            [-0.25, 1.05],
+            [-0.92, 0.46],
         ],
         DigitRingKind::NailFold => [
             [-0.94, -0.46],
             [-0.46, -0.98],
             [0.46, -0.98],
             [0.94, -0.46],
-            [0.86, 0.40],
-            [0.44, 0.80],
-            [-0.44, 0.80],
-            [-0.86, 0.40],
+            [0.85, 0.40],
+            [0.34, 0.88],
+            [-0.34, 0.88],
+            [-0.85, 0.40],
         ],
         DigitRingKind::Fingertip => [
             [-0.86, -0.42],
@@ -307,8 +307,8 @@ pub const fn digit_ring_profile(kind: DigitRingKind) -> [[f64; 2]; DIGIT_RING_VE
             [0.36, -0.80],
             [0.86, -0.42],
             [0.78, 0.34],
-            [0.30, 0.62],
-            [-0.30, 0.62],
+            [0.26, 0.76],
+            [-0.26, 0.76],
             [-0.78, 0.34],
         ],
     }
@@ -316,8 +316,8 @@ pub const fn digit_ring_profile(kind: DigitRingKind) -> [[f64; 2]; DIGIT_RING_VE
 
 /// Axial projection share along the distal tip axis for each of the 8 vertices of
 /// [`DigitRingKind::Fingertip`]: lateral flanks (`0, 3, 4, 7`) stay at the distal pad base while
-/// the central volar/dorsal apex (`1, 2, 5, 6`) projects forward to form a smooth rounded fingertip dome.
-pub const DIGIT_TIP_AXIAL_PROJ: [f64; DIGIT_RING_VERTS] = [0.0, 1.0, 1.0, 0.0, 0.0, 0.92, 0.92, 0.0];
+/// the central volar/dorsal apex (`1, 2, 5, 6`) projects forward to form a smooth ovoid fingertip dome.
+pub const DIGIT_TIP_AXIAL_PROJ: [f64; DIGIT_RING_VERTS] = [0.0, 0.92, 0.92, 0.0, 0.0, 0.86, 0.86, 0.0];
 /// The nail along the distal from the DIP, a share of it (section 6, the engine's own).
 const NAIL_AT: f64 = 0.6;
 /// The nail's width, a share of the DIP breadth, and its length, a share of the distal link

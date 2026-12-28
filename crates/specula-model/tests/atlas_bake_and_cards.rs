@@ -41,7 +41,45 @@ fn texel(set: &TextureSet, uv: [f32; 2]) -> usize {
     (y * s + x) * 4
 }
 
-/// UV of the surface point nearest `target` (projected into the closest non-oral triangle).
+/// Exact barycentric coordinates `(u, v, w)` of the closest point on triangle `(a, b, c)` to `p`.
+fn closest_bary(a: V3, b: V3, c: V3, p: V3) -> [f32; 3] {
+    let (ab, ac, ap) = (math3::sub(b, a), math3::sub(c, a), math3::sub(p, a));
+    let (d1, d2) = (math3::dot(ab, ap), math3::dot(ac, ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return [1.0, 0.0, 0.0];
+    }
+    let bp = math3::sub(p, b);
+    let (d3, d4) = (math3::dot(ab, bp), math3::dot(ac, bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return [0.0, 1.0, 0.0];
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3).max(1e-18);
+        return [1.0 - v, v, 0.0];
+    }
+    let cp = math3::sub(p, c);
+    let (d5, d6) = (math3::dot(ab, cp), math3::dot(ac, cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return [0.0, 0.0, 1.0];
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6).max(1e-18);
+        return [1.0 - w, 0.0, w];
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-18);
+        return [0.0, 1.0 - w, w];
+    }
+    let denom = 1.0 / (va + vb + vc).max(1e-18);
+    let (v, w) = (vb * denom, vc * denom);
+    [1.0 - v - w, v, w]
+}
+
+/// UV of the surface point nearest `target` (closest point across all non-oral triangles,
+/// handling convex ridges/edges cleanly without skipping Voronoi edge regions).
 fn uv_at(shape: &Shape, uvs: &[[[f32; 2]; 3]], target: V3) -> [f32; 2] {
     let mut best = (f32::MAX, [0.0f32; 2]);
     for (t, tri) in shape.tris.iter().enumerate() {
@@ -49,20 +87,13 @@ fn uv_at(shape: &Shape, uvs: &[[[f32; 2]; 3]], target: V3) -> [f32; 2] {
             continue;
         }
         let [a, b, c] = tri.map(|i| shape.positions[i as usize]);
-        let (e0, e1, d) = (math3::sub(b, a), math3::sub(c, a), math3::sub(target, a));
-        let n = math3::normalize(math3::cross(e0, e1));
-        let dist = math3::dot(d, n).abs();
-        let (d00, d01, d11, d20, d21) = (math3::dot(e0, e0), math3::dot(e0, e1), math3::dot(e1, e1), math3::dot(d, e0), math3::dot(d, e1));
-        let den = d00 * d11 - d01 * d01;
-        if den.abs() < 1e-18 {
-            continue;
-        }
-        let (v, w) = ((d11 * d20 - d01 * d21) / den, (d00 * d21 - d01 * d20) / den);
-        if v < -0.01 || w < -0.01 || v + w > 1.01 || dist >= best.0 {
+        let [u, v, w] = closest_bary(a, b, c, target);
+        let closest = [0, 1, 2].map(|k| a[k] * u + b[k] * v + c[k] * w);
+        let dist = math3::length(math3::sub(closest, target));
+        if dist >= best.0 {
             continue;
         }
         let q = uvs[t];
-        let u = 1.0 - v - w;
         best = (dist, [q[0][0] * u + q[1][0] * v + q[2][0] * w, q[0][1] * u + q[1][1] * v + q[2][1] * w]);
     }
     assert!(best.0 < 0.004, "no surface within 4 mm of {target:?} ({} m)", best.0);
@@ -164,8 +195,8 @@ fn eye_atlas_has_dark_pupil_bright_sclera_and_wet_cornea() {
         assert!(luma(&set.base_color[px(0.002)..]) < 0.06, "pupil is black");
         assert!(luma(&set.base_color[px(0.4)..]) > 0.6, "sclera is bright");
         assert!(luma(&set.base_color[px(iris_v - 0.006)..]) < luma(&set.base_color[px(iris_v * 0.75)..]), "limbal ring is darker than the iris");
-        assert!((8..=13).contains(&set.metallic_roughness[px(0.02) + 1]), "cornea roughness 0.04");
-        assert!((33..=39).contains(&set.metallic_roughness[px(0.4) + 1]), "sclera roughness 0.14");
+        assert!((8..=13).contains(&set.metallic_roughness[px(0.02) + 1]), "cornea roughness 0.035");
+        assert!((48..=54).contains(&set.metallic_roughness[px(0.4) + 1]), "sclera roughness 0.20");
     }
     // Phase 9A upper-eyelid AO shadow in ORM.R: superior sclera/iris (`u ≈ 0.25`, `v ∈ 0.10..0.34`)
     // drops below 200, lower globe (`u ≈ 0.75`, `v ∈ 0.10..0.60`) stays full 255, dielectric B == 0 everywhere.

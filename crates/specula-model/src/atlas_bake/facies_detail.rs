@@ -190,17 +190,21 @@ impl FaceMicro {
             }
         }
 
-        // 2. Sheet 06: Natural 3.5 mm alar-columellar crease + shadowed oval nostril openings
-        //    (8.5 x 12 mm) + subtle warm nasal/ear subsurface translucency (zero artificial
-        //    vertical AO/height stripe along the nasal bridge sidewalls!).
+        // 2. Sheet 06: Subtle de-stacked alar-cheek crease pocket + shadowed oval nostril openings
+        //    (8.5 x 12 mm) + subtle warm nasal/ear subsurface translucency (strictly gated above
+        //    nostril sill & below upper nasal sidewall so zero dark vertical stripe climbs the nose
+        //    bridge or cuts down into the upper lip/mustache).
         if let (Some(sel), Some(tip), Some(ala), Some(sub)) = (self.sellion, self.nose_tip, self.nose_ala, self.subnasale) {
             if q[1] >= sub[1] - 0.006 * s && q[1] <= sel[1] + 0.005 * s && q[0] <= ala[0] * 1.45 && q[2] > ala[2] - 0.015 * s {
-                // Alar-columellar crease flanking nasal wing (`ala`).
-                let da_x = (q[0] - ala[0] * 1.06) / (0.0026 * s);
-                let da_y = (q[1] - (sub[1] + 0.0045 * s)) / (0.0055 * s);
-                let alar = dmath::exp(-(da_x * da_x + da_y * da_y));
-                dh -= 0.0018 * s * alar;
-                dao -= 0.36 * alar;
+                // De-stacked micro-accent strictly inside the alar-cheek crease pocket (above
+                // nostril sill and below upper nasal sidewall; complements 3D `rete.rs` + `face.rs`).
+                let alar_y_gate = ss(sub[1] + 0.0008 * s, sub[1] + 0.0038 * s, q[1])
+                    * (1.0 - ss(sub[1] + 0.0085 * s, sub[1] + 0.0125 * s, q[1]));
+                let da_x = (q[0] - ala[0] * 1.10) / (0.0028 * s);
+                let da_y = (q[1] - (sub[1] + 0.0050 * s)) / (0.0036 * s);
+                let alar = dmath::exp(-(da_x * da_x + da_y * da_y)) * alar_y_gate;
+                dh -= 0.00055 * s * alar;
+                dao -= 0.11 * alar;
                 // Recessed shadowed oval nostril opening on the underside of the nose.
                 let under_nose = ss(-0.15, -0.68, n[1]);
                 if under_nose > 0.01 {
@@ -403,18 +407,18 @@ impl FaceMicro {
                     dh += 0.000038 * s * front_hl * (wisp_fine - 0.45);
                 }
                 if self.stubble > 0.001 {
-                    let side_fade = ss(eo[0] + 0.010 * s, eo[0] + 0.024 * s, q[0])
-                        * ss(sel[1] - 0.032 * s, sel[1] + 0.006 * s, q[1])
-                        * (1.0 - ss(sel[2] - 0.028 * s, sel[2] - 0.004 * s, q[2]));
+                    let side_fade = ss(eo[0] + 0.010 * s, eo[0] + 0.028 * s, q[0])
+                        * ss(sel[1] - 0.032 * s, sel[1] + 0.008 * s, q[1])
+                        * (1.0 - ss(sel[2] - 0.036 * s, sel[2] - 0.002 * s, q[2]));
                     if side_fade > 0.01 {
                         let cell = (0.0010 * s).max(1.6 * fp);
                         let (f1, _, _) = worley3(self.seed ^ 0x3a95, math3::scale(p_world, 1.0 / cell));
                         let strand = 0.45 + 0.55 * (1.0 - ss(0.16, 0.56, f1));
-                        let k = 0.26 * self.stubble * fol_vis * side_fade * strand;
+                        let k = 0.22 * self.stubble * fol_vis * (side_fade * side_fade) * strand;
                         a[0] *= 1.0 - k * 0.86;
                         a[1] *= 1.0 - k * 0.92;
                         a[2] *= 1.0 - k;
-                        dao -= 0.06 * side_fade;
+                        dao -= 0.05 * side_fade * side_fade;
                     }
                 }
             }
@@ -480,8 +484,9 @@ impl FaceMicro {
 
         let macro_var = fbm3(self.seed ^ 0x19a3, math3::scale(p_world, 1.0 / 0.045), 2);
         let micro_var = fbm3(self.seed ^ 0x71c5, math3::scale(p_world, 1.0 / 0.012), 2);
-        let pore_scale = (0.0022 * s).max(1.85 * fp);
-        let dermal_grain = fbm3(self.seed ^ 0x3d8b, math3::scale(p_world, 1.0 / pore_scale), 2);
+        let pore_scale = 0.0022 * s;
+        let aa_grain = 1.0 - ss(0.32 * pore_scale, 0.56 * pore_scale, fp);
+        let dermal_grain = fbm3(self.seed ^ 0x3d8b, math3::scale(p_world, 1.0 / pore_scale), 2) * aa_grain;
         let warm = (0.018 * macro_var + 0.016 * micro_var + 0.015 * dermal_grain) * (0.65 + 0.35 * hb_vis);
         a[0] = (a[0] * (1.0 + warm)).clamp(0.0, 1.0);
         a[1] = (a[1] * (1.0 + 0.48 * warm)).clamp(0.0, 1.0);
@@ -499,14 +504,17 @@ impl FaceMicro {
             {
                 let ear_y = self.ear_mid.map_or(sub[1] + 0.012 * s, |e| e[1] + 0.014 * s);
                 if q[1] >= men[1] - 0.030 * s && q[1] <= ear_y + 0.024 * s && q[2] > gon[2] - 0.030 * s {
-                    // Organic meandering 28° cheek-line boundary descending from sideburn to mouth corner.
+                    // Organic multi-scale meandering 28° cheek-line boundary descending from sideburn
+                    // to mouth corner with wide soft-feathered albedo falloff (zero hard painted edge).
                     let t_side = ((q[0] - mc[0]) / (gon[0] - mc[0]).max(0.02 * s)).clamp(0.0, 1.0);
-                    let line_jitter = fbm3(self.seed ^ 0x6f29, math3::scale(p_world, 1.0 / (0.018 * s)), 2) * (0.0032 * s);
+                    let line_jitter = (fbm3(self.seed ^ 0x6f29, math3::scale(p_world, 1.0 / (0.022 * s)), 2) * 0.0030
+                        + fbm3(self.seed ^ 0x9d43, math3::scale(p_world, 1.0 / (0.009 * s)), 2) * 0.0014)
+                        * s;
                     let y_line = (mc[1] + 0.004 * s) * (1.0 - t_side) + ear_y * t_side + line_jitter;
-                    // Core subcutaneous beard shadow tapers near the cheek line; sparse feathered
-                    // dermal follicles extend 10–14 mm (up to 13.5 mm) above it without a hard step.
-                    let below_core = 1.0 - ss(y_line - 0.007 * s, y_line + 0.004 * s, q[1]);
-                    let below_feather = 1.0 - ss(y_line - 0.003 * s, y_line + 0.0135 * s, q[1]);
+                    // Wide C1/C2-feathered core-to-cheek gradient (22 mm core taper + 22 mm sparse
+                    // dermal follicle feather up to ~16 mm past `y_line`) eliminates any hard cheek step.
+                    let below_core = 1.0 - ss(y_line - 0.015 * s, y_line + 0.007 * s, q[1]);
+                    let below_feather = 1.0 - ss(y_line - 0.006 * s, y_line + 0.016 * s, q[1]);
                     let neck_jitter = fbm3(self.seed ^ 0x2c71, math3::scale(p_world, 1.0 / (0.020 * s)), 2) * (0.0035 * s);
                     let above_neck = ss(men[1] - 0.026 * s + neck_jitter, men[1] - 0.004 * s + neck_jitter, q[1]);
                     let front_of_ear = ss(gon[2] - 0.024 * s, gon[2] + 0.012 * s, q[2]);
@@ -544,14 +552,18 @@ impl FaceMicro {
                         let cell = (0.00075 * s).max(1.6 * fp);
                         let (f1, _, id) = worley3(self.seed ^ 0x5b1d, math3::scale(p_world, 1.0 / cell));
                         let dot = 1.0 - ss(0.18, 0.62, f1);
-                        // Smooth organic density ramp: dense inside core beard, cleanly tapering
-                        // dermal follicles across the 10–14 mm cheek feather band (never dirty blotches).
+                        // Smooth organic density ramp: dense inside core beard, vanishing smoothly
+                        // to scattered dermal follicles across the outer cheek feather band (zero hard edge).
                         let cell_u = ((id >> 8) as f32) * (1.0 / 16_777_216.0);
+                        let core_soft = core_mask * core_mask * (3.0 - 2.0 * core_mask);
                         let falloff = feather_mask * feather_mask;
-                        let density = (0.24 + 0.76 * feather_mask).clamp(0.0, 1.0);
-                        let sparse = ss(cell_u - 0.08, cell_u + 0.08, density);
-                        let wash = 0.38 * core_mask + 0.10 * (1.0 - core_mask) * falloff;
-                        let stipple = 0.36 * dot * sparse * (core_mask + (1.0 - core_mask) * falloff);
+                        let density = ((0.10 + 0.90 * feather_mask) * ss(0.0, 0.22, feather_mask)).clamp(0.0, 1.0);
+                        let sparse = ss(cell_u - 0.12, cell_u + 0.12, density);
+                        let wash = 0.36 * core_soft + 0.095 * (1.0 - core_soft) * falloff;
+                        let stipple = 0.42
+                            * dot
+                            * sparse
+                            * (core_soft + (1.0 - core_soft) * feather_mask * (0.45 + 0.55 * feather_mask));
                         let cover = self.stubble * (wash + stipple).clamp(0.0, 1.0);
                         let fol_vis = (0.58 + 0.42 * (1.0 - melanin)).clamp(0.55, 1.0);
                         // Realistic dark-brown/cool-slate follicle shadow tint (never harsh black).
@@ -670,5 +682,55 @@ mod tests {
         let (_, _, ala_open) = bare.shade([0.017, -0.012, 0.098], [0.017, -0.012, 0.098], [0.8, 0.3, 0.5], 0.0004, melanin, &mut c_ala);
         assert!(ear_open > 0.75 && ala_open > 0.70, "thin ear/ala must preserve openness: ear={ear_open:.3} ala={ala_open:.3}");
         assert!(naris_open < 0.10 && dao_naris < -0.40, "recessed naris must keep deep AO: open={naris_open:.3} dao={dao_naris:.3}");
+    }
+
+    #[test]
+    fn feathered_cheek_stubble_ramp_is_monotonic_and_destacked_alar_stays_in_pocket() {
+        let lms = sample_landmarks();
+        let bare = FaceMicro::new(&lms, 0.12, 0.0, 29);
+        let stub = FaceMicro::new(&lms, 0.12, 0.85, 29);
+        let base = [0.80, 0.62, 0.52, 1.0];
+        let melanin = 0.35;
+
+        let mean_drop = |dy_above_line: f32| -> f32 {
+            let mut sum = 0.0f32;
+            let n = 20;
+            for i in 0..n {
+                let x = 0.032 + (i as f32) * 0.0012;
+                let t = ((x - 0.026) / (0.058 - 0.026)).clamp(0.0, 1.0);
+                let y_line = (-0.038 + 0.004) * (1.0 - t) + (0.0 + 0.014) * t;
+                let p = [x, y_line + dy_above_line, 0.062];
+                let (mut a0, mut a1) = (base, base);
+                bare.shade(ab(p), p, [0.4, 0.0, 0.9], 0.0004, melanin, &mut a0);
+                stub.shade(ab(p), p, [0.4, 0.0, 0.9], 0.0004, melanin, &mut a1);
+                sum += a0[0] - a1[0];
+            }
+            sum / n as f32
+        };
+
+        let stations = [-0.012f32, -0.005, 0.000, 0.004, 0.008, 0.014, 0.022];
+        let drops: Vec<f32> = stations.iter().map(|&dy| mean_drop(dy)).collect();
+        for w in drops.windows(2) {
+            assert!(w[0] >= w[1], "cheek stubble ramp must decay monotonically: {drops:?}");
+        }
+        // No abrupt cliff between adjacent 4-7 mm stations across the cheek boundary.
+        let max_step = drops.windows(2).map(|w| w[0] - w[1]).fold(0.0f32, f32::max);
+        assert!(
+            drops[0] > 0.12 && drops[4] > 0.003 && drops[6].abs() < 1e-6 && max_step < drops[0] * 0.50,
+            "stubble ramp must be softly feathered without a cliff: drops={drops:?} max_step={max_step:.4}"
+        );
+
+        // De-stacked alar crease: mild pocket at sub+5mm, zero dark stripe below sill or up bridge.
+        let mut c0 = base;
+        let (dh_pkt, dao_pkt, _) = bare.shade([0.018 * 1.10, -0.018 + 0.005, 0.096], [0.018 * 1.10, -0.018 + 0.005, 0.096], [0.5, 0.0, 0.86], 0.0004, melanin, &mut c0);
+        let mut c1 = base;
+        let (_, dao_sill, _) = bare.shade([0.018 * 1.10, -0.018 - 0.003, 0.096], [0.018 * 1.10, -0.018 - 0.003, 0.096], [0.5, 0.0, 0.86], 0.0004, melanin, &mut c1);
+        let mut c2 = base;
+        let (_, dao_side, _) = bare.shade([0.018 * 1.10, -0.018 + 0.016, 0.096], [0.018 * 1.10, -0.018 + 0.016, 0.096], [0.5, 0.0, 0.86], 0.0004, melanin, &mut c2);
+        assert!(
+            (-0.0008..=-0.0002).contains(&dh_pkt) && (-0.16..=-0.05).contains(&dao_pkt),
+            "alar pocket should stay gentle and de-stacked: dh={dh_pkt:.6} dao={dao_pkt:.4}"
+        );
+        assert!(dao_sill > -0.05 && dao_side > -0.05, "no stacked alar stripe below sill or on bridge: sill={dao_sill:.4} side={dao_side:.4}");
     }
 }

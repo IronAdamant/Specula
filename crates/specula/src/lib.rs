@@ -220,6 +220,8 @@ pub mod sight_lab_tools;
 #[cfg(feature = "agent")]
 pub mod sight_v6_tools;
 #[cfg(feature = "agent")]
+pub mod sight_v7_tools;
+#[cfg(feature = "agent")]
 mod sight_lab_engine;
 #[cfg(feature = "agent")]
 mod sight_lab_job;
@@ -228,11 +230,15 @@ mod sight_lab_stream;
 #[cfg(feature = "agent")]
 mod sight_taper_engine;
 #[cfg(feature = "agent")]
+mod sight_fairness_engine;
+#[cfg(feature = "agent")]
 mod sight_contact_engine;
 #[cfg(feature = "agent")]
 mod sight_spec_engine;
 #[cfg(feature = "agent")]
 mod sight_lighting_sweep;
+#[cfg(feature = "agent")]
+mod sight_zebra_aov;
 #[cfg(feature = "agent")]
 mod sight_diff_engine;
 #[cfg(feature = "agent")]
@@ -243,6 +249,8 @@ mod sight_consensus;
 pub mod sight_vulkan_gate;
 #[cfg(feature = "agent")]
 mod sight_vulkan_gate_v6;
+#[cfg(feature = "agent")]
+mod sight_vulkan_gate_v7;
 #[cfg(feature = "agent")]
 mod stream_tools;
 #[cfg(feature = "agent")]

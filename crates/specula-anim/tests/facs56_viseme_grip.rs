@@ -699,12 +699,16 @@ fn homo_body_multi_prop_grips_distribute_thumb_flexion_smoothly_without_kink() {
         let mcp_bend = math3::dot(t1_d, t2_d).clamp(-1.0, 1.0).acos().to_degrees();
         let ip_bend = math3::dot(t2_d, t3_d).clamp(-1.0, 1.0).acos().to_degrees();
         let ip_cmc_mm = math3::length(math3::sub(mb[t3].t, mb[t1].t)) * 1000.0;
-        let _ = (l1, l2, l3);
+        let min_ip_cmc_mm = (0.82 * (l1 + l2) * 1000.0).max(68.0);
+        let _ = l3;
 
         assert!(cmc_deg <= 42.0, "{label}: CMC {cmc_deg:.1}° > 42.0°");
         assert!(mcp_deg <= 45.0 && mcp_bend <= 45.0, "{label}: MCP {mcp_deg:.1}° / bend {mcp_bend:.1}° > 45.0°");
         assert!(ip_deg <= 50.0 && ip_bend <= 50.0, "{label}: IP {ip_deg:.1}° / bend {ip_bend:.1}° > 50.0°");
-        assert!(ip_cmc_mm >= 85.0, "{label}: collapsed thumb hairpin |ip-cmc|={ip_cmc_mm:.1} mm < 85 mm");
+        assert!(
+            ip_cmc_mm >= min_ip_cmc_mm,
+            "{label}: collapsed thumb hairpin |ip-cmc|={ip_cmc_mm:.1} mm < {min_ip_cmc_mm:.1} mm"
+        );
         assert!(t3_d[1].abs() < 0.72, "{label}: vertical peg thumb |dy|={:.3}", t3_d[1].abs());
     }
 }

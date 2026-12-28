@@ -25,7 +25,12 @@ const DEFAULT_AOV_CHANNELS: &[&str] = &["pbr", "geo_clay", "clay", "geo_normals"
 const DEFAULT_STREAM_OPEN_CHANNELS: &[&str] = &["pbr", "geo_clay", "geo_normals", "albedo", "albedo_no_alpha", "orm"];
 const SYNC_CHANNELS: &[&str] = &["pbr", "aov", "heatmap", "ascii", "nodes", "numbers"];
 const HEATMAP_SOURCES: &[&str] = &["depth", "diff", "ids"];
-pub const AUTO_AUDIT_PRESETS: &[&str] = &["general", "back_trap", "viseme_oo", "chin_beard", "hairline", "crown_shingle", "eye_macro", "wrist_grip", "translucent_fringe", "loop_buckling", "silhouette_smoothness", "stripe_audit"];
+pub const AUTO_AUDIT_PRESETS: &[&str] = &[
+    "general", "back_trap", "viseme_oo", "chin_beard", "hairline", "crown_shingle", "eye_macro",
+    "wrist_grip", "translucent_fringe", "loop_buckling", "silhouette_smoothness", "stripe_audit",
+    "zebra_curvature", "lit_shelf", "silhouette_v7", "viseme_oo_v7", "commissure_spikes",
+    "gingiva_chromaticity", "corneal_catchlight", "hairline_veil",
+];
 const MAX_CHAIN_BONES: usize = 32;
 const MAX_AXIS_SEGMENTS: usize = 64;
 
@@ -43,7 +48,7 @@ pub enum SightLabCall {
 }
 
 pub struct ProbeSpec { pub frame: FrameSpec, pub pixels: Vec<[u32; 2]>, pub roi: Option<[u32; 4]>, pub include_aov: bool }
-pub struct AovSpec { pub frame: FrameSpec, pub channels: Vec<String>, pub preset: Option<String> }
+pub struct AovSpec { pub frame: FrameSpec, pub channels: Vec<String>, pub preset: Option<String>, pub roi: Option<[u32; 4]> }
 pub struct ClarifySpec { pub frame: FrameSpec, pub roi: Option<[u32; 4]>, pub cone_deg: f32 }
 pub struct SeamConeSpec {
     pub key: EntityKey,
@@ -63,6 +68,8 @@ pub enum MeasureMode {
     AxisTaper { axis_segments: Vec<[f32; 3]>, slices: usize, r_bound_m: f32 },
     ContactGraph(Box<crate::sight_v6_tools::ContactGraphSpec>),
     SpecCheck(Box<crate::sight_v6_tools::SpecCheckSpec>),
+    MeshFairness(Box<crate::sight_v7_tools::MeshFairnessSpec>),
+    HandProportions(Box<crate::sight_v7_tools::HandProportionsSpec>),
 }
 pub struct MeasureSpec { pub target_a: EntityKey, pub mode: MeasureMode, pub lod: usize, pub time_s: Option<f32> }
 pub struct LodDiffSpec { pub key: EntityKey, pub size: u32 }
@@ -203,7 +210,7 @@ fn parse_probe(args: &Json) -> Result<ProbeSpec, String> {
 }
 
 fn parse_aov(args: &Json) -> Result<AovSpec, String> {
-    check_keys(args, "sight_aov", &[VIEW_KEYS, &["channels", "preset"]])?;
+    check_keys(args, "sight_aov", &[VIEW_KEYS, &["channels", "preset", "roi"]])?;
     let frame = parse_multipass_frame(args, "sight_aov")?;
     let channels = parse_channel_list(args, &AOV_CHANNELS, DEFAULT_AOV_CHANNELS, AOV_CHANNELS.len())?;
     let preset = match string_arg(args, "preset")? {
@@ -211,7 +218,13 @@ fn parse_aov(args: &Json) -> Result<AovSpec, String> {
         Some(p) if crate::sight_v6_tools::AOV_PRESETS.contains(&p) => Some(p.to_owned()),
         Some(other) => return Err(format!("'preset' must be one of: {} (got '{}')", crate::sight_v6_tools::AOV_PRESETS.join(", "), crate::bounds::echo(other))),
     };
-    Ok(AovSpec { frame, channels, preset })
+    let roi = parse_roi(args, MAX_MULTIPASS_DIM, u64::from(MAX_MULTIPASS_DIM) * u64::from(MAX_MULTIPASS_DIM))?;
+    if let Some([x, y, w, h]) = roi {
+        if x.saturating_add(w) > frame.width || y.saturating_add(h) > frame.height {
+            return Err(format!("'roi' exceeds frame bounds {}x{}", frame.width, frame.height));
+        }
+    }
+    Ok(AovSpec { frame, channels, preset, roi })
 }
 
 fn parse_clarify(args: &Json) -> Result<ClarifySpec, String> {
@@ -299,6 +312,9 @@ fn parse_contour(args: &Json) -> Result<ContourSpec, String> {
 }
 
 fn parse_measure(args: &Json) -> Result<MeasureSpec, String> {
+    if let Some(res) = crate::sight_v7_tools::parse_measure_v7(args) {
+        return res;
+    }
     if let Some(res) = crate::sight_v6_tools::parse_measure_v6(args) {
         return res;
     }
@@ -513,7 +529,11 @@ pub fn definitions() -> Vec<ToolDef> {
         ("include_aov", j_bool("Also sample albedo_srgb and orm at each probed pixel (caps width/height to 1024)")),
     ]);
     let mut aov_p = view_props(u64::from(MAX_MULTIPASS_DIM), u64::from(DEFAULT_MULTIPASS_DIM), u64::from(DEFAULT_MULTIPASS_DIM));
-    aov_p.extend([("channels", j_arr_enum(&AOV_CHANNELS, AOV_CHANNELS.len(), "AOV channels to render on one frozen snapshot")), ("preset", j_enum(crate::sight_v6_tools::AOV_PRESETS, "Optional preset (human_portrait or lighting_sweep)"))]);
+    aov_p.extend([
+        ("channels", j_arr_enum(&AOV_CHANNELS, AOV_CHANNELS.len(), "AOV channels to render on one frozen snapshot")),
+        ("preset", j_enum(crate::sight_v6_tools::AOV_PRESETS, "Optional preset (human_portrait, lighting_sweep, or zebra_curvature)")),
+        ("roi", roi_s(u64::from(MAX_MULTIPASS_DIM), "Optional analysis ROI [x, y, w, h] inside frame bounds for lighting_sweep / zebra_curvature")),
+    ]);
     let mut clarify_p = view_props(2048, 960, 540);
     clarify_p.extend([("roi", roi_s(2048, "Bounded ROI [x, y, w, h] with w <= 64, h <= 64 (default centered 64x64)")), ("cone_deg", j_num(1.0, 15.0, "Cone parallax angle in degrees (1..15, default 8)"))]);
     let mut seam_p = entity_key_props();
@@ -568,6 +588,7 @@ pub fn definitions() -> Vec<ToolDef> {
         ("time_s", j_num(0.0, 1.0e6, "Optional pose evaluation time in seconds")),
     ];
     measure_p.extend(crate::sight_v6_tools::measure_v6_props());
+    measure_p.extend(crate::sight_v7_tools::measure_v7_props());
     vec![
         ToolDef { name: "sight_probe".into(), description: "Exact pixel ray-hit probe returning entity, part, material, triangle, barycentrics, UV, normals, depth and provenance handle.".into(), input_schema: schema_obj(probe_p, &[]) },
         ToolDef { name: "sight_aov".into(), description: "Renders requested GPU AOV channels on one frozen snapshot, composes a contact sheet PNG, and audits physical plausibility.".into(), input_schema: schema_obj(aov_p, &[]) },
@@ -604,6 +625,8 @@ mod tests {
         assert!(parse("sight_probe", &j(r#"{"roi":[0,0,65,65]}"#)).unwrap().is_err());
         assert!(parse("sight_probe", &j(r#"{"pixels":[[10,10]],"roi":[0,0,4,4]}"#)).unwrap().is_err());
         assert!(parse("sight_aov", &j(r#"{"channels":["pbr","orm"],"preset":"human_portrait"}"#)).unwrap().is_ok());
+        assert!(parse("sight_aov", &j(r#"{"preset":"zebra_curvature","width":384,"height":384,"roi":[48,96,288,240]}"#)).unwrap().is_ok());
+        assert!(parse("sight_aov", &j(r#"{"preset":"zebra_curvature","width":384,"height":384,"roi":[200,96,288,240]}"#)).unwrap().is_err());
         assert!(parse("sight_aov", &j(r#"{"width":2048,"height":2048}"#)).unwrap().is_err());
         assert!(parse("sight_probe", &j(r#"{"pixels":[[10,20]],"width":2048,"height":2048,"include_aov":true}"#)).unwrap().is_err());
         assert!(parse("sight_aov", &j(r#"{"channels":["bogus"]}"#)).unwrap().is_err());

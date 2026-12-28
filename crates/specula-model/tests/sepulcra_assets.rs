@@ -60,7 +60,7 @@ const MAP4_ENEMIES: [(&str, usize, usize); 6] = [
     ("blight_hound", 300, 3000),
     ("dread_steed", 300, 4500),
     ("hollow_seraph", 300, 1200),
-    ("dread_cavalier", 300, 15000),
+    ("dread_cavalier", 300, 15500),
     ("oathbreaker_sentinel", 300, 15000),
     ("ossuary_archon", 300, 13000),
 ];

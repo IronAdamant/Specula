@@ -15,6 +15,7 @@ use specula_core::math::{Mat4, Vec3};
 use specula_core::{base64, Json};
 use specula_gpu::FormView;
 use specula_protocol::{Content, SessionInfo, ToolOutput};
+use specula_sight::passes::lit_shelf::{audit_lit_shadow_shelf, LitShelfConfig};
 use specula_sight::passes::surface_continuity::{audit_surface_continuity, SurfaceContinuityConfig};
 use specula_sight::raster::Canvas;
 
@@ -40,7 +41,8 @@ const MIN_OVERHEAD_SHELF_GRAD: f32 = 0.065;
 #[derive(Clone, Debug)]
 pub(crate) struct SweepLightConfig {
     pub name: &'static str, pub label: &'static str, pub az_deg: f32, pub el_deg: f32,
-    pub sun_dir: [f32; 3], pub env: EnvOverride,
+    pub sun_dir: [f32; 3], pub cam_right: [f32; 3], pub cam_up: [f32; 3], pub cam_back: [f32; 3],
+    pub env: EnvOverride,
 }
 
 /// Computes the 3 camera-basis stress sun vectors (pointing **towards** the sun, matching
@@ -65,6 +67,7 @@ pub(crate) fn compute_sweep_lights(camera: &Camera) -> Result<[SweepLightConfig;
         let sun_dir = [u.x, u.y, u.z];
         SweepLightConfig {
             name, label, az_deg, el_deg, sun_dir,
+            cam_right: [right.x, right.y, right.z], cam_up: [up.x, up.y, up.z], cam_back: [back.x, back.y, back.z],
             env: EnvOverride {
                 sun_direction: Some(sun_dir), sun_color: None, sun_intensity: Some(sun_i),
                 ambient_intensity: Some(amb_i), force_shadows: Some(true), drop_point_lights: true, drop_gi: true,
@@ -84,10 +87,10 @@ enum SweepPass { IdsDepth, GeoNormals, Lit(usize) }
 enum Flying { None, View, IdsDepth }
 
 pub(crate) struct SightLightingSweep {
-    camera: Camera, cam_src: Json, w: u32, h: u32, include_ui: bool, lod: Option<usize>,
+    camera: Camera, cam_src: Json, w: u32, h: u32, roi: Option<[u32; 4]>, include_ui: bool, lod: Option<usize>,
     time_s: f64, explicit_time: bool, lights: [SweepLightConfig; 3], session: SessionInfo, call: u64,
     queue: VecDeque<SweepPass>, active_pass: Option<SweepPass>, flying: Flying,
-    view_slot: Rc<StepTile>, ids_slot: Rc<IdsDepthTile>, pin_tick: bool, pin: Option<Pin5>, retries: u8,
+    view_slot: Rc<StepTile>, ids_slot: Rc<IdsDepthTile>, pin_tick: bool, pin: Option<Pin5>, retries: u8, residency_polls: u16,
     held: Vec<Held>, warnings: Vec<Json>, ids: Vec<u32>, depth: Vec<f32>, provs: Vec<DrawProvenance>,
     geo_normals: Vec<u8>, lit_tiles: [Vec<u8>; 3],
 }
@@ -98,10 +101,10 @@ impl SightLightingSweep {
         let lights = match compute_sweep_lights(&camera) { Ok(l) => l, Err(msg) => { let _ = reply.send(ToolOutput::error(msg)); return; } };
         let time_s = spec.frame.time_s.map_or_else(|| e.time_s(), f64::from);
         let mut job = Self {
-            camera, cam_src, w: spec.frame.width, h: spec.frame.height, include_ui: spec.frame.include_ui,
+            camera, cam_src, w: spec.frame.width, h: spec.frame.height, roi: spec.roi, include_ui: spec.frame.include_ui,
             lod: spec.frame.lod, time_s, explicit_time: spec.frame.time_s.is_some(), lights,
             session: session.clone(), call, queue: VecDeque::new(), active_pass: None, flying: Flying::None,
-            view_slot: Rc::default(), ids_slot: Rc::default(), pin_tick: false, pin: None, retries: 0,
+            view_slot: Rc::default(), ids_slot: Rc::default(), pin_tick: false, pin: None, retries: 0, residency_polls: 0,
             held: Vec::new(), warnings: Vec::new(), ids: Vec::new(), depth: Vec::new(), provs: Vec::new(),
             geo_normals: Vec::new(), lit_tiles: [Vec::new(), Vec::new(), Vec::new()],
         };
@@ -111,7 +114,7 @@ impl SightLightingSweep {
     }
 
     fn rebuild_passes(&mut self) {
-        self.queue.clear(); self.held.clear(); self.warnings.clear();
+        self.queue.clear(); self.held.clear(); self.warnings.clear(); self.residency_polls = 0;
         self.ids.clear(); self.depth.clear(); self.provs.clear(); self.geo_normals.clear();
         for t in &mut self.lit_tiles { t.clear(); }
         self.queue.extend([SweepPass::IdsDepth, SweepPass::GeoNormals, SweepPass::Lit(0), SweepPass::Lit(1), SweepPass::Lit(2)]);
@@ -264,13 +267,25 @@ impl SightLightingSweep {
             for d in &mut draw_ids { if *d > 0 && !allowed.get((*d - 1) as usize).copied().unwrap_or(false) { *d = 0; } }
         }
         let (depth, geo_normals, tiles) = (std::mem::take(&mut self.depth), std::mem::take(&mut self.geo_normals), std::mem::take(&mut self.lit_tiles));
-        let (camera, cam_src, w, h, lights) = (self.camera, self.cam_src.clone(), self.w, self.h, self.lights.clone());
+        let (camera, mut cam_src, w, h, roi, lights) = (self.camera, self.cam_src.clone(), self.w, self.h, self.roi, self.lights.clone());
+        if !scopes.is_empty() {
+            if let Json::Obj(fields) = &mut cam_src {
+                if let Some((_, Json::Obj(f_fields))) = fields.iter_mut().find(|(k, _)| k == "framing") {
+                    if let Some((_, Json::Arr(excl))) = f_fields.iter_mut().find(|(k, _)| k == "excluded") {
+                        excl.retain(|entry| entry.get("path").and_then(Json::as_str).is_some_and(|p| path_in_world_scopes(&scopes, p)));
+                    }
+                }
+            }
+        }
         let inv_cols = camera.view_proj(w, h).inverse().unwrap_or(Mat4::IDENTITY).cols;
-        let total_bytes: u64 = tiles.iter().map(|t| t.len() as u64).sum::<u64>() + geo_normals.len() as u64;
+        let total_bytes: u64 = tiles.iter().map(|t| t.len() as u64).sum::<u64>()
+            + geo_normals.len() as u64
+            + (depth.len() * 4 + draw_ids.len() * 4) as u64
+            + u64::from(w.saturating_mul(3).saturating_add(4)).saturating_mul(u64::from(h)).saturating_mul(4);
         let (png_path, to) = (e.next_capture_path(), Answer { reply: reply.clone(), call: self.call });
         e.offload_capture_made(
             &self.session, to, total_bytes,
-            move || (compose_sweep_sheet(&tiles, &lights, w, h), evaluate_sweep_matrix(w, h, &tiles, &geo_normals, &depth, &draw_ids, &inv_cols, &lights)),
+            move || (compose_sweep_sheet(&tiles, &lights, w, h), evaluate_sweep_matrix(w, h, roi, &tiles, &geo_normals, &depth, &draw_ids, &inv_cols, &lights)),
             png_path, "sight_lighting_sweep",
             move |mut report, png_bytes, saved, warnings| {
                 report.set("preset", Json::from("lighting_sweep"));
@@ -296,7 +311,19 @@ impl StepJob for SightLightingSweep {
             return match self.poll_flight(e) { Ok(true) => Step::More, Ok(false) => Step::Wait, Err(out) => Step::Done(out) };
         }
         match self.ensure_form_ready(e) { Ok(false) => return Step::Wait, Err(out) => return Step::Done(out), Ok(true) => {} }
-        if self.pin.is_none() && !self.queue.is_empty() && !e.offscreen_slot_free() { return Step::Wait; }
+        if self.pin.is_none() && !self.queue.is_empty() {
+            e.capture_sync();
+            let waiting = e.stream_capture(&[(self.camera, self.w, self.h, self.lod)]);
+            if waiting > 0 && self.residency_polls < 120 {
+                self.residency_polls += 1;
+                return Step::Wait;
+            }
+            if waiting > 0 && self.residency_polls == 120 {
+                self.residency_polls = 121;
+                self.warnings.push(Json::from("streaming_residency_timeout: proceeding with partially resident LODs"));
+            }
+            if !e.offscreen_slot_free() { return Step::Wait; }
+        }
         match self.check_or_pin(e) { Ok(false) => return Step::More, Err(out) => return Step::Done(out), Ok(true) => {} }
         if !self.queue.is_empty() {
             return match self.submit_next(e) { Ok(true) => Step::More, Ok(false) => Step::Wait, Err(out) => Step::Done(out) };
@@ -330,14 +357,20 @@ fn compose_sweep_sheet(tiles: &[Vec<u8>; 3], lights: &[SweepLightConfig; 3], w: 
 
 #[allow(clippy::too_many_arguments)]
 fn evaluate_sweep_matrix(
-    w: u32, h: u32, tiles: &[Vec<u8>; 3], geo_normals: &[u8], depth: &[f32], draw_ids: &[u32],
+    w: u32, h: u32, roi: Option<[u32; 4]>, tiles: &[Vec<u8>; 3], geo_normals: &[u8], depth: &[f32], draw_ids: &[u32],
     inv_cols: &[[f32; 4]; 4], lights: &[SweepLightConfig; 3],
 ) -> Json {
-    let geo_rep = audit_surface_continuity(w, h, geo_normals, depth, Some(draw_ids), inv_cols, &SurfaceContinuityConfig::default());
+    let geo_rep = audit_surface_continuity(w, h, geo_normals, depth, Some(draw_ids), inv_cols, &SurfaceContinuityConfig { roi, ..Default::default() });
     let (mut entries, mut means, mut contrasts, mut grads, mut shelves, mut failures, mut all_exposed) =
         (Vec::with_capacity(3), [0.0f32; 3], [0.0f32; 3], [0.0f32; 3], [0.0f32; 3], Vec::new(), true);
+    let (mut shelf_all_ok, mut shelf_max_c, mut shelf_fails) = (true, 0.0f32, Vec::new());
     for (i, (tile, cfg)) in tiles.iter().zip(lights).enumerate() {
-        let m = measure_lit_tile(w, h, tile, depth, draw_ids);
+        let m = measure_lit_tile(w, h, roi, tile, depth, draw_ids);
+        let ls = audit_lit_shadow_shelf(w, h, tile, geo_normals, depth, draw_ids, inv_cols, &LitShelfConfig {
+            sun_dir: cfg.sun_dir, camera_right: cfg.cam_right, camera_up: cfg.cam_up, camera_back: Some(cfg.cam_back), roi, ..Default::default()
+        });
+        shelf_all_ok &= ls.passed; shelf_max_c = shelf_max_c.max(ls.max_geo_shelf_contrast);
+        if !ls.passed { shelf_fails.extend(ls.failures.iter().map(|f| format!("{}: {f}", cfg.name))); }
         means[i] = m.luma_mean; contrasts[i] = m.contrast; grads[i] = m.ridge_grad_p95; shelves[i] = m.shelf_grad_p95;
         if m.fg_px == 0 || m.luma_mean < 0.008 || m.clipped_pct > 45.0 {
             all_exposed = false;
@@ -349,7 +382,7 @@ fn evaluate_sweep_matrix(
             ("luma_mean", Json::from(r4(m.luma_mean))), ("luma_p05", Json::from(r4(m.luma_p05))), ("luma_p95", Json::from(r4(m.luma_p95))),
             ("contrast_p95_p05", Json::from(r4(m.contrast))), ("shadow_coverage_pct", Json::from(r3(m.shadow_pct))),
             ("clipped_highlight_pct", Json::from(r3(m.clipped_pct))), ("lit_ridge_grad_p95", Json::from(r4(m.ridge_grad_p95))),
-            ("lit_shelf_grad_p95", Json::from(r4(m.shelf_grad_p95))),
+            ("lit_shelf_grad_p95", Json::from(r4(m.shelf_grad_p95))), ("lit_shelf", ls.to_json()),
         ])));
     }
     let min_m = means.iter().copied().fold(f32::INFINITY, f32::min);
@@ -376,6 +409,9 @@ fn evaluate_sweep_matrix(
     ]);
     let mut out = Json::obj(entries);
     out.set("geo_continuity", geo_rep.to_json());
+    out.set("lit_shelf_passed", Json::Bool(shelf_all_ok));
+    out.set("lit_shelf_max_contrast", Json::from(r4(shelf_max_c)));
+    out.set("lit_shelf_failures", Json::arr(shelf_fails.iter().map(|s| Json::from(s.as_str()))));
     out.set("cross_light_consistency", consistency);
     out.set("failures", Json::arr(failures.iter().map(|s| Json::from(s.as_str()))));
     out.set("passed", Json::Bool(failures.is_empty()));
@@ -385,13 +421,22 @@ fn evaluate_sweep_matrix(
 #[derive(Default)]
 struct TileStats { fg_px: u64, luma_mean: f32, luma_p05: f32, luma_p95: f32, contrast: f32, shadow_pct: f32, clipped_pct: f32, ridge_grad_p95: f32, shelf_grad_p95: f32 }
 
-fn measure_lit_tile(w: u32, h: u32, rgba: &[u8], depth: &[f32], draw_ids: &[u32]) -> TileStats {
+fn measure_lit_tile(w: u32, h: u32, roi: Option<[u32; 4]>, rgba: &[u8], depth: &[f32], draw_ids: &[u32]) -> TileStats {
     let ((wu, hu), n) = ((w as usize, h as usize), (w as usize).saturating_mul(h as usize));
     if n == 0 || rgba.len() < n * 4 || depth.len() < n || draw_ids.len() < n { return TileStats::default(); }
+    let (rx0, ry0, rx1, ry1) = match roi {
+        Some([x, y, rw, rh]) => {
+            let x0 = (x as usize).min(wu);
+            let y0 = (y as usize).min(hu);
+            (x0, y0, x0.saturating_add(rw as usize).min(wu), y0.saturating_add(rh as usize).min(hu))
+        }
+        None => (0, 0, wu, hu),
+    };
+    if rx0 >= rx1 || ry0 >= ry1 { return TileStats::default(); }
     let luma_at = |i: usize| (0.2126 * f32::from(rgba[i * 4]) + 0.7152 * f32::from(rgba[i * 4 + 1]) + 0.0722 * f32::from(rgba[i * 4 + 2])) / 255.0;
     let (mut lumas, mut grads, mut shelves, mut sum, mut shadow, mut clipped) = (Vec::new(), Vec::new(), Vec::new(), 0.0f64, 0u64, 0u64);
-    for y in 0..hu {
-        for x in 0..wu {
+    for y in ry0..ry1 {
+        for x in rx0..rx1 {
             let i = y * wu + x;
             let (did, d) = (draw_ids[i], depth[i]);
             if did == 0 || !d.is_finite() || d <= 1e-6 { continue; }
@@ -443,16 +488,16 @@ mod tests {
         let lights = compute_sweep_lights(&Camera::new(Vec3::new(0.0, 1.5, 3.0), Vec3::new(0.0, 1.5, 0.0), 45.0)).unwrap();
         let (geo, depth, ids) = ([128u8, 128, 255, 255].repeat(n), vec![0.25f32; n], vec![1u32; n]);
         let clean = [140u8, 140, 140, 255].repeat(n);
-        let ok = evaluate_sweep_matrix(w, h, &[clean.clone(), clean.clone(), clean.clone()], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights);
+        let ok = evaluate_sweep_matrix(w, h, None, &[clean.clone(), clean.clone(), clean.clone()], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights);
         assert_eq!(ok.get("passed").and_then(Json::as_bool), Some(true));
         let mut ridge = clean.clone();
         for y in 2..30 { for x in [8u32, 16, 24] { for dx in 0..2 { let o = ((y * w + x + dx) * 4) as usize; ridge[o..o + 3].copy_from_slice(&[220, 220, 220]); } } }
-        let bad_g = evaluate_sweep_matrix(w, h, &[clean.clone(), ridge, clean.clone()], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights);
+        let bad_g = evaluate_sweep_matrix(w, h, None, &[clean.clone(), ridge, clean.clone()], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights);
         assert_eq!(bad_g.get("passed").and_then(Json::as_bool), Some(false));
         assert!(bad_g.get("failures").and_then(Json::as_array).is_some_and(|a| a.iter().any(|f| f.as_str().is_some_and(|s| s.contains("grazing_rim_ridge_amplification")))));
         let mut shelf = clean.clone();
         for y in [8u32, 16, 24] { for x in 2..30 { let o = ((y * w + x) * 4) as usize; shelf[o..o + 3].copy_from_slice(&[35, 35, 35]); } }
-        let bad_o = evaluate_sweep_matrix(w, h, &[clean.clone(), clean, shelf], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights);
+        let bad_o = evaluate_sweep_matrix(w, h, None, &[clean.clone(), clean, shelf], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights);
         assert_eq!(bad_o.get("passed").and_then(Json::as_bool), Some(false));
         assert!(bad_o.get("failures").and_then(Json::as_array).is_some_and(|a| a.iter().any(|f| f.as_str().is_some_and(|s| s.contains("overhead_noon_shelf_amplification")))));
     }

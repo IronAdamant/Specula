@@ -37,6 +37,7 @@ pub struct SpecSubjectMesh {
     pub name: String, pub positions: Vec<[f32; 3]>, pub indices: Vec<u32>,
     pub landmarks: BTreeMap<String, [f32; 3]>, pub bones: BTreeMap<String, [f32; 3]>,
     pub part_verts: BTreeMap<String, Vec<usize>>, pub loop_verts: BTreeMap<String, Vec<usize>>,
+    pub loop_tris: BTreeMap<String, Vec<usize>>,
     pub part_bone_verts: BTreeMap<(String, String), Vec<usize>>,
 }
 
@@ -52,6 +53,10 @@ pub enum SpecRuleKind {
     AngleDeg { a: String, vertex: String, b: String, target_deg: f32, tol_deg: f32 },
     Ratio { num_a: String, num_b: String, den_a: String, den_b: String, target: f32, tol: f32 },
     SurfaceGapMm { a: String, b: String, min_mm: f32, max_mm: f32 },
+    ArcGapProfileMm { a: String, b: String, border_with: Option<String>, samples: u32, max_p95_mm: f32, max_worst_mm: f32 },
+    MarginThicknessMm { a: String, border_with: String, min_mm: f32, max_mm: f32 },
+    SignedAxisDeltaMm { a: String, b: String, axis: u8, min_mm: f32, max_mm: f32 },
+    SpanRatio { num: String, num_axis: u8, den: String, den_axis: u8, min_ratio: f32, max_ratio: f32 },
 }
 
 /// One named specification rule in a [`SpecSheetV1`].
@@ -83,7 +88,10 @@ impl SpecSheetV1 {
                     if min_mm > max_mm { return Err(format!("rule '{id}': min_mm > max_mm")); }
                     SpecRuleKind::SurfaceGapMm { a: req_str(item, "a", &id)?, b: req_str(item, "b", &id)?, min_mm, max_mm }
                 }
-                other => return Err(format!("rule '{id}': unknown kind '{other}'")),
+                other => match crate::passes::spec_check_arc::parse_v7_rule_kind(other, item, &id)? {
+                    Some(k) => k,
+                    None => return Err(format!("rule '{id}': unknown kind '{other}'")),
+                },
             };
             rules.push(SpecRule { id, label, kind });
         }
@@ -137,12 +145,12 @@ pub fn resolve_endpoint(subject: &SpecSubjectMesh, spec: &str) -> Result<Resolve
     }
     if let Some(rest) = s.strip_prefix("part:") {
         let (body, red) = split_reducer(rest);
-        let verts = if let Some((pn, bn)) = body.split_once("@bone:") {
-            subject.part_bone_verts.get(&(pn.to_owned(), bn.to_owned())).ok_or_else(|| format!("part@bone '{pn}@bone:{bn}' not found"))?
-        } else {
-            subject.part_verts.get(body).ok_or_else(|| format!("part '{body}' not found"))?
-        };
-        return reduce_vertex_set(&subject.positions, verts, red.unwrap_or("centroid"), s);
+        if let Some((pn, bn)) = body.split_once("@bone:") {
+            let verts = subject.part_bone_verts.get(&(pn.to_owned(), bn.to_owned())).ok_or_else(|| format!("part@bone '{pn}@bone:{bn}' not found"))?;
+            return reduce_vertex_set(&subject.positions, verts, red.unwrap_or("centroid"), s);
+        }
+        let verts = crate::passes::spec_check_arc::lookup_part_verts(subject, body).ok_or_else(|| format!("part '{body}' not found"))?;
+        return reduce_vertex_set(&subject.positions, &verts, red.unwrap_or("centroid"), s);
     }
     if let Some(rest) = s.strip_prefix("loop:") {
         let (ln, red) = split_reducer(rest);
@@ -286,6 +294,7 @@ fn eval_rule(subject: &SpecSubjectMesh, rule: &SpecRule) -> SpecRuleResult {
             let err = if actual < *min_mm { actual - *min_mm } else if actual > *max_mm { actual - *max_mm } else { 0.0 };
             ok_res(rule, actual, td, err, passed, best_a, best_b, "mm")
         }
+        _ => crate::passes::spec_check_arc::eval_v7_rule(subject, rule).expect("v7 rule kind"),
     }
 }
 
@@ -472,4 +481,4 @@ fn parse_axis(item: &Json, id: &str) -> Result<u8, String> {
     if let Some(s) = v.as_str() { return match s.trim().to_ascii_lowercase().as_str() { "x" | "0" => Ok(0), "y" | "1" => Ok(1), "z" | "2" => Ok(2), _ => Err(format!("rule '{id}': invalid axis '{s}'")) }; }
     Err(format!("rule '{id}': invalid axis"))
 }
-#[inline] fn rn(v: f32, s: f32) -> f64 { if !v.is_finite() { 0.0 } else { (dmath::round(v * s) / s) as f64 } }
+#[inline] fn rn(v: f32, s: f32) -> f64 { if !v.is_finite() || !s.is_finite() || s == 0.0 { 0.0 } else { let sf = f64::from(s); dmath::round_f64(f64::from(v) * sf) / sf } }

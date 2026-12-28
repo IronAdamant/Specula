@@ -239,3 +239,58 @@ fn viseme_oo_audits_upper_cheek_above_beard_and_catches_trench() {
     assert!(!bad.passed, "diagonal trench on bare upper cheek of bearded face must FAIL: {:?}", bad.metrics);
     assert!(bad.candidate_pins.iter().any(|p| p.defect_class == "viseme_oo_cheek_trench"));
 }
+
+#[test]
+fn eye_macro_masks_pass2_brow_fringe_but_still_catches_horizontal_eyelid_crease() {
+    let (w, h) = (96u32, 96u32);
+    let n = (w * h) as usize;
+    let provs = vec![
+        mk_prov(0, "skin:head", "skin+__atlas_skin"),
+        mk_prov(1, "brows_dark", "brow_dark+__pilus_cards_brow"),
+        mk_prov(2, "lashes_dark", "lash_dark"),
+        mk_prov(3, "__specula_eyes", "__specula_eyes"),
+    ];
+    let mut ids = vec![1u32; n];
+    // Horizontal brow band at y = 16..22 (did=2), lash line y = 66..68 (did=3), eyeball y = 68..74 (did=4).
+    for y in 16..22 { for x in 14..82 { ids[(y * w + x) as usize] = 2; } }
+    for y in 66..68 { for x in 24..72 { ids[(y * w + x) as usize] = 3; } }
+    for y in 68..74 { for x in 26..70 { ids[(y * w + x) as usize] = 4; } }
+
+    // (a) Clean forehead/eyelid skin with Pass-2 brow-card fringe (3 px around brow) AND 3-px
+    //     anatomical tarsal roll-in rim around the lash/eye opening (`y = 63..66` and `74..77`).
+    let mut gn_halo = Vec::with_capacity(n * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let nx = (x as f32 - 48.0) * 0.002;
+            let mut ny = (y as f32 - 48.0) * 0.002;
+            if (14..82).contains(&x) && ((13..16).contains(&y) || (22..25).contains(&y)) {
+                ny += if y < 16 { -0.22 } else { 0.22 };
+            }
+            if (24..72).contains(&x) && ((63..66).contains(&y) || (74..77).contains(&y)) {
+                ny += if y < 66 { -0.26 } else { 0.26 };
+            }
+            gn_halo.extend_from_slice(&enc_normal(nx, ny, 1.0));
+        }
+    }
+    let mut snap = base_snap(w, h, ids, provs);
+    snap.aovs.insert("geo_normals".into(), Arc::new(gn_halo));
+    let clean = run_stream_auto_audit(&snap, &req("eye_macro"));
+    assert!(clean.passed, "4px Pass-2 brow fringe + 3px tarsal lash rim must not false-positive on clean skin: {:?}", clean.failures);
+
+    // (b) Real horizontal eyelid crease >= 4 px above the lash/eye opening (`y = 54..58`)
+    //     MUST still FAIL with `forbidden_band_energy_ratio > 0.55`!
+    let mut gn_crease = Vec::with_capacity(n * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let nx = (x as f32 - 48.0) * 0.002;
+            let base_ny = (y as f32 - 48.0) * 0.002;
+            let step = if y >= 56 { 0.16 } else { -0.16 };
+            let ny = if (54..=58).contains(&y) { base_ny + step * ((y as f32 - 56.0).clamp(-1.0, 1.0)) } else { base_ny + step };
+            gn_crease.extend_from_slice(&enc_normal(nx, ny, 1.0));
+        }
+    }
+    snap.aovs.insert("geo_normals".into(), Arc::new(gn_crease));
+    let bad = run_stream_auto_audit(&snap, &req("eye_macro"));
+    let forb = bad.metrics.get("forbidden_band_energy_ratio").and_then(Json::as_f64).unwrap_or(0.0);
+    assert!(!bad.passed && forb > 0.55, "horizontal eyelid crease >=4px above lash must FAIL (>0.55), got passed={} forb={forb:.3} {:?}", bad.passed, bad.failures);
+}

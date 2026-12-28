@@ -626,6 +626,7 @@ pub mod forma;
 pub mod junctura;
 pub mod loop_control;
 pub mod manus;
+pub mod opt_sweep;
 pub mod pes;
 pub mod plan_data;
 pub mod plausibility;

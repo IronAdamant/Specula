@@ -62,6 +62,7 @@ fn build_rover_subject() -> SpecSubjectMesh {
         bones,
         part_verts,
         loop_verts,
+        loop_tris: BTreeMap::new(),
         part_bone_verts,
     }
 }

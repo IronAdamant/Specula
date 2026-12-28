@@ -28,8 +28,8 @@ const MAX_NAME_CHARS: usize = 128;
 const MAX_TEMPORAL_DIM: u32 = 512;
 const DEFAULT_TEMPORAL_DIM: u32 = 256;
 
-/// Allowed `sight_aov` `preset` values (including Sight v6 `"lighting_sweep"`).
-pub const AOV_PRESETS: &[&str] = &["human_portrait", "lighting_sweep"];
+/// Allowed `sight_aov` `preset` values (including Sight v6 `"lighting_sweep"` and v7 `"zebra_curvature"`).
+pub const AOV_PRESETS: &[&str] = &["human_portrait", "lighting_sweep", "zebra_curvature"];
 
 /// Parsed bounded request for `sight_measure mode="contact_graph"` (`S6-4`).
 #[derive(Clone, Debug)]
@@ -67,12 +67,12 @@ pub struct TemporalSpec {
 pub(crate) fn parse_measure_v6(args: &Json) -> Option<Result<MeasureSpec, String>> {
     let mode_s = match args.get("mode").filter(|v| !v.is_null())?.as_str() {
         Some(s) => s,
-        None => return Some(Err("'mode' must be \"contact_graph\" or \"spec_check\"".into())),
+        None => return Some(Err("'mode' must be \"contact_graph\", \"spec_check\", \"mesh_fairness\", or \"hand_proportions\"".into())),
     };
     Some(match mode_s {
         "contact_graph" => parse_contact_graph(args).map(|cg| MeasureSpec { target_a: cg.targets[0].clone(), lod: cg.lod, time_s: cg.time_s, mode: MeasureMode::ContactGraph(Box::new(cg)) }),
         "spec_check" => parse_spec_check(args).map(|sc| MeasureSpec { target_a: sc.target_a.clone(), lod: sc.lod, time_s: sc.time_s, mode: MeasureMode::SpecCheck(Box::new(sc)) }),
-        other => Err(format!("'mode' must be \"contact_graph\" or \"spec_check\", not '{}'", crate::bounds::echo(other))),
+        other => Err(format!("'mode' must be \"contact_graph\", \"spec_check\", \"mesh_fairness\", or \"hand_proportions\", not '{}'", crate::bounds::echo(other))),
     })
 }
 
@@ -277,7 +277,7 @@ fn req_name(obj: &Json, key: &str) -> Result<String, String> {
 /// Additional schema properties merged into `sight_measure`'s MCP `ToolDef`.
 pub(crate) fn measure_v6_props() -> Vec<(&'static str, Json)> {
     vec![
-        ("mode", j_enum(&["contact_graph", "spec_check"], "Sight v6 measurement mode: contact_graph or spec_check")),
+        ("mode", j_enum(&["contact_graph", "spec_check", "mesh_fairness", "hand_proportions"], "Sight v6/v7 measurement mode: contact_graph, spec_check, mesh_fairness, or hand_proportions")),
         ("targets", Json::obj([("type", Json::from("array")), ("minItems", Json::from(1)), ("maxItems", Json::from(MAX_CONTACT_TARGETS)), ("description", Json::from("1..=16 entity keys (path, id, or name) for mode=contact_graph"))])),
         ("split_parts", Json::obj([("type", Json::from("boolean")), ("description", Json::from("Split multi-material model entities into intra-entity sub-parts (default true)"))])),
         ("proximity_band_mm", j_num(1.0, 200.0, "Local proximity band in mm for contact_graph (1..200, default 12)")),

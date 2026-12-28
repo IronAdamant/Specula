@@ -1017,6 +1017,9 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
         // Subtle inward convergence along the tip third keeps tapered wisps natural while
         // preserving distinct separated micro-strands along the lock body and edges.
         let converge = 0.22 * smoothstep(0.45, 0.98, v);
+        // Slightly fuller root fibres (`v < 0.30`) interlock naturally at the root without needing
+        // a translucent inter-fibre background wash (so empty inter-fibre texels stay `alpha = 0`).
+        let root_flare = 1.0 + 0.45 * (1.0 - smoothstep(0.0, 0.30, v));
         row.clear();
         for f in &fibres {
             let tl = v / f.len;
@@ -1030,15 +1033,16 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
             let c_m = fibre_center(f, &shape, v - px);
             let slope = ((c_p + (0.5 - c_p) * converge) - (c_m + (0.5 - c_m) * converge)) / (2.0 * px);
             let taper = (1.0 - tl * 0.92).max(0.0).sqrt() * (1.0 - 0.24 * tl);
-            let across = f.half_w * taper.max(0.18) * (1.0 + slope * slope).sqrt();
+            let across = f.half_w * root_flare * taper.max(0.18) * (1.0 + slope * slope).sqrt();
             let fade = 1.0 - 0.82 * smoothstep(0.56, 1.0, tl);
             row.push(Some((c, across, slope, fade)));
         }
         let grad = (1.0 - shape.root_dark) + (shape.root_dark + 0.14) * smoothstep(0.0, 1.0, v);
         let mix = smoothstep(0.15, 1.0, v);
         let tint = [0, 1, 2].map(|k| base_color[k] + (tip_color[k] - base_color[k]) * mix);
-        // Dense root-only anchoring core (v = 0..0.24) fading early so v = 0.26..1.0 renders as
-        // crisp individually separated hair fibres with soft feathered alpha tips.
+        // Root-matched dark RGB used on empty inter-fibre texels (`best == None`) so bilinear
+        // texture filtering and mipmaps NEVER bleed a pale grey-tan wash into hairline edges.
+        let root_dark_rgb = [0, 1, 2].map(|k| base_color[k] * (1.0 - shape.root_dark) * 0.96);
         let root_fill = 0.62 * (1.0 - smoothstep(0.08, (shape.fill_end * 0.46).max(0.24), v));
         let core_half_w = 0.37 * (1.0 - 0.70 * smoothstep(0.08, 0.34, v));
         let root_ao = 1.0 - shape.root_occl * (1.0 - smoothstep(0.0, 0.34, v));
@@ -1064,8 +1068,7 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
             let margin = smoothstep(0.0, 0.06, u) * smoothstep(0.0, 0.06, 1.0 - u);
             let core_u = 1.0 - smoothstep(core_half_w - 0.06, core_half_w + 0.02, (u - 0.5).abs());
             let core_alpha = root_fill * core_u;
-            let alpha = (1.0 - clear).max(core_alpha) * margin * tip_cut;
-            let (col_k, nrm, ao, rough) = match best {
+            let (rgb, alpha, nrm, ao, rough) = match best {
                 Some((_, i, d, slope)) => {
                     let f = &fibres[i];
                     let dome = (1.0 - d * d).max(0.0).sqrt();
@@ -1075,11 +1078,14 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
                     let l = (1.0 + slope * slope).sqrt();
                     let (x_, y_) = (nx / l, nx * slope / l);
                     let z_ = (1.0 - x_ * x_ - y_ * y_).max(0.0).sqrt();
-                    (k, [x_, y_, z_], root_ao * (0.76 + 0.24 * dome), f.rough)
+                    let a = (1.0 - clear).max(core_alpha) * margin * tip_cut;
+                    ([tint[0] * k, tint[1] * k, tint[2] * k], a, [x_, y_, z_], root_ao * (0.76 + 0.24 * dome), f.rough)
                 }
-                None => (grad * 0.92, [0.0, 0.0, 1.0], root_ao * 0.72, 0.45),
+                // Empty inter-fibre texels strictly carry `alpha = 0.0` + root-matched dark RGB
+                // (zero pale grey-tan skirt bleeding into filtered mipmaps or hairline alpha edges).
+                None => (root_dark_rgb, 0.0, [0.0, 0.0, 1.0], root_ao * 0.72, 0.45),
             };
-            base.extend_from_slice(&[to8(tint[0] * col_k), to8(tint[1] * col_k), to8(tint[2] * col_k), to8(alpha)]);
+            base.extend_from_slice(&[to8(rgb[0]), to8(rgb[1]), to8(rgb[2]), to8(alpha)]);
             normal.extend_from_slice(&[to8(nrm[0] * 0.5 + 0.5), to8(nrm[1] * 0.5 + 0.5), to8(nrm[2] * 0.5 + 0.5), 255]);
             mr.extend_from_slice(&[to8(ao), to8(rough), 0, 255]);
         }

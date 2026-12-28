@@ -446,7 +446,7 @@ pub fn solve_blendshape_weights(
     a[idx::MOUTH_ROLL_UPPER] = clamp_weight(0.45 * m(Au::Au23) + 0.45 * m(Au::Au24));
     let bi_au9 = l(Au::Au9).min(r(Au::Au9));
     let bi_au10 = l(Au::Au10).min(r(Au::Au10));
-    let round_suppress = 1.0 - (0.75 * m(Au::Au18) + 0.75 * m(Au::Au22)).clamp(0.0, 1.0);
+    let round_suppress = 1.0 - (0.85 * m(Au::Au18) + 0.85 * m(Au::Au22)).clamp(0.0, 1.0);
     a[idx::MOUTH_SHRUG_LOWER] = clamp_weight(0.70 * m(Au::Au17));
     a[idx::MOUTH_SHRUG_UPPER] = clamp_weight(0.35 * bi_au10 + 0.30 * m(Au::Au17));
     a[idx::MOUTH_PRESS_L] = clamp_weight(l(Au::Au24) + 0.50 * l(Au::Au23));

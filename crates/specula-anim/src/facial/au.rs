@@ -5,6 +5,17 @@
 use crate::math::{math3, qeuler, V3};
 use crate::skeleton::Skeleton;
 
+/// Phase-1 pure hinge threshold (degrees) for physiological 2-phase TMJ kinematics.
+pub const TMJ_PHASE1_DEG: f32 = 8.0;
+/// Phase-2 hinge slope (`8.0 + (28.8 - 8.0) * 0.601 = 20.50°` at full shout).
+pub const TMJ_PHASE2_SLOPE: f32 = 0.601;
+/// Reference full-shout raw jaw angle (degrees) normalizing condylar glide `t = raw_deg / 28.8`.
+pub const TMJ_REF_RAW_DEG: f32 = 28.8;
+/// Inferior condylar glide at `t = 1.0, head_scale = 1.0` (metres).
+pub const TMJ_GLIDE_Y: f32 = -0.0062;
+/// Capped anterior condylar glide at `t = 1.0, head_scale = 1.0` (metres; lockstep with `elastic_face.rs`).
+pub const TMJ_GLIDE_Z: f32 = 0.0105;
+
 /// FACS Action Units supported by Specula (Clark et al. 2020 Table 1; 25 AUs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(usize)]
@@ -656,7 +667,7 @@ impl FaceBones {
             st.mean(Au::Au24),
         );
         let (m25, m26, m27) = (st.mean(Au::Au25), st.mean(Au::Au26), st.mean(Au::Au27));
-        let round_suppress = 1.0 - (0.75 * m18 + 0.75 * m22).clamp(0.0, 1.0);
+        let round_suppress = 1.0 - (0.85 * m18 + 0.85 * m22).clamp(0.0, 1.0);
         if self.lip_up.is_some() {
             let taut = (0.50 * bi10 + 0.28 * m20 + 0.22 * m27).clamp(0.0, 1.0);
             let early_glide = m25 * round_suppress * (1.0 - 0.55 * m27).max(0.0);
@@ -721,7 +732,7 @@ impl FaceBones {
     ///
     /// Calibrated so roaring shout (`AU25=1, AU26=0.75, AU27=1, AU16=1`) reaches `28.78°`
     /// without mid-blend clamping (scaling linearly across `u = 0..1` in lockstep with
-    /// geometric-mean blendshape correctives!), `Viseme::O` reaches `~9.1°`, speech `lip_flap`
+    /// geometric-mean blendshape correctives!), `Viseme::O` reaches `9.985°`, speech `lip_flap`
     /// opens smoothly, and `Viseme::PP` stays strictly `0.0°`.
     pub fn au_jaw_deg(st: &AuState) -> f32 {
         (2.6 * st.mean(Au::Au25)
@@ -732,21 +743,25 @@ impl FaceBones {
             .clamp(0.0, 28.8)
     }
 
-    fn push_jaw_tmj(out: &mut Vec<BoneDelta>, jaw: Option<usize>, raw_deg: f32, head_scale: f32) {
-        let Some(bone) = jaw else { return };
-        // Physiological 2-phase TMJ kinematics (Posselt): pure Phase-1 hinge rotation (`1.0x`) up
-        // to `8.0°` (preserves crisp speech `lip_flap` jaw opening!) transitioning smoothly into
-        // coupled Phase-2 hinge (`17.28°` at `28.8°`) + proportional anterior-inferior condylar
-        // glide so mid-blend shout frames (`u = 0.25..0.75`) track geometric-mean correctives!
-        let t = (raw_deg / 28.8).clamp(-0.2, 1.5);
-        let jaw_hinge_deg = if raw_deg > 8.0 {
-            8.0 + (raw_deg - 8.0) * 0.446
+    /// Evaluates physiological 2-phase TMJ jaw kinematics `(mov_m, jaw_hinge_deg)` in exact
+    /// lockstep with `specula_model::homo::forma::caelatura::elastic_face::build_jaw_only_skin_mats`:
+    /// pure Phase-1 hinge rotation (`1.0x`) up to `8.0°` transitioning smoothly into hinge-dominant
+    /// Phase-2 rotation (`20.50°` at `28.8°`) with capped anterior condylar glide (`0.0105 * m * t`).
+    pub fn tmj_jaw_kinematics(raw_deg: f32, head_scale: f32) -> (V3, f32) {
+        let t = (raw_deg / TMJ_REF_RAW_DEG).clamp(-0.2, 1.5);
+        let jaw_hinge_deg = if raw_deg > TMJ_PHASE1_DEG {
+            TMJ_PHASE1_DEG + (raw_deg - TMJ_PHASE1_DEG) * TMJ_PHASE2_SLOPE
         } else {
             raw_deg
         };
-        let condyle_z = 0.0175 * head_scale * t;
-        let condyle_y = -0.0062 * head_scale * t;
-        let mov = [0.0, condyle_y, condyle_z];
+        let condyle_z = TMJ_GLIDE_Z * head_scale * t;
+        let condyle_y = TMJ_GLIDE_Y * head_scale * t;
+        ([0.0, condyle_y, condyle_z], jaw_hinge_deg)
+    }
+
+    fn push_jaw_tmj(out: &mut Vec<BoneDelta>, jaw: Option<usize>, raw_deg: f32, head_scale: f32) {
+        let Some(bone) = jaw else { return };
+        let (mov, jaw_hinge_deg) = Self::tmj_jaw_kinematics(raw_deg, head_scale);
         let rot_deg = [jaw_hinge_deg, 0.0, 0.0];
         if mov[1].abs() > 1e-7 || mov[2].abs() > 1e-7 || rot_deg[0].abs() > 1e-5 {
             out.push(BoneDelta { bone, mov, rot_deg, scale: [1.0, 1.0, 1.0] });
@@ -952,6 +967,107 @@ mod tests {
         // Explicit jaw override overrides `au_jaw_deg` cleanly.
         fb.solve_hybrid(&st, Some(24.0), &mut deltas);
         let jaw_ov = deltas.iter().find(|d| d.bone == fb.jaw.unwrap()).expect("explicit jaw override");
-        assert!(jaw_ov.rot_deg[0] > 14.0 && jaw_ov.mov[2] > 0.01);
+        assert!(
+            jaw_ov.rot_deg[0] > 17.0 && (jaw_ov.mov[2] - 0.0105 * (24.0 / 28.8)).abs() < 1e-5,
+            "capped TMJ glide & raised Phase-2 hinge mismatch: rot={} mov={:?}",
+            jaw_ov.rot_deg[0],
+            jaw_ov.mov
+        );
+    }
+
+    #[test]
+    fn tmj_kinematics_cross_crate_lockstep_with_specula_model_shout() {
+        use crate::facial::blendshape::solve_blendshape_weights;
+        use crate::skin::skin_into;
+        use specula_model::{build, BuildParams, Style};
+
+        // 1. Verify exact TMJ glide cap (`0.0105 * m * t`) and Phase-2 hinge (`~20.5°` at 28.8°).
+        let (mov_full, hinge_full) = FaceBones::tmj_jaw_kinematics(28.8, 1.0);
+        assert!((mov_full[2] - 0.0105).abs() < 1e-6, "TMJ glide_z must be capped at 0.0105, got {}", mov_full[2]);
+        assert!((mov_full[1] - (-0.0062)).abs() < 1e-6, "TMJ glide_y mismatch: {}", mov_full[1]);
+        assert!((hinge_full - 20.5).abs() < 0.02, "TMJ Phase-2 hinge at 28.8° must be ~20.5°, got {hinge_full}");
+        let (mov_p1, hinge_p1) = FaceBones::tmj_jaw_kinematics(6.0, 1.2);
+        assert!((hinge_p1 - 6.0).abs() < 1e-6);
+        assert!((mov_p1[2] - 0.0105 * 1.2 * (6.0 / 28.8)).abs() < 1e-6);
+
+        // 2. Cross-crate lockstep proof: pose a real rigged `specula-model` head (baked with
+        //    `elastic_face::build_jaw_only_skin_mats`) using `au.rs`'s live `FaceBones::solve_hybrid`,
+        //    and verify oral cavity seam watertightness (`< 0.001 mm`), hinge-dominant shout gap
+        //    (`>= 28 mm`), and `0.00 mm` labial teeth clip.
+        let style = Style::parse(r##"{
+            "style": "tmj_parity",
+            "materials": { "skin": { "color": "#bd8f73", "roughness": 0.92, "specular": 0.22 } }
+        }"##).expect("style");
+        let recipe = r##"{
+            "recipe": 1,
+            "name": "tmj_parity_test",
+            "lods": [],
+            "rig": { "homo": { "sex": "male", "stature": 1.80, "build": 0.0, "expressions_full": true, "hands": true } },
+            "parts": [{
+                "name": "body",
+                "material": "skin",
+                "shape": {
+                    "op": "homo_body", "sex": "male", "stature": 1.80, "build": 0.0,
+                    "subdiv": 1, "head_detail": true, "hands": true, "expressions_full": true
+                }
+            }]
+        }"##;
+        let model = build(recipe, &BuildParams::new(&style)).expect("build");
+        let mesh = &model.lods[0];
+        let lib = model.extras.blendshapes.as_ref().expect("blendshapes");
+        let rig = model.rig.as_ref().expect("rig");
+        let skel = Skeleton::from_rig(rig).expect("skel");
+        let fb = FaceBones::of(&skel);
+
+        let mut st = AuState::zero();
+        st.set(Au::Au4, 0.96);
+        st.set(Au::Au5, 0.25);
+        st.set(Au::Au7, 0.68);
+        st.set(Au::Au10, 1.0);
+        st.set(Au::Au16, 1.0);
+        st.set(Au::Au17, 0.55);
+        st.set(Au::Au20, 0.95);
+        st.set(Au::Au25, 1.0);
+        st.set(Au::Au26, 0.75);
+        st.set(Au::Au27, 1.0);
+        assert!((FaceBones::au_jaw_deg(&st) - 28.775).abs() < 1e-3);
+
+        let bs = solve_blendshape_weights(&st, [0.0; 2], [0.0; 2]);
+        let mut morphed_mesh = mesh.clone();
+        lib.eval_library_cpu(&bs.to_weight_map(1e-4), &mut morphed_mesh.positions, None);
+        let mut deltas = Vec::new();
+        fb.solve_hybrid(&st, None, &mut deltas);
+        let jaw_d = deltas.iter().find(|d| d.bone == fb.jaw.unwrap()).expect("jaw delta");
+        assert!((jaw_d.rot_deg[0] - (8.0 + (28.775 - 8.0) * 0.601)).abs() < 1e-2);
+        assert!((jaw_d.mov[2] - 0.0105 * fb.head_scale * (28.775 / 28.8)).abs() < 1e-5);
+
+        // Apply ONLY `jaw` delta via `skel` skinning (same as `solve_hybrid` without head tilt).
+        let mut pose = skel.rest_pose();
+        FaceBones::apply_to_pose(&[*jaw_d], &mut pose);
+        let (mut model_mats, mut skin_mats) = (Vec::new(), Vec::new());
+        skel.model_space(&pose, &mut model_mats);
+        skel.skin_matrices(&model_mats, &mut skin_mats);
+        let (mut posed, mut posed_nrm) = (Vec::new(), Vec::new());
+        skin_into(&morphed_mesh, &skin_mats, &mut posed, &mut posed_nrm);
+
+        // Verify inter-lip vertical shout gap >= 28 mm via hinge-dominant TMJ kinematics.
+        let stom_z = model.extras.landmarks.iter()
+            .find(|l| l.name == "head.mouth.stomion")
+            .map_or(0.095f32, |l| l.pos[2]);
+        let (mut up_y, mut lo_y) = (f32::NEG_INFINITY, f32::INFINITY);
+        for (ti, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            let Some(lp) = mesh.tri_loops.get(ti).and_then(|o| o.as_deref()) else { continue };
+            if lp != "face.mouth_upper_lip" && lp != "face.mouth_lower_lip" { continue; }
+            for &v in tri {
+                let vi = v as usize;
+                let r = mesh.positions[vi];
+                if r[0].abs() < 0.008 && r[2] > stom_z - 0.010 {
+                    if lp == "face.mouth_upper_lip" { up_y = up_y.max(posed[vi][1]); }
+                    if lp == "face.mouth_lower_lip" { lo_y = lo_y.min(posed[vi][1]); }
+                }
+            }
+        }
+        let open_mm = (up_y - lo_y) * 1000.0;
+        assert!(open_mm >= 28.0, "hinge-dominant shout opening {open_mm:.2} mm < 28.0 mm");
     }
 }

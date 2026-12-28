@@ -34,6 +34,7 @@ pub struct SurfaceContinuityConfig {
     pub max_ridge_jump_limit: f32,
     pub linear_band_limit: f32,
     pub allowed_draw_ids: Option<Vec<u32>>,
+    pub max_interior_crease_ratio: Option<f32>,
 }
 
 impl Default for SurfaceContinuityConfig {
@@ -46,6 +47,7 @@ impl Default for SurfaceContinuityConfig {
             max_ridge_jump_limit: 4.5,
             linear_band_limit: 0.42,
             allowed_draw_ids: None,
+            max_interior_crease_ratio: None,
         }
     }
 }
@@ -84,6 +86,7 @@ pub struct SurfaceContinuityReport {
     pub orientation_histogram_36: [f32; 36],
     pub hotspots: Vec<RidgeHotspot>,
     pub ascii_heatmap: String,
+    pub excluded_crease_px: u64, pub excluded_crease_ratio: f32, pub max_crease_run_px: u32,
     pub passed: bool,
     pub failures: Vec<String>,
 }
@@ -100,6 +103,7 @@ impl SurfaceContinuityReport {
             ("orientation_histogram_36", Json::arr(self.orientation_histogram_36.iter().map(|&v| Json::from(rn(v, 1000.0))))),
             ("hotspots", Json::arr(self.hotspots.iter().map(RidgeHotspot::to_json))),
             ("ascii_heatmap", Json::from(self.ascii_heatmap.as_str())),
+            ("excluded_crease_px", Json::from(self.excluded_crease_px)), ("excluded_crease_ratio", Json::from(rn(self.excluded_crease_ratio, 10000.0))), ("max_crease_run_px", Json::from(self.max_crease_run_px)),
             ("passed", Json::from(self.passed)),
             ("failures", Json::arr(self.failures.iter().map(|s| Json::from(s.as_str())))),
         ])
@@ -178,7 +182,7 @@ fn audit_with_map(
     }
 
     let cos_crease = dmath::cos(cfg.dihedral_crease_deg.clamp(1.0, 179.0).to_radians());
-    let mut interior = vec![false; b_len];
+    let (mut interior, mut crease_mask) = (vec![false; b_len], vec![false; b_len]);
     for ly in 1..bh.saturating_sub(1) {
         for lx in 1..bw.saturating_sub(1) {
             let bi = ly * bw + lx;
@@ -193,9 +197,9 @@ fn audit_with_map(
                 poff[k] = math3::dot(dp, n0).abs() * 1000.0;
                 if math3::dot(n0, normals[ni]) <= cos_crease { crease = true; }
             }
-            if crease { continue; }
             let max_d = cfg.depth_jump_mm.max(3.0 * median4(dists));
-            if !(0..4).any(|k| poff[k] > cfg.depth_jump_mm || dists[k] > max_d) { interior[bi] = true; }
+            if (0..4).any(|k| poff[k] > cfg.depth_jump_mm || dists[k] > max_d) { continue; }
+            if crease { crease_mask[bi] = true; } else { interior[bi] = true; }
         }
     }
 
@@ -271,10 +275,13 @@ fn audit_with_map(
         }
     }
 
+    let (excluded_crease_px, max_crease_run_px) = crate::passes::lit_shelf::crease_roi_stats(&crease_mask, bw, bx0, by0, (rx0, ry0, rx1, ry1));
+    let excluded_crease_ratio = excluded_crease_px as f32 / (eval_px + excluded_crease_px).max(1) as f32;
+    if let Some(lim) = cfg.max_interior_crease_ratio.filter(|&l| !l.is_finite() || excluded_crease_ratio > l) { failures.push(format!("excluded_crease_ratio {excluded_crease_ratio:.4} exceeds limit {lim:.4}")); }
     (SurfaceContinuityReport {
         evaluated_px: eval_px, max_ridge_jump: max_jump, p99_ridge_jump: p99, linear_band_score: linear_band,
         dominant_ridge_angle_deg: dom_angle, forbidden_band_energy_ratio: forb_ratio, orientation_histogram_36: hist,
-        hotspots, ascii_heatmap, passed: failures.is_empty(), failures,
+        hotspots, ascii_heatmap, excluded_crease_px, excluded_crease_ratio, max_crease_run_px, passed: failures.is_empty(), failures,
     }, rmap)
 }
 
@@ -482,7 +489,7 @@ fn empty_report(failures: Vec<String>) -> SurfaceContinuityReport {
     SurfaceContinuityReport {
         evaluated_px: 0, max_ridge_jump: 0.0, p99_ridge_jump: 0.0, linear_band_score: 0.0,
         dominant_ridge_angle_deg: 0.0, forbidden_band_energy_ratio: 0.0, orientation_histogram_36: [0.0; 36],
-        hotspots: Vec::new(), ascii_heatmap: String::new(), passed: failures.is_empty(), failures,
+        hotspots: Vec::new(), ascii_heatmap: String::new(), excluded_crease_px: 0, excluded_crease_ratio: 0.0, max_crease_run_px: 0, passed: failures.is_empty(), failures,
     }
 }
 

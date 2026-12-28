@@ -73,11 +73,12 @@ impl Default for AnnularBucklingConfig { fn default() -> Self { Self { center_bo
 pub struct AnnularBucklingReport {
     pub angular_bins: u32, pub valid_bins: u32, pub valid_fraction: f32, pub contiguous_arc_count: u32,
     pub angular_sign_flips: u32, pub max_pleat_jump: f32, pub dft_valid: bool, pub hf_harmonic_ratio: f32,
+    pub open_arc_dft_valid: bool, pub open_arc_second_diff_energy: f32,
     pub hotspots: Vec<BucklingHotspot>, pub passed: bool, pub failures: Vec<String>,
 }
 impl AnnularBucklingReport {
     pub fn to_json(&self) -> Json {
-        Json::obj([("angular_bins", Json::from(self.angular_bins)), ("valid_bins", Json::from(self.valid_bins)), ("valid_fraction", Json::from(rn(self.valid_fraction, 1e4))), ("contiguous_arc_count", Json::from(self.contiguous_arc_count)), ("angular_sign_flips", Json::from(self.angular_sign_flips)), ("max_pleat_jump", Json::from(rn(self.max_pleat_jump, 1e4))), ("dft_valid", Json::from(self.dft_valid)), ("hf_harmonic_ratio", Json::from(rn(self.hf_harmonic_ratio, 1e4))), ("hotspots", jspots(&self.hotspots)), ("passed", Json::from(self.passed)), ("failures", jstrs(&self.failures))])
+        Json::obj([("angular_bins", Json::from(self.angular_bins)), ("valid_bins", Json::from(self.valid_bins)), ("valid_fraction", Json::from(rn(self.valid_fraction, 1e4))), ("contiguous_arc_count", Json::from(self.contiguous_arc_count)), ("angular_sign_flips", Json::from(self.angular_sign_flips)), ("max_pleat_jump", Json::from(rn(self.max_pleat_jump, 1e4))), ("dft_valid", Json::from(self.dft_valid)), ("hf_harmonic_ratio", Json::from(rn(self.hf_harmonic_ratio, 1e4))), ("open_arc_dft_valid", Json::from(self.open_arc_dft_valid)), ("open_arc_second_diff_energy", Json::from(rn(self.open_arc_second_diff_energy, 1e5))), ("hotspots", jspots(&self.hotspots)), ("passed", Json::from(self.passed)), ("failures", jstrs(&self.failures))])
     }
 }
 
@@ -209,12 +210,23 @@ pub fn audit_annular_normal_buckling(
         }
     }
     trim_spots(&mut spots);
-    let (dft_valid, hf) = if vf >= 0.85 { interpolate_small_gaps(&valid, &vals, 2).map_or((false, 0.0), |f| (true, dft_hf_ratio(&f, None, 5, 0.04))) } else { (false, 0.0) };
+    let (dft_valid, open_arc_dft_valid, hf, d2_energy) = if vf >= 0.75 {
+        if let Some(f) = interpolate_small_gaps(&valid, &vals, 2) {
+            (true, false, dft_hf_ratio(&f, None, 5, 0.04), 0.0)
+        } else {
+            let (ok, o_hf, o_d2) = open_arc_hann_corrugation(&arcs, &vals, nbins, 5, 0.04);
+            (false, ok, o_hf, o_d2)
+        }
+    } else {
+        let (ok, o_hf, o_d2) = open_arc_hann_corrugation(&arcs, &vals, nbins, 5, 0.04);
+        (false, ok, o_hf, o_d2)
+    };
     let mut failures = Vec::new();
     if flips > cfg.max_sign_flips { failures.push(format!("angular_sign_flips {flips} > {}", cfg.max_sign_flips)); }
     if exceeds(max_jump, cfg.max_pleat_jump) { failures.push(format!("max_pleat_jump {max_jump:.4} > {:.4}", cfg.max_pleat_jump)); }
-    if !cfg.max_hf_harmonic_ratio.is_finite() || (dft_valid && exceeds(hf, cfg.max_hf_harmonic_ratio)) { failures.push(format!("hf_harmonic_ratio {hf:.4} > {:.4}", cfg.max_hf_harmonic_ratio)); }
-    AnnularBucklingReport { angular_bins: nbins as u32, valid_bins: valid_bins as u32, valid_fraction: vf, contiguous_arc_count: arcs.len() as u32, angular_sign_flips: flips, max_pleat_jump: max_jump, dft_valid, hf_harmonic_ratio: hf, hotspots: spots, passed: failures.is_empty(), failures }
+    if !cfg.max_hf_harmonic_ratio.is_finite() || ((dft_valid || open_arc_dft_valid) && exceeds(hf, cfg.max_hf_harmonic_ratio)) { failures.push(format!("hf_harmonic_ratio {hf:.4} > {:.4}", cfg.max_hf_harmonic_ratio)); }
+    if open_arc_dft_valid && (!d2_energy.is_finite() || d2_energy > 0.003) { failures.push(format!("open_arc_second_diff_energy {d2_energy:.5} > 0.00300")); }
+    AnnularBucklingReport { angular_bins: nbins as u32, valid_bins: valid_bins as u32, valid_fraction: vf, contiguous_arc_count: arcs.len() as u32, angular_sign_flips: flips, max_pleat_jump: max_jump, dft_valid, hf_harmonic_ratio: hf, open_arc_dft_valid, open_arc_second_diff_energy: d2_energy, hotspots: spots, passed: failures.is_empty(), failures }
 }
 
 /// Open-arc silhouette angularity audit over a rasterized `draw_ids` + `depth` ROI.
@@ -391,6 +403,59 @@ fn dft_hf_ratio(vals: &[f32], ds: Option<&[f32]>, k_min: usize, noise_amp: f32) 
     if tot <= 1e-12 { 0.0 } else { (hf / tot).clamp(0.0, 1.0) as f32 }
 }
 
+/// Hann-windowed open-arc DFT + discrete second-difference energy across contiguous unmasked arcs
+/// (`len >= 8` bins), linearly detrended so beard/overlay gaps neither silence buckling nor inject
+/// step-endpoint ringing.
+fn open_arc_hann_corrugation(
+    arcs: &[(Vec<usize>, bool)], vals: &[f32], nbins: usize, k_ring_min: usize, noise_amp: f32,
+) -> (bool, f32, f32) {
+    let s = nbins.max(1) as f64 / 72.0;
+    let d2_scale = (s * s) * (s * s);
+    let (mut any, mut best_hf, mut best_d2) = (false, 0.0f32, 0.0f32);
+    for (arc, _) in arcs {
+        let m = arc.len();
+        if m < 8 { continue; }
+        any = true;
+        let av: Vec<f64> = arc.iter().map(|&b| f64::from(vals[b])).collect();
+        let mut d2_sum = 0.0f64;
+        for i in 1..(m - 1) {
+            let d2 = av[i + 1] - 2.0 * av[i] + av[i - 1];
+            d2_sum += d2 * d2;
+        }
+        best_d2 = best_d2.max(((d2_sum / (m - 2) as f64) * d2_scale) as f32);
+        // Least-squares linear detrend removes DC and endpoint slope before Hann tapering.
+        let xm = 0.5 * (m - 1) as f64;
+        let ym = av.iter().sum::<f64>() / m as f64;
+        let (mut sxx, mut sxy) = (0.0f64, 0.0f64);
+        for (i, &y) in av.iter().enumerate() { let dx = i as f64 - xm; sxx += dx * dx; sxy += dx * (y - ym); }
+        let slope = if sxx > 1e-12 { sxy / sxx } else { 0.0 };
+        let mut peak = 0.0f64;
+        let detrended: Vec<f64> = av.iter().enumerate().map(|(i, &y)| {
+            let r = (y - ym) - slope * (i as f64 - xm);
+            peak = peak.max(r.abs());
+            r
+        }).collect();
+        if peak <= f64::from(noise_amp) { continue; }
+        let denom = (m - 1) as f64;
+        let win: Vec<f64> = detrended.iter().enumerate().map(|(i, &r)| {
+            let h = 0.5 * (1.0 - dmath::cos_f64(2.0 * core::f64::consts::PI * (i as f64) / denom));
+            r * h
+        }).collect();
+        let m_min = (dmath::ceil((k_ring_min as f32) * (m as f32) / (nbins.max(1) as f32)) as usize).max(2);
+        let (mut tot, mut hf) = (0.0f64, 0.0f64);
+        for k in 1..=(m / 2) {
+            let (mut re, mut im, freq) = (0.0f64, 0.0f64, 2.0 * core::f64::consts::PI * (k as f64) / (m as f64));
+            for (i, &w) in win.iter().enumerate() {
+                let (sn, cs) = dmath::sin_cos_f64(freq * (i as f64));
+                re += w * cs; im -= w * sn;
+            }
+            let e = re * re + im * im; tot += e; if k >= m_min { hf += e; }
+        }
+        if tot > 1e-12 { best_hf = best_hf.max((hf / tot).clamp(0.0, 1.0) as f32); }
+    }
+    (any, best_hf, best_d2)
+}
+
 fn resolve_center_box(w: u32, h: u32, depth: &[f32], dids: &[u32], cfg: &AnnularBucklingConfig) -> Option<[u32; 4]> {
     if let Some([x, y, bw, bh]) = cfg.center_box { if bw > 0 && bh > 0 { return Some([x.min(w), y.min(h), bw, bh]); } }
     if cfg.cavity_draw_ids.is_empty() { return None; }
@@ -425,7 +490,7 @@ fn interpolate_small_gaps(valid: &[bool], vals: &[f32], max_gap: usize) -> Optio
     Some(out)
 }
 
-fn trace_grid_contours(rw: usize, rh: usize, fg: &[bool]) -> Vec<Vec<(usize, usize)>> {
+pub(crate) fn trace_grid_contours(rw: usize, rh: usize, fg: &[bool]) -> Vec<Vec<(usize, usize)>> {
     let is_f = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < rw && (y as usize) < rh && fg[y as usize * rw + x as usize];
     let mut ne: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
     for y in 0..rh { for x in 0..rw {

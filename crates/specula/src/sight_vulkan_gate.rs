@@ -8,13 +8,8 @@ use std::collections::VecDeque;
 
 use specula_core::math::Mat4;
 use specula_core::Json;
-use specula_sight::passes::boundary_contrast::{
-    audit_pre_seam_boundary, audit_shingle_periodicity, audit_skin_roughness_realism,
-    BoundaryContrastConfig,
-};
-use specula_sight::passes::surface_continuity::{
-    audit_surface_continuity, RidgeHotspot, SurfaceContinuityConfig, SurfaceContinuityReport,
-};
+use specula_sight::passes::boundary_contrast::{audit_pre_seam_boundary, audit_shingle_periodicity, audit_skin_roughness_realism, BoundaryContrastConfig};
+use specula_sight::passes::surface_continuity::{audit_surface_continuity, RidgeHotspot, SurfaceContinuityConfig, SurfaceContinuityReport};
 
 use crate::sight_probe::{resolve_provenance_handle, unproject_reversed_z, DrawProvenance};
 use crate::sight_stream::StreamSnapshot;
@@ -48,12 +43,15 @@ pub fn run_stream_auto_audit(snap: &StreamSnapshot, req: &AutoAuditRequest) -> A
             let skin = collect_ids(&snap.draw_provenances, is_skin);
             let band = req.forbidden_angle_band_deg.map(|[c, hw]| (c, hw)).or(Some((0.0, 18.0)));
             let roi = req.roi.or_else(|| Some([snap.width / 8, snap.height / 4, snap.width * 3 / 4, snap.height * 5 / 8]));
-            run_organic_surface_preset(snap, req, roi, &inv_cols, band, Some(skin), "back_trap_ridge")
+            run_organic_surface_preset(snap, req, roi, &inv_cols, band, Some(skin), None, "back_trap_ridge")
         }
         "eye_macro" => {
             let skin = collect_ids(&snap.draw_provenances, is_skin);
             let band = req.forbidden_angle_band_deg.map(|[c, hw]| (c, hw)).or(Some((0.0, 18.0)));
-            run_organic_surface_preset(snap, req, req.roi, &inv_cols, band, Some(skin), "eyelid_horizontal_ridge")
+            // Mask 4 px around Pass-2 brow/hair/beard cards + 3 px tarsal roll-in rim around
+            // eye/lash draws (matching `viseme_oo` / `d3_eye_zebra`), keeping eyelids & orbit unmasked.
+            let fringe = mask_hair_fringe_ids(snap);
+            run_organic_surface_preset(snap, req, req.roi, &inv_cols, band, Some(skin), fringe.as_deref(), "eyelid_horizontal_ridge")
         }
         "viseme_oo" => run_viseme_oo(snap, req, &inv_vp, &inv_cols),
         "chin_beard" => run_chin_beard(snap, req, &inv_vp),
@@ -61,15 +59,13 @@ pub fn run_stream_auto_audit(snap: &StreamSnapshot, req: &AutoAuditRequest) -> A
         "crown_shingle" => run_crown_shingle(snap, req, &inv_vp),
         "wrist_grip" => run_wrist_grip(snap, req, &inv_vp, &inv_cols),
         other => crate::sight_vulkan_gate_v6::run_v6_auto_audit(snap, req, &inv_vp, &inv_cols)
+            .or_else(|| crate::sight_vulkan_gate_v7::run_v7_auto_audit(snap, req, &inv_vp, &inv_cols))
             .unwrap_or_else(|| finish(other, Json::Null, vec![format!("unknown preset '{other}'")], Vec::new())),
     }
 }
 
 pub(crate) fn missing(preset: &str, ch: &str) -> AutoAuditResult {
-    AutoAuditResult {
-        preset: preset.to_owned(), passed: false, missing_channel: Some(ch.to_owned()),
-        metrics: Json::Null, failures: vec![format!("missing_channel:{ch}")], candidate_pins: Vec::new(),
-    }
+    AutoAuditResult { preset: preset.to_owned(), passed: false, missing_channel: Some(ch.to_owned()), metrics: Json::Null, failures: vec![format!("missing_channel:{ch}")], candidate_pins: Vec::new() }
 }
 
 pub(crate) fn finish(preset: &str, metrics: Json, failures: Vec<String>, candidate_pins: Vec<CandidatePin>) -> AutoAuditResult {
@@ -93,34 +89,30 @@ fn run_surface_preset(
     finish(&req.preset, rep.to_json(), failures, pins)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_organic_surface_preset(
     snap: &StreamSnapshot, req: &AutoAuditRequest, roi: Option<[u32; 4]>, inv_cols: &[[f32; 4]; 4],
-    band: Option<(f32, f32)>, allowed_ids: Option<Vec<u32>>, defect_class: &str,
+    band: Option<(f32, f32)>, allowed_ids: Option<Vec<u32>>, ids_override: Option<&[u32]>, defect_class: &str,
 ) -> AutoAuditResult {
     let Some(gn) = snap.aovs.get("geo_normals").filter(|b| !b.is_empty()) else { return missing(&req.preset, "geo_normals"); };
     if snap.depth.is_empty() { return missing(&req.preset, "depth"); }
     if snap.draw_ids.is_empty() { return missing(&req.preset, "draw_ids"); }
     let eff_band = band.or_else(|| req.forbidden_angle_band_deg.map(|[c, hw]| (c, hw)));
     let cfg = SurfaceContinuityConfig { roi, forbidden_angle_band_deg: eff_band, allowed_draw_ids: allowed_ids, ..Default::default() };
-    let rep = audit_surface_continuity(snap.width, snap.height, gn, &snap.depth, Some(&snap.draw_ids), inv_cols, &cfg);
+    let rep = audit_surface_continuity(snap.width, snap.height, gn, &snap.depth, Some(ids_override.unwrap_or(&snap.draw_ids)), inv_cols, &cfg);
     let dir_active = rep.max_ridge_jump > 2.5 && rep.orientation_histogram_36.iter().copied().sum::<f32>() > MIN_HIST_ENERGY;
     let mut failures = Vec::new();
     if rep.evaluated_px < MIN_EVAL_PX { failures.push(format!("insufficient_subject_coverage: evaluated_px={} < {MIN_EVAL_PX}", rep.evaluated_px)); }
     if rep.p99_ridge_jump > ORGANIC_P99_LIMIT { failures.push(format!("p99_ridge_jump {:.2} exceeds organic limit {:.2}", rep.p99_ridge_jump, ORGANIC_P99_LIMIT)); }
     if dir_active && rep.linear_band_score > cfg.linear_band_limit { failures.push(format!("linear_band_score {:.2} exceeds limit {:.2} at {:.1} deg", rep.linear_band_score, cfg.linear_band_limit, rep.dominant_ridge_angle_deg)); }
-    if let Some((center, hw)) = eff_band {
-        if dir_active && rep.forbidden_band_energy_ratio > cfg.linear_band_limit {
-            failures.push(format!("forbidden_band_energy_ratio {:.2} exceeds limit {:.2} in {:.1}+/-{:.1} deg", rep.forbidden_band_energy_ratio, cfg.linear_band_limit, center, hw));
-        }
-    }
+    if let Some((center, hw)) = eff_band { if dir_active && rep.forbidden_band_energy_ratio > cfg.linear_band_limit { failures.push(format!("forbidden_band_energy_ratio {:.2} exceeds limit {:.2} in {:.1}+/-{:.1} deg", rep.forbidden_band_energy_ratio, cfg.linear_band_limit, center, hw)); } }
     let pins = if failures.is_empty() { Vec::new() } else { hotspots_to_pins(snap, &rep.hotspots, defect_class) };
     finish(&req.preset, rep.to_json(), failures, pins)
 }
 
 fn cheek_fails(rep: &SurfaceContinuityReport) -> bool {
     let dir_active = rep.max_ridge_jump > 2.5 && rep.orientation_histogram_36.iter().copied().sum::<f32>() > MIN_HIST_ENERGY;
-    rep.p99_ridge_jump > 3.5
-        || (dir_active && (rep.linear_band_score > 0.42 || rep.forbidden_band_energy_ratio > 0.42))
+    rep.p99_ridge_jump > 3.5 || (dir_active && (rep.linear_band_score > 0.42 || rep.forbidden_band_energy_ratio > 0.42))
 }
 
 fn run_viseme_oo(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_vp: &Mat4, inv_cols: &[[f32; 4]; 4]) -> AutoAuditResult {
@@ -452,6 +444,20 @@ fn is_oral(p: &DrawProvenance) -> bool { has_any(p, &["__specula_oral", "__specu
 fn is_scalp_hair(p: &DrawProvenance) -> bool { has_any(p, &["hair", "pilus", "scalp", "crinis", "crown"]) && !has_any(p, &["beard", "mustache", "brow", "lash"]) }
 fn is_beard(p: &DrawProvenance) -> bool { has_any(p, &["beard"]) || (has_any(p, &["__pilus_"]) && !has_any(p, &["scalp", "brow", "lash", "crown"])) }
 fn is_skin(p: &DrawProvenance) -> bool { has_any(p, &["skin"]) && !has_any(p, &["teeth", "oral", "tongue", "hair", "beard", "pilus", "brow", "lash", "eye"]) }
+fn is_brow_hair_beard(p: &DrawProvenance) -> bool { has_any(p, &["brow", "hair", "pilus", "beard", "scalp", "crinis", "crown"]) && !has_any(p, &["lash", "eye", "skin"]) }
+fn is_eye_or_lash(p: &DrawProvenance) -> bool { (has_any(p, &["lash", "cilia", "iris", "cornea", "sclera", "pupil", "__specula_eyes"]) || (has_any(p, &["eye"]) && !has_any(p, &["eyelid", "brow"]))) && !has_any(p, &["skin"]) }
+fn mask_hair_fringe_ids(snap: &StreamSnapshot) -> Option<Vec<u32>> {
+    let (bh, el) = (collect_ids(&snap.draw_provenances, is_brow_hair_beard), collect_ids(&snap.draw_provenances, is_eye_or_lash));
+    let (w, h, n) = (snap.width as usize, snap.height as usize, (snap.width as usize).saturating_mul(snap.height as usize));
+    if (bh.is_empty() && el.is_empty()) || snap.draw_ids.len() < n { return None; }
+    let mut ids = snap.draw_ids.as_ref().clone();
+    for (set, rad) in [(&bh, 4isize), (&el, 3isize)] {
+        if set.is_empty() { continue; }
+        let mask: Vec<bool> = snap.draw_ids[..n].iter().map(|&d| d != 0 && set.contains(&d)).collect();
+        for (i, &hit) in morph_disk(&mask, w, h, rad, true).iter().enumerate() { if hit { ids[i] = 0; } }
+    }
+    Some(ids)
+}
 
 pub(crate) fn clamp_roi(w: u32, h: u32, roi: Option<[u32; 4]>) -> (u32, u32, u32, u32) {
     match roi { Some([x, y, rw, rh]) => { let (x0, y0) = (x.min(w), y.min(h)); (x0, y0, x0.saturating_add(rw).min(w), y0.saturating_add(rh).min(h)) } None => (0, 0, w, h) }

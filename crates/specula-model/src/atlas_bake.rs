@@ -359,8 +359,10 @@ struct Texel {
     n: V3,
     c: Rgba,
     uv: [f32; 2],
-    /// Metres of surface per texel (anti-aliases micro detail).
+    /// Metres of surface per texel (isotropic area footprint).
     fp: f32,
+    /// Worst-axis Jacobian footprint `max(fp, |dp/du|, |dp/dv|)` for isotropic 3D pore Nyquist AA.
+    fp_max: f32,
     /// Interpolated vertex concavity (> 0 in creases).
     cav: f32,
     oral: bool,
@@ -562,6 +564,7 @@ fn rasterize(mesh: &AtlasMesh, s: usize, threads: usize, fallback_color: Rgba) -
     let px: Vec<[[f32; 2]; 3]> = mesh.tri_uvs.iter().map(|t| t.map(|uv| [uv[0] * sf - 0.5, uv[1] * sf - 0.5])).collect();
     let mut bins: Vec<Vec<u32>> = vec![Vec::new(); s];
     let mut fp = vec![0.0f32; mesh.tris.len()];
+    let mut fp_max = vec![0.0f32; mesh.tris.len()];
     for (t, q) in px.iter().enumerate() {
         if mesh.tags.get(t) == Some(&TAG_NAIL) {
             continue;
@@ -571,7 +574,24 @@ fn rasterize(mesh: &AtlasMesh, s: usize, threads: usize, fallback_color: Rgba) -
             continue;
         }
         let p = mesh.tris[t].map(|i| mesh.positions[i as usize]);
-        fp[t] = (0.5 * math3::length(math3::cross(math3::sub(p[1], p[0]), math3::sub(p[2], p[0]))) / area_px.abs()).sqrt();
+        let (e1, e2) = (math3::sub(p[1], p[0]), math3::sub(p[2], p[0]));
+        let (du1, dv1, du2, dv2) = (q[1][0] - q[0][0], q[1][1] - q[0][1], q[2][0] - q[0][0], q[2][1] - q[0][1]);
+        let inv_det = 0.5 / area_px;
+        let len_u = math3::length([
+            (dv2 * e1[0] - dv1 * e2[0]) * inv_det,
+            (dv2 * e1[1] - dv1 * e2[1]) * inv_det,
+            (dv2 * e1[2] - dv1 * e2[2]) * inv_det,
+        ]);
+        let len_v = math3::length([
+            (du1 * e2[0] - du2 * e1[0]) * inv_det,
+            (du1 * e2[1] - du2 * e1[1]) * inv_det,
+            (du1 * e2[2] - du2 * e1[2]) * inv_det,
+        ]);
+        let fp_iso = (0.5 * math3::length(math3::cross(e1, e2)) / area_px.abs()).sqrt();
+        // Keep isotropic `fp` for 1D directional shading (e.g. dorsal hand tendons) and store
+        // worst-axis `fp_max` so anisotropic UV islands band-limit isotropic 3D pores along both axes.
+        fp[t] = fp_iso;
+        fp_max[t] = fp_iso.max(len_u).max(len_v);
         let (lo, hi) = (q[0][1].min(q[1][1]).min(q[2][1]), q[0][1].max(q[1][1]).max(q[2][1]));
         let (y0, y1) = (dmath::ceil(lo).max(0.0) as usize, dmath::floor(hi).min(sf - 1.0));
         if y1 < 0.0 {
@@ -608,6 +628,7 @@ fn rasterize(mesh: &AtlasMesh, s: usize, threads: usize, fallback_color: Rgba) -
                     c,
                     uv: [(xc + 0.5) / sf, (yc + 0.5) / sf],
                     fp: fp[t],
+                    fp_max: fp_max[t],
                     cav: vc[v[0]] * w[0] + vc[v[1]] * w[1] + vc[v[2]] * w[2],
                     oral: mesh.tags.get(t) == Some(&TAG_ORAL),
                     ring: 1,
@@ -664,8 +685,9 @@ mod tests {
         use crate::homo::{Homo, SHAPING};
         use specula_corpus::{Body, Sex};
 
-        // 1. Eye atlas: superior upper-lid AO drop >= 0.30 in ORM.R, glossy cornea (~0.04),
-        //    crisp dark limbal ring, plus caruncle (v=0.89) and soft wet tear-line meniscus (v=0.97, ~0.24).
+        // 1. Eye atlas: superior upper-lid AO drop >= 0.30 in ORM.R, glossy cornea (0.035),
+        //    satin sclera (0.20), crisp dark limbal ring, caruncle (v=0.89, 0.22) and wet tear-line
+        //    meniscus (v=0.97, 0.26..=0.28).
         let eye = bake_eye_atlas([0.30, 0.20, 0.13, 1.0], [0.93, 0.91, 0.88, 1.0], 0.44, 256, 7).expect("eye");
         let s = eye.size as usize;
         let sample_mr = |u: f32, v: f32| -> [u8; 4] {
@@ -680,9 +702,9 @@ mod tests {
         assert!(ao_drop >= 0.30, "upper_lid_eyeball_ao_drop {ao_drop:.3} < 0.30 (sup={sup_ao:.3} inf={inf_ao:.3})");
         assert!(eye.metallic_roughness.chunks(4).all(|p| p[2] == 0), "eye is dielectric everywhere");
         let meniscus_mr = sample_mr(0.50, 0.97);
-        assert!((56..=66).contains(&meniscus_mr[1]), "wet tear meniscus roughness {} not ~0.24", meniscus_mr[1] as f32 / 255.0);
+        assert!((66..=72).contains(&meniscus_mr[1]), "wet tear meniscus roughness {} not in 0.26..=0.28", meniscus_mr[1] as f32 / 255.0);
         let caruncle_mr = sample_mr(0.50, 0.89);
-        assert!((24..=38).contains(&caruncle_mr[1]), "caruncle roughness {} not moist", caruncle_mr[1] as f32 / 255.0);
+        assert!((51..=61).contains(&caruncle_mr[1]), "caruncle roughness {} not ~0.22", caruncle_mr[1] as f32 / 255.0);
 
         // 2. Skin atlas on real homo_head: roughness stays strictly in 0.30..=0.595, forehead & cheek
         //    roughness std >= 0.018 / >= 0.016, and facial micro-normal gradient energy >= 0.018.

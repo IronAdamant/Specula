@@ -213,12 +213,17 @@ fn run_stripe_audit(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_vp: &Mat4
 
     let (w, h, band) = (snap.width, snap.height, req.forbidden_angle_band_deg.map(|[c, hw]| (c, hw)));
     let n_px = (w as usize).saturating_mul(h as usize);
-    let geo_rep = audit_surface_continuity(w, h, gn, &snap.depth, Some(&snap.draw_ids), inv_cols, &SurfaceContinuityConfig { roi: req.roi, forbidden_angle_band_deg: band, ..Default::default() });
+    let opaque_ids: Vec<u32> = snap.draw_provenances.iter()
+        .filter(|p| !p.entity_path.is_empty() && !is_translucent_prov(p))
+        .map(|p| (p.draw_index + 1) as u32)
+        .collect();
+    let allowed = (!snap.draw_provenances.is_empty()).then_some(opaque_ids);
+    let geo_rep = audit_surface_continuity(w, h, gn, &snap.depth, Some(&snap.draw_ids), inv_cols, &SurfaceContinuityConfig { roi: req.roi, forbidden_angle_band_deg: band, allowed_draw_ids: allowed.clone(), ..Default::default() });
     let ao_field: Vec<f32> = (0..n_px).map(|i| f32::from(orm.get(i * 4).copied().unwrap_or(255)) / 255.0).collect();
-    let ao_scan = scan_scalar_stripes(w, h, &ao_field, gn, &snap.depth, &snap.draw_ids, inv_vp, req.roi, band, 0.005, 0.04);
+    let ao_scan = scan_scalar_stripes(w, h, &ao_field, gn, &snap.depth, &snap.draw_ids, allowed.as_deref(), inv_vp, req.roi, band, 0.005, 0.04);
     let nrm_scan = (sn.len() >= n_px.saturating_mul(4)).then(|| {
         let delta: Vec<f32> = (0..n_px).map(|i| { let (a, b) = (decode_norm(gn, i), decode_norm(sn, i)); (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0).acos() }).collect();
-        scan_scalar_stripes(w, h, &delta, gn, &snap.depth, &snap.draw_ids, inv_vp, req.roi, band, 0.012, 0.06)
+        scan_scalar_stripes(w, h, &delta, gn, &snap.depth, &snap.draw_ids, allowed.as_deref(), inv_vp, req.roi, band, 0.012, 0.06)
     });
 
     let (mut failures, mut combined, mut pins) = (Vec::new(), Vec::new(), Vec::new());
@@ -257,7 +262,7 @@ struct ScalarStripeScan { stripe_score: f32, max_jump: f32, max_contrast: f32, b
 
 #[allow(clippy::too_many_arguments)]
 fn scan_scalar_stripes(
-    w: u32, h: u32, field: &[f32], gn: &[u8], depth: &[f32], draw_ids: &[u32], inv_vp: &Mat4,
+    w: u32, h: u32, field: &[f32], gn: &[u8], depth: &[f32], draw_ids: &[u32], allowed_ids: Option<&[u32]>, inv_vp: &Mat4,
     roi: Option<[u32; 4]>, band: Option<(f32, f32)>, eps: f32, min_contrast: f32,
 ) -> ScalarStripeScan {
     let ((rx0, ry0, rx1, ry1), wu, n_px) = (clamp_roi(w, h, roi), w as usize, (w as usize).saturating_mul(h as usize));
@@ -267,12 +272,30 @@ fn scan_scalar_stripes(
     let ((bx0, by0), (bx1, by1)) = ((rx0.saturating_sub(10), ry0.saturating_sub(10)), (rx1.saturating_add(10).min(w), ry1.saturating_add(10).min(h)));
     let (bw, bh) = ((bx1 - bx0) as usize, (by1 - by0) as usize);
     let (mut interior, mut grad, mut orient, mut wpos) = (vec![false; bw * bh], vec![0.0f32; bw * bh], vec![0.0f32; bw * bh], vec![[0.0f32; 3]; bw * bh]);
+    // Exclude Pass-2 BLENDED translucent hair/brow fringe (`0.11 < alpha < cutoff`) that paints
+    // onto opaque pixels within 6 px of any excluded translucent draw without overwriting `draw_ids`.
+    let mut near_excl = vec![false; bw * bh];
+    if let Some(ids) = allowed_ids {
+        for ly in 0..bh {
+            let py = by0 as usize + ly;
+            for lx in 0..bw {
+                let d = draw_ids[py * wu + bx0 as usize + lx];
+                if d != 0 && !ids.contains(&d) {
+                    let (y0, y1) = (ly.saturating_sub(6), (ly + 6).min(bh - 1));
+                    let (x0, x1) = (lx.saturating_sub(6), (lx + 6).min(bw - 1));
+                    for ny in y0..=y1 { for nx in x0..=x1 { near_excl[ny * bw + nx] = true; } }
+                }
+            }
+        }
+    }
     for ly in 1..bh.saturating_sub(1) {
         let py = by0 + ly as u32;
         for lx in 1..bw.saturating_sub(1) {
+            if near_excl[ly * bw + lx] { continue; }
             let (px, gi) = (bx0 + lx as u32, py as usize * wu + (bx0 + lx as u32) as usize);
             let (did, d) = (draw_ids[gi], depth[gi]);
             if did == 0 || !d.is_finite() || d <= 1e-6 || d > 1.0 { continue; }
+            if allowed_ids.is_some_and(|ids| !ids.contains(&did)) { continue; }
             if [gi - 1, gi + 1, gi - wu, gi + wu].iter().any(|&ni| draw_ids[ni] != did || depth[ni] <= 1e-6) { continue; }
             let Some(p0) = unproject_reversed_z(px, py, w, h, d, inv_vp) else { continue };
             let n0 = decode_norm(gn, gi);
@@ -445,6 +468,30 @@ mod tests {
         snap.aovs.insert("normals".into(), Arc::new(nrm));
         let bad_n = run_stream_auto_audit(&snap, &req);
         assert!(!bad_n.passed && bad_n.metrics.get("normal_map_delta_checked").and_then(Json::as_bool) == Some(true));
+    }
+
+    #[test]
+    fn stripe_audit_excludes_translucent_brow_cards_while_catching_opaque_ao_stripes() {
+        let ((w, h), n) = ((64u32, 64u32), 64 * 64);
+        let mut ids = vec![1u32; n];
+        for y in 0..28 { for x in 32..64 { ids[(y * w + x) as usize] = 2; } }
+        let mut snap = snap_base(w, h, ids, vec![mk_prov(0, "body", "skin_warrior"), mk_prov(1, "__pilus_cards_brows", "hair_dark")]);
+        let flat_n = [128u8, 128, 255, 255].repeat(n);
+        let mut orm = [220u8, 140, 0, 255].repeat(n);
+        let mut nrm = flat_n.clone();
+        for y in 4..26 { for x in 38..56 { let d = (x as f32 - 47.0) / 2.0; let g = (-0.5 * d * d).exp(); orm[((y * w + x) * 4) as usize] = (220.0 - 65.0 * g).round() as u8; nrm[((y * w + x) * 4) as usize] = (128.0 + 70.0 * g).round() as u8; } }
+        // Simulate Pass-2 BLENDED brow-fringe halo bleeding 4 px past `did == 2` onto `did == 1`.
+        for y in 28..32 { for x in 38..56 { let d = (x as f32 - 47.0) / 2.0; let g = (-0.5 * d * d).exp(); orm[((y * w + x) * 4) as usize] = (220.0 - 30.0 * g).round() as u8; } }
+        snap.aovs.insert("geo_normals".into(), Arc::new(flat_n));
+        snap.aovs.insert("normals".into(), Arc::new(nrm));
+        snap.aovs.insert("orm".into(), Arc::new(orm.clone()));
+        let req = AutoAuditRequest { preset: "stripe_audit".into(), roi: Some([8, 8, 48, 48]), forbidden_angle_band_deg: Some([90.0, 20.0]), auto_pin: true };
+        let clean = run_stream_auto_audit(&snap, &req);
+        assert!(clean.passed && clean.metrics.get("baked_ao_max_contrast").and_then(Json::as_f64).unwrap_or(1.0) < 0.05, "brow cards must not false-positive: {:?}", clean.failures);
+        for y in 16..54 { for x in 12..26 { let d = (x as f32 - 19.0) / 2.0; orm[((y * w + x) * 4) as usize] = (220.0 - 30.0 * (-0.5 * d * d).exp()).round() as u8; } }
+        snap.aovs.insert("orm".into(), Arc::new(orm));
+        let bad = run_stream_auto_audit(&snap, &req);
+        assert!(!bad.passed && bad.candidate_pins.iter().any(|p| p.defect_class == "surface_or_baked_stripe"));
     }
 
     #[test]

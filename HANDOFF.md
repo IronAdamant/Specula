@@ -1,8 +1,7 @@
 # Handoff: read this first
 
-Notes from Claude (Fable 5.2 since 2026-11-12) to whoever picks up Specula next, most likely a new
-Claude conversation with no memory of the earlier ones. This page is **current state and what's
-next** only. Last updated **2026-12-20**.
+Notes to whoever picks up Specula next (most likely a new agent conversation with no memory of the
+earlier ones). This page is **current state and what's next** only. Last updated **2026-12-28**.
 
 **The full record is [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md)**, in two parts: this page as it
 stood on 2026-11-21 (the owner's words by date, how M3 to M5 ran, the measured baselines), and its
@@ -14,30 +13,36 @@ page is cut when it grows, because it is read in full at the start of every sess
 2026-11-21 and at 151 KB on 2026-12-09. **Keep it under about 60 KB: when a new day's state is
 written, the day before goes to the history file, word for word.**
 
-## Right now (2026-12-20: M6 Part 11c, Bidirectional Asset Pipeline, Sepulcra Map 4 dogfood, 5-pass adversarial gauntlet, 3 clean blind E2E passes & Part 12 Windows COMPLETE on `m6-part11c`, awaiting owner sign-off to merge to `main` & push; Part 13 macOS/Metal & Part 14 `0.3.0` release are next)
+## Right now (2026-12-28: Sight v7 Waves 1–7 + Option B Architecture + Full `examen gate` MILESTONE SHIPPED on `main` & archived in [docs/gallery/README.md](docs/gallery/README.md); full report in [docs/design/SIGHT_V7_HANDOFF.md](docs/design/SIGHT_V7_HANDOFF.md))
 
-### 2026-12-20 — M6 Part 11c + Bidirectional Asset Pipeline + Sepulcra Map 4 + Part 12 (Windows) complete
+### 2026-12-28 — Sight v7 (`S7-1..S7-6`), Option B Architecture, Waves 5–7 & 4 Blind Audits SHIPPED on `main`
 
-**What landed on `m6-part11c` (off `main` `0bb22c37`, unpushed, clean working tree):**
-- **Part 11c Form Mend & Wave B ([docs/design/PART11C_EXIT.md](docs/design/PART11C_EXIT.md), [docs/gallery/README.md](docs/gallery/README.md)):**
-  - Closed all 5 Wave A gate regressions + `tools/examen` I1; merged human `TracedTrunk` (`DEFAULT_HUMAN_BUILD = -1.2` SD + `"soldier"` preset), quadruped jaw/motion mend (26 creatures), solid `massa` `pilus` hair strands (Loussouarn I–VIII + calibrated Chiang melanin curve), and unified `tools/tabula` (`specula-tabula` accepted as second workspace tool crate in [AGENTS.md](AGENTS.md) Rule 16).
-  - Implemented & wired all 4 Wave B pillars: parametric garments/armor/saddle/bridle/catenary reins (`vestis` + post-LOD `zone_bit` skin masking + `skin_host` palette sharing + `SecondaryChainSolver` wind & seated-mount cloak deflection), Look Ledger (`specula-gustus::ledger`, `--look-ledger`, auto-save hooks, `agent_hello <= 600` chars, 5 `ledger_*` MCP tools), `CharacterDna` locks (including `style.json` palette tokens) + `style.toml [envelope]`, and landmark-to-landmark IK interaction contracts (`Gaze`, `Grip` 15-bone opposed-thumb wrap, `Mount`, `parent_socket`, cold off-thread `anim_check { interactions: true }`). Archived 20 RTX 4090 Wave B showcase frames (`0` Vulkan validation errors; `120` gallery entries / `350` images).
-- **Bidirectional Native-Rust Asset Pipeline (zero-dep, engine-agnostic core):**
-  - `specula-asset-ir` (canonical `AssetIR`, `AssetExporter`/`AssetImporter`, `AuditEngine`, `AssetManifest`, `RoundTripDiff`), `specula-gltf` IR codec, `specula-interchange` (native `.obj`/`.mtl`, `.stl`, `.usda` bidirectional), `specula-sight` (turnaround/caliper/slice/symmetry diagnostics), isolated export-only `extensions/specula-ce2` (`.mesh`/`.nif`/`.mat` with `#[cfg(test)]` binary verifier), and `asset_*` MCP/CLI tools.
-- **Sepulcra Map 4 Full-Engine Dogfood (*The Sunken Ossuary*):**
-  - Added Map 4, 4 carved stone towers (`tempest_spire`, `siphon_monolith`, `astral_mortar`, `reliquary_beacon`), 5 mobs + mount + weapon + `CharacterDna` (`dread_cavalier`+`dread_steed`, `oathbreaker_sentinel`, `blight_hound`, `hollow_seraph`, boss `ossuary_archon` with translucent arcane ground-ring ward), Map 4 `map4_victory` epilogue & clean post-victory HUD, `207/207` licensed assets, and `map4_sim` + `map4_dogfood_e2e` suites (Maps 1–3 bit-exact).
-- **Part 12 Pure-Rust Tooling & SDK Ergonomics (Windows):**
-  - Ported all **72** live checks + `examen gallery` + `bench`/`dmath-oracle`/`lava-lamps`/`record`/`m4-exit`/`fixtures` to pure Rust in `tools/examen`; retired all 79 `.py`/`.ps1` scripts and locked with `tools/examen/tests/no_non_rust_scripts.rs` (`git ls-files '*.py' '*.sh' '*.ps1'` = **0 files**). Added `specula sdk`, structured `SdkMismatch`, Windows deep-path short target fallback under `Category::Modules`, and 14-label orientation.
-- **5-Pass Adversarial Gauntlet + 3 Clean Blind E2E Passes:**
-  - **5 Adversarial Passes** (3 disjoint red-team audits + 2 adversarial meta-audits) closed ~83 findings across parsers/codecs/math, security/authority/write-policy/sandbox/TLS/MCP, Wave B/Sepulcra, feature-flag matrix (7/7), and `specula-player`.
-  - **3 Zero-History Blind E2E Passes** (each booting compiled `target/release/specula.exe` over MCP to create a brand-new original map + custom entities — *Map 5A: Verdant Spire*, *Map 5B: Abyssal Clockwork*, *Map 5C: Obsidian Labyrinth* — plus full live 10-wave `sepulcra.exe` Map 4 playthrough, `sight-skeptic` PNG audits, and cold release-operator gate checks) surfaced and resolved: warm animated allocation regression (`840 KB/frame -> 0 B/frame`), authenticate-then-parse `.spak` seal order, `FRAME_TICK_SLICE` engine-thread sim-stall bounds, `examen` Linux clippy + `soak`/`release-check --gpu` relative-path & `taskkill` shutdown hangs + `studio`/`save` live-check parsers, all 10 `specula-model` + 2 `specula` + 3 structural guard gate regressions, visual polish (`long_layered` hair LOD 2 & melanin, boots, pauldrons, cuirass straps, mounted cloak saddle deflection), and **Windows 11 AppContainer `ERROR_ENVVAR_NOT_FOUND` (203)** in `crates/specula-sys/src/sandbox.rs` (`11a49efc`).
+**Read [docs/design/SIGHT_V7_HANDOFF.md](docs/design/SIGHT_V7_HANDOFF.md) for the complete Waves 1–7 record, Option B architecture map, Wave 6 audit ledger, exact verified metrics, and honest visual-craft backlog.**
 
-**Final Verification (`rustc 1.100.0`, RTX 4090 Laptop GPU, `11a49efc`):**
-- **`examen gate --all`:** **6,696 / 6,696** workspace tests PASS (`6,693/6,695` in sandbox + `the_listener_table_sees_a_loopback_listener` 1/1, `specula-sys::sandbox` 8/8, `specula-logic::sandbox` 22/22, and `mod_sandbox_e2e` 6/6 PASS on Windows host with real `IsolationLevel::AppContainer`), `repeat-1..5` (12 threads) **5/5 PASS**, `slow-workers` (+30 ms) **PASS**, `speed` (48 budgets across 12 crates) **12/12 PASS**, `clippy` (Windows) **0 warnings**, `clippy-linux` (`x86_64-unknown-linux-gnu`) **0 warnings**, `build-debug` + `build-release` **PASS**.
-- **Release & Live Tooling:** `examen shaders --check --external-val` **60/60 PASS** (`spirv-val` + MSL 3.x), `examen gallery check` **PASS** (`120` entries, `350` images), `asset_studio_check` **42/42 PASS** (`156/156` Sepulcra subjects), `save_roundtrip_check` **44/44 PASS**, `examen soak --release --ticks 300` **PASS** (`1,950` ticks, `17.7 s`), `examen release-check --gpu --release` **PASS** (`deck_800p=true`, `perf_budgets=true`, `igpu_verified=false`).
-- **Honest limits:** `intel_igpu_verified: false` (RTX 4090 Laptop GPU only; structural RaptorLake shader guards pass across 60/60 shaders). Not merged to `main` and not pushed to `origin` pending owner sign-off.
+**Git & Gallery State (`2026-12-28`):**
+- **Branch & Archive:** Committed and pushed to `main` (over `dcee65db`) with all 11 milestone render sheets archived in `docs/gallery/2026-12-28-sight-v7-universal-eyesight-option-b-and-craft/` (full-size originals in gitignored `gallery-full/`).
+- **Hygiene:** Zero lingering `cargo`/`rustc`/`specula`/`examen` processes; zero stray temp files; all new Option B & Wave 5 files strictly `<= 500` code-only LOC.
 
-**Next, in order:** (1) Owner sign-off to merge `m6-part11c` → `main` and push to `origin`; (2) **Part 13** (macOS / Apple Silicon Metal renderer & OS carryover on the Mac instance); (3) **Part 14** (`0.3.0` release).
+**What Shipped & Verified GREEN:**
+- **Full 6-Step `cargo run -p specula-examen -- gate`:** **`GATE PASSED` (`exit 0`, 1h06m)** — **`7,054 passed, 0 failed`** across all 311 test binaries (`ancient_spearman_showcase` `971.6s`, `sight_v7_universal_proof` `114.8s`, `sight_v7_chaos` `35.0s`, `sight_v4_cross_domain` `18.1s`, `sight_v5_autonomous_proof` `80.3s`, `sight_v6_universal_proof` `23.9s`, `superhuman_sight_zones` `226.7s`), `repeat-1..5` (**5/5**), `slow-workers` (+30 ms), `speed` (**12/12 crates / 48 budgets**), native Windows + Linux cross-Clippy (`-D warnings`, **0 warnings**), and `build-debug` + `build-release` (**2/2**).
+- **Shaders (`examen shaders --check --external-val`):** **60/60 ok** (`spirv-val` 60/60 + MSL check; fixed backlit `normalize(l + v)` UB guard in `hair_frag.spesh` + `.spv`).
+- **Full 13-Sheet `--release` Showcase (`target/ancient_spearman_showcase/`):** **2/2 PASS** (`714.62s`), all 13 fresh PNGs generated and inspected, **`validation_errors = 0`**, **`aov_gate_passed = true`**, **`macro_suite_all_passed = true`**, **`sight_v5_all_passed = true`**, **`all_v6_gates_passed = true`**, **`all_v7_gates_passed = true`** (**22/22** v7 sub-audits under strict `to_json(true)`), **Pillar 5 = `true` (`0` alerts)**, **Pillar 1 `shout_teeth = 250 >= 250 / neutral = 0`**, Shout A/B **`Var A = 35.04 mm` (`26 px` gingiva) / `Var B = 41.04 mm` (`40 px` gingiva)**, Zebra max kinks: Back `0.00°`, Chest `6.99°`, Ear `13.36°`, Eye `15.46°`.
+- **Wave 5 Proof & Chaos Suites:** `sight_v7_universal_proof.rs` (425 code LOC, **4/4 PASS** across vehicles, foliage, human full-stack, and injected negative controls incl. 90°-rotated `MarginThicknessMm`/`ArcGapProfileMm` & live `corneal_catchlight`) and `sight_v7_chaos.rs` (391 code LOC, **4× 6/6 = 24/24 PASS, 0 flakes** incl. `SPECULA_TEST_WORKER_DELAY_MS=50`).
+- **Option B Architectural Upgrades (all `<= 500` code LOC, pure deterministic Rust):**
+  - `crates/specula-model/src/homo/opt_sweep.rs` (**420 LOC**): 3-stage deterministic in-process `ParametricSweep` (coarse Latin-hypercube, Nelder-Mead polish, sensitivity table) with strict `total_cap`.
+  - `crates/specula-model/src/homo/forma/caelatura/fairness_cage.rs` (**472 LOC**): Taubin λ/μ rest-pose surface-fairness cage wired live with `Some(&body_tri_loops)` from `forma.rs -> face.rs`, pinning eye/nose/mouth semantic loops while eliminating dorsal hand-tendon striping and glabella dimples.
+  - `crates/specula-model/src/homo/forma/caelatura/pilus_wrap.rs` (**496 LOC**): Dense-grid barycentric skin-frame wrap transfer + posed-LBS cheek/jaw clearance solver for beard/brow/lash cards.
+- **Wave 6 (4 Parallel Blind E2E Audits: 2 Hot + 2 Cold) & Wave 7 Remediations:**
+  - Remediated all real P0/P1/P2 findings across `fairness_cage.rs`, `pilus_wrap.rs`, `opt_sweep.rs`, `elastic_face.rs` (posed medial/lateral canthus closure + feasibility-guarded 6-axis dihedral un-fold -> `sight_v4_cross_domain::domain3` `0 px` leak across all 9 cone views, `0` normal flips, `rim_gap = 0.458 mm`, `CENTER_0_0 = 0.88 mm`, `facs_morphs` `5/5`, `superhuman_sight_zones` `2/2` all 4 archetypes), `caput.rs`, `face.rs`, `pilus.rs`, `hair_frag.spesh`, `specula-sight` (`146/146` fail-closed guards + SO(3)-invariant Gram-Schmidt `eval_margin_thickness`), `crates/specula` (`sight_lighting_sweep.rs`, `sight_zebra_aov.rs`, `sight_fairness_engine.rs`, `sight_v7_tools.rs`, `sight_vulkan_gate_v7.rs`), `crates/specula-sys/src/sandbox.rs` (`AC_PROFILE_LOCK` fixing Windows `CreateAppContainerProfile` parallel thread race -> `windows_os_sandbox_tests` 15/15 parallel), and `ancient_spearman_showcase.rs` (strict `to_json(true)` + parallel rest-pose seed calipers).
+  - **Honest Owner-Review Visual Craft Backlog (from Cold Audit 3 — intentionally deferred to avoid risky base-mesh churn):** cheek-beard lateral wing gloss/flare in wide shouts, `Viseme OO` funnel lip aesthetic, and subtle secondary relief on arms/elbows/ears/loincloth (documented in [docs/design/SIGHT_V7_HANDOFF.md](docs/design/SIGHT_V7_HANDOFF.md) §6).
+
+**Next, in order:**
+1. Optional follow-up visual-craft pass addressing Audit 3's deferred aesthetic backlog (wide-shout cheek-beard lateral wing gloss/flare, `Viseme OO` rounded trumpet funnel aesthetic, secondary arm/elbow/ear/loincloth relief — see [docs/design/SIGHT_V7_HANDOFF.md](docs/design/SIGHT_V7_HANDOFF.md) §6).
+2. Extend Option B (`opt_sweep`, `fairness_cage`, `pilus_wrap`) and Sight v7 across animals, vehicles, foliage, and worlds, or proceed to **Part 13** (macOS / Apple Silicon Metal renderer & OS carryover on the Mac instance) and **Part 14** (`0.3.0` release).
+
+*(The 2026-12-27 Pre-Wave-5 Sight v7 pause handback was rotated word for word to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-28, at its end.)*
+
+*(The 2026-12-20 M6 Part 11c / Part 12 handback was rotated word for word to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-27, at its end.)*
 
 *(The 2026-12-17 Form Mend paused handback was rotated word for word to [HANDOFF_HISTORY.md](HANDOFF_HISTORY.md) on 2026-12-20, at its end.)*
 

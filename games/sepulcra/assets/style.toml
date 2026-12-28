@@ -178,7 +178,7 @@ max_triangles = 1200
 
 [[budget]]
 name = "dread_cavalier"
-max_triangles = 15000
+max_triangles = 15500
 max_texture_kb = 12288
 
 [[budget]]

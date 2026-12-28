@@ -415,7 +415,7 @@ fn domain3_live_vulkan_spearman_sight_v5_and_crowd_lod() {
         ("hair", [0.0, 1.72, 0.42], [0.0, 1.70, 0.04], 34.0, "hairline", None, &["metrics", "boundary_samples"][..]),
         ("crown", [0.0, 1.76, -0.45], [0.0, 1.72, 0.0], 36.0, "crown_shingle", None, &["metrics", "hair_px"][..]),
         ("eye", [0.032, 1.675, 0.36], [0.032, 1.675, 0.08], 22.0, "eye_macro", Some([24, 24, 300, 336]), &["metrics", "evaluated_px"][..]),
-        ("wrist", [-0.56, 0.96, 0.28], [-0.56, 0.94, 0.02], 26.0, "wrist_grip", Some([96, 96, 192, 192]), &["metrics", "evaluated_px"][..]),
+        ("wrist", [-0.56, 0.99, 0.28], [-0.56, 0.97, 0.02], 26.0, "wrist_grip", Some([96, 96, 192, 192]), &["metrics", "evaluated_px"][..]),
     ] {
         let r = audit_and_close(&mut c, name, eye, tgt, fov, preset, roi);
         assert!(cov_u64(&r, cov_path) > 0, "{preset} had zero coverage at {cov_path:?}: {r}");

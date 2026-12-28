@@ -136,7 +136,10 @@ where
     let stride_a = (a_ids.len() / 2000).max(1);
     let stride_b = (b_pts.len() / 4000).max(1);
     let mut vals = Vec::with_capacity(a_ids.len() / stride_a + 1);
-    let mut outer_pts: Vec<([f32; 3], [f32; 3])> = Vec::new();
+    // Stores `(outer_pos, outer_nrm, host_nrm_at_outer)` for true outward-facing covering shell
+    // surfaces (`dot(na, bn) > 0.50`), excluding perpendicular ribbon thickness side-walls so
+    // reverse host poke-through checks never ray-cast sideways/downward into distant cavities.
+    let mut outer_pts: Vec<([f32; 3], [f32; 3], [f32; 3])> = Vec::new();
     let mut sum = 0.0f64;
     let mut buried = 0usize;
     let mut max_pen = 0.0f32;
@@ -175,14 +178,17 @@ where
             }
             max_float = max_float.max(sc_mm);
             // Outer-surface vs. intentional watertight inner back-face classification.
-            if math3::dot(na, bn) > 0.20 {
+            let align = math3::dot(na, bn);
+            if align > 0.20 {
                 outer_n += 1;
                 outer_sum += sc_mm as f64;
                 if sc_mm < -0.2 {
                     outer_buried += 1;
                     outer_max_pen = outer_max_pen.max(-sc_mm);
                 }
-                outer_pts.push((p, na));
+                if align > 0.38 {
+                    outer_pts.push((p, na, bn));
+                }
             } else {
                 inner_n += 1;
             }
@@ -213,7 +219,7 @@ where
     if !outer_pts.is_empty() {
         let mut a_min = [f32::INFINITY; 3];
         let mut a_max = [f32::NEG_INFINITY; 3];
-        for &(op, _) in &outer_pts {
+        for &(op, _, _) in &outer_pts {
             a_min = math3::vmin(a_min, op);
             a_max = math3::vmax(a_max, op);
         }
@@ -245,8 +251,12 @@ where
                 ko += stride_o;
             }
             if best_d2 <= 0.014 * 0.014 {
-                let (op, on) = outer_pts[best_o];
-                if math3::dot(bn, on) > 0.35 {
+                let (op, on, host_n) = outer_pts[best_o];
+                // Require host vertex `bp` to align with both the covering shell's outward normal
+                // `on` AND the host surface normal `host_n` directly beneath `op`, preventing
+                // opposite/downward-facing internal cavities (e.g. `face.eye_socket` 10-12 mm below
+                // a furrowed brow) from falsely registering as poking through `part_a`.
+                if math3::dot(bn, on) > 0.35 && math3::dot(bn, host_n) > 0.25 {
                     let delta = math3::sub(bp, op);
                     // Project along both the host outward normal `bn` AND the covering shell's
                     // outward normal `on`: a host vertex genuinely pokes THROUGH `part_a` only
@@ -413,4 +423,74 @@ fn round2(v: f32) -> f64 {
         return 0.0;
     }
     (dmath::round(v * 100.0) / 100.0) as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use specula_asset_ir::{GeometryIR, SubmeshIR};
+
+    fn make_quad(pos: &mut Vec<[f32; 3]>, idx: &mut Vec<u32>, pts: [[f32; 3]; 4]) {
+        let b = pos.len() as u32;
+        pos.extend_from_slice(&pts);
+        idx.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+    }
+
+    #[test]
+    fn host_poke_catches_real_protrusion_and_ignores_distant_eye_socket_cavity() {
+        let (mut pos, mut idx) = (Vec::new(), Vec::new());
+        // Host skin: anterior brow patch (+Z normal) + recessed downward-facing eye-socket ceiling
+        // 10 mm below the brow (`y = -0.010`, normal `-Y`).
+        let skin_start = idx.len() as u32;
+        make_quad(
+            &mut pos,
+            &mut idx,
+            [[-0.01, -0.002, 0.0025], [0.01, -0.002, 0.0025], [0.01, 0.004, 0.0025], [-0.01, 0.004, 0.0025]],
+        );
+        make_quad(
+            &mut pos,
+            &mut idx,
+            [[-0.01, -0.010, -0.005], [0.01, -0.010, -0.005], [0.01, -0.010, 0.002], [-0.01, -0.010, 0.002]],
+        );
+        let skin_count = idx.len() as u32 - skin_start;
+
+        // Brow strip: front face at `z = 0.001` (so skin at `z = 0.0025` genuinely pokes +1.5 mm!)
+        // plus a downward-facing bottom rim (`on = -Y`).
+        let brow_start = idx.len() as u32;
+        make_quad(
+            &mut pos,
+            &mut idx,
+            [[-0.01, -0.002, 0.001], [0.01, -0.002, 0.001], [0.01, 0.004, 0.001], [-0.01, 0.004, 0.001]],
+        );
+        make_quad(
+            &mut pos,
+            &mut idx,
+            [[-0.01, -0.002, -0.001], [0.01, -0.002, -0.001], [0.01, -0.002, 0.001], [-0.01, -0.002, 0.001]],
+        );
+        let brow_count = idx.len() as u32 - brow_start;
+
+        let mut asset = AssetIR::new("seam_poke_test");
+        asset.geometry = GeometryIR {
+            positions: pos.clone(),
+            indices: idx,
+            submeshes: vec![
+                SubmeshIR { name: "skin_body".into(), material_index: 0, first_index: skin_start, index_count: skin_count, zone_bit: None },
+                SubmeshIR { name: "brows".into(), material_index: 1, first_index: brow_start, index_count: brow_count, zone_bit: None },
+            ],
+            ..GeometryIR::default()
+        };
+
+        // 1. Real +1.5 mm anterior skin poke is detected cleanly!
+        let r_poke = audit_part_pair(&asset, &pos, "brows_over_skin", |s, _| s == "brows", |s, _| s == "skin_body", None);
+        assert!(r_poke.host_poking_out_pct >= 50.0, "expected real poke caught, got {:?}", r_poke);
+        assert!(r_poke.host_max_poke_mm >= 1.4 && r_poke.host_max_poke_mm <= 1.6, "max poke {}", r_poke.host_max_poke_mm);
+
+        // 2. When skin sits cleanly behind the brow (`z = 0.0`), the downward-facing socket ceiling
+        //    10 mm below must NOT falsely trigger a brow poke!
+        for p in &mut pos[0..4] {
+            p[2] = 0.0;
+        }
+        let r_clean = audit_part_pair(&asset, &pos, "brows_over_skin", |s, _| s == "brows", |s, _| s == "skin_body", None);
+        assert_eq!(r_clean.host_poking_out_pct, 0.0, "socket cavity falsely triggered brow poke: {:?}", r_clean);
+    }
 }

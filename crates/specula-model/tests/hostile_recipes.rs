@@ -60,9 +60,9 @@ fn chain() {
 
 #[test]
 fn hull() {
-    // Sphere 5 + subdivide 1 is over the part limit now; sphere 5 alone (20,480 triangles)
+    // Sphere 5 + subdivide 2 (327,680 tris) is over MAX_PART_TRIANGLES (81,920); sphere 5 alone (20,480 triangles)
     // must hull quickly (it aborted with a 13 GB allocation).
-    let big = format!(r#"{{"name":"x","lods":[],"parts":[{}]}}"#, part(0, r#"{"op":"sphere","radius":1,"subdivisions":5}"#, r#"{"op":"subdivide","levels":1}"#));
+    let big = format!(r#"{{"name":"x","lods":[],"parts":[{}]}}"#, part(0, r#"{"op":"sphere","radius":1,"subdivisions":5}"#, r#"{"op":"subdivide","levels":2}"#));
     assert_eq!(code(run(&big, None)), ErrorCode::Limit);
     let five = format!(r#"{{"name":"x","lods":[],"parts":[{}]}}"#, part(0, r#"{"op":"sphere","radius":1,"subdivisions":5}"#, ""));
     let m = run(&five, None).unwrap();

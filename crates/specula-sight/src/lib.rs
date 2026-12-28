@@ -55,6 +55,13 @@ pub use passes::curvature_sight::{
 pub use passes::diagnostic_board::{render_diagnostic_board, DiagnosticOptions, RealtimeFrame};
 pub use passes::diagnostic_caliper::{CaliperEntry, CaliperReport, HeatmapField};
 pub use passes::diagnostic_slice::{SliceData, SliceLayer, SlicePlane, SliceSegment};
+pub use passes::dihedral_fairness::{
+    audit_dihedral_fairness, audit_hair_card_planks, audit_multi_angle_silhouette_3d,
+    audit_silhouette_views, DihedralFairnessConfig, DihedralFairnessReport, DihedralHotspot,
+    FairnessMode, HairCardHotspot, HairCardPlankConfig, HairCardPlankReport,
+    MultiAngleSilhouetteConfig, MultiAngleSilhouetteReport, SilhouetteViewInput,
+    SilhouetteViewReport,
+};
 pub use passes::elastic_audit::{
     audit_facial_elasticity, ElasticAuditReport, RegionElasticStats, StrainHotspot,
 };
@@ -68,6 +75,13 @@ pub use passes::frequency_audit::{
 };
 pub use passes::hand_audit::{
     audit_hand_grip, CylinderHandle, DigitFlexionMetrics, HandAuditReport,
+};
+pub use passes::hand_proportions::{
+    audit_hand_proportions, DigitProportionMetric, HandProportionsConfig, HandProportionsInput,
+    HandProportionsReport,
+};
+pub use passes::lit_shelf::{
+    audit_lit_shadow_shelf, LitShelfConfig, LitShelfHotspot, LitShelfReport,
 };
 pub use passes::lod_diff::{audit_lod_chain, LodDiffReport, LodLevelReport};
 pub use passes::loop_buckling::{
@@ -84,6 +98,14 @@ pub use passes::macro_audit::{
     frame_mouth_teeth_macro_camera, EyeMacroReport, HairlineBrowMacroReport,
     HandKnuckleMacroReport, MacroAuditSuite, MacroCameraRig, MacroQuadFrames,
     MouthTeethMacroReport,
+};
+pub use passes::mouth_optical_v7::{
+    audit_aperture_circularity, audit_commissure_white_spikes, audit_corneal_catchlight,
+    audit_gingival_chromaticity, audit_hairline_alpha_veil, is_mouth_tongue_name,
+    ApertureCircularityConfig, ApertureCircularityReport, CommissureSpikeConfig,
+    CommissureSpikeReport, CornealCatchlightConfig, CornealCatchlightReport,
+    GingivaChromaticityConfig, GingivaChromaticityReport, HairlineAlphaVeilConfig,
+    HairlineAlphaVeilReport,
 };
 pub use passes::optical_audit::{
     audit_portrait_frame, audit_projected_portrait, audit_realtime_frame, check_camera_visibility,
@@ -119,6 +141,7 @@ pub use passes::spec_check::{
     SpecCheckReport, SpecRule, SpecRuleKind, SpecRuleResult, SpecSheetV1, SpecSubjectMesh,
     MAX_SPEC_RULES,
 };
+pub use passes::spec_check_arc::lookup_part_verts;
 pub use passes::surface_continuity::{
     audit_surface_continuity, RidgeHotspot, SurfaceContinuityConfig, SurfaceContinuityReport,
 };
@@ -142,6 +165,10 @@ pub use passes::translucent_fringe::{
     audit_alpha_card_host_clip, audit_aperture_fringe_tears, audit_translucent_fringe,
     ApertureFringeConfig, ApertureFringeReport, CardHostClipConfig, CardHostClipReport,
     FringeHotspot, TranslucentFringeConfig, TranslucentFringeReport,
+};
+pub use passes::zebra_isophote::{
+    audit_zebra_isophote, render_zebra_isophote_sheet, ZebraHotspot, ZebraIsophoteConfig,
+    ZebraIsophoteReport,
 };
 pub use raster::{Camera, Canvas, Projection, Rgba8, TURNAROUND_VIEWS};
 pub use turnaround::{

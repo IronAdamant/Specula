@@ -14,8 +14,15 @@
 #[allow(dead_code)]
 #[path = "part11b_captures/sheet.rs"]
 mod sheet;
+#[path = "support/sight_v7_showcase.rs"]
+mod sight_v7_showcase;
 
 use sheet::{save_contact_sheet, Tile};
+use sight_v7_showcase::{
+    run_sight_stream_audits_batch, run_v7_aov_and_geometry_audits, run_v7_eyelid_orbit_spec_check,
+    run_v7_gripped_hand_proportions, AuditBatchSpec, SightV7Audits, CH_BACK_ZEBRA,
+    CH_EYE_MACRO_BATCH, CH_HAIRLINE_BATCH, CH_SHOUT_BATCH, CH_VISEME_OO_BATCH,
+};
 use specula::launch_client::Client;
 use specula_core::png::{self, Image};
 use specula_core::Json;
@@ -1080,6 +1087,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
     let mut v5_gripped_index_taper = Json::Null;
     let mut v5_gripped_thumb_taper = Json::Null;
     let mut v6 = SightV6Audits::default();
+    let mut v7 = SightV7Audits::default();
 
     let ir_bundle = if sel.needs_asset_ir() {
         let style_ir = specula_model::style::Style::parse(ANCIENT_STYLE_JSON).expect("parse ancient style");
@@ -1237,6 +1245,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
             0.032,
             Some(0.0),
         );
+        v7.d4_hand_gripped_r = run_v7_gripped_hand_proportions(&mut eng);
 
         // Sight v6 S6-4 `contact_graph` gates on grounded idle warrior + gripped 17.5 mm spear (t = 0.0):
         // C6: Right hand/fingers/thumb vs gripped spear handle (`rawhide_leather`).
@@ -1557,6 +1566,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
             skel_ir.as_ref(),
             asset_ir,
             &out_dir,
+            &mut v7,
         )
     } else {
         Json::Null
@@ -1582,6 +1592,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
             &out_dir,
             early_v5,
             &mut v6,
+            &mut v7,
             &sel,
         );
         write_file(&out_dir, "ANCIENT_SPEARMAN_SIGHT_V2.json", &v2.to_pretty());
@@ -1626,8 +1637,12 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         for &(h_seed, b_seed) in &seed_set {
             let rec_name = format!("spearman_seed_{h_seed}");
             let rec_path = format!("recipes/{rec_name}.json");
+            // Static rest-pose seed comparison never evaluates FACS blendshapes; disabling
+            // `expressions_full` keeps rest skull/hair/beard/atlas geometry bit-identical while
+            // skipping 4 redundant 73-shape FACS elastic solves (~180-240 s saved in gate).
             let seeded_recipe = ANCIENT_SPEARMAN_RECIPE
                 .replace("\"name\": \"ancient_spearman\"", &format!("\"name\": \"{rec_name}\""))
+                .replace("\"expressions_full\": true", "\"expressions_full\": false")
                 .replace("\"seed\": 41", &format!("\"seed\": {h_seed}"))
                 .replace("\"seed\": 43", &format!("\"seed\": {b_seed}"));
             write_file(&proj, &format!("assets/{rec_path}"), &seeded_recipe);
@@ -1906,7 +1921,9 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
     if sel.is_partial && !sel.diagnostic {
         let val_errs = eng.audit_validation();
         let sight_v6_json = v6.to_json();
+        let sight_v7_json = v7.to_json(false);
         println!("ANCIENT_SPEARMAN_SIGHT_V6={}", sight_v6_json.to_pretty());
+        println!("ANCIENT_SPEARMAN_SIGHT_V7={}", sight_v7_json.to_pretty());
         if !shout_ab_json.is_null() {
             println!("ANCIENT_SPEARMAN_SHOUT_AB={}", shout_ab_json.to_pretty());
         }
@@ -1921,6 +1938,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
             ("sight_v5_all_passed", Json::from(v5_all_passed)),
             ("shout_ab", shout_ab_json),
             ("sight_v6", sight_v6_json.clone()),
+            ("sight_v7", sight_v7_json.clone()),
             ("validation_errors", Json::from(val_errs.len())),
         ]);
         write_file(&out_dir, "ANCIENT_SPEARMAN_SUMMARY.json", &partial_summary.to_pretty());
@@ -1953,6 +1971,19 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
             sel.requested_tokens,
             sight_v6_json.to_pretty()
         );
+        if sight_v7_json
+            .get("gate_verdicts")
+            .and_then(Json::as_object)
+            .is_some_and(|o| !o.is_empty())
+        {
+            assert_eq!(
+                sight_v7_json.get("all_v7_gates_passed").and_then(Json::as_bool),
+                Some(true),
+                "Sight v7 live-Vulkan gate failed for {:?}: {}",
+                sel.requested_tokens,
+                sight_v7_json.to_pretty()
+            );
+        }
         println!(
             "SPECULA_SHOWCASE_ONLY={:?} rendered {:?} in {} (0 validation errors; requested Vulkan gates PASSED)",
             sel.requested_tokens,
@@ -1989,7 +2020,9 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
     assert!(val_errs.is_empty(), "Vulkan validation errors: {val_errs:?}");
 
     let sight_v6_json = v6.to_json();
+    let sight_v7_json = v7.to_json(true);
     println!("ANCIENT_SPEARMAN_SIGHT_V6={}", sight_v6_json.to_pretty());
+    println!("ANCIENT_SPEARMAN_SIGHT_V7={}", sight_v7_json.to_pretty());
     if !shout_ab_json.is_null() {
         println!("ANCIENT_SPEARMAN_SHOUT_AB={}", shout_ab_json.to_pretty());
     }
@@ -2004,6 +2037,7 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         ("sight_v5_all_passed", Json::from(v5_all_passed)),
         ("shout_ab", shout_ab_json),
         ("sight_v6", sight_v6_json.clone()),
+        ("sight_v7", sight_v7_json.clone()),
         ("validation_errors", Json::from(val_errs.len())),
     ]);
     write_file(&out_dir, "ANCIENT_SPEARMAN_SUMMARY.json", &summary.to_pretty());
@@ -2033,6 +2067,12 @@ fn ancient_spearman_full_anatomy_grip_animation_and_expressions() {
         Some(true),
         "Sight v6 live-Vulkan gate failed: {}",
         sight_v6_json.to_pretty()
+    );
+    assert_eq!(
+        sight_v7_json.get("all_v7_gates_passed").and_then(Json::as_bool),
+        Some(true),
+        "Sight v7 live-Vulkan gate failed: {}",
+        sight_v7_json.to_pretty()
     );
 
     if custom_out.is_none() {
@@ -2174,6 +2214,7 @@ fn capture_live_sight_v2_boards(
     out_dir: &Path,
     early: EarlyV5Audits,
     v6: &mut SightV6Audits,
+    v7: &mut SightV7Audits,
     sel: &ShowcaseSelection,
 ) -> (Json, Json, bool, bool, bool) {
     use specula_anim::facial::{viseme_to_au, Viseme};
@@ -2222,23 +2263,32 @@ fn capture_live_sight_v2_boards(
             Some(0.0),
         );
 
-        // S5-4 Live-Vulkan rear upper-back (`back_trap`) & rear crown (`crown_shingle`) veto gates.
-        v5_back_trap = eng.run_sight_stream_audit(
+        // S5-4 + S7-1 Batched live-Vulkan rear upper-back (`back_trap` + `zebra_curvature`) on
+        // 2-channel union `["pbr", "geo_normals"]` + rear crown (`crown_shingle`).
+        let mut back_batch = run_sight_stream_audits_batch(
+            eng,
             "v5_back_trap",
             [0.0, 1.46, -0.82],
             [0.0, 1.40, 0.0],
             38.0,
-            "back_trap",
+            CH_BACK_ZEBRA,
             Some(0.0),
-            None,
+            &[
+                AuditBatchSpec { preset: "back_trap", roi: None, forbidden_angle_band_deg: None },
+                AuditBatchSpec { preset: "zebra_curvature", roi: Some([48, 96, 288, 240]), forbidden_angle_band_deg: None },
+            ],
         );
-        v5_crown_shingle = eng.run_sight_stream_audit(
+        v7.d2_back_stream_zebra = back_batch.pop().unwrap_or(Json::Null);
+        v5_back_trap = back_batch.pop().unwrap_or(Json::Null);
+        v5_crown_shingle = eng.run_sight_stream_audit_ex(
             "v5_crown_shingle",
             [0.0, 1.76, -0.45],
             [0.0, 1.72, 0.0],
             36.0,
             "crown_shingle",
+            CH_BACK_ZEBRA,
             Some(0.0),
+            None,
             None,
         );
 
@@ -2253,6 +2303,7 @@ fn capture_live_sight_v2_boards(
                 ("fov_y_deg", Json::from(38.0)),
                 ("width", Json::from(384)),
                 ("height", Json::from(384)),
+                ("roi", Json::arr([48u32, 96, 288, 240].map(Json::from))),
                 ("time_s", Json::from(0.0)),
             ]),
         );
@@ -2261,6 +2312,9 @@ fn capture_live_sight_v2_boards(
                 .expect("write ancient_spearman_lighting_sweep.png");
         }
         v6.c5_lighting_sweep = sweep_resp;
+        if let Some(bm) = built_model {
+            run_v7_aov_and_geometry_audits(eng, bm, &v6.c5_lighting_sweep, out_dir, v7);
+        }
 
         // 1. 2×3 6-Panel GPU AOV Contact Sheet + 3-Band Spatial Frequency Realism Meter on Neutral PBR.
         let (aov_w, aov_h) = (500u32, 480u32);
@@ -2336,29 +2390,53 @@ fn capture_live_sight_v2_boards(
         let hairline_macro_img = eng.render(hl_e, hl_t, hl_f, macro_sz, macro_sz, Some(0.0));
         let hand_macro_img = eng.render(hnd_e, hnd_t, hnd_f, macro_sz, macro_sz, Some(0.0));
 
-        // S5-4 Live-Vulkan `eye_macro` (exact `01 EYE MACRO` camera `rig.eye`, ROI excluding the
-        // extreme right-edge background ear helix corner while auditing 100% of eye/eyelids/brow/cheek)
-        // & `hairline` (exact `03 HAIRLINE & BROW` camera `rig.hairline`).
-        v5_eye_macro = eng.run_sight_stream_audit(
+        // S5-4 + S6-C1 + S7-D3 Batched live-Vulkan `eye_macro` stream (`["pbr", "geo_normals",
+        // "normals", "albedo", "orm", "specular"]`) + batched `hairline` (`["pbr", "albedo",
+        // "albedo_no_alpha", "orm"]`) reusing each locked snapshot via `refresh = false`.
+        let mut eye_batch = run_sight_stream_audits_batch(
+            eng,
             "v5_eye_macro",
             eye_e,
             eye_t,
             eye_f,
-            "eye_macro",
+            CH_EYE_MACRO_BATCH,
             Some(0.0),
-            Some([16, 16, 336, 352]),
+            &[
+                AuditBatchSpec { preset: "eye_macro", roi: Some([16, 16, 336, 352]), forbidden_angle_band_deg: None },
+                AuditBatchSpec { preset: "stripe_audit", roi: Some([16, 80, 108, 224]), forbidden_angle_band_deg: Some([90.0, 20.0]) },
+                AuditBatchSpec { preset: "corneal_catchlight", roi: Some([16, 16, 336, 352]), forbidden_angle_band_deg: None },
+                AuditBatchSpec { preset: "zebra_curvature", roi: Some([64, 64, 240, 240]), forbidden_angle_band_deg: None },
+            ],
         );
-        v5_hairline = eng.run_sight_stream_audit("v5_hairline", hl_e, hl_t, hl_f, "hairline", Some(0.0), None);
+        v7.d3_eye_zebra = eye_batch.pop().unwrap_or(Json::Null);
+        v7.d3_corneal_catchlight = eye_batch.pop().unwrap_or(Json::Null);
+        let eye_macro_bridge = eye_batch.pop().unwrap_or(Json::Null);
+        v5_eye_macro = eye_batch.pop().unwrap_or(Json::Null);
 
-        // Sight v6 C1: Dual geo + baked AO + normal-map `stripe_audit` on BOTH the `01 EYE MACRO`
-        // medial nose-bridge ROI and a dedicated centered nose-bridge ROI (`90° ± 20°` vertical band).
-        v6.c1_nose_bridge_stripe_audit = run_c1_nose_bridge_stripe_audit(eng, ir, eye_e, eye_t, eye_f);
+        let mut hl_batch = run_sight_stream_audits_batch(
+            eng,
+            "v5_hairline",
+            hl_e,
+            hl_t,
+            hl_f,
+            CH_HAIRLINE_BATCH,
+            Some(0.0),
+            &[
+                AuditBatchSpec { preset: "hairline", roi: None, forbidden_angle_band_deg: None },
+                AuditBatchSpec { preset: "hairline_veil", roi: None, forbidden_angle_band_deg: None },
+            ],
+        );
+        v7.d8_hairline_veil = hl_batch.pop().unwrap_or(Json::Null);
+        v5_hairline = hl_batch.pop().unwrap_or(Json::Null);
 
-        // Sight v6 C3: Parametric `spec_check` verifying eyelid/globe/meniscus geometry + saving
-        // the 3-view orthographic blueprint (`ancient_spearman_spec_blueprint.png`).
+        // Sight v6 C1: Dual geo + baked AO + normal-map `stripe_audit` reusing batched `eye_macro_bridge`.
+        v6.c1_nose_bridge_stripe_audit = run_c1_nose_bridge_stripe_audit(eng, ir, eye_macro_bridge);
+
+        // Sight v6 C3 + Sight v7 D3: Parametric `spec_check` verifying eyelid/globe/meniscus/orbit geometry.
         if let Some(bm) = built_model {
             v6.c3_eyelid_spec_check = run_c3_eyelid_spec_check(eng, bm, out_dir);
         }
+        v7.d3_eyelid_orbit_spec = run_v7_eyelid_orbit_spec_check(eng);
 
         // Sight v6 C4: Dedicated 3/4 ear `silhouette_smoothness` audit on outer ear helix arc.
         if let Some(bm) = built_model {
@@ -2428,24 +2506,25 @@ fn capture_live_sight_v2_boards(
             ]),
         );
         let mouth_shout_img = eng.render(mth_e, mth_t, mth_f, macro_sz, macro_sz, Some(0.0));
-        v5_chin_beard = eng.run_sight_stream_audit(
-            "v5_chin_beard",
+        let mut shout_batch = run_sight_stream_audits_batch(
+            eng,
+            "v5_chin_beard_shout_batch",
             mth_e,
             mth_t,
             mth_f,
-            "chin_beard",
+            CH_SHOUT_BATCH,
             Some(0.0),
-            None,
+            &[
+                AuditBatchSpec { preset: "chin_beard", roi: None, forbidden_angle_band_deg: None },
+                AuditBatchSpec { preset: "translucent_fringe", roi: None, forbidden_angle_band_deg: None },
+                AuditBatchSpec { preset: "commissure_spikes", roi: None, forbidden_angle_band_deg: None },
+                AuditBatchSpec { preset: "gingiva_chromaticity", roi: None, forbidden_angle_band_deg: None },
+            ],
         );
-        v6.c2_translucent_fringe_shout = eng.run_sight_stream_audit(
-            "v6_translucent_fringe_shout",
-            mth_e,
-            mth_t,
-            mth_f,
-            "translucent_fringe",
-            Some(0.0),
-            None,
-        );
+        v7.d7_macro_shout_gingiva = shout_batch.pop().unwrap_or(Json::Null);
+        v7.d6_macro_shout_spikes = shout_batch.pop().unwrap_or(Json::Null);
+        v6.c2_translucent_fringe_shout = shout_batch.pop().unwrap_or(Json::Null);
+        v5_chin_beard = shout_batch.pop().unwrap_or(Json::Null);
         let mouth_shout_audit = audit_mouth_teeth_macro(
             ir,
             &ir.geometry.positions,
@@ -2514,16 +2593,22 @@ fn capture_live_sight_v2_boards(
                     None,
                 );
             } else if label.starts_with("VISEME OO") {
-                // S5-4 Live-Vulkan `viseme_oo` veto on the exact `VISEME OO` pose & camera!
-                v5_viseme_oo = eng.run_sight_stream_audit(
+                // S5-4 + S7-5 Batched live-Vulkan `viseme_oo` + `viseme_oo_v7` on `["pbr", "geo_normals", "albedo"]`.
+                let mut oo_batch = run_sight_stream_audits_batch(
+                    eng,
                     "v5_viseme_oo",
                     [0.0, 1.675, 0.65],
                     [0.0, 1.645, 0.04],
                     24.0,
-                    "viseme_oo",
+                    CH_VISEME_OO_BATCH,
                     Some(0.0),
-                    None,
+                    &[
+                        AuditBatchSpec { preset: "viseme_oo", roi: None, forbidden_angle_band_deg: None },
+                        AuditBatchSpec { preset: "viseme_oo_v7", roi: None, forbidden_angle_band_deg: None },
+                    ],
                 );
+                v7.d5_viseme_oo_v7 = oo_batch.pop().unwrap_or(Json::Null);
+                v5_viseme_oo = oo_batch.pop().unwrap_or(Json::Null);
             }
             asym_tiles.push(Tile { label: label.into(), image: img });
             asym_meta.push(Json::obj([("label", Json::from(label)), ("au_overrides", overrides)]));
@@ -3010,46 +3095,58 @@ fn emit_diagnostic_boards(
         .unwrap_or(0.0);
 
     // Evaluate Fix 6 hair calipers across all 4 individuality seeds (`17, 42, 103, 289`).
-    let mut seed_calipers_json = Vec::new();
-    for &(h_seed, b_seed) in &[(17u64, 117u64), (42, 142), (103, 203), (289, 389)] {
-        let seeded_recipe = ANCIENT_SPEARMAN_RECIPE
-            .replace("\"seed\": 41", &format!("\"seed\": {h_seed}"))
-            .replace("\"seed\": 43", &format!("\"seed\": {b_seed}"));
-        if let Ok(sb) = build(&seeded_recipe, &BuildParams::new(style)) {
-            let sskel: Option<Skeleton> = sb.rig.as_ref().and_then(|r| Skeleton::from_rig(r).ok());
-            let Ok(sir) = AssetIR::from_specula_model(&sb, sskel.as_ref()) else { continue };
-            let sboard = render_diagnostic_board(
-                &sir,
-                &DiagnosticOptions {
-                    width: 512,
-                    pose: None,
-                    field: HeatmapField::SurfaceCurvature,
-                    focus_box: Some(head_box),
-                    view_orbit_deg: (14.0, 4.0, 22.0),
-                    slice_plane: None,
-                    reference: None,
-                    targets_mm: BTreeMap::new(),
-                    realtime: None,
-                    clay_hide_hair: false,
-                },
-            );
-            let cals = sboard.metrics.get("calipers_report").and_then(|r| r.get("calipers"));
-            let pick = |k: &str| {
-                cals.and_then(|c| c.get(k))
-                    .and_then(|v| v.get("measured_mm"))
-                    .and_then(Json::as_f64)
-                    .unwrap_or(0.0)
-            };
-            seed_calipers_json.push(Json::obj([
-                ("hair_seed", Json::from(h_seed as i64)),
-                ("beard_seed", Json::from(b_seed as i64)),
-                ("hairline_height_mm", Json::from(pick("hairline_height_mm"))),
-                ("hairline_asymmetry_mm", Json::from(pick("hairline_asymmetry_mm"))),
-                ("hair_shell_thickness_top_mm", Json::from(pick("hair_shell_thickness_top_mm"))),
-                ("hair_shell_thickness_side_mm", Json::from(pick("hair_shell_thickness_side_mm"))),
-            ]));
-        }
-    }
+    // Rest-pose hair calipers are pure 3D geometry (independent of PBR atlas baking and FACS
+    // blendshapes); strip unused atlas/FACS solves and run all 4 seeds in parallel while
+    // collecting in exact deterministic seed order.
+    let seed_pairs: [(u64, u64); 4] = [(17, 117), (42, 142), (103, 203), (289, 389)];
+    let seed_calipers_json: Vec<Json> = std::thread::scope(|sc| {
+        let handles: Vec<_> = seed_pairs
+            .iter()
+            .map(|&(h_seed, b_seed)| {
+                sc.spawn(move || {
+                    let seeded_recipe = ANCIENT_SPEARMAN_RECIPE
+                        .replace("\"expressions_full\": true", "\"expressions_full\": false")
+                        .replace("\"surface_tier\": \"atlas\",\n        \"atlas_size\": 1024", "\"surface_tier\": \"parts\"")
+                        .replace("\"seed\": 41", &format!("\"seed\": {h_seed}"))
+                        .replace("\"seed\": 43", &format!("\"seed\": {b_seed}"));
+                    let sb = build(&seeded_recipe, &BuildParams::new(style)).ok()?;
+                    let sskel: Option<Skeleton> = sb.rig.as_ref().and_then(|r| Skeleton::from_rig(r).ok());
+                    let sir = AssetIR::from_specula_model(&sb, sskel.as_ref()).ok()?;
+                    let sboard = render_diagnostic_board(
+                        &sir,
+                        &DiagnosticOptions {
+                            width: 512,
+                            pose: None,
+                            field: HeatmapField::SurfaceCurvature,
+                            focus_box: Some(head_box),
+                            view_orbit_deg: (14.0, 4.0, 22.0),
+                            slice_plane: None,
+                            reference: None,
+                            targets_mm: BTreeMap::new(),
+                            realtime: None,
+                            clay_hide_hair: false,
+                        },
+                    );
+                    let cals = sboard.metrics.get("calipers_report").and_then(|r| r.get("calipers"));
+                    let pick = |k: &str| {
+                        cals.and_then(|c| c.get(k))
+                            .and_then(|v| v.get("measured_mm"))
+                            .and_then(Json::as_f64)
+                            .unwrap_or(0.0)
+                    };
+                    Some(Json::obj([
+                        ("hair_seed", Json::from(h_seed as i64)),
+                        ("beard_seed", Json::from(b_seed as i64)),
+                        ("hairline_height_mm", Json::from(pick("hairline_height_mm"))),
+                        ("hairline_asymmetry_mm", Json::from(pick("hairline_asymmetry_mm"))),
+                        ("hair_shell_thickness_top_mm", Json::from(pick("hair_shell_thickness_top_mm"))),
+                        ("hair_shell_thickness_side_mm", Json::from(pick("hair_shell_thickness_side_mm"))),
+                    ]))
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().expect("seed caliper thread")).collect()
+    });
 
     let mut lm_world: BTreeMap<String, [f32; 3]> = BTreeMap::new();
     for s in &ir.sockets {
@@ -3573,9 +3670,7 @@ fn extract_s6_viseme_oo(audit: &Json) -> Json {
 fn run_c1_nose_bridge_stripe_audit(
     eng: &mut RunningEngine,
     ir: &specula_asset_ir::AssetIR,
-    eye_e: [f64; 3],
-    eye_t: [f64; 3],
-    eye_f: f64,
+    eye_macro_bridge: Json,
 ) -> Json {
     let find_lm = |name: &str, def: [f32; 3]| -> [f32; 3] {
         ir.sockets
@@ -3601,18 +3696,6 @@ fn run_c1_nose_bridge_stripe_audit(
         channels,
         Some(0.0),
         Some([124, 96, 136, 176]),
-        Some([90.0, 20.0]),
-    );
-    // Exact `01 EYE MACRO` camera medial nose-bridge ROI (left side of left-eye macro frame).
-    let eye_macro_bridge = eng.run_sight_stream_audit_ex(
-        "v6_c1_eye_macro_bridge",
-        eye_e,
-        eye_t,
-        eye_f,
-        "stripe_audit",
-        channels,
-        Some(0.0),
-        Some([16, 80, 108, 224]),
         Some([90.0, 20.0]),
     );
     let ao_clean = |audit: &Json| -> bool {
@@ -4456,6 +4539,7 @@ fn run_shout_ab_comparison(
     skel: Option<&specula_anim::Skeleton>,
     ir: &specula_asset_ir::AssetIR,
     out_dir: &Path,
+    v7: &mut SightV7Audits,
 ) -> Json {
     let s = skel.expect("skeleton required for shout A/B");
     let cfg_a = calibrate_shout_variant(built, s, ir, 34.0, 36.0);
@@ -4517,26 +4601,28 @@ fn run_shout_ab_comparison(
             .and_then(Json::as_f64)
             .unwrap_or(0.0);
 
-        // Live-Vulkan `chin_beard` (with S6-1 `edge_speckle_px` + `aperture_intrusion_px`) & `translucent_fringe`!
+        // Live-Vulkan batched `CH_SHOUT_BATCH` (`chin_beard`, `translucent_fringe`, `commissure_spikes`,
+        // `gingiva_chromaticity`) reusing one locked snapshot!
         let slug = tag.to_ascii_lowercase().replace(' ', "_");
-        let chin_beard = eng.run_sight_stream_audit(
-            &format!("v6_shout_ab_{slug}_chin_beard"),
+        let mut sbatch = run_sight_stream_audits_batch(
+            eng,
+            &format!("v6_shout_ab_{slug}"),
             front_eye,
             front_tgt,
             fov,
-            "chin_beard",
+            CH_SHOUT_BATCH,
             Some(0.0),
-            None,
+            &[
+                AuditBatchSpec { preset: "chin_beard", roi: None, forbidden_angle_band_deg: None },
+                AuditBatchSpec { preset: "translucent_fringe", roi: None, forbidden_angle_band_deg: None },
+                AuditBatchSpec { preset: "commissure_spikes", roi: None, forbidden_angle_band_deg: None },
+                AuditBatchSpec { preset: "gingiva_chromaticity", roi: None, forbidden_angle_band_deg: None },
+            ],
         );
-        let fringe = eng.run_sight_stream_audit(
-            &format!("v6_shout_ab_{slug}_fringe"),
-            front_eye,
-            front_tgt,
-            fov,
-            "translucent_fringe",
-            Some(0.0),
-            None,
-        );
+        let gingiva = sbatch.pop().unwrap_or(Json::Null);
+        let spikes = sbatch.pop().unwrap_or(Json::Null);
+        let fringe = sbatch.pop().unwrap_or(Json::Null);
+        let chin_beard = sbatch.pop().unwrap_or(Json::Null);
         let intrusion_px = chin_beard
             .get("metrics")
             .and_then(|m| m.get("aperture_intrusion_px"))
@@ -4598,6 +4684,8 @@ fn run_shout_ab_comparison(
             ("beard_p95_drift_mm", Json::from(r3f(pm.beard_p95_drift_mm))),
             ("chin_beard_audit", extract_s6_chin_beard(&chin_beard)),
             ("translucent_fringe_passed", fringe.get("passed").cloned().unwrap_or(Json::Null)),
+            ("v7_commissure_spikes", spikes),
+            ("v7_gingiva_chromaticity", gingiva),
             ("badge", Json::from(badge.as_str())),
         ]);
         (front_img, qtr_img, badge, sub_front, sub_qtr, telemetry)
@@ -4607,6 +4695,10 @@ fn run_shout_ab_comparison(
         run_variant("VAR A", "34-36mm", &cfg_a);
     let (vb_front, vb_qtr, vb_badge, vb_sub_f, vb_sub_q, vb_json) =
         run_variant("VAR B", "40-42mm", &cfg_b);
+    v7.d6_shout_ab_var_a_spikes = va_json.get("v7_commissure_spikes").cloned().unwrap_or(Json::Null);
+    v7.d6_shout_ab_var_b_spikes = vb_json.get("v7_commissure_spikes").cloned().unwrap_or(Json::Null);
+    v7.d7_shout_ab_var_a_gingiva = va_json.get("v7_gingiva_chromaticity").cloned().unwrap_or(Json::Null);
+    v7.d7_shout_ab_var_b_gingiva = vb_json.get("v7_gingiva_chromaticity").cloned().unwrap_or(Json::Null);
     let va_gap = va_json.get("actual_inter_lip_gap_mm").and_then(Json::as_f64).unwrap_or(0.0);
     let vb_gap = vb_json.get("actual_inter_lip_gap_mm").and_then(Json::as_f64).unwrap_or(0.0);
     assert!(

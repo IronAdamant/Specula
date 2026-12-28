@@ -389,9 +389,10 @@ fn the_side_columns_lie_outward_of_their_neighbours_chord() {
 
 /// The alternations the fairing leaves (FORM_MEND 3.4), each beside a feature where its line ends
 /// and the fairing takes no move along it: row 22 at column 14 just over the ear's ring (its
-/// column's line ends at the ring), and column 5 on rows 6 and 7 between the chin and the lips and
-/// the cheek (its row's line ends at the chin's side and the lips' corner).
-const LEFT_BESIDE_A_FEATURE: [Alternation; 3] = [("column", 22, 14), ("row", 6, 5), ("row", 7, 5)];
+/// column's line ends at the ring), row 19 at column 7 right beside the outer corner of the
+/// unlocked eye-sulcus ring (row 20 cols 4..=6), and column 5 on rows 6 and 7 between the chin and
+/// the lips and the cheek (its row's line ends at the chin's side and the lips' corner).
+const LEFT_BESIDE_A_FEATURE: [Alternation; 4] = [("column", 22, 14), ("column", 19, 7), ("row", 6, 5), ("row", 7, 5)];
 
 /// Plain skin carries no form narrower than six rings (FORM_MEND 3.4): over plain skin, along
 /// columns and along rows, no vertex's curvature (of at least [`FLAT_K`]) has a sign other than

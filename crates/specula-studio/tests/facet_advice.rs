@@ -138,15 +138,15 @@ fn the_reviews_lathe_is_told_only_what_builds() {
     let lathe = |n: u32| one(&format!(r#"{{"op":"lathe","segments":{n},"profile":{prof}}}"#), r#"{"op":"scale","by":[1,1.7,0.6]}"#);
     let f = facts(&lathe(8));
     let r = f.round.iter().find(|r| r.what == "lathe").unwrap();
-    assert!(r.most == 108 && r.most_by.contains("one part") && r.most_estimated.is_none(), "{r:?}");
-    assert!(builds(&lathe(108)) && !builds(&lathe(109)));
+    assert!(r.most == 135 && r.most_by.contains("one part") && r.most_estimated.is_none(), "{r:?}");
+    assert!(builds(&lathe(135)) && !builds(&lathe(136)));
     for limit in [1.2, 2.0] {
         let (failed, fix) = verdict(&f, limit);
-        assert!(failed && named(&fix).is_none() && fix.contains("at the most it can be built with (108; past it the triangles one part may have would be exceeded) it still turns 5.6°"), "{limit}: {fix}");
+        assert!(failed && named(&fix).is_none() && fix.contains("at the most it can be built with (135; past it the triangles one part may have would be exceeded) it still turns 4.4°"), "{limit}: {fix}");
     }
     let (failed, fix) = verdict(&f, 6.0);
     let k = named(&fix).unwrap_or_else(|| panic!("{fix}"));
-    assert!(failed && k <= 108 && builds(&lathe(k)) && !verdict(&facts(&lathe(k)), 6.0).0, "told {k}: {fix}");
+    assert!(failed && k <= 135 && builds(&lathe(k)) && !verdict(&facts(&lathe(k)), 6.0).0, "told {k}: {fix}");
 }
 
 thread_local! {

@@ -32,7 +32,7 @@ pub const MAX_ABOUT_CHARS: usize = 400;
 // gets a structured `Limit` error instead of exhausting memory.
 
 /// Triangles in one part (any shape, any op).
-pub const MAX_PART_TRIANGLES: usize = 65_536;
+pub const MAX_PART_TRIANGLES: usize = 81_920;
 /// Triangles in a whole model (LOD 0), counted across parts and includes as they are built.
 pub const MAX_MODEL_TRIANGLES: usize = 131_072;
 /// Deepest include nesting.
@@ -1897,14 +1897,14 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
                     opacity: 1.0,
                 }
             } else if preset == "__specula_mouth_tongue" {
-                // Moist vascular pink gingiva and anterior tongue dorsum.
+                // Moist vascular pink gingiva and anterior tongue dorsum (paired with warm mucosal SSS).
                 MaterialPreset {
                     kind: crate::style::MaterialKind::Standard,
                     color: [1.0, 1.0, 1.0, 1.0],
-                    roughness: 0.24,
+                    roughness: 0.36,
                     metallic: 0.0,
                     emissive: 0.0,
-                    specular: 0.48,
+                    specular: 0.16,
                     opacity: 1.0,
                 }
             } else if preset == "__specula_oral" {
@@ -1912,10 +1912,10 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
                 MaterialPreset {
                     kind: crate::style::MaterialKind::Standard,
                     color: [1.0, 1.0, 1.0, 1.0],
-                    roughness: 0.45,
+                    roughness: 0.72,
                     metallic: 0.0,
                     emissive: 0.0,
-                    specular: 0.25,
+                    specular: 0.08,
                     opacity: 1.0,
                 }
             } else if preset == "__specula_nails" {
@@ -1960,6 +1960,14 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
             (!params.style.skin_opted_out(base)).then(|| prebaked.auto_skin_styles.get(base)).flatten()
         }) {
             skin_styles.entry(base.to_string()).or_insert_with(|| meta.clone());
+        } else if base == "__specula_mouth_tongue" && !params.style.skin_opted_out(base) {
+            skin_styles.entry(base.to_string()).or_insert_with(|| crate::style::SkinStyleMeta {
+                preset: Some("realistic".into()),
+                scatter_color: Some([0.94, 0.30, 0.28, 1.0]),
+                scatter_strength: Some(0.58),
+                dual_spec_lobe: Some(0.18),
+                orm_ao: Some(false),
+            });
         }
     }
     let mut h = StableHasher::new();
@@ -4689,7 +4697,7 @@ fn build_parts_full(
                                 extra_sub_parts.push(BuiltPart {
                                     shape: teeth_s,
                                     material: "__specula_teeth_arch".into(),
-                                    smooth_angle: 35.0,
+                                    smooth_angle: 58.0,
                                     lod_detail: 1.0,
                                     bones: Vec::new(),
                                     blend: None,

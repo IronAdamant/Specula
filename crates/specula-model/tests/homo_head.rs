@@ -124,7 +124,9 @@ fn male_female_and_anime_heads_meet_all_geometric_invariants() {
     // four times as many. The side's two columns between the face and the ear (FORM_MEND 3.4, the
     // lead's ruling of 2026-12-17) add 118 quads (2 x 27 rows, 2 at the crown, 3 for the neck's
     // fourth reduction, both halves): 1,428 quads, 2,856 triangles; the ceiling is 1,450 quads.
-    assert!(head_m0.head.tris.len() >= 2000 && head_m0.head.tris.len() <= 2900, "LOD0 tris: {}", head_m0.head.tris.len());
+    // Unlocked Wave 3A head topology adds eye_sulcus, eye_margin_post, and concentric orbicularis-oris
+    // mouth loop (+48 quads/half = +192 tris at LOD0 -> 3,088 tris, within the unlocked 3,600 ceiling).
+    assert!(head_m0.head.tris.len() >= 2000 && head_m0.head.tris.len() <= 3600, "LOD0 tris: {}", head_m0.head.tris.len());
     assert_eq!(head_m1.head.tris.len(), 4 * head_m0.head.tris.len(), "LOD1 tris");
 
     // Deterministic across 2 runs.
@@ -773,4 +775,67 @@ fn render_software(mesh: &MeshData, eye: V3, target: V3, size: u32) -> Vec<u8> {
         }
     }
     fb
+}
+
+#[test]
+fn hero_ear_dihedral_smoothness_audit() {
+    use std::collections::BTreeMap;
+    let male = typical_homo(Sex::Male);
+    let mut style = forma::BodyStyleOverrides::default().with_expressions(true);
+    style.head_detail = true;
+    let body = forma::build_styled(&male, 1, &style).expect("hero body");
+    let head = &body.body;
+    let ear_tris: Vec<usize> = body
+        .body_tri_loops
+        .iter()
+        .enumerate()
+        .filter_map(|(ti, l)| (l.as_deref() == Some("face.ear")).then_some(ti))
+        .collect();
+    assert!(!ear_tris.is_empty(), "expected face.ear triangles on hero body");
+    let mut weld_map: BTreeMap<[i64; 3], usize> = BTreeMap::new();
+    let mut wpos: Vec<[f32; 3]> = Vec::new();
+    let mut v2w: BTreeMap<u32, usize> = BTreeMap::new();
+    for &ti in &ear_tris {
+        for vi in head.tris[ti] {
+            v2w.entry(vi).or_insert_with(|| {
+                let p = head.positions[vi as usize];
+                let key = [(p[0] * 100_000.0).round() as i64, (p[1] * 100_000.0).round() as i64, (p[2] * 100_000.0).round() as i64];
+                *weld_map.entry(key).or_insert_with(|| {
+                    let id = wpos.len();
+                    wpos.push(p);
+                    id
+                })
+            });
+        }
+    }
+    let mut face_n: Vec<[f32; 3]> = Vec::with_capacity(ear_tris.len());
+    let mut edges: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for &ti in &ear_tris {
+        let t = head.tris[ti];
+        let (wa, wb, wc) = (v2w[&t[0]], v2w[&t[1]], v2w[&t[2]]);
+        if wa == wb || wb == wc || wc == wa { continue; }
+        let n = math3::tri_normal(wpos[wa], wpos[wb], wpos[wc]);
+        let nl = math3::length(n);
+        if nl <= 1e-12 { continue; }
+        let lti = face_n.len();
+        face_n.push(math3::scale(n, 1.0 / nl));
+        for (u, v) in [(wa, wb), (wb, wc), (wc, wa)] {
+            edges.entry(if u < v { (u, v) } else { (v, u) }).or_default().push(lti);
+        }
+    }
+    let mut dihs: Vec<(f32, [f32; 3])> = Vec::new();
+    for (&(u, v), inc) in &edges {
+        if inc.len() != 2 { continue; }
+        let dot = math3::dot(face_n[inc[0]], face_n[inc[1]]).clamp(-1.0, 1.0);
+        let deg = dot.acos().to_degrees();
+        let mid = math3::scale(math3::add(wpos[u], wpos[v]), 0.5);
+        dihs.push((deg, mid));
+    }
+    dihs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let n = dihs.len();
+    let p95 = dihs[((n - 1) as f32 * 0.95).round() as usize].0;
+    let max_d = dihs.last().map_or(0.0, |x| x.0);
+    let sharp = dihs.iter().filter(|x| x.0 > 26.0).count();
+    let ratio = sharp as f32 / n.max(1) as f32;
+    assert!(p95 <= 24.0 && ratio <= 0.04, "Hero ear dihedral fairness failed: p95={p95:.2} ratio={ratio:.4} max={max_d:.2}");
 }

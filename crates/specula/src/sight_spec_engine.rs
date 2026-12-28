@@ -137,6 +137,7 @@ pub(crate) fn build_spec_subject(target: &SpecTargetPayload, sheet: Option<&Spec
                 bones: BTreeMap::new(),
                 part_verts,
                 loop_verts: BTreeMap::new(),
+                loop_tris: BTreeMap::new(),
                 part_bone_verts: BTreeMap::new(),
             }
         }
@@ -183,7 +184,8 @@ fn build_model_subject(
         landmarks.insert(lm.name.clone(), xform_skinned_point(lm.pos, skin, &payload.world_xform));
     }
 
-    // 3. Part vertex sets grouped by material name (plus `"body"` fallback for whole mesh).
+    // 3. Part vertex sets grouped by material name (plus base-material prefix alias union ONLY
+    //    when the bare key is absent, and `"body"` fallback for whole mesh).
     let mut part_sets: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     for (pi, part) in md.parts.iter().enumerate() {
         let entry = part_sets.entry(part.material.clone()).or_default();
@@ -195,13 +197,24 @@ fn build_model_subject(
         .into_iter()
         .map(|(k, s)| (k, s.into_iter().collect()))
         .collect();
+    let mut alias_sets: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for (k, verts) in &part_verts {
+        if let Some(base) = k.split(['+', ':']).next().filter(|&b| b != k && !part_verts.contains_key(b)) {
+            alias_sets.entry(base.to_owned()).or_default().extend(verts.iter().copied());
+        }
+    }
+    for (base, set) in alias_sets {
+        part_verts.entry(base).or_insert_with(|| set.into_iter().collect());
+    }
     part_verts.entry("body".into()).or_insert_with(|| (0..positions.len()).collect());
 
-    // 4. Semantic `tri_loops` vertex sets (`loop:<name>`).
+    // 4. Semantic `tri_loops` vertex & triangle sets (`loop:<name>`).
     let mut loop_sets: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut loop_tris: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     if !md.tri_loops.is_empty() {
-        for (tri, tag) in md.indices.as_chunks::<3>().0.iter().zip(&md.tri_loops) {
+        for (ti, (tri, tag)) in md.indices.as_chunks::<3>().0.iter().zip(&md.tri_loops).enumerate() {
             if let Some(lname) = tag.as_deref() {
+                loop_tris.entry(lname.to_owned()).or_default().push(ti);
                 let entry = loop_sets.entry(lname.to_owned()).or_default();
                 for &vi in tri {
                     if (vi as usize) < positions.len() { entry.insert(vi as usize); }
@@ -248,6 +261,7 @@ fn build_model_subject(
         bones,
         part_verts,
         loop_verts,
+        loop_tris,
         part_bone_verts,
     }
 }
@@ -287,10 +301,17 @@ fn collect_part_bone_requests(sheet: &SpecSheetV1) -> BTreeSet<(String, String)>
     };
     for r in &sheet.rules {
         match &r.kind {
-            SpecRuleKind::DistanceMm { a, b, .. } | SpecRuleKind::SurfaceGapMm { a, b, .. } => { scan(a); scan(b); }
+            SpecRuleKind::DistanceMm { a, b, .. }
+            | SpecRuleKind::SurfaceGapMm { a, b, .. }
+            | SpecRuleKind::SignedAxisDeltaMm { a, b, .. } => { scan(a); scan(b); }
             SpecRuleKind::AxisSpanMm { target, .. } => scan(target),
             SpecRuleKind::AngleDeg { a, vertex, b, .. } => { scan(a); scan(vertex); scan(b); }
             SpecRuleKind::Ratio { num_a, num_b, den_a, den_b, .. } => { scan(num_a); scan(num_b); scan(den_a); scan(den_b); }
+            SpecRuleKind::ArcGapProfileMm { a, b, border_with, .. } => {
+                scan(a); scan(b); if let Some(bw) = border_with { scan(bw); }
+            }
+            SpecRuleKind::MarginThicknessMm { a, border_with, .. } => { scan(a); scan(border_with); }
+            SpecRuleKind::SpanRatio { num, den, .. } => { scan(num); scan(den); }
         }
     }
     out
@@ -317,5 +338,37 @@ mod tests {
         assert!(rep.passed && rep.pass_count == 2, "failures={:?}", rep.failures);
         let canvas = render_spec_blueprint(&subj, &rep, 128);
         assert_eq!((canvas.width, canvas.height), (384, 150));
+    }
+
+    #[test]
+    fn model_subject_populates_loop_tris_prefix_aliases_and_v7_part_bone_requests() {
+        let style = specula_model::Style::parse(crate::models::MINIMAL_STYLE_HINT).unwrap();
+        let mut model = specula_model::build(
+            r#"{"recipe":1,"name":"box","parts":[{"name":"a","material":"matte","shape":{"op":"box","size":[0.2,0.2,0.2]}}]}"#,
+            &specula_model::BuildParams::new(&style),
+        ).unwrap();
+        let lod = &mut model.lods[0];
+        let n_tris = lod.indices.len() / 3;
+        lod.parts[0].material = "__specula_eyes+atlas_0".into();
+        lod.tri_loops = (0..n_tris).map(|i| Some(if i < 2 { "face.eyelid_upper".into() } else { "face.eye_socket".into() })).collect();
+        let built = std::sync::Arc::new(crate::models::Built {
+            id: 1, model, content: 0, build_ms: 0.0, style: std::path::PathBuf::new(), anims: None,
+            anim_note: None, textures: Vec::new(), materials: BTreeMap::new(), warnings: Vec::new(),
+        });
+        let payload = PosedEntityPayload { built, lod: 0, world_xform: Mat4::IDENTITY, bones: None, morph_weights: None, path: "/head".into() };
+        let subj = build_spec_subject(&SpecTargetPayload::Model { payload, skeleton: None }, None);
+        assert_eq!(subj.loop_tris.get("face.eyelid_upper").map(Vec::len), Some(2));
+        assert_eq!(subj.loop_tris.get("face.eye_socket").map(Vec::len), Some(n_tris - 2));
+        assert!(subj.part_verts.contains_key("__specula_eyes"), "bare prefix alias must populate when absent");
+
+        let v7_sheet = SpecSheetV1::from_json(&Json::parse(r#"{"name":"v7","rules":[
+            {"id":"R1","kind":"arc_gap_profile_mm","a":"part:skin@bone:head","b":"part:eyes@bone:eye_l","border_with":"part:sock@bone:head","max_p95_mm":1.0,"max_worst_mm":2.0},
+            {"id":"R2","kind":"margin_thickness_mm","a":"part:lid@bone:head","border_with":"part:sock@bone:head","min_mm":1.5,"max_mm":3.0},
+            {"id":"R3","kind":"signed_axis_delta_mm","a":"part:brow@bone:head:max_z","b":"part:eye@bone:eye_l:centroid","axis":"z","min_mm":6.0,"max_mm":24.0},
+            {"id":"R4","kind":"span_ratio","num":"part:brow@bone:head","den":"part:lid@bone:head","axis":"y","min_ratio":0.5,"max_ratio":3.0}
+        ]}"#).unwrap()).unwrap();
+        let reqs = collect_part_bone_requests(&v7_sheet);
+        assert!(reqs.contains(&("skin".into(), "head".into())) && reqs.contains(&("eyes".into(), "eye_l".into())));
+        assert!(reqs.contains(&("lid".into(), "head".into())) && reqs.contains(&("brow".into(), "head".into())));
     }
 }

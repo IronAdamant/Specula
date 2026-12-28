@@ -7,6 +7,14 @@ use super::au::{Au, AuState};
 use super::blendshape::{solve_blendshape_weights, BlendshapeWeights};
 use crate::math::smoothstep;
 
+/// Canonical `Viseme::O` AU weights kept in exact lockstep with `blendshape.rs`, `elastic_face.rs`,
+/// and `facs_morphs.rs` (`jaw_deg = 9.985°`, `JAW_OPEN = 0.441`, `JAW_FORWARD = 0.2125`,
+/// `corr_jawOpen_funnel = 0.61225`, `corr_jawOpen_pucker = 0.44548`).
+pub const VISEME_O_AU22: f32 = 0.85;
+pub const VISEME_O_AU18: f32 = 0.45;
+pub const VISEME_O_AU25: f32 = 0.35;
+pub const VISEME_O_AU26: f32 = 0.55;
+
 /// 15 standard speech visemes covering silence, bilabial/labiodental/dental/alveolar/velar/
 /// postalveolar/sibilant/nasal/rhotic consonants, and the five cardinal vowels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -199,10 +207,10 @@ pub fn viseme_to_au(v: Viseme, strength: f32) -> AuState {
             st.set(Au::Au10, 0.20 * s);
         }
         Viseme::O => {
-            st.set(Au::Au22, 1.00 * s);
-            st.set(Au::Au18, 0.90 * s);
-            st.set(Au::Au25, 0.35 * s);
-            st.set(Au::Au26, 0.98 * s);
+            st.set(Au::Au22, VISEME_O_AU22 * s);
+            st.set(Au::Au18, VISEME_O_AU18 * s);
+            st.set(Au::Au25, VISEME_O_AU25 * s);
+            st.set(Au::Au26, VISEME_O_AU26 * s);
         }
         Viseme::U => {
             st.set(Au::Au18, 1.00 * s);
@@ -249,4 +257,112 @@ pub fn blend_viseme_sequence(
 pub fn viseme_to_blendshapes(v: Viseme, strength: f32) -> BlendshapeWeights {
     let au = viseme_to_au(v, strength);
     solve_blendshape_weights(&au, [0.0; 2], [0.0; 2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facial::au::FaceBones;
+    use crate::skeleton::Skeleton;
+    use crate::skin::skin_into;
+    use specula_model::{build, BuildParams, Style};
+
+    #[test]
+    fn viseme_o_lockstep_parity_across_viseme_blendshape_au_and_model() {
+        let st = viseme_to_au(Viseme::O, 1.0);
+        let jaw_deg = FaceBones::au_jaw_deg(&st);
+        let bs = viseme_to_blendshapes(Viseme::O, 1.0);
+
+        // 1. Verify exact `viseme.rs` -> `au.rs` -> `blendshape.rs` analytical lockstep.
+        assert!((jaw_deg - 9.985).abs() < 1e-4, "Viseme::O jaw_deg={jaw_deg} != 9.985");
+        assert!((bs.get("jawOpen").unwrap() - 0.441).abs() < 1e-4, "Viseme::O jawOpen != 0.441");
+        assert!((bs.get("jawForward").unwrap() - 0.2125).abs() < 1e-4, "Viseme::O jawForward != 0.2125");
+        assert!((bs.get("mouthFunnel").unwrap() - 0.85).abs() < 1e-4);
+        assert!((bs.get("mouthPucker").unwrap() - 0.45).abs() < 1e-4);
+        assert_eq!(bs.get("mouthLowerDownL").unwrap(), 0.0, "round_suppress must zero mouthLowerDownL");
+        assert_eq!(bs.get("mouthLowerDownR").unwrap(), 0.0, "round_suppress must zero mouthLowerDownR");
+        let corr_fn = bs.get("corr_jawOpen_funnel").unwrap();
+        let corr_pk = bs.get("corr_jawOpen_pucker").unwrap();
+        assert!((corr_fn - (0.441f32 * 0.85).sqrt()).abs() < 1e-4 && corr_fn > 0.25);
+        assert!((corr_pk - (0.441f32 * 0.45).sqrt()).abs() < 1e-4);
+
+        // 2. Cross-crate lockstep proof against real rigged `specula-model` (`elastic_face.rs` +
+        //    `facs_morphs.rs`): evaluate live `Viseme::O` through `FaceBones::solve_hybrid` +
+        //    `solve_blendshape_weights`, verifying upper & lower lip incisor occlusion, healthy
+        //    forward trumpet protrusion, and zero accordion X-crushing (`x_posed >= 0.50 * x_rest`).
+        let style = Style::parse(r##"{
+            "style": "viseme_o_parity",
+            "materials": { "skin": { "color": "#bd8f73", "roughness": 0.92, "specular": 0.22 } }
+        }"##).expect("style");
+        let recipe = r##"{
+            "recipe": 1,
+            "name": "viseme_o_parity_test",
+            "lods": [],
+            "rig": { "homo": { "sex": "male", "stature": 1.80, "build": 0.0, "expressions_full": true, "hands": true } },
+            "parts": [{
+                "name": "body",
+                "material": "skin",
+                "shape": {
+                    "op": "homo_body", "sex": "male", "stature": 1.80, "build": 0.0,
+                    "subdiv": 1, "head_detail": true, "hands": true, "expressions_full": true
+                }
+            }]
+        }"##;
+        let model = build(recipe, &BuildParams::new(&style)).expect("build");
+        let mesh = &model.lods[0];
+        let lib = model.extras.blendshapes.as_ref().expect("blendshapes");
+        let rig = model.rig.as_ref().expect("rig");
+        let skel = Skeleton::from_rig(rig).expect("skel");
+        let fb = FaceBones::of(&skel);
+
+        let mut morphed_mesh = mesh.clone();
+        lib.eval_library_cpu(&bs.to_weight_map(1e-4), &mut morphed_mesh.positions, None);
+        let mut deltas = Vec::new();
+        fb.solve_hybrid(&st, None, &mut deltas);
+        let mut pose = skel.rest_pose();
+        FaceBones::apply_to_pose(&deltas, &mut pose);
+        let (mut model_mats, mut skin_mats) = (Vec::new(), Vec::new());
+        skel.model_space(&pose, &mut model_mats);
+        skel.skin_matrices(&model_mats, &mut skin_mats);
+        let (mut posed, mut posed_nrm) = (Vec::new(), Vec::new());
+        skin_into(&morphed_mesh, &skin_mats, &mut posed, &mut posed_nrm);
+
+        let jaw_b = rig.bones.iter().position(|b| b.name == "jaw").unwrap_or(0) as u8;
+        let chin_b = rig.bones.iter().position(|b| b.name == "chin").unwrap_or(jaw_b as usize) as u8;
+        let wj_of = |vi: usize| -> f32 {
+            (0..4)
+                .filter(|&k| mesh.joints[vi][k] == jaw_b || mesh.joints[vi][k] == chin_b)
+                .map(|k| f32::from(mesh.weights[vi][k]) / 255.0)
+                .sum()
+        };
+        let (mut up_t_min, mut lo_t_max) = (f32::INFINITY, f32::NEG_INFINITY);
+        for part in &mesh.parts {
+            if part.material != "__specula_teeth" { continue; }
+            let s0 = part.first_index as usize;
+            let e0 = (s0 + part.index_count as usize).min(mesh.indices.len());
+            for &vi in &mesh.indices[s0..e0] {
+                let v = vi as usize;
+                if posed[v][0].abs() <= 0.012 {
+                    if wj_of(v) < 0.5 { up_t_min = up_t_min.min(posed[v][1]); }
+                    else { lo_t_max = lo_t_max.max(posed[v][1]); }
+                }
+            }
+        }
+        let (mut up_lip_min, mut lo_lip_max) = (f32::INFINITY, f32::NEG_INFINITY);
+        for (ti, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            let Some(lp) = mesh.tri_loops.get(ti).and_then(|o| o.as_deref()) else { continue };
+            if lp != "face.mouth_upper_lip" && lp != "face.mouth_lower_lip" { continue; }
+            for &vi in tri {
+                let p = posed[vi as usize];
+                if p[0].abs() <= 0.009 {
+                    if lp == "face.mouth_upper_lip" { up_lip_min = up_lip_min.min(p[1]); }
+                    else { lo_lip_max = lo_lip_max.max(p[1]); }
+                }
+            }
+        }
+        assert!(up_lip_min <= up_t_min + 1e-4, "Viseme::O upper lip failed to cover upper incisors");
+        assert!(lo_lip_max >= lo_t_max - 1e-4, "Viseme::O lower lip failed to cover lower incisors");
+        let ap_h_mm = (up_lip_min - lo_lip_max) * 1000.0;
+        assert!(ap_h_mm >= 7.0, "Viseme::O aperture height {ap_h_mm:.2} mm < 7.0 mm");
+    }
 }

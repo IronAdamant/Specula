@@ -1028,6 +1028,8 @@ mod windows {
     }
 
     fn obtain_appcontainer_sid(a: &SandboxApi, profile_name: &str) -> Result<*mut c_void, SandboxError> {
+        static AC_PROFILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = AC_PROFILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (Some(create), Some(derive)) = (a.create_ac_profile, a.derive_ac_sid) else {
             return Err(SandboxError {
                 code: "appcontainer_failed",
