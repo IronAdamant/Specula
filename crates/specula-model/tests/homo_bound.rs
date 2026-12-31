@@ -599,7 +599,7 @@ fn homo_body_and_head_charge_work_upfront_by_subdiv() {
     assert!(body_work[0] < body_work[1], "homo_body work must grow with subdiv: {body_work:?}");
     assert!(head_work[0] < head_work[1] && head_work[1] < head_work[2], "homo_head work must grow with subdiv: {head_work:?}");
 
-    // Stacking six subdiv=1 homo_body parts (6 * 22,224 = 133,344 > MAX_MODEL_TRIANGLES = 131,072)
+    // Stacking ten subdiv=1 homo_body parts (> MAX_MODEL_TRIANGLES = 229,376)
     // is refused upfront by `would_grow` with `ErrorCode::Limit`.
     let over_json = r##"{
       "recipe": 1,
@@ -611,9 +611,13 @@ fn homo_body_and_head_charge_work_upfront_by_subdiv() {
         { "name": "b3", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 1 } },
         { "name": "b4", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 1 } },
         { "name": "b5", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 1 } },
-        { "name": "b6", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 1 } }
+        { "name": "b6", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 1 } },
+        { "name": "b7", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 1 } },
+        { "name": "b8", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 1 } },
+        { "name": "b9", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 1 } },
+        { "name": "b10", "material": "skin", "shape": { "op": "homo_body", "sex": "male", "subdiv": 1 } }
       ]
     }"##;
-    let err = build(over_json, &BuildParams::new(&s)).expect_err("6x subdiv=1 homo_body must refuse upfront");
+    let err = build(over_json, &BuildParams::new(&s)).expect_err("10x subdiv=1 homo_body must refuse upfront");
     assert_eq!(err.code, specula_model::ErrorCode::Limit, "expected Limit, got {err}");
 }

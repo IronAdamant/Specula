@@ -71,7 +71,7 @@ fn composite_height_field(
 ) -> (Vec<u8>, Vec<u8>) {
     let mut out_nrm = base_normal.to_vec();
     let mut out_orm = base_orm.to_vec();
-    let slope_scale = 1.65f32;
+    let slope_scale = 2.80f32;
     for y in 0..n {
         let ym = y.saturating_sub(1);
         let yp = (y + 1).min(n - 1);
@@ -84,7 +84,7 @@ fn composite_height_field(
             // Top-row-first image coordinates (`y = 0` at top = `+V` in `layers::height_normal`,
             // matching `mesh_frag.spesh`'s `b = -∂p/∂v`): upward height derivative is `h[y-1] - h[y+1]`.
             let dhy = (h[ym * n + x] - h[yp * n + x]) * 0.5 * slope_scale;
-            if dhx.abs() < 1e-4 && dhy.abs() < 1e-4 && hc >= -0.02 {
+            if dhx.abs() < 1e-4 && dhy.abs() < 1e-4 && hc.abs() < 0.02 {
                 continue;
             }
             let b = idx * 4;
@@ -100,8 +100,18 @@ fn composite_height_field(
                 out_nrm[b + 2] = ((nn[2] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
             }
             if hc < -0.02 && b < out_orm.len() {
-                let ao_mul = (1.0 + hc * 0.16).clamp(0.78, 1.0);
+                let ao_mul = (1.0 + hc * 0.34).clamp(0.58, 1.0);
                 out_orm[b] = (f32::from(out_orm[b]) * ao_mul).clamp(0.0, 255.0) as u8;
+            }
+            // Ridge specular contrast: tighten roughness slightly along raised compressed crease
+            // ridges (`hc > 0.04`) and soften slightly inside deep troughs (`hc < -0.04`).
+            if hc.abs() > 0.04 && b + 1 < out_orm.len() {
+                let r_mul = if hc > 0.0 {
+                    (1.0 - hc * 0.12).clamp(0.84, 1.0)
+                } else {
+                    (1.0 - hc * 0.06).clamp(1.0, 1.08)
+                };
+                out_orm[b + 1] = (f32::from(out_orm[b + 1]) * r_mul).clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -132,33 +142,52 @@ impl WrinkleAtlas {
         };
         let mut out = [0.0f32; 4];
 
-        // Zone 0: Forehead horizontal furrows (AU1+AU2) — gently feathered well below trichion
-        // so there is never a hard horizontal dark line beneath the hairline.
+        // Zone 0: Anatomical gull-wing frontalis arches (AU1+AU2 + roaring AU4*AU26 strain),
+        // reading cleanly across `y ∈ [glab + 20 mm, trichion - 6 mm]` above the clamped "11"
+        // glabella folds, dipping slightly at midline and arching over each brow peak (`y_warp(x)`).
         if let (Some(glab), Some(eo)) = (pt("head.face.glabella"), pt("head.eye_l.outer")) {
-            let y0 = glab[1] + 0.014 * s;
-            let y1 = glab[1] + 0.048 * s;
-            if q[1] >= y0 && q[1] <= y1 && q[0] <= eo[0] + 0.016 * s && q[2] > eo[2] - 0.035 * s {
-                let env = ss(y0, y0 + 0.010 * s, q[1])
-                    * (1.0 - ss(y1 - 0.018 * s, y1, q[1]))
-                    * (1.0 - ss(eo[0] * 0.58, eo[0] + 0.014 * s, q[0]))
+            let y_trich = pt("head.hair.trichion").map_or(glab[1] + 0.056 * s, |t| t[1]);
+            let y0 = glab[1] + 0.017 * s;
+            let y1 = (y_trich - 0.003 * s).clamp(glab[1] + 0.044 * s, glab[1] + 0.060 * s);
+            if q[1] >= y0 && q[1] <= y1 && q[0] <= eo[0] + 0.022 * s && q[2] > eo[2] - 0.038 * s {
+                let env = ss(y0, y0 + 0.005 * s, q[1])
+                    * (1.0 - ss(y1 - 0.008 * s, y1, q[1]))
+                    * (1.0 - ss(eo[0] * 0.68, eo[0] + 0.020 * s, q[0]))
                     * front;
-                let phase = ((q[1] - y0) / (0.0125 * s)) * 2.0 * core::f32::consts::PI;
+                let gx0 = q[0] / (0.016 * s);
+                let gx1 = (q[0] - 0.030 * s) / (0.018 * s);
+                let y_warp = q[1]
+                    - 0.0030 * s * dmath::exp(-(gx0 * gx0))
+                    + 0.0024 * s * dmath::exp(-(gx1 * gx1));
+                let phase = ((y_warp - y0) / (0.0112 * s)) * 2.0 * core::f32::consts::PI;
                 let (sw, _) = dmath::sin_cos(phase);
-                let crease = -(sw.max(0.0) * sw.max(0.0)) + 0.28 * (-sw).max(0.0);
-                out[0] = (crease * 0.54 * env).clamp(-1.0, 1.0);
+                // Smooth C∞ asymmetric frontalis fold (no infinite-derivative `sqrt` kink!):
+                // soft sculpted valleys and gently rounded skin cushions without ink-crack lines.
+                let c2 = 1.0 - 2.0 * sw * sw;
+                let crease = -0.56 * sw + 0.10 * c2;
+                out[0] = (crease * 0.52 * env).clamp(-1.0, 1.0);
             }
         }
 
-        // Zone 1: Twin 8 mm vertical glabellar creases + soft procerus root + C1 lateral nasalis
-        // bunny lines (AU4+AU9) — kept off the central nasal dorsum to prevent washboard striping.
+        // Zone 1: Compact twin "11" glabellar valleys (`±6.0 mm`) clamped strictly to lower glabella
+        // (`y ∈ [sel.y, glab.y + 18 mm]`, smoothstep fading to `0.0` by `glab.y + 22 mm`), flanking
+        // corrugator ridges (`±10.5 mm`), procerus horizontal fold (`±13 mm`), secondary `au9`
+        // nasal-bridge fold, and lateral C1 nasalis bunny lines.
         if let (Some(sel), Some(glab), Some(tip)) =
             (pt("head.face.sellion"), pt("head.face.glabella"), pt("head.nose.tip"))
         {
-            if q[1] >= tip[1] && q[1] <= glab[1] + 0.028 * s && q[0] <= 0.026 * s && q[2] > sel[2] - 0.020 * s {
-                let gy = gauss(q[1], glab[1] + 0.004 * s, 0.0095 * s) * front;
-                let corr_v = gauss(q[0], 0.0042 * s, 0.0020 * s) * gy;
-                let corr_r = (gauss(q[0], 0.0, 0.0024 * s) + gauss(q[0], 0.0085 * s, 0.0030 * s)) * 0.30 * gy;
-                let proc_v = gauss(q[1], sel[1] + 0.003 * s, 0.0022 * s) * gauss(q[0], 0.0, 0.0095 * s) * front;
+            if q[1] >= tip[1] && q[1] <= glab[1] + 0.024 * s && q[0] <= 0.032 * s && q[2] > sel[2] - 0.022 * s {
+                let t_splay = ((q[1] - glab[1]) / (0.018 * s)).clamp(0.0, 1.0);
+                let x_11 = (0.0060 + 0.0014 * t_splay) * s;
+                let glab_11_env = ss(sel[1] - 0.002 * s, sel[1] + 0.003 * s, q[1])
+                    * (1.0 - ss(glab[1] + 0.015 * s, glab[1] + 0.022 * s, q[1]));
+                let gy = gauss(q[1], glab[1] + 0.005 * s, 0.0078 * s) * glab_11_env * front;
+                let corr_v = gauss(q[0], x_11, 0.0026 * s) * gy;
+                let corr_r = (0.78 * gauss(q[0], x_11 + 0.0045 * s, 0.0042 * s)
+                    + 0.42 * gauss(q[0], 0.0, 0.0032 * s))
+                    * gy;
+                let proc_v = gauss(q[1], sel[1] + 0.0025 * s, 0.0024 * s) * gauss(q[0], 0.0, 0.0130 * s) * front;
+                let bridge_v = gauss(q[1], sel[1] - 0.0055 * s, 0.0024 * s) * gauss(q[0], 0.0, 0.0105 * s) * front;
                 let bunny_y = 0.52 * tip[1] + 0.48 * sel[1];
                 let bunny_env = gauss(q[0], 0.0115 * s, 0.0052 * s)
                     * ss(0.0045 * s, 0.0090 * s, q[0])
@@ -167,7 +196,7 @@ impl WrinkleAtlas {
                 let (sb, _) = dmath::sin_cos(((q[1] - tip[1] - 0.42 * q[0]) / (0.0074 * s)) * 2.0 * core::f32::consts::PI);
                 let sb_pos = sb.max(0.0);
                 let bunny = -0.26 * (sb_pos * sb_pos) * bunny_env;
-                out[1] = (-0.62 * corr_v + corr_r - 0.48 * proc_v + bunny).clamp(-1.0, 1.0);
+                out[1] = (-1.15 * corr_v + corr_r - 1.05 * proc_v - 0.55 * bridge_v + bunny).clamp(-1.0, 1.0);
             }
         }
 
@@ -338,7 +367,8 @@ impl WrinkleAtlasLr {
             landmarks.iter().find(|m| m.name == name).map(|m| [m.pos[0].abs(), m.pos[1], m.pos[2]])
         };
 
-        // Zone 4: Radial perioral lip-pucker creases (AU18 / AU22 vertical purse-string lines).
+        // Zone 4: Radial perioral lip-pucker creases (AU18 / AU22 vertical purse-string lines),
+        // strictly gated above the chin (`q[1] > chin_y`) so it stays 100% disjoint from neck platysma.
         let front = ss(-0.10, 0.35, n[2]);
         if front > 0.01 {
             if let (Some(sub), Some(stom), Some(ul), Some(ll), Some(mc)) = (
@@ -348,10 +378,12 @@ impl WrinkleAtlasLr {
                 pt("head.mouth.lower_mid"),
                 pt("head.mouth.corner_l"),
             ) {
-                let y_lo = ll[1] - 0.009 * s;
+                let chin_y = pt("head.chin.pogonion").map_or(ll[1] - 0.012 * s, |p| p[1] + 0.002 * s);
+                let y_lo = (ll[1] - 0.009 * s).max(chin_y);
                 let y_hi = sub[1] + 0.002 * s;
                 let half_w = mc[0].max(0.020 * s);
-                if q[1] >= y_lo && q[1] <= y_hi && q[0] <= half_w + 0.008 * s && q[2] > mc[2] - 0.014 * s {
+                if q[1] > y_lo && q[1] <= y_hi && q[0] <= half_w + 0.008 * s && q[2] > mc[2] - 0.014 * s {
+                    let chin_gate = ss(chin_y, ll[1] - 0.003 * s, q[1]);
                     let dy = q[1] - stom[1];
                     // Elliptical radial distance from mouth center: creases peak on the vermilion
                     // roll & white-roll border and fade cleanly into chin/philtrum and corners.
@@ -364,16 +396,17 @@ impl WrinkleAtlasLr {
                     let ex = q[0] / rx;
                     let ey = dy / ry;
                     let r_ell = (ex * ex + ey * ey).sqrt();
-                    let ring_env = ss(0.28, 0.62, r_ell)
-                        * (1.0 - ss(1.25, 1.95, r_ell))
-                        * (1.0 - ss(half_w * 0.72, half_w + 0.006 * s, q[0]))
+                    let ring_env = ss(0.32, 0.68, r_ell)
+                        * (1.0 - ss(1.12, 1.52, r_ell))
+                        * (1.0 - ss(half_w * 0.68, half_w + 0.004 * s, q[0]))
+                        * chin_gate
                         * front;
                     if ring_env > 1e-3 {
-                        // Fan creases slightly outward away from midline so upper & lower lines
-                        // stay orthogonal to the lip contour (~14 creases across the lip width).
-                        let theta = dmath::atan2(q[0], dy.abs() + 0.012 * s);
-                        let (sv, _) = dmath::sin_cos(theta * 24.0);
-                        let crease = -(sv.max(0.0) * sv.max(0.0)) + 0.28 * (-sv).max(0.0);
+                        // Soft C∞ sinusoidal lip gathers (~62% gentler amplitude and lower frequency
+                        // than harsh accordion spokes, keeping pursed lips smooth and organic).
+                        let theta = dmath::atan2(q[0], dy.abs() + 0.014 * s);
+                        let (sv, _) = dmath::sin_cos(theta * 14.0);
+                        let crease = -0.38 * sv;
                         out[4] = (crease * ring_env).clamp(-1.0, 1.0);
                     }
                 }
@@ -381,35 +414,38 @@ impl WrinkleAtlasLr {
         }
 
         // Zone 5: Sternocleidomastoid (SCM) diagonal cord + vertical platysma neck tension bands
-        // (matching intense shouting rage anatomy on anterolateral neck).
+        // (matching intense shouting rage anatomy on anterolateral neck), strictly below `jaw_y`.
         let neck_vis = ss(-0.35, 0.22, n[2]);
         if neck_vis > 0.01 {
             if let (Some(gon), Some(pog)) = (pt("head.jaw.gonion_l"), pt("head.chin.pogonion")) {
                 let menton = pt("head.face.menton").unwrap_or([0.0, pog[1] - 0.014 * s, pog[2] - 0.008 * s]);
-                let y_top = gon[1] + 0.014 * s;
+                let t_jaw = (q[0] / gon[0].max(0.03 * s)).clamp(0.0, 1.0);
+                let jaw_y = menton[1] * (1.0 - t_jaw) + gon[1] * t_jaw;
+                let y_top = jaw_y - 0.018 * s;
                 let y_bot = menton[1] - 0.115 * s;
-                if q[1] >= y_bot && q[1] <= y_top && q[0] <= gon[0] * 1.18 && q[2] > gon[2] - 0.045 * s {
+                if q[1] >= y_bot && q[1] < y_top && q[0] <= gon[0] * 1.18 && q[2] > gon[2] - 0.045 * s {
                     let y_env = ss(y_bot, y_bot + 0.018 * s, q[1])
-                        * (1.0 - ss(menton[1] - 0.004 * s, y_top, q[1]));
+                        * (1.0 - ss(jaw_y - 0.036 * s, jaw_y - 0.018 * s, q[1]));
                     if y_env > 1e-3 {
-                        let t_y = ((y_top - q[1]) / (y_top - y_bot).max(0.05 * s)).clamp(0.0, 1.0);
-                        // 1) Oblique sternocleidomastoid cord from mastoid/gonion to sternal notch.
+                        let t_y = ((gon[1] - q[1]) / (gon[1] - y_bot).max(0.05 * s)).clamp(0.0, 1.0);
+                        // 1) Broad soft sternocleidomastoid cord from mastoid/gonion to sternal notch
+                        //    (~35% softened amplitude, fading cleanly to 0 by `jaw_y - 18 mm`).
                         let x_scm = (gon[0] * 0.90) * (1.0 - t_y) + (0.015 * s) * t_y;
-                        let scm_ridge = gauss(q[0], x_scm, 0.0058 * s);
-                        let scm_med_hollow = gauss(q[0], x_scm - 0.0095 * s, 0.0044 * s);
-                        let scm_lat_hollow = gauss(q[0], x_scm + 0.0108 * s, 0.0048 * s);
-                        let scm = (0.78 * scm_ridge - 0.72 * scm_med_hollow - 0.56 * scm_lat_hollow) * y_env * neck_vis;
+                        let scm_ridge = gauss(q[0], x_scm, 0.0085 * s);
+                        let scm_med_hollow = gauss(q[0], x_scm - 0.0125 * s, 0.0075 * s);
+                        let scm_lat_hollow = gauss(q[0], x_scm + 0.0135 * s, 0.0080 * s);
+                        let scm = (0.30 * scm_ridge - 0.24 * scm_med_hollow - 0.18 * scm_lat_hollow) * y_env * neck_vis;
 
-                        // 2) Vertical fanning platysma tendon cords across anterior-lateral throat.
-                        let plat_env = ss(0.006 * s, 0.014 * s, q[0])
+                        // 2) Wide gentle C∞ platysma neck tension bands (`20 mm` period, zero jaw-seam shred).
+                        let plat_env = ss(0.010 * s, 0.020 * s, q[0])
                             * (1.0 - ss(gon[0] * 0.78, gon[0] * 1.05, q[0]))
                             * ss(y_bot + 0.008 * s, y_bot + 0.028 * s, q[1])
-                            * (1.0 - ss(menton[1] - 0.010 * s, menton[1] + 0.006 * s, q[1]))
+                            * (1.0 - ss(jaw_y - 0.038 * s, jaw_y - 0.018 * s, q[1]))
                             * ss(-0.05, 0.35, n[2]);
                         let plat = if plat_env > 1e-3 {
                             let fan_x = q[0] / (1.0 + 0.22 * t_y);
-                            let (sp, _) = dmath::sin_cos((fan_x / (0.0115 * s)) * 2.0 * core::f32::consts::PI);
-                            let band = -(sp.max(0.0) * sp.max(0.0)) * 0.80 + 0.48 * (-sp).max(0.0);
+                            let (sp, _) = dmath::sin_cos((fan_x / (0.020 * s)) * 2.0 * core::f32::consts::PI);
+                            let band = -0.18 * sp;
                             band * plat_env
                         } else {
                             0.0
@@ -476,9 +512,13 @@ impl WrinkleAtlasLr {
     }
 
     /// Composites split Left/Right dynamic wrinkle normal perturbations & cavity AO darkening onto
-    /// copies of `base_nrm` and `base_orm` using the 8-channel GPU-packed weight layout
-    /// (`specula_anim::facial::solve_wrinkle_weights_lr`):
-    /// `[forehead_l, forehead_r, glabella, crowsfeet_l, crowsfeet_r, nasolabial_l, nasolabial_r, lip_pucker_or_neck]`.
+    /// copies of `base_nrm` and `base_orm` using the legacy 8-channel layout
+    /// `[forehead_l, forehead_r, glabella, crowsfeet_l, crowsfeet_r, nasolabial_l, nasolabial_r, lip_pucker]`.
+    ///
+    /// Slot 7 drives strictly `lip_pucker` (never `neck_platysma`) to prevent the Zone-7 collision
+    /// where shouting neck tension painted radial pucker lines onto stretched lips. Use
+    /// [`Self::composite_normal_orm_lr9`] or [`Self::composite_normal_orm_lr10`] to drive both
+    /// `lip_pucker` and `neck_platysma` independently.
     pub fn composite_normal_orm_lr(
         &self,
         base_nrm: &[u8],
@@ -497,8 +537,35 @@ impl WrinkleAtlasLr {
                 weights_lr[5],
                 weights_lr[6],
                 weights_lr[7],
-                weights_lr[7],
-                weights_lr[7],
+                0.0,
+                0.0,
+            ],
+        )
+    }
+
+    /// Composites all 9 unmerged split Left/Right wrinkle channels (`WrinkleWeightsLr::to_array9`):
+    /// `[forehead_l, forehead_r, glabella, crowsfeet_l, crowsfeet_r, nasolabial_l, nasolabial_r,
+    /// lip_pucker_radial, neck_platysma]`.
+    pub fn composite_normal_orm_lr9(
+        &self,
+        base_nrm: &[u8],
+        base_orm: &[u8],
+        weights_lr9: [f32; 9],
+    ) -> (Vec<u8>, Vec<u8>) {
+        self.composite_normal_orm_lr10(
+            base_nrm,
+            base_orm,
+            [
+                weights_lr9[0],
+                weights_lr9[1],
+                weights_lr9[2],
+                weights_lr9[3],
+                weights_lr9[4],
+                weights_lr9[5],
+                weights_lr9[6],
+                weights_lr9[7],
+                weights_lr9[8],
+                weights_lr9[8],
             ],
         )
     }
@@ -724,5 +791,75 @@ mod tests {
         let ny_above = ny_at(8, y0 - 1);
         assert!(ny_below > 0.35, "row below horizontal valley must tilt upward into valley (n.y={ny_below})");
         assert!(ny_above < -0.35, "row above horizontal valley must tilt downward into valley (n.y={ny_above})");
+    }
+
+    #[test]
+    fn zone7_split_has_zero_lip_pucker_leak_during_shout_neck_platysma() {
+        let size = 32u32;
+        let n = size as usize;
+        let prim = vec![128u8; n * n * 4];
+        let mut extra = vec![128u8; n * n * 4];
+        // Upper band (y in 4..12): lip_pucker_radial (`zones_extra[R]`).
+        // Lower band (y in 20..28): neck_platysma (`zones_extra[G]`).
+        for y in 0..n {
+            for x in 0..n {
+                let b = (y * n + x) * 4;
+                extra[b + 2] = if x >= n / 2 { 255 } else { 0 };
+                extra[b + 3] = 255;
+                if (4..=12).contains(&y) && (10..=22).contains(&x) {
+                    extra[b] = if x % 3 == 0 { 24 } else { 158 };
+                }
+                if (20..=28).contains(&y) && (6..=26).contains(&x) {
+                    extra[b + 1] = if x % 4 == 0 { 28 } else { 156 };
+                }
+            }
+        }
+        let atlas = WrinkleAtlasLr { size, zones_primary: prim, zones_extra: extra };
+        let base_nrm: Vec<u8> = [128u8, 128, 255, 255].repeat(n * n);
+        let base_orm: Vec<u8> = [240u8, 140, 0, 255].repeat(n * n);
+
+        // Shout state: neck_platysma = 1.0, lip_pucker = 0.0 -> ZERO lip pixels may change!
+        let (sh_nrm, sh_orm) = atlas.composite_normal_orm_lr9(
+            &base_nrm,
+            &base_orm,
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        );
+        let (mut lip_changed, mut neck_changed) = (0usize, 0usize);
+        for y in 0..n {
+            for x in 0..n {
+                let b = (y * n + x) * 4;
+                let diff = sh_nrm[b..b + 3] != base_nrm[b..b + 3] || sh_orm[b..b + 2] != base_orm[b..b + 2];
+                if (3..=13).contains(&y) && diff { lip_changed += 1; }
+                if (19..=29).contains(&y) && diff { neck_changed += 1; }
+            }
+        }
+        assert_eq!(lip_changed, 0, "shout neck_platysma leaked onto lips ({lip_changed} px)");
+        assert!(neck_changed > 40, "shout neck_platysma must crease neck ({neck_changed} px)");
+
+        // Pucker state: lip_pucker = 1.0, neck_platysma = 0.0 -> ZERO neck pixels may change!
+        let (pk_nrm, pk_orm) = atlas.composite_normal_orm_lr9(
+            &base_nrm,
+            &base_orm,
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        );
+        let (mut lip_pk, mut neck_pk) = (0usize, 0usize);
+        for y in 0..n {
+            for x in 0..n {
+                let b = (y * n + x) * 4;
+                let diff = pk_nrm[b..b + 3] != base_nrm[b..b + 3] || pk_orm[b..b + 2] != base_orm[b..b + 2];
+                if (3..=13).contains(&y) && diff { lip_pk += 1; }
+                if (19..=29).contains(&y) && diff { neck_pk += 1; }
+            }
+        }
+        assert!(lip_pk > 30, "lip_pucker must crease lips ({lip_pk} px)");
+        assert_eq!(neck_pk, 0, "lip_pucker leaked onto neck ({neck_pk} px)");
+
+        // Verify Zone 1 widened glabellar valleys (±6.0 mm) + flanking ridges (±10.5 mm) + gull-wing Zone 0.
+        let lms = sample_landmarks();
+        let h = 0.125f32;
+        let (z_glab_v, _) = WrinkleAtlasLr::eval_point_lr(&lms, h, [0.0063, 1.696, 0.095], [0.0, 0.0, 1.0]);
+        let (z_glab_r, _) = WrinkleAtlasLr::eval_point_lr(&lms, h, [0.0110, 1.696, 0.095], [0.0, 0.0, 1.0]);
+        assert!(z_glab_v[1] < -0.55, "widened glabellar valley at ±6 mm must recess strongly: {}", z_glab_v[1]);
+        assert!(z_glab_r[1] > 0.30, "flanking corrugator ridge at ±10.5 mm must rise: {}", z_glab_r[1]);
     }
 }

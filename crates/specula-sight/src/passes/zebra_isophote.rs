@@ -5,9 +5,10 @@
 //!    reversed-Z unprojection + `inv_view_proj`) and orients decoded `geo_normals` toward `V`.
 //! 2. Erodes host masks adaptively away from hair/beard (`4 px`) vs lashes (`1-2 px`, `0-1 px` on
 //!    `eye_macro`) so narrow eyelid and ear ROIs stay intact.
-//! 3. Applies an adaptive draw-ID & tangent-plane masked Gaussian pre-filter (`sigma=1.0, r=2`
-//!    when valid ROI minor axis `< 64 px`; `sigma=1.5, r=3` otherwise) to suppress 8-bit normal
-//!    quantization without smearing across silhouettes or draw boundaries.
+//! 3. Applies a continuous draw-ID & tangent-plane masked separable Gaussian pre-filter
+//!    (`sigma_px = clamp(0.022 * minor_axis, 1.0, 1.55)` over `r = 3` where outer tap weights taper
+//!    smoothly to `0` as `sigma_px -> 1.0`) to suppress 8-bit normal quantization with zero `64 px`
+//!    step discontinuity and without smearing across silhouettes or draw boundaries.
 //! 4. Evaluates `R = reflect(-V, N)` across 4 stripe families (H `R.y`, V `R.x`, `±45°`, and
 //!    3-elevation spherical isophotes `dot(N, L_k)`) over whichever chords in `{3, 6, 12, 24} px`
 //!    fit cleanly inside the valid continuous surface at each pixel, strictly above an explicit
@@ -25,6 +26,7 @@ use crate::passes::surface_continuity::{clamp_roi, unproject_reversed_z};
 use crate::raster::{heatmap_bgr, Canvas, Projection, Rgba8};
 
 const CHORDS: [usize; 4] = [3, 6, 12, 24];
+const PREFILTER_RADIUS: i32 = 3;
 const PAD_PX: u32 = 28;
 const MAX_HOTSPOTS: usize = 6;
 const FAMILY_NAMES: [&str; 4] = ["h_zebra", "v_zebra", "diag45_zebra", "isophote_3el"];
@@ -43,6 +45,7 @@ pub struct ZebraIsophoteConfig {
     pub min_local_turn_deg: f32, pub min_chord_turn_deg: f32, pub min_delta_h_m_inv: f32,
     pub max_kink_deg_limit: f32, pub p99_kink_deg_limit: f32, pub max_spacing_collapse_limit: f32,
     pub max_delta_h_p99_limit: f32, pub max_kink_area_pct: f32,
+    pub exempt_mask: Option<Vec<bool>>,
 }
 impl Default for ZebraIsophoteConfig {
     fn default() -> Self {
@@ -53,7 +56,7 @@ impl Default for ZebraIsophoteConfig {
             hair_beard_erode_px: 4, lash_erode_px: 2, depth_jump_mm: 8.0, stripe_frequency: 12.0,
             min_local_turn_deg: 2.0, min_chord_turn_deg: 6.0, min_delta_h_m_inv: 12.0,
             max_kink_deg_limit: 16.0, p99_kink_deg_limit: 8.0, max_spacing_collapse_limit: 4.5,
-            max_delta_h_p99_limit: 48.0, max_kink_area_pct: 3.0,
+            max_delta_h_p99_limit: 48.0, max_kink_area_pct: 3.0, exempt_mask: None,
         }
     }
 }
@@ -79,14 +82,14 @@ impl ZebraHotspot {
 /// Quantitative report returned by [`audit_zebra_isophote`] and [`render_zebra_isophote_sheet`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ZebraIsophoteReport {
-    pub evaluated_px: u64, pub valid_roi_minor_axis_px: u32, pub prefilter_sigma: f32, pub prefilter_radius: u32,
+    pub evaluated_px: u64, pub exempt_crease_px: u64, pub valid_roi_minor_axis_px: u32, pub prefilter_sigma: f32, pub prefilter_radius: u32,
     pub flipped_normal_px: u64, pub chords_evaluated: [u64; 4], pub max_kink_deg: f32, pub p99_kink_deg: f32,
     pub max_delta_h_m_inv: f32, pub p99_delta_h_m_inv: f32, pub max_spacing_collapse: f32, pub kink_area_pct: f32,
     pub family_peak_scores: [f32; 4], pub hotspots: Vec<ZebraHotspot>, pub passed: bool, pub failures: Vec<String>,
 }
 impl ZebraIsophoteReport {
     pub fn to_json(&self) -> Json {
-        Json::obj([("evaluated_px", Json::from(self.evaluated_px)), ("valid_roi_minor_axis_px", Json::from(self.valid_roi_minor_axis_px)), ("prefilter_sigma", Json::from(rn(self.prefilter_sigma, 100.0))), ("prefilter_radius", Json::from(self.prefilter_radius)), ("flipped_normal_px", Json::from(self.flipped_normal_px)), ("chords_evaluated", Json::arr(self.chords_evaluated.map(Json::from))), ("max_kink_deg", Json::from(rn(self.max_kink_deg, 100.0))), ("p99_kink_deg", Json::from(rn(self.p99_kink_deg, 100.0))), ("max_delta_h_m_inv", Json::from(rn(self.max_delta_h_m_inv, 100.0))), ("p99_delta_h_m_inv", Json::from(rn(self.p99_delta_h_m_inv, 100.0))), ("max_spacing_collapse", Json::from(rn(self.max_spacing_collapse, 100.0))), ("kink_area_pct", Json::from(rn(self.kink_area_pct, 1000.0))), ("family_peak_scores", Json::obj([("h_zebra", Json::from(rn(self.family_peak_scores[0], 100.0))), ("v_zebra", Json::from(rn(self.family_peak_scores[1], 100.0))), ("diag45_zebra", Json::from(rn(self.family_peak_scores[2], 100.0))), ("isophote_3el", Json::from(rn(self.family_peak_scores[3], 100.0)))])), ("hotspots", Json::arr(self.hotspots.iter().map(ZebraHotspot::to_json))), ("passed", Json::from(self.passed)), ("failures", Json::arr(self.failures.iter().map(|s| Json::from(s.as_str()))))])
+        Json::obj([("evaluated_px", Json::from(self.evaluated_px)), ("exempt_crease_px", Json::from(self.exempt_crease_px)), ("valid_roi_minor_axis_px", Json::from(self.valid_roi_minor_axis_px)), ("prefilter_sigma", Json::from(rn(self.prefilter_sigma, 1e4))), ("prefilter_radius", Json::from(self.prefilter_radius)), ("flipped_normal_px", Json::from(self.flipped_normal_px)), ("chords_evaluated", Json::arr(self.chords_evaluated.map(Json::from))), ("max_kink_deg", Json::from(rn(self.max_kink_deg, 100.0))), ("p99_kink_deg", Json::from(rn(self.p99_kink_deg, 100.0))), ("max_delta_h_m_inv", Json::from(rn(self.max_delta_h_m_inv, 100.0))), ("p99_delta_h_m_inv", Json::from(rn(self.p99_delta_h_m_inv, 100.0))), ("max_spacing_collapse", Json::from(rn(self.max_spacing_collapse, 100.0))), ("kink_area_pct", Json::from(rn(self.kink_area_pct, 1000.0))), ("family_peak_scores", Json::obj([("h_zebra", Json::from(rn(self.family_peak_scores[0], 100.0))), ("v_zebra", Json::from(rn(self.family_peak_scores[1], 100.0))), ("diag45_zebra", Json::from(rn(self.family_peak_scores[2], 100.0))), ("isophote_3el", Json::from(rn(self.family_peak_scores[3], 100.0)))])), ("hotspots", Json::arr(self.hotspots.iter().map(ZebraHotspot::to_json))), ("passed", Json::from(self.passed)), ("failures", Json::arr(self.failures.iter().map(|s| Json::from(s.as_str()))))])
     }
 }
 
@@ -100,7 +103,18 @@ pub fn audit_zebra_isophote(
     width: u32, height: u32, geo_normals_rgba: &[u8], depth: &[f32],
     draw_ids: Option<&[u32]>, inv_view_proj: &[[f32; 4]; 4], cfg: &ZebraIsophoteConfig,
 ) -> ZebraIsophoteReport {
-    analyze_zebra(width, height, geo_normals_rgba, depth, draw_ids, inv_view_proj, cfg).0
+    audit_zebra_isophote_with_exempt(width, height, geo_normals_rgba, depth, draw_ids, inv_view_proj, cfg.exempt_mask.as_deref(), cfg)
+}
+
+/// Audits `geo_normals` + reversed-Z `depth` with an optional pixel-level intentional-crease
+/// `exempt_mask` (populated from `EXEMPT_CREASE_LOOPS` so anatomical creases are exempt from
+/// smoothness ceilings while non-exempt regions are audited at full sensitivity).
+#[allow(clippy::too_many_arguments)]
+pub fn audit_zebra_isophote_with_exempt(
+    width: u32, height: u32, geo_normals_rgba: &[u8], depth: &[f32],
+    draw_ids: Option<&[u32]>, inv_view_proj: &[[f32; 4]; 4], exempt_mask: Option<&[bool]>, cfg: &ZebraIsophoteConfig,
+) -> ZebraIsophoteReport {
+    analyze_zebra(width, height, geo_normals_rgba, depth, draw_ids, inv_view_proj, exempt_mask, cfg).0
 }
 
 /// Pure-CPU renderer producing the 3-panel RGBA visualization (`H-ZEBRA | V/45 ISOPHOTE |
@@ -110,7 +124,7 @@ pub fn render_zebra_isophote_sheet(
     width: u32, height: u32, geo_normals_rgba: &[u8], depth: &[f32],
     draw_ids: Option<&[u32]>, inv_view_proj: &[[f32; 4]; 4], cfg: &ZebraIsophoteConfig, title: &str,
 ) -> (Canvas, ZebraIsophoteReport) {
-    let (rep, field) = analyze_zebra(width, height, geo_normals_rgba, depth, draw_ids, inv_view_proj, cfg);
+    let (rep, field) = analyze_zebra(width, height, geo_normals_rgba, depth, draw_ids, inv_view_proj, cfg.exempt_mask.as_deref(), cfg);
     let (pw, ph, header_h) = (width.clamp(1, 1365), height.clamp(1, 2048), 22u32);
     let (mut p_h, mut p_vi, mut p_kink) = (Canvas::new(pw, ph, BG), Canvas::new(pw, ph, BG), Canvas::new(pw, ph, BG));
     let (freq, kink_scale) = (cfg.stripe_frequency.clamp(2.0, 48.0), cfg.max_kink_deg_limit.max(4.0));
@@ -147,12 +161,13 @@ pub fn render_zebra_isophote_sheet(
     (board, rep)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn analyze_zebra(
     width: u32, height: u32, geo_normals_rgba: &[u8], depth: &[f32],
-    draw_ids: Option<&[u32]>, inv_vp: &[[f32; 4]; 4], cfg: &ZebraIsophoteConfig,
+    draw_ids: Option<&[u32]>, inv_vp: &[[f32; 4]; 4], exempt_mask: Option<&[bool]>, cfg: &ZebraIsophoteConfig,
 ) -> (ZebraIsophoteReport, Option<ZebraField>) {
     let n_px = (width as usize).saturating_mul(height as usize);
-    if width == 0 || height == 0 || geo_normals_rgba.len() < n_px.saturating_mul(4) || depth.len() < n_px || draw_ids.is_some_and(|d| d.len() < n_px) {
+    if width == 0 || height == 0 || geo_normals_rgba.len() < n_px.saturating_mul(4) || depth.len() < n_px || draw_ids.is_some_and(|d| d.len() < n_px) || exempt_mask.is_some_and(|m| m.len() < n_px) {
         return (fail_report("invalid_buffer_dimensions"), None);
     }
     if !cfg_is_finite(cfg) { return (fail_report("non_finite_config"), None); }
@@ -175,13 +190,17 @@ fn analyze_zebra(
         dilate_disk(&lash_s, bw, bh, cfg.lash_erode_px.min(64) as usize),
     );
     let (mut valid, mut raw_n, mut view_v, mut wpos, mut dids) = (vec![false; b_len], vec![[0.0f32; 3]; b_len], vec![cam_b; b_len], vec![[0.0f32; 3]; b_len], vec![0u32; b_len]);
-    let (mut flipped_px, mut vx0, mut vy0, mut vx1, mut vy1, mut any_roi) = (0u64, width, height, 0u32, 0u32, false);
+    let (mut flipped_px, mut exempt_px, mut vx0, mut vy0, mut vx1, mut vy1, mut any_roi) = (0u64, 0u64, width, height, 0u32, 0u32, false);
     for ly in 0..bh {
         let py = by0 + ly as u32;
         for lx in 0..bw {
             let (px, bi) = (bx0 + lx as u32, ly * bw + lx);
             if hair_ex[bi] || lash_ex[bi] { continue; }
             let gi = py as usize * width as usize + px as usize; let d = depth[gi];
+            if exempt_mask.is_some_and(|m| m[gi]) {
+                if px >= rx0 && px < rx1 && py >= ry0 && py < ry1 && d.is_finite() && d > 1e-6 && d <= 1.0 { exempt_px += 1; }
+                continue;
+            }
             if !d.is_finite() || d <= 1e-6 || d > 1.0 { continue; }
             let did = draw_ids.map_or(1, |arr| arr[gi]);
             if (draw_ids.is_some() && did == 0) || cfg.allowed_draw_ids.as_ref().is_some_and(|a| !a.contains(&did)) { continue; }
@@ -202,7 +221,7 @@ fn analyze_zebra(
         }
     }
     let minor_axis = if any_roi { (vx1 - vx0).min(vy1 - vy0) } else { 0 };
-    let (sigma, radius) = if minor_axis < 64 { (1.0f32, 2i32) } else { (1.5f32, 3i32) };
+    let (sigma, radius) = (continuous_prefilter_sigma(minor_axis), PREFILTER_RADIUS);
     let steps: Vec<f32> = (0..b_len).map(|bi| if !valid[bi] { cfg.depth_jump_mm } else { local_step_mm(bi % bw, bi / bw, bw, bh, &valid, &wpos, &dids, cfg.depth_jump_mm) }).collect();
     let smooth_n = prefilter_normals(bw, bh, &valid, &raw_n, &view_v, &wpos, &dids, &steps, sigma, radius, cfg.depth_jump_mm);
     let iso_lights = build_isophote_lights(cam_r, cam_u, cam_b);
@@ -278,7 +297,7 @@ fn analyze_zebra(
     if max_coll > cfg.max_spacing_collapse_limit && max_kink >= cfg.p99_kink_deg_limit { failures.push(format!("max_spacing_collapse {max_coll:.2} > {:.2}", cfg.max_spacing_collapse_limit)); }
     if kink_area_pct > cfg.max_kink_area_pct { failures.push(format!("kink_area_pct {kink_area_pct:.2} > {:.2}", cfg.max_kink_area_pct)); }
     let rep = ZebraIsophoteReport {
-        evaluated_px: eval_px, valid_roi_minor_axis_px: minor_axis, prefilter_sigma: sigma, prefilter_radius: radius as u32,
+        evaluated_px: eval_px, exempt_crease_px: exempt_px, valid_roi_minor_axis_px: minor_axis, prefilter_sigma: sigma, prefilter_radius: radius as u32,
         flipped_normal_px: flipped_px, chords_evaluated: chords_eval, max_kink_deg: max_kink, p99_kink_deg: p99_kink,
         max_delta_h_m_inv: max_dh, p99_delta_h_m_inv: p99_dh, max_spacing_collapse: max_coll, kink_area_pct,
         family_peak_scores: fam_peaks, hotspots, passed: failures.is_empty(), failures,
@@ -286,15 +305,29 @@ fn analyze_zebra(
     (rep, Some(ZebraField { bx0, by0, bw, bh, valid, smooth_n, refl_xy, iso, kink_map }))
 }
 
+#[inline]
+fn continuous_prefilter_sigma(minor_axis_px: u32) -> f32 {
+    (0.022 * minor_axis_px as f32).clamp(1.0, 1.55)
+}
+
+fn separable_gaussian_taps_r3(sigma: f32) -> [f32; 4] {
+    let inv_2s2 = 0.5 / (sigma * sigma);
+    let mut w = [1.0f32, dmath::exp(-inv_2s2), dmath::exp(-4.0 * inv_2s2), dmath::exp(-9.0 * inv_2s2)];
+    let sum = w[0] + 2.0 * (w[1] + w[2] + w[3]);
+    for tap in &mut w { *tap /= sum; }
+    w
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prefilter_normals(
     bw: usize, bh: usize, valid: &[bool], raw_n: &[[f32; 3]], view_v: &[[f32; 3]],
     wpos: &[[f32; 3]], dids: &[u32], steps: &[f32], sigma: f32, r: i32, depth_jump_mm: f32,
 ) -> Vec<[f32; 3]> {
-    let (mut out, inv_2s2) = (raw_n.to_vec(), 0.5 / (sigma * sigma));
+    let (mut out, taps, r_clamped) = (raw_n.to_vec(), separable_gaussian_taps_r3(sigma), r.clamp(1, 3));
+    let w0 = taps[0] * taps[0];
     for ly in 0..bh { for lx in 0..bw {
         let bi = ly * bw + lx; if !valid[bi] { continue; }
-        let (p0, n0, d0, lim_base, mut acc) = (wpos[bi], raw_n[bi], dids[bi], 3.5 * steps[bi], raw_n[bi]);
+        let (p0, n0, d0, lim_base, mut acc) = (wpos[bi], raw_n[bi], dids[bi], 3.5 * steps[bi], math3::scale(raw_n[bi], w0));
         let check = |nx: i32, ny: i32, dist_px: f32| -> Option<(usize, f32)> {
             if nx < 0 || ny < 0 || nx >= bw as i32 || ny >= bh as i32 { return None; }
             let ni = ny as usize * bw + nx as usize;
@@ -304,16 +337,17 @@ fn prefilter_normals(
             let oop_lim = depth_jump_mm.min(2.0 * steps[bi].min(steps[ni]));
             (math3::dot(dp, n0).abs() * 1000.0 <= oop_lim && dmm <= lim_base * dist_px).then_some((ni, dmm))
         };
-        // Symmetric-pair Gaussian with 3D chord-ratio interpolation eliminates silhouette & grazing bias.
-        for dy in 0..=r {
-            for dx in -r..=r {
+        // Normalized separable kernel w(|dx|)*w(|dy|) with symmetric-pair 3D chord-ratio interpolation.
+        for dy in 0..=r_clamped {
+            for dx in -r_clamped..=r_clamped {
                 if dy == 0 && dx <= 0 { continue; }
-                let d2 = (dx * dx + dy * dy) as f32;
-                let dist_px = d2.sqrt().max(1.0);
+                let pair_w = 2.0 * taps[dx.unsigned_abs() as usize] * taps[dy.unsigned_abs() as usize];
+                if pair_w <= 1e-7 { continue; }
+                let dist_px = ((dx * dx + dy * dy) as f32).sqrt().max(1.0);
                 let (Some((np, dp)), Some((nm, dm))) = (check(lx as i32 + dx, ly as i32 + dy, dist_px), check(lx as i32 - dx, ly as i32 - dy, dist_px)) else { continue };
                 let t = if dm + dp > 1e-6 { dm / (dm + dp) } else { 0.5 };
                 let n_interp = math3::normalize(math3::lerp(raw_n[nm], raw_n[np], t));
-                acc = math3::add(acc, math3::scale(n_interp, 2.0 * dmath::exp(-d2 * inv_2s2)));
+                acc = math3::add(acc, math3::scale(n_interp, pair_w));
             }
         }
         let al = math3::length(acc);

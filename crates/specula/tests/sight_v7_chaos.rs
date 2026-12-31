@@ -88,7 +88,7 @@ fn spawn_server(tag: &str, extra: &[&str], tok: Option<&Path>) -> Server {
     }
     let at = |s: &str| root.join(s).display().to_string();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_specula"));
-    cmd.args(["--headless", "--port", "0", "--tools-default", "core", "--settings", &at("settings"), "--captures", &at("captures"), "--worlds", &at("worlds"), "--cache", &at("cache"), "--trace", &at("trace"), "--project"]).arg(&proj).args(extra);
+    cmd.args(["--headless", "--port", "0", "--tools-default", "core", "--response-format", "detailed", "--settings", &at("settings"), "--captures", &at("captures"), "--worlds", &at("worlds"), "--cache", &at("cache"), "--trace", &at("trace"), "--project"]).arg(&proj).args(extra);
     if let Some(tf) = tok { cmd.args(["--tokens", &tf.display().to_string(), "--require-tokens"]); }
     let mut child = cmd.current_dir(&root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("spawn");
     let (stderr_buf, (tx, rx)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel::<String>());

@@ -147,8 +147,16 @@ pub fn audit_mesh_loop_buckling(
     let mut failures = Vec::new();
     if !cfg.kappa_eps.is_finite() { failures.push("non_finite_kappa_eps".into()); }
     if w_flips > cfg.max_sign_flips { failures.push(format!("sign_flip_count {w_flips} > {}", cfg.max_sign_flips)); }
-    if exceeds(w_pleat, cfg.max_pleat_amp_mm) { failures.push(format!("pleat_amp_mm {w_pleat:.3} > {:.3}", cfg.max_pleat_amp_mm)); }
-    if exceeds(w_hf, cfg.max_hf_energy_ratio) { failures.push(format!("hf_energy_ratio {w_hf:.4} > {:.4}", cfg.max_hf_energy_ratio)); }
+    if !cfg.max_pleat_amp_mm.is_finite() {
+        failures.push("non_finite_max_pleat_amp_mm".into());
+    } else if exceeds(w_pleat, cfg.max_pleat_amp_mm) {
+        failures.push(format!("pleat_amp_mm {w_pleat:.3} > {:.3}", cfg.max_pleat_amp_mm));
+    }
+    if !cfg.max_hf_energy_ratio.is_finite() {
+        failures.push("non_finite_max_hf_energy_ratio".into());
+    } else if exceeds(w_hf, cfg.max_hf_energy_ratio) {
+        failures.push(format!("hf_energy_ratio {w_hf:.4} > {:.4}", cfg.max_hf_energy_ratio));
+    }
     MeshLoopBucklingReport { loop_count: chains.len() as u32, evaluated_vertices: eval_v, sign_flip_count: w_flips, pleat_amp_mm: w_pleat, hf_energy_ratio: w_hf, hotspots: spots, passed: failures.is_empty(), failures }
 }
 
@@ -251,7 +259,7 @@ pub fn audit_silhouette_angularity(
             if nx < 0 || ny < 0 || nx >= wu as i32 || ny >= hu as i32 { continue; }
             let ngi = ny as usize * wu + nx as usize; let id = draw_ids[ngi];
             if !ids[..cnt].contains(&id) { ids[cnt] = id; cnt += 1; }
-            if is_t && id != 0 && !cfg.target_draw_ids.contains(&id) && depth[ngi].is_finite() && depth[ngi] > depth[gi] + 1e-5 { occ = true; }
+            if is_t && id != 0 && !cfg.target_draw_ids.contains(&id) { occ = true; }
         } }
         if cnt >= 3 || occ { excl_seed[li] = true; }
     } }

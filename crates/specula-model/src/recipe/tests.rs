@@ -883,9 +883,9 @@ fn trees_are_charged_to_the_builds_triangles_and_work() {
         "leaves": { "cards": 4096, "size": 0.5 } }"#;
     let parts = |n: usize, tree: &str| (0..n).map(|i| format!(r#"{{ "name": "tree{i}", "material": "stone", "generate": {tree} }}"#)).collect::<Vec<_>>().join(", ");
     let recipe = |n: usize, tree: &str| format!(r#"{{ "recipe": 1, "name": "grove", "seed": 3, "lods": [], "parts": [ {} ] }}"#, parts(n, tree));
-    build(&recipe(2, full), &BuildParams::new(&s)).expect("two whole trees are under the model's triangles");
-    let er = build(&recipe(3, full), &BuildParams::new(&s)).unwrap_err();
-    assert_eq!((er.code, er.path.as_str()), (ErrorCode::Limit, "parts[2].generate"), "{er:?}");
+    build(&recipe(3, full), &BuildParams::new(&s)).expect("three whole trees are under the model's triangles");
+    let er = build(&recipe(4, full), &BuildParams::new(&s)).unwrap_err();
+    assert_eq!((er.code, er.path.as_str()), (ErrorCode::Limit, "parts[3].generate"), "{er:?}");
     assert!(er.message.contains("would make the model") && er.limit == Some(MAX_MODEL_TRIANGLES as f64), "{er:?}");
     // The work: what one small tree counts before (C) and spends (A).
     let small = r#"{ "op": "tree", "height": 6, "dbh": 0.2, "crown_depth": 4, "crown_radius": 2, "orders": [ { "count": 30 }, { "count": 120 } ] }"#;

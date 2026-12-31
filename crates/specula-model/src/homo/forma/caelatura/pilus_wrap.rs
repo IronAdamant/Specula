@@ -378,22 +378,28 @@ pub(crate) fn enforce_cheek_jaw_posed_wrap_clearance(
         }
     }
 
-    // 5. Card-triangle midpoint & centroid chord clearance pass (2 iterations; skips tris whose
-    //    3 verts already clear skin by `>= min_clear_m + 2.5 mm`, and lifts only tight endpoints).
-    let skip_thr = spec.min_clear_m + 0.0025 * s;
-    for _ in 0..2 {
+    // 5. Card-triangle midpoint, quarter-chord & centroid clearance pass (3 iterations; skips tris
+    //    whose 3 verts already clear skin by `>= min_clear_m + 2.8 mm`, lifting tight endpoints).
+    let skip_thr = spec.min_clear_m + 0.0028 * s;
+    for _ in 0..3 {
         let mut chord_push: BTreeMap<usize, D3> = BTreeMap::new();
         for &[a, b, c] in &beard_tris {
             let min_cr = rest_clr[a].min(rest_clr[b]).min(rest_clr[c]);
-            if !min_cr.is_finite() || min_cr < -0.0065 * s || min_cr > 0.0095 * s { continue; }
+            if !min_cr.is_finite() || min_cr < -0.0065 * s || min_cr > 0.0120 * s { continue; }
             let ca = cur_near[a].map_or(1.0, |(d, _)| d);
             let cb = cur_near[b].map_or(1.0, |(d, _)| d);
             let cc = cur_near[c].map_or(1.0, |(d, _)| d);
             if ca >= skip_thr && cb >= skip_thr && cc >= skip_thr { continue; }
             let (pa, pb, pc) = (cur_pos[a], cur_pos[b], cur_pos[c]);
-            let samples: [(D3, &[usize]); 4] = [
-                (scale3(add3(pa, pb), 0.5), &[a, b]), (scale3(add3(pb, pc), 0.5), &[b, c]),
-                (scale3(add3(pc, pa), 0.5), &[c, a]), (scale3(add3(add3(pa, pb), pc), 1.0 / 3.0), &[a, b, c]),
+            let cent = scale3(add3(add3(pa, pb), pc), 1.0 / 3.0);
+            let samples: [(D3, &[usize]); 7] = [
+                (scale3(add3(pa, pb), 0.5), &[a, b]),
+                (scale3(add3(pb, pc), 0.5), &[b, c]),
+                (scale3(add3(pc, pa), 0.5), &[c, a]),
+                (cent, &[a, b, c]),
+                (scale3(add3(pa, cent), 0.5), &[a, b, c]),
+                (scale3(add3(pb, cent), 0.5), &[a, b, c]),
+                (scale3(add3(pc, cent), 0.5), &[a, b, c]),
             ];
             for (pt, verts) in samples {
                 let Some((cp_s, n_s)) = posed_sf.query(pt) else { continue };
@@ -428,12 +434,42 @@ pub(crate) fn enforce_cheek_jaw_posed_wrap_clearance(
     }
 
     // 6. Final strict dual-host (`sr` rest + `sp` posed) V3-3 drift cap (`<= 3.85 mm`, strictly
-    //    floored above posed skin) & exact inverse LBS un-skinning.
+    //    floored above posed skin), posed oral-lumen inward-push guard (`pilus_oral_cone`), &
+    //    exact inverse LBS un-skinning.
+    let lumen_ring = super::pilus_oral_cone::extract_oral_lumen_ring(mesh, is_skin_v, lm);
+    let oral_guard = if lumen_ring.len() >= 4 {
+        let mut c = [0.0; 3];
+        for &rv in &lumen_ring { c = add3(c, posed_d3[rv]); }
+        c = scale3(c, 1.0 / lumen_ring.len() as f64);
+        let (mut rx, mut ry) = (0.0f64, 0.0f64);
+        for &rv in &lumen_ring {
+            rx = rx.max((posed_d3[rv][0] - c[0]).abs());
+            ry = ry.max((posed_d3[rv][1] - c[1]).abs());
+        }
+        (ry >= 0.0010 * s).then_some((c, rx + 0.0035 * s, ry + 0.0035 * s))
+    } else {
+        None
+    };
     let inv_w = 1.0 / spec.target_weight.max(0.1);
     let dual_cap = drift_cap.min(0.00385);
     let mut out = BTreeMap::new();
     for &v in &audited_verts {
         let mut dp_p = vert_push.get(&v).copied().unwrap_or([0.0; 3]);
+        if let Some((c_or, gx, gy)) = oral_guard {
+            let p0 = posed_d3[v];
+            let (dx, dy) = (p0[0] - c_or[0], p0[1] - c_or[1]);
+            if dx.abs() <= gx && dy.abs() <= gy && p0[2] >= c_or[2] - 0.010 * s {
+                let r = (dx * dx + dy * dy).sqrt();
+                if r > 1e-5 {
+                    let (ux, uy) = (dx / r, dy / r);
+                    let in_proj = dp_p[0] * ux + dp_p[1] * uy;
+                    if in_proj < 0.0 {
+                        dp_p[0] -= in_proj * ux;
+                        dp_p[1] -= in_proj * uy;
+                    }
+                }
+            }
+        }
         if let Some((sr, cr_v3)) = rest_host[v] {
             let pv = add3(posed_d3[v], dp_p);
             let sn_r = posed_nrms[sr];
@@ -462,95 +498,8 @@ pub(crate) fn enforce_cheek_jaw_posed_wrap_clearance(
     out
 }
 
+mod shingle_cohesion;
+pub(crate) use shingle_cohesion::enforce_posed_perioral_shingle_cohesion;
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::mesh::Part;
-    use crate::rig::Bone;
-
-    fn rot_x(p: D3, deg: f64) -> D3 { let (sn, cs) = dmath::sin_cos_deg(deg); [p[0], p[1] * cs - p[2] * sn, p[1] * sn + p[2] * cs] }
-
-    #[test]
-    fn rigid_rotation_preserves_wrapped_offset_and_clearance() {
-        let (q0, p_att) = ([0.006f32, 0.006, 0.0], [0.008f32, 0.006, 0.003]);
-        let mesh = MeshData {
-            positions: vec![[0.0, 0.0, 0.0], [0.02, 0.0, 0.0], [0.0, 0.02, 0.0], p_att],
-            normals: vec![[0.0, 0.0, 1.0]; 4], indices: vec![0, 1, 2],
-            parts: vec![Part { material: "skin".into(), first_index: 0, index_count: 3, zone_bit: None }], ..MeshData::default()
-        };
-        let bindings = vec![AttachBinding { vert: 3, tri: [0, 1, 2], bary: [0.4, 0.3, 0.3], kind: AttachKind::Beard }];
-        let wrap = build_wrap_skin_data(&mesh, &[true, true, true, false], &bindings);
-        let mut deltas: Vec<MorphDelta> = (0..3).map(|i| {
-            let d = sub3(rot_x(f32_d3(mesh.positions[i]), 30.0), f32_d3(mesh.positions[i]));
-            MorphDelta { vert: i as u32, dpos: [d[0] as f32, d[1] as f32, d[2] as f32], dnrm: [0.0; 3] }
-        }).collect();
-        let (mut scratch, mut touched) = (vec![([0.0f32; 3], [0.0f32; 3]); 4], Vec::new());
-        transfer_wrapped_deltas(&mesh, &wrap, &bindings, 1.0, &mut deltas, &mut scratch, &mut touched);
-        let att = deltas.iter().find(|d| d.vert == 3).expect("wrapped delta");
-        let (got_p, exp_p) = (add3(f32_d3(p_att), f32_d3(att.dpos)), rot_x(f32_d3(p_att), 30.0));
-        let (n1, q1) = (rot_x([0.0, 0.0, 1.0], 30.0), rot_x(f32_d3(q0), 30.0));
-        assert!(norm3(sub3(got_p, exp_p)) < 1e-5 && (dot3(sub3(got_p, q1), n1) - 0.003).abs() < 1e-5);
-        assert!(norm3(sub3(unit3(add3([0.0, 0.0, 1.0], f32_d3(att.dnrm))), n1)) < 1e-4);
-    }
-
-    #[test]
-    fn cheek_stretch_lifts_clipping_chord_midpoint_outside_skin() {
-        let (cx, cy) = (0.038f32, -0.008f32);
-        let mesh = MeshData {
-            positions: vec![
-                [cx - 0.012, cy - 0.012, 0.0], [cx + 0.012, cy - 0.012, 0.0], [cx + 0.012, cy + 0.012, 0.0], [cx - 0.012, cy + 0.012, 0.0],
-                [cx, cy, 0.0005], [cx - 0.010, cy, 0.0023], [cx + 0.010, cy, 0.0023], [cx, cy + 0.010, 0.0023],
-            ],
-            normals: vec![[0.0, 0.0, 1.0]; 8], indices: vec![0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4, 5, 6, 7],
-            parts: vec![
-                Part { material: "skin".into(), first_index: 0, index_count: 12, zone_bit: None },
-                Part { material: "beard_cards".into(), first_index: 12, index_count: 3, zone_bit: None },
-            ],
-            joints: vec![[0, 1, 0, 0]; 8], weights: vec![[204, 51, 0, 0]; 8], ..MeshData::default()
-        };
-        let rig = Rig { bones: vec![
-            Bone { name: "head".into(), parent: None, head: [0.0, 0.05, -0.05], tail: [0.0, 0.12, -0.05] },
-            Bone { name: "jaw".into(), parent: Some(0), head: [0.0, 0.01, -0.03], tail: [0.0, -0.04, 0.02] },
-        ] };
-        let points = BTreeMap::from([("head.mouth.stomion".into(), [0.0, 0.0, 0.01]), ("head.face.menton".into(), [0.0, -0.042, 0.0]), ("head.mouth.corner_l".into(), [0.026, 0.0, 0.002])]);
-        let lm = HeadLandmarks {
-            points, head_origin: [0.0, 0.02, -0.04], vertex: [0.0, 0.14, -0.04], neck_head: [0.0, -0.06, -0.04],
-            neck_base_half: [0.06, 0.06], neck_mid_radius: 0.055, neck_bottom_y: -0.10, head_half: [0.075, 0.095],
-            head_square: 2.0, eye_radius: 0.012, eye_opening: 0.028, eye_height: 0.010, nose_root: 0.014,
-            ear_length: 0.062, ear_breadth: 0.032, ear_protrusion: 0.018, ear_thickness: 0.008, face_scale: 1.0,
-        };
-        let atomic = vec![MorphTarget { name: "cheekBulge".into(), deltas: vec![MorphDelta { vert: 4, dpos: [0.0, 0.0, 0.0030], dnrm: [0.0; 3] }] }];
-        let spec = PosedWrapSpec { weights: &[("cheekBulge", 1.0)], jaw_deg: 20.0, target_weight: 1.0, min_clear_m: 0.0015, max_drift_m: 0.00415, max_push_m: 0.0040 };
-        let pushes = enforce_cheek_jaw_posed_wrap_clearance(&mesh, &lm, &rig, &[true, true, true, true, true, false, false, false], &atomic, &[], &spec);
-        assert!(!pushes.is_empty(), "expected cheek-bridge chord lift");
-        let mats = build_jaw_only_skin_mats(&rig, 20.0);
-        let posed = |vi: usize, ex: D3| vert_skin_affine(&mesh, &mats, vi).apply(add3(f32_d3(mesh.positions[vi]), ex));
-        let p4 = posed(4, [0.0, 0.0, 0.0030]);
-        let mid56 = scale3(add3(posed(5, pushes.get(&5).copied().map_or([0.0; 3], f32_d3)), posed(6, pushes.get(&6).copied().map_or([0.0; 3], f32_d3))), 0.5);
-        let all_p: Vec<D3> = (0..8).map(|i| posed(i, if i == 4 { [0.0, 0.0, 0.0030] } else { [0.0; 3] })).collect();
-        let n4 = compute_smooth_skin_normals(&all_p, &[[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]], 8)[4];
-        assert!(dot3(sub3(mid56, p4), n4) >= 0.0014, "chord midpoint still clips bulging cheek");
-    }
-
-    #[test]
-    fn zero_host_delta_emits_zero_pilus_delta() {
-        let mesh = MeshData {
-            positions: vec![[0.02, 0.0, 0.0], [0.04, 0.0, 0.0], [0.02, 0.02, 0.0], [-0.02, 0.0, 0.0], [-0.02, 0.02, 0.0], [-0.04, 0.0, 0.0], [0.025, 0.005, 0.002], [-0.025, 0.005, 0.002]],
-            normals: vec![[0.0, 0.0, 1.0]; 8], indices: vec![0, 1, 2, 3, 4, 5],
-            parts: vec![Part { material: "skin".into(), first_index: 0, index_count: 6, zone_bit: None }], ..MeshData::default()
-        };
-        let bindings = vec![
-            AttachBinding { vert: 6, tri: [0, 1, 2], bary: [0.5, 0.25, 0.25], kind: AttachKind::Brow },
-            AttachBinding { vert: 7, tri: [3, 4, 5], bary: [0.5, 0.25, 0.25], kind: AttachKind::Brow },
-        ];
-        let wrap = build_wrap_skin_data(&mesh, &[true, true, true, true, true, true, false, false], &bindings);
-        let mut deltas = vec![
-            MorphDelta { vert: 0, dpos: [0.0, -0.004, 0.001], dnrm: [0.0; 3] },
-            MorphDelta { vert: 1, dpos: [0.0, -0.004, 0.001], dnrm: [0.0; 3] },
-            MorphDelta { vert: 2, dpos: [0.0, -0.003, 0.001], dnrm: [0.0; 3] },
-        ];
-        let (mut scratch, mut touched) = (vec![([0.0f32; 3], [0.0f32; 3]); 8], Vec::new());
-        transfer_wrapped_deltas(&mesh, &wrap, &bindings, 1.0, &mut deltas, &mut scratch, &mut touched);
-        assert!(deltas.iter().any(|d| d.vert == 6) && deltas.iter().all(|d| d.vert != 7));
-    }
-}
+mod tests;

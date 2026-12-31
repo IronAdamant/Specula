@@ -68,10 +68,18 @@ pub const KITS: &[Kit] = &[
     Kit {
         name: "make_asset",
         about: "a prop or building from a recipe (a model as code)",
-        tools: &["model_schema", "project_write", "model_build", "studio_sheet", "studio_check", "review_submit"],
-        more: &["model_build_all", "sight_nodes", "project_read", "project_patch", "project_list", "project_delete", "project_upload", "model_reload", "model_collider", "model_paint", "model_path", "model_export", "studio_stage", "studio_lineup", "studio_compare", "style_check", "procgen_texture", "formae_list", "formae_get", "project_catalog", "sprite_bake", "exemplar_list", "exemplar_get", "exemplar_take", "asset_audit", "asset_sight", "asset_export_ir", "ledger_list", "ledger_get", "ledger_pin", "ledger_mix"],
-        steps: "model_schema for how a recipe is written; project_catalog for what is here; formae_list for a named shape, exemplar_list for a creature or machine to start from; project_write the recipe; model_build it; studio_sheet to see it from every side; studio_check and style_check; review_submit it with the sheet",
-        done: "studio_check and style_check report no errors, and review_submit put it in the owner's queue",
+        tools: &["project_write", "model_build", "studio_sheet", "studio_check", "sight_measure", "sight_stream"],
+        more: &["model_schema", "review_submit", "model_build_all", "sight_aov", "sight_seam_cone", "sight_contour", "sight_probe", "sight_lod_diff", "sight_nodes", "project_read", "project_patch", "project_list", "project_delete", "project_upload", "model_reload", "model_collider", "model_paint", "model_path", "model_export", "studio_stage", "studio_lineup", "studio_compare", "style_check", "procgen_texture", "formae_list", "formae_get", "project_catalog", "sprite_bake", "exemplar_list", "exemplar_get", "exemplar_take", "asset_audit", "asset_sight", "asset_export_ir", "ledger_list", "ledger_get", "ledger_pin", "ledger_mix"],
+        steps: "model_schema once; project_catalog/formae_list/exemplar_list; project_write; model_build; sight_measure (CPU specs/fairness) and sight_stream (GPU auto_audit/diff); studio_sheet; studio_check and style_check; review_submit",
+        done: "sight_measure, sight_stream, studio_check and style_check report no errors, and review_submit put it in the owner's queue",
+    },
+    Kit {
+        name: "inspect_asset",
+        about: "measure, audit and visually diff an asset (CPU-first, compact JSON)",
+        tools: &["sight_measure", "sight_stream", "sight_aov", "sight_seam_cone", "sight_probe", "sight_contour"],
+        more: &["sight_clarify", "sight_lod_diff", "sight_temporal", "sight_frame", "sight_orbit", "sight_compare", "sight_query", "sight_nodes", "asset_audit", "asset_sight"],
+        steps: "sight_measure first (CPU spec_check/mesh_fairness/contact_graph/hand_proportions); sight_seam_cone or sight_contour for seams/edges; sight_aov (zebra_curvature/lighting_sweep) and sight_stream (open/auto_audit/512x512 diff); sight_probe for pixel provenance; compact/no-image by default",
+        done: "sight_measure, sight_seam_cone/sight_contour and sight_aov/sight_stream pass with compact/diff margins verified",
     },
     Kit {
         name: "make_menu",
@@ -308,6 +316,34 @@ pub fn tags(name: &str) -> Vec<&'static str> {
     t
 }
 
+/// Crisp 1-page Sight decision table mapping `(symptom, engine, exact tool + preset/mode)`.
+/// Embedded in `tools_catalog {kit: "inspect_asset"}` — no wrapper façade needed.
+pub const SIGHT_DECISION_TABLE: &[(&str, &str, &str)] = &[
+    ("dimensions / landmark ratios / arc gap", "CPU", "sight_measure {mode:\"spec_check\", opts:{sheet}}"),
+    ("faceting / sharp dihedral / hair planks / 3D sil", "CPU", "sight_measure {mode:\"mesh_fairness\", opts:{fairness_mode, loop_filter, audit_hair_cards, audit_silhouette}}"),
+    ("floating / penetration / ground or grip contact", "CPU", "sight_measure {mode:\"contact_graph\", opts:{targets, ground_y, expected_contacts}}"),
+    ("limb/digit taper or 5-digit hand ratios", "CPU", "sight_measure {mode:\"hand_proportions\" | opts:{chain_bones|axis_segments}}"),
+    ("eyelid / armor / collar seam leak or depth step", "CPU", "sight_seam_cone {expectation, zone_box}"),
+    ("alpha-edge halo or hard-surface crease contour", "CPU", "sight_contour {mode:\"organic\"|\"hard_surface\"}"),
+    ("LOD pop / normal drift / silhouette IoU", "CPU/GPU", "sight_lod_diff {path} or sight_temporal {mode:\"lod_sweep\"}"),
+    ("surface ripples / curvature kinks / shadow shelf", "GPU", "sight_aov {preset:\"zebra_curvature\"|\"lighting_sweep\", opts:{camera_focus}}"),
+    ("PBR / optical eye-mouth-hairline / fringe veto", "GPU", "sight_stream {action:\"auto_audit\", preset:\"viseme_oo_v7\"|\"commissure_spikes\"|\"gingiva_chromaticity\"|\"corneal_catchlight\"|\"hairline_veil\"|\"translucent_fringe\"}"),
+    ("before vs after 1-tile visual & metric diff", "GPU", "sight_stream {action:\"diff\", opts:{stream_a, stream_b, layout:\"grid_2x2\", tile_size:256, only_changed_metrics:true}}"),
+    ("pixel-exact part / material / tri / UV provenance", "GPU+CPU", "sight_probe {pixels|roi}"),
+    ("ambiguous dark line: shadow vs normal vs alias", "GPU", "sight_clarify {roi}"),
+];
+
+/// Serializes [`SIGHT_DECISION_TABLE`] into compact JSON rows for `inspect_asset` catalog output.
+pub fn sight_decision_table_json() -> Json {
+    Json::arr(SIGHT_DECISION_TABLE.iter().map(|&(symptom, engine, call)| {
+        Json::obj([
+            ("symptom", Json::from(symptom)),
+            ("engine", Json::from(engine)),
+            ("call", Json::from(call)),
+        ])
+    }))
+}
+
 pub fn kit(name: &str) -> Option<&'static Kit> {
     KITS.iter().find(|k| k.name == name)
 }
@@ -359,7 +395,7 @@ impl Kit {
         });
         let mut with_core = self.tools(c);
         with_core.union(c.core());
-        Json::obj([
+        let mut out = Json::obj([
             ("name", Json::from(self.name)),
             ("about", Json::from(self.about)),
             ("tools", Json::obj(tools)),
@@ -368,7 +404,11 @@ impl Kit {
             ("done", Json::from(self.done)),
             ("list_bytes", Json::from(c.list_bytes(&with_core))),
             ("activate", Json::from(format!("tools_activate {{tools: [\"{KIT_PREFIX}{}\"]}}", self.name))),
-        ])
+        ]);
+        if self.name == "inspect_asset" {
+            out.set("decision_table", sight_decision_table_json());
+        }
+        out
     }
 }
 
@@ -487,5 +527,18 @@ mod tests {
         // Nothing shared, nothing changed.
         assert!(shared_listing(&def("a", Json::obj([("id", big())])), &spawn).is_none());
         assert!(shared_listing(&def("a", Json::obj([("name", Json::obj([("type", Json::from("string"))]))])), &spawn).is_none(), "small properties are repeated");
+    }
+
+    #[test]
+    fn inspect_asset_and_make_asset_kits_expose_lean_sight_entrypoints_and_decision_table() {
+        let insp = kit("inspect_asset").expect("kit:inspect_asset must exist");
+        assert!(insp.tools.len() <= MAX_KIT_TOOLS);
+        assert!(insp.tools.contains(&"sight_measure") && insp.tools.contains(&"sight_stream") && insp.tools.contains(&"sight_aov"));
+        let make = kit("make_asset").expect("kit:make_asset must exist");
+        assert!(make.tools.len() <= MAX_KIT_TOOLS);
+        assert!(make.tools.contains(&"sight_measure") && make.tools.contains(&"sight_stream"), "make_asset must include lean sight entrypoints");
+        assert!(SIGHT_DECISION_TABLE.len() >= 10);
+        assert!(SIGHT_DECISION_TABLE.iter().any(|(_, e, _)| *e == "CPU"));
+        assert!(SIGHT_DECISION_TABLE.iter().any(|(_, e, _)| *e == "GPU"));
     }
 }

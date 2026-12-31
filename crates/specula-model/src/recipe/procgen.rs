@@ -1722,15 +1722,48 @@ impl Ctx<'_> {
     /// piece (`"whole"`, `"body"`, `"eyes"`).
     pub(super) fn homo_body_built(&self, n: &Node) -> Result<(crate::homo::forma::BuiltBody, &'static str), RecipeError> {
         let (body, shaping) = self.figure_body_as(n, crate::homo::SHAPING)?;
-        if !self.coarse {
-            if let Some(text) = crate::homo::limits_note(&body) {
-                self.tally.note(format!("{}: {text}", n.path));
-            }
-        }
         let man = crate::homo::Homo::new(&body, &shaping);
         let style_name = self.str(n, "style", "realistic");
         let style = self.homo_body_style(n, &man)?;
+        let mut subdiv = self.int(n, "subdiv", 1, 0, 2)?;
+        if self.coarse {
+            subdiv = subdiv.saturating_sub(1);
+        }
+        let part = match self.str(n, "part", "whole") {
+            "body" => "body",
+            "eyes" => "eyes",
+            _ => "whole",
+        };
+        let s3_key = self.cache.map(|_| {
+            let mut h = StableHasher::with_seed(0x7374_6167_6533_6862);
+            h.write_u64(crate::homo::forma::stage3_body_key(&man, subdiv, &style));
+            h.write_str(part);
+            h.write_bool(self.coarse);
+            h.write_str(&n.path);
+            h.write_str(style_name);
+            h.write_str(self.dna.unwrap_or(""));
+            let caps = self.tally.caps.borrow();
+            h.write_u64(caps.len() as u64);
+            for (k, &(r, m)) in caps.iter() {
+                h.write_str(k);
+                h.write_u32(r);
+                h.write_u32(m);
+            }
+            h.finish()
+        });
+        if let (Some(cache), Some(key)) = (self.cache, s3_key) {
+            if let Some((super::stage_cache::StagePayload::Stage3Body(hit), replay)) =
+                cache.get(super::stage_cache::StageId::RigSkinWeights, key)
+            {
+                replay.replay_into(self.tally)?;
+                return Ok(((*hit).clone(), part));
+            }
+        }
+        let mut notes = Vec::new();
         if !self.coarse {
+            if let Some(text) = crate::homo::limits_note(&body) {
+                notes.push(format!("{}: {text}", n.path));
+            }
             let mut out_ov: Vec<String> = Vec::new();
             if style_name != "realistic" {
                 out_ov.push(format!("style={style_name}"));
@@ -1755,45 +1788,55 @@ impl Ctx<'_> {
                 }
             }
             if !out_ov.is_empty() {
-                self.tally.note(format!(
+                notes.push(format!(
                     "{}: homo_body overrides ({}) push proportions outside measured ANSUR II human bounds",
                     n.path,
                     out_ov.join(", ")
                 ));
             }
+            for note in &notes {
+                self.tally.note(note.clone());
+            }
         }
-        let mut subdiv = self.int(n, "subdiv", 1, 0, 2)?;
-        if self.coarse {
-            subdiv = subdiv.saturating_sub(1);
-        }
-        let part = match self.str(n, "part", "whole") {
-            "body" => "body",
-            "eyes" => "eyes",
-            _ => "whole",
-        };
         let predicted = crate::homo::forma::predict_triangles(subdiv, part);
         self.tally.would_grow(&n.path, 0, predicted)?;
+        let work_spent = crate::homo::forma::predict_work(subdiv);
         // `forma::build_styled` always subdivides the full body cage even when `part == "eyes"`,
         // so charge predicted work upfront before building (matching `body_plan_built`).
-        charge(self.tally, &n.path, crate::homo::forma::predict_work(subdiv))?;
-        let built = crate::homo::forma::build_styled(&man, subdiv, &style)
+        charge(self.tally, &n.path, work_spent)?;
+        let built = crate::homo::forma::build_styled_cached(&man, subdiv, &style, self.cache)
             .map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
         let tris = match part {
             "body" => built.body.triangle_count(),
             "eyes" => built.eyes.triangle_count(),
             _ => built.body.triangle_count() + built.eyes.triangle_count(),
         };
-        self.stat(
-            &n.path,
-            Json::obj([
-                ("op", Json::from("homo_body")),
-                ("style", Json::from(style_name)),
-                ("subdiv", Json::from(subdiv)),
-                ("part", Json::from(part)),
-                ("bones", Json::from(built.rig.bones.len())),
-                ("triangles", Json::from(tris)),
-            ]),
-        );
+        let stat_json = Json::obj([
+            ("op", Json::from("homo_body")),
+            ("style", Json::from(style_name)),
+            ("subdiv", Json::from(subdiv)),
+            ("part", Json::from(part)),
+            ("bones", Json::from(built.rig.bones.len())),
+            ("triangles", Json::from(tris)),
+        ]);
+        self.stat(&n.path, stat_json.clone());
+        if let (Some(cache), Some(key)) = (self.cache, s3_key) {
+            let replay = super::stage_cache::TallyReplay {
+                work_spent,
+                work_path: n.path.clone(),
+                predicted_triangles: predicted,
+                notes,
+                stats: vec![(n.path.clone(), stat_json)],
+                made_counts: 0,
+                round_used: 0,
+            };
+            cache.insert(
+                super::stage_cache::StageId::RigSkinWeights,
+                key,
+                super::stage_cache::StagePayload::Stage3Body(Arc::new(built.clone())),
+                replay,
+            );
+        }
         Ok((built, part))
     }
 
@@ -2122,22 +2165,46 @@ impl Ctx<'_> {
 
         // Charge conservative triangle + work budget upfront before constructing geometry.
         let predicted = pilus::predict_triangles(&params, lod);
+        let work_spent = (pilus::predict_triangles(&params, 0) as u64).saturating_mul(crate::work::TIER1_SUBDIVIDE);
+        let pkey = self.cache.map(|_| super::stage_cache::hash_pilus_key(&params, &anchors, lod, &n.path, self.coarse));
+        if let (Some(cache), Some(key)) = (self.cache, pkey) {
+            if let Some((super::stage_cache::StagePayload::Stage5Pilus(hit), replay)) =
+                cache.get(super::stage_cache::StageId::AttachmentsAndWrap, key)
+            {
+                replay.replay_into(self.tally)?;
+                return Ok(((*hit).clone(), lod));
+            }
+        }
         self.tally.would_grow(&n.path, 0, predicted)?;
-        let work_tris = pilus::predict_triangles(&params, 0) as u64;
-        charge(self.tally, &n.path, work_tris.saturating_mul(crate::work::TIER1_SUBDIVIDE))?;
+        charge(self.tally, &n.path, work_spent)?;
 
         let built = pilus::build_hair(&params, &anchors).map_err(|er| e(&n.path, ErrorCode::Geometry, er.to_string()))?;
         let lod_tris = built.lod(lod).triangle_count();
-        self.stat(
-            &n.path,
-            Json::obj([
-                ("op", Json::from("pilus")),
-                ("style", Json::from(style.as_str())),
-                ("lod", Json::from(lod as u64)),
-                ("triangles", Json::from(lod_tris)),
-                ("chain_bones", Json::from(built.chain_bones.len())),
-            ]),
-        );
+        let stat_json = Json::obj([
+            ("op", Json::from("pilus")),
+            ("style", Json::from(style.as_str())),
+            ("lod", Json::from(lod as u64)),
+            ("triangles", Json::from(lod_tris)),
+            ("chain_bones", Json::from(built.chain_bones.len())),
+        ]);
+        self.stat(&n.path, stat_json.clone());
+        if let (Some(cache), Some(key)) = (self.cache, pkey) {
+            let replay = super::stage_cache::TallyReplay {
+                work_spent,
+                work_path: n.path.clone(),
+                predicted_triangles: predicted,
+                notes: Vec::new(),
+                stats: vec![(n.path.clone(), stat_json)],
+                made_counts: 0,
+                round_used: 0,
+            };
+            cache.insert(
+                super::stage_cache::StageId::AttachmentsAndWrap,
+                key,
+                super::stage_cache::StagePayload::Stage5Pilus(Arc::new(built.clone())),
+                replay,
+            );
+        }
         Ok((built, lod))
     }
 
@@ -2703,7 +2770,7 @@ impl Gen<'_, '_> {
         if let Some(c) = colour {
             shape.set_color(c);
         }
-        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, tri_uvs: None, tri_loops: None, pending_atlas: None, weld: Default::default(), field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None }
+        BuiltPart { shape, material: material.to_string(), smooth_angle: self.smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: None, tri_uvs: None, tri_loops: None, pending_atlas: None, weld: Default::default(), field: None, homo_skin: None, analytic_skin: None, analytic_attrs: None, is_human_facs_body: false }
     }
 
     pub(super) fn run(&mut self, n: &Node) -> Result<Vec<BuiltPart>, RecipeError> {
@@ -3138,7 +3205,7 @@ impl Gen<'_, '_> {
                     // (A recipe's seed is at most 2^53: the variant's seed folded into it.)
                     let kseed = vseed & ((1u64 << 53) - 1);
                     let text = specimens.specimen(kind, kseed, self.params.style).map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?;
-                    build_included(&asset, &text, &[], kseed, self.params, self.stack, self.tally, self.coarse, &path)?
+                    build_included(&asset, &text, &[], kseed, self.params, self.stack, self.tally, self.coarse, &path, self.ctx.cache)?
                 } else {
                     let Some(Val::Str(asset)) = it.get("include") else { unreachable!("checked") };
                     let mut vals: Vec<(String, f64)> = Vec::new();
@@ -3157,7 +3224,7 @@ impl Gen<'_, '_> {
                         }
                     }
                     let path = it.at("include");
-                    build_include(asset, &vals, vseed, self.params, self.stack, self.tally, self.coarse, &path)?
+                    build_include(asset, &vals, vseed, self.params, self.stack, self.tally, self.coarse, &path, self.ctx.cache)?
                 };
                 // Counted as copies below: take the template out of the tally.
                 let t: usize = pieces.iter().map(|p| p.shape.triangle_count()).sum();
@@ -3225,15 +3292,15 @@ impl Gen<'_, '_> {
 
 /// Builds an included recipe's parts (as an include part does).
 #[allow(clippy::too_many_arguments)]
-fn build_include(asset: &str, vals: &[(String, f64)], seed: u64, params: &BuildParams, stack: &mut Vec<String>, tally: &Tally, coarse: bool, path: &str) -> Result<Vec<BuiltPart>, RecipeError> {
+fn build_include(asset: &str, vals: &[(String, f64)], seed: u64, params: &BuildParams, stack: &mut Vec<String>, tally: &Tally, coarse: bool, path: &str, cache: Option<&super::stage_cache::StageCache>) -> Result<Vec<BuiltPart>, RecipeError> {
     let text = params.library.and_then(|l| l.get(asset)).ok_or_else(|| e(path, ErrorCode::UnknownAsset, format!("'{asset}' is not in the recipe library")))?;
-    build_included(asset, text, vals, seed, params, stack, tally, coarse, path)
+    build_included(asset, text, vals, seed, params, stack, tally, coarse, path, cache)
 }
 
 /// Builds the parts of a recipe's `text` included as `asset` (a library recipe, or a kind's
 /// specimen written for this item).
 #[allow(clippy::too_many_arguments)]
-fn build_included(asset: &str, text: &str, vals: &[(String, f64)], seed: u64, params: &BuildParams, stack: &mut Vec<String>, tally: &Tally, coarse: bool, path: &str) -> Result<Vec<BuiltPart>, RecipeError> {
+fn build_included(asset: &str, text: &str, vals: &[(String, f64)], seed: u64, params: &BuildParams, stack: &mut Vec<String>, tally: &Tally, coarse: bool, path: &str, cache: Option<&super::stage_cache::StageCache>) -> Result<Vec<BuiltPart>, RecipeError> {
     if stack.len() > MAX_INCLUDE_DEPTH {
         return Err(e(path, ErrorCode::IncludeCycle, format!("includes nest deeper than {MAX_INCLUDE_DEPTH}: {}", stack.join(" > "))));
     }
@@ -3245,7 +3312,7 @@ fn build_included(asset: &str, text: &str, vals: &[(String, f64)], seed: u64, pa
     let refs: Vec<(&str, f64)> = vals.iter().map(|(k, v)| (k.as_str(), *v)).collect();
     stack.push(asset.to_string());
     let mark = tally.made.borrow().len();
-    let res = build_parts(&child, &refs, seed, params, stack, tally, coarse);
+    let res = build_parts(&child, &refs, seed, params, stack, tally, coarse, cache);
     stack.pop();
     let built = res.map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?.0;
     tally.made_included(mark, path, asset);
@@ -3270,6 +3337,7 @@ pub(super) fn bake_textures(
     extra: &[String],
     prebaked: &BTreeMap<String, Arc<TextureSet>>,
     spent: u64,
+    cache: Option<&super::stage_cache::StageCache>,
 ) -> Result<(Baked, u64), RecipeError> {
     let mut baked: std::collections::BTreeMap<String, Arc<TextureSet>> = std::collections::BTreeMap::new();
     let mut out = Vec::new();
@@ -3337,7 +3405,23 @@ pub(super) fn bake_textures(
                 if work > MAX_BUILD_WORK {
                     return Err(e(&path, ErrorCode::Limit, format!("with its textures the model needs {work} work units; at most {MAX_BUILD_WORK} (lower texture sizes, octaves, blur or ao radius)")).with_numbers(work as f64, MAX_BUILD_WORK as f64));
                 }
-                let s = Arc::new(texgraph::bake(&graph, threads).map_err(|er| RecipeError { path: format!("{path}.{}", er.path), ..er })?);
+                let gkey = graph.content_hash();
+                let s = if let Some(Some((super::stage_cache::StagePayload::Stage6Texture(hit), _))) =
+                    cache.map(|c| c.get(super::stage_cache::StageId::ProceduralAtlases, gkey))
+                {
+                    hit
+                } else {
+                    let baked_tex = Arc::new(texgraph::bake(&graph, threads).map_err(|er| RecipeError { path: format!("{path}.{}", er.path), ..er })?);
+                    if let Some(c) = cache {
+                        c.insert(
+                            super::stage_cache::StageId::ProceduralAtlases,
+                            gkey,
+                            super::stage_cache::StagePayload::Stage6Texture(Arc::clone(&baked_tex)),
+                            super::stage_cache::TallyReplay::default(),
+                        );
+                    }
+                    baked_tex
+                };
                 baked.insert(cache_key, Arc::clone(&s));
                 s
             }

@@ -15,12 +15,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use specula_anim::facial::{blendshape::idx as bs_idx, solve_blendshape_weights, solve_morph_weights, solve_wrinkle_weights_lr, AuState, BlendshapeWeights, CORRECTIVE_SHAPES};
+use specula_anim::facial::{
+    hybrid_eval::{build_soft_facial_remap, solve_hybrid_blendshape_weights},
+    solve_morph_weights, solve_wrinkle_zones_lr, AuState, BlendshapeWeights, WrinkleWeightsLr,
+    ATOMIC_SHAPES, CORRECTIVE_SHAPES,
+};
 use specula_anim::rbf::{quat_relative, BodyPsdRbfBank};
 use specula_anim::{Pose, Skeleton};
 use specula_gpu::{generate_mips_owned, Gpu, MeshId, MeshStreams, MorphDeltaInput, MorphSourceId, SkinVertex, TextureFilter, TextureFormat, TextureId, TextureSampler, TextureWrap, MAX_MORPH_SHAPES};
 use specula_model::atlas_bake::wrinkle::{WrinkleAtlas, WrinkleAtlasLr};
-use specula_model::morph::{CorrectiveDriver, MorphDelta, ALL_MORPH_NAMES};
+use specula_model::morph::{CorrectiveDriver, CorrectiveTarget, MorphDelta, ALL_MORPH_NAMES};
 use specula_model::texgraph::TextureSet;
 use specula_model::MaterialKind;
 
@@ -60,32 +64,6 @@ pub(crate) fn evaluate_body_psd_rbf(bank: &BodyPsdRbfBank, skel: &Skeleton, pose
     w
 }
 
-/// Writes evaluated 6-channel body PSD RBF weights into slots `60..66` of `bw`.
-#[inline]
-pub(crate) fn apply_body_psd_weights(bw: &mut BlendshapeWeights, body_psd: [f32; 6]) {
-    const SLOTS: [usize; 6] = [
-        bs_idx::WRIST_TWIST_PAD_L,
-        bs_idx::WRIST_TWIST_PAD_R,
-        bs_idx::SHOULDER_RAISE_PAD_L,
-        bs_idx::SHOULDER_RAISE_PAD_R,
-        bs_idx::HIP_FLEX_PAD_L,
-        bs_idx::HIP_FLEX_PAD_R,
-    ];
-    for (slot, w) in SLOTS.into_iter().zip(body_psd) {
-        if w.is_finite() && w > 0.0 {
-            bw.atomic[slot] = w.clamp(0.0, 1.5);
-        }
-    }
-}
-
-/// Smoothly derives thumb opposition web flexion (`0..=1`) from finger grip (`0..=1`) via a
-/// C1 smoothstep ramp so hand grip engages both `thumbOpposeWebL/R` and `corr_grip*_thumb*`.
-#[inline]
-pub(crate) fn thumb_oppose_from_grip(grip: f32) -> f32 {
-    let t = if grip.is_finite() { grip.clamp(0.0, 1.0) } else { 0.0 };
-    t * t * (3.0 - 2.0 * t)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WeightBinding {
     Atomic(usize),
@@ -95,10 +73,13 @@ enum WeightBinding {
     Zero,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CompiledDriver {
-    Single(WeightBinding),
-    MeanPair(WeightBinding, WeightBinding),
+fn canonicalize_driver_name(name: &str) -> String {
+    match resolve_morph_name(name) {
+        WeightBinding::Atomic(i) => ATOMIC_SHAPES[i].to_owned(),
+        WeightBinding::Corrective(i) => CORRECTIVE_SHAPES[i].name.to_owned(),
+        WeightBinding::Legacy(i) => ALL_MORPH_NAMES[i].to_owned(),
+        WeightBinding::CustomCorrective(_) | WeightBinding::Zero => name.to_owned(),
+    }
 }
 
 fn resolve_morph_name(name: &str) -> WeightBinding {
@@ -111,31 +92,11 @@ fn resolve_morph_name(name: &str) -> WeightBinding {
     WeightBinding::Zero
 }
 
-/// Head-parented soft facial bones whose skin deformation is owned by `BlendshapeLibrary`.
-/// On morphed skin parts backed by `BlendshapeLibrary`, weights on these bones fold onto `head`
-/// while separate follower parts (brows, lashes, mustache) continue tracking the full 41-bone rig.
-pub(crate) const HEAD_SOFT_FACIAL_BONES: [&str; 17] = [
-    "eyelid_l", "eyelid_r", "eyelid_lo_l", "eyelid_lo_r", "brow_l", "brow_r", "brow_in_l",
-    "brow_in_r", "brow_out_l", "brow_out_r", "cheek_l", "cheek_r", "nose_l", "nose_r", "mouth_l",
-    "mouth_r", "lip_up",
-];
-
-/// Jaw-parented soft facial bones folded onto `jaw` (fallback `head`) on morphed facial skin.
-/// Keeping `"jaw"` itself LIVE (never folded onto `head`) locks jaw skin, lower teeth, and chin
-/// beard into 100% identical TMJ rotation while `BlendshapeLibrary::jawOpen` & `corr_jawOpen_*`
-/// supply elastic cheek stretch, lip peel, and dental-arch clearance relative to `jaw`.
-pub(crate) const JAW_SOFT_FACIAL_BONES: [&str; 3] = ["lip_lo", "chin", "tongue"];
-
 fn remap_facial_skin_to_head(skin: &mut [SkinVertex], rig: &specula_model::Rig) {
-    let Some(head_id) = rig.bones.iter().position(|b| b.name == "head").and_then(|i| u8::try_from(i).ok()) else { return };
-    let jaw_id = rig.bones.iter().position(|b| b.name == "jaw").and_then(|i| u8::try_from(i).ok()).unwrap_or(head_id);
-    let mut remap = [None; 256];
-    for (i, b) in rig.bones.iter().enumerate().take(255) {
-        if HEAD_SOFT_FACIAL_BONES.contains(&b.name.as_str()) {
-            remap[i] = Some(head_id);
-        } else if JAW_SOFT_FACIAL_BONES.contains(&b.name.as_str()) {
-            remap[i] = Some(jaw_id);
-        }
+    let names: Vec<&str> = rig.bones.iter().map(|b| b.name.as_str()).collect();
+    let remap = build_soft_facial_remap(&names);
+    if remap.iter().all(Option::is_none) {
+        return;
     }
     for sv in skin {
         if !sv.joints.iter().zip(sv.weights).any(|(&j, w)| w > 0 && remap[j as usize].is_some()) { continue; }
@@ -178,7 +139,7 @@ pub(crate) struct WrinkleSource {
 pub(crate) struct FacialGpuSource {
     pub(crate) parts: Vec<MorphedPartSource>,
     bindings: Vec<WeightBinding>,
-    custom_correctives: Vec<Vec<CompiledDriver>>,
+    custom_correctives: Vec<CorrectiveTarget>,
     pub(crate) wrinkle: Option<WrinkleSource>,
     pub(crate) wrinkle_parts: Vec<usize>,
 }
@@ -196,18 +157,20 @@ impl FacialGpuSource {
         body_psd: [f32; 6],
     ) -> Vec<f32> {
         if self.bindings.is_empty() { return Vec::new(); }
-        let thumb_lr = [thumb_oppose_from_grip(grip_lr[0]), thumb_oppose_from_grip(grip_lr[1])];
-        let mut bw = solve_blendshape_weights(au, grip_lr, thumb_lr);
-        apply_body_psd_weights(&mut bw, body_psd);
-        if let Some(deg) = jaw_override_deg.filter(|v| v.is_finite() && *v > 0.0) {
-            let jw = (deg / 24.0).clamp(0.0, 1.5);
-            if jw > bw.atomic[bs_idx::JAW_OPEN] {
-                bw.atomic[bs_idx::JAW_OPEN] = jw;
-                for (i, r) in CORRECTIVE_SHAPES.iter().enumerate() { bw.corrective[i] = r.evaluate(&bw.atomic); }
-            }
-        }
+        let bw = solve_hybrid_blendshape_weights(au, grip_lr, jaw_override_deg, body_psd);
         let fmw = solve_morph_weights(au);
         let legacy = [fmw[0], fmw[1], fmw[2], fmw[3], fmw[4], fmw[5], fmw[6], fmw[7], grip_lr[0], grip_lr[1]];
+        let custom_wmap = if self.custom_correctives.is_empty() {
+            None
+        } else {
+            let mut m = bw.to_weight_map(0.0);
+            for (&name, &w) in ALL_MORPH_NAMES.iter().zip(&legacy) {
+                if w.is_finite() && w > 0.0 {
+                    m.insert(name.to_owned(), w);
+                }
+            }
+            Some(m)
+        };
         let leaf = |b: WeightBinding| match b {
             WeightBinding::Atomic(i) => bw.atomic[i],
             WeightBinding::Corrective(i) => bw.corrective[i],
@@ -216,16 +179,9 @@ impl FacialGpuSource {
         };
         self.bindings.iter().map(|&b| {
             let raw = match b {
-                WeightBinding::CustomCorrective(ci) => {
-                    let ds = &self.custom_correctives[ci];
-                    if ds.is_empty() { 0.0 } else {
-                        let p = ds.iter().fold(1.0f32, |acc, &d| {
-                            let v = match d { CompiledDriver::Single(x) => leaf(x), CompiledDriver::MeanPair(l, r) => 0.5 * (leaf(l) + leaf(r)) };
-                            acc * if v.is_finite() { v.clamp(0.0, 1.5) } else { 0.0 }
-                        });
-                        if p.is_finite() { p.clamp(0.0, 1.5) } else { 0.0 }
-                    }
-                }
+                WeightBinding::CustomCorrective(ci) => custom_wmap
+                    .as_ref()
+                    .map_or(0.0, |m| self.custom_correctives[ci].eval_weight(m)),
                 other => leaf(other),
             };
             let w = if raw.is_finite() { raw.clamp(-0.5, 1.5) } else { 0.0 };
@@ -238,7 +194,7 @@ impl FacialGpuSource {
 pub(crate) struct EntityFacialGpu {
     pub(crate) build_id: u64,
     pub(crate) morph_key: Vec<i16>,
-    pub(crate) wrinkle_key: [u8; 8],
+    pub(crate) wrinkle_key: [u8; 9],
     /// True while `part_meshes` carry non-zero deformation; false at rest so draws share the
     /// static base mesh for instancing while keeping `part_meshes` resident for zero-stall reuse.
     pub(crate) morph_active: bool,
@@ -275,7 +231,7 @@ fn pick_wrinkle<T>(
     find(true).or_else(|| find(false))
 }
 
-fn collect_shape_bindings(model: &specula_model::Model) -> (Vec<WeightBinding>, Vec<&[MorphDelta]>, Vec<Vec<CompiledDriver>>) {
+fn collect_shape_bindings(model: &specula_model::Model) -> (Vec<WeightBinding>, Vec<&[MorphDelta]>, Vec<CorrectiveTarget>) {
     let (mut bindings, mut deltas, mut custom) = (Vec::new(), Vec::new(), Vec::new());
     if let Some(lib) = model.extras.blendshapes.as_ref().filter(|l| !l.is_empty()) {
         for mt in lib.atomic.iter().take(MAX_MORPH_SHAPES) {
@@ -285,10 +241,12 @@ fn collect_shape_bindings(model: &specula_model::Model) -> (Vec<WeightBinding>, 
         for ct in lib.correctives.iter().take(MAX_MORPH_SHAPES.saturating_sub(bindings.len())) {
             let b = BlendshapeWeights::corrective_index(&ct.name).map_or_else(|| {
                 let drivers = ct.drivers.iter().map(|d| match d {
-                    CorrectiveDriver::Single(n) => CompiledDriver::Single(resolve_morph_name(n)),
-                    CorrectiveDriver::MeanPair(l, r) => CompiledDriver::MeanPair(resolve_morph_name(l), resolve_morph_name(r)),
+                    CorrectiveDriver::Single(n) => CorrectiveDriver::Single(canonicalize_driver_name(n)),
+                    CorrectiveDriver::MeanPair(l, r) => {
+                        CorrectiveDriver::MeanPair(canonicalize_driver_name(l), canonicalize_driver_name(r))
+                    }
                 }).collect();
-                custom.push(drivers);
+                custom.push(CorrectiveTarget { name: ct.name.clone(), drivers, deltas: Vec::new() });
                 WeightBinding::CustomCorrective(custom.len() - 1)
             }, WeightBinding::Corrective);
             bindings.push(b);
@@ -411,14 +369,14 @@ fn quantize_wrinkle_w<const N: usize>(w: [f32; N]) -> [u8; N] {
     })
 }
 
-fn upload_wrinkle_textures(gpu: &mut Gpu, ws: &WrinkleSource, ww_lr: [f32; 8]) -> (Option<TextureId>, Option<TextureId>) {
+fn upload_wrinkle_textures(gpu: &mut Gpu, ws: &WrinkleSource, ww_lr: WrinkleWeightsLr) -> (Option<TextureId>, Option<TextureId>) {
     let sampler = TextureSampler {
         mag: TextureFilter::Linear, min: TextureFilter::Linear, mipmap: TextureFilter::Linear,
         wrap_u: TextureWrap::ClampToEdge, wrap_v: TextureWrap::ClampToEdge, anisotropy: true,
     };
     let (nrm_px, orm_px) = match &ws.wrinkle {
-        WrinkleMapKind::SplitLr(wm) => wm.composite_normal_orm_lr(&ws.base_normal, &ws.base_orm, ww_lr),
-        WrinkleMapKind::Legacy(wm) => wm.composite_normal_orm_lr(&ws.base_normal, &ws.base_orm, ww_lr),
+        WrinkleMapKind::SplitLr(wm) => wm.composite_normal_orm_lr10(&ws.base_normal, &ws.base_orm, ww_lr.to_array10()),
+        WrinkleMapKind::Legacy(wm) => wm.composite_normal_orm_lr(&ws.base_normal, &ws.base_orm, ww_lr.to_packed8()),
     };
     let mut upload_rgba = |px: Vec<u8>| -> Option<TextureId> {
         let mips = generate_mips_owned(ws.size, ws.size, TextureFormat::Rgba8Unorm, px).ok()?;
@@ -445,8 +403,8 @@ pub(crate) fn sync_entity_facial(
 ) -> u32 {
     let weights = src.eval_weights(au, grip_lr, jaw_override_deg, body_psd);
     let morph_key: Vec<i16> = weights.iter().map(|&w| quantize_morph_w(w)).collect();
-    let ww_lr = solve_wrinkle_weights_lr(au);
-    let wrinkle_key = quantize_wrinkle_w(ww_lr);
+    let ww_lr = solve_wrinkle_zones_lr(au);
+    let wrinkle_key = quantize_wrinkle_w(ww_lr.to_array9());
     let any_m = !src.parts.is_empty() && morph_key.iter().any(|&q| q.abs() > 1);
     let any_w = src.wrinkle.is_some() && wrinkle_key.iter().any(|&v| v > 2);
 
@@ -457,7 +415,7 @@ pub(crate) fn sync_entity_facial(
 
     let created = cache_slot.is_none();
     let state = cache_slot.get_or_insert_with(|| EntityFacialGpu {
-        build_id, morph_key: Vec::new(), wrinkle_key: [0; 8], morph_active: false, lod_miss_frames: 0,
+        build_id, morph_key: Vec::new(), wrinkle_key: [0; 9], morph_active: false, lod_miss_frames: 0,
         part_meshes: BTreeMap::new(), wrinkle_parts: src.wrinkle_parts.clone(), normal_tex: None, mr_tex: None,
     });
     let (morph_dirty, wrinkle_dirty) = (created || state.morph_key != morph_key, created || state.wrinkle_key != wrinkle_key);
@@ -528,7 +486,7 @@ mod tests {
             parts: vec![Part { material: mk.clone(), first_index: 0, index_count: 3, zone_bit: None }],
             joints: Vec::new(), weights: Vec::new(),
             uvs: vec![[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]],
-            tangents: Vec::new(), tri_loops: Vec::new(),
+            tangents: Vec::new(), tri_loops: Vec::new(), ..MeshData::default()
         };
         let mut extras = ModelExtras { blendshapes, morphs, ..ModelExtras::default() };
         if wrinkle_mode > 0 {
@@ -671,20 +629,64 @@ mod tests {
         slot.take().unwrap().retire(&mut gpu);
         src.retire(&mut gpu);
 
-        // Verify soft facial bone remapping keeps `jaw` LIVE (folding chin/lip_lo -> jaw and
-        // eyelid/lip_up -> head) while preserving neck/hand for 100% skin+teeth+beard TMJ lockstep.
+        // Verify soft facial bone remapping keeps `jaw` and `tongue` LIVE (folding chin/lip_lo -> jaw
+        // and eyelid/lip_up -> head) while preserving neck/hand/tongue.
         let bone = |name: &str| specula_model::Bone { name: name.into(), parent: None, head: [0.0; 3], tail: [0.0, 0.1, 0.0] };
         let rig = specula_model::Rig {
-            bones: vec![bone("neck"), bone("head"), bone("jaw"), bone("eyelid_l"), bone("chin"), bone("hand_l")],
+            bones: vec![
+                bone("neck"), bone("head"), bone("jaw"), bone("eyelid_l"),
+                bone("chin"), bone("hand_l"), bone("tongue"),
+            ],
         };
         let mut skin = vec![
             SkinVertex { joints: [0, 2, 1, 3], weights: [60, 100, 50, 45] },
             SkinVertex { joints: [2, 4, 3, 0], weights: [120, 80, 55, 0] },
             SkinVertex { joints: [5, 0, 0, 0], weights: [255, 0, 0, 0] },
+            SkinVertex { joints: [6, 2, 0, 0], weights: [200, 55, 0, 0] },
         ];
         remap_facial_skin_to_head(&mut skin, &rig);
         assert_eq!(skin[0], SkinVertex { joints: [0, 2, 1, 0], weights: [60, 100, 95, 0] });
         assert_eq!(skin[1], SkinVertex { joints: [2, 1, 0, 0], weights: [200, 55, 0, 0] });
         assert_eq!(skin[2], SkinVertex { joints: [5, 0, 0, 0], weights: [255, 0, 0, 0] });
+        assert_eq!(skin[3], SkinVertex { joints: [6, 2, 0, 0], weights: [200, 55, 0, 0] }, "tongue must stay articulated");
+    }
+
+    #[test]
+    fn custom_corrective_uses_geometric_mean_and_jaw_deg_normalizes_by_28_8() {
+        let mut gpu = Gpu::new_null(&GpuOptions::default()).expect("null gpu");
+        let mt = |n: &str| MorphTarget { name: n.into(), deltas: vec![MorphDelta { vert: 0, dpos: [0.01, 0.0, 0.0], dnrm: [0.0; 3] }] };
+        let custom_ct = CorrectiveTarget {
+            name: "corr_custom_jaw_smile_sneer".into(),
+            drivers: vec![
+                CorrectiveDriver::Single("jawOpen".into()),
+                CorrectiveDriver::Single("mouthSmileLeft".into()),
+                CorrectiveDriver::Single("noseSneerL".into()),
+            ],
+            deltas: vec![MorphDelta { vert: 0, dpos: [0.0, 0.02, 0.0], dnrm: [0.0; 3] }],
+        };
+        let lib = BlendshapeLibrary {
+            atomic: vec![mt("jawOpen"), mt("mouthSmileL"), mt("noseSneerL")],
+            correctives: vec![custom_ct.clone()],
+        };
+        let src = build_facial_gpu_source(&mut gpu, &sample_built(Some(lib), Vec::new(), 0)).expect("src");
+
+        // At 28.8° jaw override, jawOpen must be 1.0 (NOT 28.8 / 24.0 = 1.20 overdrive!).
+        let w_full_jaw = src.eval_weights(&AuState::zero(), [0.0; 2], Some(28.8), [0.0; 6]);
+        assert!((w_full_jaw[0] - 1.0).abs() < 1e-6, "expected jawOpen=1.0 at 28.8°, got {}", w_full_jaw[0]);
+
+        // At mid-blend (all 3 drivers = 0.5 via 14.4° jaw, AU12_L=0.5, AU9_L=0.5),
+        // CustomCorrective must match `CorrectiveTarget::eval_weight` geometric mean `(0.5^3)^(1/3) = 0.5`, NOT `0.125`!
+        let mut au = AuState::zero();
+        au.set_lr(Au::Au12, 0.5, 0.0);
+        au.set_lr(Au::Au9, 0.5, 0.0);
+        let ws = src.eval_weights(&au, [0.0; 2], Some(14.4), [0.0; 6]);
+        let mut ref_map = BTreeMap::new();
+        ref_map.insert("jawOpen".into(), ws[0]);
+        ref_map.insert("mouthSmileLeft".into(), ws[1]);
+        ref_map.insert("noseSneerL".into(), ws[2]);
+        let expected = custom_ct.eval_weight(&ref_map);
+        assert!((expected - 0.5).abs() < 1e-5);
+        assert!((ws[3] - expected).abs() < 1e-6, "CustomCorrective {} != geometric mean {}", ws[3], expected);
+        src.retire(&mut gpu);
     }
 }

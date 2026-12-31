@@ -6,6 +6,10 @@
 
 use std::collections::BTreeMap;
 
+use specula_anim::facial::hybrid_eval::{
+    fold_soft_facial_joint_matrices, has_facial_blendshape_targets, is_facial_blendshape_name,
+    transform_normal_cofactor,
+};
 use specula_anim::math::{self as amath, Affine, Transform};
 use specula_asset_ir::{
     quat_to_basis, AssetIR, HandleKind, ProvenanceEntry, ProvenanceTableIR, SkinWeightsIR, SocketIR,
@@ -230,6 +234,254 @@ pub fn parse_live_pose_snapshot(doc: &specula_core::Json) -> Vec<LivePoseEntity>
     out
 }
 
+/// Looks up a morph weight by target name, accepting ARKit `*Left/*Right` <-> `*L/*R` aliases.
+fn lookup_morph_weight(weights: &BTreeMap<String, f32>, name: &str) -> f32 {
+    if let Some(&w) = weights.get(name) {
+        return if w.is_finite() { w } else { 0.0 };
+    }
+    let alt = if let Some(p) = name.strip_suffix("Left") {
+        Some(format!("{p}L"))
+    } else if let Some(p) = name.strip_suffix("Right") {
+        Some(format!("{p}R"))
+    } else if let Some(p) = name.strip_suffix('L') {
+        Some(format!("{p}Left"))
+    } else {
+        name.strip_suffix('R').map(|p| format!("{p}Right"))
+    };
+    alt.and_then(|k| weights.get(&k).copied())
+        .filter(|w| w.is_finite())
+        .unwrap_or(0.0)
+}
+
+/// Computes per-vertex soft-facial-fold flags matching `FacialGpuSource` per-submesh upload parity:
+/// morphed facial submeshes fold soft helper bones onto `"head"` / `"jaw"` (keeping `"tongue"`
+/// articulated), while unmorphed follower submeshes (`0` morph deltas) retain full 41-bone matrices.
+fn build_facial_fold_mask(asset: &AssetIR) -> Option<Vec<bool>> {
+    let names: Vec<&str> = asset.morph_targets.iter().map(|m| m.name.as_str()).collect();
+    if !has_facial_blendshape_targets(&names) {
+        return None;
+    }
+    let n = asset.geometry.positions.len();
+    let mut has_delta = vec![false; n];
+    let mut any_delta = false;
+    let all_facial = asset.morph_targets.len() >= 20;
+    for mt in &asset.morph_targets {
+        if !all_facial && !is_facial_blendshape_name(&mt.name) {
+            continue;
+        }
+        for d in &mt.deltas {
+            let vi = d.vert as usize;
+            if vi < n {
+                has_delta[vi] = true;
+                any_delta = true;
+            }
+        }
+    }
+    if !any_delta {
+        return Some(vec![true; n]);
+    }
+    if asset.geometry.submeshes.is_empty() {
+        return Some(has_delta);
+    }
+    let mut mask = vec![false; n];
+    let idx_len = asset.geometry.indices.len();
+    for sub in &asset.geometry.submeshes {
+        let start = (sub.first_index as usize).min(idx_len);
+        let end = start.saturating_add(sub.index_count as usize).min(idx_len);
+        let slice = &asset.geometry.indices[start..end];
+        if slice.iter().any(|&vi| has_delta.get(vi as usize).copied().unwrap_or(false)) {
+            for &vi in slice {
+                if let Some(slot) = mask.get_mut(vi as usize) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+    Some(mask)
+}
+
+#[inline]
+fn compose_world_affine(world: &[f32; 16], local: &[f32; 16]) -> ([[f32; 3]; 3], [f32; 3]) {
+    let mul_col = |c: [f32; 3]| -> [f32; 3] {
+        [
+            world[0] * c[0] + world[4] * c[1] + world[8] * c[2],
+            world[1] * c[0] + world[5] * c[1] + world[9] * c[2],
+            world[2] * c[0] + world[6] * c[1] + world[10] * c[2],
+        ]
+    };
+    let c0 = mul_col([local[0], local[1], local[2]]);
+    let c1 = mul_col([local[4], local[5], local[6]]);
+    let c2 = mul_col([local[8], local[9], local[10]]);
+    let lt = mul_col([local[12], local[13], local[14]]);
+    ([c0, c1, c2], [lt[0] + world[12], lt[1] + world[13], lt[2] + world[14]])
+}
+
+#[inline]
+fn blend_skin_matrix<const K: usize>(
+    palette: &[[f32; 16]],
+    js: [u16; K],
+    ws: [f32; K],
+) -> [f32; 16] {
+    const ID: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let mut wsum = 0.0f32;
+    for k in 0..K {
+        let w = ws[k];
+        if w.is_finite() && w > 1e-8 && (js[k] as usize) < palette.len() {
+            wsum += w;
+        }
+    }
+    if wsum <= 1e-8 {
+        return ID;
+    }
+    let inv = 1.0 / wsum;
+    let mut acc = [0.0f32; 16];
+    for k in 0..K {
+        let w = ws[k];
+        if w.is_finite() && w > 1e-8 {
+            if let Some(m) = palette.get(js[k] as usize) {
+                let wn = w * inv;
+                for i in 0..16 {
+                    acc[i] += m[i] * wn;
+                }
+            }
+        }
+    }
+    acc
+}
+
+fn eval_live_skinning(
+    asset: &AssetIR,
+    skin_matrices: &[[f32; 16]],
+    world_mat: [f32; 16],
+    morph_weights: Option<&BTreeMap<String, f32>>,
+    want_normals: bool,
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    let n = asset.geometry.positions.len();
+    let mut base_pos = asset.geometry.positions.clone();
+    let mut base_nrm = if want_normals {
+        if asset.geometry.normals.len() == n {
+            asset.geometry.normals.clone()
+        } else {
+            vec![[0.0, 1.0, 0.0]; n]
+        }
+    } else {
+        Vec::new()
+    };
+
+    if let Some(mw) = morph_weights.filter(|m| !m.is_empty()) {
+        let mut touched = vec![false; if want_normals { n } else { 0 }];
+        for mt in &asset.morph_targets {
+            let w = lookup_morph_weight(mw, &mt.name);
+            if w == 0.0 {
+                continue;
+            }
+            for d in &mt.deltas {
+                let vi = d.vert as usize;
+                if vi < n && d.dpos.iter().chain(&d.dnrm).all(|x| x.is_finite()) {
+                    base_pos[vi][0] += w * d.dpos[0];
+                    base_pos[vi][1] += w * d.dpos[1];
+                    base_pos[vi][2] += w * d.dpos[2];
+                    if want_normals {
+                        base_nrm[vi][0] += w * d.dnrm[0];
+                        base_nrm[vi][1] += w * d.dnrm[1];
+                        base_nrm[vi][2] += w * d.dnrm[2];
+                        touched[vi] = true;
+                    }
+                }
+            }
+        }
+        if want_normals {
+            for (nrm, &hit) in base_nrm.iter_mut().zip(&touched) {
+                if hit {
+                    let len2 = nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2];
+                    if len2 > 1e-20 && len2.is_finite() {
+                        let inv = 1.0 / len2.sqrt();
+                        *nrm = [nrm[0] * inv, nrm[1] * inv, nrm[2] * inv];
+                    }
+                }
+            }
+        }
+    }
+
+    let fold_mask = (!skin_matrices.is_empty()).then(|| build_facial_fold_mask(asset)).flatten();
+    let folded_palette = fold_mask.as_ref().and_then(|_| {
+        let skel = asset.skeleton.as_ref()?;
+        let joint_names: Vec<&str> = skel.joints.iter().map(|j| j.name.as_str()).collect();
+        Some(fold_soft_facial_joint_matrices(&joint_names, skin_matrices, true))
+    });
+
+    let skin = (!skin_matrices.is_empty()).then_some(asset.geometry.skin.as_ref()).flatten();
+    let world_cols = [
+        [world_mat[0], world_mat[1], world_mat[2]],
+        [world_mat[4], world_mat[5], world_mat[6]],
+        [world_mat[8], world_mat[9], world_mat[10]],
+    ];
+    let world_t = [world_mat[12], world_mat[13], world_mat[14]];
+
+    let mut out_pos = Vec::with_capacity(n);
+    let mut out_nrm = Vec::with_capacity(if want_normals { n } else { 0 });
+
+    for (vi, &p) in base_pos.iter().enumerate() {
+        let pal = match (&fold_mask, &folded_palette) {
+            (Some(mask), Some(fp)) if mask[vi] => fp.as_slice(),
+            _ => skin_matrices,
+        };
+        let (cols, trans) = match skin {
+            Some(SkinWeightsIR::Four { joints, weights }) if vi < joints.len() && vi < weights.len() => {
+                let s = blend_skin_matrix(pal, joints[vi], weights[vi]);
+                compose_world_affine(&world_mat, &s)
+            }
+            Some(SkinWeightsIR::Eight { joints, weights }) if vi < joints.len() && vi < weights.len() => {
+                let s = blend_skin_matrix(pal, joints[vi], weights[vi]);
+                compose_world_affine(&world_mat, &s)
+            }
+            _ => (world_cols, world_t),
+        };
+        out_pos.push([
+            cols[0][0] * p[0] + cols[1][0] * p[1] + cols[2][0] * p[2] + trans[0],
+            cols[0][1] * p[0] + cols[1][1] * p[1] + cols[2][1] * p[2] + trans[1],
+            cols[0][2] * p[0] + cols[1][2] * p[1] + cols[2][2] * p[2] + trans[2],
+        ]);
+        if want_normals {
+            out_nrm.push(transform_normal_cofactor(cols, base_nrm[vi]));
+        }
+    }
+    (out_pos, out_nrm)
+}
+
+/// Evaluates morphed + skinned world-space `(positions, normals)` for `asset` with full Vulkan GPU
+/// parity: per-submesh soft facial bone folding onto `"head"` / `"jaw"`, `Four` + `Eight` skin
+/// influences, unit-normalized weight sums, and signed-cofactor normal transformation.
+pub fn skin_mesh_live(
+    asset: &AssetIR,
+    skin_matrices: &[[f32; 16]],
+    world_mat: [f32; 16],
+    morph_weights: Option<&BTreeMap<String, f32>>,
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    eval_live_skinning(asset, skin_matrices, world_mat, morph_weights, true)
+}
+
+/// Skins `(positions, normals)` of `asset` into world space using `skin_matrices` and `world_mat`.
+pub fn skin_positions_and_normals_live(
+    asset: &AssetIR,
+    skin_matrices: &[[f32; 16]],
+    world_mat: [f32; 16],
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    eval_live_skinning(asset, skin_matrices, world_mat, None, true)
+}
+
+/// Skins vertex normals of `asset` into world space via signed cofactor matrix
+/// `normalize(sign(det(M)) * cof(M) * n)`.
+pub fn skin_normals_live(
+    asset: &AssetIR,
+    skin_matrices: &[[f32; 16]],
+    world_mat: [f32; 16],
+) -> Vec<[f32; 3]> {
+    eval_live_skinning(asset, skin_matrices, world_mat, None, true).1
+}
+
 /// Skins `asset` using the exact column-major Vulkan `skin_matrices` palette (empty for rigid props)
 /// and transforms into world space via `world_mat` — 0.0 px drift against live `sight_frame` renders!
 pub fn skin_positions_live(
@@ -237,42 +489,7 @@ pub fn skin_positions_live(
     skin_matrices: &[[f32; 16]],
     world_mat: [f32; 16],
 ) -> Vec<[f32; 3]> {
-    let mul_pt = |m: &[f32; 16], p: [f32; 3]| -> [f32; 3] {
-        [
-            m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
-            m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
-            m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
-        ]
-    };
-    let positions = &asset.geometry.positions;
-    let mut out = Vec::with_capacity(positions.len());
-    let skin = (!skin_matrices.is_empty()).then_some(asset.geometry.skin.as_ref()).flatten();
-    for (vi, &p) in positions.iter().enumerate() {
-        let local = match skin {
-            Some(SkinWeightsIR::Four { joints, weights }) if vi < joints.len() => {
-                let js = joints[vi];
-                let ws = weights[vi];
-                let mut acc = [0.0f32; 3];
-                let mut wsum = 0.0f32;
-                for k in 0..4 {
-                    let w = ws[k];
-                    if w > 1e-6 {
-                        if let Some(m) = skin_matrices.get(js[k] as usize) {
-                            let q = mul_pt(m, p);
-                            acc[0] += q[0] * w;
-                            acc[1] += q[1] * w;
-                            acc[2] += q[2] * w;
-                            wsum += w;
-                        }
-                    }
-                }
-                if wsum > 1e-6 { math3::scale(acc, 1.0 / wsum) } else { p }
-            }
-            _ => p,
-        };
-        out.push(mul_pt(&world_mat, local));
-    }
-    out
+    eval_live_skinning(asset, skin_matrices, world_mat, None, false).0
 }
 
 /// Möller–Trumbore ray-triangle intersection returning positive hit distance `t >= t_min`.
@@ -518,4 +735,104 @@ pub fn point_inside_mesh(p: [f32; 3], positions: &[[f32; 3]], indices: &[u32]) -
         }
     }
     hits % 2 == 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use specula_asset_ir::{GeometryIR, JointIR, MorphDeltaIR, MorphTargetIR, SkeletonIR, SubmeshIR};
+
+    fn id_mat() -> [f32; 16] {
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    }
+
+    fn trans_mat(tx: f32, ty: f32, tz: f32) -> [f32; 16] {
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, tx, ty, tz, 1.0]
+    }
+
+    fn joint(name: &str, parent: Option<u16>) -> JointIR {
+        JointIR {
+            name: name.to_owned(),
+            parent,
+            bind_translation: [0.0; 3],
+            bind_rotation: [0.0, 0.0, 0.0, 1.0],
+            bind_scale: [1.0; 3],
+            inverse_bind_matrix: id_mat(),
+            tail_hint: None,
+        }
+    }
+
+    #[test]
+    fn live_skinning_folds_soft_bones_per_submesh_keeps_tongue_and_supports_eight_weights() {
+        // Joints: 0=head, 1=jaw, 2=tongue, 3=mouth_l (head soft), 4=lip_lo (jaw soft)
+        let mut ir = AssetIR::new("hybrid_parity");
+        ir.skeleton = Some(SkeletonIR {
+            joints: vec![
+                joint("head", None),
+                joint("jaw", Some(0)),
+                joint("tongue", Some(1)),
+                joint("mouth_l", Some(0)),
+                joint("lip_lo", Some(1)),
+            ],
+        });
+        // v0..v2: morphed skin submesh (v0 on mouth_l, v1 on lip_lo, v2 on tongue)
+        // v3..v5: unmorphed follower submesh (v3 on mouth_l -> must keep 41-bone transform!)
+        ir.geometry = GeometryIR {
+            positions: vec![[0.0, 1.65, 0.0]; 6],
+            normals: vec![[1.0, 0.0, 0.0]; 6],
+            indices: vec![0, 1, 2, 3, 4, 5],
+            submeshes: vec![
+                SubmeshIR { name: "skin".into(), material_index: 0, first_index: 0, index_count: 3, zone_bit: None },
+                SubmeshIR { name: "follower_card".into(), material_index: 0, first_index: 3, index_count: 3, zone_bit: None },
+            ],
+            skin: Some(SkinWeightsIR::Eight {
+                joints: vec![
+                    [3, 0, 0, 0, 0, 0, 0, 0], // v0: mouth_l (soft -> folds to head on morphed submesh)
+                    [4, 1, 0, 0, 0, 0, 0, 0], // v1: lip_lo (soft -> folds to jaw on morphed submesh)
+                    [2, 0, 0, 0, 0, 0, 0, 0], // v2: tongue (articulated -> NEVER folded!)
+                    [3, 0, 0, 0, 0, 0, 0, 0], // v3: mouth_l on unmorphed follower -> keeps mouth_l!
+                    [0, 1, 0, 0, 0, 0, 0, 0], // v4: u8 254/255 rounding sum check
+                    [0, 1, 0, 0, 0, 0, 0, 0], // v5: u8 256/255 rounding sum check
+                ],
+                weights: vec![
+                    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [127.0 / 255.0, 127.0 / 255.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], // sum = 254/255
+                    [128.0 / 255.0, 128.0 / 255.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], // sum = 256/255
+                ],
+            }),
+            ..GeometryIR::default()
+        };
+        ir.morph_targets.push(MorphTargetIR {
+            name: "jawOpen".into(),
+            deltas: vec![MorphDeltaIR { vert: 0, dpos: [0.0, -0.01, 0.0], dnrm: [0.0; 3] }],
+            default_weight: 0.0,
+        });
+
+        let palette = vec![
+            trans_mat(0.0, 0.0, 0.0),   // head
+            trans_mat(0.0, -0.02, 0.0), // jaw
+            trans_mat(0.0, 0.006, 0.0), // tongue shout lift
+            trans_mat(0.05, 0.0, 0.0),  // mouth_l soft bone offset
+            trans_mat(0.0, -0.09, 0.0), // lip_lo soft bone offset
+        ];
+        let mut mw = BTreeMap::new();
+        mw.insert("jawOpen".to_owned(), 1.0);
+        let (pos, nrm) = skin_mesh_live(&ir, &palette, id_mat(), Some(&mw));
+
+        assert!((pos[0][0] - 0.0).abs() < 1e-6 && (pos[0][1] - 1.64).abs() < 1e-6, "v0 folded to head + morph: {:?}", pos[0]);
+        assert!((pos[1][1] - 1.63).abs() < 1e-6, "v1 lip_lo folded to jaw (-0.02, not -0.09): {:?}", pos[1]);
+        assert!((pos[2][1] - 1.656).abs() < 1e-6, "v2 tongue preserved +6 mm lift: {:?}", pos[2]);
+        assert!((pos[3][0] - 0.05).abs() < 1e-6, "v3 unmorphed follower kept 41-bone mouth_l: {:?}", pos[3]);
+        assert!((pos[4][1] - 1.64).abs() < 1e-6, "254/255 weight sum zero drift at y=1.65m: {:?}", pos[4]);
+        assert!((pos[5][1] - 1.64).abs() < 1e-6, "256/255 weight sum zero drift at y=1.65m: {:?}", pos[5]);
+        assert_eq!(nrm[0], [1.0, 0.0, 0.0]);
+
+        // Negative-determinant mirror world_mat must reflect +X normal to -X (never flip 180° inside-out to +X).
+        let mirror_world = [-1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let mirrored_nrm = skin_normals_live(&ir, &palette, mirror_world);
+        assert_eq!(mirrored_nrm[0], [-1.0, 0.0, 0.0]);
+    }
 }

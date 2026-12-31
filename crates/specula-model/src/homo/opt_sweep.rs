@@ -13,6 +13,7 @@
 //! Determinism: pure IEEE-754 basic arithmetic, `BTreeMap` ordering only, zero external crates,
 //! zero threads, zero wall-clock calls, and fail-closed rejection of non-finite evaluations.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
@@ -30,9 +31,9 @@ const NM_CONTRACT: f64 = 0.5;
 const NM_SHRINK: f64 = 0.5;
 
 /// Bounded search specification for one scalar parameter.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ParamSpec {
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub min: f64,
     pub max: f64,
     pub initial: f64,
@@ -40,6 +41,10 @@ pub struct ParamSpec {
 }
 
 impl ParamSpec {
+    /// Creates a [`ParamSpec`] from a static or owned dynamic parameter path.
+    pub fn new(name: impl Into<Cow<'static, str>>, min: f64, max: f64, initial: f64, step: f64) -> Self {
+        Self { name: name.into(), min, max, initial, step }
+    }
     fn bounds(&self) -> (f64, f64) {
         let a = if self.min.is_finite() { self.min } else { 0.0 };
         let b = if self.max.is_finite() { self.max } else { a };
@@ -75,9 +80,9 @@ impl ParamSpec {
 }
 
 /// One measured verification gate with optional lower/upper bounds and normalization scale.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ConstraintGate {
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub value: f64,
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -85,6 +90,10 @@ pub struct ConstraintGate {
 }
 
 impl ConstraintGate {
+    /// Creates a [`ConstraintGate`] from a static or owned dynamic gate name.
+    pub fn new(name: impl Into<Cow<'static, str>>, value: f64, min: Option<f64>, max: Option<f64>, scale: f64) -> Self {
+        Self { name: name.into(), value, min, max, scale }
+    }
     /// Returns `true` iff `value`, `scale`, and all present bounds are finite and satisfied.
     pub fn is_feasible(&self) -> bool {
         self.value.is_finite()
@@ -163,7 +172,7 @@ impl EvalOutcome {
 /// Exact finite-difference probe around `best_params` for one parameter.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SensitivityRow {
-    pub param: &'static str,
+    pub param: Cow<'static, str>,
     pub delta: f64,
     pub metric_deltas: BTreeMap<String, f64>,
 }
@@ -415,12 +424,12 @@ impl<'a, F: FnMut(&[f64]) -> EvalOutcome> Runner<'a, F> {
             let mut metric_deltas = BTreeMap::new();
             for g in &best_out.gates {
                 let dm = probe_out.as_ref().and_then(|po| po.gates.iter().find(|p| p.name == g.name)).map_or(0.0, |p| p.value - g.value);
-                metric_deltas.insert(g.name.to_owned(), dm);
+                metric_deltas.insert(g.name.as_ref().to_owned(), dm);
             }
             if best_out.gates.is_empty() {
                 metric_deltas.insert("secondary_cost".to_owned(), probe_out.as_ref().map_or(0.0, |po| po.secondary_cost - best_out.secondary_cost));
             }
-            rows.push(SensitivityRow { param: spec.name, delta: emitted_delta, metric_deltas });
+            rows.push(SensitivityRow { param: spec.name.clone(), delta: emitted_delta, metric_deltas });
         }
         rows
     }
@@ -430,12 +439,12 @@ impl<'a, F: FnMut(&[f64]) -> EvalOutcome> Runner<'a, F> {
 mod tests {
     use super::*;
 
-    fn spec(name: &'static str, min: f64, max: f64, initial: f64, step: f64) -> ParamSpec {
-        ParamSpec { name, min, max, initial, step }
+    fn spec(name: impl Into<Cow<'static, str>>, min: f64, max: f64, initial: f64, step: f64) -> ParamSpec {
+        ParamSpec::new(name, min, max, initial, step)
     }
 
-    fn gate(name: &'static str, value: f64, min: Option<f64>, max: Option<f64>, scale: f64) -> ConstraintGate {
-        ConstraintGate { name, value, min, max, scale }
+    fn gate(name: impl Into<Cow<'static, str>>, value: f64, min: Option<f64>, max: Option<f64>, scale: f64) -> ConstraintGate {
+        ConstraintGate::new(name, value, min, max, scale)
     }
 
     fn wink_specs() -> Vec<ParamSpec> {
@@ -472,9 +481,13 @@ mod tests {
         assert_eq!(r1.best_outcome.score().to_bits(), r2.best_outcome.score().to_bits());
         assert_eq!(r1.best_outcome.worst_margin().to_bits(), r2.best_outcome.worst_margin().to_bits());
         for (a, b) in r1.sensitivity.iter().zip(r2.sensitivity.iter()) {
-            assert_eq!((a.param, a.delta.to_bits(), a.metric_deltas.len()), (b.param, b.delta.to_bits(), b.metric_deltas.len()));
+            assert_eq!((a.param.as_ref(), a.delta.to_bits(), a.metric_deltas.len()), (b.param.as_ref(), b.delta.to_bits(), b.metric_deltas.len()));
             for ((ka, va), (kb, vb)) in a.metric_deltas.iter().zip(b.metric_deltas.iter()) { assert_eq!((ka, va.to_bits()), (kb, vb.to_bits())); }
         }
+        // Dynamic owned knob & gate names (`Cow::Owned`) work identically to static strings.
+        let dyn_rep = ParametricSweep::new(vec![ParamSpec::new(String::from("parts[0].shape.overrides.jaw_narrow"), 0.8, 1.2, 1.0, 0.05)])
+            .run(|p| EvalOutcome { gates: vec![ConstraintGate::new(String::from("dynamic.jaw_margin"), p[0] - 0.9, Some(0.05), Some(0.15), 0.05)], secondary_cost: 0.0 });
+        assert!(dyn_rep.best_outcome.feasible() && dyn_rep.sensitivity[0].param == "parts[0].shape.overrides.jaw_narrow");
     }
 
     #[test]
@@ -491,7 +504,7 @@ mod tests {
         for (s, &v) in specs.iter().zip(rep.best_params.iter()) { assert!((s.min..=s.max).contains(&v)); }
 
         let (rx, ry) = (&rep.sensitivity[0], &rep.sensitivity[1]);
-        assert_eq!((rx.param, ry.param), ("x", "y"));
+        assert_eq!((rx.param.as_ref(), ry.param.as_ref()), ("x", "y"));
         assert!((rx.delta.abs() - 0.1).abs() < 1e-12 && (ry.delta.abs() - 0.1).abs() < 1e-12);
         assert!((rx.metric_deltas["m1"] - 2.0 * rx.delta).abs() < 1e-12 && (rx.metric_deltas["m2"] + 0.5 * rx.delta).abs() < 1e-12);
         assert!((ry.metric_deltas["m1"] + 3.0 * ry.delta).abs() < 1e-12 && (ry.metric_deltas["m2"] - 4.0 * ry.delta).abs() < 1e-12);

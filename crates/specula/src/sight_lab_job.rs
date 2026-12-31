@@ -22,6 +22,7 @@ use crate::jobs::Reply;
 use crate::light_tools::{Feature, Without};
 use crate::sight::Camera;
 use crate::sight_clarify::{cone_offset_camera_around, cropped_subfrustum_view_proj, MAX_CLARIFY_ROI};
+use crate::sight_compact::{CameraFocusSpec, ResolvedSightOutput};
 use crate::sight_lab_engine::aov_channel_form;
 use crate::sight_lab_tools::{AovSpec, ClarifySpec, ProbeSpec, MAX_PROBE_ROI_AREA};
 use crate::sight_overlay as ov;
@@ -57,7 +58,7 @@ enum PassSpec {
 enum Flying { None, View, IdsDepth }
 
 enum JobMode {
-    Aov { channels: Vec<String>, preset: Option<String>, rendered: Vec<(String, Vec<u8>)> },
+    Aov { channels: Vec<String>, preset: Option<String>, rendered: Vec<(String, Vec<u8>)>, resolved: ResolvedSightOutput },
     Probe {
         pixels: Vec<[u32; 2]>, roi: [u32; 4], is_roi: bool, sparse: bool, include_aov: bool,
         pbr: Vec<u8>, ids: Vec<u32>, depth: Vec<f32>, provs: Vec<DrawProvenance>,
@@ -72,6 +73,7 @@ enum JobMode {
         by_authority: WriterAuthority, share_with: Option<Vec<String>>, camera_ref: Option<String>,
         channels: Vec<String>, pbr: Vec<u8>, ids: Vec<u32>, depth: Vec<f32>,
         provs: Vec<DrawProvenance>, aovs: BTreeMap<String, Arc<Vec<u8>>>,
+        resolved: ResolvedSightOutput,
     },
 }
 
@@ -103,18 +105,19 @@ pub(crate) struct SightLabJob {
 
 impl SightLabJob {
     pub(crate) fn spawn_aov(e: &mut Engine, spec: AovSpec, session: &SessionInfo, call: u64, reply: Reply, deadline: Instant) {
-        let (camera, cam_src, _) = match e.frame_camera(&spec.frame, session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
+        let resolved = e.resolve_sight_output(spec.output, session);
+        let (camera, cam_src, _) = match e.resolve_sight_camera(&spec.frame, spec.camera_focus.as_ref(), session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
         let (w, h, time_s) = (spec.frame.width, spec.frame.height, spec.frame.time_s.map_or_else(|| e.time_s(), f64::from));
         let needs_form = spec.channels.iter().any(|c| aov_channel_form(c).is_some());
         let mut job = Self::base("sight_aov", camera, cam_src, w, h, spec.frame.include_ui, spec.frame.lod, time_s, spec.frame.time_s.is_some(), needs_form, session, call, JobMode::Aov {
-            channels: spec.channels, preset: spec.preset, rendered: Vec::new(),
+            channels: spec.channels, preset: spec.preset, rendered: Vec::new(), resolved,
         });
         job.rebuild_passes();
         Self::start(e, job, session, call, reply, deadline);
     }
 
     pub(crate) fn spawn_probe(e: &mut Engine, spec: ProbeSpec, session: &SessionInfo, call: u64, reply: Reply, deadline: Instant) {
-        let (camera, cam_src, _) = match e.frame_camera(&spec.frame, session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
+        let (camera, cam_src, _) = match e.resolve_sight_camera(&spec.frame, spec.camera_focus.as_ref(), session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
         let (w, h, time_s) = (spec.frame.width, spec.frame.height, spec.frame.time_s.map_or_else(|| e.time_s(), f64::from));
         let is_roi = spec.roi.is_some();
         let roi = spec.roi.unwrap_or_else(|| {
@@ -132,7 +135,7 @@ impl SightLabJob {
     }
 
     pub(crate) fn spawn_clarify(e: &mut Engine, spec: ClarifySpec, session: &SessionInfo, call: u64, reply: Reply, deadline: Instant) {
-        let (camera, cam_src, _) = match e.frame_camera(&spec.frame, session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
+        let (camera, cam_src, _) = match e.resolve_sight_camera(&spec.frame, spec.camera_focus.as_ref(), session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
         let (w, h, time_s) = (spec.frame.width, spec.frame.height, spec.frame.time_s.map_or_else(|| e.time_s(), f64::from));
         let roi = spec.roi.unwrap_or_else(|| { let (rw, rh) = (MAX_CLARIFY_ROI.min(w), MAX_CLARIFY_ROI.min(h)); [(w - rw) / 2, (h - rh) / 2, rw, rh] });
         let mut job = Self::base("sight_clarify", camera, cam_src, w, h, spec.frame.include_ui, spec.frame.lod, time_s, spec.frame.time_s.is_some(), true, session, call, JobMode::Clarify {
@@ -145,17 +148,19 @@ impl SightLabJob {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_stream_open(
-        e: &mut Engine, name: String, frame: &crate::tools::FrameSpec, channels: Vec<String>,
-        owner_key: String, opened_by: String, caller_auth: Authority, by_authority: WriterAuthority,
-        share_with: Option<Vec<String>>, session: &SessionInfo, call: u64, reply: Reply, deadline: Instant,
+        e: &mut Engine, name: String, frame: &crate::tools::FrameSpec, focus: Option<&CameraFocusSpec>,
+        channels: Vec<String>, owner_key: String, opened_by: String, caller_auth: Authority,
+        by_authority: WriterAuthority, share_with: Option<Vec<String>>, resolved: ResolvedSightOutput,
+        session: &SessionInfo, call: u64, reply: Reply, deadline: Instant,
     ) {
-        let (camera, cam_src, _) = match e.frame_camera(frame, session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
+        let (camera, cam_src, _) = match e.resolve_sight_camera(frame, focus, session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
         let (w, h, time_s) = (frame.width, frame.height, frame.time_s.map_or_else(|| e.time_s(), f64::from));
         let needs_form = channels.iter().any(|c| c != "pbr" && aov_channel_form(c).is_some());
         let mut job = Self::base("sight_stream_open", camera, cam_src, w, h, frame.include_ui, frame.lod, time_s, frame.time_s.is_some(), needs_form, session, call, JobMode::StreamOpen {
             name, owner_key, opened_by, caller_auth, by_authority, share_with,
             camera_ref: frame.camera.as_ref().map(|c| c.name.clone()), channels,
             pbr: Vec::new(), ids: Vec::new(), depth: Vec::new(), provs: Vec::new(), aovs: BTreeMap::new(),
+            resolved,
         });
         job.rebuild_passes();
         Self::start(e, job, session, call, reply, deadline);
@@ -424,8 +429,8 @@ impl SightLabJob {
         let to = Answer { reply: reply.clone(), call: self.call };
         let (camera, cam_src, w, h) = (self.camera, self.cam_src.clone(), self.w, self.h);
         match &mut self.mode {
-            JobMode::Aov { channels, preset, rendered } => {
-                e.finish_sight_aov(&self.session, to, camera, cam_src, w, h, channels.clone(), preset.clone(), std::mem::take(rendered), gpu_warnings);
+            JobMode::Aov { channels, preset, rendered, resolved } => {
+                e.finish_sight_aov(&self.session, to, camera, cam_src, w, h, channels.clone(), preset.clone(), std::mem::take(rendered), gpu_warnings, *resolved);
                 Step::Handed
             }
             JobMode::Probe { pixels, roi, is_roi, sparse, pbr, ids, depth, provs, albedo, orm, .. } => {
@@ -436,8 +441,8 @@ impl SightLabJob {
                 e.finish_sight_clarify(&self.session, to, camera, cam_src, *roi, *cone_deg, std::mem::take(views), std::mem::take(center_ids), std::mem::take(center_depth), std::mem::take(cone_ids), std::mem::take(cone_depths), gpu_warnings);
                 Step::Handed
             }
-            JobMode::StreamOpen { name, owner_key, opened_by, caller_auth, by_authority, share_with, camera_ref, pbr, ids, depth, provs, aovs, .. } => {
-                e.finish_sight_stream_open(&self.session, to, name, owner_key, opened_by, *caller_auth, *by_authority, share_with.take(), camera_ref.clone(), camera, cam_src, w, h, self.time_s, std::mem::take(pbr), std::mem::take(ids), std::mem::take(depth), std::mem::take(provs), std::mem::take(aovs), gpu_warnings)
+            JobMode::StreamOpen { name, owner_key, opened_by, caller_auth, by_authority, share_with, camera_ref, pbr, ids, depth, provs, aovs, resolved, .. } => {
+                e.finish_sight_stream_open(&self.session, to, name, owner_key, opened_by, *caller_auth, *by_authority, share_with.take(), camera_ref.clone(), camera, cam_src, w, h, self.time_s, std::mem::take(pbr), std::mem::take(ids), std::mem::take(depth), std::mem::take(provs), std::mem::take(aovs), gpu_warnings, *resolved)
             }
         }
     }

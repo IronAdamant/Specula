@@ -4595,41 +4595,35 @@ fn secondary_input_sig(
 }
 
 /// Builds a [`specula_anim::secondary::SecondaryChainSolver`] from a model's [`SecondaryChainMeta`]
-/// descriptors and auto-derived human/quadruped anatomical capsule colliders.
+/// descriptors and mesh-fitted (or girth-aware fallback) anatomical capsule colliders.
 fn build_secondary_solver(
     skel: &Skeleton,
     metas: &[specula_model::SecondaryChainMeta],
+    mesh: Option<&specula_model::MeshData>,
+    fitted: Option<&(Vec<specula_anim::secondary::CapsuleCollider>, Vec<f32>)>,
 ) -> Option<specula_anim::secondary::SecondaryChainSolver> {
     if metas.is_empty() {
         return None;
     }
     let mut configs = Vec::with_capacity(metas.len());
-    for m in metas {
+    for (mi, m) in metas.iter().enumerate() {
         if m.bones.is_empty() || m.bones.iter().any(|&b| usize::from(b) >= skel.len()) {
             continue;
         }
-        let bones: Vec<usize> = m.bones.iter().map(|&b| usize::from(b)).collect();
-        configs.push(specula_anim::secondary::SecondaryChainConfig {
-            bones,
-            youngs_modulus_gpa: m.youngs_modulus_gpa,
-            wetness: m.wetness,
-            friction: m.friction,
-            stiffness: m.stiffness,
-            damping: m.damping,
-            drag: m.drag,
-            gravity: [0.0, -9.81, 0.0],
-            parent_inertia: m.parent_inertia,
-            max_bend_deg: m.max_bend_deg,
-            margin_m: m.margin_m,
-            iterations: usize::from(m.iterations.max(1)),
-            anchor: specula_anim::secondary::SecondaryAnchor::RootOnly,
-        });
+        let mut cfg = specula_anim::secondary::SecondaryChainConfig::from_meta_and_mesh(skel, m, mesh);
+        if let Some(&hw) = fitted.and_then(|(_, hws)| hws.get(mi)).filter(|&&hw| hw > 0.0) {
+            cfg = cfg.with_strip_half_width(hw);
+        }
+        configs.push(cfg);
     }
     if configs.is_empty() {
         return None;
     }
-    let colliders = if skel.find("upperarm_l").is_some() {
-        specula_anim::secondary::CapsuleCollider::human_default(skel)
+    let colliders = if let Some((cols, _)) = fitted {
+        cols.clone()
+    } else if skel.find("upperarm_l").is_some() {
+        let empty = specula_model::MeshData::default();
+        specula_anim::secondary::CapsuleCollider::human_from_mesh(skel, mesh.unwrap_or(&empty))
     } else {
         specula_anim::secondary::CapsuleCollider::quadruped_default(skel)
     };
@@ -4668,6 +4662,9 @@ struct AnimFrame {
     /// Fallback skeletons for rigged builds without an `.anims.json` file (so facial
     /// expressions, secondary chains, and live pose inspection still work on standalone rigged bodies/heads).
     rig_skels: BTreeMap<u64, Arc<specula_anim::Skeleton>>,
+    /// Compact per-build mesh-fitted secondary colliders and per-chain `strip_half_width_m`
+    /// sampled once from `Built.model.lods[0]` without retaining CPU mesh buffers.
+    secondary_fit: BTreeMap<u64, (Vec<specula_anim::secondary::CapsuleCollider>, Vec<f32>)>,
     /// Per-frame bone palette metadata (`entity_id -> FrameSkin`), enabling separate equipped
     /// garment entities (`skin_host`) to validate rig compatibility and share or extend their host's pose.
     frame_skins: BTreeMap<u64, FrameSkin>,
@@ -4863,7 +4860,7 @@ impl AnimFrame {
         }
         let needs_init = !self.secondary.get(&entity_id).is_some_and(|s| s.build == build_id);
         if needs_init {
-            let Some(solver) = build_secondary_solver(skel, chains_meta) else {
+            let Some(solver) = build_secondary_solver(skel, chains_meta, None, self.secondary_fit.get(&build_id)) else {
                 return false;
             };
             self.secondary.insert(
@@ -5400,6 +5397,7 @@ impl GpuModels {
             let a = self.anim.get_mut();
             a.pool.remove(&id);
             a.rig_skels.remove(&id);
+            a.secondary_fit.remove(&id);
         }
         if !released.is_empty() {
             // Their texture pixels are gone from the CPU too: the library forgets those builds.
@@ -5578,7 +5576,7 @@ impl GpuModels {
                 let a = self.anim.borrow();
                 if let Some(ctrl) = a.facial.get(&e.id) {
                     let flap = a.lip_flaps.get(&e.id).copied().unwrap_or(0.0);
-                    (true, ctrl.evaluate_au(time_s, flap), ctrl.params().jaw_deg)
+                    (true, ctrl.evaluate_au(time_s, flap), ctrl.evaluate_jaw_override(time_s, flap))
                 } else {
                     (false, specula_anim::facial::AuState::zero(), None)
                 }
@@ -5664,6 +5662,7 @@ impl GpuModels {
         let uploaded = &self.uploaded;
         self.anim_sets.retain(|id, _| live.contains(id) && (!uploaded_only || uploaded.contains_key(id)));
         self.anim.get_mut().rig_skels.retain(|id, _| live.contains(id));
+        self.anim.get_mut().secondary_fit.retain(|id, _| live.contains(id));
         self.refresh_anim_sets(lib, world, uploaded_only);
     }
 
@@ -5793,6 +5792,24 @@ impl GpuModels {
     fn refresh_anim_sets(&mut self, lib: &Library, world: &World, uploaded_only: bool) {
         for h in live_handles(world) {
             let Some(Some(id)) = self.by_handle.get(h as usize).copied() else { continue };
+            if let std::collections::btree_map::Entry::Vacant(e) = self.anim.get_mut().secondary_fit.entry(id) {
+                if let Some(b) = lib.built(h).filter(|b| !b.model.extras.secondary_chains.is_empty()) {
+                    if let (Some(mesh), Some(rig)) = (b.model.lods.first(), b.model.rig.as_ref()) {
+                        if let Ok(sk) = specula_anim::Skeleton::from_rig(rig) {
+                            let cols = if sk.find("upperarm_l").is_some() {
+                                specula_anim::secondary::CapsuleCollider::human_from_mesh(&sk, mesh)
+                            } else {
+                                specula_anim::secondary::CapsuleCollider::quadruped_default(&sk)
+                            };
+                            let hws = b.model.extras.secondary_chains.iter().map(|m| {
+                                let bs: Vec<usize> = m.bones.iter().map(|&bi| usize::from(bi)).collect();
+                                specula_anim::secondary::measure_chain_strip_half_width_m(&sk, Some(mesh), &bs)
+                            }).collect();
+                            e.insert((cols, hws));
+                        }
+                    }
+                }
+            }
             if self.anim_sets.contains_key(&id) || (uploaded_only && !self.uploaded.contains_key(&id)) {
                 continue;
             }
@@ -5966,7 +5983,10 @@ impl GpuModels {
             let a = self.anim.borrow();
             a.facial
                 .get(&e.id)
-                .map(|c| (c.evaluate_au(time_s, a.lip_flaps.get(&e.id).copied().unwrap_or(0.0)), c.params().jaw_deg))
+                .map(|c| {
+                    let flap = a.lip_flaps.get(&e.id).copied().unwrap_or(0.0);
+                    (c.evaluate_au(time_s, flap), c.evaluate_jaw_override(time_s, flap))
+                })
                 .unwrap_or_default()
         };
         let mut grip_lr = [0.0f32; 2];
@@ -6028,7 +6048,7 @@ impl GpuModels {
             if is_lod0 {
                 let (au_opt, jaw_deg) = a.facial.get(&e.id).map_or((None, None), |ctrl| {
                     let flap = a.lip_flaps.get(&e.id).copied().unwrap_or(0.0);
-                    (Some(ctrl.evaluate_au(t, flap)), ctrl.params().jaw_deg)
+                    (Some(ctrl.evaluate_au(t, flap)), ctrl.evaluate_jaw_override(t, flap))
                 });
                 if let Some(ref au) = au_opt {
                     let mw = specula_anim::facial::solve_morph_weights(au);
@@ -6049,21 +6069,12 @@ impl GpuModels {
                 let has_jaw = jaw_deg.is_some_and(|v| v.is_finite() && v > 0.0);
                 if au_opt.is_some() || grip_lr[0] > 1e-4 || grip_lr[1] > 1e-4 || any_rbf || has_jaw {
                     let au = au_opt.unwrap_or_default();
-                    let thumb_lr = [
-                        crate::facial_deform::thumb_oppose_from_grip(grip_lr[0]),
-                        crate::facial_deform::thumb_oppose_from_grip(grip_lr[1]),
-                    ];
-                    let mut bw = specula_anim::facial::solve_blendshape_weights(&au, grip_lr, thumb_lr);
-                    crate::facial_deform::apply_body_psd_weights(&mut bw, body_psd);
-                    if let Some(deg) = jaw_deg.filter(|v| v.is_finite() && *v > 0.0) {
-                        let jw = (deg / 24.0).clamp(0.0, 1.5);
-                        if jw > bw.atomic[specula_anim::facial::blendshape::idx::JAW_OPEN] {
-                            bw.atomic[specula_anim::facial::blendshape::idx::JAW_OPEN] = jw;
-                            for (i, r) in specula_anim::facial::CORRECTIVE_SHAPES.iter().enumerate() {
-                                bw.corrective[i] = r.evaluate(&bw.atomic);
-                            }
-                        }
-                    }
+                    let bw = specula_anim::facial::hybrid_eval::solve_hybrid_blendshape_weights(
+                        &au,
+                        grip_lr,
+                        jaw_deg,
+                        body_psd,
+                    );
                     for (name, w) in bw.to_weight_map(1e-4) {
                         mw_map.insert(name, w);
                     }
@@ -7463,6 +7474,17 @@ pub(crate) fn apply_hair_material(
     if let Some(hm) = model.extras.hair_styles.get(base_mat) {
         *material = Material::Hair;
         surface.ext = MaterialExt::Hair(hair_style_from_meta(hm));
+        // `hair_frag.spesh` applies `±24%` micro-variation (`mr_mod ≈ 1.0`) around authored
+        // roughness rather than multiplying by raw `mr.g` (`~0.37`), so restore the authored
+        // preset roughness instead of the legacy `Material::Lit` `/ 0.37` `card_rough` rescale.
+        if let Some((_, p)) = model
+            .materials
+            .iter()
+            .find(|(n, _)| n == part_material)
+            .or_else(|| model.materials.iter().find(|(n, _)| n == base_mat))
+        {
+            surface.roughness = p.roughness;
+        }
         // Let `sheen` drive the hair cuticle highlight strength (`spec_scale` in `hair_frag.spesh`)
         // unless the preset already set a stronger specular highlight.
         surface.specular = surface.specular.max((0.4 + hm.sheen * 1.4).clamp(0.1, 2.0));
@@ -11009,6 +11031,7 @@ mod tests {
             uvs: vec![[0.1, 0.1], [0.9, 0.1], [0.5, 0.9]],
             tangents: Vec::new(),
             tri_loops: Vec::new(),
+            ..specula_model::MeshData::default()
         };
         let preset = specula_model::MaterialPreset {
             kind: specula_model::MaterialKind::Standard,

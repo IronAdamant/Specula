@@ -151,6 +151,76 @@ pub struct TexGraph {
     pub outputs: Outputs,
 }
 
+impl TexGraph {
+    /// Deterministic content hash over graph size, seed, op tree, and output wiring for Stage-6 caching.
+    pub(crate) fn content_hash(&self) -> u64 {
+        let mut h = StableHasher::with_seed(0x7465_7867_7261_7068);
+        let hash_in = |h: &mut StableHasher, inp: &Input| match inp {
+            Input::Node(i) => { h.write_u8(1); h.write_u64(*i as u64); }
+            Input::Value(v) => { h.write_u8(2); h.write_f32(*v + 0.0); }
+            Input::Color(c) => { h.write_u8(3); for v in c { h.write_f32(*v + 0.0); } }
+        };
+        let hash_opt_in = |h: &mut StableHasher, opt: &Option<Input>| match opt {
+            Some(inp) => { h.write_u8(1); hash_in(h, inp); }
+            None => h.write_u8(0),
+        };
+        h.write_str(&self.name);
+        h.write_u32(self.size);
+        h.write_u64(self.seed);
+        h.write_u64(self.ops.len() as u64);
+        for op in &self.ops {
+            match op {
+                Op::Noise { kind, scale, octaves, gain, seed } => {
+                    h.write_u8(1); h.write_u8(*kind as u8); h.write_u32(*scale); h.write_u32(*octaves); h.write_f32(*gain + 0.0); h.write_u64(*seed);
+                }
+                Op::Bricks { rows, cols, mortar, bevel, offset, jitter, seed } => {
+                    h.write_u8(2); h.write_u32(*rows); h.write_u32(*cols);
+                    for v in [*mortar, *bevel, *offset, *jitter] { h.write_f32(v + 0.0); }
+                    h.write_u64(*seed);
+                }
+                Op::Gradient { axis } => { h.write_u8(3); h.write_u8(*axis); }
+                Op::Constant(inp) => { h.write_u8(4); hash_in(&mut h, inp); }
+                Op::Blend { a, b, mode, amount, mask } => {
+                    h.write_u8(5); hash_in(&mut h, a); hash_in(&mut h, b); h.write_u8(*mode as u8); h.write_f32(*amount + 0.0); hash_opt_in(&mut h, mask);
+                }
+                Op::Curve { input, points } => {
+                    h.write_u8(6); hash_in(&mut h, input); h.write_u64(points.len() as u64);
+                    for p in points { h.write_f32(p[0] + 0.0); h.write_f32(p[1] + 0.0); }
+                }
+                Op::Levels { input, in_range, out_range } => {
+                    h.write_u8(7); hash_in(&mut h, input);
+                    for v in [in_range[0], in_range[1], out_range[0], out_range[1]] { h.write_f32(v + 0.0); }
+                }
+                Op::Invert(inp) => { h.write_u8(8); hash_in(&mut h, inp); }
+                Op::Warp { input, by, amount } => { h.write_u8(9); hash_in(&mut h, input); hash_in(&mut h, by); h.write_f32(*amount + 0.0); }
+                Op::Blur { input, radius } => { h.write_u8(10); hash_in(&mut h, input); h.write_u32(*radius); }
+                Op::Normal { input, strength } => { h.write_u8(11); hash_in(&mut h, input); h.write_f32(*strength + 0.0); }
+                Op::Ao { input, radius, strength } => { h.write_u8(12); hash_in(&mut h, input); h.write_u32(*radius); h.write_f32(*strength + 0.0); }
+                Op::Curvature { input, strength } => { h.write_u8(13); hash_in(&mut h, input); h.write_f32(*strength + 0.0); }
+                Op::GradientMap { input, stops } => {
+                    h.write_u8(14); hash_in(&mut h, input); h.write_u64(stops.len() as u64);
+                    for (t, c) in stops { h.write_f32(*t + 0.0); for v in c { h.write_f32(*v + 0.0); } }
+                }
+            }
+        }
+        hash_in(&mut h, &self.outputs.base_color);
+        hash_opt_in(&mut h, &self.outputs.normal);
+        hash_opt_in(&mut h, &self.outputs.height);
+        h.write_f32(self.outputs.normal_strength + 0.0);
+        hash_in(&mut h, &self.outputs.roughness);
+        hash_in(&mut h, &self.outputs.metallic);
+        hash_opt_in(&mut h, &self.outputs.ao);
+        match self.outputs.ao_from_height {
+            Some((r, s)) => { h.write_u8(1); h.write_u32(r); h.write_f32(s + 0.0); }
+            None => h.write_u8(0),
+        }
+        hash_opt_in(&mut h, &self.outputs.emissive);
+        hash_opt_in(&mut h, &self.outputs.opacity);
+        h.write_f32(self.outputs.alpha_cutoff + 0.0);
+        h.finish()
+    }
+}
+
 /// A baked texture set: RGBA8 images, `size × size`, rows top to bottom.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextureSet {
@@ -939,8 +1009,9 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// One fibre of a card.
+/// One fibre inside a 3-column strand-card atlas (`col ∈ 0..=2` in local column `u ∈ [0, 1]`).
 struct Fibre {
+    col: u8,
     root_u: f32,
     half_w: f32,
     len: f32,
@@ -952,74 +1023,101 @@ struct Fibre {
     depth: f32,
 }
 
-/// A fibre's centre `u` at height `v`.
+/// A fibre's centre `u` (in local column space `[0, 1]`) at height `v`.
 fn fibre_center(f: &Fibre, s: &CardShape, v: f32) -> f32 {
-    let fan = f.root_u + (f.root_u - 0.5) * s.spread * v * v + f.drift * v;
+    let spread = if f.col == 2 { s.spread * 1.25 } else { s.spread };
+    let clump = if f.col == 2 { s.clump * 0.35 } else { s.clump };
+    let fan = f.root_u + (f.root_u - 0.5) * spread * v * v + f.drift * v;
     let target = 0.5 + (f.root_u - 0.5) * 0.3;
-    let c = fan + (target - fan) * s.clump * smoothstep(0.0, 1.0, v);
+    let c = fan + (target - fan) * clump * smoothstep(0.0, 1.0, v);
     let wave = f.wave_amp * crate::dmath::sin(std::f32::consts::TAU * s.wave_cycles * v + f.phase) * (v * 4.0).min(1.0);
     c + wave
 }
 
-/// Bakes the strand-card texture set for `kind`: alpha coverage of tapered fibres in the base
-/// colour's alpha (tested at [`CARD_ALPHA_CUTOFF`]), an sRGB albedo running from `base_color` at
-/// the root (darkened 0.68×) to `tip_color` at the tip (1.12×) with ±12% melanin per fibre, a
-/// tangent-space normal map (cylindrical across each fibre plus fine longitudinal grooves; x along
-/// +u, y towards the root, the frame `hair_frag.spesh` builds from the mesh tangent) and glTF ORM
-/// (R = inter-fibre and root occlusion, G = roughness 0.28..0.46 per fibre, B = metallic 0).
-/// `size` is clamped to a power of two in [`CARD_MIN_SIZE`]..=[`CARD_MAX_SIZE`]. Deterministic:
-/// integer PCG hashes, IEEE basic operations, `sqrt` and `dmath::sin`.
+/// Bakes the 3-column clump/wispy strand-card atlas texture set for `kind`:
+/// - **Column 0 (`u ∈ [0, 1/3]`):** dense foundation clump (packed overlapping strands, deep root fill).
+/// - **Column 1 (`u ∈ [1/3, 2/3]`):** mid layered clump with strong dark inter-strand valleys
+///   (`ao = 0.55..1.0`) and crisp macro-clump + cylindrical fibre normal relief (`nx >= 0.38`).
+/// - **Column 2 (`u ∈ [2/3, 1]`):** sparse 5–8 filament wispy flyaway strip with natural multi-point tips.
+///
+/// Alpha coverage is tested at [`CARD_ALPHA_CUTOFF`]; albedo runs from `base_color` at the root
+/// to `tip_color` at the tip with per-fibre melanin contrast; normal map carries cylindrical
+/// cross-strand normals; glTF ORM encodes R = inter-fibre & root AO, G = roughness `0.28..0.46`,
+/// B = metallic `0`. Strictly deterministic (`pcg`, `sqrt`, `dmath::sin`).
 pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, size: u32, seed: u64) -> TextureSet {
     let size_u = size.clamp(CARD_MIN_SIZE, CARD_MAX_SIZE).next_power_of_two().min(CARD_MAX_SIZE);
     let n = size_u as usize;
     let shape = kind.shape();
     let seed = seed ^ (kind as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let count = (shape.strands as i32 + 4 + (pcg(seed as u32 ^ 0xC0FF_EE11) % 7) as i32 - 3).clamp(24, 38) as u32;
-    let fibres: Vec<Fibre> = (0..count)
-        .map(|i| {
-            let r = |k: u32| card_rand(seed, i, k);
-            // Group fibres into 5 natural micro-wisps with crisp inter-clump air slits so
-            // individual hair strands separate clearly instead of reading as one solid ribbon.
-            let raw_slot = (i as f32 + 0.5 + (r(0) - 0.5) * 0.46) / count as f32;
-            let clump_phase = raw_slot * 5.0 * std::f32::consts::TAU;
-            let slot = (raw_slot + 0.024 * crate::dmath::sin(clump_phase)).clamp(0.02, 0.98);
-            let dist_from_center = (slot - 0.5).abs() * 2.0; // 0 at centre, 1 at edge
-            let len_cap = (0.98 - 0.32 * dist_from_center * dist_from_center).max(shape.min_len + 0.04);
-            let len_floor = (shape.min_len - 0.14).max(0.44);
-            let len_t = 0.14 + 0.86 * r(2);
-            let len = if i % 3 == 0 {
+    let col0_n = ((shape.strands as i32 / 2) + (pcg(seed as u32 ^ 0xC0FF_EE11) % 3) as i32).clamp(13, 18) as u32;
+    let col1_n = ((shape.strands as i32 * 2 / 5) + (pcg(seed as u32 ^ 0xA11C_E017) % 3) as i32).clamp(10, 14) as u32;
+    let col2_n = 6 + (pcg(seed as u32 ^ 0xF1EA_0007) % 3); // 6..=8 sparse wispy filaments
+    let total_count = col0_n + col1_n + col2_n;
+    let mut fibres: Vec<Fibre> = Vec::with_capacity(total_count as usize);
+    let mut sid = 0u32;
+    for (col, c_n) in [(0u8, col0_n), (1u8, col1_n), (2u8, col2_n)] {
+        for i in 0..c_n {
+            let r = |k: u32| card_rand(seed, sid, k);
+            let raw_slot = (i as f32 + 0.5 + (r(0) - 0.5) * if col == 2 { 0.58 } else { 0.44 }) / c_n as f32;
+            let clump_freq = match col {
+                0 => 2.0,
+                1 => 3.0,
+                _ => 4.0,
+            };
+            let clump_pull = match col {
+                0 => 0.018,
+                1 => 0.048,
+                _ => 0.022,
+            };
+            let slot = (raw_slot + clump_pull * crate::dmath::sin(raw_slot * clump_freq * std::f32::consts::TAU)).clamp(0.04, 0.96);
+            let dist_from_center = (slot - 0.5).abs() * 2.0;
+            let len_cap = (0.98 - (if col == 2 { 0.24 } else { 0.30 }) * dist_from_center * dist_from_center).max(shape.min_len + 0.04);
+            let len_floor = match col {
+                0 => (shape.min_len - 0.06).max(0.56),
+                1 => (shape.min_len - 0.16).max(0.46),
+                _ => (shape.min_len - 0.24).max(0.38),
+            };
+            let len_t = 0.12 + 0.88 * r(2);
+            let len = if col == 2 {
+                // Distinct staggered multi-point wispy flyaway tips.
+                len_floor + (len_cap - len_floor) * (0.15 + 0.85 * r(2))
+            } else if i % 3 == 0 {
                 len_floor + (len_cap - len_floor) * (0.20 + 0.65 * len_t)
             } else {
                 shape.min_len + (len_cap - shape.min_len) * len_t
             };
-            Fibre {
-                root_u: 0.06 + 0.88 * slot,
-                half_w: 0.46 / count as f32 * (0.86 + 0.52 * r(1)),
+            let base_hw = match col {
+                0 => 0.56 / c_n as f32 * (0.92 + 0.42 * r(1)),
+                1 => 0.46 / c_n as f32 * (0.82 + 0.48 * r(1)),
+                _ => 0.28 / c_n as f32 * (0.78 + 0.52 * r(1)),
+            };
+            fibres.push(Fibre {
+                col,
+                root_u: 0.07 + 0.86 * slot,
+                half_w: base_hw,
                 len,
                 phase: std::f32::consts::TAU * r(3),
-                wave_amp: shape.wave_amp * (0.65 + 0.70 * r(4)),
-                drift: (r(5) - 0.5) * 0.030,
-                melanin: 0.74 + 0.50 * r(6),
+                wave_amp: shape.wave_amp * (if col == 2 { 1.45 } else { 1.0 }) * (0.65 + 0.70 * r(4)),
+                drift: (r(5) - 0.5) * if col == 2 { 0.065 } else { 0.036 },
+                melanin: if col == 1 { 0.68 + 0.58 * r(6) } else { 0.74 + 0.50 * r(6) },
                 rough: 0.28 + 0.18 * r(7),
                 depth: r(8),
-            }
-        })
-        .collect();
+            });
+            sid += 1;
+        }
+    }
     let px = 1.0 / n as f32;
+    let col_px = 3.0 * px;
     let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     let mut base = Vec::with_capacity(n * n * 4);
     let mut normal = Vec::with_capacity(n * n * 4);
     let mut mr = Vec::with_capacity(n * n * 4);
-    // Per row: each fibre's centre, half-width across `u` and slope (du/dv), or none past its tip.
+    // Per row: each fibre's local-column centre, half-width across local `u`, slope, and tip fade.
     let mut row: Vec<Option<(f32, f32, f32, f32)>> = Vec::with_capacity(fibres.len());
     for y in 0..n {
         let v = (y as f32 + 0.5) * px;
-        // Subtle inward convergence along the tip third keeps tapered wisps natural while
-        // preserving distinct separated micro-strands along the lock body and edges.
-        let converge = 0.22 * smoothstep(0.45, 0.98, v);
-        // Slightly fuller root fibres (`v < 0.30`) interlock naturally at the root without needing
-        // a translucent inter-fibre background wash (so empty inter-fibre texels stay `alpha = 0`).
-        let root_flare = 1.0 + 0.45 * (1.0 - smoothstep(0.0, 0.30, v));
+        let root_flare_dense = 1.0 + 0.55 * (1.0 - smoothstep(0.0, 0.32, v));
+        let root_flare_wisp = 1.0 + 0.85 * (1.0 - smoothstep(0.0, 0.22, v));
         row.clear();
         for f in &fibres {
             let tl = v / f.len;
@@ -1027,37 +1125,45 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
                 row.push(None);
                 continue;
             }
+            let converge = (if f.col == 2 { 0.12 } else { 0.24 }) * smoothstep(0.45, 0.98, v);
             let c_raw = fibre_center(f, &shape, v);
             let c = c_raw + (0.5 - c_raw) * converge;
             let c_p = fibre_center(f, &shape, v + px);
             let c_m = fibre_center(f, &shape, v - px);
             let slope = ((c_p + (0.5 - c_p) * converge) - (c_m + (0.5 - c_m) * converge)) / (2.0 * px);
             let taper = (1.0 - tl * 0.92).max(0.0).sqrt() * (1.0 - 0.24 * tl);
-            let across = f.half_w * root_flare * taper.max(0.18) * (1.0 + slope * slope).sqrt();
+            let flare = if f.col == 2 { root_flare_wisp } else { root_flare_dense };
+            let across = f.half_w * flare * taper.max(0.18) * (1.0 + (slope / 3.0) * (slope / 3.0)).sqrt();
             let fade = 1.0 - 0.82 * smoothstep(0.56, 1.0, tl);
             row.push(Some((c, across, slope, fade)));
         }
-        let grad = (1.0 - shape.root_dark) + (shape.root_dark + 0.14) * smoothstep(0.0, 1.0, v);
+        let grad = (1.0 - shape.root_dark) + (shape.root_dark + 0.16) * smoothstep(0.0, 1.0, v);
         let mix = smoothstep(0.15, 1.0, v);
         let tint = [0, 1, 2].map(|k| base_color[k] + (tip_color[k] - base_color[k]) * mix);
-        // Root-matched dark RGB used on empty inter-fibre texels (`best == None`) so bilinear
-        // texture filtering and mipmaps NEVER bleed a pale grey-tan wash into hairline edges.
-        let root_dark_rgb = [0, 1, 2].map(|k| base_color[k] * (1.0 - shape.root_dark) * 0.96);
-        let root_fill = 0.62 * (1.0 - smoothstep(0.08, (shape.fill_end * 0.46).max(0.24), v));
-        let core_half_w = 0.37 * (1.0 - 0.70 * smoothstep(0.08, 0.34, v));
-        let root_ao = 1.0 - shape.root_occl * (1.0 - smoothstep(0.0, 0.34, v));
+        let root_dark_rgb = [0, 1, 2].map(|k| base_color[k] * (1.0 - shape.root_dark) * 0.92);
+        let root_ao = 1.0 - (shape.root_occl + 0.16).min(0.42) * (1.0 - smoothstep(0.0, 0.38, v));
         let tip_cut = if y + 1 == n { 0.0 } else { 1.0 - smoothstep(0.88, 0.985, v) };
         for x in 0..n {
             let u = (x as f32 + 0.5) * px;
+            let col_f = u * 3.0;
+            let col = (col_f as usize).min(2) as u8;
+            let lu = (col_f - f32::from(col)).clamp(0.0, 1.0);
             let mut clear = 1.0f32;
-            let mut best: Option<(f32, usize, f32, f32)> = None; // (score, fibre, signed d, slope)
+            let mut best: Option<(f32, usize, f32, f32)> = None;
+            let mut overlap_cnt = 0u32;
             for (i, fr) in row.iter().enumerate() {
-                let Some((c, across, slope, fade)) = *fr else { continue };
-                let du = u - c;
-                if du.abs() > across + px {
+                if fibres[i].col != col {
                     continue;
                 }
-                let cov = ((across - du.abs()) / px + 0.5).clamp(0.0, 1.0) * fade;
+                let Some((c, across, slope, fade)) = *fr else { continue };
+                let du = lu - c;
+                if du.abs() > across + col_px {
+                    continue;
+                }
+                let cov = ((across - du.abs()) / col_px + 0.5).clamp(0.0, 1.0) * fade;
+                if cov > 0.15 {
+                    overlap_cnt += 1;
+                }
                 clear *= 1.0 - cov;
                 let d = (du / across).clamp(-1.0, 1.0);
                 let score = fibres[i].depth + 0.35 * (1.0 - d * d);
@@ -1065,25 +1171,53 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
                     best = Some((score, i, d, slope));
                 }
             }
-            let margin = smoothstep(0.0, 0.06, u) * smoothstep(0.0, 0.06, 1.0 - u);
-            let core_u = 1.0 - smoothstep(core_half_w - 0.06, core_half_w + 0.02, (u - 0.5).abs());
+            // Crisp column margins (zero cross-column bleed + clean x=0 / x=n-1 cut).
+            let edge_cut = if x == 0 || x + 1 == n { 0.0 } else { 1.0 };
+            let margin = smoothstep(0.015, 0.075, lu) * smoothstep(0.015, 0.075, 1.0 - lu) * edge_cut;
+            let (root_fill, core_hw) = match col {
+                0 => (0.94 * (1.0 - smoothstep(0.14, (shape.fill_end * 0.58).max(0.32), v)), 0.44 * (1.0 - 0.58 * smoothstep(0.10, 0.40, v))),
+                1 => (0.86 * (1.0 - smoothstep(0.10, (shape.fill_end * 0.42).max(0.26), v)), 0.42 * (1.0 - 0.68 * smoothstep(0.08, 0.34, v))),
+                _ => (0.525 * (1.0 - smoothstep(0.10, 0.28, v)), 0.44 * (1.0 - 0.80 * smoothstep(0.08, 0.28, v))),
+            };
+            let core_u = 1.0 - smoothstep(core_hw - 0.06, core_hw + 0.02, (lu - 0.5).abs());
             let core_alpha = root_fill * core_u;
+            // Macro clump arch normal across local column (`nx = 0.38` on mid layered clump) + deep valley AO.
+            let clump_d = ((lu - 0.5) * 2.0).clamp(-1.0, 1.0);
             let (rgb, alpha, nrm, ao, rough) = match best {
                 Some((_, i, d, slope)) => {
                     let f = &fibres[i];
                     let dome = (1.0 - d * d).max(0.0).sqrt();
-                    let k = grad * f.melanin * (0.80 + 0.20 * dome);
-                    // Crisp cylinder across each individual fibre so highlights separate per strand.
-                    let nx = 0.90 * d + 0.07 * crate::dmath::sin(std::f32::consts::PI * 3.0 * d + f.phase);
-                    let l = (1.0 + slope * slope).sqrt();
-                    let (x_, y_) = (nx / l, nx * slope / l);
-                    let z_ = (1.0 - x_ * x_ - y_ * y_).max(0.0).sqrt();
-                    let a = (1.0 - clear).max(core_alpha) * margin * tip_cut;
-                    ([tint[0] * k, tint[1] * k, tint[2] * k], a, [x_, y_, z_], root_ao * (0.76 + 0.24 * dome), f.rough)
+                    let valley_ao = match col {
+                        0 => 0.68 + 0.32 * dome,
+                        1 => (0.55 + 0.45 * dome) * if overlap_cnt >= 2 { 0.94 } else { 1.0 },
+                        _ => 0.62 + 0.38 * dome,
+                    };
+                    let k = grad * f.melanin * (0.76 + 0.24 * dome) * (0.82 + 0.18 * valley_ao);
+                    let nx_fibre = 0.78 * d + 0.08 * crate::dmath::sin(std::f32::consts::PI * 3.0 * d + f.phase);
+                    let nx_clump = match col {
+                        0 => 0.24 * clump_d,
+                        1 => 0.38 * clump_d,
+                        _ => 0.16 * clump_d,
+                    };
+                    let nx = (nx_fibre + nx_clump).clamp(-0.92, 0.92);
+                    let s_eff = slope / 3.0;
+                    let l = (1.0 + s_eff * s_eff).sqrt();
+                    let (x_, y_) = (nx / l, (nx * s_eff / l).clamp(-0.6, 0.6));
+                    let z_ = (1.0 - x_ * x_ - y_ * y_).max(0.04).sqrt();
+                    // Fine vellus / wispy column (`col == 2`) caps peak single-face optical
+                    // coverage at `0.525` (> Vulkan Pass-1 `core_cut = 0.48`, and double-sided
+                    // shell opacity `1 - (1 - 0.525)^2 = 0.774 < 0.80` while `>= 0.50` vis50).
+                    let col_cap = if col == 2 { 0.525 } else { 1.0 };
+                    let a = (1.0 - clear).max(core_alpha).min(col_cap) * margin * tip_cut;
+                    ([tint[0] * k, tint[1] * k, tint[2] * k], a, [x_, y_, z_], (root_ao * valley_ao).clamp(0.45, 1.0), f.rough)
                 }
-                // Empty inter-fibre texels strictly carry `alpha = 0.0` + root-matched dark RGB
-                // (zero pale grey-tan skirt bleeding into filtered mipmaps or hairline alpha edges).
-                None => (root_dark_rgb, 0.0, [0.0, 0.0, 1.0], root_ao * 0.72, 0.45),
+                None => {
+                    let a = core_alpha * margin * tip_cut;
+                    let valley_ao = (root_ao * 0.55).clamp(0.40, 0.90);
+                    let nx = (0.38 * clump_d).clamp(-0.85, 0.85);
+                    let z_ = (1.0 - nx * nx).max(0.04).sqrt();
+                    (root_dark_rgb, a, [nx, 0.0, z_], valley_ao, 0.44)
+                }
             };
             base.extend_from_slice(&[to8(rgb[0]), to8(rgb[1]), to8(rgb[2]), to8(alpha)]);
             normal.extend_from_slice(&[to8(nrm[0] * 0.5 + 0.5), to8(nrm[1] * 0.5 + 0.5), to8(nrm[2] * 0.5 + 0.5), 255]);
@@ -1106,7 +1240,7 @@ pub fn pilus_card_texture(kind: CardKind, base_color: Rgba, tip_color: Rgba, siz
         emissive: None,
         alpha_cutoff: CARD_ALPHA_CUTOFF,
         hash: h.finish(),
-        work: n as u64 * n as u64 * count as u64,
+        work: n as u64 * n as u64 * total_count as u64,
     }
 }
 

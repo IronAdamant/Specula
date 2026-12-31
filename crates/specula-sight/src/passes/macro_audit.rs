@@ -450,7 +450,7 @@ fn count_crown_peaks(prof: &[f32]) -> u32 {
     let (n, (lo, hi)) = (prof.len(), prof.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v))));
     if n < 3 || hi < 115.0 { return 0; }
     let (peak_floor, min_prom, mut peaks, mut i) = ((hi * 0.32).max(65.0), ((hi - lo) * 0.06).max(6.0), Vec::new(), 0usize);
-    while i < n { let mut j = i; while j + 1 < n && (prof[j + 1] - prof[i]).abs() <= 0.5 { j += 1; } if (i == 0 || prof[i - 1] < prof[i] - 0.5) && (j + 1 == n || prof[j + 1] < prof[i] - 0.5) && prof[i] >= peak_floor { peaks.push(((i + j) / 2, prof[i])); } i = j + 1; }
+    while i < n { let mut j = i; while j + 1 < n && (prof[j + 1] - prof[i]).abs() <= 1e-4 { j += 1; } if (i == 0 || prof[i - 1] < prof[i]) && (j + 1 == n || prof[j + 1] < prof[i]) && prof[i] >= peak_floor { peaks.push(((i + j) / 2, prof[i])); } i = j + 1; }
     while peaks.len() > 1 {
         let mut merge: Option<(usize, f32)> = None;
         for k in 0..peaks.len() - 1 { let depth = peaks[k].1.min(peaks[k + 1].1) - prof[peaks[k].0..=peaks[k + 1].0].iter().copied().fold(f32::INFINITY, f32::min); if depth < min_prom && merge.is_none_or(|(_, d)| depth < d) { merge = Some((k, depth)); } }

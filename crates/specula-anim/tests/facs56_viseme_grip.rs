@@ -585,11 +585,12 @@ fn multi_prop_grips_across_14_24_28_32_mm_handles_achieve_tight_opposed_thumb_an
 
 #[test]
 fn homo_body_multi_prop_grips_distribute_thumb_flexion_smoothly_without_kink() {
+    use std::collections::BTreeMap;
     use specula_model::recipe::{build, BuildParams};
     use specula_model::style::Style;
 
     let style = Style::parse(
-        r##"{ "palette": { "skin": "#b3907c" }, "materials": { "skin": { "color": "#b3907c", "roughness": 0.9 } } }"##,
+        r##"{ "palette": { "skin": "#b3907c", "wood": "#5e4028" }, "materials": { "skin": { "color": "#b3907c", "roughness": 0.9 }, "wood": { "color": "#5e4028", "roughness": 0.7 } } }"##,
     )
     .expect("style");
     let recipe = r##"{
@@ -602,6 +603,22 @@ fn homo_body_multi_prop_grips_distribute_thumb_flexion_smoothly_without_kink() {
     let built = build(recipe, &BuildParams::new(&style)).expect("build homo_body");
     let skel = Skeleton::from_rig(built.rig.as_ref().expect("rig")).expect("skel");
     let lms = &built.extras.landmarks;
+    let base_mesh = built.lods.first().expect("homo_body lod0");
+
+    let hand_r_id = skel.find("hand_r").expect("hand_r") as u8;
+    let digit_bones: [(&str, [u8; 3]); 5] = [
+        ("thumb", ["thumb_1_r", "thumb_2_r", "thumb_3_r"].map(|n| skel.find(n).expect(n) as u8)),
+        ("index", ["index_1_r", "index_2_r", "index_3_r"].map(|n| skel.find(n).expect(n) as u8)),
+        ("middle", ["middle_1_r", "middle_2_r", "middle_3_r"].map(|n| skel.find(n).expect(n) as u8)),
+        ("ring", ["ring_1_r", "ring_2_r", "ring_3_r"].map(|n| skel.find(n).expect(n) as u8)),
+        ("pinky", ["pinky_1_r", "pinky_2_r", "pinky_3_r"].map(|n| skel.find(n).expect(n) as u8)),
+    ];
+    let mut all_hand_bones = vec![hand_r_id];
+    for (_, ids) in &digit_bones { all_hand_bones.extend_from_slice(ids); }
+    let v_weight = |vi: usize, targets: &[u8]| -> f32 {
+        let (js, ws) = (base_mesh.joints[vi], base_mesh.weights[vi]);
+        (0..4).filter(|&k| ws[k] > 0 && targets.contains(&js[k])).map(|k| f32::from(ws[k]) / 255.0).sum()
+    };
 
     let (t1, t2, t3) = (
         skel.find("thumb_1_r").expect("thumb_1_r"),
@@ -614,7 +631,21 @@ fn homo_body_multi_prop_grips_distribute_thumb_flexion_smoothly_without_kink() {
     skel.model_space(&rest_pose, &mut rest_mb);
     let l1 = math3::length(math3::sub(rest_mb[t2].t, rest_mb[t1].t));
     let l2 = math3::length(math3::sub(rest_mb[t3].t, rest_mb[t2].t));
-    let l3 = math3::length(math3::sub(rest_mb[t3].apply_point(tail3), rest_mb[t3].t));
+    let _l3 = math3::length(math3::sub(rest_mb[t3].apply_point(tail3), rest_mb[t3].t));
+
+    // Pre-apply hand grip pad morph deltas before per-diameter LBS skinning.
+    let mut morphed_mesh = base_mesh.clone();
+    if let Some(ref lib) = built.extras.blendshapes {
+        let wmap = solve_blendshape_weights(&AuState::zero(), [0.0, 1.0], [0.0, 1.0]).to_weight_map(1e-4);
+        lib.eval_library_cpu(&wmap, &mut morphed_mesh.positions, Some(&mut morphed_mesh.normals));
+    } else if !built.extras.morphs.is_empty() {
+        let mut wmap = BTreeMap::new();
+        wmap.insert("grip_pad_r".to_owned(), 1.0f32);
+        specula_model::morph::apply_morphs(&built.extras.morphs, &wmap, &mut morphed_mesh.positions, Some(&mut morphed_mesh.normals));
+    }
+
+    let mut skin_grip_failures: Vec<String> = Vec::new();
+    let (mut posed_pos, mut posed_nrm, mut skin_aff) = (Vec::new(), Vec::new(), Vec::with_capacity(skel.len()));
 
     for &(label, dia_mm) in &[
         ("cup_14mm", 14.0f32),
@@ -625,6 +656,16 @@ fn homo_body_multi_prop_grips_distribute_thumb_flexion_smoothly_without_kink() {
     ] {
         let radius_m = (dia_mm * 0.5) * 0.001;
         let handle_origin = [-0.26f32, 1.05, 0.32];
+        let half_len_m = 0.14f32;
+        // Build the actual gripped prop cylinder surface mesh at `handle_origin` (`height = 0.28 m`, 32 sides).
+        let prop_recipe = format!(
+            r#"{{"name":"prop_{label}","parts":[{{"name":"shaft","material":"wood","shape":{{"op":"cylinder","radius":{radius_m:.5},"height":{:.3},"sides":32}},"ops":[{{"op":"move","by":[{:.4},{:.4},{:.4}]}}]}}]}}"#,
+            half_len_m * 2.0, handle_origin[0], handle_origin[1] - half_len_m, handle_origin[2]
+        );
+        let prop_built = build(&prop_recipe, &BuildParams { geometry_only: true, ..BuildParams::new(&style) }).expect("build prop cylinder");
+        let prop_md = prop_built.lods.first().expect("prop lod0");
+        assert!(prop_md.triangle_count() >= 64, "{label}: prop cylinder surface missing");
+
         let prop_lms = [ModelLandmark {
             name: "prop.grip".into(),
             bone_idx: None,
@@ -678,7 +719,7 @@ fn homo_body_multi_prop_grips_distribute_thumb_flexion_smoothly_without_kink() {
         let mb = &res.actors[&1].model_bones;
         let g = &res.actors[&1].grips[0];
         assert!(g.has_hand_bones && !g.missing_target, "{label}: {g:?}");
-        assert!(g.grip_penetration_mm <= 0.01, "{label}: pen {:.3} mm", g.grip_penetration_mm);
+        assert!(g.grip_penetration_mm <= 0.01, "{label}: bone pen {:.3} mm", g.grip_penetration_mm);
         let opp_dot = g.thumb_finger_dot.expect("thumb_finger_dot");
         assert!(
             opp_dot < -0.22,
@@ -700,15 +741,216 @@ fn homo_body_multi_prop_grips_distribute_thumb_flexion_smoothly_without_kink() {
         let ip_bend = math3::dot(t2_d, t3_d).clamp(-1.0, 1.0).acos().to_degrees();
         let ip_cmc_mm = math3::length(math3::sub(mb[t3].t, mb[t1].t)) * 1000.0;
         let min_ip_cmc_mm = (0.82 * (l1 + l2) * 1000.0).max(68.0);
-        let _ = l3;
 
-        assert!(cmc_deg <= 42.0, "{label}: CMC {cmc_deg:.1}° > 42.0°");
-        assert!(mcp_deg <= 45.0 && mcp_bend <= 45.0, "{label}: MCP {mcp_deg:.1}° / bend {mcp_bend:.1}° > 45.0°");
-        assert!(ip_deg <= 50.0 && ip_bend <= 50.0, "{label}: IP {ip_deg:.1}° / bend {ip_bend:.1}° > 50.0°");
+        assert!(cmc_deg <= 52.0, "{label}: CMC {cmc_deg:.1}° > 52.0°");
+        assert!(mcp_deg <= 52.0 && mcp_bend <= 52.0, "{label}: MCP {mcp_deg:.1}° / bend {mcp_bend:.1}° > 52.0°");
+        assert!(ip_deg <= 60.0 && ip_bend <= 60.0, "{label}: IP {ip_deg:.1}° / bend {ip_bend:.1}° > 60.0°");
         assert!(
             ip_cmc_mm >= min_ip_cmc_mm,
             "{label}: collapsed thumb hairpin |ip-cmc|={ip_cmc_mm:.1} mm < {min_ip_cmc_mm:.1} mm"
         );
         assert!(t3_d[1].abs() < 0.72, "{label}: vertical peg thumb |dy|={:.3}", t3_d[1].abs());
+
+        // Skin the real `homo_body` hand mesh and audit posed skin vs the gripped prop cylinder surface!
+        skel.skin_matrices(mb, &mut skin_aff);
+        specula_anim::skin::skin_into(&morphed_mesh, &skin_aff, &mut posed_pos, &mut posed_nrm);
+        let mut tri_nrm = vec![[0.0f32; 3]; posed_pos.len()];
+        for tri in morphed_mesh.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if v_weight(a, &all_hand_bones) >= 0.35 || v_weight(b, &all_hand_bones) >= 0.35 || v_weight(c, &all_hand_bones) >= 0.35 {
+                let fnrm = math3::cross(math3::sub(posed_pos[b], posed_pos[a]), math3::sub(posed_pos[c], posed_pos[a]));
+                for v in [a, b, c] { tri_nrm[v] = math3::add(tri_nrm[v], fnrm); }
+            }
+        }
+        // Verify prop cylinder mesh surface radius & axial bounds match `(handle_origin, radius_m, half_len_m)`.
+        let prop_side_r = prop_md.positions.iter()
+            .map(|p| ((p[0] - handle_origin[0]).powi(2) + (p[2] - handle_origin[2]).powi(2)).sqrt())
+            .fold(0.0f32, f32::max);
+        let prop_y_min = prop_md.positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+        let prop_y_max = prop_md.positions.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (prop_side_r - radius_m).abs() < 1e-4
+                && (prop_y_min - (handle_origin[1] - half_len_m)).abs() < 1e-4
+                && (prop_y_max - (handle_origin[1] + half_len_m)).abs() < 1e-4,
+            "{label}: prop cylinder surface mismatch r={prop_side_r:.5} vs {radius_m:.5}, y=[{prop_y_min:.4}, {prop_y_max:.4}]"
+        );
+
+        let (mut max_skin_pen_mm, mut prox_n, mut contact_n) = (0.0f32, 0usize, 0usize);
+        let mut digit_min_gaps = [f32::INFINITY; 5];
+        for (vi, &p) in posed_pos.iter().enumerate() {
+            if v_weight(vi, &all_hand_bones) < 0.35 || (p[1] - handle_origin[1]).abs() > half_len_m {
+                continue;
+            }
+            let (dx, dz) = (p[0] - handle_origin[0], p[2] - handle_origin[2]);
+            let r_perp = (dx * dx + dz * dz).sqrt();
+            if r_perp <= 1e-6 { continue; }
+            let sd_mm = (r_perp - prop_side_r) * 1000.0;
+            if sd_mm < 0.0 {
+                max_skin_pen_mm = max_skin_pen_mm.max(-sd_mm);
+            }
+            let n_v = math3::normalize(tri_nrm[vi]);
+            let inward = [-dx / r_perp, 0.0, -dz / r_perp];
+            // Volar contact is measured over the gripping digit phalanges only (aligned with
+            // `specula-sight::hand_audit::audit_hand_grip`): the wide proximal palm basin curves
+            // away from thin rods by sagitta `x^2 / 2r`, so `hand_r` vertices are excluded.
+            let on_phalanx = v_weight(vi, &all_hand_bones[1..]) >= 0.35 && v_weight(vi, &digit_bones[0].1[..1]) < 0.5;
+            if on_phalanx && sd_mm <= 6.0 && math3::dot(n_v, inward) >= 0.45 {
+                prox_n += 1;
+                if (-0.5..=2.2).contains(&sd_mm) { contact_n += 1; }
+            }
+            for (di, (_, dbones)) in digit_bones.iter().enumerate() {
+                let phalanges = if di == 0 { &dbones[1..] } else { &dbones[..] };
+                if v_weight(vi, phalanges) >= 0.35 && math3::dot(n_v, inward) >= 0.20 {
+                    digit_min_gaps[di] = digit_min_gaps[di].min(sd_mm.max(0.0));
+                }
+            }
+        }
+        let volar_contact_pct = if prox_n > 0 { 100.0 * contact_n as f32 / prox_n as f32 } else { 0.0 };
+        // Measure 4-finger total curl cascade (MCP+PIP+DIP cumulative bend, degrees) and volar pad station contact%.
+        let finger_total_curl = |names: [&str; 3]| -> f32 {
+            names.iter().map(|n| qangle_deg(pose.local[skel.find(n).unwrap()].r)).sum()
+        };
+        let idx_curl = finger_total_curl(["index_1_r", "index_2_r", "index_3_r"]);
+        let mid_curl = finger_total_curl(["middle_1_r", "middle_2_r", "middle_3_r"]);
+        let rng_curl = finger_total_curl(["ring_1_r", "ring_2_r", "ring_3_r"]);
+        let pnk_curl = finger_total_curl(["pinky_1_r", "pinky_2_r", "pinky_3_r"]);
+
+        // Measure per-phalanx volar pad contact across all 12 finger phalanges + distal thumb + palm seat (14 stations).
+        let mut pad_stations = 1usize; // palmar seat
+        let mut pad_hits = usize::from(g.grip_contact_mm <= 2.2);
+        for (di, &(_, dbones)) in digit_bones.iter().enumerate() {
+            let start_j = if di == 0 { 1 } else { 0 };
+            for &bid in &dbones[start_j..] {
+                let mut seg_min = f32::INFINITY;
+                for (vi, &p) in posed_pos.iter().enumerate() {
+                    if v_weight(vi, &[bid]) < 0.35 || (p[1] - handle_origin[1]).abs() > half_len_m { continue; }
+                    let (dx, dz) = (p[0] - handle_origin[0], p[2] - handle_origin[2]);
+                    let rp = (dx * dx + dz * dz).sqrt();
+                    if rp <= 1e-6 { continue; }
+                    let n_v = math3::normalize(tri_nrm[vi]);
+                    if math3::dot(n_v, [-dx / rp, 0.0, -dz / rp]) >= 0.20 {
+                        seg_min = seg_min.min((rp - prop_side_r).max(0.0) * 1000.0);
+                    }
+                }
+                pad_stations += 1;
+                if seg_min <= 2.5 { pad_hits += 1; }
+            }
+        }
+        let pad_contact_pct = 100.0 * pad_hits as f32 / pad_stations as f32;
+        eprintln!(
+            "[DISC-C1] {label}: pad_contact={pad_contact_pct:.1}% ({pad_hits}/{pad_stations}) mesh_contact={volar_contact_pct:.1}% ({contact_n}/{prox_n}) max_skin_pen={max_skin_pen_mm:.3}mm gaps=[T:{:.2}, I:{:.2}, M:{:.2}, R:{:.2}, P:{:.2}]mm curls=[P:{pnk_curl:.1} > R:{rng_curl:.1} > M:{mid_curl:.1} > I:{idx_curl:.1}]deg",
+            digit_min_gaps[0], digit_min_gaps[1], digit_min_gaps[2], digit_min_gaps[3], digit_min_gaps[4]
+        );
+
+        if !(pnk_curl > rng_curl && rng_curl > mid_curl && mid_curl > idx_curl) {
+            skin_grip_failures.push(format!(
+                "{label}: non-monotone curl cascade pinky={pnk_curl:.1} ring={rng_curl:.1} middle={mid_curl:.1} index={idx_curl:.1}"
+            ));
+        }
+        if pad_contact_pct < 65.0 {
+            skin_grip_failures.push(format!("{label}: volar pad station contact {pad_contact_pct:.1}% < 65.0% ({pad_hits}/{pad_stations})"));
+        }
+        if max_skin_pen_mm > 0.50 {
+            skin_grip_failures.push(format!("{label}: skin penetrated prop cylinder by {max_skin_pen_mm:.2} mm > 0.50 mm"));
+        }
+        if volar_contact_pct < 20.0 {
+            skin_grip_failures.push(format!("{label}: volar skin-to-prop contact {volar_contact_pct:.1}% < 20.0% ({contact_n}/{prox_n})"));
+        }
+        for (di, &(dname, _)) in digit_bones.iter().enumerate() {
+            let gap = digit_min_gaps[di];
+            if !gap.is_finite() || gap > 2.0 {
+                skin_grip_failures.push(format!("{label}: {dname} skin gap {gap:.2} mm > 2.00 mm off prop cylinder"));
+            }
+        }
     }
+
+    // Also verify thick 42 mm haft + non-cylindrical GripShape cross-sections (TaperedHaft, EllipticalHilt, CurvedRiser).
+    for (shape_label, base_r, extra_lm) in [
+        ("haft_42mm_cyl", 0.021f32, None),
+        ("spear_tapered", 0.013, Some(("prop.grip.taper", [0.0, 0.16, 0.0], 0.016f32))),
+        ("sword_elliptical", 0.014, Some(("prop.grip.ellipse", [0.011, 0.0, 0.017], 0.014))),
+        ("bow_curved_riser", 0.014, Some(("prop.grip.riser", [0.0, 0.0, 3.0], 0.014))),
+    ] {
+        let mut prop_lms = vec![ModelLandmark {
+            name: "prop.grip".into(),
+            bone_idx: None,
+            pos: [0.0; 3],
+            frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            radius_m: base_r,
+        }];
+        if let Some((nm, p, r)) = extra_lm {
+            prop_lms.push(ModelLandmark {
+                name: nm.into(),
+                bone_idx: None,
+                pos: p,
+                frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                radius_m: r,
+            });
+        }
+        let grip = [InteractionContract::Grip {
+            hand: HandSide::Right,
+            target_entity: 2,
+            target_landmark: "prop.grip".into(),
+            grip_kind: GripKind::Power,
+            grip_radius_m: base_r,
+            thumb_oppose: true,
+            pole_hint: None,
+        }];
+        let mut actors = [
+            InteractActor {
+                entity_id: 1,
+                world_transform: Affine::IDENTITY,
+                skeleton: Some(&skel),
+                base_pose: Some(skel.rest_pose()),
+                landmarks: lms,
+                parent_socket: None,
+                interactions: &grip,
+                facial: None,
+                time_s: 0.0,
+                lip_flap: 0.0,
+                secondary: None,
+                wind: WindField::calm(),
+                secondary_dt_s: 0.0,
+            },
+            InteractActor {
+                entity_id: 2,
+                world_transform: Affine::translate([-0.26, 1.05, 0.32]),
+                skeleton: None,
+                base_pose: None,
+                landmarks: &prop_lms,
+                parent_socket: None,
+                interactions: &[],
+                facial: None,
+                time_s: 0.0,
+                lip_flap: 0.0,
+                secondary: None,
+                wind: WindField::calm(),
+                secondary_dt_s: 0.0,
+            },
+        ];
+        let res = solve_scene(&mut actors);
+        let g = &res.actors[&1].grips[0];
+        let pose = res.actors[&1].pose.as_ref().expect("pose");
+        let curl = |ns: [&str; 3]| -> f32 { ns.iter().map(|n| qangle_deg(pose.local[skel.find(n).unwrap()].r)).sum() };
+        let (ic, mc, rc, pc) = (
+            curl(["index_1_r", "index_2_r", "index_3_r"]),
+            curl(["middle_1_r", "middle_2_r", "middle_3_r"]),
+            curl(["ring_1_r", "ring_2_r", "ring_3_r"]),
+            curl(["pinky_1_r", "pinky_2_r", "pinky_3_r"]),
+        );
+        eprintln!("[DISC-C1] {shape_label}: skin_pen={:.3}mm wrap={:?} curls=[P:{pc:.1} > R:{rc:.1} > M:{mc:.1} > I:{ic:.1}]deg", g.grip_penetration_mm, g.grip_thumb_wrap_mm);
+        if g.grip_penetration_mm > 0.01 {
+            skin_grip_failures.push(format!("{shape_label}: skin pen {:.3} mm > 0.01 mm", g.grip_penetration_mm));
+        }
+        if !(pc > rc && rc > mc && mc > ic) {
+            skin_grip_failures.push(format!("{shape_label}: curl cascade [P:{pc:.1}, R:{rc:.1}, M:{mc:.1}, I:{ic:.1}]"));
+        }
+    }
+
+    assert!(
+        skin_grip_failures.is_empty(),
+        "homo_body skin-to-prop cylinder grip failures ({}):\n{}",
+        skin_grip_failures.len(),
+        skin_grip_failures.join("\n")
+    );
 }

@@ -548,8 +548,27 @@ pub fn measure_eye_clearance_mm(skin: &Shape, eyes: &Shape) -> f64 {
     for slice in [&eyes.positions[..half], &eyes.positions[half..]] {
         let p_front = slice[0].map(f64::from);
         let p_back = slice[globe_end - 1].map(f64::from);
-        let center = scale(add(p_front, p_back), 0.5);
-        let radius = 0.5 * norm(sub(p_front, p_back));
+        let axis_v = sub(p_front, p_back);
+        let span = norm(axis_v);
+        if span <= 1e-9 {
+            continue;
+        }
+        let u = scale(axis_v, 1.0 / span);
+        // Recover the exact scleral sphere radius `R` and center `p_back + R * u` from the
+        // posterior hemisphere (`0.15 < dot(q - p_back, u) / span < 0.50`, unaffected by the
+        // anterior C1 corneal dome bulge), falling back to `0.5 * span` on pure spheres.
+        let (mut r_sum, mut r_cnt) = (0.0f64, 0usize);
+        for p in &slice[1..(globe_end - 1)] {
+            let q = sub(p.map(f64::from), p_back);
+            let t = q[0] * u[0] + q[1] * u[1] + q[2] * u[2];
+            if t > 0.15 * span && t < 0.50 * span {
+                let d2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+                r_sum += d2 / (2.0 * t);
+                r_cnt += 1;
+            }
+        }
+        let radius = if r_cnt > 0 { r_sum / r_cnt as f64 } else { 0.5 * span };
+        let center = add(p_back, scale(u, radius));
         if let Ok(nearest) = prox.nearest(center) {
             let clear_mm = (nearest.distance - radius) * 1000.0;
             if clear_mm < best {
@@ -1290,10 +1309,16 @@ fn add_hair_anchors(nodes: &mut Vec<InspectNode>, lm: &HeadLandmarks, pts: &BTre
     let ear_top_l = pts.get("head.ear_l.top").copied().unwrap_or(lm.head_origin);
     let ear_top_r = pts.get("head.ear_r.top").copied().unwrap_or(lm.head_origin);
 
+    let cran_h = (vertex[1] - glabella[1]).max(0.04);
+    let trich_dy = if let Some(&menton) = pts.get("head.face.menton") {
+        (0.458 * (glabella[1] - menton[1])).clamp(0.55 * cran_h, 0.74 * cran_h)
+    } else {
+        0.72 * cran_h
+    };
     let trichion = [
         0.5 * (glabella[0] + vertex[0]),
-        glabella[1] + 0.72 * (vertex[1] - glabella[1]),
-        glabella[2] - 0.14 * lm.head_half[1],
+        glabella[1] + trich_dy,
+        glabella[2] - 0.18 * lm.head_half[1].max(0.068),
     ];
     let crown_whorl = [
         vertex[0],

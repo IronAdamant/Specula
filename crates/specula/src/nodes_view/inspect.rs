@@ -268,6 +268,7 @@ fn part_only_mesh(mesh: &MeshData, part_material: Option<&str>) -> MeshData {
         uvs: Vec::new(),
         tangents: Vec::new(),
         tri_loops: Vec::new(),
+        ..MeshData::default()
     }
 }
 

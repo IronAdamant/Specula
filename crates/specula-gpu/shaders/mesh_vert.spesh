@@ -54,7 +54,10 @@ fn main() {
     let mut model: mat4 = pc.draws.items[inst].model;
     #[cfg(SKINNED)]
     {
-        model = model * skin_matrix(pc.bones, pc.draws.items[inst].ext.z, in_joints, in_weights);
+        let w_sum: f32 = in_weights.x + in_weights.y + in_weights.z + in_weights.w;
+        if w_sum > 1e-6 {
+            model = model * skin_matrix(pc.bones, pc.draws.items[inst].ext.z, in_joints, in_weights / w_sum);
+        }
     }
     let mut world: vec4 = model * vec4(in_position, 1.0);
     #[cfg(not(SKINNED))]
@@ -67,7 +70,10 @@ fn main() {
     let m: mat3 = mat3(model);
     let cof: mat3 = mat3(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
     let det: f32 = dot(m[0], cof[0]);
-    v_normal = cof * in_normal / (if abs(det) > 1e-20 { det } else { 1.0 });
+    let det_sign: f32 = if det < 0.0 { -1.0 } else { 1.0 };
+    let n_raw: vec3 = (cof * in_normal) * det_sign;
+    let n_unit: vec3 = if dot(n_raw, n_raw) > 1e-24 { normalize(n_raw) } else { vec3(0.0, 1.0, 0.0) };
+    v_normal = n_unit;
     v_world = world.xyz;
     v_local = in_position;
     v_draw = inst;
@@ -77,6 +83,9 @@ fn main() {
     #[cfg(TEXTURED)]
     {
         v_uv = in_uv;
-        v_tangent = vec4(m * in_tangent.xyz, if det < 0.0 { -in_tangent.w } else { in_tangent.w });
+        let t_world: vec3 = m * in_tangent.xyz;
+        let t_ortho: vec3 = t_world - n_unit * dot(t_world, n_unit);
+        let t_unit: vec3 = if dot(t_ortho, t_ortho) > 1e-24 { normalize(t_ortho) } else { t_world };
+        v_tangent = vec4(t_unit, if det < 0.0 { -in_tangent.w } else { in_tangent.w });
     }
 }

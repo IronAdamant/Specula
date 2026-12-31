@@ -1,0 +1,72 @@
+{
+  "date": "2026-12-29",
+  "time": "",
+  "date_source": "",
+  "approximate": false,
+  "milestone": "M6",
+  "commit": "",
+  "subject": "assets",
+  "topic": "3D asset",
+  "title": "Diverse & Chaos E2E Characters, Creature, and Hard-Surface Prop vs Ancient Spearman",
+  "note": "Historical comparison artifact from all 6 final --release E2E verification suites (2 Hot + 2 Cold + 2 Chaos): athletic female archer Artemis (1.66m, 24mm bow grip), stout male smith Borin (1.72m, 32mm hammer grip), predatory quadruped stalker Kaelen (fangs, claws, dark mane, articulated jaw), ornate bronze war-halberd shield-lantern Aegis, and extreme-morphology chaos stress characters Valkor (2.096m colossus) and Lyra (1.549m ultra-petite narrow-jaw), verified against Ancient Spearman (1.80m) with 0 Vulkan validation errors.",
+  "source": "cargo test --release -p specula --features agent --test e2e_diverse_models; cargo test --release -p specula --features agent --test e2e_chaos_stress",
+  "adapter": "discrete",
+  "images": [
+    {
+      "file": "01-human-triad-compare.jpg",
+      "caption": "Side-by-side human triad comparison: Artemis (1.66m F), Borin (1.72m M), and Ancient Spearman (1.80m M)",
+      "original": "human_triad_compare.png",
+      "width": 640,
+      "height": 614,
+      "bytes": 60091
+    },
+    {
+      "file": "02-artemis-sheet.jpg",
+      "caption": "Hot E2E #1 - Artemis (1.66m athletic female archer, 24mm bow grip, all 8 anatomy gates PASS)",
+      "original": "artemis_sheet.png",
+      "width": 640,
+      "height": 614,
+      "bytes": 48236
+    },
+    {
+      "file": "03-borin-sheet.jpg",
+      "caption": "Hot E2E #1 - Borin (1.72m stout male smith, 32mm hammer grip, full beard, all 8 anatomy gates PASS)",
+      "original": "borin_sheet.png",
+      "width": 640,
+      "height": 614,
+      "bytes": 47065
+    },
+    {
+      "file": "04-kaelen-creature.jpg",
+      "caption": "Hot E2E #2 - Kaelen (predatory quadruped stalker with fangs, claws, dark mane, and articulated jaw verifying domain-agnostic Sight math)",
+      "original": "kaelen_creature.png",
+      "width": 640,
+      "height": 611,
+      "bytes": 37007
+    },
+    {
+      "file": "05-aegis-prop.jpg",
+      "caption": "Hot E2E #2 - Aegis (ornate bronze war-halberd shield-lantern verifying SE(3), taper, and sight_model_fit)",
+      "original": "aegis_prop.png",
+      "width": 640,
+      "height": 700,
+      "bytes": 35301
+    },
+    {
+      "file": "06-valkor-chaos.jpg",
+      "caption": "Chaos E2E #1 - Valkor (2.096m dark-skinned colossus under 82-deg grazing rim, corneal catchlight, and extreme FACS)",
+      "original": "valkor_chaos.png",
+      "width": 640,
+      "height": 706,
+      "bytes": 41079
+    },
+    {
+      "file": "07-lyra-chaos.jpg",
+      "caption": "Chaos E2E #1 - Lyra (1.549m ultra-petite narrow-jaw female stress test, 0 non-manifold edges, extreme FACS)",
+      "original": "lyra_chaos.png",
+      "width": 640,
+      "height": 706,
+      "bytes": 50109
+    }
+  ]
+}

@@ -10,6 +10,7 @@ pub mod hover;
 pub mod landform;
 pub mod plant;
 pub mod quadruped;
+pub mod quadruped_sockets;
 pub mod rigid;
 pub mod skeleton;
 pub mod tracked;

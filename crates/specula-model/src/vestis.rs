@@ -33,6 +33,9 @@ use crate::nervus::proximus::Proximus;
 use crate::rig::Bone;
 use crate::shape::{canon, AnatomicalZone, Rgba, Shape, TAG_FACE, ZONE_NONE};
 
+mod skirt_chains;
+mod trim_ribbon;
+
 /// Supported parametric garment, armor, and equestrian gear presets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GarmentPreset {
@@ -364,11 +367,27 @@ impl GarmentParams {
             .clamp(0.001, 0.12)
     }
 
+    fn ease_scaled(&self, stature_scale: f32) -> f32 {
+        let s = stature_scale.clamp(0.08, 3.0);
+        self.ease_m
+            .filter(|v| v.is_finite())
+            .unwrap_or_else(|| self.preset.default_ease_m() * s)
+            .clamp(0.0005, 0.20)
+    }
+
     pub fn thickness(&self) -> f32 {
         self.thickness_m
             .filter(|v| v.is_finite())
             .unwrap_or_else(|| self.preset.default_thickness_m())
             .clamp(0.001, 0.05)
+    }
+
+    fn thickness_scaled(&self, stature_scale: f32) -> f32 {
+        let s = stature_scale.clamp(0.08, 3.0);
+        self.thickness_m
+            .filter(|v| v.is_finite())
+            .unwrap_or_else(|| self.preset.default_thickness_m() * s)
+            .clamp(0.0004, 0.08)
     }
 
     pub fn hem_val(&self) -> f32 {
@@ -460,12 +479,15 @@ pub struct GarmentLandmark {
     pub radius_m: f32,
 }
 
-/// A secondary animation chain emitted by a garment (`cloak`, `robe_skirt`, `belt`, `bridle` reins).
+/// A secondary animation chain emitted by a garment (`cloak`, `robe_skirt`, `tunic`, `loincloth`,
+/// `belt`, `bridle` reins).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GarmentChain {
     pub bones: Vec<Bone>,
     pub host_parent: String,
     pub fabric: FabricPreset,
+    /// Tributary lateral cloth panel half-width (metres) around this chain's centerline.
+    pub strip_half_width_m: f32,
 }
 
 /// Complete built garment mesh, exact LBS skinning weights, interior zone mask, landmarks, and chains.
@@ -1354,6 +1376,12 @@ struct HumanMetrics {
     knee_y: f32,
     ankle_y: f32,
     ground_y: f32,
+    /// Dimensionless stature scale factor relative to a `1.75 m` reference adult (`~1.0`).
+    scale: f32,
+    /// Measured femur/thigh segment length (`thigh_y - knee_y`).
+    thigh_len: f32,
+    /// Measured pelvis-to-lumbar segment height (`spine_y - hips_y`).
+    pelvis_h: f32,
     shoulder_l: V3,
     elbow_l: V3,
     wrist_l: V3,
@@ -1373,16 +1401,30 @@ impl HumanMetrics {
             .map(|p| p[1])
             .fold(f32::INFINITY, f32::min);
         let ground_y = if ground_y.is_finite() { ground_y } else { 0.0 };
+        let hips_y = bh("hips", [0.0, 0.90, 0.0])[1];
+        let spine_y = bh("spine", [0.0, 1.05, 0.0])[1];
+        let chest_y = bh("chest", [0.0, 1.25, 0.0])[1];
+        let neck_y = bh("neck", [0.0, 1.44, 0.0])[1];
+        let head_y = bh("head", [0.0, 1.54, 0.0])[1];
+        let thigh_y = bh("thigh_l", [0.10, 0.86, 0.0])[1];
+        let knee_y = bh("shin_l", [0.10, 0.46, 0.0])[1];
+        let ankle_y = bh("foot_l", [0.10, 0.08, 0.0])[1];
+        let scale = ((head_y - ground_y) / 1.54).clamp(0.08, 3.0);
+        let thigh_len = (thigh_y - knee_y).max(0.22 * scale);
+        let pelvis_h = (spine_y - hips_y).max(0.05 * scale);
         Self {
-            hips_y: bh("hips", [0.0, 0.90, 0.0])[1],
-            spine_y: bh("spine", [0.0, 1.05, 0.0])[1],
-            chest_y: bh("chest", [0.0, 1.25, 0.0])[1],
-            neck_y: bh("neck", [0.0, 1.44, 0.0])[1],
-            head_y: bh("head", [0.0, 1.54, 0.0])[1],
-            thigh_y: bh("thigh_l", [0.10, 0.86, 0.0])[1],
-            knee_y: bh("shin_l", [0.10, 0.46, 0.0])[1],
-            ankle_y: bh("foot_l", [0.10, 0.08, 0.0])[1],
+            hips_y,
+            spine_y,
+            chest_y,
+            neck_y,
+            head_y,
+            thigh_y,
+            knee_y,
+            ankle_y,
             ground_y,
+            scale,
+            thigh_len,
+            pelvis_h,
             shoulder_l: bh("upperarm_l", [0.18, 1.40, 0.0]),
             elbow_l: bh("forearm_l", [0.34, 1.16, 0.0]),
             wrist_l: bh("hand_l", [0.46, 0.94, 0.0]),
@@ -1427,16 +1469,19 @@ fn seg_pt(a: V3, b: V3, t: f32) -> V3 {
 fn build_human_fitted_shell(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment, VestisError> {
     let welded = WeldedHost::from_human(host)?;
     let hm = HumanMetrics::from_host(host);
+    let sc = hm.scale;
     let hem = params.hem_val();
     let sleeve = params.sleeve_val();
-    let ease = params.ease();
-    let thick = params.thickness();
+    let ease = params.ease_scaled(sc);
+    let thick = params.thickness_scaled(sc);
     let base_col = params.color;
     let trim_col = params.trim();
     let nt = welded.tris.len();
     let mut selected = vec![false; nt];
+    let is_long_tunic = params.preset == GarmentPreset::Tunic && hem >= 0.55;
+    let bodice_split_y = hm.thigh_y - 0.024 * sc;
 
-    let neck_h = (hm.head_y - hm.neck_y).max(0.04);
+    let neck_h = (hm.head_y - hm.neck_y).max(0.04 * sc);
     let collar_y = match params.collar {
         CollarStyle::High => hm.neck_y + 0.58 * neck_h,
         CollarStyle::Crew => hm.neck_y + 0.28 * neck_h,
@@ -1449,15 +1494,19 @@ fn build_human_fitted_shell(host: &BuiltBody, params: &GarmentParams) -> Result<
         let c = welded.tri_centroid(ti);
         let pick = match params.preset {
             GarmentPreset::Tunic | GarmentPreset::Shirt | GarmentPreset::Jacket => {
-                let hem_y = match params.preset {
-                    GarmentPreset::Shirt => hm.hips_y - 0.04 - 0.12 * hem,
-                    GarmentPreset::Jacket => hm.thigh_y - 0.04 - 0.16 * hem,
-                    _ => hm.thigh_y - 0.06 - (hm.thigh_y - hm.knee_y) * 0.55 * hem,
+                let hem_y = if is_long_tunic {
+                    bodice_split_y
+                } else {
+                    match params.preset {
+                        GarmentPreset::Shirt => hm.hips_y - (0.04 + 0.12 * hem) * sc,
+                        GarmentPreset::Jacket => hm.thigh_y - (0.04 + 0.16 * hem) * sc,
+                        _ => hm.thigh_y - 0.06 * sc - hm.thigh_len * 0.55 * hem,
+                    }
                 };
                 match z {
                     Some(AnatomicalZone::Chest | AnatomicalZone::Abdomen) => {
-                        let v_cut = if params.collar == CollarStyle::VNeck && c[2] > 0.02 {
-                            let drop = (0.085 - c[0].abs() * 1.15).max(0.0);
+                        let v_cut = if params.collar == CollarStyle::VNeck && c[2] > 0.02 * sc {
+                            let drop = (0.085 * sc - c[0].abs() * 1.15).max(0.0);
                             c[1] <= collar_y - drop
                         } else {
                             true
@@ -1465,14 +1514,14 @@ fn build_human_fitted_shell(host: &BuiltBody, params: &GarmentParams) -> Result<
                         v_cut && c[1] >= hem_y
                     }
                     Some(AnatomicalZone::Neck) => {
-                        if params.collar == CollarStyle::VNeck && c[2] > 0.02 {
-                            c[1] <= collar_y - (0.07 - c[0].abs() * 1.1).max(0.0)
+                        if params.collar == CollarStyle::VNeck && c[2] > 0.02 * sc {
+                            c[1] <= collar_y - (0.07 * sc - c[0].abs() * 1.1).max(0.0)
                         } else {
                             c[1] <= collar_y
                         }
                     }
                     Some(AnatomicalZone::Pelvis) => c[1] >= hem_y,
-                    Some(AnatomicalZone::ThighL | AnatomicalZone::ThighR) => c[1] >= hem_y,
+                    Some(AnatomicalZone::ThighL | AnatomicalZone::ThighR) => !is_long_tunic && c[1] >= hem_y,
                     Some(AnatomicalZone::UpperArmL) => sleeve > 0.04 && hm.arm_t(c, true) <= sleeve,
                     Some(AnatomicalZone::UpperArmR) => sleeve > 0.04 && hm.arm_t(c, false) <= sleeve,
                     Some(AnatomicalZone::ForearmL) => sleeve > 0.45 && hm.arm_t(c, true) <= sleeve,
@@ -1481,28 +1530,23 @@ fn build_human_fitted_shell(host: &BuiltBody, params: &GarmentParams) -> Result<
                 }
             }
             GarmentPreset::Trousers => {
-                // Waistband extends ~2 rings onto lower abdomen so Pelvis is strictly interior.
-                let waist_y = hm.spine_y + 0.25 * (hm.chest_y - hm.spine_y).max(0.06);
-                let leg_len = (hm.thigh_y - hm.ankle_y).max(0.30);
+                let waist_y = hm.spine_y + 0.25 * (hm.chest_y - hm.spine_y).max(0.06 * sc);
+                let leg_len = (hm.thigh_y - hm.ankle_y).max(0.30 * sc);
                 let hem_y = hm.thigh_y - leg_len * (0.25 + 0.78 * hem);
                 match z {
                     Some(AnatomicalZone::Abdomen) => c[1] <= waist_y,
                     Some(AnatomicalZone::Pelvis) => true,
                     Some(AnatomicalZone::ThighL | AnatomicalZone::ThighR) => c[1] >= hem_y,
                     Some(AnatomicalZone::ShinL | AnatomicalZone::ShinR) => c[1] >= hem_y,
-                    Some(AnatomicalZone::FootL | AnatomicalZone::FootR) => hem >= 0.92 && c[1] >= hm.ankle_y - 0.02,
+                    Some(AnatomicalZone::FootL | AnatomicalZone::FootR) => hem >= 0.92 && c[1] >= hm.ankle_y - 0.02 * sc,
                     _ => false,
                 }
             }
-            GarmentPreset::Gloves => {
-                // Hand triangles are always included; forearm rings are added cleanly per vertex
-                // ring below so the cuff never forms jagged diagonal sawtooth triangles.
-                match z {
-                    Some(AnatomicalZone::HandL) => params.side.include_left(),
-                    Some(AnatomicalZone::HandR) => params.side.include_right(),
-                    _ => false,
-                }
-            }
+            GarmentPreset::Gloves => match z {
+                Some(AnatomicalZone::HandL) => params.side.include_left(),
+                Some(AnatomicalZone::HandR) => params.side.include_right(),
+                _ => false,
+            },
             _ => false,
         };
         selected[ti] = pick;
@@ -1543,15 +1587,17 @@ fn build_human_fitted_shell(host: &BuiltBody, params: &GarmentParams) -> Result<
         )));
     }
 
-    let masks_zones = compute_strict_interior_zones(&welded, &selected, 1);
+    let mut masks_zones = compute_strict_interior_zones(&welded, &selected, 1);
     let mut mesh = GarmentMesh::from_rig(&host.rig);
     let is_gloves = params.preset == GarmentPreset::Gloves;
-    let is_jacket = params.preset == GarmentPreset::Jacket;
+    let is_sleeveless_upper = matches!(params.preset, GarmentPreset::Tunic | GarmentPreset::Shirt | GarmentPreset::Jacket)
+        && sleeve <= 0.04;
 
     // Identify hand vertices so gloves keep crisp finger clearance without fusing adjacent digits,
     // and planarize the glove cuff boundary loop perpendicular to the forearm axis for a clean ring.
     let mut is_hand_v = vec![false; welded.positions.len()];
-    let mut pos_override: Option<Vec<V3>> = None;
+    let mut glove_adj: Option<Vec<V3>> = None;
+    let boundary_loops = trim_ribbon::extract_boundary_loops(&welded, &selected);
     if is_gloves {
         for (ti, &t) in welded.tris.iter().enumerate() {
             if matches!(
@@ -1563,36 +1609,15 @@ fn build_human_fitted_shell(host: &BuiltBody, params: &GarmentParams) -> Result<
                 }
             }
         }
-        // Align cuff boundary vertices onto a smooth forearm cross-section plane per side.
-        let mut dir_edges: BTreeSet<(u32, u32)> = BTreeSet::new();
-        for (ti, &sel) in selected.iter().enumerate() {
-            if sel {
-                let t = welded.tris[ti];
-                dir_edges.insert((t[0], t[1]));
-                dir_edges.insert((t[1], t[2]));
-                dir_edges.insert((t[2], t[0]));
-            }
-        }
-        let mut b_verts: Vec<usize> = Vec::new();
-        for &(a, b) in &dir_edges {
-            if !dir_edges.contains(&(b, a)) {
-                b_verts.push(a as usize);
-                b_verts.push(b as usize);
-            }
-        }
-        b_verts.sort_unstable();
-        b_verts.dedup();
         let mut adj = welded.positions.clone();
         for left in [true, false] {
             let (el, wr) = if left { (hm.elbow_l, hm.wrist_l) } else { (hm.elbow_r, hm.wrist_r) };
             let axis = unit_or(math3::sub(wr, el), [if left { 1.0 } else { -1.0 }, -1.0, 0.0]);
-            let side_verts: Vec<usize> = b_verts
+            let side_verts: Vec<usize> = boundary_loops
                 .iter()
+                .flatten()
                 .copied()
-                .filter(|&v| {
-                    let p = welded.positions[v];
-                    if left { p[0] >= 0.0 } else { p[0] < 0.0 }
-                })
+                .filter(|&v| if left { welded.positions[v][0] >= 0.0 } else { welded.positions[v][0] < 0.0 })
                 .collect();
             if side_verts.len() >= 3 {
                 let mean_s = side_verts
@@ -1602,36 +1627,90 @@ fn build_human_fitted_shell(host: &BuiltBody, params: &GarmentParams) -> Result<
                     / side_verts.len() as f32;
                 for &v in &side_verts {
                     let s = math3::dot(math3::sub(welded.positions[v], el), axis);
-                    let delta = (mean_s - s).clamp(-0.014, 0.014);
+                    let delta = (mean_s - s).clamp(-0.014 * sc, 0.014 * sc);
                     adj[v] = math3::add(welded.positions[v], math3::scale(axis, delta));
                 }
             }
         }
-        pos_override = Some(adj);
+        glove_adj = Some(adj);
     }
 
-    solidify_host_patch_with_pos(&mut mesh, &welded, &selected, pos_override.as_deref(), &|v, boundary| {
-        let p = pos_override.as_deref().map_or(welded.positions[v], |ov| ov[v]);
-        let mut e_v = ease;
-        let mut t_v = thick;
-        let mut col = if boundary { trim_col } else { base_col };
+    let faired_pos = trim_ribbon::smooth_and_planarize_boundaries(
+        &welded,
+        &boundary_loops,
+        &hm,
+        is_sleeveless_upper,
+        glove_adj.as_deref(),
+    );
+
+    let ease_thick_at = |v: usize| -> (f32, f32) {
         if is_gloves && is_hand_v[v] {
-            e_v = ease.min(0.0028);
-            t_v = thick.min(0.0022);
-        } else if is_gloves && boundary {
-            // Subtle crisp rolled cuff welt around the smooth forearm termination ring.
-            e_v = ease + 0.0012;
-            t_v = thick + 0.0012;
-            col = trim_col;
-        } else if is_jacket && p[2] > 0.04 && p[0].abs() < 0.024 && p[1] > hm.hips_y {
-            // Subtle central front placket seam accent
-            col = trim_col;
-            t_v = thick + 0.0015;
+            (ease.min(0.0028 * sc), thick.min(0.0022 * sc))
+        } else {
+            (ease, thick)
         }
-        (e_v, t_v, col)
+    };
+
+    // Main fitted shell is 100% `base_col` (zero contrasting single-vertex-row Gouraud bleed!).
+    solidify_host_patch_with_pos(&mut mesh, &welded, &selected, Some(&faired_pos), &|v, _boundary| {
+        let (e_v, t_v) = ease_thick_at(v);
+        (e_v, t_v, base_col)
     });
 
-    Ok(mesh.finish(masks_zones, Vec::new(), Vec::new()))
+    // Dedicated `10–14 mm` split-seam geometry trim ribbons along exposed boundary loops.
+    let visible_loops: Vec<Vec<usize>> = boundary_loops
+        .into_iter()
+        .filter(|lp| {
+            if !is_long_tunic {
+                return true;
+            }
+            let mean_y = lp.iter().map(|&v| faired_pos[v][1]).sum::<f32>() / lp.len().max(1) as f32;
+            mean_y > bodice_split_y + 0.045 * sc
+        })
+        .collect();
+    let trim_w = (0.012 * sc).clamp(0.004, 0.024);
+    trim_ribbon::emit_fitted_boundary_trim_ribbons(
+        &mut mesh,
+        &welded,
+        &selected,
+        &visible_loops,
+        &faired_pos,
+        &ease_thick_at,
+        trim_col,
+        trim_w,
+    );
+
+    // For long-skirt `Tunic` (`hem >= 0.55`), bridge the lower skirt cleanly from `bodice_split_y`
+    // down to `skirt_hem_y` and emit 4 dynamic `skirt_*` secondary chains (`DISC-C3`).
+    let chains = if is_long_tunic {
+        let leg_span = (hm.thigh_y - hm.ankle_y).max(0.35 * sc);
+        let skirt_top_y = bodice_split_y + 0.022 * sc;
+        let skirt_hem_y = (hm.thigh_y - leg_span * (0.20 + 0.68 * hem)).max(hm.ground_y + 0.035 * sc);
+        masks_zones |= AnatomicalZone::Pelvis.bit();
+        if hem >= 0.68 {
+            masks_zones |= AnatomicalZone::ThighL.bit() | AnatomicalZone::ThighR.bit();
+        }
+        skirt_chains::build_bridged_skirt_shell(
+            &mut mesh,
+            host,
+            &hm,
+            skirt_top_y,
+            skirt_hem_y,
+            ease,
+            thick,
+            (0.035 + 0.095 * hem) * sc,
+            base_col,
+            trim_col,
+            false,
+            true,
+            params.chains,
+            params.fabric_val(),
+        )
+    } else {
+        Vec::new()
+    };
+
+    Ok(mesh.finish(masks_zones, Vec::new(), chains))
 }
 
 /// Builds sculpted watertight boots (closed vamp/heel/rounded toe-box + sturdy flat sole + smooth
@@ -1912,11 +1991,9 @@ fn build_boots(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
                     rad[c] = prev[c].max(avg * 0.97) * 0.65 + avg * 0.35;
                 }
             }
-            let flare = 0.004 * u;
-            let is_cuff = r + 1 == s_rows;
-            let col = if is_cuff { trim_col } else { base_col };
-            let in_col = [col[0] * 0.72, col[1] * 0.72, col[2] * 0.72, 1.0];
-            let w_shin = ((y - (hm.ankle_y - 0.015)) / 0.075).clamp(0.0, 1.0);
+            let flare = 0.004 * hm.scale * u;
+            let in_col = [base_col[0] * 0.72, base_col[1] * 0.72, base_col[2] * 0.72, 1.0];
+            let w_shin = ((y - (hm.ankle_y - 0.015 * hm.scale)) / (0.075 * hm.scale)).clamp(0.0, 1.0);
             let sk = blend2_skin(b_shin, w_shin, b_foot);
             let mut oring = Vec::with_capacity(s_cols);
             let mut iring = Vec::with_capacity(s_cols);
@@ -1924,13 +2001,14 @@ fn build_boots(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
                 let ang = (c as f32 / s_cols as f32) * std::f32::consts::TAU;
                 let (sa, ca) = (dmath::sin(ang), dmath::cos(ang));
                 let ri = rr + ease + flare;
-                let ro = ri + thick + if is_cuff { 0.0018 } else { 0.0 };
-                oring.push(([cx + ro * sa, y, cz + ro * ca], col, sk.0, sk.1));
+                let ro = ri + thick;
+                oring.push(([cx + ro * sa, y, cz + ro * ca], base_col, sk.0, sk.1));
                 iring.push(([cx + ri * sa, y, cz + ri * ca], in_col, sk.0, sk.1));
             }
             outer_rings.push(oring);
             inner_rings.push(iring);
         }
+        trim_ribbon::apply_ring_split_trim(&mut outer_rings, &mut inner_rings, trim_col, 0.012 * hm.scale, false, true);
         mesh.add_solidified_ring_shell(&outer_rings, &inner_rings);
         Ok(())
     };
@@ -2030,93 +2108,34 @@ fn sample_bridged_envelope(host: &BuiltBody, y: f32, half_band: f32, cols: usize
 
 fn build_robe_skirt(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment, VestisError> {
     let hm = HumanMetrics::from_host(host);
-    let ease = params.ease();
-    let thick = params.thickness();
+    let sc = hm.scale;
+    let ease = params.ease_scaled(sc);
+    let thick = params.thickness_scaled(sc);
     let hem = params.hem_val();
     let base_col = params.color;
     let trim_col = params.trim();
 
-    let waist_y = hm.spine_y + 0.22 * (hm.chest_y - hm.spine_y).max(0.06);
-    let leg_span = (hm.thigh_y - hm.ankle_y).max(0.35);
-    let hem_y = (hm.thigh_y - leg_span * (0.28 + 0.70 * hem)).max(hm.ground_y + 0.03);
-    let rows = 14usize;
-    let cols = 32usize;
+    let waist_y = hm.spine_y + 0.22 * (hm.chest_y - hm.spine_y).max(0.06 * sc);
+    let leg_span = (hm.thigh_y - hm.ankle_y).max(0.35 * sc);
+    let hem_y = (hm.thigh_y - leg_span * (0.28 + 0.70 * hem)).max(hm.ground_y + 0.03 * sc);
 
     let mut mesh = GarmentMesh::from_rig(&host.rig);
-    let b_hips = mesh.bone_index(&["hips", "root"]);
-    let b_thigh_l = mesh.bone_index(&["thigh_l", "hips"]);
-    let b_thigh_r = mesh.bone_index(&["thigh_r", "hips"]);
-    let b_shin_l = mesh.bone_index(&["shin_l", "thigh_l", "hips"]);
-    let b_shin_r = mesh.bone_index(&["shin_r", "thigh_r", "hips"]);
-
-    // Compute per-row bridged envelopes and ensure monotonic downward flare so thighs never poke.
-    let mut row_ys = Vec::with_capacity(rows);
-    let mut row_cz = Vec::with_capacity(rows);
-    let mut row_r = Vec::with_capacity(rows);
-    let band = ((waist_y - hem_y) / rows as f32).max(0.035);
-    for r in 0..rows {
-        let t = r as f32 / (rows - 1) as f32; // 0 = hem, 1 = waist
-        let y = hem_y + (waist_y - hem_y) * t;
-        let (cz, mut rad) = sample_bridged_envelope(host, y, band, cols, 0.08);
-        let flare = (1.0 - t) * (1.0 - t) * (0.04 + 0.11 * hem);
-        for rv in &mut rad {
-            *rv += ease + flare;
-        }
-        row_ys.push(y);
-        row_cz.push(cz);
-        row_r.push(rad);
-    }
-    // Enforce smooth non-pinching silhouette from waist downward to hem.
-    for r in (0..(rows - 1)).rev() {
-        for c in 0..cols {
-            let above = row_r[r + 1][c];
-            if row_r[r][c] < above * 0.96 {
-                row_r[r][c] = above * 0.96;
-            }
-        }
-    }
-
-    let mut outer_rings = Vec::with_capacity(rows);
-    let mut inner_rings = Vec::with_capacity(rows);
-    for r in 0..rows {
-        let t = r as f32 / (rows - 1) as f32; // 0 = hem, 1 = waist
-        let y = row_ys[r];
-        let cz = row_cz[r];
-        let mut oring = Vec::with_capacity(cols);
-        let mut iring = Vec::with_capacity(cols);
-        let is_trim = r == 0 || r + 1 == rows;
-        let col = if is_trim { trim_col } else { base_col };
-        let in_col = [col[0] * 0.78, col[1] * 0.78, col[2] * 0.78, 1.0];
-        for (c, &base_r) in row_r[r].iter().enumerate() {
-            let ang = (c as f32 / cols as f32) * std::f32::consts::TAU;
-            let (sa, ca) = (dmath::sin(ang), dmath::cos(ang));
-            // Gentle pleated drape wave near hem
-            let pleat = (1.0 - t) * 0.006 * dmath::cos(ang * 8.0);
-            let ri = (base_r + pleat).max(0.05);
-            let ro = ri + thick;
-            let po = [ro * sa, y, cz + ro * ca];
-            let pi = [ri * sa, y, cz + ri * ca];
-            // Smooth LBS blend across hips / thighs / shins based on height & lateral X
-            let left_w = (0.5 + 0.5 * (po[0] / 0.10).clamp(-1.0, 1.0)).clamp(0.0, 1.0);
-            let right_w = 1.0 - left_w;
-            let w_hips = ((y - hm.thigh_y) / (waist_y - hm.thigh_y).max(0.05)).clamp(0.0, 1.0);
-            let w_shin = ((hm.knee_y + 0.05 - y) / 0.16).clamp(0.0, 1.0) * (1.0 - w_hips);
-            let w_thigh = (1.0 - w_hips - w_shin).max(0.0);
-            let (j, w) = blend4_skin(&[
-                (b_hips, w_hips),
-                (b_thigh_l, w_thigh * left_w),
-                (b_thigh_r, w_thigh * right_w),
-                (b_shin_l, w_shin * left_w),
-                (b_shin_r, w_shin * right_w),
-            ]);
-            oring.push((po, col, j, w));
-            iring.push((pi, in_col, j, w));
-        }
-        outer_rings.push(oring);
-        inner_rings.push(iring);
-    }
-
-    mesh.add_solidified_ring_shell(&outer_rings, &inner_rings);
+    let chains = skirt_chains::build_bridged_skirt_shell(
+        &mut mesh,
+        host,
+        &hm,
+        waist_y,
+        hem_y,
+        ease,
+        thick,
+        (0.04 + 0.11 * hem) * sc,
+        base_col,
+        trim_col,
+        true,
+        true,
+        params.chains,
+        params.fabric_val(),
+    );
 
     let mut masks_zones = AnatomicalZone::Pelvis.bit();
     if hem >= 0.50 {
@@ -2126,7 +2145,7 @@ fn build_robe_skirt(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGar
         masks_zones |= AnatomicalZone::ShinL.bit() | AnatomicalZone::ShinR.bit();
     }
 
-    Ok(mesh.finish(masks_zones, Vec::new(), Vec::new()))
+    Ok(mesh.finish(masks_zones, Vec::new(), chains))
 }
 
 fn build_cuirass(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment, VestisError> {
@@ -2154,9 +2173,9 @@ fn build_cuirass(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarmen
         let (cz, rad) = sample_bridged_envelope(host, y, band, cols, 0.07);
         // 100% rigid chest (upper) / spine (lower fauld) — metal never rubber-stretches!
         let (j, w) = if t >= 0.30 { rigid_skin(b_chest) } else { rigid_skin(b_spine) };
-        let is_rim = r == 0 || r + 1 == rows;
         let mut oring = Vec::with_capacity(cols);
         let mut iring = Vec::with_capacity(cols);
+        let in_col = [base_col[0] * 0.65, base_col[1] * 0.65, base_col[2] * 0.65, 1.0];
         for (c, &base_r) in rad.iter().enumerate() {
             let ang = (c as f32 / cols as f32) * std::f32::consts::TAU;
             let (sa, ca) = (dmath::sin(ang), dmath::cos(ang));
@@ -2171,14 +2190,13 @@ fn build_cuirass(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarmen
             };
             let ri = (base_r + ease + waist_flare + side_tuck).max(0.06);
             let ro = ri + thick + keel;
-            let col = if is_rim { trim_col } else { base_col };
-            let in_col = [col[0] * 0.65, col[1] * 0.65, col[2] * 0.65, 1.0];
-            oring.push(([ro * sa, y, cz + ro * ca], col, j, w));
+            oring.push(([ro * sa, y, cz + ro * ca], base_col, j, w));
             iring.push(([ri * sa, y, cz + ri * ca], in_col, j, w));
         }
         outer_rings.push(oring);
         inner_rings.push(iring);
     }
+    trim_ribbon::apply_ring_split_trim(&mut outer_rings, &mut inner_rings, trim_col, 0.012 * hm.scale, true, true);
     mesh.add_solidified_ring_shell(&outer_rings, &inner_rings);
 
     // Shoulder straps seated snugly along the host body's actual clavicle/trapezius contour
@@ -2397,7 +2415,7 @@ fn build_pauldron(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarme
         let mut og = Vec::with_capacity(rows);
         let mut ig = Vec::with_capacity(rows);
         for r in 0..rows {
-            let col = if r == 0 || r + 1 == rows { trim_col } else { base_col };
+            let col = base_col;
             let in_col = [col[0] * 0.65, col[1] * 0.65, col[2] * 0.65, 1.0];
             let mut orow = Vec::with_capacity(cols);
             let mut irow = Vec::with_capacity(cols);
@@ -2468,7 +2486,7 @@ fn build_pauldron(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarme
             let along = a0 + (a1 - a0) * u;
             let ro_u = ro_s + (ro_low - ro_s) * u;
             let rf_u = rf_s + (rf_low - rf_s) * u;
-            let col = if r + 1 == rows { trim_col } else { base_col };
+            let col = base_col;
             let in_col = [col[0] * 0.65, col[1] * 0.65, col[2] * 0.65, 1.0];
             let mut orow = Vec::with_capacity(cols);
             let mut irow = Vec::with_capacity(cols);
@@ -2496,15 +2514,16 @@ fn build_pauldron(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarme
     let emit_side = |mesh: &mut GarmentMesh, left: bool| {
         let skin = rigid_skin(if left { b_ua_l } else { b_ua_r });
         let map_p = |p: V3| -> V3 { if left { p } else { [-p[0], p[1], p[2]] } };
-        for (og, ig) in &patches {
-            let og_s: Vec<Vec<RingVert>> = og
+        for (pi, (og, ig)) in patches.iter().enumerate() {
+            let mut og_s: Vec<Vec<RingVert>> = og
                 .iter()
                 .map(|row| row.iter().map(|&(p, c)| (map_p(p), c, skin.0, skin.1)).collect())
                 .collect();
-            let ig_s: Vec<Vec<RingVert>> = ig
+            let mut ig_s: Vec<Vec<RingVert>> = ig
                 .iter()
                 .map(|row| row.iter().map(|&(p, c)| (map_p(p), c, skin.0, skin.1)).collect())
                 .collect();
+            trim_ribbon::apply_grid_split_trim(&mut og_s, &mut ig_s, trim_col, 0.010 * hm.scale, pi == 0, true);
             mesh.add_solidified_grid_patch(&og_s, &ig_s);
         }
     };
@@ -2520,15 +2539,16 @@ fn build_pauldron(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarme
 
 fn build_belt(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment, VestisError> {
     let hm = HumanMetrics::from_host(host);
-    let ease = params.ease();
-    let thick = params.thickness();
+    let sc = hm.scale;
+    let ease = params.ease_scaled(sc);
+    let thick = params.thickness_scaled(sc);
     let base_col = params.color;
     let trim_col = params.trim();
 
-    let waist_y = hm.hips_y + 0.45 * (hm.spine_y - hm.hips_y).max(0.05);
-    let belt_h = 0.044f32;
+    let waist_y = hm.hips_y + 0.45 * hm.pelvis_h;
+    let belt_h = 0.044 * sc;
     let cols = 28usize;
-    let (cz, rad) = sample_bridged_envelope(host, waist_y, 0.04, cols, 0.08);
+    let (cz, rad) = sample_bridged_envelope(host, waist_y, 0.04 * sc, cols, 0.08 * sc);
 
     let mut mesh = GarmentMesh::from_rig(&host.rig);
     let b_hips = mesh.bone_index(&["hips", "spine", "root"]);
@@ -2547,22 +2567,23 @@ fn build_belt(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment, 
     mesh.add_strap_tube(&path, &nrms, belt_h * 0.5, thick * 0.5, true, base_col, &skins);
 
     // Front buckle (at ang = 0 -> +Z)
-    let z_front = cz + rad[0] + ease + thick + 0.004;
+    let z_front = cz + rad[0] + ease + thick + 0.004 * sc;
     mesh.add_oriented_box(
         [0.0, waist_y, z_front],
         [1.0, 0.0, 0.0],
         [0.0, 1.0, 0.0],
         [0.0, 0.0, 1.0],
-        [0.032, belt_h * 0.62, 0.006],
+        [0.032 * sc, belt_h * 0.62, 0.006 * sc],
         trim_col,
         skin.0,
         skin.1,
     );
 
     // Hanging front-left leather strap tongue with optional 3-bone secondary leather chain
-    let strap_x = 0.045f32;
-    let strap_z = cz + rad[1] + ease + thick + 0.005;
-    let strap_len = 0.24f32;
+    let strap_x = 0.045 * sc;
+    let strap_z = cz + rad[1] + ease + thick + 0.005 * sc;
+    let strap_len = 0.24 * sc;
+    let strap_hw = 0.017 * sc;
     let segs = 3usize;
     let mut chains = Vec::new();
     let chain_bones = if params.chains {
@@ -2574,10 +2595,15 @@ fn build_belt(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment, 
                 name: format!("belt_strap_{s}"),
                 parent: if s == 0 { None } else { Some(s - 1) },
                 head: [strap_x, y0, strap_z],
-                tail: [strap_x, y1, strap_z + 0.004],
+                tail: [strap_x, y1, strap_z + 0.004 * sc],
             });
         }
-        let chain = GarmentChain { bones: c_bones, host_parent: "hips".into(), fabric: FabricPreset::Leather };
+        let chain = GarmentChain {
+            bones: c_bones,
+            host_parent: "hips".into(),
+            fabric: FabricPreset::Leather,
+            strip_half_width_m: strap_hw,
+        };
         let idxs = mesh.append_chain_bones(&chain);
         chains.push(chain);
         Some(idxs)
@@ -2590,7 +2616,7 @@ fn build_belt(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment, 
     let mut sskin = Vec::with_capacity(segs + 1);
     for s in 0..=segs {
         let u = s as f32 / segs as f32;
-        spath.push([strap_x, waist_y - belt_h * 0.45 - u * strap_len, strap_z + 0.004 * u]);
+        spath.push([strap_x, waist_y - belt_h * 0.45 - u * strap_len, strap_z + 0.004 * sc * u]);
         snrms.push([0.0, 0.0, 1.0]);
         let sk = match &chain_bones {
             Some(cb) if s == 0 => blend2_skin(b_hips, 0.6, cb[0]),
@@ -2599,7 +2625,7 @@ fn build_belt(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment, 
         };
         sskin.push(sk);
     }
-    mesh.add_strap_tube(&spath, &snrms, 0.017, thick * 0.42, false, base_col, &sskin);
+    mesh.add_strap_tube(&spath, &snrms, strap_hw, thick * 0.42, false, base_col, &sskin);
 
     Ok(mesh.finish(0, Vec::new(), chains))
 }
@@ -2752,7 +2778,12 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
                     tail: p1,
                 });
             }
-            let ch = GarmentChain { bones: cbones, host_parent: "chest".into(), fabric: params.fabric_val() };
+            let ch = GarmentChain {
+                bones: cbones,
+                host_parent: "chest".into(),
+                fabric: params.fabric_val(),
+                strip_half_width_m: (sh_half * 0.42).clamp(0.055 * hm.scale, 0.115 * hm.scale),
+            };
             cols_arr[ci] = mesh.append_chain_bones(&ch);
             chains.push(ch);
         }
@@ -2760,12 +2791,11 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
     }
 
     // Draped back panel (rows = 14 top..bottom, cols = 19 right..left)
-    let mut og = Vec::with_capacity(rows);
-    let mut ig = Vec::with_capacity(rows);
+    let mut og = Vec::with_capacity(rows + 4);
+    let mut ig = Vec::with_capacity(rows + 4);
+    let in_col = [base_col[0] * 0.72, base_col[1] * 0.72, base_col[2] * 0.72, 1.0];
     for r in 0..rows {
         let u = r as f32 / (rows - 1) as f32; // 0 = shoulder collar, 1 = hem
-        let col = if r == 0 || r + 1 == rows { trim_col } else { base_col };
-        let in_col = [col[0] * 0.72, col[1] * 0.72, col[2] * 0.72, 1.0];
         let mut orow = Vec::with_capacity(cols);
         let mut irow = Vec::with_capacity(cols);
         for c in 0..cols {
@@ -2789,12 +2819,13 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
             } else {
                 blend2_skin(b_chest, 0.85, b_neck)
             };
-            orow.push((p_out, col, j, w));
+            orow.push((p_out, base_col, j, w));
             irow.push((p_in, in_col, j, w));
         }
         og.push(orow);
         ig.push(irow);
     }
+    trim_ribbon::apply_grid_split_trim(&mut og, &mut ig, trim_col, 0.012 * hm.scale, true, true);
     mesh.add_solidified_grid_patch(&og, &ig);
 
     // Clavicle collar clasp strap + front brooch medallion connecting seamlessly to the shoulder wrap.
@@ -2832,8 +2863,9 @@ fn build_cloak(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment,
 ///   optional wind secondary chains) draped cleanly from the waist cord.
 fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment, VestisError> {
     let hm = HumanMetrics::from_host(host);
-    let ease = params.ease();
-    let thick = params.thickness();
+    let sc = hm.scale;
+    let ease = params.ease_scaled(sc);
+    let thick = params.thickness_scaled(sc);
     let hem = params.hem_val();
     let base_col = params.color;
     let trim_col = params.trim();
@@ -2845,15 +2877,15 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
     ];
     let rope_lo = [trim_col[0] * 0.80, trim_col[1] * 0.78, trim_col[2] * 0.76, 1.0];
 
-    let waist_hi_y = hm.hips_y + 0.36 * (hm.spine_y - hm.hips_y).max(0.05);
-    let front_dip = 0.026f32;
-    let back_dip = 0.012f32;
-    let leg_span = (hm.thigh_y - hm.knee_y).max(0.24);
+    let waist_hi_y = hm.hips_y + 0.36 * hm.pelvis_h;
+    let front_dip = 0.065 * hm.thigh_len;
+    let back_dip = 0.030 * hm.thigh_len;
+    let leg_span = hm.thigh_len;
     let front_top_y = waist_hi_y - front_dip;
     let back_top_y = waist_hi_y - back_dip;
-    let apron_len = (leg_span * (0.34 + 0.56 * hem)).clamp(0.16, leg_span * 0.88);
-    let front_hem_y = (front_top_y - apron_len).max(hm.knee_y + 0.02);
-    let back_hem_y = (back_top_y - apron_len * 0.96).max(hm.knee_y + 0.02);
+    let apron_len = (leg_span * (0.34 + 0.56 * hem)).clamp(0.16 * sc, leg_span * 0.88);
+    let front_hem_y = (front_top_y - apron_len).max(hm.knee_y + 0.02 * sc);
+    let back_hem_y = (back_top_y - apron_len * 0.96).max(hm.knee_y + 0.02 * sc);
 
     let mut mesh = GarmentMesh::from_rig(&host.rig);
     let b_hips = mesh.bone_index(&["hips", "root"]);
@@ -3135,24 +3167,24 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
         let fr = f_idx - dmath::floor(f_idx);
         env[i0] * (1.0 - fr) + env[i1] * fr
     };
-    let sash_clear = (ease * 0.62).clamp(0.0030, 0.0046);
-    let sash_thick = thick.clamp(0.0020, 0.0026);
+    let sash_clear = (ease * 0.62).clamp(0.0030 * sc, 0.0046 * sc);
+    let sash_thick = thick.clamp(0.0020 * sc, 0.0026 * sc);
     // 1a. Soft gathered woven-linen hip waistband wrap (~66 mm front/rear draping organically
     //     deeper to ~86 mm over the lateral hips as soft side-drape overlaps instead of bare open
     //     hip cutouts), following the actual hip/trochanter envelope at each row height with exact
     //     barycentric pelvis/thigh LBS skinning (`rest_pen == 0.00 mm`, `sprint_pen == 0.00 mm`).
     let sash_rows = 9usize;
     let sash_cols = 72usize;
-    let sash_h_front = 0.048f32;
-    let sash_h_back = 0.064f32;
-    let sash_h_side = 0.072f32;
-    let mut sash_out_rings: Vec<Vec<RingVert>> = Vec::with_capacity(sash_rows);
-    let mut sash_in_rings: Vec<Vec<RingVert>> = Vec::with_capacity(sash_rows);
+    let sash_h_front = 0.090 * hm.thigh_len;
+    let sash_h_back = 0.160 * hm.thigh_len;
+    let sash_h_side = 0.180 * hm.thigh_len;
+    let mut sash_out_rings: Vec<Vec<RingVert>> = Vec::with_capacity(sash_rows + 2);
+    let mut sash_in_rings: Vec<Vec<RingVert>> = Vec::with_capacity(sash_rows + 2);
     let mut sash_row_envs: Vec<(f32, Vec<f32>)> = Vec::with_capacity(sash_rows);
     for r in 0..sash_rows {
         let v = r as f32 / (sash_rows - 1) as f32; // 0 = lower draped hem, 1 = upper waist cord lip
-        let y_mid_row = (0.5 * (front_top_y + back_top_y) + 0.004) - 0.068 * (1.0 - v);
-        let (cz_r, rad_r) = sample_bridged_envelope(host, y_mid_row, 0.024, wrap_cols, 0.08);
+        let y_mid_row = (0.5 * (front_top_y + back_top_y) + 0.004 * sc) - 0.170 * hm.thigh_len * (1.0 - v);
+        let (cz_r, rad_r) = sample_bridged_envelope(host, y_mid_row, 0.024 * sc, wrap_cols, 0.08 * sc);
         sash_row_envs.push((cz_r, rad_r));
     }
     for (r, (cz_r, rad_r)) in sash_row_envs.iter().enumerate() {
@@ -3160,31 +3192,26 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
         // Soft multi-layer woven linen wrap gathers (strictly L/R symmetric across X = 0).
         let gather_wave = dmath::sin(v * std::f32::consts::PI * 3.0);
         let gather_env = (1.0 - (2.0 * v - 1.0).abs()).max(0.0);
-        let gather = 0.0018 * gather_wave * gather_env;
-        let is_lower_hem = r == 0;
+        let gather = 0.0018 * sc * gather_wave * gather_env;
+        let _ = r;
         let mut oring = Vec::with_capacity(sash_cols);
         let mut iring = Vec::with_capacity(sash_cols);
         for c in 0..sash_cols {
             let frac = c as f32 / sash_cols as f32;
             let ang = frac * std::f32::consts::TAU;
             let (sa, ca) = (dmath::sin(ang), dmath::cos(ang));
-            // Curved woven hip wrap: higher above the anterior inguinal sprint-flexion crease
-            // (`56 mm` front), draping fullest over the lateral hips (`78 mm` side-drape overlaps)
-            // and `66 mm` across the upper glutes (exact L/R symmetry via `sa^2` and `ca`).
             let side_m = sa * sa;
             let front_t = 0.5 * (ca + 1.0);
             let fb_h = sash_h_back * (1.0 - front_t) + sash_h_front * front_t;
             let sash_h_c = fb_h * (1.0 - side_m) + sash_h_side * side_m;
-            let y_top = cord_y_at(ca) + 0.004;
+            let y_top = cord_y_at(ca) + 0.004 * sc;
             let y = y_top - sash_h_c * (1.0 - v);
             let r_top_env = sample_env(&pelvis_r, frac * wrap_cols as f32);
             let r_row_env = sample_env(rad_r, frac * wrap_cols as f32);
-            // Blend smoothly from exact waist envelope at v=1 down to the lower hip envelope at v=0.
             let r_surf = r_row_env * (1.0 - v) + r_top_env * v;
             let cz_blend = *cz_r * (1.0 - v) + cz_pelvis * v;
-            let local_clear = sash_clear + 0.0024 * (1.0 - v);
-            // Gentle diagonal side-gather pleat modulation along the lateral hip drape (even in `sa`).
-            let side_fold = 0.0015 * side_m * (1.0 - v) * dmath::cos(ca * std::f32::consts::PI * 2.0);
+            let local_clear = sash_clear + 0.0024 * sc * (1.0 - v);
+            let side_fold = 0.0015 * sc * side_m * (1.0 - v) * dmath::cos(ca * std::f32::consts::PI * 2.0);
             let r_in = r_surf + local_clear + side_fold.max(0.0);
             let out_dir = [sa, 0.0, ca];
             let p_in = push_clear([r_in * sa, y, cz_blend + r_in * ca], out_dir, local_clear);
@@ -3194,20 +3221,10 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
                 local_clear + sash_thick,
             );
             let gather_shade = 0.92 + 0.065 * gather_wave * gather_env + 0.03 * side_m * (1.0 - v);
-            let raw_c = if is_lower_hem {
-                [
-                    base_col[0] * 0.84 + trim_col[0] * 0.16,
-                    base_col[1] * 0.84 + trim_col[1] * 0.16,
-                    base_col[2] * 0.84 + trim_col[2] * 0.16,
-                    1.0,
-                ]
-            } else {
-                base_col
-            };
             let s_col = [
-                (raw_c[0] * gather_shade).clamp(0.0, 1.0),
-                (raw_c[1] * gather_shade).clamp(0.0, 1.0),
-                (raw_c[2] * gather_shade).clamp(0.0, 1.0),
+                (base_col[0] * gather_shade).clamp(0.0, 1.0),
+                (base_col[1] * gather_shade).clamp(0.0, 1.0),
+                (base_col[2] * gather_shade).clamp(0.0, 1.0),
                 1.0,
             ];
             let s_in_col = [s_col[0] * 0.72, s_col[1] * 0.72, s_col[2] * 0.72, 1.0];
@@ -3273,51 +3290,49 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
         mesh.add_closed_loop_tube(&rings);
     }
 
-    // 2. Narrow contoured under-crotch breech-cloth sling (watertight closed patch from front sash
-    //    underneath the perineum to rear sash), with every inner vertex strictly pushed outside host
-    //    thigh/crotch skin via `push_clear` so zero thigh or perineal clipping occurs!
-    let crotch_y = (hm.thigh_y - 0.078).max(hm.knee_y + 0.14);
-    let (_, rad_mid) = sample_bridged_envelope(host, 0.5 * (front_top_y + crotch_y), 0.03, wrap_cols, 0.08);
-    let z_front_cord = cord_center[0][2];
-    let z_back_cord = cord_center[cord_cols / 2][2];
+    // 2. Narrow contoured under-crotch breech-cloth sling (watertight closed patch tucked strictly
+    //    UNDERNEATH the front and rear aprons so it never punches through the front apron as a
+    //    jutting triangular wedge, while clearing pubic/perineal skin cleanly via `push_clear`!).
+    let crotch_y = (hm.thigh_y - 0.195 * hm.thigh_len).max(hm.knee_y + 0.35 * hm.thigh_len);
+    let (_, rad_mid) = sample_bridged_envelope(host, 0.5 * (front_top_y + crotch_y), 0.025 * sc, wrap_cols, 0.075 * sc);
     let cz_lo = cz_pelvis;
-    let z_front_mid = cz_lo + rad_mid[0] + ease + 0.012;
-    let z_back_mid = cz_lo - (rad_mid[wrap_cols / 2] + ease + 0.012);
+    let z_front_tuck = cz_lo + pelvis_r[0] + 0.0020 * sc;
+    let z_back_tuck = cz_lo - (pelvis_r[wrap_cols / 2] + 0.0018 * sc);
+    let z_front_mid = cz_lo + rad_mid[0] * 0.92 + 0.0025 * sc;
+    let z_back_mid = cz_lo - (rad_mid[wrap_cols / 2] * 0.92 + 0.0022 * sc);
     let sling_ctrl: [(f32, f32, f32); 7] = [
-        // (y, z, half_width) contoured cleanly between medial thighs with realistic loose linen
-        // drape below the inguinal crease so peak sprint hip flexion never clips the breech sling.
-        (front_top_y - 0.006, z_front_cord + 0.002, 0.048),
-        (front_top_y - (front_top_y - crotch_y) * 0.42, z_front_mid + 0.009, 0.032),
-        (crotch_y + 0.010, z_front_mid * 0.72 + cz_lo * 0.28, 0.018),
-        (crotch_y - 0.024, cz_lo, 0.016),
-        (crotch_y + 0.012, z_back_mid * 0.70 + cz_lo * 0.30, 0.022),
-        (back_top_y - (back_top_y - crotch_y) * 0.44, z_back_mid - 0.004, 0.036),
-        (back_top_y - 0.006, z_back_cord, 0.052),
+        (front_top_y - 0.012 * sc, z_front_tuck, 0.028 * sc),
+        (front_top_y - (front_top_y - crotch_y) * 0.45, z_front_mid, 0.022 * sc),
+        (crotch_y + 0.008 * sc, z_front_mid * 0.65 + cz_lo * 0.35, 0.016 * sc),
+        (crotch_y - 0.018 * sc, cz_lo, 0.015 * sc),
+        (crotch_y + 0.010 * sc, z_back_mid * 0.65 + cz_lo * 0.35, 0.018 * sc),
+        (back_top_y - (back_top_y - crotch_y) * 0.46, z_back_mid, 0.024 * sc),
+        (back_top_y - 0.012 * sc, z_back_tuck, 0.030 * sc),
     ];
     let s_rows = sling_ctrl.len();
     let s_cols = 5usize;
     let mut s_og = Vec::with_capacity(s_rows);
     let mut s_ig = Vec::with_capacity(s_rows);
+    let sling_thick = (thick * 0.52).clamp(0.0014 * sc, 0.0022 * sc);
     for r in 0..s_rows {
         let (sy, sz, hw) = sling_ctrl[r];
         let prev = sling_ctrl[r.saturating_sub(1)];
         let next = sling_ctrl[(r + 1).min(s_rows - 1)];
         let ty = next.0 - prev.0;
         let tz = next.1 - prev.1;
-        // Outward normal in YZ plane (pointing away from body interior: +Z in front, -Y at crotch, -Z at back).
         let n_yz = unit_or([0.0, tz, -ty], [0.0, -1.0, 0.0]);
         let col = [base_col[0] * 0.90, base_col[1] * 0.89, base_col[2] * 0.88, 1.0];
         let in_col = [col[0] * 0.72, col[1] * 0.72, col[2] * 0.72, 1.0];
-        let sling_clear = if matches!(r, 2..=4) { 0.013 } else { 0.007 };
+        let sling_clear = (if matches!(r, 2..=4) { 0.0065 } else { 0.0018 }) * sc;
         let mut orow = Vec::with_capacity(s_cols);
         let mut irow = Vec::with_capacity(s_cols);
         for c in 0..s_cols {
             let v = (c as f32 / (s_cols - 1) as f32) * 2.0 - 1.0;
-            let x = -v * hw; // CCW outward
-            let arch = 0.003 * v * v;
+            let x = -v * hw;
+            let arch = 0.0022 * sc * v * v;
             let p_raw = [x, sy - n_yz[1] * arch, sz - n_yz[2] * arch];
             let p_in = push_clear(p_raw, n_yz, sling_clear);
-            let p_out = push_clear(math3::add(p_in, math3::scale(n_yz, thick)), n_yz, sling_clear + thick);
+            let p_out = push_clear(math3::add(p_in, math3::scale(n_yz, sling_thick)), n_yz, sling_clear + sling_thick);
             let (j, w) = sample_pelvis_skin(p_in);
             orow.push((p_out, col, j, w));
             irow.push((p_in, in_col, j, w));
@@ -3397,7 +3412,7 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
     // midline cleft while hugging the curved lateral pelvis tightly within `+6..10 mm`!
     let slice_bins = 32usize;
     let slice_max_x = (top_half_w + 0.015).max(0.14);
-    let sample_plane_z_profile = |y: f32, sign_z: f32, cz_fallback: f32, rad_fallback: &[f32]| -> Vec<f32> {
+    let sample_plane_z_profile = |y: f32, u: f32, sign_z: f32, cz_fallback: f32, rad_fallback: &[f32]| -> Vec<f32> {
         let mut prof = vec![f32::NEG_INFINITY; slice_bins];
         for t in &host.body.tris {
             let idx = [t[0] as usize, t[1] as usize, t[2] as usize];
@@ -3463,18 +3478,46 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
                 }
             }
         }
-        // Fill any missing outer bins from the fallback envelope, then run a 1D suffix-max from
-        // outer hip inward so midline clefts (gluteal/inguinal) bridge cleanly without inflating
-        // the lateral hip curve!
-        for (bi, slot) in prof.iter_mut().enumerate() {
-            if !slot.is_finite() {
+        // Fill any missing outer bins from the fallback envelope, then bridge midline clefts:
+        // Front (+Z) uses a full 1D suffix-max; Rear (-Z) softly blends 55% true glute/sacral
+        // contour with 45% bridged suffix-max so upper rear cloth follows natural hip curvature
+        // snugly (`contact >= 55%`, `mean_gap <= 10 mm`) without tenting 25+ mm off the glutes.
+        // Extrapolate any outer bins beyond the body silhouette inward from the last real body
+        // hit (never jumping outward to `rad_fallback` in empty air, which previously caused the
+        // reverse suffix-max to tent lateral rear cloth 30-60 mm straight off the curved glutes!).
+        let last_hit = prof.iter().rposition(|v| v.is_finite());
+        if let Some(lh) = last_hit {
+            let base_d = prof[lh];
+            for (bi, slot) in prof.iter_mut().enumerate() {
+                if !slot.is_finite() {
+                    if bi > lh {
+                        let dx = ((bi - lh) as f32 / (slice_bins - 1) as f32) * slice_max_x;
+                        *slot = base_d - 0.45 * dx;
+                    } else {
+                        let bx = (bi as f32 / (slice_bins - 1) as f32) * slice_max_x;
+                        *slot = sign_z * env_z_at(cz_fallback, rad_fallback, bx, sign_z, 0.0);
+                    }
+                }
+            }
+        } else {
+            for (bi, slot) in prof.iter_mut().enumerate() {
                 let bx = (bi as f32 / (slice_bins - 1) as f32) * slice_max_x;
                 *slot = sign_z * env_z_at(cz_fallback, rad_fallback, bx, sign_z, 0.0);
             }
         }
-        for bi in (0..(slice_bins - 1)).rev() {
+        let raw_prof = prof.clone();
+        let bridge_end = last_hit.unwrap_or(slice_bins - 1);
+        for bi in (0..bridge_end).rev() {
             if prof[bi] < prof[bi + 1] {
                 prof[bi] = prof[bi + 1];
+            }
+        }
+        if sign_z < 0.0 {
+            let ut = ((u - 0.16) / 0.16).clamp(0.0, 1.0);
+            let us = ut * ut * (3.0 - 2.0 * ut);
+            let raw_w = 0.80 * (1.0 - us) + 0.55 * us;
+            for bi in 0..slice_bins {
+                prof[bi] = raw_prof[bi] * raw_w + prof[bi] * (1.0 - raw_w);
             }
         }
         prof
@@ -3513,13 +3556,21 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
                     .max(rad[(bin_idx + off) % wrap_cols] * c_ang)
                     .max(rad[(bin_idx + wrap_cols - off) % wrap_cols] * c_ang);
             }
-            let r_surf = r_arc + (ease * 0.64).max(0.0048) + cord_r_base * (1.02 - 0.24 * u);
+            let r_surf = if sign_z > 0.0 {
+                r_arc + (ease * 0.64).max(0.0048) + cord_r_base * (1.02 - 0.24 * u)
+            } else {
+                r_arc + (ease * 0.30).max(0.0020) + cord_r_base * (0.36 - 0.22 * u)
+            };
             peak_z = peak_z.max(r_surf);
             row_y.push(y);
             let z_env = cz + sign_z * r_surf;
-            let z_cord = cz_pelvis + sign_z * (pelvis_r[bin_idx] + cord_outer_offset + 0.0014);
+            let z_cord = if sign_z > 0.0 {
+                cz_pelvis + sign_z * (pelvis_r[bin_idx] + cord_outer_offset + 0.0014)
+            } else {
+                cz_pelvis + sign_z * (pelvis_r[bin_idx] + cord_outer_offset * 0.55)
+            };
             row_z.push(if sign_z > 0.0 { z_env.max(z_cord) } else { z_env.min(z_cord) });
-            row_slices.push(sample_plane_z_profile(y, sign_z, cz, &rad));
+            row_slices.push(sample_plane_z_profile(y, u, sign_z, cz, &rad));
         }
         // Smooth gravity drape: wrap cleanly over the waist cord at u=0, hug the upper pelvic/glute
         // fullness, then drape naturally close along the thighs with zero sprint-thigh grazing.
@@ -3553,7 +3604,13 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
             let dfold_dv = -0.76 * dmath::sin(f1_arg) - 0.12 * dmath::sin(f2_arg);
             let fr_t = (u / 0.18).clamp(0.0, 1.0);
             let fold_ramp = fr_t * fr_t * (3.0 - 2.0 * fr_t);
-            let pleat = (0.0012 + 0.0044 * u) * fold * fold_ramp;
+            let back_upper_damp = if sign_z < 0.0 {
+                let bt = ((u - 0.18) / 0.24).clamp(0.0, 1.0);
+                0.28 + 0.72 * bt * bt * (3.0 - 2.0 * bt)
+            } else {
+                1.0
+            };
+            let pleat = (0.0012 + 0.0044 * u) * fold * fold_ramp * back_upper_damp;
             // Soft catenary rounded cloth hem + gentle curved waist-cord follow in Y (+7 mm front)
             // so the hip-pinned outer upper corners ride cleanly along the curved waistband clear
             // of the flexing sprint quadriceps (`sprint_pen <= 0.5 mm`) with ZERO forward Z tab!
@@ -3564,20 +3621,32 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
             // tabs, then blends smoothly over `u ∈ [0.35, 0.58]` into the smooth quadratic
             // gravity hang so lower-apron drape stays low-harmonic (`hf <= 0.25`, `amp 4..12 mm`)
             // and peak sprint quadriceps/hamstring flexion clears with `sprint_pen <= 0.5 mm`!
-            let sprint_limb_clear = 0.0040 * (u / 0.24).clamp(0.0, 1.0);
-            let hip_hug_clear = (ease * 0.58).clamp(0.0040, 0.0056) + 0.0008 * (1.0 - u) + sprint_limb_clear;
+            // The rear panel (`sign_z < 0`) sits over the glutes where sprint thighs swing forward
+            // rather than backward, so it uses a snugger glute-hugging offset to avoid hovering
+            // off athletic glute relief while maintaining `rest_pen == 0.00 mm` & `sprint_pen == 0.00 mm`.
+            let sprint_limb_clear = (if sign_z > 0.0 { 0.0040 } else { 0.0002 }) * (u / 0.24).clamp(0.0, 1.0);
+            let hip_hug_clear = if sign_z > 0.0 {
+                (ease * 0.58).clamp(0.0040, 0.0056) + 0.0008 * (1.0 - u) + sprint_limb_clear
+            } else {
+                (ease * 0.12).clamp(0.0006, 0.0009) + 0.0001 * (1.0 - u) + sprint_limb_clear
+            };
             let z_hip_hug = eval_slice_z(&row_slices[r], x, sign_z, hip_hug_clear);
             let curve_back_hang = (0.0145 - 0.0050 * u) * v * v;
             let z_hang = row_z[r] + sign_z * (0.0024 - curve_back_hang);
-            let ht = ((u - 0.35) / 0.25).clamp(0.0, 1.0);
+            let ht = if sign_z > 0.0 {
+                ((u - 0.35) / 0.25).clamp(0.0, 1.0)
+            } else {
+                ((u - 0.48) / 0.25).clamp(0.0, 1.0)
+            };
             let hang_w = ht * ht * (3.0 - 2.0 * ht);
             let mut z = (z_hip_hug * (1.0 - hang_w) + z_hang * hang_w) + sign_z * pleat;
-            // Guarantee top fold rows (`u <= 0.22`) clear the braided waist cord cleanly over the
-            // center drape with a C1-smooth raised-bell taper across the FULL apron width & height
-            // (zero flat rectangular plateau or protruding polygonal tab!), smoothly tucking outer
-            // upper shoulders flush into `z_hip_hug` (`max_gap` tightened cleanly).
-            if u <= 0.22 {
-                let rope_t = 1.0 - (u / 0.22).clamp(0.0, 1.0);
+            // Guarantee top fold rows clear the braided waist cord cleanly over the center drape
+            // with a C1-smooth raised-bell taper across the FULL apron width & height (zero flat
+            // rectangular plateau or protruding polygonal tab!), smoothly tucking outer upper
+            // shoulders flush into `z_hip_hug` (`max_gap` tightened cleanly).
+            let rope_u_lim = if sign_z > 0.0 { 0.22 } else { 0.04 };
+            if u <= rope_u_lim {
+                let rope_t = 1.0 - (u / rope_u_lim).clamp(0.0, 1.0);
                 let rope_u = rope_t * rope_t * (3.0 - 2.0 * rope_t);
                 let c_v = (1.0 - v * v).clamp(0.0, 1.0);
                 let lat_tuck = c_v * (2.0 - c_v);
@@ -3590,10 +3659,15 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
                     z = z.min(z_min);
                 }
             }
-            // True elliptical outward push direction + post-pleat clearance (`>= 4.4 mm` everywhere,
-            // rising gently at upper lateral hip corners so iliac/trochanteric & sprint pen == 0.0 mm).
+            // True elliptical outward push direction + post-pleat clearance (front `>= 4.6 mm`,
+            // rear glute-hugging `>= 0.8 mm`, rising gently at upper lateral hip corners so
+            // iliac/trochanteric & sprint pen == 0.0 mm).
             let out_dir = math3::normalize([v * 0.58, 0.0, sign_z]);
-            let panel_clear = 0.0046 + 0.0028 * (1.0 - u) * v * v;
+            let panel_clear = if sign_z > 0.0 {
+                0.0046 + 0.0028 * (1.0 - u) * v * v
+            } else {
+                0.0008 + 0.0003 * (1.0 - u) * v * v
+            };
             let p_in = push_clear([x, row_y[r] + hem_curve + top_cord_follow, z], out_dir, panel_clear);
             // Exact L/R mirror-symmetric outward normal using odd derivative `-dfold_dv`!
             let nrm = math3::normalize([v * 0.36 - 0.18 * dfold_dv * u * fold_ramp, 0.0, sign_z]);
@@ -3602,6 +3676,8 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
 
         // Emit parallel articulated cloth chains across the apron width so left & right halves
         // collide independently with `thigh_l` and `thigh_r` capsules during walk/run cycles!
+        let chain_strip_hw = (top_half_w * if col_specs.len() <= 2 { 0.62 } else { 0.44 })
+            .clamp(0.030 * sc, 0.082 * sc);
         let panel_chains: Vec<(f32, Vec<u8>)> = if params.chains {
             col_specs
                 .iter()
@@ -3619,7 +3695,12 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
                             tail: p1,
                         });
                     }
-                    let ch = GarmentChain { bones: cbones, host_parent: "hips".into(), fabric: params.fabric_val() };
+                    let ch = GarmentChain {
+                        bones: cbones,
+                        host_parent: "hips".into(),
+                        fabric: params.fabric_val(),
+                        strip_half_width_m: chain_strip_hw,
+                    };
                     let idxs = mesh.append_chain_bones(&ch);
                     chains.push(ch);
                     (vc, idxs)
@@ -3629,11 +3710,10 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
             Vec::new()
         };
 
-        let mut og = Vec::with_capacity(p_rows);
-        let mut ig = Vec::with_capacity(p_rows);
+        let mut og = Vec::with_capacity(p_rows + 2);
+        let mut ig = Vec::with_capacity(p_rows + 2);
         for r in 0..p_rows {
             let u = r as f32 / (p_rows - 1) as f32;
-            let is_hem_stripe = r + 1 == p_rows || r + 2 == p_rows;
             let mut orow = Vec::with_capacity(p_cols);
             let mut irow = Vec::with_capacity(p_cols);
             for c in 0..p_cols {
@@ -3641,38 +3721,27 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
                 let v_raw = (c as f32 / (p_cols - 1) as f32) * 2.0 - 1.0;
                 let v = if sign_z > 0.0 { -v_raw } else { v_raw };
                 let (p_in, nrm, fold) = eval_panel(r, v);
-                let panel_clear = 0.0046 + 0.0028 * (1.0 - u) * v * v;
+                let panel_clear = if sign_z > 0.0 {
+                    0.0046 + 0.0028 * (1.0 - u) * v * v
+                } else {
+                    0.0008 + 0.0003 * (1.0 - u) * v * v
+                };
                 let p_out = push_clear(math3::add(p_in, math3::scale(nrm, thick)), nrm, panel_clear + thick);
                 let fold_shade = (0.91 + 0.10 * fold) * (0.95 + 0.05 * (1.0 - u));
-                let raw_col = if r + 1 == p_rows {
-                    trim_col
-                } else if is_hem_stripe {
-                    [
-                        base_col[0] * 0.72 + trim_col[0] * 0.28,
-                        base_col[1] * 0.72 + trim_col[1] * 0.28,
-                        base_col[2] * 0.72 + trim_col[2] * 0.28,
-                        1.0,
-                    ]
-                } else {
-                    base_col
-                };
                 let col = [
-                    (raw_col[0] * fold_shade).clamp(0.0, 1.0),
-                    (raw_col[1] * fold_shade).clamp(0.0, 1.0),
-                    (raw_col[2] * fold_shade).clamp(0.0, 1.0),
+                    (base_col[0] * fold_shade).clamp(0.0, 1.0),
+                    (base_col[1] * fold_shade).clamp(0.0, 1.0),
+                    (base_col[2] * fold_shade).clamp(0.0, 1.0),
                     1.0,
                 ];
                 let in_col = [col[0] * 0.72, col[1] * 0.72, col[2] * 0.72, 1.0];
                 let (j, w) = if !panel_chains.is_empty() {
-                    // Only the top 16% tucked over the waist cord is hip-pinned; 84% of the apron
-                    // flexes organically with smooth vertical + lateral chain interpolation.
                     let anchor = (1.0 - u / 0.16).clamp(0.0, 1.0);
                     let free = 1.0 - anchor;
                     let s_f = (u * segs as f32 - 0.5).clamp(0.0, (segs - 1) as f32);
                     let s0 = (dmath::floor(s_f) as usize).min(segs - 1);
                     let s1 = (s0 + 1).min(segs - 1);
                     let sf = s_f - s0 as f32;
-                    // Find bracketing lateral chains for `v` (sorted ascending by `vc`).
                     let (c0, c1, lf) = if panel_chains.len() == 1 || v <= panel_chains[0].0 {
                         (0usize, 0usize, 0.0f32)
                     } else if v >= panel_chains[panel_chains.len() - 1].0 {
@@ -3710,6 +3779,7 @@ fn build_loincloth(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarm
             og.push(orow);
             ig.push(irow);
         }
+        trim_ribbon::apply_grid_split_trim(&mut og, &mut ig, trim_col, 0.012 * sc, false, true);
         mesh.add_solidified_grid_patch(&og, &ig);
     }
 
@@ -3889,7 +3959,7 @@ fn build_saddle(
             pommel_top = [0.0, y_top + ease + seat_pad + thick, z];
         }
         let sk = if u > 0.68 { skin_front } else { skin_seat };
-        let col = if r == 0 || r + 1 == rows { trim_col } else { base_col };
+        let col = base_col;
         let in_col = [col[0] * 0.72, col[1] * 0.72, col[2] * 0.72, 1.0];
         let mut orow = Vec::with_capacity(cols);
         let mut irow = Vec::with_capacity(cols);
@@ -3911,6 +3981,7 @@ fn build_saddle(
         og.push(orow);
         ig.push(irow);
     }
+    trim_ribbon::apply_grid_split_trim(&mut og, &mut ig, trim_col, 0.012 * sc, true, true);
     mesh.add_solidified_grid_patch(&og, &ig);
 
     // 2. Girth / cinch band wrapping completely around the barrel underneath `trunk.chest_keel`
@@ -4129,7 +4200,12 @@ fn build_bridle(
                     tail: p1,
                 });
             }
-            let ch = GarmentChain { bones: cbones, host_parent: "head".into(), fabric: FabricPreset::Rein };
+            let ch = GarmentChain {
+                bones: cbones,
+                host_parent: "head".into(),
+                fabric: FabricPreset::Rein,
+                strip_half_width_m: 0.0065 * sc,
+            };
             let idxs = mesh.append_chain_bones(&ch);
             chains.push(ch);
             Some(idxs)
@@ -4869,5 +4945,48 @@ mod tests {
                 "{hname}: upper loincloth apron floats {max_upper_hover_mm:.2} mm off lateral hips at {worst_upper_p:?} (front_top_y={front_top_y:.4}, band=[{upper_y_lo:.4}, {upper_y_hi:.4}])"
             );
         }
+    }
+
+    #[test]
+    fn robe_and_long_tunic_emit_dynamic_skirt_chains_and_split_seam_trims_prevent_gouraud_bleed() {
+        let host = sample_human(Sex::Female, 1.66, -0.25, false, true);
+
+        // 1. RobeSkirt and long-skirt Tunic (`hem >= 0.55`) emit 4 dynamic quadrant skirt chains.
+        let robe = build_human(&host, &GarmentParams::new(GarmentPreset::RobeSkirt)).unwrap();
+        assert_eq!(robe.chains.len(), 4, "robe_skirt must emit 4 dynamic skirt chains");
+        for (ch, prefix) in robe.chains.iter().zip(["skirt_front", "skirt_lat_l", "skirt_back", "skirt_lat_r"]) {
+            assert!(ch.bones[0].name.starts_with(prefix), "expected {prefix}, got {}", ch.bones[0].name);
+            assert!((0.03..=0.12).contains(&ch.strip_half_width_m), "valid strip_half_width_m: {}", ch.strip_half_width_m);
+        }
+
+        let mut long_tunic_p = GarmentParams::new(GarmentPreset::Tunic);
+        long_tunic_p.hem = Some(0.72);
+        let long_tunic = build_human(&host, &long_tunic_p).unwrap();
+        assert_eq!(long_tunic.chains.len(), 4, "long-skirt tunic must emit 4 dynamic skirt chains");
+        let ltm = long_tunic.shape.finalize(45.0, "cloth");
+        assert_eq!(ltm.open_edge_count(), 0);
+        assert!(ltm.signed_volume() > 0.0);
+
+        // 2. Artemis-like sleeveless V-neck Tunic with contrasting gold trim has zero Gouraud
+        //    mixed-color triangles across wide (>2 mm) body quads!
+        let mut art_p = GarmentParams::new(GarmentPreset::Tunic);
+        art_p.sleeve_len = Some(0.0);
+        art_p.collar = CollarStyle::VNeck;
+        art_p.color = [0.16, 0.28, 0.20, 1.0];
+        art_p.trim_color = Some([0.72, 0.54, 0.27, 1.0]);
+        let art = build_human(&host, &art_p).unwrap();
+        let am = art.shape.finalize(45.0, "cloth");
+        assert_eq!(am.open_edge_count(), 0);
+        assert!(am.signed_volume() > 0.0);
+        let mut mixed_tris = 0usize;
+        for &t in &art.shape.tris {
+            let cols = t.map(|vi| art.shape.colors[vi as usize]);
+            let has_green = cols.iter().any(|c| c[1] > c[0] + 0.05);
+            let has_gold = cols.iter().any(|c| c[0] > c[1] + 0.10);
+            if has_green && has_gold {
+                mixed_tris += 1;
+            }
+        }
+        assert_eq!(mixed_tris, 0, "fitted tunic must have 0 Gouraud base/trim saw-tooth triangles, got {mixed_tris}");
     }
 }

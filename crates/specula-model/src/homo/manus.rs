@@ -273,8 +273,8 @@ pub const fn digit_ring_profile(kind: DigitRingKind) -> [[f64; 2]; DIGIT_RING_VE
         ],
         DigitRingKind::JointCrease => [
             [-0.95, -0.42],
-            [-0.42, -0.84],
-            [0.42, -0.84],
+            [-0.42, -0.78],
+            [0.42, -0.78],
             [0.95, -0.42],
             [0.90, 0.47],
             [0.27, 1.03],
@@ -287,8 +287,8 @@ pub const fn digit_ring_profile(kind: DigitRingKind) -> [[f64; 2]; DIGIT_RING_VE
             [0.44, -0.90],
             [0.99, -0.44],
             [0.92, 0.46],
-            [0.25, 1.05],
-            [-0.25, 1.05],
+            [0.28, 1.08],
+            [-0.28, 1.08],
             [-0.92, 0.46],
         ],
         DigitRingKind::NailFold => [

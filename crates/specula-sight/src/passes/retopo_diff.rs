@@ -192,7 +192,11 @@ impl WeldedMesh {
         }).collect();
         // Canonicalize reversed triangle streams so stream-paired quad reconstruction is invariant to full reversals.
         let tc = raw_tris.len();
-        let rev_stream = org_wtris.len() >= 2 && canon_tri_key(org_wtris[0].1) > canon_tri_key(org_wtris[org_wtris.len() - 1].1);
+        let rev_stream = (0..(org_wtris.len() / 2)).find_map(|k| {
+            let a = canon_tri_key(org_wtris[k].1);
+            let b = canon_tri_key(org_wtris[org_wtris.len() - 1 - k].1);
+            (a != b).then_some(a > b)
+        }).unwrap_or(false);
         let mut tri_groups: Vec<(u32, Option<&str>)> = (0..tc).map(|ti| (tri_sub[ti], tri_loop[ti].as_deref())).collect();
         if rev_stream {
             org_wtris.reverse();

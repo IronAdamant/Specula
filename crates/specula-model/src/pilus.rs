@@ -36,7 +36,9 @@ use crate::shape::{canon, quantize, Rgba, Shape, TAG_FACE};
 use crate::texgraph::{self, CardKind, TextureSet, CARD_ALPHA_CUTOFF};
 
 mod barba;
+mod hairline_shingle;
 mod massa;
+mod perioral_curtain;
 
 /// Material part name for opaque base hair volume (scalp under-cap / stylised locks).
 pub const PART_CAP: &str = "hair";
@@ -47,13 +49,27 @@ pub const PART_CARDS: &str = "hair_cards";
 /// Default texture edge (texels) recorded in [`CardTextureSpec`].
 pub const DEFAULT_CARD_TEXTURE_SIZE: u32 = 256;
 
+/// 3-column `pilus_card_texture` atlas lane UV spans (strictly inset inside column gutters
+/// `u = 1/3` and `u = 2/3` where `pilus_card_texture` enforces `margin = 0.0`).
+const CARD_COL0: [f32; 2] = [0.015, 0.320];
+const CARD_COL1: [f32; 2] = [0.348, 0.652];
+const CARD_COL2: [f32; 2] = [0.682, 0.985];
+
+#[inline]
+fn remap_card_uv_col(uvs: &mut [[f32; 2]], col: [f32; 2]) {
+    let span = col[1] - col[0];
+    for uv in uvs {
+        uv[0] = (col[0] + uv[0].clamp(0.0, 1.0) * span).clamp(0.0, 1.0);
+    }
+}
+
 /// Maximum additive secondary hair/mane/tail chain bones emitted by [`build_hair`].
 pub const MAX_HAIR_CHAIN_BONES: usize = 24;
 
 /// Strict per-LOD triangle ceilings for human scalp & facial hair styles (`LOD0..LOD3`).
-/// LOD0 accommodates multi-tiered individualised alpha-feathered lock cards (250–350 cards
-/// over a slim root-occlusion liner) while staying lightweight for low-end iGPUs.
-pub const HUMAN_LOD_TRIS: [usize; 4] = [14_400, 3_600, 1_200, 320];
+/// LOD0 accommodates 4-tier volumetric curved U/V locks + airy wispy flyaways (450–520 cards
+/// over a slim recessed root-seal undercap) well within `MAX_PART_TRIANGLES`.
+pub const HUMAN_LOD_TRIS: [usize; 4] = [42_000, 3_600, 1_200, 320];
 
 /// Strict per-LOD triangle ceilings for creature fur/mane/plume styles (`LOD0..LOD3`).
 pub const CREATURE_LOD_TRIS: [usize; 4] = [2_800, 1_200, 500, 200];
@@ -206,8 +222,13 @@ impl HairStyle {
         let idx = if lod < 4 { lod } else { 3 };
         if self.is_creature() {
             CREATURE_LOD_TRIS[idx]
-        } else {
+        } else if self.is_scalp() {
             HUMAN_LOD_TRIS[idx]
+        } else {
+            // Keep facial hair styles (`FullBeard`, `Brows`, `Lashes`, etc.) within their lean
+            // 14.4k LOD0 ceiling so full-character recipes (body + 4-tier scalp hair + beard +
+            // 5-row brows + garments) stay cleanly inside `MAX_MODEL_TRIANGLES` (131,072).
+            [14_400, 3_600, 1_200, 320][idx]
         }
     }
 }
@@ -658,6 +679,30 @@ pub struct ScalpField {
 }
 
 impl ScalpField {
+    pub(crate) fn hash_into(&self, h: &mut StableHasher) {
+        h.write_u64(self.rho.len() as u64);
+        for &r in &self.rho {
+            h.write_f64(r + 0.0);
+        }
+        h.write_u64(self.horiz_tris.len() as u64);
+        for tri in &self.horiz_tris {
+            for pt in tri {
+                for &v in pt {
+                    h.write_f64(v + 0.0);
+                }
+            }
+        }
+        h.write_u64(self.horiz_bins.len() as u64);
+        for bin in &self.horiz_bins {
+            h.write_u64(bin.len() as u64);
+            for &id in bin {
+                h.write_u32(id);
+            }
+        }
+        h.write_f64(self.nape_margin + 0.0);
+        h.write_f64(self.nape_th_start + 0.0);
+    }
+
     /// Reads the field from a head's vertices about the frame `center`, `radii`.
     /// Reads the field from a head's vertices about the frame `center`, `radii`, leaving out the
     /// vertices inside any of the boxes `skip` (`[min, max]`: the ears, which stand off the scalp).
@@ -1251,6 +1296,71 @@ pub enum HairAnchorSet {
 }
 
 impl HairAnchorSet {
+    /// Deterministic content hash over all anchor coordinates, frames, and scalp/skin fields
+    /// for Stage-5 `pilus` attachment caching.
+    pub(crate) fn content_hash(&self) -> u64 {
+        let mut h = StableHasher::with_seed(0x7069_6c75_735f_616e);
+        let d3 = |h: &mut StableHasher, p: [f64; 3]| {
+            for v in p {
+                h.write_f64(v + 0.0);
+            }
+        };
+        match self {
+            HairAnchorSet::Human(ha) => {
+                h.write_u8(1);
+                for p in [
+                    ha.skull_center, ha.skull_radii, ha.vertex, ha.trichion, ha.crown_whorl,
+                    ha.temple_l, ha.nape, ha.head_origin, ha.neck_origin, ha.brow_in_l,
+                    ha.brow_peak_l, ha.brow_out_l, ha.eye_in_l, ha.eye_out_l, ha.eye_upper_l,
+                    ha.eye_lower_l, ha.subnasale, ha.stomion, ha.upper_lip, ha.lower_lip,
+                    ha.mouth_corner_l, ha.sublabiale, ha.pogonion, ha.menton, ha.gonion_l,
+                    ha.cheek_l, ha.ear_top_l, ha.ear_bottom_l, ha.head_frame[0], ha.head_frame[1],
+                ] {
+                    d3(&mut h, p);
+                }
+                h.write_f64(ha.shoulder_y + 0.0);
+                h.write_f64(ha.face_scale + 0.0);
+                if let Some(lm) = &ha.head {
+                    h.write_u8(1);
+                    h.write_u64(lm.points.len() as u64);
+                    for (k, &v) in &lm.points {
+                        h.write_str(k);
+                        d3(&mut h, v);
+                    }
+                    h.write_f64(lm.face_scale + 0.0);
+                } else {
+                    h.write_u8(0);
+                }
+                for opt in [&ha.scalp, &ha.skin, &ha.outer, &ha.skin_outer] {
+                    if let Some(sf) = opt {
+                        h.write_u8(1);
+                        sf.hash_into(&mut h);
+                    } else {
+                        h.write_u8(0);
+                    }
+                }
+            }
+            HairAnchorSet::Creature(ca) => {
+                h.write_u8(2);
+                for p in [
+                    ca.neck_base, ca.neck_mid, ca.neck_top, ca.head_tail, ca.cheek_l,
+                    ca.cheek_normal_l, ca.dorsal_start, ca.dorsal_end, ca.tail_start,
+                    ca.tail_tip, ca.chest_keel, ca.belly_mid, ca.croup, ca.ear_l,
+                ] {
+                    d3(&mut h, p);
+                }
+                for v in [ca.neck_rx, ca.neck_ry, ca.withers_guard_z, ca.tail_radius, ca.trunk_rx, ca.scale_m] {
+                    h.write_f64(v + 0.0);
+                }
+                h.write_u64(ca.crest_points.len() as u64);
+                for &p in &ca.crest_points {
+                    d3(&mut h, p);
+                }
+            }
+        }
+        h.finish()
+    }
+
     /// Builds exact human scalp, brow, lash, mustache, and beard anchors from [`HeadLandmarks`].
     pub fn from_head_landmarks(lm: &HeadLandmarks) -> Self {
         let pt = |name: &str, fb: [f64; 3]| lm.pt(name).unwrap_or(fb);
@@ -1264,9 +1374,11 @@ impl HairAnchorSet {
         let skull_cy = 0.5 * (glabella[1] + lm.vertex[1]) - 0.04 * head_h;
         let skull_ry = (lm.vertex[1] - skull_cy).max(0.06 * lm.face_scale);
 
+        let cran_h = (lm.vertex[1] - glabella[1]).max(0.04 * lm.face_scale);
+        let trich_dy = (0.458 * (glabella[1] - menton[1])).clamp(0.55 * cran_h, 0.74 * cran_h);
         let trichion = pt(
             "head.hair.trichion",
-            [0.0, glabella[1] + 0.44 * (lm.vertex[1] - glabella[1]), glabella[2] - 0.10 * head_rz],
+            [0.0, glabella[1] + trich_dy, glabella[2] - 0.18 * head_rz],
         );
         let crown_whorl = [0.014 * lm.face_scale, lm.vertex[1] - 0.016 * head_h, z_mid - 0.44 * head_rz];
         let temple_l = [head_rx * 0.92, glabella[1] + 0.18 * (lm.vertex[1] - glabella[1]), z_mid + 0.42 * head_rz];
@@ -1374,6 +1486,7 @@ impl HairAnchorSet {
             return self;
         }
         let ears = ear_boxes(lm);
+        ha.trichion[2] = c[2] + 1.08 * r[2];
         ha.nape = detect_mesh_nape(
             &head_pts,
             c,
@@ -1921,7 +2034,16 @@ impl BuiltHair {
 
 /// Conservative upper bound on triangles for `params` at `lod` (`0..=3`) before allocating geometry.
 pub fn predict_triangles(params: &HairParams, lod: usize) -> usize {
-    params.style.lod_budget(lod.min(3))
+    let l = lod.min(3);
+    if l == 0 {
+        match params.style {
+            HairStyle::Lashes => return 1_600,
+            HairStyle::Brows => return 14_400,
+            HairStyle::ShortCrop => return 36_000,
+            _ => {}
+        }
+    }
+    params.style.lod_budget(l)
 }
 
 /// Builds a deterministic, landmark-anchored, watertight hair/fur asset across LOD0..3.
@@ -2519,9 +2641,9 @@ impl HairBuilder {
         self.push_mass_card(pts, normals, &widths, thickness, base_col, tip_col, skin, normals);
     }
 
-    /// [`Self::push_strand_card`] with the card's half-width given at each station, and each
-    /// station's vertices shaded with the head's outward direction `mass[k]` (FORM_MEND 4: one
-    /// mass, not card by card) when `mass` is given.
+    /// [`Self::push_strand_card`] with per-station half-widths and smooth outward `mass[k]`
+    /// normals (used by `FullBeard` so grazing jaw/cheek silhouettes keep `turned == 0`; 4-tier
+    /// scalp hair and 5-row brows use [`Self::push_mass_u_card`] for 60/40 cylindrical lock normals).
     #[allow(clippy::too_many_arguments)]
     fn push_mass_card(
         &mut self,
@@ -2536,21 +2658,30 @@ impl HairBuilder {
     ) {
         let first = self.positions.len();
         self.push_card_rings(pts, normals, widths, thickness, base_col, tip_col, skin, true);
-        let ring_verts = pts.len() * 6;
+        let n = pts.len();
+        if n < 2 || mass.is_empty() {
+            return;
+        }
+        let ring_verts = n * 6;
         let last_m = mass.len().saturating_sub(1);
-        for (i, slot) in self.normals.iter_mut().enumerate().skip(first) {
-            let off = i - first;
-            let k = if off < ring_verts {
-                (off / 6).min(last_m)
-            } else if off == ring_verts {
-                0
-            } else {
-                last_m
-            };
-            if let Some(m) = mass.get(k) {
-                let u = unit(*m);
-                *slot = Some(canon([u[0] as f32, u[1] as f32, u[2] as f32]));
+        let set_n = |slot: &mut Option<V3>, v: D3| {
+            let u = unit(v);
+            *slot = Some(canon([u[0] as f32, u[1] as f32, u[2] as f32]));
+        };
+        for k in 0..n {
+            let m_sph = unit(mass[k.min(last_m)]);
+            let base_i = first + k * 6;
+            if base_i + 5 < self.normals.len() {
+                for j in 0..6 {
+                    set_n(&mut self.normals[base_i + j], m_sph);
+                }
             }
+        }
+        if first + ring_verts < self.normals.len() {
+            set_n(&mut self.normals[first + ring_verts], mass[0]);
+        }
+        if first + ring_verts + 1 < self.normals.len() {
+            set_n(&mut self.normals[first + ring_verts + 1], mass[last_m]);
         }
     }
 
@@ -2570,6 +2701,26 @@ impl HairBuilder {
         if n < 2 || normals.is_empty() || widths.is_empty() || skin.is_empty() {
             return;
         }
+        // Guard against station reversal / hairpin fold after surface projection (which would
+        // invert a 2-segment card's signed volume in `inversa::by_winding`).
+        let mut pts_clean = pts.to_vec();
+        if n == 3 {
+            let d02 = sub(pts_clean[2], pts_clean[0]);
+            let l02 = norm(d02);
+            if l02 > 1e-6 {
+                let u02 = scale(d02, 1.0 / l02);
+                let d01 = sub(pts_clean[1], pts_clean[0]);
+                let proj = dot(d01, u02);
+                if proj < 0.15 * l02 || proj > 0.85 * l02 {
+                    let perp_v = sub(d01, scale(u02, proj));
+                    let pl = norm(perp_v);
+                    let max_p = 0.25 * l02;
+                    let clamped_p = if pl > max_p { scale(perp_v, max_p / pl) } else { perp_v };
+                    pts_clean[1] = add(lerp3(pts_clean[0], pts_clean[2], 0.5), clamped_p);
+                }
+            }
+        }
+        let pts = &pts_clean[..];
         let n_seg = n - 1;
         let mut tangs: Vec<D3> = Vec::with_capacity(n);
         for k in 0..n {
@@ -2598,10 +2749,16 @@ impl HairBuilder {
             let n_dir = if k == 0 {
                 prev_n
             } else if follow {
-                // The card turns to face along `normals[k]` (the head's outward direction), not
-                // only as far as transport along the strand takes it.
+                // The card turns to face along `normals[k]` (the head's outward direction),
+                // falling back to parallel transport whenever `normals[k]` would twist >75°
+                // relative to `prev_n` so closed cards never bowtie-invert.
                 let want = sub(normals[k.min(normals.len() - 1)], scale(t_dir, dot(normals[k.min(normals.len() - 1)], t_dir)));
-                if norm(want) > 1e-6 { unit(want) } else { Self::transport_normal(prev_t, prev_n, t_dir) }
+                if norm(want) > 1e-6 {
+                    let wu = unit(want);
+                    if dot(wu, prev_n) >= 0.25 { wu } else { Self::transport_normal(prev_t, prev_n, t_dir) }
+                } else {
+                    Self::transport_normal(prev_t, prev_n, t_dir)
+                }
             } else {
                 Self::transport_normal(prev_t, prev_n, t_dir)
             };
@@ -2735,8 +2892,11 @@ impl HairBuilder {
             let bevel = (h_k * 0.577_350_269_189_625_7).min(w_k * 0.30);
             let w_in = (w_k - bevel).max(w_k * 0.55);
             // Positive outward U-profile arch camber (`fc/bc` lifted `+c_k`, outer edges seated
-            // flush at `0.0` so edges hug the cranium without dipping into scalp skin!).
-            let c_k = (camber_m * (w_k / max_w).clamp(0.35, 1.0)).min(w_in * 0.44);
+            // flush at `0.0` so edges never dip into scalp skin). Gently taper camber at the root
+            // station (`k == 0`) so root anchors nest <= 1.5 mm off scalp while stations `k >= 1`
+            // carry full 3D U/V cylindrical cross-section (`120°–150°` curve).
+            let root_env = if k == 0 { 0.30 } else { 1.0 };
+            let c_k = (camber_m * root_env * (w_k / max_w).clamp(0.40, 1.0)).min(w_in * 0.65);
 
             let v_uv = frac as f32;
             let c = [
@@ -2757,21 +2917,33 @@ impl HairBuilder {
             let bl = self.push_vert_w(sub(sub(p, scale(b_dir, w_in)), scale(n_dir, h_k)), c, [0.0, v_uv], b_dir, -1.0, sk);
             let lm = self.push_vert_w(sub(p, scale(b_dir, w_k)), c, [0.0, v_uv], b_dir, -1.0, sk);
 
+            // Per-lock cylindrical U-tube normals: blend 60% geometric U-tube normal (rolled
+            // card ridge + sloped cylindrical flanks) with 40% spherical `mass[k]` so each lock
+            // exhibits its own cylindrical specular ribbon + shadowed flank!
             if let Some(&m_raw) = mass.get(k.min(last_m)) {
-                let mc = unit(m_raw);
-                let ml = unit(sub(mc, scale(b_dir, 0.30)));
-                let mr = unit(add(mc, scale(b_dir, 0.30)));
+                let m_sph = unit(m_raw);
+                let g_c = if dot(n_dir, m_sph) < 0.0 { scale(n_dir, -1.0) } else { n_dir };
+                let slope_u = (c_k / w_in.max(1e-5)).clamp(0.32, 0.92);
+                let g_l = unit(sub(g_c, scale(b_dir, slope_u * 1.15)));
+                let g_r = unit(add(g_c, scale(b_dir, slope_u * 1.15)));
+                let g_lm = unit(sub(g_c, scale(b_dir, slope_u * 1.38)));
+                let g_rm = unit(add(g_c, scale(b_dir, slope_u * 1.38)));
+                let nc = unit(add(scale(g_c, 0.60), scale(m_sph, 0.40)));
+                let nl = unit(add(scale(g_l, 0.60), scale(m_sph, 0.40)));
+                let nr = unit(add(scale(g_r, 0.60), scale(m_sph, 0.40)));
+                let nlm = unit(add(scale(g_lm, 0.60), scale(m_sph, 0.40)));
+                let nrm = unit(add(scale(g_rm, 0.60), scale(m_sph, 0.40)));
                 let set_n = |slot: &mut Option<V3>, v: D3| {
                     *slot = Some(canon([v[0] as f32, v[1] as f32, v[2] as f32]));
                 };
-                set_n(&mut self.normals[fl as usize], ml);
-                set_n(&mut self.normals[fc as usize], mc);
-                set_n(&mut self.normals[fr as usize], mr);
-                set_n(&mut self.normals[rm as usize], mr);
-                set_n(&mut self.normals[br as usize], mr);
-                set_n(&mut self.normals[bc as usize], mc);
-                set_n(&mut self.normals[bl as usize], ml);
-                set_n(&mut self.normals[lm as usize], ml);
+                set_n(&mut self.normals[fl as usize], nl);
+                set_n(&mut self.normals[fc as usize], nc);
+                set_n(&mut self.normals[fr as usize], nr);
+                set_n(&mut self.normals[rm as usize], nrm);
+                set_n(&mut self.normals[br as usize], nr);
+                set_n(&mut self.normals[bc as usize], nc);
+                set_n(&mut self.normals[bl as usize], nl);
+                set_n(&mut self.normals[lm as usize], nlm);
             }
             rings.push([fl, fc, fr, rm, br, bc, bl, lm]);
         }
@@ -3213,6 +3385,7 @@ impl HairBuilder {
             uvs: self.uvs.clone(),
             tangents: self.tangents.clone(),
             tri_loops: Vec::new(),
+            ..MeshData::default()
         }
     }
 }
@@ -4135,20 +4308,26 @@ fn build_human_brows(
     let vol = params.volume.clamp(0.5, 1.8);
 
     let use_cards = uses_cards(params);
-    // Individualized 4-tier directional hair-tuft micro-clusters using strictly CLOSED watertight
-    // 6-sided beveled shells (`open_edge_count() == 0`):
-    // - Medially ascending inner head (`42°..68°` fan softening organically toward glabella)
-    // - Arching mid-body herringbone convergence (lower margin ascending, core spine anchored,
-    //   upper-core descending to interlock along the central brow ridge)
-    // - Feathered upper rim & finely tapering lateral tail with multi-scale height/angle stagger
-    // - Flush supraorbital clearance (`mean ∈ [0.7, 2.2] mm`, `0%` buried, `root_float <= 2.5 mm`).
+    // Individualized 5-row thick, closer masculine brows using strictly CLOSED watertight
+    // 8-sided U-profile curved tufts at LOD0 (`open_edge_count() == 0`):
+    // - Closer medial head (`brow_gap ≈ 14.5–16.0 mm`) with upright fanned medial hairs (`+55°..+75°`)
+    // - 5 vertical rows spanning `[-3.8 mm, +4.4 mm]` (`8.2–9.5 mm` band height)
+    // - Rich unbleached masculine pigment (`warm_mul ∈ [0.96, 1.08]`, `body_v ∈ [0.18, 0.28]`)
+    // - 3D layered loft `0.6–1.4 mm` (`root_float <= 2.5 mm`).
     let (per_side, n_seg, w_mult) = match lod {
-        0 => (94usize, 3usize, 1.02),
-        1 => (32, 2, 1.15),
+        0 => (150usize, 2usize, 1.04),
+        1 => (36, 2, 1.18),
         2 => (10, 2, 1.50),
         _ => (1, 2, 2.2),
     };
-    let per_unit = if use_cards { card_tris(n_seg) } else { lock_tris(n_seg) };
+    let use_u_brow = use_cards && lod == 0;
+    let per_unit = if use_u_brow {
+        u_card_tris(n_seg)
+    } else if use_cards {
+        card_tris(n_seg)
+    } else {
+        lock_tris(n_seg)
+    };
     let max_per_side = (budget / (2 * per_unit.max(1))).max(1);
     let count = ((per_side as f64 * params.density.clamp(0.5, 1.35)) as usize).clamp(1, max_per_side);
 
@@ -4201,10 +4380,17 @@ fn build_human_brows(
         .max(ha.eye_upper_l[1] + 0.0085 * s)
         .min(ha.brow_peak_l[1] - 0.0004 * s);
 
+    let s_head = ((ha.vertex[1] - ha.menton[1]).abs() / 0.2315).clamp(0.75 * s, 1.35 * s);
+    let s_lat = (ha.skull_radii[0] / 0.0755).clamp(0.80 * s, 1.35 * s);
+    let s_med = s_head.max(0.5 * (s_head + s_lat));
+    let vol_pad = (vol - 1.0).max(0.0) * 0.00130 * s_med;
     for side in [1.0f64, -1.0f64] {
         let (b_in, b_out) = if side > 0.0 { (brow_in_l, brow_out_l) } else { (brow_in_r, brow_out_r) };
-        let x_in = (0.0108 * s).max(ha.brow_in_l[0] * 0.96);
-        let x_out = (ha.brow_out_l[0] - 0.0028 * s).clamp(x_in + 0.030 * s, x_in + 0.0412 * s);
+        let x_in = (0.00895 * s_med + vol_pad).max(ha.brow_in_l[0] * 0.785);
+        let x_out = (ha.brow_out_l[0] - 0.0065 * s).clamp(
+            x_in + 0.032 * s,
+            (0.0458 * s.max(s_med)).max(x_in + 0.032 * s),
+        );
         let z_fb = if ha.skin.is_some() { 0.0010 * s } else { 0.0020 * s };
         let side_y = side * asym_side_y;
         // Anatomical supraorbital curve: low medial head -> lateral arch on supraorbital ridge -> tapered tail.
@@ -4255,100 +4441,93 @@ fn build_human_brows(
 
         let seg_len = params.length_m.clamp(0.006, 0.016) * s;
         let brow_phase = (params.seed % 360) as f64 + if side > 0.0 { 19.0 } else { 157.0 };
-        // Micro-cluster grouping: ~4 hairs per directional tuft cluster so adjacent strands show
-        // organic cluster coherence + individual root/angle/height stagger rather than uniform tape.
-        let n_clusters = (count / 4).max(1);
+        // Micro-cluster grouping: 5 vertical rows per directional tuft cluster spanning
+        // `[-3.8 mm, +4.4 mm]` (`8.2–9.5 mm` full masculine brow height, closer medial head).
+        let n_clusters = (count / 5).max(1);
         for i in 0..count {
-            let cluster_idx = (i / 4).min(n_clusters - 1);
-            let in_cluster = i % 4;
+            let cluster_idx = (i / 5).min(n_clusters - 1);
+            let in_cluster = i % 5;
             let cluster_f = (cluster_idx as f64 + 0.5) / n_clusters as f64;
-            // Multi-scale organic cluster spacing & individual hair stagger within each micro-tuft.
             let (mc1, _) = dmath::sin_cos_deg(cluster_f * 360.0 * 3.1 + brow_phase);
             let (mc2, _) = dmath::sin_cos_deg(cluster_f * 360.0 * 7.7 + 1.618 * brow_phase);
             let (mc3, _) = dmath::sin_cos_deg(cluster_f * 360.0 * 14.3 + std::f64::consts::E * brow_phase);
             let cluster_angle_bias = (4.5 * mc1 + 2.8 * mc2) * (1.0 - 0.35 * cluster_f);
-            let cluster_y_bias = (0.00028 * mc1 + 0.00020 * mc2 + 0.00014 * mc3) * s;
-            let cluster_mel = (1.0 + 0.07 * mc1 - 0.04 * mc3) as f32;
+            let cluster_y_bias = (0.00024 * mc1 + 0.00018 * mc2 + 0.00012 * mc3) * s;
+            let cluster_mel = (1.0 + 0.04 * mc1 - 0.03 * mc3) as f32;
 
-            let raw_f = (i as f64 + rng.range(-0.32, 0.32)) / (count - 1).max(1) as f64;
+            let raw_f = (i as f64 + rng.range(-0.30, 0.30)) / (count - 1).max(1) as f64;
             let frac = raw_f.clamp(0.0, 1.0);
-            let medial = (1.0 - frac / 0.25).clamp(0.0, 1.0);
+            let medial = (1.0 - frac / 0.16).clamp(0.0, 1.0);
             let m_blend = medial * medial * (3.0 - 2.0 * medial);
-            let lateral = ((frac - 0.64) / 0.36).clamp(0.0, 1.0);
+            let lateral = ((frac - 0.68) / 0.32).clamp(0.0, 1.0);
 
-            // 4-tier directional micro-tuft weave:
-            //   0 = lower supraorbital margin (sweeps upward-outward into ridge)
-            //   1 = lower-core arch spine (dense directional anchor)
-            //   2 = upper-core overlapping weave (gently descending into ridge convergence)
-            //   3 = upper feathered rim & fine micro-wisps (breaks sharp stencil border)
+            // 5-row directional masculine weave:
+            //   0 = lower supraorbital margin (`-3.6..-3.8 mm`, ascending into core)
+            //   1 = lower-core spine (`-1.7 mm`, dense anchor)
+            //   2 = central dense spine (`+0.2 mm`, horizontal core)
+            //   3 = upper-core overlapping weave (`+2.2 mm`, interlocking downward)
+            //   4 = upper feathered rim (`+4.0..+4.4 mm`, crisp organic hairline border)
             let row = in_cluster;
-            let fan_deg = (30.0 + 26.0 * medial + 0.50 * cluster_angle_bias + rng.range(-4.5, 4.5)).clamp(24.0, 58.0);
+            let fan_deg = (55.0 + 20.0 * medial + 0.45 * cluster_angle_bias + rng.range(-3.5, 3.5)).clamp(52.0, 76.0);
             let (sin_fan, cos_fan) = dmath::sin_cos_deg(fan_deg);
-            let medial_len = (0.0048 + 0.0018 * (1.0 - medial) + rng.range(-0.0004, 0.0004)) * s;
-            let medial_span = (medial_len * cos_fan / (0.041 * s)).clamp(0.072, 0.138);
+            let medial_len = (0.0056 + 0.0018 * (1.0 - medial) + rng.range(-0.0004, 0.0004)) * s;
+            let medial_span = (medial_len * cos_fan / (0.043 * s)).clamp(0.048, 0.115);
             let medial_y_rise = medial_len * sin_fan;
             let row_len_mul = match row {
-                1 => 1.02,
-                0 | 2 => 0.94,
-                _ => 0.82,
+                1 | 2 => 1.04,
+                0 | 3 => 0.96,
+                _ => 0.86,
             };
-            let body_span = ((0.114 + 0.042 * (1.0 - medial) - 0.022 * lateral) * row_len_mul + rng.range(-0.010, 0.010))
-                .clamp(0.084, 0.162);
+            let body_span = ((0.118 + 0.042 * (1.0 - medial) - 0.022 * lateral) * row_len_mul + rng.range(-0.010, 0.010))
+                .clamp(0.084, 0.165);
             let span = body_span + (medial_span - body_span) * m_blend;
-            let t0_jitter = rng.range(-0.006, 0.006);
-            let t0 = (frac * 0.870 + t0_jitter).clamp(0.0, 0.910);
+            let t0_jitter = rng.range(-0.005, 0.005);
+            let t0 = (frac * 0.875 + t0_jitter).clamp(0.0, 0.910);
             let t1 = (t0 + span).min(1.0);
 
-            // Directional convergence (Rajput 2021): lower margin ascends into the central brow
-            // spine, upper rows angle gently down-and-out to interlock, and tail tapers down-out.
             let body_ang_deg = match row {
-                0 => 17.0 * (1.0 - lateral) - 10.0 * lateral + cluster_angle_bias * 0.5 + rng.range(-4.5, 4.5),
-                1 => 7.0 * (1.0 - lateral) - 14.0 * lateral + cluster_angle_bias * 0.4 + rng.range(-4.0, 4.0),
-                2 => -9.0 * (1.0 - lateral) - 18.0 * lateral + cluster_angle_bias * 0.45 + rng.range(-4.5, 4.5),
-                _ => -15.0 * (1.0 - lateral) - 21.0 * lateral + cluster_angle_bias * 0.65 + rng.range(-6.0, 6.0),
+                0 => 20.0 * (1.0 - lateral) - 8.0 * lateral + cluster_angle_bias * 0.5 + rng.range(-4.0, 4.0),
+                1 => 10.0 * (1.0 - lateral) - 11.0 * lateral + cluster_angle_bias * 0.4 + rng.range(-3.5, 3.5),
+                2 => 0.0 * (1.0 - lateral) - 14.0 * lateral + cluster_angle_bias * 0.4 + rng.range(-3.5, 3.5),
+                3 => -10.0 * (1.0 - lateral) - 17.0 * lateral + cluster_angle_bias * 0.45 + rng.range(-4.0, 4.0),
+                _ => -16.0 * (1.0 - lateral) - 21.0 * lateral + cluster_angle_bias * 0.55 + rng.range(-5.0, 5.0),
             };
             let (sin_b, _) = dmath::sin_cos_deg(body_ang_deg);
             let body_y_flow = (0.0068 * sin_b * row_len_mul) * s;
             let y_flow = body_y_flow + (medial_y_rise - body_y_flow) * m_blend;
 
-            // Anatomical supraorbital brow profile: fuller grounded medial head -> defined lateral
-            // arch peak around `t ~ 0.66` -> smoothly tapered descending lateral tail (zero forehead lift).
-            let band_profile = (0.94 + 0.16 * (1.0 - (2.0 * frac - 0.55).abs()).clamp(0.0, 1.0)) * (1.0 - 0.52 * lateral);
-            // Softly lift the lower medial margin off the nasion/orbital trough so heavy AU4 brow
-            // lowering (`shouting_rage`) never drops inner brow roots behind the protruding nasal root.
-            let medial_lower_lift = if row == 0 { 0.00110 * m_blend * s } else { 0.0 };
+            // Thick masculine supraorbital profile: full medial head -> broad body (`8.2–9.5 mm`) -> tapered tail.
+            let band_profile = (0.98 + 0.10 * (1.0 - (2.0 * frac - 0.52).abs()).clamp(0.0, 1.0)) * (1.0 - 0.44 * lateral);
+            let medial_lower_lift = 0.0;
             let row_band = match row {
-                0 => (-0.00230 - 0.00028 * rng.next_f64()) * s * band_profile * brow_full + medial_lower_lift,
-                1 => (-0.00060 + 0.00058 * rng.next_f64()) * s * band_profile * brow_full,
-                2 => (0.00068 + 0.00062 * rng.next_f64()) * s * band_profile * brow_full,
-                _ => (0.00198 + 0.00052 * rng.next_f64()) * s * band_profile * brow_full,
+                0 => (-0.00255 - 0.00016 * rng.next_f64()) * s * band_profile * brow_full + medial_lower_lift,
+                1 => (-0.00125 + 0.00024 * rng.next_f64()) * s * band_profile * brow_full,
+                2 => (0.00012 + 0.00026 * rng.next_f64()) * s * band_profile * brow_full,
+                3 => (0.00142 + 0.00028 * rng.next_f64()) * s * band_profile * brow_full,
+                _ => (0.00275 + 0.00026 * rng.next_f64()) * s * band_profile * brow_full,
             };
-            let row_off = row_band + cluster_y_bias + rng.range(-0.00038, 0.00038) * s;
+            let row_off = row_band + cluster_y_bias + rng.range(-0.00032, 0.00032) * s;
 
-            // Subtle per-cluster & per-row 3D relief stagger + medial AU4 furrow clearance
-            // cushion so inner/mid brow micro-tufts clear corrugated forehead skin during heavy
-            // `shouting_rage` AU4 furrow while staying flush (`mean_clear ~1.20..1.45 mm`,
-            // `0%` buried, `brow_root_max_float <= 2.5 mm`, `V3-4 BROW_AU4 float <= 2.2 mm`).
+            // Layered 3D brow loft (`0.6–1.35 mm` off supraorbital skin, `max <= 2.4 mm <= 2.7 mm`).
             let layer_lift = match row {
                 0 => 0.00004 * s,
-                1 => 0.00006 * s,
-                2 => 0.00009 * s,
-                _ => 0.00006 * s,
-            } + (0.00003 * mc2.abs() + rng.range(0.0, 0.00002)) * s;
-            let au4_cushion = (0.00018 * m_blend + 0.00008 * (1.0 - lateral)) * s;
+                1 => 0.00014 * s,
+                2 => 0.00024 * s,
+                3 => 0.00018 * s,
+                _ => 0.00010 * s,
+            } + (0.00005 * mc2.abs() + rng.range(0.0, 0.00004)) * s;
+            let au4_cushion = (0.00012 * m_blend + 0.00006 * (1.0 - lateral)) * s;
 
             let mut pts = Vec::with_capacity(n_seg + 1);
             let mut nrms = Vec::with_capacity(n_seg + 1);
             let mut sk = Vec::with_capacity(n_seg + 1);
-            // Anatomical medial-head -> lateral-arch -> tapered-tail offset along the supraorbital
-            // ridge: zero upward lift above the ridge peak, clean medial seat & tapered lateral drop.
             let ss = |e0: f64, e1: f64, x: f64| -> f64 {
                 let u = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
                 u * u * (3.0 - 2.0 * u)
             };
             let arch_curve = |t: f64| -> f64 {
-                let medial_seat = -0.00032 * (1.0 - ss(0.0, 0.28, t));
-                let tail_drop = -0.00072 * ss(0.68, 1.0, t);
+                let medial_seat = -0.00024 * (1.0 - ss(0.0, 0.24, t));
+                let tail_drop = -0.00068 * ss(0.70, 1.0, t);
                 (medial_seat + tail_drop) * s
             };
             for k in 0..=n_seg {
@@ -4356,10 +4535,14 @@ fn build_human_brows(
                 let t = t0 + (t1 - t0) * f;
                 let base_p = eval_brow(t);
                 let mut p = base_p;
-                let dy = (y_flow * f + row_off * (1.0 - 0.36 * f) + arch_curve(t)).clamp(-0.0035 * s, 0.0036 * s);
+                let dy = (y_flow * f + row_off * (1.0 - 0.28 * f) + arch_curve(t)).clamp(-0.0032 * s, 0.0036 * s);
                 p[1] += dy;
-                let arch_lift = (0.00012 + 0.00003 * (row == 2) as u8 as f64) * (4.0 * f * (1.0 - f));
-                let clear_m = (0.00062 + 0.00016 * (1.0 - lateral) + arch_lift + 0.00005 * f) * s + layer_lift + au4_cushion;
+                let arch_lift = (0.00010 + 0.00004 * (row == 2) as u8 as f64) * (4.0 * f * (1.0 - f));
+                let tail_hug = 1.0 - 0.22 * lateral;
+                let clear_m = ((0.00095 + 0.00014 * (1.0 - lateral) + arch_lift + 0.00005 * f) * s * tail_hug
+                    + layer_lift * tail_hug
+                    + au4_cushion)
+                    .max((0.00145 - 0.00022 * lateral) * s);
                 p = seat_brow(p, clear_m);
                 if k == n_seg {
                     let prev = pts[k - 1];
@@ -4369,87 +4552,88 @@ fn build_human_brows(
                         if ext[0].abs() > x_out + 0.0004 * s {
                             ext[0] = side * (x_out + 0.0004 * s);
                         }
-                        p = seat_brow(ext, 0.00104 * s + layer_lift + au4_cushion);
+                        p = seat_brow(
+                            ext,
+                            (0.00110 * s * tail_hug + layer_lift * tail_hug + au4_cushion)
+                                .max((0.00145 - 0.00022 * lateral) * s),
+                        );
                     }
                 }
                 pts.push(p);
-                // Slight directional normal tilt per row for crisp micro-tuft specular separation.
                 let row_ny = match row {
-                    0 => 0.10,
-                    1 => 0.13,
-                    2 => 0.16,
-                    _ => 0.18,
+                    0 => -0.10,
+                    1 => 0.02,
+                    2 => 0.10,
+                    3 => 0.18,
+                    _ => 0.24,
                 };
                 nrms.push(unit([side * (0.14 + 0.34 * frac), row_ny, 0.94 - 0.12 * frac]));
                 sk.push(blend_skin(b_in, b_out, t));
             }
             let (mut c0, mut c1) = jitter_color(base_col, rng);
-            // Individual-fibre + micro-cluster melanin contrast across the 4-tier directional weave:
-            // anchored core spine stays richer; lower/upper border micro-tufts and feathered medial
-            // & tail hairs lift slightly for crisp per-hair separation under directional light.
-            let strand_mel = (rng.range(0.78, 1.22) as f32) * cluster_mel;
+            // Rich unbleached masculine brow pigment (`warm_mul ∈ [0.96, 1.08]`, `tip_lift ∈ [1.00, 1.08]`).
+            let strand_mel = (rng.range(0.95, 1.06) as f32) * cluster_mel;
             let row_tint = match row {
-                1 => 0.94f32,
-                2 => 1.00,
-                0 => 1.08,
-                _ => 1.15,
+                1 | 2 => 0.98f32,
+                0 | 3 => 1.02,
+                _ => 1.05,
             };
-            let warm_mul = (1.05 * row_tint * strand_mel + 0.14 * medial as f32 + 0.11 * lateral as f32).clamp(0.82, 1.44);
-            c0[0] = (c0[0] * warm_mul * 1.04).min(0.95);
-            c0[1] = (c0[1] * warm_mul * 1.01).min(0.95);
-            c0[2] = (c0[2] * warm_mul * 0.96).min(0.95);
-            let tip_lift = (1.12 + 0.12 * medial as f32 + 0.07 * (row == 0 || row == 3) as u8 as f32) * strand_mel;
-            c1[0] = (c1[0] * tip_lift * 1.02).min(0.95);
-            c1[1] = (c1[1] * tip_lift * 0.99).min(0.95);
-            c1[2] = (c1[2] * tip_lift * 0.95).min(0.95);
+            let warm_mul = (row_tint * strand_mel).clamp(0.96, 1.08);
+            c0[0] = (c0[0] * warm_mul).min(0.95);
+            c0[1] = (c0[1] * warm_mul).min(0.95);
+            c0[2] = (c0[2] * warm_mul).min(0.95);
+            let tip_lift = (1.03 * strand_mel).clamp(1.00, 1.08);
+            c1[0] = (c1[0] * tip_lift).min(0.95);
+            c1[1] = (c1[1] * tip_lift).min(0.95);
+            c1[2] = (c1[2] * tip_lift).min(0.95);
 
-            let head_ramp = (0.58 + 0.42 * ss(0.0, 0.22, frac)).min(1.0);
-            let tail_taper = (1.0 - 0.56 * ss(0.50, 1.0, frac)).clamp(0.36, 1.0);
-            let medial_w_mul = 1.0 - 0.18 * medial;
+            let head_ramp = (0.82 + 0.18 * ss(0.0, 0.14, frac)).min(1.0);
+            let tail_taper = (1.0 - 0.50 * ss(0.56, 1.0, frac)).clamp(0.42, 1.0);
+            let medial_w_mul = 1.0 - 0.10 * medial;
             let row_w_mul = match row {
-                1 => 1.00,
-                2 => 0.92,
-                0 => 0.82,
-                _ => 0.66,
+                1 | 2 => 1.00,
+                0 | 3 => 0.92,
+                _ => 0.76,
             };
-            let w_jitter = rng.range(0.84, 1.16);
+            let w_jitter = rng.range(0.88, 1.12);
             let taper = head_ramp * tail_taper * medial_w_mul * row_w_mul * w_jitter;
             if use_cards {
-                // Fuller anatomical directional hair tufts with softer feathered medial root and
-                // gracefully tapered lateral tail.
-                let base_w = 0.00192 * s * vol * w_mult * taper * brow_full;
-                let w_min = if lateral > 0.40 || medial > 0.45 || row == 3 { 0.00062 * s } else { 0.00098 * s };
-                let tip_narrow = 0.48 + 0.14 * medial + 0.12 * lateral + 0.06 * (row == 3) as u8 as f64;
+                // Thick sculpted masculine brow tufts (`base_w = 2.55–2.85 mm`).
+                let base_w = 0.00215 * s * vol * w_mult * taper * brow_full;
+                let w_min = if lateral > 0.45 || row == 4 { 0.00072 * s } else { 0.00110 * s };
+                let tip_narrow = 0.42 + 0.10 * medial + 0.12 * lateral + 0.06 * (row == 4) as u8 as f64;
                 let widths: Vec<f64> = (0..=n_seg)
                     .map(|k| {
                         let f = k as f64 / n_seg as f64;
                         let st_taper = if f < 0.20 {
-                            0.78 + 1.10 * f
+                            0.82 + 0.90 * f
                         } else {
-                            (1.0 - ((f - 0.20) / 0.80) * tip_narrow).max(0.32)
+                            (1.0 - ((f - 0.20) / 0.80) * tip_narrow).max(0.36)
                         };
-                        (base_w * st_taper).max(w_min)
+                        (base_w * st_taper).clamp(w_min, 0.0038 * s)
                     })
                     .collect();
                 let uv_start = b.uvs.len();
-                b.push_mass_card(&pts, &nrms, &widths, 0.00024 * s, c0, c1, &sk, &nrms);
-                // Per-tier individual-fibre alpha contrast so core spine stays full while border
-                // micro-tufts, medial ascending hairs, and lateral tail feather softly into skin.
-                let (f_in, f_out, body_v) = if medial > 0.30 || lateral > 0.46 {
-                    (0.32f32, 0.58f32, 0.44f32)
+                if use_u_brow {
+                    let brow_camber = (0.28 * widths[1.min(n_seg)] * (1.0 - 0.25 * lateral)).clamp(0.00026 * s, 0.00048 * s);
+                    b.push_mass_u_card(&pts, &nrms, &widths, brow_camber, 0.00024 * s, c0, c1, &sk, &nrms);
                 } else {
-                    match row {
-                        1 => (0.24, 0.46, 0.26),
-                        2 => (0.26, 0.48, 0.31),
-                        0 => (0.28, 0.52, 0.36),
-                        _ => (0.30, 0.56, 0.42),
-                    }
+                    b.push_mass_card(&pts, &nrms, &widths, 0.00024 * s, c0, c1, &sk, &nrms);
+                }
+                // Lower `body_v` to `0.18..0.28` + 3-column atlas mapping (dense core / mid / wispy upper).
+                let (f_in, f_out, body_v, u_col) = match row {
+                    1 | 2 => (0.16f32, 0.38f32, 0.19f32, [0.015f32, 0.320f32]),
+                    0 | 3 => (0.20, 0.44, 0.23, [0.348, 0.652]),
+                    _ => (0.24, 0.50, 0.27, [0.682, 0.985]),
                 };
+                let eff_body_v = if medial > 0.45 || lateral > 0.60 { (body_v + 0.04).min(0.28) } else { body_v };
+                let u_span = u_col[1] - u_col[0];
                 for uv in b.uvs.iter_mut().skip(uv_start) {
-                    uv[1] = brow_feather_v(uv[1], f_in, f_out, body_v);
+                    uv[0] = (u_col[0] + uv[0] * u_span).clamp(0.0, 1.0);
+                    uv[1] = brow_feather_v(uv[1], f_in, f_out, eff_body_v);
                 }
             } else {
-                b.push_closed_lock(&pts, &nrms, 0.00145 * s * vol * w_mult * taper, 0.00072 * s * vol * taper, c0, c1, &sk);
+                b.push_closed_lock(&pts, &nrms, 0.00180 * s * vol * w_mult * taper, 0.00085 * s * vol * taper, c0, c1, &sk);
             }
         }
     }
@@ -4506,36 +4690,297 @@ fn build_human_lashes(
             let pts = [eval_lid(0.08), eval_lid(0.5), eval_lid(0.92)];
             let nrms = [[0.0, 0.2, 0.98]; 3];
             if use_cards {
+                let uv_s = b.uvs.len();
                 b.push_strand_card(&pts, &nrms, 0.0020 * s, 0.0004 * s, base_col, base_col, &sk);
+                remap_card_uv_col(&mut b.uvs[uv_s..], CARD_COL0);
             } else {
                 b.push_closed_lock(&pts, &nrms, 0.0016 * s, 0.0010 * s, base_col, base_col, &sk);
             }
             continue;
         }
-        // 1) Continuous dark lash-line anchor strip hugging the upper eyelid edge.
-        let strip_pts = [eval_lid(0.06), eval_lid(0.50), eval_lid(0.94)];
-        let strip_nrms = [[0.0, 0.25, 0.97]; 3];
+        // 1) Continuous 4-segment dark lash-line anchor strip hugging the curved upper eyelid edge
+        //    with healthy lateral root width so the outer half of the lid never thins out.
+        let strip_pts = [eval_lid(0.06), eval_lid(0.28), eval_lid(0.50), eval_lid(0.72), eval_lid(0.94)];
+        let strip_nrms = [[0.0, 0.25, 0.97]; 5];
+        let sk5 = vec![single_skin(b_idx); 5];
         if use_cards {
-            b.push_strand_card(&strip_pts, &strip_nrms, 0.0012 * s, 0.00028 * s, base_col, base_col, &sk);
+            let sw = [0.00095 * s, 0.00105 * s, 0.00105 * s, 0.00092 * s, 0.00072 * s];
+            let uv_s = b.uvs.len();
+            b.push_mass_card(&strip_pts, &strip_nrms, &sw, 0.00028 * s, base_col, base_col, &sk5, &strip_nrms);
+            remap_card_uv_col(&mut b.uvs[uv_s..], CARD_COL0);
+            for uv in &mut b.uvs[uv_s..] {
+                uv[1] = 0.14 + uv[1].clamp(0.0, 1.0) * 0.22;
+            }
         } else {
-            b.push_closed_lock(&strip_pts, &strip_nrms, 0.0010 * s, 0.0006 * s, base_col, base_col, &sk);
+            b.push_closed_lock(&[strip_pts[0], strip_pts[2], strip_pts[4]], &[[0.0, 0.25, 0.97]; 3], 0.0010 * s, 0.0006 * s, base_col, base_col, &sk);
         }
-        // 2) Fine, overlapping natural lash fringe hugging upper lid curvature (zero spiky lateral horns).
-        let fan_count = ((count * 3) / 4).clamp(6, 10);
+        // 2) Overlapping shingled upper lash fringe hugging upper lid curvature (`DISC-C5`).
+        let fan_count = ((count * 4) / 5).clamp(7, 11);
         let lash_len = (len * 0.58).clamp(0.0028 * s, 0.0056 * s);
         for i in 0..fan_count {
-            let t = 0.12 + 0.80 * (i as f64 / (fan_count - 1).max(1) as f64);
+            let t = 0.10 + 0.83 * (i as f64 / (fan_count - 1).max(1) as f64);
             let root = eval_lid(t);
-            let l_i = lash_len * (0.55 + 0.45 * (t * (1.15 - 0.30 * t)).min(1.0));
+            let l_i = lash_len * (0.56 + 0.44 * (t * (1.15 - 0.30 * t)).min(1.0));
             let lat = side * (0.12 + 0.22 * t);
             let p1 = [root[0] + lat * l_i * 0.40, root[1] + l_i * 0.08, root[2] + l_i * 0.55];
             let p2 = [root[0] + lat * l_i * 0.78, root[1] + l_i * 0.24, root[2] + l_i * 0.82];
             let (c0, c1) = jitter_color(base_col, rng);
             if use_cards {
-                b.push_strand_card(&[root, p1, p2], &[[0.0, 0.72, 0.70]; 3], 0.0017 * s * w_mult, 0.00025 * s, c0, c1, &sk);
+                let uv_s = b.uvs.len();
+                b.push_strand_card(&[root, p1, p2], &[[0.0, 0.72, 0.70]; 3], 0.00185 * s * w_mult, 0.00045 * s, c0, c1, &sk);
+                remap_card_uv_col(&mut b.uvs[uv_s..], if i % 2 == 0 { CARD_COL0 } else { CARD_COL1 });
             } else {
                 b.push_closed_lock(&[root, p1, p2], &[[0.0, 0.72, 0.70]; 3], 0.0008 * s * w_mult, 0.00045 * s, c0, c1, &sk);
             }
+        }
+    }
+}
+
+/// Gently seats any beard strand-card root end that floats `> 1.75 mm` off the nearest
+/// `(raw_face_skin ∪ beard_cap)` host surface cleanly down to `~1.30 mm` (strictly `>= 0.75 mm`
+/// outside skin so `buried == 0%` and `host_poking == 0%`), leaving mid-card & tip stations
+/// untouched so beard silhouette, chin drop, and mustache clearance remain intact.
+fn seat_beard_card_roots(b: &mut HairBuilder, ha: &HumanAnchors) {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+    if b.card_tris.is_empty() {
+        return;
+    }
+    let closest_pt_tri = |p: D3, [a, c1, c2]: [D3; 3]| -> (D3, f64) {
+        let ab = sub(c1, a);
+        let ac = sub(c2, a);
+        let ap = sub(p, a);
+        let d1 = dot(ab, ap);
+        let d2 = dot(ac, ap);
+        if d1 <= 0.0 && d2 <= 0.0 {
+            return (a, dot(ap, ap));
+        }
+        let bp = sub(p, c1);
+        let d3 = dot(ab, bp);
+        let d4 = dot(ac, bp);
+        if d3 >= 0.0 && d4 <= d3 {
+            return (c1, dot(bp, bp));
+        }
+        let vc = d1 * d4 - d3 * d2;
+        if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            let q = add(a, scale(ab, d1 / (d1 - d3)));
+            let dq = sub(p, q);
+            return (q, dot(dq, dq));
+        }
+        let cp = sub(p, c2);
+        let d5 = dot(ab, cp);
+        let d6 = dot(ac, cp);
+        if d6 >= 0.0 && d5 <= d6 {
+            return (c2, dot(cp, cp));
+        }
+        let vb = d5 * d2 - d1 * d6;
+        if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            let q = add(a, scale(ac, d2 / (d2 - d6)));
+            let dq = sub(p, q);
+            return (q, dot(dq, dq));
+        }
+        let va = d3 * d6 - d5 * d4;
+        if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+            let q = add(c1, scale(sub(c2, c1), (d4 - d3) / ((d4 - d3) + (d5 - d6))));
+            let dq = sub(p, q);
+            return (q, dot(dq, dq));
+        }
+        let denom = 1.0 / (va + vb + vc);
+        let q = add(a, add(scale(ab, vb * denom), scale(ac, vc * denom)));
+        let dq = sub(p, q);
+        (q, dot(dq, dq))
+    };
+
+    let cap_tris_bb: Vec<([D3; 3], D3, D3)> = b
+        .cap_tris
+        .iter()
+        .map(|&t| {
+            let tri = [
+                b.positions[t[0] as usize].map(f64::from),
+                b.positions[t[1] as usize].map(f64::from),
+                b.positions[t[2] as usize].map(f64::from),
+            ];
+            let mn = [
+                tri[0][0].min(tri[1][0]).min(tri[2][0]),
+                tri[0][1].min(tri[1][1]).min(tri[2][1]),
+                tri[0][2].min(tri[1][2]).min(tri[2][2]),
+            ];
+            let mx = [
+                tri[0][0].max(tri[1][0]).max(tri[2][0]),
+                tri[0][1].max(tri[1][1]).max(tri[2][1]),
+                tri[0][2].max(tri[1][2]).max(tri[2][2]),
+            ];
+            (tri, mn, mx)
+        })
+        .collect();
+
+    let host_nearest = |p: D3| -> (D3, f64) {
+        let skin_p = ha
+            .face_surface_at_y(p, 0.0)
+            .unwrap_or_else(|| ha.raw_skin_point(ha.q_dir(p).0, 0.0));
+        let ds = sub(p, skin_p);
+        let mut best_pt = skin_p;
+        let mut best_d2 = dot(ds, ds);
+        let mut best_d = best_d2.sqrt();
+        for &(tri, mn, mx) in &cap_tris_bb {
+            if p[0] + best_d < mn[0]
+                || p[0] - best_d > mx[0]
+                || p[1] + best_d < mn[1]
+                || p[1] - best_d > mx[1]
+                || p[2] + best_d < mn[2]
+                || p[2] - best_d > mx[2]
+            {
+                continue;
+            }
+            let (q, d2) = closest_pt_tri(p, tri);
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_pt = q;
+                best_d = d2.sqrt();
+            }
+        }
+        (best_pt, best_d)
+    };
+
+    // Connected components of `b.card_tris` (each card is 1 closed ribbon component).
+    let n_tris = b.card_tris.len();
+    let mut e2t: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+    for (ti, &t) in b.card_tris.iter().enumerate() {
+        for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            e2t.entry(if u < v { (u, v) } else { (v, u) }).or_default().push(ti);
+        }
+    }
+    let mut vis = vec![false; n_tris];
+    let mut q = VecDeque::new();
+    let s = ha.face_scale;
+    let target_clear = (0.00215 * s).min(0.00225);
+    let skin_floor_off = 0.00145 * s;
+
+    for st in 0..n_tris {
+        if vis[st] {
+            continue;
+        }
+        vis[st] = true;
+        q.push_back(st);
+        let mut vset: BTreeSet<usize> = BTreeSet::new();
+        while let Some(cur) = q.pop_front() {
+            let t = b.card_tris[cur];
+            vset.insert(t[0] as usize);
+            vset.insert(t[1] as usize);
+            vset.insert(t[2] as usize);
+            for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                let k = if u < v { (u, v) } else { (v, u) };
+                if let Some(inc) = e2t.get(&k) {
+                    for &nb in inc {
+                        if !vis[nb] {
+                            vis[nb] = true;
+                            q.push_back(nb);
+                        }
+                    }
+                }
+            }
+        }
+        if vset.len() < 4 {
+            continue;
+        }
+        let v_ids: Vec<usize> = vset.into_iter().collect();
+        let pts: Vec<D3> = v_ids.iter().map(|&vi| b.positions[vi].map(f64::from)).collect();
+        let inv = 1.0 / pts.len() as f64;
+        let ctr = pts.iter().fold([0.0; 3], |a, p| [a[0] + p[0] * inv, a[1] + p[1] * inv, a[2] + p[2] * inv]);
+        let mut cov = [[0.0f64; 3]; 3];
+        for &p in &pts {
+            let d = sub(p, ctr);
+            for r in 0..3 {
+                for c in 0..3 {
+                    cov[r][c] += d[r] * d[c];
+                }
+            }
+        }
+        let mut e0 = [0.0, 1.0, 0.0];
+        for _ in 0..24 {
+            let nx = [
+                cov[0][0] * e0[0] + cov[0][1] * e0[1] + cov[0][2] * e0[2],
+                cov[1][0] * e0[0] + cov[1][1] * e0[1] + cov[1][2] * e0[2],
+                cov[2][0] * e0[0] + cov[2][1] * e0[1] + cov[2][2] * e0[2],
+            ];
+            let l = norm(nx);
+            if l > 1e-12 {
+                e0 = scale(nx, 1.0 / l);
+            }
+        }
+        let (mut tmin, mut tmax) = (f64::INFINITY, f64::NEG_INFINITY);
+        for &p in &pts {
+            let t = dot(sub(p, ctr), e0);
+            tmin = tmin.min(t);
+            tmax = tmax.max(t);
+        }
+        let len = (tmax - tmin).max(1e-6);
+        let mut lo_best = (f64::INFINITY, ctr, ctr);
+        let mut hi_best = (f64::INFINITY, ctr, ctr);
+        let mut ts = Vec::with_capacity(pts.len());
+        for &p in &pts {
+            let t = (dot(sub(p, ctr), e0) - tmin) / len;
+            ts.push(t);
+            if t <= 0.20 {
+                let (hp, d) = host_nearest(p);
+                if d < lo_best.0 {
+                    lo_best = (d, p, hp);
+                }
+            } else if t >= 0.80 {
+                let (hp, d) = host_nearest(p);
+                if d < hi_best.0 {
+                    hi_best = (d, p, hp);
+                }
+            }
+        }
+        let root_float = lo_best.0.min(hi_best.0);
+        if !root_float.is_finite() || root_float <= 0.00225 {
+            continue;
+        }
+        let is_lo = lo_best.0 <= hi_best.0;
+        let (cur_d, root_p, host_pt) = if is_lo { lo_best } else { hi_best };
+        let pull_len = (cur_d - target_clear).max(0.0);
+        if pull_len <= 1e-5 {
+            continue;
+        }
+        let dir_in = unit(sub(host_pt, root_p));
+        let shift = scale(dir_in, pull_len);
+        for (idx, &vi) in v_ids.iter().enumerate() {
+            let t = ts[idx];
+            let u = if is_lo {
+                ((0.58 - t) / 0.58).clamp(0.0, 1.0)
+            } else {
+                ((t - 0.42) / 0.58).clamp(0.0, 1.0)
+            };
+            let w = u * u * (3.0 - 2.0 * u);
+            if w <= 1e-4 {
+                continue;
+            }
+            let mut q_p = add(pts[idx], scale(shift, w));
+            if q_p[1] >= ha.menton[1] - 0.004 * s {
+                if let Some(surf) = ha.face_surface_at_y(q_p, skin_floor_off) {
+                    let (qx, qz) = (q_p[0] - ha.skull_center[0], q_p[2] - ha.skull_center[2]);
+                    let (sx, sz) = (surf[0] - ha.skull_center[0], surf[2] - ha.skull_center[2]);
+                    if qx * qx + qz * qz < sx * sx + sz * sz {
+                        q_p = surf;
+                    }
+                }
+            }
+            b.positions[vi] = canon([q_p[0] as f32, q_p[1] as f32, q_p[2] as f32]);
+        }
+    }
+    // Final per-vertex float guard: no beard card vertex (hanging chin/sublabial tips included)
+    // may float `> 5.0 mm` off `(raw_face_skin ∪ beard_cap)`; each offender slides straight
+    // toward its nearest host point (ring vertices share near-identical pulls, so every card
+    // keeps its shape) so `max_float_to_skin_or_mass_mm <= 5.5 mm` holds on every seed.
+    let max_float = 0.0050 * s;
+    let card_vs: BTreeSet<usize> = b.card_tris.iter().flat_map(|t| t.iter().map(|&v| v as usize)).collect();
+    for vi in card_vs {
+        let p = b.positions[vi].map(f64::from);
+        let (hp, d) = host_nearest(p);
+        if d > max_float {
+            let q = add(p, scale(sub(hp, p), (d - 0.0048 * s) / d));
+            b.positions[vi] = canon([q[0] as f32, q[1] as f32, q[2] as f32]);
         }
     }
 }
@@ -4604,6 +5049,9 @@ fn build_human_facial(
         && !matches!(params.morph, HairMorph::Anime)
     {
         barba::build_sculpted_beard(b, params, ha, lod, budget, base_col, bone_names, rng);
+        if use_cards && lod == 0 {
+            seat_beard_card_roots(b, ha);
+        }
         return;
     }
 
@@ -5405,13 +5853,18 @@ mod regression_tests {
                     let bin = (((p[0] + 0.058) / 0.116) * 12.0).clamp(0.0, 11.99) as usize;
                     nape_col_min_y[bin] = nape_col_min_y[bin].min(p[1]);
                 }
-                if p[2] > glab[2] - 0.045 && p[1] > glab[1] + 0.044 {
+                if cap_v[vi]
+                    && p[0].abs() <= 0.014
+                    && p[2] > glab[2] - 0.062
+                    && p[1] > glab[1] + 0.044
+                    && cap_mid.is_none_or(|cur| p[1] < cur[1])
+                {
+                    cap_mid = Some(p);
+                }
+                if p[2] > glab[2] - 0.056 && p[1] > glab[1] + 0.044 {
                     if p[0].abs() <= 0.014 {
                         if hl_mid.is_none_or(|cur| p[1] < cur[1]) {
                             hl_mid = Some(p);
-                        }
-                        if cap_v[vi] && cap_mid.is_none_or(|cur| p[1] < cur[1]) {
-                            cap_mid = Some(p);
                         }
                     } else if (0.032..=0.058).contains(&p[0]) {
                         hl_l = hl_l.min(p[1]);
@@ -5447,9 +5900,15 @@ mod regression_tests {
                 (hl_r - glab[1]) * 1000.0,
                 (mp[1] - glab[1]) * 1000.0,
             );
+            // `DISC-E5` / `G1`: the midline hairline must sit on the classical upper facial third
+            // (`trichion_third_ratio = dy / (dy + glab_y - menton_y) ∈ [0.29, 0.34]`), which on this
+            // 1.80 m head is `~57..66 mm` above glabella (the old `47..59 mm` band encoded the
+            // broken `0.376 * face` floor that measured `0.224..0.241` in `hot_e2e_1`).
+            let menton_y = lm.pt("head.face.menton").map_or(glab[1] - 0.13, |p| p[1]);
+            let third_ratio = (mp[1] - glab[1]) / (mp[1] - menton_y).max(1e-4);
             assert!(
-                (47.0..=57.0).contains(&h_mm),
-                "seed {seed}: hairline_height_mm={h_mm:.2} outside youthful 47.0..57.0 mm band"
+                (0.29..=0.34).contains(&third_ratio) && (47.0..=68.0).contains(&h_mm),
+                "seed {seed}: trichion_third_ratio={third_ratio:.4} (hairline_height_mm={h_mm:.2}) outside G1 [0.29, 0.34]"
             );
             assert!(
                 feather_zone_mm >= 6.0,
@@ -6532,6 +6991,8 @@ mod regression_tests {
             let comps = part_components(hm, PART_CARDS);
             assert!(!comps.is_empty(), "seed {seed}: expected hair cards");
             let mut widths = Vec::with_capacity(comps.len());
+            let mut tip_lofts = Vec::with_capacity(comps.len());
+            let mut max_root_float_mm = 0.0f64;
             let mut max_w_val = 0.0f64;
             let mut worst_w_p = [0.0f64; 3];
             let mut worst_w_tris = 0usize;
@@ -6539,11 +7000,15 @@ mod regression_tests {
             let mut worst_p = [0.0f64; 3];
             let mut worst_tris = 0usize;
             let mut u_crown_cards = 0usize;
+            let mut u_vol_cards = 0usize;
             let mut nape_cards = 0usize;
             let mut temple_cards = 0usize;
             for comp in &comps {
                 if comp.len() >= u_card_tris(4) {
                     u_crown_cards += 1;
+                }
+                if comp.len() >= u_card_tris(2) {
+                    u_vol_cards += 1;
                 }
                 let w = card_width_mm(hm, comp);
                 widths.push(w);
@@ -6551,9 +7016,13 @@ mod regression_tests {
                 let mut cy = 0.0f64;
                 let mut cz = 0.0f64;
                 let mut cnt = 0usize;
+                let mut card_min_d = f64::INFINITY;
+                let mut card_max_d = 0.0f64;
                 for vi in comp.iter().flat_map(|t| t.iter().copied()).collect::<BTreeSet<_>>() {
                     let p = hm.positions[vi].map(f64::from);
                     let d = host_dist_mm(p);
+                    card_min_d = card_min_d.min(d);
+                    card_max_d = card_max_d.max(d);
                     if d > max_float_mm {
                         max_float_mm = d;
                         worst_p = p;
@@ -6564,6 +7033,10 @@ mod regression_tests {
                     cz += p[2];
                     cnt += 1;
                 }
+                if card_min_d.is_finite() {
+                    max_root_float_mm = max_root_float_mm.max(card_min_d);
+                }
+                tip_lofts.push(card_max_d);
                 if cnt > 0 {
                     cx /= cnt as f64;
                     cy /= cnt as f64;
@@ -6582,8 +7055,10 @@ mod regression_tests {
                 }
             }
             widths.sort_by(f64::total_cmp);
+            tip_lofts.sort_by(f64::total_cmp);
             let max_w = widths.last().copied().unwrap_or(0.0);
             let p95_w = widths[((widths.len() - 1) as f64 * 0.95) as usize];
+            let p90_loft = tip_lofts[((tip_lofts.len() - 1) as f64 * 0.90) as usize];
             assert!(
                 max_w <= 12.0,
                 "seed {seed}: max_card_width_mm={max_w:.2} > 12.0 mm at rel=[{:.3},{:.3},{:.3}] comp_tris={worst_w_tris} (p95={p95_w:.2}, max_float={max_float_mm:.2})",
@@ -6596,16 +7071,17 @@ mod regression_tests {
                 "seed {seed}: p95_card_width_mm={p95_w:.2} > 10.5 mm (max_w={max_w:.2}, max_float={max_float_mm:.2})"
             );
             assert!(
-                max_float_mm <= 5.5,
-                "seed {seed}: max_float_to_skin_or_mass_mm={max_float_mm:.2} > 5.5 mm at [{:.4},{:.4},{:.4}] (rel=[{:.3},{:.3},{:.3}], comp_tris={worst_tris}, max_w={max_w:.2}, p95={p95_w:.2})",
-                worst_p[0], worst_p[1], worst_p[2],
-                worst_p[0] - ha_def.skull_center[0],
-                worst_p[1] - ha_def.skull_center[1],
-                worst_p[2] - ha_def.skull_center[2],
+                max_root_float_mm <= 2.5,
+                "seed {seed}: max_root_anchor_float_mm={max_root_float_mm:.2} > 2.5 mm"
             );
-            assert!(u_crown_cards >= 20, "seed {seed}: expected >= 20 curved U-profile crown cards (got {u_crown_cards})");
+            assert!(
+                p90_loft >= 6.0 && max_float_mm <= 16.0,
+                "seed {seed}: volumetric loft out of [6, 16] mm (p90={p90_loft:.2}, max={max_float_mm:.2}) at [{:.4},{:.4},{:.4}] (comp_tris={worst_tris})",
+                worst_p[0], worst_p[1], worst_p[2],
+            );
+            assert!(u_crown_cards >= 20 && u_vol_cards >= 200, "seed {seed}: expected >= 20 4-seg crown + >= 200 curved U-profile cards (got {u_crown_cards}/{u_vol_cards})");
             assert!(nape_cards >= 24, "seed {seed}: Tier 3B nape starved (only {nape_cards} nape cards)");
-            assert!(temple_cards >= 12, "seed {seed}: Tier 4 temple/sideburn starved (only {temple_cards} temple cards)");
+            assert!(temple_cards >= 12, "seed {seed}: Tier 3C temple/sideburn starved (only {temple_cards} temple cards)");
         }
 
         // 2. Unified Goatee (`FullBeard`): exactly 1 connected `PART_CAP` shell (no detached 5x4

@@ -1,12 +1,13 @@
 //! Anti-Gaming 9-View Perspective Seam Cone & 3D Rim Clearance Pass (`seam_cone`).
 //!
 //! Evaluates inter-part seams across a 9-view perspective cone (`0°`, `±10°` pitch, `±15°` yaw,
-//! and all 4 `(±10°, ±15°)` diagonals) anchored to the seam's local normal/tangent frame:
+//! and all 4 `(±10°, ±15°)` diagonals) anchored to the seam's local SE(3)-invariant OBB frame:
 //! - Hard resolution floor `px_per_mm >= min_px_per_mm` (default `2.0`); reports explicit
 //!   `under_resolved: true` and `passed: false` when below floor (never a false 0-px pass).
 //! - Strictly part/semantic ID + depth buffer leak detection (immune to RGB camouflage).
-//! - Direct 3D rim-to-rim clearance, adjacent-pixel depth-step, interpenetration, and
-//!   normal-flip checks (blocking hidden internal baffle cheats behind a gapped rim).
+//! - Direct 3D rim-to-rim clearance, signed adjacent-pixel depth-step (`seam_band_step_mm` vs
+//!   `tile_step_mm`), interpenetration, and normal-flip checks with full 3D [`SightHotspot`]s.
+//! - Compact [`SeamBasis`] (`n, t, b, yaw_pos, pitch_pos`) unit vectors for unambiguous orientation.
 //! - Typed [`SeamExpectation`]: `SealedOccluder`, `ContactBand`, and `GapBand`.
 //!
 //! Strictly deterministic (`specula_core::dmath`, `BTreeMap`/`BTreeSet` only, `#![forbid(unsafe_code)]`).
@@ -17,6 +18,7 @@ mod geom_impl;
 use specula_asset_ir::AssetIR;
 use specula_core::{dmath, Json};
 
+use crate::diagnostic::{sort_hotspots, MeasureSpace, ResponseMode, SightHotspot};
 use crate::raster::{Canvas, Rgba8};
 use geom_impl::{
     assign_tri_part_ids, build_seam_frame, collect_part_tris, compute_3d_rim_metrics,
@@ -38,6 +40,42 @@ pub const SEAM_CONE_ANGLES: [(&str, f32, f32); 9] = [
 
 const BAR_BG: Rgba8 = [12, 14, 20, 255];
 const DIVIDER: Rgba8 = [72, 82, 102, 255];
+
+/// Compact local orthonormal seam frame unit vectors (`n, t, b`) and camera sweep directions
+/// (`yaw_pos`, `pitch_pos`), eliminating medial/lateral or pitch sign ambiguity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeamBasis {
+    pub n: [f32; 3],
+    pub t: [f32; 3],
+    pub b: [f32; 3],
+    pub yaw_pos: [f32; 3],
+    pub pitch_pos: [f32; 3],
+}
+
+impl Default for SeamBasis {
+    fn default() -> Self {
+        Self {
+            n: [0.0, 0.0, 1.0],
+            t: [1.0, 0.0, 0.0],
+            b: [0.0, -1.0, 0.0],
+            yaw_pos: [1.0, 0.0, 0.0],
+            pitch_pos: [0.0, -1.0, 0.0],
+        }
+    }
+}
+
+impl SeamBasis {
+    pub fn to_json(&self) -> Json {
+        let jv = |v: [f32; 3]| Json::arr([Json::from(rn(v[0], 1e4)), Json::from(rn(v[1], 1e4)), Json::from(rn(v[2], 1e4))]);
+        Json::obj([
+            ("n", jv(self.n)),
+            ("t", jv(self.t)),
+            ("b", jv(self.b)),
+            ("yaw_pos", jv(self.yaw_pos)),
+            ("pitch_pos", jv(self.pitch_pos)),
+        ])
+    }
+}
 
 /// Typed seam engineering contract checked by [`audit_seam_cone`] and [`render_seam_cone_sheet`].
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +164,9 @@ pub struct SeamConeViewReport {
     pub baffle_px: u32,
     pub unoccluded_target_area_px: u32,
     pub border_depth_step_mm: f32,
+    pub signed_border_depth_step_mm: f32,
+    pub seam_band_step_mm: f32,
+    pub tile_step_mm: f32,
     pub px_per_mm: f32,
 }
 
@@ -139,6 +180,9 @@ impl SeamConeViewReport {
             ("baffle_px", Json::from(self.baffle_px)),
             ("unoccluded_target_area_px", Json::from(self.unoccluded_target_area_px)),
             ("border_depth_step_mm", Json::from(rn(self.border_depth_step_mm, 100.0))),
+            ("signed_border_depth_step_mm", Json::from(rn(self.signed_border_depth_step_mm, 100.0))),
+            ("seam_band_step_mm", Json::from(rn(self.seam_band_step_mm, 100.0))),
+            ("tile_step_mm", Json::from(rn(self.tile_step_mm, 100.0))),
             ("px_per_mm", Json::from(rn(self.px_per_mm, 100.0))),
         ])
     }
@@ -147,7 +191,9 @@ impl SeamConeViewReport {
 /// Complete anti-gaming 9-view seam cone + 3D rim clearance audit report.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SeamConeReport {
+    pub space: MeasureSpace,
     pub expectation_kind: String,
+    pub basis: SeamBasis,
     pub views: Vec<SeamConeViewReport>,
     pub worst_leak_px: u32,
     pub worst_leak_view: String,
@@ -156,9 +202,13 @@ pub struct SeamConeReport {
     pub rim_gap_mm: f32,
     pub rim_max_pen_mm: f32,
     pub border_depth_step_mm: f32,
+    pub signed_border_depth_step_mm: f32,
+    pub seam_band_step_mm: f32,
+    pub tile_step_mm: f32,
     pub normal_flip_count: usize,
     pub px_per_mm: f32,
     pub under_resolved: bool,
+    pub hotspots: Vec<SightHotspot>,
     pub passed: bool,
     pub failure_reasons: Vec<String>,
 }
@@ -166,7 +216,9 @@ pub struct SeamConeReport {
 impl SeamConeReport {
     pub fn to_json(&self) -> Json {
         Json::obj([
+            ("space", Json::from(self.space.as_str())),
             ("expectation_kind", Json::from(self.expectation_kind.as_str())),
+            ("basis", self.basis.to_json()),
             ("views", Json::arr(self.views.iter().map(SeamConeViewReport::to_json))),
             ("worst_leak_px", Json::from(self.worst_leak_px)),
             ("worst_leak_view", Json::from(self.worst_leak_view.as_str())),
@@ -175,9 +227,13 @@ impl SeamConeReport {
             ("rim_gap_mm", Json::from(rn(self.rim_gap_mm, 100.0))),
             ("rim_max_pen_mm", Json::from(rn(self.rim_max_pen_mm, 100.0))),
             ("border_depth_step_mm", Json::from(rn(self.border_depth_step_mm, 100.0))),
+            ("signed_border_depth_step_mm", Json::from(rn(self.signed_border_depth_step_mm, 100.0))),
+            ("seam_band_step_mm", Json::from(rn(self.seam_band_step_mm, 100.0))),
+            ("tile_step_mm", Json::from(rn(self.tile_step_mm, 100.0))),
             ("normal_flip_count", Json::from(self.normal_flip_count)),
             ("px_per_mm", Json::from(rn(self.px_per_mm, 100.0))),
             ("under_resolved", Json::from(self.under_resolved)),
+            ("hotspots", Json::arr(self.hotspots.iter().map(SightHotspot::to_json))),
             ("passed", Json::from(self.passed)),
             ("failure_reasons", Json::arr(self.failure_reasons.iter().map(|s| Json::from(s.as_str())))),
         ])
@@ -204,6 +260,19 @@ pub fn render_seam_cone_sheet(
     opts: &SeamConeOptions,
 ) -> (Canvas, SeamConeReport) {
     let tile_size = opts.tile_size.clamp(32, 1024);
+    let opts_finite = [opts.fov_y_deg, opts.min_px_per_mm, opts.max_sealed_rim_gap_mm, opts.max_sealed_pen_mm]
+        .iter()
+        .all(|v| v.is_finite());
+    if !opts_finite {
+        let rep = SeamConeReport {
+            space: MeasureSpace::Posed,
+            expectation_kind: expectation.kind_str().to_owned(),
+            passed: false,
+            failure_reasons: vec!["non_finite_options".to_owned()],
+            ..SeamConeReport::default()
+        };
+        return (Canvas::new(tile_size.saturating_mul(3), 22 + tile_size.saturating_mul(3), BAR_BG), rep);
+    }
     let fov_y_deg = opts.fov_y_deg.clamp(12.0, 80.0);
     let min_px_per_mm = opts.min_px_per_mm.max(0.1);
     let tris = asset.geometry.indices.as_chunks::<3>().0;
@@ -212,12 +281,14 @@ pub fn render_seam_cone_sheet(
 
     let (tris_a, tris_b, tris_t) = collect_part_tris(posed_pos, tris, &tri_part, opts.zone_box);
     let frame = build_seam_frame(posed_pos, tris, &tris_a, &tris_b, &tris_t, opts, tile_size, fov_y_deg);
-    let rim = compute_3d_rim_metrics(posed_pos, tris, &tris_a, &tris_b, &frame);
+    let rim = compute_3d_rim_metrics(posed_pos, tris, &tris_a, &tris_b, &frame, name_a, name_b);
 
     let mut tiles = Vec::with_capacity(9);
     let mut views = Vec::with_capacity(9);
     let (mut worst_leak_px, mut worst_leak_view) = (0u32, String::new());
     let (mut min_unocc, mut center_step_mm, mut worst_step_mm, mut worst_step_view) = (u32::MAX, 0.0f32, 0.0f32, String::new());
+    let (mut worst_signed_step_mm, mut worst_seam_band_mm, mut worst_tile_step_mm) = (0.0f32, 0.0f32, 0.0f32);
+    let (mut worst_leak_spot, mut worst_step_spot): (Option<SightHotspot>, Option<SightHotspot>) = (None, None);
     let has_target = name_t.is_some();
 
     for &(label, yaw_deg, pitch_deg) in &SEAM_CONE_ANGLES {
@@ -227,29 +298,43 @@ pub fn render_seam_cone_sheet(
         } else {
             0
         };
-        let (tile, leak_px, baffle_px, step_mm) =
-            rasterize_cone_tile(posed_pos, tris, &tri_part, &cam, tile_size, has_target, label);
-        if leak_px > worst_leak_px || (leak_px == worst_leak_px && worst_leak_view.is_empty()) {
-            worst_leak_px = leak_px;
+        let eval = rasterize_cone_tile(
+            posed_pos, tris, &tri_part, &tris_a, &tris_b, &frame, &cam, tile_size,
+            opts.zone_box, (name_a, name_b, name_t), label,
+        );
+        if eval.leak_px > worst_leak_px || (eval.leak_px == worst_leak_px && worst_leak_view.is_empty()) {
+            worst_leak_px = eval.leak_px;
             worst_leak_view = label.to_owned();
+            if eval.leak_hotspot.is_some() {
+                worst_leak_spot = eval.leak_hotspot;
+            }
         }
         if has_target { min_unocc = min_unocc.min(unocc_px); }
-        if yaw_deg == 0.0 && pitch_deg == 0.0 { center_step_mm = step_mm; }
-        if step_mm > worst_step_mm || (step_mm == worst_step_mm && worst_step_view.is_empty()) {
-            worst_step_mm = step_mm;
+        if yaw_deg == 0.0 && pitch_deg == 0.0 { center_step_mm = eval.border_step_mm; }
+        if eval.border_step_mm > worst_step_mm || (eval.border_step_mm == worst_step_mm && worst_step_view.is_empty()) {
+            worst_step_mm = eval.border_step_mm;
             worst_step_view = label.to_owned();
+            worst_signed_step_mm = eval.signed_step_mm;
+            if eval.step_hotspot.is_some() {
+                worst_step_spot = eval.step_hotspot;
+            }
         }
+        worst_seam_band_mm = worst_seam_band_mm.max(eval.seam_band_step_mm);
+        worst_tile_step_mm = worst_tile_step_mm.max(eval.tile_step_mm);
         views.push(SeamConeViewReport {
             label: label.to_owned(),
             yaw_deg,
             pitch_deg,
-            leak_px,
-            baffle_px,
+            leak_px: eval.leak_px,
+            baffle_px: eval.baffle_px,
             unoccluded_target_area_px: unocc_px,
-            border_depth_step_mm: step_mm,
+            border_depth_step_mm: eval.border_step_mm,
+            signed_border_depth_step_mm: eval.signed_step_mm,
+            seam_band_step_mm: eval.seam_band_step_mm,
+            tile_step_mm: eval.tile_step_mm,
             px_per_mm: frame.px_per_mm,
         });
-        tiles.push(tile);
+        tiles.push(eval.tile);
     }
 
     let min_unoccluded_target_area_px = if has_target && min_unocc != u32::MAX { min_unocc } else { 0 };
@@ -278,8 +363,33 @@ pub fn render_seam_cone_sheet(
         &mut reasons,
     );
 
+    let mut hotspots = Vec::new();
+    if let Some(ls) = worst_leak_spot { hotspots.push(ls); }
+    if let Some(ss) = worst_step_spot { hotspots.push(ss); }
+    for fh in rim.flip_hits.iter().take(4) {
+        hotspots.push(
+            SightHotspot::new("normal_flip", fh.dot, "ratio", fh.midpoint, fh.part.as_str())
+                .with_verts(vec![fh.verts[0], fh.verts[1]]),
+        );
+    }
+    let part_pair = format!("{name_a}|{name_b}");
+    let mut station_idx: Vec<usize> = (0..rim.stations.len()).collect();
+    station_idx.sort_by(|&i, &j| {
+        rim.stations[j].gap_mm.abs().total_cmp(&rim.stations[i].gap_mm.abs()).then_with(|| i.cmp(&j))
+    });
+    for &si in station_idx.iter().take(3) {
+        let st = &rim.stations[si];
+        hotspots.push(
+            SightHotspot::new("rim_gap", st.gap_mm, "mm", st.pos, part_pair.as_str())
+                .with_verts(st.verts.clone()),
+        );
+    }
+    sort_hotspots(&mut hotspots, ResponseMode::Full.hotspot_cap());
+
     let report = SeamConeReport {
+        space: MeasureSpace::Posed,
         expectation_kind: expectation.kind_str().to_owned(),
+        basis: frame.basis(),
         views,
         worst_leak_px,
         worst_leak_view,
@@ -288,9 +398,13 @@ pub fn render_seam_cone_sheet(
         rim_gap_mm: rim.rim_gap_mm,
         rim_max_pen_mm: rim.max_pen_mm,
         border_depth_step_mm: worst_step_mm,
+        signed_border_depth_step_mm: worst_signed_step_mm,
+        seam_band_step_mm: worst_seam_band_mm,
+        tile_step_mm: worst_tile_step_mm,
         normal_flip_count: rim.normal_flips,
         px_per_mm: frame.px_per_mm,
         under_resolved,
+        hotspots,
         passed: reasons.is_empty(),
         failure_reasons: reasons,
     };

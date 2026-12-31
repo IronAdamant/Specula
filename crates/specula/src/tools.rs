@@ -24,7 +24,7 @@ pub const INSTRUCTIONS: &str = "Specula is a live game engine you build in. Your
 tools: tools_catalog lists every tool with one line each, by family or by job (tools_catalog {kits: true}: the few \
 tools a job starts with, the order to use them in and the check that says it is done), tools_activate {tools: [families, \
 names or kit:NAME]} adds them (answering their schemas), tools_invoke calls a tool your client doesn't list, and tools_request asks the lead for \
-a tool that doesn't exist; connect to /mcp?tools=all (or ?role=builder, ?tools=world,sight, ?tools=kit:make_menu) to choose at once. The world is a tree of entities: \
+a tool that doesn't exist; connect to /mcp?tools=all (or ?role=builder, ?tools=world,sight, ?tools=kit:make_menu, ?tools=kit:inspect_asset) to choose at once. For asset inspection, activate kit:inspect_asset (<=6 tools; tools_catalog {kit: \"inspect_asset\"} carries the CPU-vs-GPU symptom decision table; sight_measure/sight_stream/sight_aov default to compact JSON <1.2 KB with include_image: false and write PNGs to image_path). The world is a tree of entities: \
 each has a name unique among its siblings and a path like /slab/stones/ward_03; transforms are local to the \
 parent, and 'group' entities hold children without drawing anything. Add things with world_spawn (or many at \
 once, all-or-nothing, with world_batch; or by relations instead of coordinates, with world_place: on, against, along, \
@@ -361,6 +361,8 @@ pub struct Tools {
     pub(crate) uploads: std::sync::Arc<crate::blobs::Uploads>,
     /// `sprite_bake`s running, for their owners' cancels.
     pub(crate) bakes: std::sync::Arc<crate::sprite_bake::Running>,
+    /// `sight_measure mode="model_fit"` jobs running or kept, for deferred answers & owner cancels.
+    pub(crate) fit_jobs: std::sync::Arc<crate::sight_fit_engine::RunningFits>,
     /// The engine's audio service (the `audio_*` tools read it on this side).
     pub(crate) audio: Option<std::sync::Arc<crate::audio_service::AudioService>>,
     /// Closed while the engine starts: calls wait for it (see [`crate::startgate`]). `None`:
@@ -444,6 +446,7 @@ impl Tools {
             content: None,
             uploads: Default::default(),
             bakes: Default::default(),
+            fit_jobs: Default::default(),
             audio: None,
             start: None,
             orient: Default::default(),
@@ -842,6 +845,103 @@ impl Tools {
             }
         })
     }
+
+    /// Routes `sight_measure mode="model_fit"` through `jobs::Reply` with cooperative cancellation
+    /// and a 20 s deferred job ticket fallback so cold multi-part fits never hit `"engine too busy"`
+    /// or leave orphaned 48-build workers running after caller disconnect/cancel.
+    fn send_sight_model_fit(&self, session: &SessionInfo, mut command: Command) -> ToolOutput {
+        use crate::sight_fit_engine::FitCallAction;
+        use crate::sight_lab_tools::{MeasureMode, SightLabCall};
+
+        let (owner_key, named) = if let Some(tid) = session.auth.token_id.as_deref() {
+            (crate::swarm::token_identity_key(tid), true)
+        } else if crate::authority::said_hello(&session.id) {
+            let key = crate::project_binary::owner(self, session)
+                .map(|k| k.split('\u{1f}').next().unwrap_or_default().to_owned())
+                .filter(|k| !k.is_empty())
+                .unwrap_or_else(|| session.id.clone());
+            (key, true)
+        } else {
+            (session.id.clone(), false)
+        };
+        let can_force = crate::authority::of_session(&session.id) >= crate::authority::Authority::Lead;
+
+        let (action, max_evals) = match &command {
+            Command::SightLab(lab) => match lab.as_ref() {
+                SightLabCall::Measure(ms) => match &ms.mode {
+                    MeasureMode::ModelFit(mf) => (mf.action, mf.max_evals),
+                    _ => return self.send(session, command),
+                },
+                _ => return self.send(session, command),
+            },
+            _ => return self.send(session, command),
+        };
+
+        let wait_s = match action {
+            FitCallAction::List => return ToolOutput::text(self.fit_jobs.list(&owner_key, can_force).to_string()),
+            FitCallAction::Cancel { job, force } => {
+                return match self.fit_jobs.cancel(&owner_key, job, force, can_force) {
+                    Ok(j) => ToolOutput::text(j.to_string()),
+                    Err(out) => out,
+                };
+            }
+            FitCallAction::Poll { job, wait_s } => {
+                return self.fit_jobs.ask(&owner_key, job, Duration::from_secs(wait_s), can_force);
+            }
+            FitCallAction::Run { wait_s } => wait_s,
+        };
+
+        let started = match self.fit_jobs.start(&owner_key, &session.id, named, max_evals) {
+            Ok(s) => s,
+            Err(out) => return out,
+        };
+        let (job_id, cancel_flag) = (started.id, std::sync::Arc::clone(&started.cancel));
+        if let Command::SightLab(lab) = &mut command {
+            if let SightLabCall::Measure(ms) = lab.as_mut() {
+                if let MeasureMode::ModelFit(mf) = &mut ms.mode {
+                    mf.job_handle = Some(started);
+                }
+            }
+        }
+        let (reply, answer) = crate::jobs::channel();
+        let deadline = Instant::now() + APPLY_DEADLINE;
+        let via = VIA.with(|v| v.borrow().clone());
+        let request = Request {
+            session: session.clone(),
+            call: current_call(),
+            command,
+            reply,
+            deadline,
+            trace: specula_core::trace::Ctx::current(),
+            via,
+        };
+        if self.to_engine.send(request).is_err() {
+            self.fit_jobs.end(job_id);
+            return ToolOutput::error("the engine is shutting down");
+        }
+        match answer.recv_timeout(Duration::from_secs(wait_s)) {
+            Ok(out) => {
+                self.fit_jobs.end(job_id);
+                out
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.fit_jobs.end(job_id);
+                specula_core::trace_event!(&crate::trace_sink::JOBS, Warn, "jobs.reply_dropped", call = current_call());
+                ToolOutput::error(
+                    Json::obj([
+                        ("error", Json::from("reply_dropped")),
+                        ("message", Json::from("the engine dropped the model_fit job without answering (shutting down)")),
+                    ])
+                    .to_string(),
+                )
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.fit_jobs.park(job_id, answer);
+                self.fit_jobs.ask(&owner_key, job_id, Duration::ZERO, false)
+            }
+        }
+    }
 }
 
 /// Model specs a command may resolve or animate on the engine thread, so `Tools::send` can
@@ -1109,6 +1209,7 @@ impl ToolHandler for Tools {
     fn session_closed(&self, session_id: &str) {
         self.scopes.closed(session_id);
         self.orient.forget(session_id);
+        self.fit_jobs.close_session(session_id);
         crate::authority::unpublish(session_id);
     }
 
@@ -1390,8 +1491,19 @@ impl Tools {
             }
         };
         let entity_check = matches!(&command, Command::Vfx(crate::vfx_tools::VfxCall::Check { subject: crate::vfx_tools::Subject::Entity(_), .. }));
+        let is_model_fit = matches!(
+            &command,
+            Command::SightLab(lab)
+                if matches!(
+                    lab.as_ref(),
+                    crate::sight_lab_tools::SightLabCall::Measure(ms)
+                        if matches!(ms.mode, crate::sight_lab_tools::MeasureMode::ModelFit(_))
+                )
+        );
         let mut out = if matches!(&command, Command::Review(crate::review_tools::ReviewCall::Decide { .. })) {
             self.send_review_decide(session, command)
+        } else if is_model_fit {
+            self.send_sight_model_fit(session, command)
         } else {
             self.send(session, command)
         };

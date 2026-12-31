@@ -12,10 +12,11 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use specula_core::math::{Mat4, Vec3};
-use specula_core::{base64, Json};
+use specula_core::Json;
 use specula_gpu::FormView;
-use specula_protocol::{Content, SessionInfo, ToolOutput};
+use specula_protocol::{SessionInfo, ToolOutput};
 use specula_sight::passes::lit_shelf::{audit_lit_shadow_shelf, LitShelfConfig};
+use specula_sight::passes::semantic_optical::{apply_pass2_fringe_exclusion, classify_part};
 use specula_sight::passes::surface_continuity::{audit_surface_continuity, SurfaceContinuityConfig};
 use specula_sight::raster::Canvas;
 
@@ -24,9 +25,11 @@ use crate::capture::flight::{EnvOverride, IdsDepthRendered, IdsDepthTile, StepFl
 use crate::capture::{gpu_failure, Answer, Rendered, Submitted, ViewOpts};
 use crate::jobs::Reply;
 use crate::sight::Camera;
+use crate::sight_compact::{shape_sight_output, ResolvedSightOutput};
 use crate::sight_lab_tools::AovSpec;
 use crate::sight_overlay as ov;
 use crate::sight_probe::DrawProvenance;
+use crate::sight_zebra_aov::{classify_zebra_draw_ids, collect_exempt_crease_payloads, rasterize_exempt_crease_mask};
 use crate::steps::{Ended, Step, StepJob, StepStart};
 use crate::workers::Held;
 use crate::Engine;
@@ -50,16 +53,13 @@ pub(crate) struct SweepLightConfig {
 pub(crate) fn compute_sweep_lights(camera: &Camera) -> Result<[SweepLightConfig; 3], String> {
     let diff = camera.eye - camera.target;
     let dist = diff.length();
-    if !dist.is_finite() || dist <= 1e-6 {
-        return Err("lighting_sweep requires distinct finite camera 'eye' and 'target'".into());
-    }
+    if !dist.is_finite() || dist <= 1e-6 { return Err("lighting_sweep requires distinct finite camera 'eye' and 'target'".into()); }
     let back = diff * (1.0 / dist);
     let up_ref = if back.dot(Vec3::Y).abs() > 0.999 { Vec3::new(0.0, 0.0, -1.0) } else { Vec3::Y };
     let right0 = up_ref.cross(back).normalize();
     let up0 = back.cross(right0).normalize();
     let (right, up) = if camera.roll_deg.is_finite() && camera.roll_deg != 0.0 {
-        let (s, c) = camera.roll_deg.to_radians().sin_cos();
-        (right0 * c - up0 * s, up0 * c + right0 * s)
+        let (s, c) = camera.roll_deg.to_radians().sin_cos(); (right0 * c - up0 * s, up0 * c + right0 * s)
     } else { (right0, up0) };
     let mk = |name, label, az_deg: f32, el_deg: f32, sun_i, amb_i| {
         let ((s_az, c_az), (s_el, c_el)) = (az_deg.to_radians().sin_cos(), el_deg.to_radians().sin_cos());
@@ -68,17 +68,10 @@ pub(crate) fn compute_sweep_lights(camera: &Camera) -> Result<[SweepLightConfig;
         SweepLightConfig {
             name, label, az_deg, el_deg, sun_dir,
             cam_right: [right.x, right.y, right.z], cam_up: [up.x, up.y, up.z], cam_back: [back.x, back.y, back.z],
-            env: EnvOverride {
-                sun_direction: Some(sun_dir), sun_color: None, sun_intensity: Some(sun_i),
-                ambient_intensity: Some(amb_i), force_shadows: Some(true), drop_point_lights: true, drop_gi: true,
-            },
+            env: EnvOverride { sun_direction: Some(sun_dir), sun_color: None, sun_intensity: Some(sun_i), ambient_intensity: Some(amb_i), force_shadows: Some(true), drop_point_lights: true, drop_gi: true },
         }
     };
-    Ok([
-        mk("front_key", "FRONT KEY +28/32", 28.0, 32.0, 2.8, 0.25),
-        mk("grazing_rim", "GRAZING RIM +78/14", 78.0, 14.0, 3.2, 0.12),
-        mk("overhead_noon", "OVERHEAD NOON +10/78", 10.0, 78.0, 3.0, 0.18),
-    ])
+    Ok([mk("front_key", "FRONT KEY +28/32", 28.0, 32.0, 2.8, 0.25), mk("grazing_rim", "GRAZING RIM +78/14", 78.0, 14.0, 3.2, 0.12), mk("overhead_noon", "OVERHEAD NOON +10/78", 10.0, 78.0, 3.0, 0.18)])
 }
 
 #[derive(Clone, Copy)]
@@ -87,26 +80,27 @@ enum SweepPass { IdsDepth, GeoNormals, Lit(usize) }
 enum Flying { None, View, IdsDepth }
 
 pub(crate) struct SightLightingSweep {
-    camera: Camera, cam_src: Json, w: u32, h: u32, roi: Option<[u32; 4]>, include_ui: bool, lod: Option<usize>,
+    camera: Camera, cam_src: Json, w: u32, h: u32, roi: Option<[u32; 4]>, exempt_crease_loops: Vec<String>, include_ui: bool, lod: Option<usize>,
     time_s: f64, explicit_time: bool, lights: [SweepLightConfig; 3], session: SessionInfo, call: u64,
     queue: VecDeque<SweepPass>, active_pass: Option<SweepPass>, flying: Flying,
     view_slot: Rc<StepTile>, ids_slot: Rc<IdsDepthTile>, pin_tick: bool, pin: Option<Pin5>, retries: u8, residency_polls: u16,
     held: Vec<Held>, warnings: Vec<Json>, ids: Vec<u32>, depth: Vec<f32>, provs: Vec<DrawProvenance>,
-    geo_normals: Vec<u8>, lit_tiles: [Vec<u8>; 3],
+    geo_normals: Vec<u8>, lit_tiles: [Vec<u8>; 3], resolved: ResolvedSightOutput,
 }
 
 impl SightLightingSweep {
     pub(crate) fn spawn(e: &mut Engine, spec: AovSpec, session: &SessionInfo, call: u64, reply: Reply, deadline: Instant) {
-        let (camera, cam_src, _) = match e.frame_camera(&spec.frame, session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
+        let resolved = e.resolve_sight_output(spec.output, session);
+        let (camera, cam_src, _) = match e.resolve_sight_camera(&spec.frame, spec.camera_focus.as_ref(), session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
         let lights = match compute_sweep_lights(&camera) { Ok(l) => l, Err(msg) => { let _ = reply.send(ToolOutput::error(msg)); return; } };
         let time_s = spec.frame.time_s.map_or_else(|| e.time_s(), f64::from);
         let mut job = Self {
-            camera, cam_src, w: spec.frame.width, h: spec.frame.height, roi: spec.roi, include_ui: spec.frame.include_ui,
+            camera, cam_src, w: spec.frame.width, h: spec.frame.height, roi: spec.roi, exempt_crease_loops: spec.exempt_crease_loops, include_ui: spec.frame.include_ui,
             lod: spec.frame.lod, time_s, explicit_time: spec.frame.time_s.is_some(), lights,
             session: session.clone(), call, queue: VecDeque::new(), active_pass: None, flying: Flying::None,
             view_slot: Rc::default(), ids_slot: Rc::default(), pin_tick: false, pin: None, retries: 0, residency_polls: 0,
             held: Vec::new(), warnings: Vec::new(), ids: Vec::new(), depth: Vec::new(), provs: Vec::new(),
-            geo_normals: Vec::new(), lit_tiles: [Vec::new(), Vec::new(), Vec::new()],
+            geo_normals: Vec::new(), lit_tiles: [Vec::new(), Vec::new(), Vec::new()], resolved,
         };
         job.rebuild_passes();
         let start = StepStart { owner: e.capture_owner(session), session: session.id.clone(), call, reply, deadline, class: crate::schedule::Class::Render };
@@ -278,24 +272,55 @@ impl SightLightingSweep {
             }
         }
         let inv_cols = camera.view_proj(w, h).inverse().unwrap_or(Mat4::IDENTITY).cols;
+        let (hair_beard_ids, lash_ids) = classify_zebra_draw_ids(&provs);
+        let skin_ids: Vec<u32> = provs.iter()
+            .filter(|p| !p.entity_path.is_empty() && classify_part(&p.part_name, &p.material_name).is_skin())
+            .map(|p| (p.draw_index + 1) as u32)
+            .collect();
+        let exempt_loops = self.exempt_crease_loops.clone();
+        let exempt_payloads = collect_exempt_crease_payloads(e, &provs, self.lod, self.time_s, &exempt_loops);
         let total_bytes: u64 = tiles.iter().map(|t| t.len() as u64).sum::<u64>()
             + geo_normals.len() as u64
             + (depth.len() * 4 + draw_ids.len() * 4) as u64
             + u64::from(w.saturating_mul(3).saturating_add(4)).saturating_mul(u64::from(h)).saturating_mul(4);
-        let (png_path, to) = (e.next_capture_path(), Answer { reply: reply.clone(), call: self.call });
+        let (png_path, to, resolved) = (e.next_capture_path(), Answer { reply: reply.clone(), call: self.call }, self.resolved);
         e.offload_capture_made(
             &self.session, to, total_bytes,
-            move || (compose_sweep_sheet(&tiles, &lights, w, h), evaluate_sweep_matrix(w, h, roi, &tiles, &geo_normals, &depth, &draw_ids, &inv_cols, &lights)),
+            move || {
+                let exempt_mask = rasterize_exempt_crease_mask(&exempt_payloads, &provs, &camera, w, h, &depth, &draw_ids, &exempt_loops, 4);
+                let mut eval_ids = apply_pass2_fringe_exclusion(w, h, &draw_ids, &hair_beard_ids, 6, &lash_ids, 4)
+                    .unwrap_or_else(|| draw_ids.clone());
+                if !skin_ids.is_empty() {
+                    let (wu, hu) = (w as usize, h as usize);
+                    let (rx0, ry0, rx1, ry1) = match roi {
+                        Some([x, y, rw, rh]) => ((x as usize).min(wu), (y as usize).min(hu), (x as usize).saturating_add(rw as usize).min(wu), (y as usize).saturating_add(rh as usize).min(hu)),
+                        None => (0, 0, wu, hu),
+                    };
+                    let (mut fg_px, mut sk_px) = (0u64, 0u64);
+                    for py in ry0..ry1 {
+                        for px in rx0..rx1 {
+                            let d = eval_ids[py * wu + px];
+                            if d != 0 { fg_px += 1; if skin_ids.contains(&d) { sk_px += 1; } }
+                        }
+                    }
+                    if fg_px > 0 && sk_px.saturating_mul(2) >= fg_px {
+                        for d in &mut eval_ids {
+                            if *d != 0 && !skin_ids.contains(d) { *d = 0; }
+                        }
+                    }
+                }
+                (compose_sweep_sheet(&tiles, &lights, w, h), evaluate_sweep_matrix(w, h, roi, &tiles, &geo_normals, &depth, &eval_ids, &inv_cols, &lights, exempt_mask.as_deref()))
+            },
             png_path, "sight_lighting_sweep",
             move |mut report, png_bytes, saved, warnings| {
                 report.set("preset", Json::from("lighting_sweep"));
                 report.set("tile_size", Json::arr([Json::from(w), Json::from(h)]));
                 report.set("camera", camera.to_json());
                 report.set("camera_source", cam_src);
-                report.set("image", Json::obj([("path", saved.map_or(Json::Null, |p| Json::from(p.display().to_string())))]));
+                report.set("image", Json::obj([("path", saved.as_ref().map_or(Json::Null, |p| Json::from(p.display().to_string())))]));
                 gpu_warnings.extend(warnings);
                 if !gpu_warnings.is_empty() { report.set("warnings", Json::Arr(gpu_warnings)); }
-                ToolOutput { content: vec![Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(&png_bytes) }, Content::Text(report.to_string())], is_error: false }
+                shape_sight_output("sight_lighting_sweep", report, Some(png_bytes), saved.as_deref(), resolved)
             },
         );
         Step::Handed
@@ -358,16 +383,19 @@ fn compose_sweep_sheet(tiles: &[Vec<u8>; 3], lights: &[SweepLightConfig; 3], w: 
 #[allow(clippy::too_many_arguments)]
 fn evaluate_sweep_matrix(
     w: u32, h: u32, roi: Option<[u32; 4]>, tiles: &[Vec<u8>; 3], geo_normals: &[u8], depth: &[f32], draw_ids: &[u32],
-    inv_cols: &[[f32; 4]; 4], lights: &[SweepLightConfig; 3],
+    inv_cols: &[[f32; 4]; 4], lights: &[SweepLightConfig; 3], exempt_mask: Option<&[bool]>,
 ) -> Json {
-    let geo_rep = audit_surface_continuity(w, h, geo_normals, depth, Some(draw_ids), inv_cols, &SurfaceContinuityConfig { roi, ..Default::default() });
+    let masked_ids: Option<Vec<u32>> = exempt_mask.map(|ex| draw_ids.iter().enumerate().map(|(i, &d)| if ex.get(i).copied().unwrap_or(false) { 0 } else { d }).collect());
+    let geo_rep = audit_surface_continuity(w, h, geo_normals, depth, Some(masked_ids.as_deref().unwrap_or(draw_ids)), inv_cols, &SurfaceContinuityConfig { roi, ..Default::default() });
     let (mut entries, mut means, mut contrasts, mut grads, mut shelves, mut failures, mut all_exposed) =
         (Vec::with_capacity(3), [0.0f32; 3], [0.0f32; 3], [0.0f32; 3], [0.0f32; 3], Vec::new(), true);
+    if !geo_rep.passed { failures.extend(geo_rep.failures.iter().map(|f| format!("geo_continuity: {f}"))); }
     let (mut shelf_all_ok, mut shelf_max_c, mut shelf_fails) = (true, 0.0f32, Vec::new());
     for (i, (tile, cfg)) in tiles.iter().zip(lights).enumerate() {
         let m = measure_lit_tile(w, h, roi, tile, depth, draw_ids);
         let ls = audit_lit_shadow_shelf(w, h, tile, geo_normals, depth, draw_ids, inv_cols, &LitShelfConfig {
-            sun_dir: cfg.sun_dir, camera_right: cfg.cam_right, camera_up: cfg.cam_up, camera_back: Some(cfg.cam_back), roi, ..Default::default()
+            sun_dir: cfg.sun_dir, camera_right: cfg.cam_right, camera_up: cfg.cam_up, camera_back: Some(cfg.cam_back), roi,
+            exempt_mask: exempt_mask.map(<[bool]>::to_vec), ..Default::default()
         });
         shelf_all_ok &= ls.passed; shelf_max_c = shelf_max_c.max(ls.max_geo_shelf_contrast);
         if !ls.passed { shelf_fails.extend(ls.failures.iter().map(|f| format!("{}: {f}", cfg.name))); }
@@ -398,6 +426,7 @@ fn evaluate_sweep_matrix(
         lit_ridge_clean = false;
         failures.push(format!("overhead_noon_shelf_amplification: ratio={overhead_shelf_ratio:.2} > {MAX_OVERHEAD_SHELF_RATIO:.2} (shelf_p95={:.4} vs front={:.4})", shelves[2], shelves[0]));
     }
+    if !shelf_all_ok { failures.extend(shelf_fails.iter().map(|f| format!("lit_shelf: {f}"))); }
     let consistency = Json::obj([
         ("max_luma_mean_delta", Json::from(r4((max_m - min_m).max(0.0)))),
         ("min_contrast", Json::from(r4(contrasts.iter().copied().fold(f32::INFINITY, f32::min)))),
@@ -465,6 +494,7 @@ fn r4(v: f32) -> f64 { (f64::from(v) * 1e4).round() / 1e4 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn dmath_round_u8(v: f32) -> u8 { v.round().clamp(0.0, 255.0) as u8 }
 
     #[test]
     fn sweep_lights_guard_degenerate_and_nadir_and_point_towards_sun() {
@@ -488,17 +518,49 @@ mod tests {
         let lights = compute_sweep_lights(&Camera::new(Vec3::new(0.0, 1.5, 3.0), Vec3::new(0.0, 1.5, 0.0), 45.0)).unwrap();
         let (geo, depth, ids) = ([128u8, 128, 255, 255].repeat(n), vec![0.25f32; n], vec![1u32; n]);
         let clean = [140u8, 140, 140, 255].repeat(n);
-        let ok = evaluate_sweep_matrix(w, h, None, &[clean.clone(), clean.clone(), clean.clone()], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights);
+        let ok = evaluate_sweep_matrix(w, h, None, &[clean.clone(), clean.clone(), clean.clone()], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights, None);
         assert_eq!(ok.get("passed").and_then(Json::as_bool), Some(true));
         let mut ridge = clean.clone();
         for y in 2..30 { for x in [8u32, 16, 24] { for dx in 0..2 { let o = ((y * w + x + dx) * 4) as usize; ridge[o..o + 3].copy_from_slice(&[220, 220, 220]); } } }
-        let bad_g = evaluate_sweep_matrix(w, h, None, &[clean.clone(), ridge, clean.clone()], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights);
+        let bad_g = evaluate_sweep_matrix(w, h, None, &[clean.clone(), ridge, clean.clone()], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights, None);
         assert_eq!(bad_g.get("passed").and_then(Json::as_bool), Some(false));
         assert!(bad_g.get("failures").and_then(Json::as_array).is_some_and(|a| a.iter().any(|f| f.as_str().is_some_and(|s| s.contains("grazing_rim_ridge_amplification")))));
         let mut shelf = clean.clone();
         for y in [8u32, 16, 24] { for x in 2..30 { let o = ((y * w + x) * 4) as usize; shelf[o..o + 3].copy_from_slice(&[35, 35, 35]); } }
-        let bad_o = evaluate_sweep_matrix(w, h, None, &[clean.clone(), clean, shelf], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights);
+        let bad_o = evaluate_sweep_matrix(w, h, None, &[clean.clone(), clean, shelf], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights, None);
         assert_eq!(bad_o.get("passed").and_then(Json::as_bool), Some(false));
         assert!(bad_o.get("failures").and_then(Json::as_array).is_some_and(|a| a.iter().any(|f| f.as_str().is_some_and(|s| s.contains("overhead_noon_shelf_amplification")))));
+    }
+
+    #[test]
+    fn sweep_matrix_reports_lit_shelf_and_geo_continuity_failures_in_top_level_passed() {
+        let ((w, h), n) = ((96u32, 96u32), 96 * 96);
+        let lights = compute_sweep_lights(&Camera::new(Vec3::new(0.0, 1.5, 3.0), Vec3::new(0.0, 1.5, 0.0), 45.0)).unwrap();
+        let (depth, ids, mut geo, mut lit) = (vec![0.25f32; n], vec![1u32; n], vec![0u8; n * 4], vec![0u8; n * 4]);
+        for y in 0..h {
+            let t = ((y as f32 - 44.0) / 8.0).clamp(0.0, 1.0);
+            let ny = dmath_round_u8(152.0 * (1.0 - t) + 36.0 * t);
+            let nz = dmath_round_u8(246.0 * (1.0 - t) + 188.0 * t);
+            let lv = dmath_round_u8(204.0 * (1.0 - t) + 28.0 * t);
+            let (n_px, c_px) = ([128, ny, nz, 255], [lv, lv, lv, 255]);
+            for x in 0..w { let o = ((y * w + x) * 4) as usize; geo[o..o + 4].copy_from_slice(&n_px); lit[o..o + 4].copy_from_slice(&c_px); }
+        }
+        let rep = evaluate_sweep_matrix(w, h, None, &[lit.clone(), lit.clone(), lit], &geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights, None);
+        assert_eq!(rep.get("lit_shelf_passed").and_then(Json::as_bool), Some(false), "lit_shelf_passed must fail on geometric shadow shelf: {rep}");
+        assert_eq!(rep.get("passed").and_then(Json::as_bool), Some(false), "top-level passed must fail when lit_shelf_passed==false: {rep}");
+        assert!(rep.get("failures").and_then(Json::as_array).is_some_and(|a| a.iter().any(|f| f.as_str().is_some_and(|s| s.starts_with("lit_shelf:")))));
+
+        // Seeded geo_continuity ridge jump with uniform clean lit tiles must ALSO fail top-level passed!
+        let clean_lit = [148u8, 148, 148, 255].repeat(n);
+        let mut ridge_geo = Vec::with_capacity(n * 4);
+        for y in 0..h {
+            let step = if y >= 48 { 156u8 } else { 100u8 };
+            let ny = if (46..=50).contains(&y) { (128 + (y as i32 - 48) * 14) as u8 } else { step };
+            for _ in 0..w { ridge_geo.extend_from_slice(&[128, ny, 245, 255]); }
+        }
+        let bad_geo = evaluate_sweep_matrix(w, h, None, &[clean_lit.clone(), clean_lit.clone(), clean_lit], &ridge_geo, &depth, &ids, &Mat4::IDENTITY.cols, &lights, None);
+        assert_eq!(bad_geo.get("geo_continuity").and_then(|g| g.get("passed")).and_then(Json::as_bool), Some(false));
+        assert_eq!(bad_geo.get("passed").and_then(Json::as_bool), Some(false), "top-level passed must fail when geo_continuity.passed==false: {bad_geo}");
+        assert!(bad_geo.get("failures").and_then(Json::as_array).is_some_and(|a| a.iter().any(|f| f.as_str().is_some_and(|s| s.starts_with("geo_continuity:")))));
     }
 }

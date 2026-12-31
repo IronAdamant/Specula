@@ -1,0 +1,120 @@
+{
+  "date": "2026-12-29",
+  "time": "",
+  "date_source": "",
+  "approximate": false,
+  "milestone": "M6",
+  "commit": "",
+  "subject": "assets",
+  "topic": "3D asset",
+  "title": "Sight Next (S1-S3) & 8-Domain Human Model Overhaul - Ancient Spearman",
+  "note": "Final --release verification of Sight Next (S1-S3, -91.1% MCP token cut, stage cache, sight_model_fit) and the 8-domain Ancient Spearman overhaul (athletic 20yo muscular anatomy, arched 5-toe feet, sculpted 15-bone opposed-thumb spear grip, thick 3D brows and glabellar fury, thick spherical eyelids with coherent corneal catchlight, 3D open mouth with wet tongue and throat, teardrop earlobes, individualized hair strands). All authoritative v5/v6/v7 and Sight Next gates pass with 0 Vulkan validation errors.",
+  "source": "cargo test --release -p specula --features agent --test ancient_spearman_showcase",
+  "adapter": "discrete",
+  "images": [
+    {
+      "file": "01-ancient-spearman-full-action.jpg",
+      "caption": "Full action turnaround, 15-bone opposed-thumb spear grip, walk and run charge cycles",
+      "original": "ancient_spearman_full_action.png",
+      "width": 640,
+      "height": 514,
+      "bytes": 42185
+    },
+    {
+      "file": "02-ancient-spearman-macro-quad.jpg",
+      "caption": "4x live-Vulkan macro quad audit (Eye, Mouth and Teeth, Hairline and Brow, Hand and Knuckles - all PASS)",
+      "original": "ancient_spearman_macro_quad.png",
+      "width": 640,
+      "height": 654,
+      "bytes": 49663
+    },
+    {
+      "file": "03-ancient-spearman-expressions.jpg",
+      "caption": "41-bone FACS expression sheet with glabellar fury, shouting rage, Duchenne smile, surprise, and sneer",
+      "original": "ancient_spearman_expressions.png",
+      "width": 640,
+      "height": 447,
+      "bytes": 47289
+    },
+    {
+      "file": "04-ancient-spearman-asymmetry-visemes.jpg",
+      "caption": "Split L/R facial asymmetry and speech visemes (PP, AA, OO with 0.0000 annular buckling HF)",
+      "original": "ancient_spearman_asymmetry_visemes.png",
+      "width": 640,
+      "height": 447,
+      "bytes": 46191
+    },
+    {
+      "file": "05-ancient-spearman-shout-ab.jpg",
+      "caption": "Shout A/B calibration (35.1mm Var A and 41.1mm Var B, 0px commissure spikes, valid gingiva)",
+      "original": "ancient_spearman_shout_ab.png",
+      "width": 640,
+      "height": 668,
+      "bytes": 66712
+    },
+    {
+      "file": "06-ancient-spearman-hair-beard-seeds.jpg",
+      "caption": "Multi-seed hair and beard strand divergence proof sheet (seeds 17, 42, 103, 289)",
+      "original": "ancient_spearman_hair_beard_seeds.png",
+      "width": 640,
+      "height": 353,
+      "bytes": 38142
+    },
+    {
+      "file": "07-ancient-spearman-clay-sheet.jpg",
+      "caption": "Unlit clay geometry turnaround showing athletic muscular relief, arched feet, and clean silhouette",
+      "original": "ancient_spearman_clay_sheet.png",
+      "width": 640,
+      "height": 500,
+      "bytes": 41761
+    },
+    {
+      "file": "08-ancient-spearman-aov-sheet.jpg",
+      "caption": "Live-Vulkan PBR, geo-normals, albedo, roughness, and depth AOV sheet",
+      "original": "ancient_spearman_aov_sheet.png",
+      "width": 640,
+      "height": 419,
+      "bytes": 33631
+    },
+    {
+      "file": "09-ancient-spearman-lighting-sweep.jpg",
+      "caption": "Multi-angle front-key, grazing-rim, and overhead-noon lighting sweep",
+      "original": "ancient_spearman_lighting_sweep.png",
+      "width": 640,
+      "height": 213,
+      "bytes": 16290
+    },
+    {
+      "file": "10-ancient-spearman-zebra-curvature.jpg",
+      "caption": "Live-Vulkan zebra isophote curvature continuity audit",
+      "original": "ancient_spearman_zebra_curvature.png",
+      "width": 640,
+      "height": 742,
+      "bytes": 95459
+    },
+    {
+      "file": "11-ancient-spearman-spec-blueprint.jpg",
+      "caption": "Anatomical spec_check measurement blueprint (eyelid gap, fissure, mouth, ear height)",
+      "original": "ancient_spearman_spec_blueprint.png",
+      "width": 640,
+      "height": 226,
+      "bytes": 28777
+    },
+    {
+      "file": "12-ancient-spearman-diagnostic-shout.jpg",
+      "caption": "Elastic strain and anatomical landmark diagnostic overlay on shouting rage",
+      "original": "ancient_spearman_diagnostic_shout.png",
+      "width": 640,
+      "height": 540,
+      "bytes": 38118
+    },
+    {
+      "file": "13-ancient-spearman-diagnostic-lip-weight.jpg",
+      "caption": "Perioral skin-weight and lip-roll diagnostic overlay",
+      "original": "ancient_spearman_diagnostic_lip_weight.png",
+      "width": 640,
+      "height": 540,
+      "bytes": 37909
+    }
+  ]
+}

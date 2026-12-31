@@ -138,15 +138,15 @@ fn the_reviews_lathe_is_told_only_what_builds() {
     let lathe = |n: u32| one(&format!(r#"{{"op":"lathe","segments":{n},"profile":{prof}}}"#), r#"{"op":"scale","by":[1,1.7,0.6]}"#);
     let f = facts(&lathe(8));
     let r = f.round.iter().find(|r| r.what == "lathe").unwrap();
-    assert!(r.most == 135 && r.most_by.contains("one part") && r.most_estimated.is_none(), "{r:?}");
-    assert!(builds(&lathe(135)) && !builds(&lathe(136)));
+    assert!(r.most == 162 && r.most_by.contains("one part") && r.most_estimated.is_none(), "{r:?}");
+    assert!(builds(&lathe(162)) && !builds(&lathe(163)));
     for limit in [1.2, 2.0] {
         let (failed, fix) = verdict(&f, limit);
-        assert!(failed && named(&fix).is_none() && fix.contains("at the most it can be built with (135; past it the triangles one part may have would be exceeded) it still turns 4.4°"), "{limit}: {fix}");
+        assert!(failed && named(&fix).is_none() && fix.contains("at the most it can be built with (162; past it the triangles one part may have would be exceeded) it still turns 3.7°"), "{limit}: {fix}");
     }
     let (failed, fix) = verdict(&f, 6.0);
     let k = named(&fix).unwrap_or_else(|| panic!("{fix}"));
-    assert!(failed && k <= 135 && builds(&lathe(k)) && !verdict(&facts(&lathe(k)), 6.0).0, "told {k}: {fix}");
+    assert!(failed && k <= 162 && builds(&lathe(k)) && !verdict(&facts(&lathe(k)), 6.0).0, "told {k}: {fix}");
 }
 
 thread_local! {
@@ -258,7 +258,7 @@ fn every_kind_is_told_only_counts_that_build() {
         ),
         (
             "the model's room after two more parts (review 4)",
-            Box::new(|n: u32| format!(r#"{{ "name": "t", "parts": [ {{ "name": "p", "material": "stone", "shape": {{"op":"cylinder","radius":0.5,"height":1,"sides":{n}}}, "ops": [{{"op":"array","count":128,"offset":[0,0,0]}}] }}, {{ "name": "q", "material": "stone", "shape": {{"op":"sphere","radius":0.3,"subdivisions":5}}, "ops": [{{"op":"array","count":3,"offset":[3,0,0]}}] }}, {{ "name": "r", "material": "stone", "shape": {{"op":"sphere","radius":0.3,"subdivisions":5}}, "ops": [{{"op":"array","count":3,"offset":[0,3,0]}}] }} ] }}"#)),
+            Box::new(|n: u32| format!(r#"{{ "name": "t", "lods": [], "parts": [ {{ "name": "p", "material": "stone", "shape": {{"op":"cylinder","radius":0.5,"height":1,"sides":{n}}}, "ops": [{{"op":"array","count":128,"offset":[0,0,0]}}] }}, {{ "name": "q", "material": "stone", "shape": {{"op":"sphere","radius":0.3,"subdivisions":5}}, "ops": [{{"op":"array","count":4,"offset":[3,0,0]}}] }}, {{ "name": "r", "material": "stone", "shape": {{"op":"sphere","radius":0.3,"subdivisions":5}}, "ops": [{{"op":"array","count":4,"offset":[0,3,0]}}] }} ] }}"#)),
             "sides",
             6,
             MODEL,

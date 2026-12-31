@@ -623,6 +623,7 @@ pub fn plan() -> crate::nervus::planum::Plan {
 pub mod caput;
 pub mod facies;
 pub mod forma;
+pub mod hand_envelope;
 pub mod junctura;
 pub mod loop_control;
 pub mod manus;
@@ -630,6 +631,8 @@ pub mod opt_sweep;
 pub mod pes;
 pub mod plan_data;
 pub mod plausibility;
+pub mod tier_lod;
+pub mod topo_skin;
 pub mod vestigium;
 
 /// Why the person's plan was not made: the face's numbers, the fingers' or the toes'.

@@ -13,20 +13,25 @@
 //! (each step reads only the previous step's positions), fixed counts.
 
 use super::{
-    add, closest_on_seg, cross, dot, mirror_bone, norm, scale, smoothstep_f64, sub, unit, BodyQuadMesh, MorphedSkeleton, D3, BONE_CHEST,
-    BONE_COUNT, BONE_FOOT_L, BONE_FOOT_R, BONE_FOREARM_L, BONE_HAND_L, BONE_HAND_R, BONE_HEAD, BONE_HIPS, BONE_JAW, BONE_NECK, BONE_SHIN_L,
-    BONE_SPINE, BONE_THIGH_L, BONE_UPPERARM_L, COLS,
+    add, closest_on_seg, cross, dot, mirror_bone, norm, scale, smoothstep_f64, sub, unit, BodyQuadMesh, HandFrame, MorphedSkeleton, D3, BONE_CHEST,
+    BONE_COUNT, BONE_FOOT_L, BONE_FOOT_R, BONE_FOREARM_L, BONE_FOREARM_R, BONE_HAND_L, BONE_HAND_R, BONE_HEAD, BONE_HIPS, BONE_JAW, BONE_NECK, BONE_SHIN_L,
+    BONE_SPINE, BONE_THIGH_L, BONE_UPPERARM_L, BONE_UPPERARM_R, COLS,
 };
 
 mod back;
+mod craniofacial_relief;
 mod elastic_face;
 mod face;
 pub(crate) mod facs_morphs;
 mod fairness_cage;
+mod hand;
+mod mammary;
 mod muscle;
+mod pilus_oral_cone;
 mod pilus_wrap;
-pub(super) use back::{apply_back_detail_shape, apply_torso_detail_shape};
+pub(super) use back::{apply_back_detail_shape, apply_base_seam_fairing, apply_torso_detail_shape};
 pub(super) use face::{apply_face_sculpture, apply_face_sculpture_shape};
+pub(super) use hand::apply_hand_relief_shape;
 pub(super) use muscle::apply_muscle;
 
 /// What the relief reads of the cage (FORM_MEND_RELIEF 1.1): the four seams' rings as cage
@@ -36,8 +41,8 @@ pub(super) use muscle::apply_muscle;
 pub(super) struct ReliefPlaces {
     /// The leg's first ring (`t_f, t_m, t_b`, then row 0's columns 9 to 1): closed.
     pub(super) leg_r0: [usize; 12],
-    /// The arm's first ring, round the armhole on the trunk: closed.
-    pub(super) arm_r0: [usize; 10],
+    /// The arm's first ring, round the armhole on the trunk: closed (`10` standard, `12` hero).
+    pub(super) arm_r0: Vec<usize>,
     /// The leg's ring at the knee's station (`sk.knee`): closed.
     pub(super) knee: [usize; 12],
     /// The trunk's row 12, columns 0 (front midline) to 10 (back midline): the left half of the

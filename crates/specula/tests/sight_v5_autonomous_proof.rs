@@ -258,7 +258,7 @@ fn spawn_server(tag: &str) -> Server {
     let at = |n: &str| root.join(n).display().to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_specula"))
         .args([
-            "--headless", "--port", "0", "--tools-default", "core", "--reviewer", "sk1",
+            "--headless", "--port", "0", "--tools-default", "core", "--response-format", "detailed", "--reviewer", "sk1",
             "--settings", &at("settings"), "--captures", &at("captures"), "--worlds", &at("worlds"),
             "--cache", &at("cache"), "--trace", &at("trace"), "--project",
         ])
@@ -324,6 +324,13 @@ fn audit_and_close(c: &mut Client, name: &str, eye: [f64; 3], tgt: [f64; 3], fov
         ("preset", Json::from(preset)), ("auto_pin", Json::Bool(true)),
     ];
     if let Some(r) = roi { fields.push(("roi", Json::arr(r.map(Json::from)))); }
+    if preset == "back_trap" {
+        let mut loops: Vec<Json> = specula_sight::EXEMPT_CREASE_LOOPS.iter().map(|&s| Json::from(s)).collect();
+        loops.push(Json::from("face.neck"));
+        fields.push(("exempt_crease_loops", Json::arr(loops)));
+    } else if preset == "eye_macro" {
+        fields.push(("exempt_crease_loops", Json::arr([Json::from("face.eyelid_crease")])));
+    }
     let res = call_ok(c, "sight_stream", Json::obj(fields));
     let _ = call_ok(c, "sight_stream", Json::obj([("action", Json::from("close")), ("name", Json::from(name))]));
     res
@@ -363,9 +370,10 @@ fn domain3_live_vulkan_spearman_sight_v5_and_crowd_lod() {
         ("recipe", Json::from("recipes/taper_rod.json")), ("position", v3([2.5, 0.0, 0.0])),
     ]));
 
-    // 1. S5-3 chain_bones taper (index & thumb) AND unrigged axis_segments taper must PASS cleanly.
+    // 1. S5-3 chain_bones taper (index & free thumb MCP..tip, excluding embedded 1st metacarpal
+    // inside the teardrop thenar eminence) AND unrigged axis_segments taper must PASS cleanly.
     let mut gate_failures = Vec::new();
-    for (bones, r_b) in [(&["index_1_r", "index_2_r", "index_3_r"][..], 0.028), (&["thumb_1_r", "thumb_2_r", "thumb_3_r"][..], 0.032)] {
+    for (bones, r_b) in [(&["index_1_r", "index_2_r", "index_3_r"][..], 0.028), (&["thumb_2_r", "thumb_3_r"][..], 0.032)] {
         let m = call_ok(&mut c, "sight_measure", Json::obj([
             ("target_a", Json::from("/hero")), ("chain_bones", Json::arr(bones.iter().map(|&b| Json::from(b)))),
             ("slices", Json::from(12)), ("r_bound_m", Json::from(r_b)),

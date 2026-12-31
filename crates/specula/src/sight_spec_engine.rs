@@ -10,14 +10,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use specula_core::math::{Mat4, Vec3};
-use specula_core::{base64, Json};
-use specula_protocol::{Content, SessionInfo, ToolOutput};
+use specula_core::Json;
+use specula_protocol::{SessionInfo, ToolOutput};
 use specula_sight::{
     evaluate_spec_sheet, render_spec_blueprint, SpecRuleKind, SpecSheetV1, SpecSubjectMesh,
 };
 
 use crate::capture::Answer;
 use crate::meshes::{cube, lathe, quad, sphere};
+use crate::sight_compact::shape_sight_output;
 use crate::sight_lab_engine::PosedEntityPayload;
 use crate::sight_measure::extract_posed_positions_and_normals;
 use crate::sight_taper_engine::TaperSkeletonPayload;
@@ -36,6 +37,7 @@ impl Engine {
     /// (or primitive mesh) and offloads rule evaluation + 3-view blueprint PNG write via
     /// [`Engine::offload_capture_made`].
     pub(crate) fn handle_sight_spec_check(&mut self, spec: SpecCheckSpec, session: &SessionInfo, to: Answer) {
+        let resolved = self.resolve_sight_output(spec.output, session);
         let time_s = spec.time_s.map_or_else(|| self.time_s(), f64::from);
         let eid = match self.world.resolve(&spec.target_a) {
             Ok(id) => id,
@@ -93,18 +95,12 @@ impl Engine {
                     ("mode", Json::from("spec_check")),
                     ("passed", Json::Bool(report.passed)),
                     ("spec_check", report.to_json()),
-                    ("image", Json::obj([("path", saved.map_or(Json::Null, |p| Json::from(p.display().to_string())))])),
+                    ("image", Json::obj([("path", saved.as_ref().map_or(Json::Null, |p| Json::from(p.display().to_string())))])),
                 ]);
                 if !warnings.is_empty() {
                     out.set("warnings", Json::Arr(warnings));
                 }
-                ToolOutput {
-                    content: vec![
-                        Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(&png_bytes) },
-                        Content::Text(out.to_string()),
-                    ],
-                    is_error: false,
-                }
+                shape_sight_output("sight_measure", out, Some(png_bytes), saved.as_deref(), resolved)
             },
         );
     }

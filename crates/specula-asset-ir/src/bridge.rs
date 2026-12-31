@@ -352,7 +352,20 @@ fn geometry_to_mesh(geom: &GeometryIR, materials: &[MaterialSlotIR]) -> Result<M
         uvs,
         tangents: geom.tangents.clone(),
         tri_loops: Vec::new(),
+        part_tris: Vec::new(),
     })
+}
+
+fn build_mesh_provenance(mesh: &MeshData) -> Option<crate::provenance::ProvenanceTableIR> {
+    let mut table = if mesh.tri_loops.is_empty() {
+        crate::provenance::ProvenanceTableIR::default()
+    } else {
+        crate::provenance::ProvenanceTableIR::from_tri_loops(&mesh.tri_loops, &mesh.indices)
+    };
+    if !mesh.part_tris.is_empty() {
+        table.merge_entries(crate::provenance::ProvenanceTableIR::from_part_tris(&mesh.part_tris, &mesh.indices));
+    }
+    (!table.is_empty()).then_some(table)
 }
 
 // ── Skeleton & Landmark conversion helpers ──────────────────────────────────────────────────
@@ -665,14 +678,7 @@ impl AssetIR {
             metadata.insert("specula.texture_sets".to_owned(), MetaValue::Array(tex_set_records));
         }
 
-        let provenance = model.lods.first().and_then(|m| {
-            if m.tri_loops.is_empty() {
-                None
-            } else {
-                let table = crate::provenance::ProvenanceTableIR::from_tri_loops(&m.tri_loops, &m.indices);
-                (!table.is_empty()).then_some(table)
-            }
-        });
+        let provenance = model.lods.first().and_then(build_mesh_provenance);
 
         let morph_targets: Vec<MorphTargetIR> = model
             .extras
@@ -710,17 +716,12 @@ impl AssetIR {
     }
 
     /// Converts a standalone [`MeshData`] into a canonical [`AssetIR`], automatically populating
-    /// [`AssetIR::provenance`] from [`MeshData::tri_loops`] when present.
+    /// [`AssetIR::provenance`] from [`MeshData::tri_loops`] and [`MeshData::part_tris`] when present.
     pub fn from_mesh_data(id: impl Into<String>, mesh: &MeshData) -> AssetIR {
         let mut materials = Vec::new();
         let mut mat_index = BTreeMap::new();
         let geometry = mesh_to_geometry(mesh, &mut materials, &mut mat_index);
-        let provenance = if mesh.tri_loops.is_empty() {
-            None
-        } else {
-            let table = crate::provenance::ProvenanceTableIR::from_tri_loops(&mesh.tri_loops, &mesh.indices);
-            (!table.is_empty()).then_some(table)
-        };
+        let provenance = build_mesh_provenance(mesh);
         let mut ir = AssetIR {
             version: ASSET_IR_VERSION,
             id: id.into(),
@@ -775,6 +776,19 @@ impl AssetIR {
                     .tri_to_loop_map(tri_count)
                     .into_iter()
                     .map(|opt| opt.map(str::to_owned))
+                    .collect();
+            }
+            let ph = prov.part_handles();
+            if !ph.is_empty() {
+                lod0.part_tris = ph
+                    .into_iter()
+                    .filter_map(|e| {
+                        e.handle
+                            .as_str()
+                            .strip_prefix(crate::provenance::PART_HANDLE_PREFIX)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| (s.to_owned(), e.triangle_ranges.clone()))
+                    })
                     .collect();
             }
         }
@@ -1057,5 +1071,30 @@ mod morph_bridge_tests {
         let mut nan_w = ir.clone();
         nan_w.morph_targets[0].default_weight = f32::NAN;
         assert_eq!(limits.validate_ir(&nan_w).unwrap_err().code, CodecErrorCode::ValidationFailed);
+    }
+
+    #[test]
+    fn recipe_part_provenance_bridges_through_model_and_mesh_data_when_sharing_material() {
+        let style = specula_model::Style::parse(r##"{"style":"t","materials":{"steel":{"color":"#808890","roughness":0.4,"metallic":0.8}}}"##).unwrap();
+        let recipe = r##"{
+          "recipe": 1, "name": "shared_mat_axe", "lods": [],
+          "parts": [
+            { "name": "head_block", "material": "steel", "shape": { "op": "box", "size": [0.10, 0.08, 0.06] } },
+            { "name": "handle", "material": "steel", "shape": { "op": "cylinder", "radius": 0.02, "height": 0.50, "sides": 8 }, "ops": [{ "op": "move", "by": [0.0, -0.25, 0.0] }] },
+            { "name": "blade", "material": "steel", "shape": { "op": "box", "size": [0.14, 0.16, 0.02] }, "ops": [{ "op": "move", "by": [0.10, 0.0, 0.0] }] }
+          ]
+        }"##;
+        let bp = specula_model::BuildParams { geometry_only: true, ..specula_model::BuildParams::new(&style) };
+        let model = specula_model::build(recipe, &bp).expect("build axe");
+        assert_eq!(model.lods[0].parts.len(), 1, "all 3 parts merged into 1 material submesh");
+        assert_eq!(model.lods[0].part_tris.len(), 3, "recipe part boundaries preserved on MeshData");
+
+        let ir = AssetIR::from_specula_model(&model, None).expect("from_specula_model");
+        let prov = ir.provenance.as_ref().expect("provenance present");
+        assert_eq!(prov.handle_names(), vec!["part::blade", "part::handle", "part::head_block"]);
+        let direct = AssetIR::from_mesh_data("axe_mesh", &model.lods[0]);
+        assert_eq!(direct.provenance, ir.provenance, "from_mesh_data matches from_specula_model provenance");
+        let roundtrip = ir.to_specula_model().expect("to_specula_model");
+        assert_eq!(roundtrip.lods[0].part_tris.len(), 3);
     }
 }

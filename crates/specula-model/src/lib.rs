@@ -92,6 +92,7 @@
 #![forbid(unsafe_code)]
 
 pub mod atlas_bake;
+pub mod build_pool;
 pub mod building;
 pub mod caro;
 pub mod certa;
@@ -139,9 +140,13 @@ pub use morph::{
 pub use made::{Made, MAX_MADE};
 pub use recipe::{schema as recipe_schema, SCHEMA_BODY_PLAN_EXAMPLE, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES, SCHEMA_FIRST_HEADROOM, SCHEMA_OF_BYTES, SCHEMA_PERSON_EXAMPLE, SCHEMA_PILUS_EXAMPLE};
 pub use recipe::{
-    build, build_recipe, shape_fields, AnatomyFacts, BuildParams, Model, ModelExtras, ModelLandmark, PaintEdit, Recipe,
-    Round, SecondaryChainMeta, Specimens, Wind, WindDef, MAX_ABOUT_CHARS, MAX_BUILD_WORK, MAX_MODEL_LANDMARKS,
-    MAX_MODEL_SECONDARY_BONES, MAX_PAINT_EDITS, MAX_PERSON_SEARCH_WORK, MAX_ROUND, PAINT_RADIUS, PAINT_REACH,
+    attach_shared_stage_disk_store, build, build_recipe, build_recipe_uncached,
+    build_recipe_with_cache, build_with_cache, shape_fields, shared_stage_cache, AnatomyFacts,
+    BuildParams, DiskStageCache, Model, ModelExtras, ModelLandmark, PaintEdit, Recipe, Round,
+    SecondaryChainMeta, Specimens, StageCache, StageCacheStats, StageDiskStore, StageId, Wind,
+    WindDef, DEFAULT_STAGE6_CACHE_BYTES, DEFAULT_STAGE_CACHE_BYTES, MAX_ABOUT_CHARS,
+    MAX_BUILD_WORK, MAX_MODEL_LANDMARKS, MAX_MODEL_SECONDARY_BONES, MAX_PAINT_EDITS,
+    MAX_PERSON_SEARCH_WORK, MAX_ROUND, MODEL_SOURCE_FINGERPRINT, PAINT_RADIUS, PAINT_REACH,
 };
 pub use rig::{Bone, Rig, RigError};
 pub use shape::Shape;

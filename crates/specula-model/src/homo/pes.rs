@@ -516,6 +516,14 @@ impl Foot {
         Ok(())
     }
 
+    /// Alabi 2016 interdigital web-to-tip free toe lengths (metres, toes 1 to 5), scaled by this
+    /// foot's length over Parham's row 25 (`FL / 0.2696` men, `FL / 0.2438` women) so 3D hero feet
+    /// place the interdigital web commissure ring (`f_web`) at the true anatomical free-toe line
+    /// without altering the filed MTP `joint` / `free` plan nodes.
+    pub fn alabi_free_lengths(&self) -> [f64; 5] {
+        ALABI[self.row].map(|mm| (mm / 1000.0) * self.scale)
+    }
+
     /// A step on the ground of `du` forward and `dv` toward the medial side (`dw` up) in the
     /// left foot's frame, as `foot_l`'s `t` (bone lengths) and offset (side, across; metres): the
     /// model vector (−`dv`, `dw`, `du`) read on the built bone's axes (part 2's conversion).

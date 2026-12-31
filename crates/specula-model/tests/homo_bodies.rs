@@ -1358,17 +1358,22 @@ fn every_body_builds_at_the_shapes_defaults() {
 /// debug and in release.
 #[test]
 fn a_person_crowded_for_triangles_is_searched() {
-    let balls: Vec<String> = (0..6).map(|i| format!(r#"{{ "name": "ball{i}", "material": "skin", "shape": {{ "op": "sphere", "radius": 0.1, "subdivisions": 5 }}, "ops": [ {{ "op": "move", "by": [{}, 0, 2] }} ] }}"#, f64::from(i) * 0.5)).collect();
+    // 10×sub5 (204,800) + 3×sub4 (15,360) = 220,160 triangles, leaving 9,216 under MAX_MODEL_TRIANGLES (229,376).
+    let mut balls: Vec<String> = (0..10).map(|i| format!(r#"{{ "name": "ball{i}", "material": "skin", "shape": {{ "op": "sphere", "radius": 0.1, "subdivisions": 5 }}, "ops": [ {{ "op": "move", "by": [{}, 0, 2] }} ] }}"#, f64::from(i) * 0.5)).collect();
+    for i in 0..3 {
+        balls.push(format!(r#"{{ "name": "mid{i}", "material": "skin", "shape": {{ "op": "sphere", "radius": 0.1, "subdivisions": 4 }}, "ops": [ {{ "op": "move", "by": [{}, 0.5, 2] }} ] }}"#, f64::from(i) * 0.5));
+    }
     let text = format!(r#"{{ "name": "crowd", "lods": [], "parts": [ {}, {{ "name": "flesh", "material": "skin", "shape": {{ "op": "homo", "sex": "male" }} }} ] }}"#, balls.join(", "));
     let m = make(&text).unwrap_or_else(|er| panic!("{er}"));
-    let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[6].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
+    let stat = |key: &str| m.extras.stats.iter().find(|(p, _)| p == "parts[13].shape").and_then(|(_, s)| s.get(key)).and_then(|v| v.as_f64()).unwrap_or(-1.0);
     // (Each sphere alone is as closed as the model.)
-    let one = make(&format!(r#"{{ "name": "one", "lods": [], "parts": [ {} ] }}"#, balls[0])).unwrap().lods[0].open_edge_count();
-    assert_eq!(m.lods[0].open_edge_count(), 6 * one);
+    let one5 = make(&format!(r#"{{ "name": "one5", "lods": [], "parts": [ {} ] }}"#, balls[0])).unwrap().lods[0].open_edge_count();
+    let one4 = make(&format!(r#"{{ "name": "one4", "lods": [], "parts": [ {} ] }}"#, balls[10])).unwrap().lods[0].open_edge_count();
+    assert_eq!(m.lods[0].open_edge_count(), 10 * one5 + 3 * one4);
     assert!(m.lods[0].triangle_count() <= specula_model::recipe::MAX_MODEL_TRIANGLES);
     let search = stat("search_work");
     assert!(search > 0.0 && search <= specula_model::MAX_PERSON_SEARCH_WORK as f64, "search {search}");
-    assert_eq!((stat("resolution"), stat("resolution_from"), stat("meshings"), m.lods[0].content_hash()), (80.0, 128.0, 3.0, 2_428_912_903_252_653_688));
+    assert_eq!((stat("resolution"), stat("resolution_from"), stat("meshings"), m.lods[0].content_hash()), (64.0, 128.0, 3.0, 13_296_888_336_081_664_871));
 }
 
 /// What the search reserves (FABRICA.md, "The pelvis and the thighs, derived", the search's

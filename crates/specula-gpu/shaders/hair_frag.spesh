@@ -195,6 +195,7 @@ fn hair_light_split(
     stylised: f32,
     spec_scale: f32,
     tip_trans: f32,
+    grazing: f32,
     out_diff: &mut vec3,
     out_spec: &mut vec3,
 ) {
@@ -211,30 +212,33 @@ fn hair_light_split(
     let cos_phi: f32 = clamp(dot(l_perp, v_perp) / max(length(l_perp) * length(v_perp), 1e-5), -1.0, 1.0);
     let cos_h_phi: f32 = sqrt(max(0.5 + 0.5 * cos_phi, 0.0));
 
-    // Dielectric Schlick Fresnel with hair cuticle IOR η = 1.55.
+    // Dielectric Schlick Fresnel with hair cuticle IOR η = 1.55 + grazing-angle clamp so
+    // lateral cheek-beard & fibrous cards never spike into plastic flare (`spec_luma > 0.65`).
     let cos_g: f32 = clamp(cos_d * cos_h_phi, 0.0, 1.0);
     let om: f32 = 1.0 - cos_g;
     let om2: f32 = om * om;
-    let fresnel: f32 = HAIR_F0 + (1.0 - HAIR_F0) * (om2 * om2 * om);
+    let fresnel_raw: f32 = HAIR_F0 + (1.0 - HAIR_F0) * (om2 * om2 * om);
+    let fresnel: f32 = min(fresnel_raw, mix(0.58, 0.24, grazing));
     let trans: f32 = 1.0 - fresnel;
 
-    // Marschner Table 1 shifted longitudinal widths and offsets.
+    // Marschner Table 1 shifted longitudinal widths and offsets with grazing roughness floor.
+    let eff_beta_r: f32 = mix(beta_r, max(beta_r, 0.21), grazing * 0.72);
     let alpha_tt: f32 = -0.5 * alpha_r;
     let alpha_trt: f32 = -1.5 * alpha_r;
-    let beta_tt: f32 = max(0.5 * beta_r, 0.04);
-    let beta_trt: f32 = 2.0 * beta_r;
+    let beta_tt: f32 = max(0.5 * eff_beta_r, 0.04);
+    let beta_trt: f32 = 2.0 * eff_beta_r;
 
-    let dr: f32 = (th_h - alpha_r) / beta_r;
+    let dr: f32 = (th_h - alpha_r) / eff_beta_r;
     let dtrt: f32 = (th_h - alpha_trt) / beta_trt;
     let dtt: f32 = (th_h - alpha_tt) / beta_tt;
     let m_r: f32 = exp(-0.5 * dr * dr);
     let m_trt: f32 = exp(-0.5 * dtrt * dtrt);
     let m_tt: f32 = exp(-0.5 * dtt * dtt);
-    let inv_w: f32 = 1.0 / (1.0 + 3.5 * beta_r);
+    let inv_w: f32 = 1.0 / (1.0 + 3.5 * eff_beta_r);
 
     // Cortex absorption for internal TRT and backlit TT paths.
-    let att_trt: vec3 = albedo * exp(-sigma_a * 0.75);
-    let att_tt: vec3 = albedo * exp(-sigma_a * 0.35);
+    let att_trt: vec3 = albedo * exp(-sigma_a * 0.55);
+    let att_tt: vec3 = albedo * exp(-sigma_a * 0.28);
 
     // Wrapped cylinder diffuse + Yan medulla multiple scattering.
     let ndl: f32 = max(dot(n, l), 0.0);
@@ -246,16 +250,16 @@ fn hair_light_split(
     let medulla_col: vec3 = albedo * (0.25 + 0.75 * exp(-sigma_a * 0.25));
     let medulla_term: vec3 = medulla_col * (medulla * (0.35 + 0.65 * sin_tl) * (0.35 + 0.65 * n_wrap) * 0.45);
 
-    // Primary R highlight (front-surface cuticle reflection).
+    // Primary R highlight (front-surface cuticle reflection) + rich Marschner TRT sheen.
     let front_gate: f32 = smoothstep(-0.08, 0.30, dot(n, l));
-    let rough_k: f32 = clamp((beta_r - 0.087266) / (0.261799 - 0.087266), 0.0, 1.0);
+    let rough_k: f32 = clamp((eff_beta_r - 0.087266) / (0.261799 - 0.087266), 0.0, 1.0);
     let smooth_k: f32 = 1.0 - smoothstep(0.18, 0.78, rough_k);
-    let r_gain: f32 = mix(0.14, 2.2, smooth_k);
-    let r_tint: vec3 = mix(vec3(1.0), clamp(albedo * 2.6 + vec3(0.16), vec3(0.0), vec3(1.0)), 0.62);
+    let r_gain: f32 = mix(0.14, 1.75, smooth_k);
+    let r_tint: vec3 = mix(vec3(1.0), clamp(albedo * 2.6 + vec3(0.18), vec3(0.0), vec3(1.0)), 0.58);
     let r_phys: vec3 = r_tint * (fresnel * (0.35 + 0.65 * cos_h_phi) * m_r * inv_w * r_gain * spec_scale * front_gate);
     let cp: f32 = max(cos_phi, 0.0);
     let az_trt: f32 = 0.45 + 0.55 * (cp * cp * cp);
-    let trt_phys: vec3 = att_trt * (trans * trans * az_trt * m_trt * inv_w * 0.50 * spec_scale * front_gate);
+    let trt_phys: vec3 = att_trt * (trans * trans * az_trt * m_trt * inv_w * 0.62 * spec_scale * front_gate);
     let cn: f32 = max(-cos_phi, 0.0);
     let cn2: f32 = cn * cn;
     let az_tt: f32 = cn2 * cn2;
@@ -339,24 +343,53 @@ fn shade_hair() -> vec4 {
 
     #[cfg(TEXTURED)]
     {
+        let duv_card: vec2 = fwidth(v_uv);
         if base_slot != 0u {
             let tex: vec4 = material_texture(base_slot);
-            base_tint *= tex.rgb;
+            // Eliminate double-darkening when both style base color and baked pilus melanin
+            // texture carry dark pigment: smoothly shift from product (neutral white base or
+            // bright texture) to geometric mean (both dark pigmented) preserving full richness.
+            let draw_luma: f32 = dot(draw.color.rgb, LUMA);
+            let tex_luma: f32 = dot(tex.rgb, LUMA);
+            let both_dark: f32 = smoothstep(0.32, 0.06, draw_luma) * smoothstep(0.32, 0.06, tex_luma);
+            let prod_tint: vec3 = draw.color.rgb * tex.rgb;
+            let geom_tint: vec3 = sqrt(max(prod_tint, vec3(0.0)));
+            base_tint = mix(prod_tint, geom_tint, both_dark);
             if (ext.w & EXT_ALPHA_MASK) != 0u {
                 let cutoff: f32 = f32((ext.w >> 8u) & 255u) / 255.0;
-                let core_cut: f32 = max(cutoff, 0.72);
+                let core_cut: f32 = max(cutoff, 0.48);
+                // Screen-space UV derivative anti-stippling (DISC-C5): when a fine tapered
+                // strand card (e.g. upper eyelash arc mapped onto one 3-column atlas lane)
+                // sub-samples below texture filament Nyquist spacing (`du_col > 0.14`), broaden
+                // sub-pixel column-medial core coverage before thresholding `core_cut` so macro
+                // eyelashes render as continuous tapered arcs rather than broken stipple dots,
+                // while leaving wide (>=6 mm) hairline and beard cards intact.
+                let u_clamped: f32 = clamp(v_uv.x, 0.0, 0.9999);
+                let in_atlas_col: bool = (u_clamped >= 0.012 && u_clamped <= 0.324)
+                    || (u_clamped >= 0.344 && u_clamped <= 0.656)
+                    || (u_clamped >= 0.678 && u_clamped <= 0.988);
+                let lu_col: f32 = if in_atlas_col { fract(u_clamped * 3.0) } else { u_clamped };
+                let du_col: f32 = if in_atlas_col { duv_card.x * 3.0 } else { duv_card.x };
+                let subpx: f32 = smoothstep(0.14, 0.46, du_col + duv_card.y * 0.25);
+                let u_cent: f32 = 1.0 - abs(lu_col * 2.0 - 1.0);
+                let v_clamped: f32 = clamp(v_uv.y, 0.0, 1.0);
+                let arc_core: f32 = smoothstep(0.06, 0.52, u_cent)
+                    * (1.0 - 0.55 * smoothstep(0.72, 1.0, v_clamped));
+                let alpha_cov: f32 = max(
+                    tex.a,
+                    mix(tex.a, max(tex.a * 1.45, 0.62 * arc_core), subpx * step(0.04, tex.a)),
+                );
                 if BLENDED {
                     // Pass 2: depth-tested, depth-write-off alpha-blended wisp fringe across
-                    // 0.11 < alpha < core_cut, remapped cleanly to 0..1 for C0 continuity with
-                    // Pass 1's opaque core while discarding faint low-alpha forehead veil halos
-                    // and keeping real individual baby-hair wisps crisp (>= 12 px ramp).
-                    if tex.a <= 0.11 || tex.a >= core_cut {
+                    // 0.08 < alpha < core_cut, remapped cleanly to 0..1 for C0 continuity with
+                    // Pass 1's opaque core so fine brow hairs and wispy flyaways render crisply.
+                    if alpha_cov <= 0.08 || alpha_cov >= core_cut {
                         discard;
                     }
-                    out_a = clamp((tex.a - 0.11) / max(core_cut - 0.11, 1e-4), 0.0, 1.0);
+                    out_a = clamp((alpha_cov - 0.08) / max(core_cut - 0.08, 1e-4), 0.0, 1.0);
                 } else {
                     // Pass 1: opaque depth-writing strand core (`alpha >= core_cut`).
-                    if tex.a < core_cut {
+                    if alpha_cov < core_cut {
                         discard;
                     }
                 }
@@ -369,7 +402,10 @@ fn shade_hair() -> vec4 {
         if mr_slot != 0u {
             let mr: vec4 = material_texture(mr_slot);
             card_ao = mr.r;
-            rough *= mr.g;
+            // Honor authored material roughness while applying ±24% per-fibre micro-variation
+            // from the baked strand-card/mass ORM roughness channel (`0.28..0.46`).
+            let mr_mod: f32 = mix(0.76, 1.24, clamp((mr.g - 0.24) / 0.26, 0.0, 1.0));
+            rough *= mr_mod;
         }
         if base_slot != 0u {
             let is_card: bool = (ext.w & EXT_ALPHA_MASK) != 0u;
@@ -444,8 +480,16 @@ fn shade_hair() -> vec4 {
     let beta_r: f32 = mix(0.087266, 0.261799, rough);
 
     // Chiang/pbrt-v4 melanin absorption spectrum (c_e, c_p in concentration units 0..10).
+    // Apply absorption cleanly ONCE: when a textured pilus asset already bakes dark melanin
+    // pigment into `base_tint`, gate additional `exp(-sigma_a)` absorption so dark chestnut hair
+    // retains rich Marschner R + TRT sheen depth instead of crushing to pitch black.
     let sigma_a: vec3 = SIGMA_EU * eumelanin + SIGMA_PHEO * pheomelanin;
-    let albedo: vec3 = base_tint * exp(-sigma_a);
+    #[cfg(TEXTURED)]
+    let abs_gate: f32 = if base_slot != 0u { smoothstep(0.04, 0.35, dot(base_tint, LUMA)) } else { 1.0 };
+    #[cfg(not(TEXTURED))]
+    let abs_gate: f32 = 1.0;
+    let albedo: vec3 = base_tint * exp(-sigma_a * abs_gate);
+    let sigma_internal: vec3 = sigma_a * (0.30 + 0.70 * abs_gate);
 
     // Form & unlit material AOV modes (`pc.frame.sky_params.z`):
     // 1..=4 (Clay, Normals, Curvature, Stripes), 5..=7 (Albedo, Roughness, CavityAo),
@@ -464,10 +508,10 @@ fn shade_hair() -> vec4 {
             if fm < 5.5 {
                 aov_col = clamp(albedo, vec3(0.0), vec3(1.0));
             } else if fm < 6.5 {
-                let aov_rough: f32 = clamp(mix(0.48, 0.74, clamp(rough, 0.0, 1.0)), 0.45, 0.78);
+                let aov_rough: f32 = clamp(mix(0.22, 0.76, clamp(rough, 0.0, 1.0)), 0.18, 0.78);
                 aov_col = form_linear(vec3(aov_rough));
             } else {
-                let aov_ao: f32 = clamp(mix(0.55, 0.92, smoothstep(0.05, 0.85, strand_v_aov)) * card_ao, 0.25, 0.95);
+                let aov_ao: f32 = clamp(mix(0.45, 0.94, smoothstep(0.05, 0.85, strand_v_aov)) * card_ao, 0.25, 0.96);
                 aov_col = form_linear(vec3(aov_ao));
             }
             if BLENDED {
@@ -490,8 +534,8 @@ fn shade_hair() -> vec4 {
             return fv;
         }
         if fm > 11.5 {
-            let aov_rough: f32 = clamp(mix(0.48, 0.74, clamp(rough, 0.0, 1.0)), 0.45, 0.78);
-            let aov_ao: f32 = clamp(mix(0.55, 0.92, smoothstep(0.05, 0.85, strand_v_aov)) * card_ao, 0.25, 0.95);
+            let aov_rough: f32 = clamp(mix(0.22, 0.76, clamp(rough, 0.0, 1.0)), 0.18, 0.78);
+            let aov_ao: f32 = clamp(mix(0.45, 0.94, smoothstep(0.05, 0.85, strand_v_aov)) * card_ao, 0.25, 0.96);
             let fv: vec4 = form_orm(aov_ao, aov_rough, 0.0);
             if BLENDED {
                 return vec4(fv.rgb * out_a, out_a);
@@ -509,17 +553,19 @@ fn shade_hair() -> vec4 {
         return vec4(display(shown), if SSAO && HDR { clamp(dot(shown, LUMA) * pc.frame.ambient.w, 0.0, 60000.0) } else { 1.0 });
     }
 
-    // Ambient diffuse + medulla wrap + anisotropic environment sheen (modulated by baked root/fibre
-    // occlusion `card_ao` and hair tint so dark hair keeps velvety depth without greying out).
+    // Ambient diffuse + medulla wrap + anisotropic environment sheen (with grazing-angle Fresnel
+    // clamp so lateral cheek-beard & fibrous cards never flare into glossy plastic).
     let env_dir: vec3 = reflect(-v, normalize(n + strand_t * sin(alpha_r)));
     let env_col: vec3 = mix(env_radiance(env_dir) * gi_occlusion(amb), amb, rough);
     let amb_ndv: f32 = clamp(dot(n, v), 0.0, 1.0);
+    let grazing: f32 = 1.0 - smoothstep(0.08, 0.44, amb_ndv);
     let amb_om: f32 = 1.0 - amb_ndv;
     let amb_om2: f32 = amb_om * amb_om;
-    let amb_f: f32 = HAIR_F0 + (1.0 - HAIR_F0) * (amb_om2 * amb_om2 * amb_om);
+    let amb_f_raw: f32 = HAIR_F0 + (1.0 - HAIR_F0) * (amb_om2 * amb_om2 * amb_om);
+    let amb_f: f32 = min(amb_f_raw, mix(0.48, 0.18, grazing));
     let env_tint: vec3 = mix(vec3(1.0), clamp(albedo * 2.8 + vec3(0.18), vec3(0.0), vec3(1.0)), 0.58);
     let env_smooth: f32 = 1.0 - smoothstep(0.18, 0.78, rough);
-    let env_scale: f32 = amb_f * spec_scale * mix(0.05, 0.85, env_smooth) * (1.0 - 0.85 * stylised) * card_ao;
+    let env_scale: f32 = amb_f * spec_scale * mix(0.05, 0.80, env_smooth) * (1.0 - 0.85 * stylised) * card_ao;
     let amb_diff: vec3 = albedo * amb * (1.0 + 0.35 * medulla) * card_ao;
     let amb_spec: vec3 = env_col * env_tint * env_scale;
     let ambient_term: vec3 = amb_diff + amb_spec;
@@ -545,13 +591,14 @@ fn shade_hair() -> vec4 {
         l_sun,
         pc.frame.sun_color.rgb * sun_vis * (0.45 + 0.55 * card_ao),
         albedo,
-        sigma_a,
+        sigma_internal,
         alpha_r,
         beta_r,
         medulla,
         stylised,
         spec_scale,
         tip_trans,
+        grazing,
         &mut diff_total,
         &mut spec_total,
     );
@@ -577,16 +624,28 @@ fn shade_hair() -> vec4 {
             ld,
             radiance,
             albedo,
-            sigma_a,
+            sigma_internal,
             alpha_r,
             beta_r,
             medulla,
             stylised,
             spec_scale,
             tip_trans,
+            grazing,
             &mut diff_total,
             &mut spec_total,
         );
+    }
+
+    // Soft grazing specular knee: prevents cheek-beard wings & rim cards from producing
+    // plastic flare (`spec_luma > 0.65`) while preserving full key-lit anisotropic ribbon sheen.
+    let spec_cap: f32 = mix(1.05, 0.48, grazing);
+    let spec_luma_cur: f32 = dot(spec_total, LUMA);
+    if spec_luma_cur > spec_cap * 0.65 {
+        let knee: f32 = spec_cap * 0.65;
+        let span: f32 = max(spec_cap - knee, 1e-4);
+        let compressed: f32 = knee + span * (1.0 - exp(-(spec_luma_cur - knee) / span));
+        spec_total *= compressed / max(spec_luma_cur, 1e-5);
     }
 
     if fm >= 7.5 && fm < 9.5 {

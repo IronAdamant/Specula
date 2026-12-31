@@ -13,8 +13,8 @@ use std::time::Instant;
 
 use specula_asset_ir::AssetIR;
 use specula_core::math::{project_to_screen, Mat4, Vec3};
-use specula_core::{base64, Json};
-use specula_protocol::{Content, SessionInfo, ToolOutput};
+use specula_core::Json;
+use specula_protocol::{SessionInfo, ToolOutput};
 use specula_sight::{audit_contour_mode, audit_lod_chain, render_seam_cone_sheet, SeamConeOptions};
 
 use crate::authority::{path_in_world_scopes, trusted, Authority, WriterAuthority};
@@ -23,6 +23,7 @@ use crate::journal::Writer;
 use crate::sight::Camera;
 use crate::sight_aov::compose_aov_strip;
 use crate::sight_ascii::{render_id_grid, render_scalar_max_pool, DEFAULT_GRID, HIRES_GRID};
+use crate::sight_compact::{shape_sight_output, ResolvedSightOutput, SightOutputOpts};
 use crate::sight_lab_engine::aov_channel_form;
 use crate::sight_lab_job::SightLabJob;
 use crate::sight_lab_tools::{ContourSpec, LodDiffSpec, MeasureMode, MeasureSpec, MeasureTargetB, SeamConeSpec, StreamCall};
@@ -31,6 +32,7 @@ use crate::sight_probe::{unproject_reversed_z, DrawProvenance};
 use crate::sight_stream::{draw_provenances_bytes, PinProvenance, StreamPin, StreamSnapshot, StreamVerdict, MAX_STREAM_BYTES};
 use crate::sight_taper_engine::{evaluate_axis_taper, evaluate_chain_taper, TaperSkeletonPayload};
 use crate::sight_vulkan_gate::{run_stream_auto_audit, AutoAuditRequest, MAX_AUTO_PINS};
+use crate::sight_zebra_aov::{collect_exempt_crease_payloads, rasterize_exempt_crease_mask};
 use crate::steps::Step;
 use crate::workers::{JobKind, Offload};
 use crate::{world_error, Engine};
@@ -38,24 +40,14 @@ use crate::{world_error, Engine};
 impl Engine {
     pub(crate) fn handle_sight_measure(&mut self, spec: MeasureSpec, session: &SessionInfo, to: Answer) {
         match spec.mode {
-            MeasureMode::ContactGraph(cg) => {
-                self.handle_sight_contact_graph(*cg, session, to);
-                return;
-            }
-            MeasureMode::SpecCheck(sc) => {
-                self.handle_sight_spec_check(*sc, session, to);
-                return;
-            }
-            MeasureMode::MeshFairness(mf) => {
-                self.handle_sight_mesh_fairness(*mf, session, to);
-                return;
-            }
-            MeasureMode::HandProportions(hp) => {
-                self.handle_sight_hand_proportions(*hp, session, to);
-                return;
-            }
+            MeasureMode::ContactGraph(cg) => return self.handle_sight_contact_graph(*cg, session, to),
+            MeasureMode::SpecCheck(sc) => return self.handle_sight_spec_check(*sc, session, to),
+            MeasureMode::MeshFairness(mf) => return self.handle_sight_mesh_fairness(*mf, session, to),
+            MeasureMode::HandProportions(hp) => return self.handle_sight_hand_proportions(*hp, session, to),
+            MeasureMode::ModelFit(mf) => return self.handle_sight_model_fit(*mf, session, to),
             _ => {}
         }
+        let resolved = self.resolve_sight_output(spec.output, session);
         let time_s = spec.time_s.map_or_else(|| self.time_s(), f64::from);
         let id_a = match self.world.resolve(&spec.target_a) { Ok(id) => id, Err(e) => { let _ = to.reply.send(world_error(&e)); return; } };
         let mesh_a = match self.extract_entity_payload(id_a, spec.lod, time_s) { Ok(p) => p, Err(e) => { let _ = to.reply.send(ToolOutput::error(e)); return; } };
@@ -73,7 +65,7 @@ impl Engine {
                 let work = move |_: &crate::workers::Cancel| {
                     let mm = extract_posed_mesh(&mesh_a.built, mesh_a.lod, mesh_a.world_xform, mesh_a.bones.as_deref(), mesh_a.morph_weights.as_deref(), mesh_a.path);
                     let rep = measure_mesh_to_heightfield(&mm, &t_path, |wx, wz| { let lp = t_inv.transform_point(Vec3::new(wx, 0.0, wz)); Some(t_mat.transform_point(Vec3::new(lp.x, terrain.height_at(lp.x, lp.z)?, lp.z)).y) });
-                    let _ = reply.send(ToolOutput::text(rep.to_json().to_string()));
+                    let _ = reply.send(shape_sight_output("sight_measure", rep.to_json(), None, None, resolved));
                 };
                 if let Err(e) = self.offload(job, work, move |_, r| { if let Err(f) = r { let _ = to.reply.send(f.to_output(JobKind::CaptureEncode)); } }) { refused.refuse(&e); }
             }
@@ -83,20 +75,28 @@ impl Engine {
                 let work = move |_: &crate::workers::Cancel| {
                     let ma = extract_posed_mesh(&mesh_a.built, mesh_a.lod, mesh_a.world_xform, mesh_a.bones.as_deref(), mesh_a.morph_weights.as_deref(), mesh_a.path);
                     let mb = extract_posed_mesh(&mesh_b.built, mesh_b.lod, mesh_b.world_xform, mesh_b.bones.as_deref(), mesh_b.morph_weights.as_deref(), mesh_b.path);
-                    let _ = reply.send(ToolOutput::text(measure_meshes(&ma, &mb).to_json().to_string()));
+                    let _ = reply.send(shape_sight_output("sight_measure", measure_meshes(&ma, &mb).to_json(), None, None, resolved));
                 };
                 if let Err(e) = self.offload(job, work, move |_, r| { if let Err(f) = r { let _ = to.reply.send(f.to_output(JobKind::CaptureEncode)); } }) { refused.refuse(&e); }
             }
             MeasureMode::AxisTaper { axis_segments, slices, r_bound_m } => {
-                let work = move |_: &crate::workers::Cancel| { let _ = reply.send(evaluate_axis_taper(&mesh_a, &axis_segments, slices, r_bound_m).map_or_else(ToolOutput::error, |j| ToolOutput::text(j.to_string()))); };
+                let work = move |_: &crate::workers::Cancel| {
+                    let out = evaluate_axis_taper(&mesh_a, &axis_segments, slices, r_bound_m)
+                        .map_or_else(ToolOutput::error, |j| shape_sight_output("sight_measure", j, None, None, resolved));
+                    let _ = reply.send(out);
+                };
                 if let Err(e) = self.offload(job, work, move |_, r| { if let Err(f) = r { let _ = to.reply.send(f.to_output(JobKind::CaptureEncode)); } }) { refused.refuse(&e); }
             }
             MeasureMode::ChainTaper { chain_bones, slices, r_bound_m } => {
                 let skel_payload = self.extract_taper_skeleton(id_a, &mesh_a, time_s);
-                let work = move |_: &crate::workers::Cancel| { let _ = reply.send(evaluate_chain_taper(&mesh_a, skel_payload.as_ref(), &chain_bones, slices, r_bound_m).map_or_else(ToolOutput::error, |j| ToolOutput::text(j.to_string()))); };
+                let work = move |_: &crate::workers::Cancel| {
+                    let out = evaluate_chain_taper(&mesh_a, skel_payload.as_ref(), &chain_bones, slices, r_bound_m)
+                        .map_or_else(ToolOutput::error, |j| shape_sight_output("sight_measure", j, None, None, resolved));
+                    let _ = reply.send(out);
+                };
                 if let Err(e) = self.offload(job, work, move |_, r| { if let Err(f) = r { let _ = to.reply.send(f.to_output(JobKind::CaptureEncode)); } }) { refused.refuse(&e); }
             }
-            MeasureMode::ContactGraph(_) | MeasureMode::SpecCheck(_) | MeasureMode::MeshFairness(_) | MeasureMode::HandProportions(_) => unreachable!("handled above"),
+            MeasureMode::ContactGraph(_) | MeasureMode::SpecCheck(_) | MeasureMode::MeshFairness(_) | MeasureMode::HandProportions(_) | MeasureMode::ModelFit(_) => unreachable!("handled above"),
         }
     }
 
@@ -104,11 +104,7 @@ impl Engine {
         let skel = payload.built.anims.as_ref().map(|a| a.skeleton.clone())
             .or_else(|| payload.built.model.rig.as_ref().and_then(|r| specula_anim::Skeleton::from_rig(r).ok()))?;
         let xform_pt = |p: [f32; 3], skin: Option<&[f32; 16]>| -> [f32; 3] {
-            let lp = skin.map_or(p, |m| [
-                m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
-                m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
-                m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
-            ]);
+            let lp = skin.map_or(p, |m| [m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12], m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13], m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]]);
             let w = payload.world_xform.transform_point(Vec3::new(lp[0], lp[1], lp[2]));
             [w.x, w.y, w.z]
         };
@@ -124,6 +120,7 @@ impl Engine {
     }
 
     pub(crate) fn handle_sight_seam_cone(&mut self, spec: SeamConeSpec, session: &SessionInfo, to: Answer) {
+        let resolved = self.resolve_sight_output(spec.output, session);
         let time_s = spec.time_s.map_or_else(|| self.time_s(), f64::from);
         let eid = match self.world.resolve(&spec.key) { Ok(id) => id, Err(e) => { let _ = to.reply.send(world_error(&e)); return; } };
         let payload = match self.extract_entity_payload(eid, 0, time_s) { Ok(p) => p, Err(e) => { let _ = to.reply.send(ToolOutput::error(e)); return; } };
@@ -134,26 +131,19 @@ impl Engine {
                 Ok(ir) => {
                     let posed = extract_posed_mesh(&payload.built, 0, Mat4::IDENTITY, payload.bones.as_deref(), payload.morph_weights.as_deref(), payload.path.clone());
                     let pos = if posed.positions.len() == ir.geometry.positions.len() { posed.positions } else { ir.geometry.positions.clone() };
-                    let opts = SeamConeOptions {
-                        tile_size: spec.tile_size, min_px_per_mm: spec.min_px_per_mm,
-                        zone_box: spec.zone_box, seam_normal: spec.seam_normal, seam_tangent: spec.seam_tangent,
-                        title: payload.path.clone(), ..Default::default()
-                    };
+                    let opts = SeamConeOptions { tile_size: spec.tile_size, min_px_per_mm: spec.min_px_per_mm, zone_box: spec.zone_box, seam_normal: spec.seam_normal, seam_tangent: spec.seam_tangent, title: payload.path.clone(), ..Default::default() };
                     let (c, rep) = render_seam_cone_sheet(&ir, &pos, &spec.expectation, &opts);
                     ((c.width, c.height, c.rgba), Ok((payload.path, rep.to_json())))
                 }
                 Err(err) => ((1, 1, vec![0, 0, 0, 255]), Err(format!("AssetIR conversion failed: {err}"))),
             },
             png_path, "sight_seam_cone",
-            move |res, png_bytes, saved, warnings| match res {
-                Err(e) => ToolOutput::error(e),
-                Ok((entity, report)) => image_report_output("seam_cone", &entity, report, png_bytes, saved, warnings),
-            },
+            move |res, png_bytes, saved, warnings| res.map_or_else(ToolOutput::error, |(entity, report)| image_report_output("sight_seam_cone", "seam_cone", &entity, report, png_bytes, saved, warnings, resolved)),
         );
     }
 
     pub(crate) fn handle_sight_contour(&mut self, spec: ContourSpec, session: &SessionInfo, to: Answer) {
-        let time_s = spec.time_s.map_or_else(|| self.time_s(), f64::from);
+        let (resolved, time_s) = (self.resolve_sight_output(spec.output, session), spec.time_s.map_or_else(|| self.time_s(), f64::from));
         let eid = match self.world.resolve(&spec.key) { Ok(id) => id, Err(e) => { let _ = to.reply.send(world_error(&e)); return; } };
         let payload = match self.extract_entity_payload(eid, 0, time_s) { Ok(p) => p, Err(e) => { let _ = to.reply.send(ToolOutput::error(e)); return; } };
         let png_path = self.next_capture_path();
@@ -169,22 +159,19 @@ impl Engine {
                 Err(err) => ((1, 1, vec![0, 0, 0, 255]), Err(format!("AssetIR conversion failed: {err}"))),
             },
             png_path, "sight_contour",
-            move |res, png_bytes, saved, warnings| match res {
-                Err(e) => ToolOutput::error(e),
-                Ok((entity, report)) => image_report_output("contour", &entity, report, png_bytes, saved, warnings),
-            },
+            move |res, png_bytes, saved, warnings| res.map_or_else(ToolOutput::error, |(entity, report)| image_report_output("sight_contour", "contour", &entity, report, png_bytes, saved, warnings, resolved)),
         );
     }
 
     pub(crate) fn handle_sight_lod_diff(&mut self, spec: LodDiffSpec, session: &SessionInfo, to: Answer) {
+        let resolved = self.resolve_sight_output(spec.output, session);
         let eid = match self.world.resolve(&spec.key) { Ok(id) => id, Err(e) => { let _ = to.reply.send(world_error(&e)); return; } };
         let payload = match self.extract_entity_payload(eid, 0, self.time_s()) { Ok(p) => p, Err(e) => { let _ = to.reply.send(ToolOutput::error(e)); return; } };
         let png_path = self.next_capture_path();
         self.offload_capture_made(
             session, to, u64::from(spec.size) * u64::from(spec.size) * 4,
             move || {
-                let skel = payload.built.anims.as_ref().map(|a| &a.skeleton);
-                let mut irs = Vec::new();
+                let (skel, mut irs) = (payload.built.anims.as_ref().map(|a| &a.skeleton), Vec::new());
                 for (idx, lod_mesh) in payload.built.model.lods.iter().enumerate() {
                     let mut single = payload.built.model.clone();
                     single.lods = vec![lod_mesh.clone()];
@@ -198,14 +185,12 @@ impl Engine {
                 ((c.width, c.height, c.rgba), Ok((payload.path, rep.to_json())))
             },
             png_path, "sight_lod_diff",
-            move |res, png_bytes, saved, warnings| match res {
-                Err(e) => ToolOutput::error(e),
-                Ok((entity, report)) => image_report_output("lod_diff", &entity, report, png_bytes, saved, warnings),
-            },
+            move |res, png_bytes, saved, warnings| res.map_or_else(ToolOutput::error, |(entity, report)| image_report_output("sight_lod_diff", "lod_diff", &entity, report, png_bytes, saved, warnings, resolved)),
         );
     }
 
-    pub(crate) fn handle_sight_stream(&mut self, call_op: StreamCall, session: &SessionInfo, to: Answer, deadline: Instant) {
+    pub(crate) fn handle_sight_stream(&mut self, call_op: StreamCall, output: SightOutputOpts, session: &SessionInfo, to: Answer, deadline: Instant) {
+        let resolved = self.resolve_sight_output(output, session);
         let (by, key) = (self.swarm.agent_name(session), self.swarm.key(session));
         let caller_auth = trusted(&self.swarm, &session.id);
         let auth = WriterAuthority::of_writer(&self.swarm, Writer::new(&by, Some(&key)));
@@ -222,8 +207,8 @@ impl Engine {
                 }
             }
             StreamCall::Diff(spec) => self.handle_sight_stream_diff(*spec, session, to),
-            StreamCall::Bundle { name } => self.handle_sight_stream_bundle(name, session, to),
-            StreamCall::Consensus { name, quorum } => self.handle_sight_stream_consensus(name, quorum, session, to),
+            StreamCall::Bundle { name } => self.handle_sight_stream_bundle(name, resolved, session, to),
+            StreamCall::Consensus { name, quorum } => self.handle_sight_stream_consensus(name, quorum, resolved, session, to),
             StreamCall::Pin { name, pixel_uv, world_pos, provenance_handle, defect_class, note } => {
                 let resolved_pos = match world_pos {
                     Some(p) => p,
@@ -254,7 +239,7 @@ impl Engine {
                     Err(code) => { let _ = to.reply.send(stream_err(code, &name)); }
                 }
             }
-            StreamCall::AutoAudit { name, preset, roi, forbidden_angle_band_deg, auto_pin } => {
+            StreamCall::AutoAudit { name, preset, roi, forbidden_angle_band_deg, auto_pin, exempt_crease_loops, require_coherent_cluster } => {
                 let snap = match self.sight_streams.get_for(&name, &key, &by, caller_auth, scopes) {
                     Ok(s) => s.snapshot.clone(),
                     Err(code) => { let _ = to.reply.send(stream_err(code, &name)); return; }
@@ -267,11 +252,19 @@ impl Engine {
                     }
                 }
                 let audited_seq = snap.seq;
-                let req = AutoAuditRequest { preset, roi, forbidden_angle_band_deg, auto_pin };
+                let snap_time = snap.numbers.get("time_s").and_then(Json::as_f64).unwrap_or_else(|| self.time_s());
+                let exempt_payloads = collect_exempt_crease_payloads(self, &snap.draw_provenances, None, snap_time, &exempt_crease_loops);
+                let mut req = AutoAuditRequest { preset, roi, forbidden_angle_band_deg, auto_pin, exempt_mask: None, require_coherent_cluster };
                 let (refused, reply) = (to.reply.clone(), to.reply);
                 let job = Offload::agent(JobKind::CaptureEncode, self.capture_owner(session), &session.id, to.call).class(crate::schedule::Class::Render);
                 let scopes_owned = scopes.clone();
-                let work = move |_: &crate::workers::Cancel| run_stream_auto_audit(&snap, &req);
+                let work = move |_: &crate::workers::Cancel| {
+                    if !exempt_payloads.is_empty() {
+                        let dil = if req.preset == "lit_shelf" { 4 } else { 3 };
+                        req.exempt_mask = rasterize_exempt_crease_mask(&exempt_payloads, &snap.draw_provenances, &snap.camera, snap.width, snap.height, &snap.depth, &snap.draw_ids, &exempt_crease_loops, dil);
+                    }
+                    run_stream_auto_audit(&snap, &req)
+                };
                 let then = move |engine: &mut Engine, res: Result<crate::sight_vulkan_gate::AutoAuditResult, crate::workers::Failed>| {
                     let res = match res {
                         Ok(r) => r,
@@ -309,61 +302,45 @@ impl Engine {
                     let mut out = Json::obj([("stream", Json::from(name.as_str())), ("seq", Json::from(audited_seq)), ("preset", Json::from(res.preset.as_str())), ("passed", Json::Bool(res.passed)), ("metrics", res.metrics), ("failures", Json::arr(res.failures.iter().map(|s| Json::from(s.as_str())))), ("auto_pins_added", Json::from(added_pins.len())), ("pins", Json::Arr(added_pins))]);
                     if let Some(aid) = audit_id { out.set("audit_id", Json::from(aid.as_str())); }
                     if let Some(reason) = pins_skipped { out.set("pins_skipped", Json::from(reason)); }
-                    let _ = reply.send(ToolOutput::text(out.to_string()));
+                    let _ = reply.send(shape_sight_output("sight_stream", out, None, None, resolved));
                 };
                 if let Err(e) = self.offload(job, work, then) { refused.refuse(&e); }
             }
-            StreamCall::Open { name, frame, channels, refresh, share_with } => {
+            StreamCall::Open { name, frame, channels, refresh, share_with, camera_focus } => {
                 if !refresh {
                     if let Some(sw) = share_with.as_ref() {
                         match self.sight_streams.peek_manage_for(&name, &key, caller_auth, scopes) {
                             Ok(_) => {
-                                match self.sight_streams.update_share_with_for(&name, sw.clone(), &key, caller_auth, scopes) {
-                                    Ok(mut summary) => {
-                                        summary.set("reused", Json::Bool(true));
-                                        let _ = to.reply.send(ToolOutput::text(summary.to_string()));
-                                    }
-                                    Err(err) => { let _ = to.reply.send(if err == "stream_access_denied" { stream_err("stream_access_denied", &name) } else { ToolOutput::error(err) }); }
-                                }
-                                return;
+                                let res = match self.sight_streams.update_share_with_for(&name, sw.clone(), &key, caller_auth, scopes) {
+                                    Ok(mut summary) => { summary.set("reused", Json::Bool(true)); shape_sight_output("sight_stream", summary, None, None, resolved) }
+                                    Err(err) => if err == "stream_access_denied" { stream_err("stream_access_denied", &name) } else { ToolOutput::error(err) },
+                                };
+                                let _ = to.reply.send(res); return;
                             }
                             Err("stream_access_denied") => { let _ = to.reply.send(stream_err("stream_access_denied", &name)); return; }
                             Err(_) => {}
                         }
                     } else {
                         match self.sight_streams.get_for(&name, &key, &by, caller_auth, scopes) {
-                            Ok(existing) => {
-                                let mut summary = existing.summary_json();
-                                summary.set("reused", Json::Bool(true));
-                                let _ = to.reply.send(ToolOutput::text(summary.to_string()));
-                                return;
-                            }
+                            Ok(existing) => { let mut s = existing.summary_json(); s.set("reused", Json::Bool(true)); let _ = to.reply.send(shape_sight_output("sight_stream", s, None, None, resolved)); return; }
                             Err("stream_access_denied") => { let _ = to.reply.send(stream_err("stream_access_denied", &name)); return; }
                             Err(_) => {}
                         }
                     }
                 } else if self.sight_streams.peek_manage_for(&name, &key, caller_auth, scopes).err() == Some("stream_access_denied") {
-                    let _ = to.reply.send(stream_err("stream_access_denied", &name));
-                    return;
+                    let _ = to.reply.send(stream_err("stream_access_denied", &name)); return;
                 }
                 let aov_count = channels.iter().filter(|c| c.as_str() != "pbr" && aov_channel_form(c).is_some()).count() as u64;
                 let prov_est = (self.world.len() as u64).saturating_mul((std::mem::size_of::<DrawProvenance>() + 64) as u64);
                 let est_bytes = u64::from(frame.width).saturating_mul(u64::from(frame.height)).saturating_mul(4).saturating_mul(3 + aov_count).saturating_add(prov_est);
                 if est_bytes > MAX_STREAM_BYTES as u64 { let _ = to.reply.send(stream_err("stream_memory_limit", &name)); return; }
-                SightLabJob::spawn_stream_open(self, name, &frame, channels, key, by, caller_auth, auth, share_with, session, to.call, to.reply, deadline);
+                SightLabJob::spawn_stream_open(self, name, &frame, camera_focus.as_ref(), channels, key, by, caller_auth, auth, share_with, resolved, session, to.call, to.reply, deadline);
             }
             StreamCall::Sync { name, channels, hires, heatmap_source } => {
                 let cur_rev = self.world.revision();
                 for ch in &channels {
-                    let k = match ch.as_str() {
-                        "pbr" => "pbr", "aov" => "aov", "nodes" => "nodes", "numbers" => "numbers",
-                        "ascii" | "heatmap" => if heatmap_source == "ids" { "draw_ids" } else { "depth" },
-                        _ => continue,
-                    };
-                    if let Err(code) = self.sight_streams.check_channel_ready_for(&name, k, cur_rev, &key, &by, caller_auth, scopes) {
-                        let _ = to.reply.send(stream_err(code, &name));
-                        return;
-                    }
+                    let k = match ch.as_str() { "pbr" => "pbr", "aov" => "aov", "nodes" => "nodes", "numbers" => "numbers", "ascii" | "heatmap" => if heatmap_source == "ids" { "draw_ids" } else { "depth" }, _ => continue };
+                    if let Err(code) = self.sight_streams.check_channel_ready_for(&name, k, cur_rev, &key, &by, caller_auth, scopes) { let _ = to.reply.send(stream_err(code, &name)); return; }
                 }
                 let s = match self.sight_streams.get_for(&name, &key, &by, caller_auth, scopes) {
                     Ok(s) => s,
@@ -391,25 +368,25 @@ impl Engine {
                         },
                         png_path, "sight_stream_sync",
                         move |mut out, png_bytes, saved, warnings| {
-                            out.set("image", Json::obj([("path", saved.map_or(Json::Null, |p| Json::from(p.display().to_string())))]));
+                            out.set("image", Json::obj([("path", saved.as_ref().map_or(Json::Null, |p| Json::from(p.display().to_string())))]));
                             if !warnings.is_empty() { out.set("warnings", Json::Arr(warnings)); }
-                            ToolOutput { content: vec![Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(&png_bytes) }, Content::Text(out.to_string())], is_error: false }
+                            shape_sight_output("sight_stream", out, Some(png_bytes), saved.as_deref(), resolved)
                         },
                     );
                 } else if want_pbr {
                     let png_path = self.next_capture_path();
                     self.offload_capture(session, to, (w, h, (*pbr_arc).clone()), png_path, "sight_stream_sync", move |png_bytes, saved, warnings| {
                         let mut out = build_sync_json(summary, &channels, &heatmap_source, cols, rows, w, h, &ids_arc, &depth_arc, &aov_names, nodes, numbers, pins, verdicts);
-                        out.set("image", Json::obj([("path", saved.map_or(Json::Null, |p| Json::from(p.display().to_string())))]));
+                        out.set("image", Json::obj([("path", saved.as_ref().map_or(Json::Null, |p| Json::from(p.display().to_string())))]));
                         if !warnings.is_empty() { out.set("warnings", Json::Arr(warnings)); }
-                        ToolOutput { content: vec![Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(&png_bytes) }, Content::Text(out.to_string())], is_error: false }
+                        shape_sight_output("sight_stream", out, Some(png_bytes), saved.as_deref(), resolved)
                     });
                 } else {
                     let (reply, refused) = (to.reply.clone(), to.reply.clone());
                     let job = Offload::agent(JobKind::CaptureEncode, self.capture_owner(session), &session.id, to.call).class(crate::schedule::Class::Render);
                     let work = move |_: &crate::workers::Cancel| {
                         let out = build_sync_json(summary, &channels, &heatmap_source, cols, rows, w, h, &ids_arc, &depth_arc, &aov_names, nodes, numbers, pins, verdicts);
-                        let _ = reply.send(ToolOutput::text(out.to_string()));
+                        let _ = reply.send(shape_sight_output("sight_stream", out, None, None, resolved));
                     };
                     if let Err(e) = self.offload(job, work, move |_, r| { if let Err(f) = r { let _ = to.reply.send(f.to_output(JobKind::CaptureEncode)); } }) { refused.refuse(&e); }
                 }
@@ -426,7 +403,7 @@ impl Engine {
         caller_auth: Authority, by_authority: WriterAuthority, share_with: Option<Vec<String>>,
         camera_ref: Option<String>, camera: Camera, cam_src: Json, w: u32, h: u32, time_s: f64,
         pbr: Vec<u8>, mut draw_ids: Vec<u32>, depth: Vec<f32>, raw_provs: Vec<DrawProvenance>,
-        aovs: BTreeMap<String, Arc<Vec<u8>>>, mut gpu_warnings: Vec<Json>,
+        aovs: BTreeMap<String, Arc<Vec<u8>>>, mut gpu_warnings: Vec<Json>, resolved: ResolvedSightOutput,
     ) -> Step {
         let scopes = &session.auth.world_scopes;
         let existing_scopes = match self.sight_streams.peek_manage_for(name, owner_key, caller_auth, scopes) {
@@ -460,7 +437,8 @@ impl Engine {
         let (world_rev, tick, state_hash) = (self.world.revision(), self.clock.tick(), self.state_hash());
         let entity_count = if scopes.is_empty() && eff_scopes.is_empty() { self.world.len() } else { self.world.entities().filter(|ent| path_ok(&self.world.path_of(ent.id))).count() };
         let cam_ver = cam_src.get("camera_version").and_then(Json::as_u64).unwrap_or(0);
-        let numbers = Json::obj([("world_revision", Json::from(world_rev)), ("tick", Json::from(tick)), ("state_hash", Json::from(format!("{state_hash:016x}"))), ("entities", Json::from(entity_count)), ("camera", camera.to_json()), ("camera_source", cam_src)]);
+        let sun_dir = self.captures.env_override.as_ref().and_then(|ov| ov.sun_direction).unwrap_or(self.world.env().light.sun_direction);
+        let numbers = Json::obj([("world_revision", Json::from(world_rev)), ("tick", Json::from(tick)), ("time_s", Json::from(time_s)), ("state_hash", Json::from(format!("{state_hash:016x}"))), ("entities", Json::from(entity_count)), ("sun_direction", Json::arr(sun_dir.map(Json::from))), ("camera", camera.to_json()), ("camera_source", cam_src)]);
         let snap = StreamSnapshot { seq: 0, world_revision: world_rev, tick, state_hash, camera_version: cam_ver, camera, width: w, height: h, pbr_rgba: Arc::new(pbr.clone()), draw_ids: Arc::new(draw_ids), depth: Arc::new(depth), draw_provenances: Arc::new(filtered_provs), aovs, numbers, nodes };
         if let Err(err) = self.sight_streams.open_or_refresh(name.to_owned(), owner_key.to_owned(), opened_by.to_owned(), caller_auth, by_authority, scopes.clone(), share_with, camera_ref, snap) {
             return Step::Done(if err == "stream_access_denied" { stream_err("stream_access_denied", name) } else { ToolOutput::error(err) });
@@ -469,10 +447,10 @@ impl Engine {
         let png_path = self.next_capture_path();
         self.offload_capture(session, to, (w, h, pbr), png_path, "sight_stream", move |png_bytes, saved, warnings| {
             let mut out = summary;
-            out.set("image", Json::obj([("path", saved.map_or(Json::Null, |p| Json::from(p.display().to_string())))]));
+            out.set("image", Json::obj([("path", saved.as_ref().map_or(Json::Null, |p| Json::from(p.display().to_string())))]));
             gpu_warnings.extend(warnings);
             if !gpu_warnings.is_empty() { out.set("warnings", Json::Arr(gpu_warnings)); }
-            ToolOutput { content: vec![Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(&png_bytes) }, Content::Text(out.to_string())], is_error: false }
+            shape_sight_output("sight_stream", out, Some(png_bytes), saved.as_deref(), resolved)
         });
         Step::Handed
     }
@@ -494,11 +472,7 @@ impl Engine {
                 let (px, py) = (sx as i32, sy as i32);
                 if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 { continue; }
                 let d_buf = depth.get((py as u32 * w + px as u32) as usize).copied().unwrap_or(0.0);
-                nodes.push(Json::obj([
-                    ("entity", Json::from(path.as_str())), ("node", Json::from(bname.as_str())),
-                    ("screen", Json::arr([Json::from((f64::from(sx) * 10.0).round() / 10.0), Json::from((f64::from(sy) * 10.0).round() / 10.0)])),
-                    ("depth", Json::from((f64::from(sz) * 1e5).round() / 1e5)), ("visible", Json::Bool(sz + 0.002 >= d_buf)),
-                ]));
+                nodes.push(Json::obj([("entity", Json::from(path.as_str())), ("node", Json::from(bname.as_str())), ("screen", Json::arr([Json::from((f64::from(sx) * 10.0).round() / 10.0), Json::from((f64::from(sy) * 10.0).round() / 10.0)])), ("depth", Json::from((f64::from(sz) * 1e5).round() / 1e5)), ("visible", Json::Bool(sz + 0.002 >= d_buf))]));
             }
         }
         Json::Arr(nodes)
@@ -506,21 +480,15 @@ impl Engine {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_sync_json(
-    summary: Json, channels: &[String], heatmap_source: &str, cols: u32, rows: u32, w: u32, h: u32,
-    ids: &[u32], depth: &[f32], aov_names: &[String], nodes: Json, numbers: Json, pins: Vec<Json>, verdicts: Vec<Json>,
-) -> Json {
-    let mut out = Json::obj([("stream", summary), ("pins", Json::Arr(pins)), ("verdicts", Json::Arr(verdicts))]);
-    let wu = w as usize;
+fn build_sync_json(summary: Json, channels: &[String], heatmap_source: &str, cols: u32, rows: u32, w: u32, h: u32, ids: &[u32], depth: &[f32], aov_names: &[String], nodes: Json, numbers: Json, pins: Vec<Json>, verdicts: Vec<Json>) -> Json {
+    let (mut out, wu) = (Json::obj([("stream", summary), ("pins", Json::Arr(pins)), ("verdicts", Json::Arr(verdicts))]), w as usize);
     for ch in channels {
         match ch.as_str() {
             "ascii" | "heatmap" => {
                 let grid = match heatmap_source {
                     "ids" => render_id_grid(ids, Some(depth), w, h, cols, rows),
                     "diff" => {
-                        let grad: Vec<f32> = depth.iter().enumerate().map(|(i, &d)| {
-                            if wu > 0 && (i % wu) + 1 < wu { (d - depth.get(i + 1).copied().unwrap_or(d)).abs().clamp(0.0, 1.0) } else { 0.0 }
-                        }).collect();
+                        let grad: Vec<f32> = depth.iter().enumerate().map(|(i, &d)| if wu > 0 && (i % wu) + 1 < wu { (d - depth.get(i + 1).copied().unwrap_or(d)).abs().clamp(0.0, 1.0) } else { 0.0 }).collect();
                         render_scalar_max_pool(&grad, w, h, cols, rows, 0.0, 0.25, "depth_diff")
                     }
                     _ => render_scalar_max_pool(depth, w, h, cols, rows, 0.0, 1.0, "reversed_z_depth"),
@@ -536,10 +504,11 @@ fn build_sync_json(
     out
 }
 
-fn image_report_output(key: &str, entity: &str, report: Json, png_bytes: Vec<u8>, saved: Option<std::path::PathBuf>, warnings: Vec<Json>) -> ToolOutput {
-    let mut out = Json::obj([("entity", Json::from(entity)), (key, report), ("image", Json::obj([("path", saved.map_or(Json::Null, |p| Json::from(p.display().to_string())))]))]);
+#[allow(clippy::too_many_arguments)]
+fn image_report_output(tool: &str, key: &str, entity: &str, report: Json, png_bytes: Vec<u8>, saved: Option<std::path::PathBuf>, warnings: Vec<Json>, resolved: ResolvedSightOutput) -> ToolOutput {
+    let mut out = Json::obj([("entity", Json::from(entity)), (key, report), ("image", Json::obj([("path", saved.as_ref().map_or(Json::Null, |p| Json::from(p.display().to_string())))]))]);
     if !warnings.is_empty() { out.set("warnings", Json::Arr(warnings)); }
-    ToolOutput { content: vec![Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(&png_bytes) }, Content::Text(out.to_string())], is_error: false }
+    shape_sight_output(tool, out, Some(png_bytes), saved.as_deref(), resolved)
 }
 
 pub(crate) fn stream_err(code: &'static str, name: &str) -> ToolOutput {

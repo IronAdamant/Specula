@@ -39,8 +39,6 @@ pub(super) const CAGE_ROWS: usize = 8;
 /// A cage row's vertices round both halves, each midline column once: column 0 (the front's
 /// midline), the left half's columns 1 to 9, column 10 (the back's), the right half's 9 to 1.
 pub(super) const ROUND: usize = 2 * (COLS - 1);
-/// The arm's first ring round the armhole (`ReliefPlaces::arm_r0`).
-pub(super) const ARM_ROOT: usize = 10;
 
 /// The waist's floors, shares of the cage's stature scale `s_h` (ESTIMATES, the lead's,
 /// 2026-12-17): at least this far above the navel's row, and at least this far below the
@@ -175,33 +173,42 @@ pub(super) struct CageHeights {
 }
 
 /// The trunk's cage ids of the left (+X) half and its rows' heights, as the cage builds them
-/// (`build_half_body`).
+/// (`build_half_body`). Variable row/arm sizes support both the standard `15 x 11` cage (8 rows,
+/// 11 cols, 10-vert armhole) and the hero `17 x 14` cage (10 rows, 11->14 cols, 12-vert armhole).
 #[derive(Clone, Debug)]
 pub(super) struct TrunkCageHalf {
-    /// Rows 0 to 7, columns 0 (front midline) to 10 (back midline).
-    pub(super) rows: [[usize; COLS]; CAGE_ROWS],
+    /// Rows from crotch (`0`) up to chest (`rows.len() - 1`), front midline (`0`) to back midline.
+    pub(super) rows: Vec<Vec<usize>>,
     /// The arm's first ring.
-    pub(super) arm_root: [usize; ARM_ROOT],
+    pub(super) arm_root: Vec<usize>,
     pub(super) heights: CageHeights,
 }
 
 /// The trunk's cage rows round both halves (cage ids keep their ids at every level).
 #[derive(Clone, Debug)]
 pub(super) struct TrunkCage {
-    /// Row `r`'s vertices in ring order ([`ROUND`]).
-    pub(super) rows: [[usize; ROUND]; CAGE_ROWS],
+    /// Row `r`'s vertices in ring order (`2 * (half_cols - 1)`).
+    pub(super) rows: Vec<Vec<usize>>,
     /// The left arm's first ring, and the right's (its mirror).
-    pub(super) arm_root: [usize; ARM_ROOT],
-    pub(super) arm_root_r: [usize; ARM_ROOT],
+    pub(super) arm_root: Vec<usize>,
+    pub(super) arm_root_r: Vec<usize>,
     pub(super) heights: CageHeights,
 }
 
 impl TrunkCage {
     /// Both halves from the left's ids and the mirror's map (`BodyQuadMesh::mirror_x`).
     pub(super) fn of(half: &TrunkCageHalf, mirror_of: &[usize]) -> TrunkCage {
-        let rows = std::array::from_fn(|r| std::array::from_fn(|k| if k < COLS { half.rows[r][k] } else { mirror_of[half.rows[r][ROUND - k]] }));
-        let arm_root_r = half.arm_root.map(|i| mirror_of[i]);
-        TrunkCage { rows, arm_root: half.arm_root, arm_root_r, heights: half.heights }
+        let rows = half
+            .rows
+            .iter()
+            .map(|row| {
+                let cols = row.len();
+                let round = 2 * (cols - 1);
+                (0..round).map(|k| if k < cols { row[k] } else { mirror_of[row[round - k]] }).collect()
+            })
+            .collect();
+        let arm_root_r = half.arm_root.iter().map(|&i| mirror_of[i]).collect();
+        TrunkCage { rows, arm_root: half.arm_root.clone(), arm_root_r, heights: half.heights }
     }
 }
 
@@ -274,13 +281,15 @@ fn refine_loop(nbrs: &[Vec<usize>], ids: &[usize], n: usize) -> Result<Vec<usize
 pub(super) fn rings(mesh: &BodyQuadMesh, cage: &TrunkCage, level: u32) -> Result<Vec<Ring>, TruncusError> {
     let (_, nbrs) = mesh.one_rings();
     let n = 1usize << level;
+    let n_rows = cage.rows.len();
     let mut out = Vec::new();
-    for r in 0..CAGE_ROWS - 1 {
+    for r in 0..n_rows.saturating_sub(1) {
         if r > 0 {
             out.push(Ring { ids: refine_loop(&nbrs, &cage.rows[r], n)?, row: r, step: 0 });
         }
-        if n > 1 {
-            let chains: Vec<Vec<usize>> = (0..ROUND).map(|c| path(&nbrs, cage.rows[r][c], cage.rows[r + 1][c], n)).collect::<Result<_, _>>()?;
+        if n > 1 && cage.rows[r].len() == cage.rows[r + 1].len() {
+            let round = cage.rows[r].len();
+            let chains: Vec<Vec<usize>> = (0..round).map(|c| path(&nbrs, cage.rows[r][c], cage.rows[r + 1][c], n)).collect::<Result<_, _>>()?;
             for step in 1..n {
                 let ids: Vec<usize> = chains.iter().map(|ch| ch[step]).collect();
                 out.push(Ring { ids: refine_loop(&nbrs, &ids, n)?, row: r, step });
@@ -2030,7 +2039,7 @@ pub(super) fn stage_with(mesh: &mut BodyQuadMesh, cage: &TrunkCage, man: &Homo, 
     let arm = arm_ring(mesh, cage, level)?;
     let arm_r = arm_ring_r(mesh, cage, level)?;
     let seam = row_loop(mesh, cage, 0, level)?;
-    let chest = row_loop(mesh, cage, CAGE_ROWS - 1, level)?;
+    let chest = row_loop(mesh, cage, cage.rows.len() - 1, level)?;
     let nbrs = neighbours(pos.len(), &tris);
     let mut frames = Frames::new(Sections::new(&pos, &tris));
     let arms: Vec<usize> = arm.iter().chain(&arm_r).copied().collect();

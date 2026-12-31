@@ -19,7 +19,7 @@ use specula_anim::facial::{
     preset_au, solve_blendshape_weights, viseme_to_au, Au, AuState, FaceBones, SideMask, Viseme,
 };
 use specula_anim::interact::{solve_scene, GripKind, HandSide, InteractActor, InteractionContract};
-use specula_anim::math::{qeuler, qmul, qnorm, Affine};
+use specula_anim::math::Affine;
 use specula_anim::secondary::{
     CapsuleCollider, SecondaryChainConfig, SecondaryChainSolver, WindField,
 };
@@ -570,6 +570,7 @@ fn build_permuted_ir(ir: &AssetIR) -> (AssetIR, Vec<[f32; 3]>) {
 
 #[test]
 fn superhuman_sight_zones_report_and_overlays() {
+    let _ = specula::stage_disk_cache::attach_test_stage_disk_cache_from_env();
     let style = Style::parse(STYLE_JSON).expect("style");
     let built = build(SPEARMAN_RECIPE, &BuildParams::new(&style)).expect("build spearman");
     let skel = Skeleton::from_rig(built.rig.as_ref().expect("rig")).expect("skel");
@@ -1055,58 +1056,64 @@ fn superhuman_sight_zones_report_and_overlays() {
         if spearman_v3_4.passed_brow_au4_gate { "PASS" } else { "FAIL" }
     );
 
-    if std::env::var("SPECULA_SKIP_V3_GATES").is_err() {
-        assert!(
-            spearman_v3_4.passed_v3_4_gate,
-            "Spearman tall/tilted-eye V3-4 gate failed: {}",
-            spearman_v3_4.to_json().to_pretty()
+    // Unconditionally assert ALL phase gates on every `cargo test` run (zero env opt-outs),
+    // collecting every failing phase audit first so a single test run surfaces all failures at once.
+    let mut phase_failures: Vec<String> = Vec::new();
+    let mut chk = |ok: bool, msg: String| { if !ok { phase_failures.push(msg); } };
+    chk(
+        spearman_v3_4.passed_v3_4_gate,
+        format!("Spearman tall/tilted-eye V3-4 gate failed: {}", spearman_v3_4.to_json().to_pretty()),
+    );
+    chk(
+        elastic.passed_strain_gate,
+        format!("Phase 1 elastic gate failed: {}", elastic.to_json().to_pretty()),
+    );
+    chk(
+        topo_flow.passed_topo_flow_gate,
+        format!("Phase 6C topo-flow gate failed: {}", topo_flow.to_json().to_pretty()),
+    );
+    chk(
+        curv_fairness_rest.passed_fairness_gate,
+        format!("Phase 6B curvature fairness gate (rest) failed: {}", curv_fairness_rest.to_json().to_pretty()),
+    );
+    chk(
+        curv_hand_rep.passed_fairness_gate,
+        format!("Phase 6B curvature fairness gate (grip 24mm) failed: {}", curv_hand_rep.to_json().to_pretty()),
+    );
+    chk(
+        deformation_envelope.all_passed,
+        format!("Phase 6E deformation envelope gate failed: {}", deformation_envelope.to_json().to_pretty()),
+    );
+    for (lbl, rep) in [
+        ("cup_14mm", &hand_cup),
+        ("spear_24mm", &hand_spear),
+        ("hammer_28mm", &hand_hammer),
+        ("sword_32mm", &hand_sword),
+        ("spear_35mm", &hand_thick_spear),
+    ] {
+        chk(
+            rep.passed_anatomical_hand_gate,
+            format!("Phase 2/8 {lbl} hand gate failed: {}", rep.to_json().to_pretty()),
         );
     }
-
-    if std::env::var("SPECULA_ENFORCE_PHASE_GATES").is_ok() {
-        assert!(elastic.passed_strain_gate, "Phase 1 elastic gate failed: {}", elastic.to_json().to_pretty());
-        assert!(topo_flow.passed_topo_flow_gate, "Phase 6C topo-flow gate failed: {}", topo_flow.to_json().to_pretty());
-        assert!(
-            curv_fairness_rest.passed_fairness_gate,
-            "Phase 6B curvature fairness gate (rest) failed: {}",
-            curv_fairness_rest.to_json().to_pretty()
-        );
-        assert!(
-            curv_hand_rep.passed_fairness_gate,
-            "Phase 6B curvature fairness gate (grip 24mm) failed: {}",
-            curv_hand_rep.to_json().to_pretty()
-        );
-        assert!(
-            deformation_envelope.all_passed,
-            "Phase 6E deformation envelope gate failed: {}",
-            deformation_envelope.to_json().to_pretty()
-        );
-        for (lbl, rep) in [
-            ("cup_14mm", &hand_cup),
-            ("spear_24mm", &hand_spear),
-            ("hammer_28mm", &hand_hammer),
-            ("sword_32mm", &hand_sword),
-            ("spear_35mm", &hand_thick_spear),
-        ] {
-            assert!(
-                rep.passed_anatomical_hand_gate,
-                "Phase 2/8 {lbl} hand gate failed: {}",
-                rep.to_json().to_pretty()
-            );
-        }
-        assert!(
-            feat.passed_neutral_eye_gate,
-            "Phase 9A neutral eye gate failed: superior_sclera_show_px={} iris_fill={}",
-            feat.superior_sclera_show_px,
-            feat.iris_vertical_fill_ratio
-        );
-        assert!(feat.passed_beard_continuity_gate, "Phase 3 beard continuity gate failed: {}", feat.mustache_to_beard_gap_mm);
-        assert!(
-            retopo_perm.is_surface_equivalent,
-            "Phase 4 retopo permutation invariance gate failed: {}",
-            retopo_perm.to_json().to_pretty()
-        );
-    }
+    chk(
+        feat.passed_neutral_eye_gate,
+        format!("Phase 9A neutral eye gate failed: superior_sclera_show_px={} iris_fill={}", feat.superior_sclera_show_px, feat.iris_vertical_fill_ratio),
+    );
+    chk(
+        feat.passed_beard_continuity_gate,
+        format!("Phase 3 beard continuity gate failed: {}", feat.mustache_to_beard_gap_mm),
+    );
+    chk(
+        retopo_perm.is_surface_equivalent,
+        format!("Phase 4 retopo permutation invariance gate failed: {}", retopo_perm.to_json().to_pretty()),
+    );
+    assert!(
+        phase_failures.is_empty(),
+        "superhuman_sight_zones phase gate failures ({}):\n{}",
+        phase_failures.len(),
+        phase_failures.join("\n\n")
+    );
 }
 
 const V3_STYLE_JSON: &str = r##"{
@@ -1182,6 +1189,7 @@ fn build_v3_archetype_recipe(a: &ArchetypeSpec) -> String {
     format!(
         r##"{{
   "name": "{label}",
+  "lods": [],
   "rig": {{
     "homo": {{ "sex": "{sex}", "stature": {stature:.2}, "build": -0.15, "age": 22,
       "expressions_full": true, "hands": true }}
@@ -1222,22 +1230,21 @@ fn build_v3_archetype_recipe(a: &ArchetypeSpec) -> String {
     )
 }
 
-fn pose_pure_lbs_jaw35(ir: &AssetIR, skel: &Skeleton) -> Vec<[f32; 3]> {
-    let mut pose = skel.rest_pose();
-    if let Some(ji) = skel.find("jaw") {
-        let q_open = qeuler([35.0, 0.0, 0.0]);
-        pose.local[ji].r = qnorm(qmul(pose.local[ji].r, q_open));
-    }
-    let mut model_bones = Vec::with_capacity(skel.len());
-    skel.model_space(&pose, &mut model_bones);
-    let mut skin_aff = Vec::with_capacity(skel.len());
-    skel.skin_matrices(&model_bones, &mut skin_aff);
-    let skin_mats: Vec<[f32; 16]> = skin_aff.iter().map(|m| m.to_cols_array()).collect();
-    skin_positions_live(ir, &skin_mats, Affine::IDENTITY.to_cols_array())
+fn pose_hybrid_jaw_open(
+    ir: &AssetIR,
+    blend_lib: Option<&BlendshapeLibrary>,
+    fallback_morphs: &[MorphTarget],
+    skel: &Skeleton,
+) -> Vec<[f32; 3]> {
+    let mut jaw_au = AuState::zero();
+    jaw_au.set(Au::Au26, 0.78);
+    jaw_au.clamp_all();
+    pose_face_with_blendshapes(ir, blend_lib, fallback_morphs, skel, &jaw_au).1
 }
 
 fn build_sprint_drape_frames(
     ir: &AssetIR,
+    mesh: &specula_model::MeshData,
     skel: &Skeleton,
     chains_meta: &[specula_model::SecondaryChainMeta],
 ) -> Vec<(f32, Vec<[f32; 3]>)> {
@@ -1248,24 +1255,10 @@ fn build_sprint_drape_frames(
 
     let configs: Vec<SecondaryChainConfig> = chains_meta
         .iter()
-        .map(|cm| SecondaryChainConfig {
-            bones: cm.bones.iter().map(|&b| b as usize).collect(),
-            youngs_modulus_gpa: cm.youngs_modulus_gpa,
-            wetness: cm.wetness,
-            friction: cm.friction,
-            stiffness: cm.stiffness,
-            damping: cm.damping,
-            drag: cm.drag,
-            gravity: [0.0, -9.81, 0.0],
-            parent_inertia: cm.parent_inertia,
-            max_bend_deg: cm.max_bend_deg,
-            margin_m: cm.margin_m,
-            iterations: cm.iterations as usize,
-            anchor: specula_anim::secondary::SecondaryAnchor::RootOnly,
-        })
+        .map(|cm| SecondaryChainConfig::from_meta_and_mesh(skel, cm, Some(mesh)))
         .collect();
     let mut solver = if !configs.is_empty() {
-        let mut s = SecondaryChainSolver::new(skel, configs, CapsuleCollider::human_default(skel))
+        let mut s = SecondaryChainSolver::new(skel, configs, CapsuleCollider::human_from_mesh(skel, mesh))
             .expect("secondary solver");
         let mut p0 = skel.rest_pose();
         sample_clip(skel, clip, bones, 0.0, SampleBase::Rest, &mut p0);
@@ -1311,8 +1304,9 @@ fn build_sprint_drape_frames(
 
 #[test]
 fn superhuman_sight_v3_craft_baselines() {
+    let _ = specula::stage_disk_cache::attach_test_stage_disk_cache_from_env();
     let style = Style::parse(V3_STYLE_JSON).expect("v3 style");
-    let enforce_v3 = std::env::var("SPECULA_SKIP_V3_GATES").is_err();
+    let mut v3_failures: Vec<String> = Vec::new();
     let archetypes = [
         ArchetypeSpec {
             label: "male_fitz3_spearman",
@@ -1356,9 +1350,9 @@ fn superhuman_sight_v3_craft_baselines() {
         let ir = AssetIR::from_specula_model(&built, Some(&skel)).expect("AssetIR");
         let blend_lib = built.extras.blendshapes.as_ref();
 
-        // V3-1: Ear Pinna & Cervicomental Profile (+35 deg pure LBS).
-        let jaw35_pos = pose_pure_lbs_jaw35(&ir, &skel);
-        let v3_1 = audit_ear_cervicomental_v3(&ir, &ir.geometry.positions, Some(&jaw35_pos));
+        // V3-1: Ear Pinna & Cervicomental Profile (hybrid morphed jawOpen + jaw bone rotation).
+        let jaw_open_pos = pose_hybrid_jaw_open(&ir, blend_lib, &built.extras.morphs, &skel);
+        let v3_1 = audit_ear_cervicomental_v3(&ir, &ir.geometry.positions, Some(&jaw_open_pos));
 
         // V3-2: Visual Hairline & Nape Contour.
         let v3_2 = audit_hairline_nape_v3(&ir, &ir.geometry.positions);
@@ -1397,7 +1391,7 @@ fn superhuman_sight_v3_craft_baselines() {
 
         // V3-6: Clothed Sprint Stride & Loincloth Drape (when loincloth present).
         let v3_6 = if arch.with_loincloth {
-            let owned = build_sprint_drape_frames(&ir, &skel, &built.extras.secondary_chains);
+            let owned = build_sprint_drape_frames(&ir, &built.lods[0], &skel, &built.extras.secondary_chains);
             let frames: Vec<SprintDrapeFrame<'_>> = owned
                 .iter()
                 .map(|(ph, p)| SprintDrapeFrame { stride_phase: *ph, posed_pos: p })
@@ -1450,6 +1444,9 @@ fn superhuman_sight_v3_craft_baselines() {
                 dr.high_freq_energy_ratio, dr.primary_drape_amp_mm, dr.off_hand_curl_deg,
                 dr.off_hand_torso_clear_mm, if dr.passed_v3_6_gate { "PASS" } else { "FAIL" }
             );
+            if !dr.passed_v3_6_gate {
+                println!("  V3-6 Hotspots: {}", dr.to_json().to_pretty());
+            }
         }
 
         let mut fields = vec![
@@ -1465,16 +1462,17 @@ fn superhuman_sight_v3_craft_baselines() {
         }
         matrix_json.push((arch.label, Json::obj(fields)));
 
-        if enforce_v3 {
-            assert!(v3_1.passed_v3_1_gate, "{} V3-1 failed: {}", arch.label, v3_1.to_json().to_pretty());
-            assert!(v3_2.passed_v3_2_gate, "{} V3-2 failed: {}", arch.label, v3_2.to_json().to_pretty());
-            assert!(v3_3.passed_v3_3_gate, "{} V3-3 failed: {}", arch.label, v3_3.to_json().to_pretty());
-            assert!(v3_4.passed_v3_4_gate, "{} V3-4 failed: {}", arch.label, v3_4.to_json().to_pretty());
-            assert!(v3_5_l.passed_v3_5_gate, "{} V3-5 L failed: {}", arch.label, v3_5_l.to_json().to_pretty());
-            assert!(v3_5_r.passed_v3_5_gate, "{} V3-5 R failed: {}", arch.label, v3_5_r.to_json().to_pretty());
-            if let Some(ref dr) = v3_6 {
-                assert!(dr.passed_v3_6_gate, "{} V3-6 failed: {}", arch.label, dr.to_json().to_pretty());
-            }
+        let mut chk_v3 = |ok: bool, tag: &str, js: Json| {
+            if !ok { v3_failures.push(format!("{} {tag} failed: {}", arch.label, js.to_pretty())); }
+        };
+        chk_v3(v3_1.passed_v3_1_gate, "V3-1", v3_1.to_json());
+        chk_v3(v3_2.passed_v3_2_gate, "V3-2", v3_2.to_json());
+        chk_v3(v3_3.passed_v3_3_gate, "V3-3", v3_3.to_json());
+        chk_v3(v3_4.passed_v3_4_gate, "V3-4", v3_4.to_json());
+        chk_v3(v3_5_l.passed_v3_5_gate, "V3-5 L", v3_5_l.to_json());
+        chk_v3(v3_5_r.passed_v3_5_gate, "V3-5 R", v3_5_r.to_json());
+        if let Some(ref dr) = v3_6 {
+            chk_v3(dr.passed_v3_6_gate, "V3-6", dr.to_json());
         }
     }
 
@@ -1487,4 +1485,10 @@ fn superhuman_sight_v3_craft_baselines() {
     std::fs::create_dir_all(&out_dir).expect("create sight zones out dir");
     std::fs::write(out_dir.join("sight_v3_baselines.json"), Json::obj(matrix_json).to_pretty())
         .expect("write v3 baselines");
+    assert!(
+        v3_failures.is_empty(),
+        "superhuman_sight_v3_craft_baselines failures ({}):\n{}",
+        v3_failures.len(),
+        v3_failures.join("\n\n")
+    );
 }

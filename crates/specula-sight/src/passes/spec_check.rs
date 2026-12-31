@@ -12,8 +12,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use specula_core::{dmath, Json};
 use specula_model::math3;
 
+use crate::anatomical_frame::{AnatomicalFrame, ReferenceScale};
+use crate::diagnostic::{sort_hotspots, MeasureSpace, ResponseMode, SightHotspot};
 use crate::geom::bounds_of_positions;
 use crate::passes::contact_graph::closest_point_on_tri;
+use crate::passes::quad_topology::weld_positions_eps;
 use crate::raster::{Camera, Canvas, Projection, Rgba8};
 
 /// Hard cap on rules in one [`SpecSheetV1`] evaluation.
@@ -117,17 +120,41 @@ impl SpecRuleResult {
 /// Full report returned by [`evaluate_spec_sheet`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpecCheckReport {
-    pub sheet_name: String, pub subject_name: String, pub results: Vec<SpecRuleResult>,
-    pub pass_count: usize, pub fail_count: usize, pub passed: bool, pub failures: Vec<String>,
+    pub space: MeasureSpace, pub sheet_name: String, pub subject_name: String, pub results: Vec<SpecRuleResult>,
+    pub pass_count: usize, pub fail_count: usize, pub hotspots: Vec<SightHotspot>, pub passed: bool, pub failures: Vec<String>,
 }
 impl SpecCheckReport {
     pub fn to_json(&self) -> Json {
-        Json::obj([("sheet_name", Json::from(self.sheet_name.as_str())), ("subject_name", Json::from(self.subject_name.as_str())), ("results", Json::arr(self.results.iter().map(SpecRuleResult::to_json))), ("pass_count", Json::from(self.pass_count)), ("fail_count", Json::from(self.fail_count)), ("passed", Json::from(self.passed)), ("failures", Json::arr(self.failures.iter().map(|s| Json::from(s.as_str()))))])
+        Json::obj([("space", Json::from(self.space.as_str())), ("sheet_name", Json::from(self.sheet_name.as_str())), ("subject_name", Json::from(self.subject_name.as_str())), ("results", Json::arr(self.results.iter().map(SpecRuleResult::to_json))), ("pass_count", Json::from(self.pass_count)), ("fail_count", Json::from(self.fail_count)), ("hotspots", Json::arr(self.hotspots.iter().map(SightHotspot::to_json))), ("passed", Json::from(self.passed)), ("failures", Json::arr(self.failures.iter().map(|s| Json::from(s.as_str()))))])
+    }
+}
+
+/// Derives a deterministic SE(3) [`AnatomicalFrame`] for `subject` from available anatomical or
+/// directional bones/landmarks (`DISC-D2`), falling back to [`AnatomicalFrame::identity`] on
+/// axis-aligned hard-surface primitives lacking directional pairs.
+pub(crate) fn subject_frame(subject: &SpecSubjectMesh) -> AnatomicalFrame {
+    let get = |k: &str| subject.bones.get(k).or_else(|| subject.landmarks.get(k)).or_else(|| subject.landmarks.get(&format!("bone.{k}"))).copied();
+    let lr = [("upperarm_l", "upperarm_r"), ("thigh_l", "thigh_r"), ("eye_l", "eye_r"), ("head.face.tragion_l", "head.face.tragion_r"), ("head.eye_l.pupil", "head.eye_r.pupil"), ("head.mouth.corner_l", "head.mouth.corner_r")]
+        .iter().find_map(|&(l, r)| get(l).zip(get(r)).filter(|&(a, b)| math3::length(math3::sub(a, b)) > 1e-4));
+    let up = [("hips", "neck"), ("pelvis", "neck"), ("hips", "chest"), ("head.face.menton", "head.face.glabella"), ("hub_origin", "mast_tip")]
+        .iter().find_map(|&(a, b)| get(a).zip(get(b)).filter(|&(p, q)| math3::length(math3::sub(q, p)) > 1e-4));
+    let fwd = [("tail_beacon", "nose_sensor"), ("head.face.tragion_l", "head.face.glabella")]
+        .iter().find_map(|&(a, b)| get(a).zip(get(b)).filter(|&(p, q)| math3::length(math3::sub(q, p)) > 1e-4));
+    match (lr, up, fwd) {
+        (Some((l, r)), Some((a, b)), _) => {
+            let o = get("hips").or_else(|| get("head.face.glabella")).unwrap_or_else(|| math3::scale(math3::add(l, r), 0.5));
+            AnatomicalFrame::from_right_up(o, math3::sub(l, r), math3::sub(b, a), ReferenceScale::default())
+        }
+        (None, Some((a, b)), Some((fa, fb))) => {
+            AnatomicalFrame::from_up_fwd(a, math3::sub(b, a), math3::sub(fb, fa), ReferenceScale::default())
+        }
+        _ => AnatomicalFrame::identity(),
     }
 }
 
 /// Resolves an endpoint grammar string against `subject` deterministically.
 pub fn resolve_endpoint(subject: &SpecSubjectMesh, spec: &str) -> Result<ResolvedEndpoint, String> {
+    let frame = subject_frame(subject);
     let s = spec.trim();
     if s.is_empty() { return Err("empty endpoint".into()); }
     if let Some(name) = s.strip_prefix("landmark:") {
@@ -147,15 +174,15 @@ pub fn resolve_endpoint(subject: &SpecSubjectMesh, spec: &str) -> Result<Resolve
         let (body, red) = split_reducer(rest);
         if let Some((pn, bn)) = body.split_once("@bone:") {
             let verts = subject.part_bone_verts.get(&(pn.to_owned(), bn.to_owned())).ok_or_else(|| format!("part@bone '{pn}@bone:{bn}' not found"))?;
-            return reduce_vertex_set(&subject.positions, verts, red.unwrap_or("centroid"), s);
+            return reduce_vertex_set(&subject.positions, verts, red.unwrap_or("centroid"), s, &frame);
         }
         let verts = crate::passes::spec_check_arc::lookup_part_verts(subject, body).ok_or_else(|| format!("part '{body}' not found"))?;
-        return reduce_vertex_set(&subject.positions, &verts, red.unwrap_or("centroid"), s);
+        return reduce_vertex_set(&subject.positions, &verts, red.unwrap_or("centroid"), s, &frame);
     }
     if let Some(rest) = s.strip_prefix("loop:") {
         let (ln, red) = split_reducer(rest);
         let verts = subject.loop_verts.get(ln).ok_or_else(|| format!("loop '{ln}' not found"))?;
-        return reduce_vertex_set(&subject.positions, verts, red.unwrap_or("centroid"), s);
+        return reduce_vertex_set(&subject.positions, verts, red.unwrap_or("centroid"), s, &frame);
     }
     Err(format!("unsupported endpoint syntax '{s}'"))
 }
@@ -167,13 +194,23 @@ pub fn evaluate_spec_sheet(subject: &SpecSubjectMesh, sheet: &SpecSheetV1) -> Sp
     if sheet.rules.len() > MAX_SPEC_RULES {
         failures.push(format!("spec rule count {} exceeds MAX_SPEC_RULES ({MAX_SPEC_RULES})", sheet.rules.len()));
     }
-    let (mut results, mut pass_count, mut fail_count) = (Vec::with_capacity(eval_len), 0usize, 0usize);
+    let (mut results, mut pass_count, mut fail_count, mut hotspots) = (Vec::with_capacity(eval_len), 0usize, 0usize, Vec::new());
     for rule in &sheet.rules[..eval_len] {
         let res = eval_rule(subject, rule);
-        if res.passed { pass_count += 1; } else { fail_count += 1; failures.push(format!("{} ({}): {}", res.id, res.label, res.detail)); }
+        if res.passed {
+            pass_count += 1;
+        } else {
+            fail_count += 1;
+            failures.push(format!("{} ({}): {}", res.id, res.label, res.detail));
+            let pos = res.anchor_a.or(res.anchor_b).unwrap_or([0.0; 3]);
+            let mut h = SightHotspot::new(res.id.as_str(), res.error, rule_unit(&rule.kind), pos, subject.name.as_str());
+            if let Some(tag) = rule_loop_tag(&rule.kind) { h = h.with_loop_tag(tag); }
+            hotspots.push(h);
+        }
         results.push(res);
     }
-    SpecCheckReport { sheet_name: sheet.name.clone(), subject_name: subject.name.clone(), results, pass_count, fail_count, passed: failures.is_empty(), failures }
+    sort_hotspots(&mut hotspots, ResponseMode::Full.hotspot_cap());
+    SpecCheckReport { space: MeasureSpace::Posed, sheet_name: sheet.name.clone(), subject_name: subject.name.clone(), results, pass_count, fail_count, hotspots, passed: failures.is_empty(), failures }
 }
 
 /// Renders a crisp 3-view orthographic blueprint (`Front` +X/+Y | `Side` +Z/+Y | `Top` +X/+Z)
@@ -202,11 +239,12 @@ pub fn render_spec_blueprint(subject: &SpecSubjectMesh, report: &SpecCheckReport
     let ext = math3::sub(hi, lo);
     let half_h = (ext[0].max(ext[1]).max(ext[2]) * 0.72).max(radius * 0.78).max(0.04);
     let dist = (half_h * 8.0).max(1.0);
+    let frame = subject_frame(subject);
     let proj = Projection::Ortho { half_height: half_h, near: 0.01, far: dist * 4.0 };
     let views: [(&str, Camera); 3] = [
-        ("FRONT +X/+Y", Camera::look_at(math3::add(center, [0.0, 0.0, dist]), center, [0.0, 1.0, 0.0], proj)),
-        ("SIDE +Z/+Y", Camera::look_at(math3::add(center, [-dist, 0.0, 0.0]), center, [0.0, 1.0, 0.0], proj)),
-        ("TOP +X/+Z", Camera::look_at(math3::add(center, [0.0, dist, 0.0]), center, [0.0, 0.0, -1.0], proj)),
+        ("FRONT +X/+Y", Camera::look_at(math3::add(center, math3::scale(frame.e_fwd, dist)), center, frame.e_up, proj)),
+        ("SIDE +Z/+Y", Camera::look_at(math3::sub(center, math3::scale(frame.e_right, dist)), center, frame.e_up, proj)),
+        ("TOP +X/+Z", Camera::look_at(math3::add(center, math3::scale(frame.e_up, dist)), center, math3::scale(frame.e_fwd, -1.0), proj)),
     ];
 
     let mut sheet = Canvas::new(out_w, out_h, BAR_BG);
@@ -255,14 +293,16 @@ fn eval_rule(subject: &SpecSubjectMesh, rule: &SpecRule) -> SpecRuleResult {
             if *axis > 2 { return failed_res(rule, td, format!("invalid axis {axis}")); }
             let Ok(et) = resolve_endpoint(subject, target) else { return failed_res(rule, td, format!("endpoint resolution failed for '{target}'")); };
             if et.vertices.is_empty() { return failed_res(rule, td, format!("'{target}' has no vertex subset for axis span")); }
-            let ax = *axis as usize;
+            let (ax, frame) = (*axis as usize, subject_frame(subject));
             let (mut lo_p, mut hi_p) = (subject.positions[et.vertices[0]], subject.positions[et.vertices[0]]);
+            let (mut lo_v, mut hi_v) = (frame.to_local(lo_p)[ax], frame.to_local(hi_p)[ax]);
             for &vi in &et.vertices[1..] {
                 let p = subject.positions[vi];
-                if p[ax] < lo_p[ax] { lo_p = p; }
-                if p[ax] > hi_p[ax] { hi_p = p; }
+                let lv = frame.to_local(p)[ax];
+                if lv < lo_v { lo_v = lv; lo_p = p; }
+                if lv > hi_v { hi_v = lv; hi_p = p; }
             }
-            let actual = (hi_p[ax] - lo_p[ax]) * 1000.0;
+            let actual = (hi_v - lo_v) * 1000.0;
             let pass = tol_mm.is_finite() && *tol_mm >= 0.0 && (actual - *target_mm).abs() <= *tol_mm;
             ok_res(rule, actual, td, actual - *target_mm, pass, lo_p, hi_p, "mm")
         }
@@ -363,13 +403,40 @@ fn subset_triangles(subject: &SpecSubjectMesh, verts: &[usize]) -> (Vec<GapTri>,
 
 fn tris_are_closed(tris: &[GapTri]) -> bool {
     if tris.len() < 4 { return false; }
-    let q = |p: [f32; 3]| [dmath::round(p[0] * 10_000.0) as i32, dmath::round(p[1] * 10_000.0) as i32, dmath::round(p[2] * 10_000.0) as i32];
-    let mut edges: BTreeMap<([i32; 3], [i32; 3]), u32> = BTreeMap::new();
-    for t in tris {
-        let vs = [q(t.v[0]), q(t.v[1]), q(t.v[2])];
-        for (u, v) in [(vs[0], vs[1]), (vs[1], vs[2]), (vs[2], vs[0])] { *edges.entry(if u <= v { (u, v) } else { (v, u) }).or_insert(0) += 1; }
+    let mut flat = Vec::with_capacity(tris.len() * 3);
+    for t in tris { flat.extend_from_slice(&t.v); }
+    let (v2w, _) = weld_positions_eps(&flat, 1e-4);
+    let mut edges: BTreeMap<(usize, usize), u32> = BTreeMap::new();
+    for (ti, _) in tris.iter().enumerate() {
+        let (Some(w0), Some(w1), Some(w2)) = (v2w[ti * 3], v2w[ti * 3 + 1], v2w[ti * 3 + 2]) else { continue };
+        for (u, v) in [(w0, w1), (w1, w2), (w2, w0)] {
+            if u != v { *edges.entry(if u < v { (u, v) } else { (v, u) }).or_insert(0) += 1; }
+        }
     }
     edges.values().filter(|&&c| c == 1).count() * 20 <= edges.len()
+}
+
+fn rule_unit(kind: &SpecRuleKind) -> &'static str {
+    match kind {
+        SpecRuleKind::AngleDeg { .. } => "deg",
+        SpecRuleKind::Ratio { .. } | SpecRuleKind::SpanRatio { .. } => "ratio",
+        _ => "mm",
+    }
+}
+
+fn rule_loop_tag(kind: &SpecRuleKind) -> Option<&str> {
+    let ep = match kind {
+        SpecRuleKind::DistanceMm { a, .. }
+        | SpecRuleKind::SurfaceGapMm { a, .. }
+        | SpecRuleKind::ArcGapProfileMm { a, .. }
+        | SpecRuleKind::MarginThicknessMm { a, .. }
+        | SpecRuleKind::SignedAxisDeltaMm { a, .. } => a.as_str(),
+        SpecRuleKind::AxisSpanMm { target, .. } => target.as_str(),
+        SpecRuleKind::AngleDeg { vertex, .. } => vertex.as_str(),
+        SpecRuleKind::Ratio { num_a, .. } => num_a.as_str(),
+        SpecRuleKind::SpanRatio { num, .. } => num.as_str(),
+    };
+    ep.strip_prefix("loop:").map(|s| split_reducer(s).0)
 }
 
 fn draw_rule_dimensions(tile: &mut Canvas, cam: &Camera, results: &[SpecRuleResult], show_legend: bool) {
@@ -436,7 +503,7 @@ fn split_reducer(s: &str) -> (&str, Option<&str>) {
     (s, None)
 }
 
-fn reduce_vertex_set(pos: &[[f32; 3]], raw: &[usize], reducer: &str, spec: &str) -> Result<ResolvedEndpoint, String> {
+fn reduce_vertex_set(pos: &[[f32; 3]], raw: &[usize], reducer: &str, spec: &str, frame: &AnatomicalFrame) -> Result<ResolvedEndpoint, String> {
     let verts: Vec<usize> = raw.iter().copied().filter(|&i| pos.get(i).is_some_and(|p| p.iter().all(|v| v.is_finite()))).collect();
     if verts.is_empty() { return Err(format!("endpoint '{spec}' resolved to zero valid vertices")); }
     let point = match reducer {
@@ -446,16 +513,19 @@ fn reduce_vertex_set(pos: &[[f32; 3]], raw: &[usize], reducer: &str, spec: &str)
             let inv = 1.0 / verts.len() as f64;
             [(sum[0] * inv) as f32, (sum[1] * inv) as f32, (sum[2] * inv) as f32]
         }
-        "min_x" => pick_extreme(pos, &verts, 0, true), "max_x" => pick_extreme(pos, &verts, 0, false),
-        "min_y" => pick_extreme(pos, &verts, 1, true), "max_y" => pick_extreme(pos, &verts, 1, false),
-        "min_z" => pick_extreme(pos, &verts, 2, true), "max_z" => pick_extreme(pos, &verts, 2, false),
+        "min_x" => pick_extreme(pos, &verts, 0, true, frame), "max_x" => pick_extreme(pos, &verts, 0, false, frame),
+        "min_y" => pick_extreme(pos, &verts, 1, true, frame), "max_y" => pick_extreme(pos, &verts, 1, false, frame),
+        "min_z" => pick_extreme(pos, &verts, 2, true, frame), "max_z" => pick_extreme(pos, &verts, 2, false, frame),
         other => return Err(format!("unknown reducer '{other}' in '{spec}'")),
     };
     Ok(ResolvedEndpoint { point, vertices: verts })
 }
 
-fn pick_extreme(pos: &[[f32; 3]], verts: &[usize], ax: usize, is_min: bool) -> [f32; 3] {
-    verts[1..].iter().fold(pos[verts[0]], |b, &i| { let p = pos[i]; if (is_min && p[ax] < b[ax]) || (!is_min && p[ax] > b[ax]) { p } else { b } })
+fn pick_extreme(pos: &[[f32; 3]], verts: &[usize], ax: usize, is_min: bool, frame: &AnatomicalFrame) -> [f32; 3] {
+    verts[1..].iter().fold(pos[verts[0]], |b, &i| {
+        let (p, pv, bv) = (pos[i], frame.to_local(pos[i])[ax], frame.to_local(b)[ax]);
+        if (is_min && pv < bv) || (!is_min && pv > bv) { p } else { b }
+    })
 }
 
 fn collect_points(pos: &[[f32; 3]], ep: &ResolvedEndpoint) -> Vec<[f32; 3]> {

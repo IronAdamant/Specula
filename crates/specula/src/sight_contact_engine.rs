@@ -17,6 +17,7 @@ use specula_sight::{
 
 use crate::capture::Answer;
 use crate::meshes::{cube, lathe, quad, sphere};
+use crate::sight_compact::shape_sight_output;
 use crate::sight_lab_engine::PosedEntityPayload;
 use crate::sight_measure::extract_posed_positions_and_normals;
 use crate::sight_v6_tools::ContactGraphSpec;
@@ -35,6 +36,7 @@ impl Engine {
     /// `world_scopes`-checked), extracts model/primitive payloads, and offloads contact-graph
     /// evaluation onto `Engine::offload`.
     pub(crate) fn handle_sight_contact_graph(&mut self, spec: ContactGraphSpec, session: &SessionInfo, to: Answer) {
+        let resolved = self.resolve_sight_output(spec.output, session);
         let time_s = spec.time_s.map_or_else(|| self.time_s(), f64::from);
         let mut targets = Vec::with_capacity(spec.targets.len());
         let mut target_paths = Vec::with_capacity(spec.targets.len());
@@ -84,7 +86,7 @@ impl Engine {
             .class(crate::schedule::Class::Render);
         let work = move |_: &crate::workers::Cancel| {
             let out = run_contact_graph_worker(&targets, &target_paths, &spec);
-            let _ = reply.send(ToolOutput::text(out.to_string()));
+            let _ = reply.send(shape_sight_output("sight_measure", out, None, None, resolved));
         };
         if let Err(e) = self.offload(job, work, move |_, r| {
             if let Err(f) = r { let _ = to.reply.send(f.to_output(JobKind::CaptureEncode)); }
@@ -373,6 +375,7 @@ mod tests {
             ignore_pairs: Vec::new(),
             lod: 0,
             time_s: None,
+            output: crate::sight_compact::SightOutputOpts::default(),
         };
         let res = run_contact_graph_worker(&targets, &["/crate".into(), "/floor".into()], &spec);
         assert_eq!(res.get("passed").and_then(Json::as_bool), Some(true), "seated cube on quad floor must PASS: {res}");
@@ -402,6 +405,7 @@ mod tests {
             ground_y: Some(0.0), ground_normal: [0.0, 1.0, 0.0],
             expected_contacts: vec![ExpectedContactRule { part_a: "/mirrored".into(), part_b: "/floor".into(), min_contact_pct: 60.0, max_gap_mm: 1.0, max_pen_mm: 0.5, max_support_tilt_deg: None }],
             forbidden_penetrations: Vec::new(), ignore_pairs: Vec::new(), lod: 0, time_s: None,
+            output: crate::sight_compact::SightOutputOpts::default(),
         };
         let res = run_contact_graph_worker(&targets, &["/mirrored".into(), "/floor".into()], &spec);
         assert_eq!(res.get("passed").and_then(Json::as_bool), Some(true), "mirrored cube must have zero inverted penetration: {res}");

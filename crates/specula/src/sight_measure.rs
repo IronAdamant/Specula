@@ -6,6 +6,7 @@
 //! depth (`max_penetration_mm`, cleanly supporting open thin shells like garments, eyelids, and
 //! car panels), and signed terrain heightfield clearance (`terrain_clearance_mm`).
 
+use specula_anim::facial::hybrid_eval::{build_soft_facial_remap, transform_normal_cofactor};
 use specula_anim::facial::BlendshapeWeights;
 use specula_core::math::{Mat4, Vec3};
 use specula_core::Json;
@@ -144,51 +145,41 @@ pub fn extract_posed_positions_and_normals(
             let mut soft_remap = [None::<u8>; 256];
             if has_active_blend {
                 if let Some(rig) = built.model.rig.as_ref() {
-                    if let Some(head_id) = rig.bones.iter().position(|b| b.name == "head").and_then(|i| u8::try_from(i).ok()) {
-                        let jaw_id = rig.bones.iter().position(|b| b.name == "jaw").and_then(|i| u8::try_from(i).ok()).unwrap_or(head_id);
-                        for (bi, b) in rig.bones.iter().enumerate().take(255) {
-                            if crate::facial_deform::HEAD_SOFT_FACIAL_BONES.contains(&b.name.as_str()) {
-                                soft_remap[bi] = Some(head_id);
-                            } else if crate::facial_deform::JAW_SOFT_FACIAL_BONES.contains(&b.name.as_str()) {
-                                soft_remap[bi] = Some(jaw_id);
-                            }
-                        }
-                    }
+                    let names: Vec<&str> = rig.bones.iter().map(|b| b.name.as_str()).collect();
+                    soft_remap = build_soft_facial_remap(&names);
                 }
             }
             for (i, (pos, nrm)) in positions.iter_mut().zip(normals.iter_mut()).enumerate() {
                 let (j, w) = (mesh.joints[i], mesh.weights[i]);
                 let remap_this = morphed_verts[i];
-                let sum = u32::from(w[0]) + u32::from(w[1]) + u32::from(w[2]) + u32::from(w[3]);
-                if sum == 0 { continue; }
-                let (inv, p, n_in) = (1.0 / (sum as f32), *pos, Vec3::new(nrm[0], nrm[1], nrm[2]));
-                let (mut acc, mut used) = ([0.0f32; 3], 0.0f32);
-                let (mut c0, mut c1, mut c2) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+                let mut valid_sum = 0u32;
+                for k in 0..4 {
+                    if w[k] > 0 {
+                        let jid = if remap_this { soft_remap[j[k] as usize].unwrap_or(j[k]) } else { j[k] };
+                        if (jid as usize) < bones.len() {
+                            valid_sum += u32::from(w[k]);
+                        }
+                    }
+                }
+                if valid_sum == 0 { continue; }
+                let (inv, p, n_in) = (1.0 / (valid_sum as f32), *pos, *nrm);
+                let mut acc = [0.0f32; 3];
+                let mut cols = [[0.0f32; 3]; 3];
                 for k in 0..4 {
                     if w[k] == 0 { continue; }
-                    let wk = f32::from(w[k]) * inv;
                     let jid = if remap_this { soft_remap[j[k] as usize].unwrap_or(j[k]) } else { j[k] };
                     if let Some(m) = bones.get(jid as usize) {
+                        let wk = f32::from(w[k]) * inv;
                         acc[0] += wk * (m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12]);
                         acc[1] += wk * (m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13]);
                         acc[2] += wk * (m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14]);
-                        c0 = c0 + Vec3::new(m[0], m[1], m[2]) * wk;
-                        c1 = c1 + Vec3::new(m[4], m[5], m[6]) * wk;
-                        c2 = c2 + Vec3::new(m[8], m[9], m[10]) * wk;
-                        used += wk;
+                        cols[0][0] += m[0] * wk; cols[0][1] += m[1] * wk; cols[0][2] += m[2] * wk;
+                        cols[1][0] += m[4] * wk; cols[1][1] += m[5] * wk; cols[1][2] += m[6] * wk;
+                        cols[2][0] += m[8] * wk; cols[2][1] += m[9] * wk; cols[2][2] += m[10] * wk;
                     }
                 }
-                if used > 0.0 {
-                    let rem = (1.0 - used).max(0.0);
-                    *pos = [acc[0] + rem * p[0], acc[1] + rem * p[1], acc[2] + rem * p[2]];
-                    c0.x += rem; c1.y += rem; c2.z += rem;
-                    let nf = c1.cross(c2) * n_in.x + c2.cross(c0) * n_in.y + c0.cross(c1) * n_in.z;
-                    let nl = nf.length();
-                    if nl > 1e-8 && nl.is_finite() {
-                        let u = nf * (1.0 / nl);
-                        *nrm = [u.x, u.y, u.z];
-                    }
-                }
+                *pos = acc;
+                *nrm = transform_normal_cofactor(cols, n_in);
             }
         }
     }
@@ -576,12 +567,22 @@ mod tests {
         model.extras.morphs.push(specula_model::morph::MorphTarget {
             name: "lift".into(), deltas: vec![specula_model::morph::MorphDelta { vert: 0, dpos: [0.0, 0.05, 0.0], dnrm: [0.0; 3] }],
         });
-        let built = crate::models::Built {
+        let mut built = crate::models::Built {
             id: 1, model, content: 0, build_ms: 0.0, style: std::path::PathBuf::new(), anims: None, anim_note: None,
             textures: Vec::new(), materials: std::collections::BTreeMap::new(), warnings: Vec::new(),
         };
         let bone0 = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.10, 0.0, 1.0];
         let mm = extract_posed_mesh(&built, 0, Mat4::IDENTITY, Some(&[bone0]), Some(&[1.0]), "cube".into());
         assert!((mm.positions[0][1] - (rest_y + 0.15)).abs() < 1e-5);
+
+        // Verify negative-determinant mirrored normal transform (`sign(det(M)) * cof(M) * n`) and u8=254 sum normalization.
+        built.model.lods[0].positions[0] = [0.10, 1.65, 0.0];
+        built.model.lods[0].normals[0] = [1.0, 0.0, 0.0];
+        built.model.lods[0].joints[0] = [0, 1, 0, 0];
+        built.model.lods[0].weights[0] = [127, 127, 0, 0]; // sum = 254 (rounding drift test)
+        let mirror_bone = [-1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let (p_mir, n_mir) = extract_posed_positions_and_normals(&built, 0, Some(&[mirror_bone, mirror_bone]), None);
+        assert!((p_mir[0][0] - (-0.10)).abs() < 1e-6 && (p_mir[0][1] - 1.65).abs() < 1e-6);
+        assert_eq!(n_mir[0], [-1.0, 0.0, 0.0], "mirrored normal must point -X, not +X inside-out");
     }
 }

@@ -2,6 +2,7 @@
 //! bone rig solver (`FaceBones`), grounded in `docs/research/library/B3-facs-expressions.md`
 //! (Clark 2020 Table 1, Schutte 2023 mm displacements, da Cruz 2004 brow excursion).
 
+use super::antagonist::{inhibit_au_state, AuSolveMode};
 use crate::math::{math3, qeuler, V3};
 use crate::skeleton::Skeleton;
 
@@ -266,6 +267,12 @@ impl AuState {
         }
     }
 
+    /// Returns a physiologically inhibited copy of `self` using [`AuSolveMode::Physiological`].
+    #[inline]
+    pub fn inhibited(&self) -> Self {
+        inhibit_au_state(self, AuSolveMode::Physiological).0
+    }
+
     /// Clamps every AU and rotational angle into anatomically safe bounds (sanitizing NaN/Inf to 0).
     pub fn clamp_all(&mut self) {
         let safe = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
@@ -352,10 +359,10 @@ impl FaceBones {
         let brow_in_r = skel.find("brow_in_r");
         let brow_out_l = skel.find("brow_out_l");
         let brow_out_r = skel.find("brow_out_r");
-        let eyelid_l = skel.find("eyelid_l");
-        let eyelid_r = skel.find("eyelid_r");
-        let eyelid_lo_l = skel.find("eyelid_lo_l");
-        let eyelid_lo_r = skel.find("eyelid_lo_r");
+        let eyelid_l = skel.find("eyelid_l").or_else(|| skel.find("eyelid_upper_l"));
+        let eyelid_r = skel.find("eyelid_r").or_else(|| skel.find("eyelid_upper_r"));
+        let eyelid_lo_l = skel.find("eyelid_lo_l").or_else(|| skel.find("eyelid_lower_l"));
+        let eyelid_lo_r = skel.find("eyelid_lo_r").or_else(|| skel.find("eyelid_lower_r"));
         let cheek_l = skel.find("cheek_l");
         let cheek_r = skel.find("cheek_r");
         let mouth_l = skel.find("mouth_l");
@@ -434,9 +441,80 @@ impl FaceBones {
         }
     }
 
+    /// Evaluates canonical spherical-arc eyelid bone `(mov, rot_deg)` for `(upper_lid, lower_lid)`
+    /// around `HeadLandmarks.eye_center_l/r` in lockstep with `specula-model::eyelid_arc` (`DISC-A8`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spherical_eyelid_arc_kinematics(
+        close: f32,
+        au41: f32,
+        au5: f32,
+        au6: f32,
+        au7: f32,
+        gaze_y_deg: f32,
+        head_scale: f32,
+        has_lo_lid: bool,
+    ) -> ((V3, V3), Option<(V3, V3)>) {
+        let m = head_scale;
+        let close = close.clamp(0.0, 1.0);
+        let open_aux = 1.0 - close;
+        let gaze_y = if gaze_y_deg.is_finite() { gaze_y_deg.clamp(-18.0, 18.0) } else { 0.0 };
+        let open_gaze_scale = 1.0 - 0.75 * close;
+        let up_lid_gaze = gaze_y * if gaze_y < 0.0 { 0.52 } else { 0.44 } * open_gaze_scale;
+        let lo_lid_gaze = gaze_y * if gaze_y < 0.0 { 0.18 } else { 0.24 } * open_gaze_scale;
+
+        let lid_pitch = (18.5 * close
+            + 11.5 * au41 * open_aux
+            + (1.5 * au7 + 3.2 * au6 - 12.5 * au5) * open_aux
+            + up_lid_gaze)
+            .clamp(-18.0, 38.0);
+        let lid_globe_r = 0.0135 * m;
+        let up_chord_z = lid_globe_r * (1.0 - specula_core::dmath::cos(lid_pitch.to_radians() * 0.5));
+        let mid_blink_arc = specula_core::dmath::sin(close * std::f32::consts::PI);
+        let lid_lift = [
+            0.0,
+            (0.0008 * au5 * open_aux + 0.00055 * close) * m,
+            up_chord_z * 1.15
+                + (0.00062 * close
+                    + 0.00056 * mid_blink_arc
+                    + (0.00045 * au7 + 0.00035 * au41 - 0.00035 * au5) * open_aux)
+                    * m,
+        ];
+        let lo = has_lo_lid.then(|| {
+            let lo_pitch = (-(9.5 * close + (6.5 * au6 + 5.0 * au7) * open_aux)
+                + 1.5 * au5 * open_aux
+                + lo_lid_gaze)
+                .clamp(-18.0, 14.0);
+            let lo_chord_z = lid_globe_r * (1.0 - specula_core::dmath::cos(lo_pitch.to_radians() * 0.5));
+            let lo_mov = [
+                0.0,
+                ((0.0026 * au6 + 0.0016 * au7 - 0.0006 * au5) * open_aux + 0.00105 * close) * m,
+                lo_chord_z * 1.15
+                    + (0.00046 * close
+                        + 0.00022 * mid_blink_arc
+                        + (0.00095 * au6 + 0.00055 * au7 - 0.0002 * au5) * open_aux)
+                        * m,
+            ];
+            (lo_mov, [lo_pitch, 0.0, 0.0])
+        });
+        ((lid_lift, [lid_pitch, 0.0, 0.0]), lo)
+    }
+
     /// Maps left/right FACS `AuState` onto mm-scaled bone deltas (scaled by `head_scale`),
     /// gracefully falling back across 41-bone, 29-bone, and 19-bone rigs.
     pub fn solve(&self, st: &AuState, jaw_override_deg: Option<f32>, out: &mut Vec<BoneDelta>) {
+        self.solve_with_mode(st, jaw_override_deg, AuSolveMode::Physiological, out);
+    }
+
+    /// Maps left/right FACS `AuState` onto mm-scaled bone deltas under explicit [`AuSolveMode`].
+    pub fn solve_with_mode(
+        &self,
+        st_raw: &AuState,
+        jaw_override_deg: Option<f32>,
+        mode: AuSolveMode,
+        out: &mut Vec<BoneDelta>,
+    ) {
+        let (st_inh, _) = inhibit_au_state(st_raw, mode);
+        let st = &st_inh;
         out.clear();
         let m = self.head_scale;
         let push = |out: &mut Vec<BoneDelta>, b: Option<usize>, mov: V3, rot_deg: V3| {
@@ -545,36 +623,19 @@ impl FaceBones {
             //      from high-shear linear translation to spherical rotation (reducing canthus strain).
             //    - Vertical gaze (`st.gaze_deg[1]`: negative = looking up, positive = looking down)
             //      drives physiological upper & lower lid follow-through, attenuated as lids close.
-            let gaze_y = if st.gaze_deg[1].is_finite() { st.gaze_deg[1].clamp(-18.0, 18.0) } else { 0.0 };
-            let open_gaze_scale = 1.0 - 0.75 * close;
-            let up_lid_gaze = gaze_y * if gaze_y < 0.0 { 0.52 } else { 0.44 } * open_gaze_scale;
-            let lo_lid_gaze = gaze_y * if gaze_y < 0.0 { 0.18 } else { 0.24 } * open_gaze_scale;
-
-            let lid_pitch = (18.5 * close + 11.5 * au41 + 1.5 * au7 + 3.2 * au6 - 12.5 * au5 + up_lid_gaze).clamp(-18.0, 38.0);
-            let lid_globe_r = 0.0135 * m;
-            let up_chord_z = lid_globe_r * (1.0 - specula_core::dmath::cos(lid_pitch.to_radians() * 0.5));
-            let mid_blink_arc = specula_core::dmath::sin(close * std::f32::consts::PI);
-            let lid_lift = [
-                0.0,
-                (0.0008 * au5 + 0.00055 * close) * m,
-                up_chord_z * 1.15
-                    + (0.00062 * close + 0.00056 * mid_blink_arc + 0.00045 * au7 + 0.00035 * au41 - 0.00035 * au5) * m,
-            ];
-            push(out, lid_up, lid_lift, [lid_pitch, 0.0, 0.0]);
-            if has_lo_lid {
-                let lo_pitch = (-(6.5 * au6 + 5.0 * au7 + 9.5 * close) + 1.5 * au5 + lo_lid_gaze).clamp(-18.0, 14.0);
-                let lo_chord_z = lid_globe_r * (1.0 - specula_core::dmath::cos(lo_pitch.to_radians() * 0.5));
-                push(
-                    out,
-                    lid_lo,
-                    [
-                        0.0,
-                        (0.0026 * au6 + 0.0016 * au7 + 0.00105 * close - 0.0006 * au5) * m,
-                        lo_chord_z * 1.15
-                            + (0.00095 * au6 + 0.00055 * au7 + 0.00046 * close + 0.00022 * mid_blink_arc - 0.0002 * au5) * m,
-                    ],
-                    [lo_pitch, 0.0, 0.0],
-                );
+            let ((lid_lift, lid_rot), lo_arc) = Self::spherical_eyelid_arc_kinematics(
+                close,
+                au41,
+                au5,
+                au6,
+                au7,
+                st.gaze_deg[1],
+                m,
+                has_lo_lid,
+            );
+            push(out, lid_up, lid_lift, lid_rot);
+            if let Some((lo_mov, lo_rot)) = lo_arc {
+                push(out, lid_lo, lo_mov, lo_rot);
             }
 
             // 3. Cheeks (Sheet 10 Duchenne Smile +8 mm cheek lift vs AU12-only polite smile).
@@ -702,15 +763,18 @@ impl FaceBones {
             push(out, self.chin, [0.0, 0.0024 * m17 * m, 0.0012 * m17 * m], [0.0; 3]);
         }
         if self.tongue.is_some() && (m26 + m27) > 0.05 {
-            // Gentle natural floor-of-mouth settling so the moist sculpted anterior tongue dorsum
-            // remains visibly framed behind the lower incisors in open shouts and Viseme AA while
-            // staying strictly tucked behind the closed lips at rest & Viseme PP.
+            // Dynamically elevate, broaden & arch the sculpted muscular tongue on open mouth / shout
+            // (`AU26`/`AU27`): lifts anterior-mid dorsum `+6.2 mm Y`, keeps tip cleanly retracted
+            // `-2.2 mm Z` behind lower incisors, pitches `-6 deg` so posterior root slopes down
+            // into the faucial arch exposing the deep shaded throat, and broadens muscular body
+            // (`+25% X`, `+16% Y`, `+4% Z`) so prominent wet tongue fills `>= 23%` of open mouth.
             let open = (0.55 * m26 + 0.85 * m27).clamp(0.0, 1.0);
-            push(
+            push_scaled(
                 out,
                 self.tongue,
-                [0.0, 0.0005 * open * m, 0.0004 * open * m],
-                [-2.0 * open, 0.0, 0.0],
+                [0.0, 0.0062 * open * m, -0.0022 * open * m],
+                [-6.0 * open, 0.0, 0.0],
+                [1.0 + 0.25 * open, 1.0 + 0.16 * open, 1.0 + 0.04 * open],
             );
         }
 
@@ -735,12 +799,7 @@ impl FaceBones {
     /// geometric-mean blendshape correctives!), `Viseme::O` reaches `9.985°`, speech `lip_flap`
     /// opens smoothly, and `Viseme::PP` stays strictly `0.0°`.
     pub fn au_jaw_deg(st: &AuState) -> f32 {
-        (2.6 * st.mean(Au::Au25)
-            + 16.5 * st.mean(Au::Au26)
-            + 12.6 * st.mean(Au::Au27)
-            + 1.2 * st.mean(Au::Au16)
-            - 1.2 * st.mean(Au::Au24))
-            .clamp(0.0, 28.8)
+        super::hybrid_eval::au_jaw_deg(st)
     }
 
     /// Evaluates physiological 2-phase TMJ jaw kinematics `(mov_m, jaw_hinge_deg)` in exact
@@ -806,16 +865,40 @@ impl FaceBones {
         push(out, self.eye_l, [0.0; 3], eye_rot);
         push(out, self.eye_r, [0.0; 3], eye_rot);
 
-        // 2. Oral-interior tongue natural floor-of-mouth settling on open mouth (not in BlendshapeLibrary).
+        // 1b. Primary spherical-bone eyelid blink (`DISC-A8`): when `SPHERICAL_EYELID_BONES_ACTIVE`
+        //     is true, `eyelid_l/r` and `eyelid_lo_l/r` rotate around `eye_center_l/r` on spherical
+        //     trajectories concentric with `eye_radius + lid_thickness` in lockstep with `eyeBlinkL/R`
+        //     (`blink_u = clamp(au45 + au43 + au46 + 0.45 * au41, 0, 1)`), while open-eye squint/wide/
+        //     gaze follow-through remains owned solely by atomic blendshapes (zero double-apply!).
+        if super::hybrid_eval::SPHERICAL_EYELID_BONES_ACTIVE {
+            let has_lo_lid = self.eyelid_lo_l.is_some() || self.eyelid_lo_r.is_some();
+            for side in 0..2 {
+                let a = |au: Au| {
+                    let v = if side == 0 { st.get_l(au) } else { st.get_r(au) };
+                    if v.is_finite() { v.clamp(0.0, 1.5) } else { 0.0 }
+                };
+                let blink_u = (a(Au::Au45) + a(Au::Au43) + a(Au::Au46) + 0.45 * a(Au::Au41)).clamp(0.0, 1.0);
+                if blink_u > 1e-5 {
+                    let lid_up = if side == 0 { self.eyelid_l } else { self.eyelid_r };
+                    let lid_lo = if side == 0 { self.eyelid_lo_l } else { self.eyelid_lo_r };
+                    push(out, lid_up, [0.0; 3], [10.0 * blink_u, 0.0, 0.0]);
+                    if has_lo_lid {
+                        push(out, lid_lo, [0.0; 3], [-4.0 * blink_u, 0.0, 0.0]);
+                    }
+                }
+            }
+        }
+
+        // 2. Oral-interior muscular tongue dynamic shout elevation, broadening & faucial-clear arch.
         let (m26, m27) = (st.mean(Au::Au26), st.mean(Au::Au27));
-        if self.tongue.is_some() && (m26 + m27) > 0.05 {
+        if let Some(bone) = self.tongue.filter(|_| (m26 + m27) > 0.05) {
             let open = (0.55 * m26 + 0.85 * m27).clamp(0.0, 1.0);
-            push(
-                out,
-                self.tongue,
-                [0.0, 0.0005 * open * m, 0.0004 * open * m],
-                [-2.0 * open, 0.0, 0.0],
-            );
+            out.push(BoneDelta {
+                bone,
+                mov: [0.0, 0.0062 * open * m, -0.0022 * open * m],
+                rot_deg: [-6.0 * open, 0.0, 0.0],
+                scale: [1.0 + 0.25 * open, 1.0 + 0.16 * open, 1.0 + 0.04 * open],
+            });
         }
 
         // 3. Unified rigid TMJ jaw rotation (locks skin, lower teeth & chin beard together!).
@@ -949,12 +1032,14 @@ mod tests {
         let mut deltas = Vec::new();
         fb.solve_hybrid(&st, None, &mut deltas);
         let moved_names: Vec<&str> = deltas.iter().map(|d| skel.names[d.bone].as_str()).collect();
-        for allowed in ["jaw", "eye_l", "eye_r", "tongue", "head", "neck", "chest"] {
+        for allowed in [
+            "jaw", "eye_l", "eye_r", "tongue", "head", "neck", "chest",
+            "eyelid_l", "eyelid_r", "eyelid_lo_l", "eyelid_lo_r",
+        ] {
             assert!(moved_names.contains(&allowed), "solve_hybrid must drive {allowed}, got {moved_names:?}");
         }
         for skin_bone in [
-            "eyelid_l", "eyelid_r", "eyelid_lo_l", "eyelid_lo_r", "brow_l", "brow_in_l",
-            "brow_out_l", "cheek_l", "nose_l", "mouth_l", "lip_up", "lip_lo", "chin",
+            "brow_l", "brow_in_l", "brow_out_l", "cheek_l", "nose_l", "mouth_l", "lip_up", "lip_lo", "chin",
         ] {
             assert!(
                 !moved_names.contains(&skin_bone),
@@ -1069,5 +1154,41 @@ mod tests {
         }
         let open_mm = (up_y - lo_y) * 1000.0;
         assert!(open_mm >= 28.0, "hinge-dominant shout opening {open_mm:.2} mm < 28.0 mm");
+    }
+
+    #[test]
+    fn facial_controller_evaluate_uses_canonical_au_jaw_deg_law() {
+        use crate::facial::{FacialController, FacialParams};
+        let b = |name: &str, parent: Option<usize>, h: V3, t: V3| Bone {
+            name: name.into(),
+            parent,
+            head: h,
+            tail: t,
+        };
+        let rig = Rig {
+            bones: vec![
+                b("root", None, [0.0, 0.0, 0.0], [0.0, 0.1, 0.0]),
+                b("head", Some(0), [0.0, 1.58, 0.0], [0.0, 1.72, 0.0]),
+                b("jaw", Some(1), [0.0, 1.61, 0.02], [0.0, 1.56, 0.08]),
+            ],
+        };
+        let skel = Skeleton::from_rig(&rig).expect("rig");
+        let mut params = FacialParams {
+            micro_life: false,
+            expressiveness: 1.0,
+            asymmetry: Some(0.0),
+            ..FacialParams::default()
+        };
+        params.au_overrides.insert("au27".into(), 1.0);
+        let fc = FacialController::new(params, 0.0);
+        let au = fc.evaluate_au(0.0, 0.5);
+        let mut pose_fc = skel.rest_pose();
+        fc.evaluate(&skel, 0.0, 0.5, &mut pose_fc);
+
+        let mut pose_fb = skel.rest_pose();
+        let mut deltas = Vec::new();
+        FaceBones::of(&skel).solve(&au, Some(FaceBones::au_jaw_deg(&au)), &mut deltas);
+        FaceBones::apply_to_pose(&deltas, &mut pose_fb);
+        assert_eq!(pose_fc.local[2], pose_fb.local[2], "FacialController jaw must match canonical au_jaw_deg");
     }
 }

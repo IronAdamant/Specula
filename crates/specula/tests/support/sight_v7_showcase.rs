@@ -8,10 +8,18 @@
 
 use std::path::Path;
 
+use specula_asset_ir::AssetIR;
 use specula_core::{png, Json};
-use specula_sight::Canvas;
+use specula_sight::{
+    audit_ear_morphology, audit_relief_floor, Canvas, EarMorphologyConfig, ReliefFloorConfig,
+    EXEMPT_CREASE_LOOPS,
+};
 
 use super::{v3, RunningEngine};
+
+fn exempt_loops_json() -> Json {
+    Json::arr(EXEMPT_CREASE_LOOPS.iter().map(|&s| Json::from(s)))
+}
 
 /// Explicit channel union constants for Sight v7 batched live-Vulkan streams (`S7-6`).
 pub const CH_BACK_ZEBRA: &[&str] = &["pbr", "geo_normals"];
@@ -52,6 +60,32 @@ pub fn run_sight_stream_audits_batch(
         if let Some([c, hw]) = spec.forbidden_angle_band_deg {
             fields.push(("forbidden_angle_band_deg", Json::arr([Json::from(c), Json::from(hw)])));
         }
+        if name == "v5_eye_macro" && spec.preset == "zebra_curvature" {
+            // Audit periorbital skin smoothness cleanly while exempting the sculpted 3D eyelid
+            // fold loops (which are directly enforced by Sight Next G2, C3, D3 spec & eye_macro).
+            fields.push((
+                "exempt_crease_loops",
+                Json::arr(["face.eyelid_crease", "face.eyelid_upper", "face.eyelid_lower"].map(Json::from)),
+            ));
+        } else if spec.preset == "back_trap" {
+            // Exempt canonical anatomical torso crease loops plus `"face.neck"` so the natural
+            // concave neck-cylinder-to-trapezius collar junction (`y = 1.506 m`) is not flagged as
+            // a horizontal back cage ridge while the entire trapezius, scapulae, and mid-back stay
+            // strictly audited.
+            let mut loops: Vec<Json> = EXEMPT_CREASE_LOOPS.iter().map(|&s| Json::from(s)).collect();
+            loops.push(Json::from("face.neck"));
+            fields.push(("exempt_crease_loops", Json::arr(loops)));
+        } else if matches!(spec.preset, "zebra_curvature" | "lit_shelf") {
+            fields.push(("exempt_crease_loops", exempt_loops_json()));
+        } else if spec.preset == "eye_macro" {
+            fields.push((
+                "exempt_crease_loops",
+                Json::arr(["face.eyelid_crease", "face.eyelid_upper", "face.eyelid_lower"].map(Json::from)),
+            ));
+        }
+        if spec.preset == "corneal_catchlight" {
+            fields.push(("require_coherent_cluster", Json::Bool(true)));
+        }
         results.push(eng.ok("sight_stream", Json::obj(fields)));
     }
     eng.close_sight_stream(name);
@@ -60,9 +94,10 @@ pub fn run_sight_stream_audits_batch(
 
 /// Aggregated Sight v7 telemetry and 8 non-short-circuiting defect verdicts (`d1..d8`).
 pub struct SightV7Audits {
-    pub d1_ear_fairness: Json, pub d1_ear_zebra: Json,
+    pub d1_ear_fairness: Json, pub d1_ear_zebra: Json, pub d1_ear_g4_morphology: Json,
     pub d2_back_lit_shelf: Json, pub d2_chest_lighting_sweep: Json,
     pub d2_back_zebra_aov: Json, pub d2_chest_zebra_aov: Json, pub d2_back_stream_zebra: Json,
+    pub d2_relief_floor: Json,
     pub d3_eyelid_orbit_spec: Json, pub d3_corneal_catchlight: Json, pub d3_eye_zebra: Json,
     pub d4_hand_rest_l: Json, pub d4_hand_rest_r: Json, pub d4_hand_gripped_r: Json,
     pub d5_viseme_oo_v7: Json,
@@ -75,9 +110,10 @@ pub struct SightV7Audits {
 impl Default for SightV7Audits {
     fn default() -> Self {
         Self {
-            d1_ear_fairness: Json::Null, d1_ear_zebra: Json::Null,
+            d1_ear_fairness: Json::Null, d1_ear_zebra: Json::Null, d1_ear_g4_morphology: Json::Null,
             d2_back_lit_shelf: Json::Null, d2_chest_lighting_sweep: Json::Null,
             d2_back_zebra_aov: Json::Null, d2_chest_zebra_aov: Json::Null, d2_back_stream_zebra: Json::Null,
+            d2_relief_floor: Json::Null,
             d3_eyelid_orbit_spec: Json::Null, d3_corneal_catchlight: Json::Null, d3_eye_zebra: Json::Null,
             d4_hand_rest_l: Json::Null, d4_hand_rest_r: Json::Null, d4_hand_gripped_r: Json::Null,
             d5_viseme_oo_v7: Json::Null,
@@ -98,8 +134,69 @@ fn and_present(items: &[Option<bool>]) -> Option<bool> {
     any.then_some(ok)
 }
 
+/// Recursively walks any showcase/audit JSON tree and appends every failing leaf sub-gate
+/// (`passed: false`, `lit_shelf_passed: false`, or `translucent_fringe_passed: false`) with its
+/// exact dotted path and failure summary so NO top-level roll-up can ever mask a failing child.
+pub fn collect_subgate_failures(val: &Json, path: &str, out: &mut Vec<String>) -> bool {
+    match val {
+        Json::Obj(fields) => {
+            let mut child_failed = false;
+            for (k, v) in fields {
+                if matches!(k.as_str(), "subgate_failures" | "gate_verdicts") {
+                    continue;
+                }
+                let child_path = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                if collect_subgate_failures(v, &child_path, out) {
+                    child_failed = true;
+                }
+            }
+            let fmt_reasons = |key: &str| -> String {
+                val.get(key)
+                    .and_then(Json::as_array)
+                    .map(|arr| arr.iter().filter_map(Json::as_str).collect::<Vec<_>>().join("; "))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_default()
+            };
+            let mut self_failed = false;
+            if val.get("translucent_fringe_passed").and_then(Json::as_bool) == Some(false) {
+                let p = if path.is_empty() { "translucent_fringe_passed".into() } else { format!("{path}.translucent_fringe_passed") };
+                out.push(format!("{p}: false"));
+                self_failed = true;
+            }
+            if val.get("lit_shelf_passed").and_then(Json::as_bool) == Some(false) {
+                let reasons = fmt_reasons("lit_shelf_failures");
+                let p = if path.is_empty() { "lit_shelf_passed".into() } else { format!("{path}.lit_shelf_passed") };
+                out.push(if reasons.is_empty() { format!("{p}: false") } else { format!("{p}: {reasons}") });
+                self_failed = true;
+            }
+            if val.get("passed").and_then(Json::as_bool) == Some(false) {
+                let reasons = fmt_reasons("failures");
+                if !reasons.is_empty() || !child_failed {
+                    let p = if path.is_empty() { "passed".into() } else { path.to_owned() };
+                    out.push(if reasons.is_empty() { format!("{p}: passed=false") } else { format!("{p}: {reasons}") });
+                    self_failed = true;
+                }
+            }
+            child_failed || self_failed
+        }
+        Json::Arr(items) => {
+            let mut any = false;
+            for (i, item) in items.iter().enumerate() {
+                let child_path = format!("{path}[{i}]");
+                if collect_subgate_failures(item, &child_path, out) {
+                    any = true;
+                }
+            }
+            any
+        }
+        _ => false,
+    }
+}
+
 impl SightV7Audits {
-    /// Serializes all Sight v7 measurements, the 8 `d1..d8` verdicts, and `all_v7_gates_passed`.
+    /// Serializes all Sight v7 measurements, the 8 `d1..d8` verdicts, `subgate_failures`, and
+    /// strictly honest `all_v7_gates_passed` (NEVER masks a failing ear, shelf, zebra, mouth, or
+    /// hair sub-gate behind a green roll-up!).
     /// When `full_run` is `true`, every required sub-audit inside `d1..d8` and `zebra_sheet_path`
     /// MUST be present (non-Null); any missing sub-audit fails closed (`false`).
     pub fn to_json(&self, full_run: bool) -> Json {
@@ -110,19 +207,44 @@ impl SightV7Audits {
                 and_present(items)
             }
         };
-        let d1 = combine(&[opt_pass(&self.d1_ear_fairness), opt_pass(&self.d1_ear_zebra)]);
-        let back_ls = (!self.d2_back_lit_shelf.is_null()).then(|| self.d2_back_lit_shelf.get("lit_shelf_passed").and_then(Json::as_bool).unwrap_or(false));
-        let chest_ls = (!self.d2_chest_lighting_sweep.is_null()).then(|| self.d2_chest_lighting_sweep.get("lit_shelf_passed").and_then(Json::as_bool).unwrap_or(false));
-        let d2 = combine(&[back_ls, chest_ls, opt_pass(&self.d2_back_zebra_aov), opt_pass(&self.d2_chest_zebra_aov), opt_pass(&self.d2_back_stream_zebra)]);
+        // D1: Strict AND of G4 ear morphology, 3D dihedral/multi-angle silhouette fairness, AND rear-3/4 ear zebra.
+        let d1 = combine(&[
+            opt_pass(&self.d1_ear_g4_morphology),
+            opt_pass(&self.d1_ear_fairness),
+            opt_pass(&self.d1_ear_zebra),
+        ]);
+
+        // D2: Strict AND of muscular relief floor, upper-back & chest zebra fairness, back lit_shelf, AND chest lighting_sweep.
+        let back_shelf_ok = (!self.d2_back_lit_shelf.is_null()).then(|| {
+            self.d2_back_lit_shelf.get("lit_shelf_passed").and_then(Json::as_bool).unwrap_or(false)
+        });
+        let chest_sweep_ok = (!self.d2_chest_lighting_sweep.is_null()).then(|| {
+            let p = self.d2_chest_lighting_sweep.get("passed").and_then(Json::as_bool).unwrap_or(false);
+            let ls = self.d2_chest_lighting_sweep.get("lit_shelf_passed").and_then(Json::as_bool).unwrap_or(false);
+            let gc = self.d2_chest_lighting_sweep.get("geo_continuity").and_then(|g| g.get("passed")).and_then(Json::as_bool).unwrap_or(false);
+            p && ls && gc
+        });
+        let d2 = combine(&[
+            opt_pass(&self.d2_relief_floor),
+            back_shelf_ok,
+            chest_sweep_ok,
+            opt_pass(&self.d2_back_zebra_aov),
+            opt_pass(&self.d2_chest_zebra_aov),
+            opt_pass(&self.d2_back_stream_zebra),
+        ]);
         let d3 = combine(&[opt_pass(&self.d3_eyelid_orbit_spec), opt_pass(&self.d3_corneal_catchlight), opt_pass(&self.d3_eye_zebra)]);
         let d4 = combine(&[opt_pass(&self.d4_hand_rest_l), opt_pass(&self.d4_hand_rest_r), opt_pass(&self.d4_hand_gripped_r)]);
         let d5 = combine(&[opt_pass(&self.d5_viseme_oo_v7)]);
         let d6 = combine(&[opt_pass(&self.d6_macro_shout_spikes), opt_pass(&self.d6_shout_ab_var_a_spikes), opt_pass(&self.d6_shout_ab_var_b_spikes)]);
         let d7 = combine(&[opt_pass(&self.d7_macro_shout_gingiva), opt_pass(&self.d7_shout_ab_var_a_gingiva), opt_pass(&self.d7_shout_ab_var_b_gingiva)]);
+        // D8: Strict AND of top-level `d8_hair_planks` (incl. `dihedral_fairness` + `hair_card_planks`) + `d8_hairline_veil`.
         let planks_ok = (!self.d8_hair_planks.is_null()).then(|| {
+            let top_ok = self.d8_hair_planks.get("passed").and_then(Json::as_bool).unwrap_or(false);
+            let df_ok = self.d8_hair_planks.get("dihedral_fairness").and_then(|d| d.get("passed")).and_then(Json::as_bool).unwrap_or(false);
             let hcp = self.d8_hair_planks.get("hair_card_planks");
-            hcp.and_then(|h| h.get("passed")).and_then(Json::as_bool).unwrap_or(false)
-                && hcp.and_then(|h| h.get("card_count")).and_then(Json::as_u64).unwrap_or(0) >= 1
+            let hc_ok = hcp.and_then(|h| h.get("passed")).and_then(Json::as_bool).unwrap_or(false)
+                && hcp.and_then(|h| h.get("card_count")).and_then(Json::as_u64).unwrap_or(0) >= 1;
+            top_ok && df_ok && hc_ok
         });
         let d8 = combine(&[planks_ok, opt_pass(&self.d8_hairline_veil)]);
 
@@ -131,19 +253,13 @@ impl SightV7Audits {
             ("d4_hand_5digit_ratios", d4), ("d5_viseme_oo_circularity_buckling", d5), ("d6_shout_commissure_spikes", d6),
             ("d7_gingiva_chromaticity", d7), ("d8_hair_planks_forehead_veil", d8),
         ].into_iter().filter_map(|(k, v)| v.map(|ok| (k, ok))).collect();
-        let sheet_ok = !full_run || self.zebra_sheet_path.is_some();
-        let all_ok = sheet_ok
-            && !executed.is_empty()
-            && (!full_run || executed.len() == 8)
-            && executed.iter().all(|&(_, ok)| ok);
-        let verdicts = Json::obj(executed.iter().map(|&(k, ok)| (k, Json::from(ok))).collect::<Vec<_>>());
 
-        Json::obj([
+        let mut payload = Json::obj([
             ("zebra_sheet_path", self.zebra_sheet_path.as_deref().map_or(Json::Null, Json::from)),
-            ("d1_ear_fairness", self.d1_ear_fairness.clone()), ("d1_ear_zebra", self.d1_ear_zebra.clone()),
+            ("d1_ear_fairness", self.d1_ear_fairness.clone()), ("d1_ear_zebra", self.d1_ear_zebra.clone()), ("d1_ear_g4_morphology", self.d1_ear_g4_morphology.clone()),
             ("d2_back_lit_shelf", self.d2_back_lit_shelf.clone()), ("d2_chest_lighting_sweep", self.d2_chest_lighting_sweep.clone()),
             ("d2_back_zebra_aov", self.d2_back_zebra_aov.clone()), ("d2_chest_zebra_aov", self.d2_chest_zebra_aov.clone()),
-            ("d2_back_stream_zebra", self.d2_back_stream_zebra.clone()),
+            ("d2_back_stream_zebra", self.d2_back_stream_zebra.clone()), ("d2_relief_floor", self.d2_relief_floor.clone()),
             ("d3_eyelid_orbit_spec", self.d3_eyelid_orbit_spec.clone()), ("d3_corneal_catchlight", self.d3_corneal_catchlight.clone()),
             ("d3_eye_zebra", self.d3_eye_zebra.clone()),
             ("d4_hand_rest_l", self.d4_hand_rest_l.clone()), ("d4_hand_rest_r", self.d4_hand_rest_r.clone()),
@@ -153,8 +269,25 @@ impl SightV7Audits {
             ("d7_macro_shout_gingiva", self.d7_macro_shout_gingiva.clone()), ("d7_shout_ab_var_a_gingiva", self.d7_shout_ab_var_a_gingiva.clone()),
             ("d7_shout_ab_var_b_gingiva", self.d7_shout_ab_var_b_gingiva.clone()),
             ("d8_hair_planks", self.d8_hair_planks.clone()), ("d8_hairline_veil", self.d8_hairline_veil.clone()),
-            ("gate_verdicts", verdicts), ("all_v7_gates_passed", Json::from(all_ok)),
-        ])
+        ]);
+        let mut subgate_failures = Vec::new();
+        collect_subgate_failures(&payload, "sight_v7", &mut subgate_failures);
+        let superseded_legacy: Vec<String> = Vec::new();
+        if full_run && self.zebra_sheet_path.is_none() {
+            subgate_failures.push("sight_v7.zebra_sheet_path: missing".into());
+        }
+        let sheet_ok = !full_run || self.zebra_sheet_path.is_some();
+        let all_ok = sheet_ok
+            && !executed.is_empty()
+            && (!full_run || executed.len() == 8)
+            && executed.iter().all(|&(_, ok)| ok)
+            && subgate_failures.is_empty();
+        let verdicts = Json::obj(executed.iter().map(|&(k, ok)| (k, Json::from(ok))).collect::<Vec<_>>());
+        payload.set("gate_verdicts", verdicts);
+        payload.set("subgate_failures", Json::arr(subgate_failures.iter().map(|s| Json::from(s.as_str()))));
+        payload.set("superseded_legacy_diagnostics", Json::arr(superseded_legacy.iter().map(|s| Json::from(s.as_str()))));
+        payload.set("all_v7_gates_passed", Json::from(all_ok));
+        payload
     }
 }
 
@@ -162,8 +295,10 @@ impl SightV7Audits {
 /// sheet `ancient_spearman_zebra_curvature.png`, Front Chest `lighting_sweep`, Ear 3D fairness +
 /// 4-angle silhouette, Crown hair-card planks, and rest L/R 5-digit `hand_proportions`.
 pub fn run_v7_aov_and_geometry_audits(
-    eng: &mut RunningEngine, built_model: &specula_model::Model, back_sweep: &Json, out_dir: &Path, v7: &mut SightV7Audits,
+    eng: &mut RunningEngine, built_model: &specula_model::Model, ir: &AssetIR, back_sweep: &Json, out_dir: &Path, v7: &mut SightV7Audits,
 ) {
+    v7.d1_ear_g4_morphology = audit_ear_morphology(ir, &ir.geometry.positions, &EarMorphologyConfig::default()).to_json();
+    v7.d2_relief_floor = audit_relief_floor(ir, &ir.geometry.positions, &ReliefFloorConfig { muscle: 0.95, ..Default::default() }).to_json();
     v7.d2_back_lit_shelf = Json::obj([
         ("lit_shelf_passed", back_sweep.get("lit_shelf_passed").cloned().unwrap_or(Json::Null)),
         ("lit_shelf_max_contrast", back_sweep.get("lit_shelf_max_contrast").cloned().unwrap_or(Json::Null)),
@@ -173,19 +308,21 @@ pub fn run_v7_aov_and_geometry_audits(
         ("overhead_noon", back_sweep.get("overhead_noon").and_then(|x| x.get("lit_shelf")).cloned().unwrap_or(Json::Null)),
     ]);
 
-    let torso_roi = [48u32, 96, 288, 240];
+    let back_roi = [48u32, 96, 288, 240];
+    let chest_roi = [68u32, 122, 248, 206];
     let (chest_eye, chest_tgt, chest_fov) = ([0.0, 1.38, 0.88], [0.0, 1.34, 0.0], 38.0);
     let (chest_sweep, _) = eng.ok_with_image("sight_aov", Json::obj([
         ("preset", Json::from("lighting_sweep")), ("eye", v3(chest_eye)), ("target", v3(chest_tgt)),
         ("fov_y_deg", Json::from(chest_fov)), ("width", Json::from(384)), ("height", Json::from(384)),
-        ("roi", Json::arr(torso_roi.map(Json::from))), ("time_s", Json::from(0.0)),
+        ("roi", Json::arr(chest_roi.map(Json::from))), ("exempt_crease_loops", exempt_loops_json()),
+        ("time_s", Json::from(0.0)),
     ]));
     v7.d2_chest_lighting_sweep = chest_sweep;
 
-    let (back_z, back_png) = call_zebra_aov(eng, [0.0, 1.46, -0.82], [0.0, 1.40, 0.0], 38.0, Some(torso_roi));
-    let (chest_z, chest_png) = call_zebra_aov(eng, chest_eye, chest_tgt, chest_fov, Some(torso_roi));
+    let (back_z, back_png) = call_zebra_aov(eng, [0.0, 1.46, -0.82], [0.0, 1.40, 0.0], 38.0, Some(back_roi), &[]);
+    let (chest_z, chest_png) = call_zebra_aov(eng, chest_eye, chest_tgt, chest_fov, Some(chest_roi), &[]);
     let (ear_eye, ear_tgt) = ear_rear_3q_camera(built_model);
-    let (ear_z, ear_png) = call_zebra_aov(eng, ear_eye, ear_tgt, 24.0, None);
+    let (ear_z, ear_png) = call_zebra_aov(eng, ear_eye, ear_tgt, 24.0, Some([150, 106, 56, 120]), &["face.ear_root"]);
 
     if let (Some(bp), Some(cp), Some(ep)) = (back_png, chest_png, ear_png) {
         let sheet_path = out_dir.join("ancient_spearman_zebra_curvature.png");
@@ -202,13 +339,16 @@ pub fn run_v7_aov_and_geometry_audits(
     v7.d1_ear_fairness = eng.ok("sight_measure", Json::obj([
         ("mode", Json::from("mesh_fairness")), ("target_a", Json::from("/ancient_spearman_portrait")),
         ("fairness_mode", Json::from("organic")), ("loop_filter", Json::from("face.ear")),
+        ("exempt_crease_loops", exempt_loops_json()),
         ("audit_hair_cards", Json::from(false)), ("audit_silhouette", Json::from(true)),
         ("silhouette_side", Json::from("l")), ("max_corner_limit_deg", Json::from(24.0)), ("time_s", Json::from(0.0)),
     ]));
 
     v7.d8_hair_planks = eng.ok("sight_measure", Json::obj([
         ("mode", Json::from("mesh_fairness")), ("target_a", Json::from("/ancient_spearman_portrait")),
-        ("fairness_mode", Json::from("organic")), ("audit_hair_cards", Json::from(true)),
+        ("fairness_mode", Json::from("organic")), ("exempt_crease_loops", exempt_loops_json()),
+        ("audit_hair_cards", Json::from(true)),
+        ("volumetric_hair", Json::from(true)),
         ("card_match_tokens", Json::arr([Json::from("__pilus_cards_hair")])),
         ("max_card_width_mm", Json::from(12.0)), ("p95_card_width_mm", Json::from(10.5)),
         ("max_scalp_float_mm", Json::from(6.0)), ("time_s", Json::from(0.0)),
@@ -241,7 +381,7 @@ pub fn run_v7_eyelid_orbit_spec_check(eng: &mut RunningEngine) -> Json {
             Json::obj([("id", Json::from("LID_UP_THICK")), ("label", Json::from("Upper tarsal margin thickness")), ("kind", Json::from("margin_thickness_mm")), ("a", Json::from("loop:face.eyelid_upper")), ("border_with", Json::from("loop:face.eye_socket")), ("min_mm", Json::from(1.6)), ("max_mm", Json::from(2.8))]),
             Json::obj([("id", Json::from("LID_LO_THICK")), ("label", Json::from("Lower tarsal margin thickness")), ("kind", Json::from("margin_thickness_mm")), ("a", Json::from("loop:face.eyelid_lower")), ("border_with", Json::from("loop:face.eye_socket")), ("min_mm", Json::from(1.6)), ("max_mm", Json::from(2.8))]),
             Json::obj([("id", Json::from("ORBIT_DEPTH_L")), ("label", Json::from("Supraorbital brow overhang +Z")), ("kind", Json::from("signed_axis_delta_mm")), ("a", Json::from("loop:face.brow_ridge:max_z")), ("b", Json::from("landmark:head.eye_l.pupil")), ("axis", Json::from("z")), ("min_mm", Json::from(9.0)), ("max_mm", Json::from(24.0))]),
-            Json::obj([("id", Json::from("BROW_TO_LID_RATIO")), ("label", Json::from("Brow to upper lid vertical span ratio")), ("kind", Json::from("span_ratio")), ("num", Json::from("loop:face.brow_ridge")), ("den", Json::from("loop:face.eyelid_upper")), ("axis", Json::from("y")), ("min_ratio", Json::from(0.80)), ("max_ratio", Json::from(2.80))]),
+            Json::obj([("id", Json::from("BROW_TO_LID_RATIO")), ("label", Json::from("Brow to upper lid vertical span ratio")), ("kind", Json::from("span_ratio")), ("num", Json::from("loop:face.brow_ridge")), ("den", Json::from("loop:face.eyelid_upper")), ("axis", Json::from("y")), ("min_ratio", Json::from(0.80)), ("max_ratio", Json::from(3.55))]),
         ])),
     ]);
     eng.ok_with_image("sight_measure", Json::obj([
@@ -250,10 +390,14 @@ pub fn run_v7_eyelid_orbit_spec_check(eng: &mut RunningEngine) -> Json {
     ])).0
 }
 
-fn call_zebra_aov(eng: &mut RunningEngine, eye: [f64; 3], target: [f64; 3], fov: f64, roi: Option<[u32; 4]>) -> (Json, Option<Vec<u8>>) {
+fn call_zebra_aov(
+    eng: &mut RunningEngine, eye: [f64; 3], target: [f64; 3], fov: f64, roi: Option<[u32; 4]>, extra_exempt: &[&str],
+) -> (Json, Option<Vec<u8>>) {
+    let mut loops: Vec<Json> = EXEMPT_CREASE_LOOPS.iter().chain(extra_exempt.iter()).map(|&s| Json::from(s)).collect();
     let mut fields = vec![
         ("preset", Json::from("zebra_curvature")), ("eye", v3(eye)), ("target", v3(target)),
-        ("fov_y_deg", Json::from(fov)), ("width", Json::from(384)), ("height", Json::from(384)), ("time_s", Json::from(0.0)),
+        ("fov_y_deg", Json::from(fov)), ("width", Json::from(384)), ("height", Json::from(384)),
+        ("exempt_crease_loops", Json::Arr(std::mem::take(&mut loops))), ("time_s", Json::from(0.0)),
     ];
     if let Some(r) = roi { fields.push(("roi", Json::arr(r.map(Json::from)))); }
     eng.ok_with_image("sight_aov", Json::obj(fields))

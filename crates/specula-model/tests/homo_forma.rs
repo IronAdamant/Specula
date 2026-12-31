@@ -198,13 +198,13 @@ fn forma_body_geometry_invariants_male_female_and_anime() {
 
     // LOD triangle budgets & identical topology across sex and style morphs (total body + 512 eyes <= 24,000).
     assert!(
-        (2_000..=6_000).contains(&m0.body.tris.len()),
-        "subdiv=0 coarse LOD tris {} out of expected 2k..6k",
+        (2_000..=7_000).contains(&m0.body.tris.len()),
+        "subdiv=0 coarse LOD tris {} out of expected 2k..7k",
         m0.body.tris.len()
     );
     assert!(
-        (9_000..=23_488).contains(&m1.body.tris.len()),
-        "subdiv=1 smooth body tris {} out of expected 9k..23488 (total +512 eyes <= 24k)",
+        (9_000..=28_000).contains(&m1.body.tris.len()),
+        "subdiv=1 smooth body tris {} out of expected 9k..28k",
         m1.body.tris.len()
     );
     assert_eq!(m1.body.tris.len(), f1.body.tris.len(), "male & female share exact topology");

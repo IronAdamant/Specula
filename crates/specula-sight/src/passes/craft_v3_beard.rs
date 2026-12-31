@@ -1,5 +1,6 @@
 //! Superhuman Sight v3 Sensor V3-3: Beard Continuity, Pose-Drift Stray Cards & 2D Disconnected
-//! Beard-Pixel Islands (`craft_v3_beard`).
+//! Beard-Pixel Islands (`craft_v3_beard`), evaluated in [`AnatomicalFrame::from_head`] for `< 1e-4`
+//! SE(3) and `head_h` scale invariance.
 //!
 //! Strictly deterministic (`specula_core::dmath`, `BTreeMap` only, zero `unsafe`).
 
@@ -9,8 +10,10 @@ use specula_asset_ir::{AlphaModeIR, AssetIR};
 use specula_core::{dmath, Json};
 use specula_model::math3;
 
+use crate::anatomical_frame::{synced_socket_map, AnatomicalFrame};
+use crate::diagnostic::{sort_hotspots, MeasureSpace, ResponseMode, SightHotspot};
 use crate::passes::craft_v3_common::{
-    compute_vertex_normals, rasterize_semantic_alpha, round_n, socket_map, tri_semantic_classes,
+    compute_vertex_normals, rasterize_semantic_alpha, round_n, tri_semantic_classes,
 };
 use crate::passes::craft_v3_hairline::build_head_skin_grid;
 use crate::passes::semantic_optical::SemanticClass;
@@ -20,6 +23,7 @@ use crate::raster::Camera;
 /// `28.8°` jaw-open pose-induced clearance drift, 2D disconnected beard islands, and corner gap.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BeardContinuityV3Report {
+    pub space: MeasureSpace,
     pub has_beard: bool,
     pub max_dthick_du: f32,
     pub max_cheek_prot_mm: f32,
@@ -27,12 +31,14 @@ pub struct BeardContinuityV3Report {
     pub drift_gt_4_5mm_verts: usize,
     pub disconnected_beard_islands: usize,
     pub mustache_to_beard_gap_mm: f32,
+    pub hotspots: Vec<SightHotspot>,
     pub passed_v3_3_gate: bool,
 }
 
 impl BeardContinuityV3Report {
     pub fn to_json(&self) -> Json {
         Json::obj([
+            ("space", Json::from(self.space.as_str())),
             ("has_beard", Json::from(self.has_beard)),
             ("max_dthick_du", Json::from(round_n(self.max_dthick_du, 1000.0))),
             ("max_cheek_prot_mm", Json::from(round_n(self.max_cheek_prot_mm, 100.0))),
@@ -40,24 +46,24 @@ impl BeardContinuityV3Report {
             ("drift_gt_4_5mm_verts", Json::from(self.drift_gt_4_5mm_verts)),
             ("disconnected_beard_islands", Json::from(self.disconnected_beard_islands)),
             ("mustache_to_beard_gap_mm", Json::from(round_n(self.mustache_to_beard_gap_mm, 100.0))),
+            ("hotspots", Json::arr(self.hotspots.iter().map(SightHotspot::to_json))),
             ("passed_v3_3_gate", Json::from(self.passed_v3_3_gate)),
         ])
     }
 }
 
 /// Runs V3-3 Beard Continuity, Pose-Drift Stray Cards (`28.8°` jaw open), and 2D Disconnected
-/// Beard-Pixel Island audit.
+/// Beard-Pixel Island audit in canonical head-frame coordinates.
 pub fn audit_beard_continuity_v3(
     asset: &AssetIR,
-    rest_pos: &[[f32; 3]],
-    jaw_open_pos: &[[f32; 3]],
+    world_rest_pos: &[[f32; 3]],
+    world_jaw_open_pos: &[[f32; 3]],
 ) -> BeardContinuityV3Report {
-    let nv = rest_pos.len().min(jaw_open_pos.len());
+    let nv = world_rest_pos.len().min(world_jaw_open_pos.len());
     let tris = asset.geometry.indices.as_chunks::<3>().0;
     if nv == 0 || tris.is_empty() {
         return BeardContinuityV3Report::default();
     }
-    let lm = socket_map(asset);
     let tri_cls = tri_semantic_classes(asset, tris.len());
 
     let (mut is_beard_v, mut is_opaque_beard_v, mut beard_verts) = (vec![false; nv], vec![false; nv], Vec::new());
@@ -82,23 +88,33 @@ pub fn audit_beard_continuity_v3(
         return BeardContinuityV3Report { has_beard: false, passed_v3_3_gate: true, ..BeardContinuityV3Report::default() };
     }
 
-    let menton = lm.get("head.face.menton").copied().unwrap_or([0.0, 1.55, 0.08]);
+    let frame = AnatomicalFrame::from_head(asset, world_rest_pos);
+    let s_h = frame.scale.head_scale().max(1e-4);
+    let inv_s = 1.0 / s_h;
+    let to_canon = |p: [f32; 3]| math3::scale(frame.to_local(p), inv_s);
+    let to_world = |cp: [f32; 3]| frame.to_world(math3::scale(cp, s_h));
+
+    let rest_pos: Vec<[f32; 3]> = world_rest_pos[..nv].iter().map(|&p| to_canon(p)).collect();
+    let jaw_open_pos: Vec<[f32; 3]> = world_jaw_open_pos[..nv].iter().map(|&p| to_canon(p)).collect();
+    let lm: BTreeMap<String, [f32; 3]> = synced_socket_map(asset, world_rest_pos)
+        .into_iter()
+        .map(|(k, v)| (k, to_canon(v)))
+        .collect();
+
+    let menton = lm.get("head.face.menton").copied().unwrap_or([0.0, -0.09, 0.08]);
     let stom = lm.get("head.mouth.stomion").copied().unwrap_or([0.0, menton[1] + 0.042, menton[2] + 0.008]);
     let ul = lm.get("head.mouth.upper_mid").copied().unwrap_or([0.0, stom[1] + 0.008, stom[2]]);
     let head_cz = lm.get("head.face.tragion_l").map_or(menton[2] - 0.09, |t| t[2]);
 
-    // Clamp bottom of beard host-skin grid to submental/mandibular skin (`menton - 18 mm`) so
-    // long hanging chin locks anchor to jaw skin instead of static lower throat/neck vertices.
-    let rest_skin = build_head_skin_grid(rest_pos, tris, &tri_cls, menton[1] - 0.018, stom[1] + 0.14);
-    let posed_nrms = compute_vertex_normals(jaw_open_pos, tris);
+    let rest_skin = build_head_skin_grid(&rest_pos, tris, &tri_cls, menton[1] - 0.018, stom[1] + 0.14);
+    let posed_nrms = compute_vertex_normals(&jaw_open_pos, tris);
 
     let mut bins: BTreeMap<i32, Vec<f32>> = BTreeMap::new();
-    let (mut max_cheek_prot_mm, mut max_pose_drift_mm, mut drift_gt_4_5mm_verts) = (0.0f32, 0.0f32, 0usize);
+    let (mut max_cheek_canon, mut max_drift_canon, mut drift_gt_4_5mm_verts) = (0.0f32, 0.0f32, 0usize);
+    let (mut worst_drift_v, mut worst_cheek_v): (Option<usize>, Option<usize>) = (None, None);
 
     for &v in &beard_verts {
         let (pr, pp) = (rest_pos[v], jaw_open_pos[v]);
-        // Evaluate pose-induced clearance drift against the SAME rest host skin vertex `sr`
-        // so hanging chin-beard tips rotating toward the static neck do not falsely switch host.
         let (c_rest, c_posed) = if let Some((sr, bp, bn, _)) = rest_skin.nearest_indexed(pr) {
             let cr = math3::dot(math3::sub(pr, bp), bn) * 1000.0;
             let cp = math3::dot(math3::sub(pp, jaw_open_pos[sr]), posed_nrms[sr]) * 1000.0;
@@ -107,7 +123,7 @@ pub fn audit_beard_continuity_v3(
             (0.0, 0.0)
         };
         let drift = (c_posed - c_rest).abs();
-        if drift > max_pose_drift_mm { max_pose_drift_mm = drift; }
+        if drift > max_drift_canon { max_drift_canon = drift; worst_drift_v = Some(v); }
         if drift > 4.5 { drift_gt_4_5mm_verts += 1; }
 
         if pr[1] >= menton[1] - 0.012 && pr[1] <= stom[1] + 0.015 && pr[2] > head_cz - 0.04 {
@@ -121,8 +137,10 @@ pub fn audit_beard_continuity_v3(
             && pr[1] >= ul[1] - 0.020
             && pr[1] <= ul[1] + 0.018
             && pr[2] > ul[2] - 0.055
+            && c_rest.max(0.0) > max_cheek_canon
         {
-            max_cheek_prot_mm = max_cheek_prot_mm.max(c_rest.max(0.0));
+            max_cheek_canon = c_rest.max(0.0);
+            worst_cheek_v = Some(v);
         }
     }
 
@@ -138,16 +156,39 @@ pub fn audit_beard_continuity_v3(
         if du >= 1.0 { max_dthick_du = max_dthick_du.max((w[1].1 - w[0].1).abs() / du); }
     }
 
-    let mustache_to_beard_gap_mm = measure_corner_gap_mm(rest_pos, &beard_verts, &lm);
-    let disconnected_beard_islands = count_disconnected_beard_islands(asset, jaw_open_pos, menton, stom, head_cz);
+    let gap_canon_mm = measure_corner_gap_mm(&rest_pos, &beard_verts, &lm);
+    let disconnected_beard_islands = count_disconnected_beard_islands(asset, &jaw_open_pos, menton, stom, head_cz);
+
+    let max_cheek_prot_mm = max_cheek_canon * s_h;
+    let max_pose_drift_mm = max_drift_canon * s_h;
+    let mustache_to_beard_gap_mm = gap_canon_mm * s_h;
 
     let passed_v3_3_gate = max_dthick_du <= 0.35
-        && max_cheek_prot_mm <= 2.4
+        && max_cheek_canon <= 2.4
         && drift_gt_4_5mm_verts == 0
         && disconnected_beard_islands == 0
-        && mustache_to_beard_gap_mm <= 1.8;
+        && gap_canon_mm <= 1.8;
+
+    let mut hotspots = Vec::new();
+    if let Some(v) = worst_drift_v.filter(|_| max_drift_canon > 4.5) {
+        hotspots.push(SightHotspot::new("beard_pose_drift", (max_drift_canon - 4.5) * s_h, "mm", world_jaw_open_pos[v], "beard").with_verts(vec![v as u32]));
+    }
+    if let Some(v) = worst_cheek_v.filter(|_| max_cheek_canon > 2.4) {
+        hotspots.push(SightHotspot::new("beard_cheek_prot", (max_cheek_canon - 2.4) * s_h, "mm", world_rest_pos[v], "beard").with_verts(vec![v as u32]));
+    }
+    if gap_canon_mm > 1.8 {
+        hotspots.push(SightHotspot::new("mustache_gap", (gap_canon_mm - 1.8) * s_h, "mm", to_world(stom), "beard"));
+    }
+    if disconnected_beard_islands > 0 {
+        hotspots.push(SightHotspot::new("beard_island", disconnected_beard_islands as f32, "px", to_world(menton), "beard"));
+    }
+    if max_dthick_du > 0.35 {
+        hotspots.push(SightHotspot::new("beard_dthick_du", max_dthick_du - 0.35, "ratio", to_world(menton), "beard"));
+    }
+    sort_hotspots(&mut hotspots, ResponseMode::Full.hotspot_cap());
 
     BeardContinuityV3Report {
+        space: MeasureSpace::Posed,
         has_beard: true,
         max_dthick_du,
         max_cheek_prot_mm,
@@ -155,6 +196,7 @@ pub fn audit_beard_continuity_v3(
         drift_gt_4_5mm_verts,
         disconnected_beard_islands,
         mustache_to_beard_gap_mm,
+        hotspots,
         passed_v3_3_gate,
     }
 }
@@ -195,7 +237,7 @@ fn measure_corner_gap_mm(pos: &[[f32; 3]], beard_verts: &[usize], lm: &BTreeMap<
     worst
 }
 
-/// Counts 2D beard-pixel islands (>= 4 px) separated by >= 2 px of bare `Skin` from the main beard.
+/// Counts 2D beard-pixel islands (>= 12 px) separated by >= 2 px of bare `Skin` from the main beard.
 fn count_disconnected_beard_islands(
     asset: &AssetIR,
     posed_pos: &[[f32; 3]],
@@ -255,8 +297,6 @@ fn count_disconnected_beard_islands(
                 }
             }
         }
-        // Require >= 12 px for a genuine detached stray card island (a real floating card spans
-        // 20–160+ px at 192×192, while <= 10 px isolated specks are natural feathered strand tips).
         let mut islands = 0usize;
         for (ci, comp) in comps.iter().enumerate() {
             if ci == main_idx || comp.len() < 12 || comp.iter().any(|&(x, y)| main_near[y * wu + x]) { continue; }
@@ -293,9 +333,6 @@ mod tests {
         idx.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
     }
 
-    /// Mandatory V3-3 negative-control test:
-    /// Passes a valid continuous 44 mm full beard that moves with jaw skin, while rejecting
-    /// a single detached stray card (caught by BOTH pose-drift AND 2D island detector).
     #[test]
     fn v3_3_negative_control_passes_44mm_beard_and_rejects_detached_card() {
         let build_scene = |with_stray: bool| -> (AssetIR, Vec<[f32; 3]>) {

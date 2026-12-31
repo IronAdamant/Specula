@@ -54,6 +54,10 @@ pub struct MeshData {
     /// Optional per-triangle semantic anatomical loop provenance tags (1:1 with
     /// `indices.len() / 3`, or empty when untagged).
     pub tri_loops: Vec<Option<String>>,
+    /// Optional per-recipe-part sorted half-open triangle index ranges
+    /// `(part_name, [(start_tri, end_tri), ...])`, preserved across [`MeshData::merge`],
+    /// [`MeshData::group_by_material`], and [`MeshData::partition_by_zones`].
+    pub part_tris: Vec<(String, Vec<(u32, u32)>)>,
 }
 
 /// Axis-aligned bounds.
@@ -147,6 +151,62 @@ fn err(code: MeshErrorCode, element: Option<usize>, message: String) -> MeshErro
     MeshError { code, element, message }
 }
 
+fn append_part_range(part_tris: &mut Vec<(String, Vec<(u32, u32)>)>, name: &str, s: u32, e: u32) {
+    if name.is_empty() || s >= e {
+        return;
+    }
+    let ranges = if let Some((_, rs)) = part_tris.iter_mut().find(|(n, _)| n == name) {
+        rs
+    } else {
+        part_tris.push((name.to_owned(), Vec::new()));
+        &mut part_tris.last_mut().unwrap().1
+    };
+    if let Some(last) = ranges.last_mut() {
+        if last.1 == s {
+            last.1 = e;
+            return;
+        }
+        if last.1 < s {
+            ranges.push((s, e));
+            return;
+        }
+    }
+    ranges.push((s, e));
+    ranges.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+    for &(rs, re) in ranges.iter() {
+        if let Some(last) = merged.last_mut() {
+            if rs <= last.1 {
+                last.1 = last.1.max(re);
+                continue;
+            }
+        }
+        merged.push((rs, re));
+    }
+    *ranges = merged;
+}
+
+fn rebuild_part_tris_from_slots(
+    names: Vec<String>,
+    new_slots: &[Option<usize>],
+) -> Vec<(String, Vec<(u32, u32)>)> {
+    let mut per_slot: Vec<Vec<(u32, u32)>> = vec![Vec::new(); names.len()];
+    for (ti, &slot) in new_slots.iter().enumerate() {
+        let Some(si) = slot.filter(|&s| s < per_slot.len()) else { continue };
+        let t = ti as u32;
+        if let Some(last) = per_slot[si].last_mut().filter(|last| last.1 == t) {
+            last.1 = t + 1;
+        } else {
+            per_slot[si].push((t, t + 1));
+        }
+    }
+    names
+        .into_iter()
+        .zip(per_slot)
+        .filter(|(_, rs)| !rs.is_empty())
+        .collect()
+}
+
 /// Smallest triangle area (m²) accepted as non-degenerate.
 pub const MIN_TRIANGLE_AREA: f32 = 1e-10;
 
@@ -202,6 +262,23 @@ impl MeshData {
                 None,
                 format!("{} triangles, {} tri_loops", self.triangle_count(), self.tri_loops.len()),
             ));
+        }
+        let tri_cnt = self.triangle_count();
+        for (k, (pname, ranges)) in self.part_tris.iter().enumerate() {
+            if pname.is_empty() {
+                return Err(err(MeshErrorCode::BadParts, Some(k), "empty recipe part provenance name".into()));
+            }
+            let mut prev_end = 0u32;
+            for &(s, e) in ranges {
+                if s >= e || (e as usize) > tri_cnt || s < prev_end {
+                    return Err(err(
+                        MeshErrorCode::BadParts,
+                        Some(k),
+                        format!("part_tris '{pname}' invalid triangle range {s}..{e} ({tri_cnt} triangles)"),
+                    ));
+                }
+                prev_end = e;
+            }
         }
         if let Some(i) = self.tangents.iter().position(|t| t.iter().any(|v| !v.is_finite())) {
             return Err(err(MeshErrorCode::NonFinite, Some(i), format!("vertex {i}: tangent {:?}", self.tangents[i])));
@@ -264,6 +341,34 @@ impl MeshData {
         }
     }
 
+    /// Tags all triangles `0..triangle_count()` of this mesh with a single recipe `part.name`.
+    pub fn set_single_part_name(&mut self, name: impl Into<String>) {
+        let name = name.into();
+        let tc = self.triangle_count() as u32;
+        if tc == 0 || name.is_empty() {
+            self.part_tris.clear();
+        } else {
+            self.part_tris = vec![(name, vec![(0, tc)])];
+        }
+    }
+
+    fn build_tri_part_slots(&self) -> Vec<Option<usize>> {
+        let tri_cnt = self.triangle_count();
+        let mut out = vec![None; tri_cnt];
+        for (si, (_, ranges)) in self.part_tris.iter().enumerate() {
+            for &(s, e) in ranges {
+                let lo = (s as usize).min(tri_cnt);
+                let hi = (e as usize).min(tri_cnt);
+                for slot in &mut out[lo..hi] {
+                    if slot.is_none() {
+                        *slot = Some(si);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// True if the mesh carries skinning data.
     pub fn is_skinned(&self) -> bool {
         !self.joints.is_empty()
@@ -314,6 +419,19 @@ impl MeshData {
                 self.tri_loops.resize(self_tris + other_tris, None);
             }
         }
+        if !other.part_tris.is_empty() {
+            let tri_off = self_tris as u32;
+            let tri_lim = other_tris as u32;
+            for (pname, ranges) in &other.part_tris {
+                for &(s, e) in ranges {
+                    let cs = s.min(tri_lim);
+                    let ce = e.min(tri_lim);
+                    if cs < ce {
+                        append_part_range(&mut self.part_tris, pname, cs + tri_off, ce + tri_off);
+                    }
+                }
+            }
+        }
         let ibase = self.indices.len() as u32;
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
@@ -334,17 +452,23 @@ impl MeshData {
             }
         }
         let has_loops = self.tri_loops.len() == self.triangle_count();
+        let has_part_tris = !self.part_tris.is_empty();
+        let old_part_slots = if has_part_tris { self.build_tri_part_slots() } else { Vec::new() };
         let mut indices = Vec::with_capacity(self.indices.len());
         let mut tri_loops = if has_loops { Vec::with_capacity(self.tri_loops.len()) } else { Vec::new() };
+        let mut new_part_slots = if has_part_tris { Vec::with_capacity(old_part_slots.len()) } else { Vec::new() };
         let mut parts = Vec::with_capacity(order.len());
         for (m, zb) in &order {
             let first = indices.len() as u32;
             for p in self.parts.iter().filter(|p| &p.material == m && p.zone_bit == *zb) {
                 let r = p.first_index as usize..(p.first_index + p.index_count) as usize;
                 indices.extend_from_slice(&self.indices[r]);
+                let tr = (p.first_index as usize / 3)..((p.first_index + p.index_count) as usize / 3);
                 if has_loops {
-                    let tr = (p.first_index as usize / 3)..((p.first_index + p.index_count) as usize / 3);
-                    tri_loops.extend(self.tri_loops[tr].iter().cloned());
+                    tri_loops.extend(self.tri_loops[tr.clone()].iter().cloned());
+                }
+                if has_part_tris {
+                    new_part_slots.extend_from_slice(&old_part_slots[tr]);
                 }
             }
             let count = indices.len() as u32 - first;
@@ -356,6 +480,10 @@ impl MeshData {
         self.parts = parts;
         if has_loops {
             self.tri_loops = tri_loops;
+        }
+        if has_part_tris {
+            let names = self.part_tris.drain(..).map(|(n, _)| n).collect();
+            self.part_tris = rebuild_part_tris_from_slots(names, &new_part_slots);
         }
     }
 
@@ -372,7 +500,9 @@ impl MeshData {
         }
         let material = self.parts[0].material.clone();
         let has_loops = self.tri_loops.len() == self.triangle_count();
-        type ZoneBucket = (Vec<u32>, Vec<Option<String>>);
+        let has_part_tris = !self.part_tris.is_empty();
+        let old_part_slots = if has_part_tris { self.build_tri_part_slots() } else { Vec::new() };
+        type ZoneBucket = (Vec<u32>, Vec<Option<String>>, Vec<Option<usize>>);
         let mut by_zone: std::collections::BTreeMap<Option<u8>, ZoneBucket> =
             std::collections::BTreeMap::new();
         for (ti, &z) in tri_zones.iter().enumerate() {
@@ -385,11 +515,15 @@ impl MeshData {
             if has_loops {
                 entry.1.push(self.tri_loops[ti].clone());
             }
+            if has_part_tris {
+                entry.2.push(old_part_slots[ti]);
+            }
         }
         let mut new_indices = Vec::with_capacity(self.indices.len());
         let mut new_tri_loops = if has_loops { Vec::with_capacity(self.tri_loops.len()) } else { Vec::new() };
+        let mut new_part_slots = if has_part_tris { Vec::with_capacity(old_part_slots.len()) } else { Vec::new() };
         let mut new_parts = Vec::with_capacity(by_zone.len());
-        for (zb, (tris, loops)) in by_zone {
+        for (zb, (tris, loops, pslots)) in by_zone {
             if tris.is_empty() {
                 continue;
             }
@@ -399,12 +533,19 @@ impl MeshData {
             if has_loops {
                 new_tri_loops.extend(loops);
             }
+            if has_part_tris {
+                new_part_slots.extend(pslots);
+            }
             new_parts.push(Part { material: material.clone(), first_index: first, index_count: count, zone_bit: zb });
         }
         self.indices = new_indices;
         self.parts = new_parts;
         if has_loops {
             self.tri_loops = new_tri_loops;
+        }
+        if has_part_tris {
+            let names = self.part_tris.drain(..).map(|(n, _)| n).collect();
+            self.part_tris = rebuild_part_tris_from_slots(names, &new_part_slots);
         }
     }
 
@@ -670,5 +811,32 @@ mod tests {
         );
         zoned.tri_loops.pop();
         assert_eq!(zoned.validate().unwrap_err().code, MeshErrorCode::LengthMismatch);
+    }
+
+    #[test]
+    fn part_tris_survive_shared_material_grouping_and_zone_partition() {
+        let mut head_block = tetra();
+        head_block.set_single_part_name("head_block");
+        let mut handle = tetra();
+        handle.parts[0].material = "wood".into();
+        handle.set_single_part_name("handle");
+        let mut blade = tetra();
+        blade.set_single_part_name("blade");
+
+        let mut merged = head_block;
+        merged.merge(&handle);
+        merged.merge(&blade);
+        merged.group_by_material();
+        merged.validate().unwrap();
+        // Material "a" now holds head_block (tris 0..4) + blade (tris 4..8); "wood" holds handle (tris 8..12).
+        assert_eq!(merged.parts.len(), 2);
+        assert_eq!(
+            merged.part_tris,
+            vec![
+                ("head_block".into(), vec![(0, 4)]),
+                ("handle".into(), vec![(8, 12)]),
+                ("blade".into(), vec![(4, 8)]),
+            ]
+        );
     }
 }

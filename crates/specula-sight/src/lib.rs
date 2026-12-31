@@ -7,10 +7,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod anatomical_frame;
+pub mod diagnostic;
 mod font5x7;
 pub mod geom;
+pub mod param_sweep;
 pub mod passes;
 pub mod raster;
+pub mod roi_3d;
+pub mod scorecard;
 pub mod turnaround;
 
 use specula_asset_ir::{AssetIR, CodecError, CodecRegistry};
@@ -19,7 +24,22 @@ use specula_gltf::{GlbCodec, GltfCodec};
 use specula_interchange::register_interchange_codecs;
 use specula_model::math3;
 
+pub use anatomical_frame::{
+    hair_loft_bounds_mm_for, infer_hair_style_family, AnatomicalFrame, HairStyleFamily,
+    ReferenceScale,
+};
+pub use diagnostic::{MeasureSpace, ResponseMode, SightDiagnosticEnvelope, SightHotspot};
+pub use roi_3d::{
+    project_cheek_nasolabial_roi, project_ear_roi, project_eye_roi, project_forehead_hairline_roi,
+    project_loop_roi, project_mouth_roi, project_point, project_points_roi, PixelRoi, ViewProj,
+};
 pub use geom::{parse_live_pose_snapshot, skin_positions_live, JointOverride, LivePoseEntity, PoseSpec};
+pub use passes::anatomy_gates::{
+    audit_ear_morphology, audit_eyelid_cornea_geo, audit_forehead_brow_fury, audit_hand_craft_ext,
+    compute_hair_silhouette_breakup, EarMorphologyConfig, EarMorphologyReport,
+    EyelidCorneaGeoConfig, EyelidCorneaGeoReport, ForeheadBrowFuryConfig, ForeheadBrowFuryReport,
+    HandCraftExtConfig, HandCraftExtReport,
+};
 pub use passes::aov_audit::{
     audit_aov_channels, compose_aov_sheet, AovAuditReport, AovChannelSet,
 };
@@ -27,7 +47,10 @@ pub use passes::boundary_contrast::{
     audit_pre_seam_boundary, audit_shingle_periodicity, audit_skin_roughness_realism,
     BoundaryContrastConfig, BoundaryContrastReport, BoundaryHotspot,
 };
-pub use passes::camera_framing::{frame_target_camera, ray_bundle_occlusion, FramedCamera};
+pub use passes::camera_framing::{
+    frame_landmark_camera, frame_landmark_camera_posed, frame_target_camera, ray_bundle_occlusion,
+    FramedCamera, LandmarkCameraOptions, LandmarkCameraTarget, LandmarkFramedCamera,
+};
 pub use passes::contact_graph::{
     audit_contact_graph, ContactGraphConfig, ContactGraphReport, ContactPairReport,
     ContactPartMesh, ContactPin, ExpectedContactRule, ForbiddenPenRule, GROUND_PART_NAME,
@@ -57,10 +80,10 @@ pub use passes::diagnostic_caliper::{CaliperEntry, CaliperReport, HeatmapField};
 pub use passes::diagnostic_slice::{SliceData, SliceLayer, SlicePlane, SliceSegment};
 pub use passes::dihedral_fairness::{
     audit_dihedral_fairness, audit_hair_card_planks, audit_multi_angle_silhouette_3d,
-    audit_silhouette_views, DihedralFairnessConfig, DihedralFairnessReport, DihedralHotspot,
-    FairnessMode, HairCardHotspot, HairCardPlankConfig, HairCardPlankReport,
-    MultiAngleSilhouetteConfig, MultiAngleSilhouetteReport, SilhouetteViewInput,
-    SilhouetteViewReport,
+    audit_multi_angle_silhouette_3d_in_frame, audit_silhouette_views, DihedralFairnessConfig,
+    DihedralFairnessReport, DihedralHotspot, FairnessMode, HairCardHotspot, HairCardPlankConfig,
+    HairCardPlankReport, MultiAngleSilhouetteConfig, MultiAngleSilhouetteReport,
+    SilhouetteViewInput, SilhouetteViewReport,
 };
 pub use passes::elastic_audit::{
     audit_facial_elasticity, ElasticAuditReport, RegionElasticStats, StrainHotspot,
@@ -70,6 +93,9 @@ pub use passes::envelope_audit::{
     EnvelopeAuditReport, EnvelopePoseRow, EnvelopeRowResult, DEFAULT_FACIAL_ENVELOPE_TARGETS,
 };
 pub use passes::feature_audit::{audit_features_3d_and_pixels, FeatureContinuityReport};
+pub use passes::foot_proportions::{
+    audit_foot_proportions, FootProportionsConfig, FootProportionsReport,
+};
 pub use passes::frequency_audit::{
     audit_spatial_frequency, FrequencyAuditReport, FrequencyTargetBand,
 };
@@ -81,7 +107,8 @@ pub use passes::hand_proportions::{
     HandProportionsReport,
 };
 pub use passes::lit_shelf::{
-    audit_lit_shadow_shelf, LitShelfConfig, LitShelfHotspot, LitShelfReport,
+    audit_lit_shadow_shelf, audit_lit_shadow_shelf_with_exempt, LitShelfConfig, LitShelfHotspot,
+    LitShelfReport,
 };
 pub use passes::lod_diff::{audit_lod_chain, LodDiffReport, LodLevelReport};
 pub use passes::loop_buckling::{
@@ -101,11 +128,12 @@ pub use passes::macro_audit::{
 };
 pub use passes::mouth_optical_v7::{
     audit_aperture_circularity, audit_commissure_white_spikes, audit_corneal_catchlight,
-    audit_gingival_chromaticity, audit_hairline_alpha_veil, is_mouth_tongue_name,
+    audit_corneal_catchlight_v8, audit_gingival_chromaticity, audit_hairline_alpha_veil,
+    audit_oral_depth_and_tongue, is_mouth_tongue_name, measure_oral_3d_geometry,
     ApertureCircularityConfig, ApertureCircularityReport, CommissureSpikeConfig,
     CommissureSpikeReport, CornealCatchlightConfig, CornealCatchlightReport,
     GingivaChromaticityConfig, GingivaChromaticityReport, HairlineAlphaVeilConfig,
-    HairlineAlphaVeilReport,
+    HairlineAlphaVeilReport, OralDepthTongueConfig, OralDepthTongueReport,
 };
 pub use passes::optical_audit::{
     audit_portrait_frame, audit_projected_portrait, audit_realtime_frame, check_camera_visibility,
@@ -118,17 +146,23 @@ pub use passes::reference_sight::{compare_against_reference, ReferenceCompareRep
 pub use passes::regression_diff::{
     default_human_rules, diff_calipers, MetricRule, RegressionAlert, RegressionReport,
 };
+pub use passes::relief_floor::{
+    audit_relief_floor, is_exempt_crease_loop, ReliefFloorConfig, ReliefFloorReport,
+    EXEMPT_CREASE_LOOPS,
+};
 pub use passes::retopo_diff::{
     diff_retopo_surface, PoleZoneFinding, RegionSurfaceDelta, RetopoDiffReport,
 };
 pub use passes::seam_audit::{audit_character_seams, audit_part_pair, SeamPairReport};
 pub use passes::seam_cone::{
-    audit_seam_cone, render_seam_cone_sheet, SeamConeOptions, SeamConeReport, SeamConeViewReport,
-    SeamExpectation, SEAM_CONE_ANGLES,
+    audit_seam_cone, render_seam_cone_sheet, SeamBasis, SeamConeOptions, SeamConeReport,
+    SeamConeViewReport, SeamExpectation, SEAM_CONE_ANGLES,
 };
 pub use passes::semantic_optical::{
-    audit_live_scene_semantic_optical, audit_semantic_optical, classify_semantic_submesh,
-    SemanticClass, SemanticOpticalReport, SubmeshOpticalStats,
+    apply_pass2_fringe_exclusion, audit_live_scene_semantic_optical, audit_semantic_optical,
+    build_pass2_fringe_exclusion_mask, classify_part, classify_semantic_submesh,
+    is_pass2_translucent_fringe_part, rasterize_loop_exempt_mask, SemanticClass,
+    SemanticOpticalReport, SubmeshOpticalStats,
 };
 pub use passes::snapshot_diff::{
     audit_seed_divergence, compose_visual_delta_strip, diff_metric_tables, flatten_json_numbers,
@@ -142,6 +176,10 @@ pub use passes::spec_check::{
     MAX_SPEC_RULES,
 };
 pub use passes::spec_check_arc::lookup_part_verts;
+pub use passes::specular_craft::{
+    audit_specular_craft, audit_specular_craft_multi, SpecularCraftConfig, SpecularCraftFrame,
+    SpecularCraftReport,
+};
 pub use passes::surface_continuity::{
     audit_surface_continuity, RidgeHotspot, SurfaceContinuityConfig, SurfaceContinuityReport,
 };
@@ -167,10 +205,14 @@ pub use passes::translucent_fringe::{
     FringeHotspot, TranslucentFringeConfig, TranslucentFringeReport,
 };
 pub use passes::zebra_isophote::{
-    audit_zebra_isophote, render_zebra_isophote_sheet, ZebraHotspot, ZebraIsophoteConfig,
-    ZebraIsophoteReport,
+    audit_zebra_isophote, audit_zebra_isophote_with_exempt, render_zebra_isophote_sheet,
+    ZebraHotspot, ZebraIsophoteConfig, ZebraIsophoteReport,
 };
 pub use raster::{Camera, Canvas, Projection, Rgba8, TURNAROUND_VIEWS};
+pub use scorecard::{
+    validate_two_sided, CustomGateSpec, GatePolarity, GateSample, ScorecardProfile,
+    ScorecardResult, SightScorecard,
+};
 pub use turnaround::{
     render_turnaround_bundle, render_turnaround_bundle_with, TurnaroundBundle, TurnaroundOptions,
 };

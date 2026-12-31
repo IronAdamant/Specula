@@ -242,7 +242,8 @@ fn creature_saddle_and_bridle_landmarks_drive_two_point_rein_secondary_solver() 
         .enumerate()
         .map(|(i, m)| {
             let bones: Vec<usize> = m.bones.iter().map(|&b| usize::from(b)).collect();
-            SecondaryChainConfig::rein(bones, targets[i % 2])
+            let hw = specula_anim::secondary::measure_chain_strip_half_width_m(&skel, Some(&model.lods[0]), &bones);
+            SecondaryChainConfig::rein(bones, targets[i % 2]).with_strip_half_width(hw)
         })
         .collect();
     let cols = CapsuleCollider::quadruped_default(&skel);
@@ -340,28 +341,14 @@ fn mounted_rider_cloak_clears_saddle_cantle_and_steed_rump() {
     let mut rider_pose = rider_res.pose.clone().expect("rider posed");
     let rider_world = rider_res.world_transform;
 
-    // Run SecondaryChainSolver with the exact same human_default colliders used by the engine.
+    // Run SecondaryChainSolver with mesh-fitted human_from_mesh colliders and strip_half_width_m.
     let configs: Vec<SecondaryChainConfig> = rider_model
         .extras
         .secondary_chains
         .iter()
-        .map(|m| SecondaryChainConfig {
-            bones: m.bones.iter().map(|&b| usize::from(b)).collect(),
-            youngs_modulus_gpa: m.youngs_modulus_gpa,
-            wetness: m.wetness,
-            friction: m.friction,
-            stiffness: m.stiffness,
-            damping: m.damping,
-            drag: m.drag,
-            gravity: [0.0, -9.81, 0.0],
-            parent_inertia: m.parent_inertia,
-            max_bend_deg: m.max_bend_deg,
-            margin_m: m.margin_m,
-            iterations: usize::from(m.iterations.max(1)),
-            anchor: SecondaryAnchor::RootOnly,
-        })
+        .map(|m| SecondaryChainConfig::from_meta_and_mesh(&rider_skel, m, Some(&rider_model.lods[0])))
         .collect();
-    let cols = CapsuleCollider::human_default(&rider_skel);
+    let cols = CapsuleCollider::human_from_mesh(&rider_skel, &rider_model.lods[0]);
     let mut solver = SecondaryChainSolver::new(&rider_skel, configs, cols).expect("cloak solver");
     let wind = WindField::calm();
     solver.pre_roll(&rider_skel, &mut rider_pose, rider_world, &wind, 24, 1.0 / 60.0);
@@ -435,5 +422,125 @@ fn mounted_rider_cloak_clears_saddle_cantle_and_steed_rump() {
     assert_eq!(
         clipped_verts, 0,
         "mounted cloak had {clipped_verts} vertices slicing through saddle cantle / steed rump (worst_y={worst_y:.3}, seat_y={seat_y:.3})"
+    );
+}
+
+#[test]
+fn mesh_fitted_colliders_drape_skirts_and_loincloths_across_sprint_abduction_and_sitting() {
+    let style = test_style();
+    let archetypes = [
+        ("borin_stocky", "male", 1.72_f32, 0.85_f32, "loincloth", 0.48_f32),
+        ("spearman_athletic", "male", 1.80, -0.10, "robe_skirt", 0.78),
+        ("lyra_petite", "female", 1.54, -0.35, "tunic", 0.72),
+    ];
+
+    let mut borin_thigh_r = 0.0f32;
+    let mut spearman_thigh_r = 0.0f32;
+    let mut lyra_thigh_r = 0.0f32;
+
+    for (label, sex, stature, build_sd, preset, hem) in archetypes {
+        let recipe = format!(
+            r#"{{
+              "recipe": 1, "name": "{label}", "lods": [],
+              "rig": {{ "homo": {{ "sex": "{sex}", "stature": {stature}, "build": {build_sd} }} }},
+              "parts": [
+                {{ "name": "body", "material": "skin", "shape": {{ "op": "homo_body", "sex": "{sex}", "stature": {stature}, "build": {build_sd}, "subdiv": 0 }} }},
+                {{ "name": "garment", "material": "cloth", "shape": {{ "op": "garment", "preset": "{preset}", "host": "body", "hem": {hem}, "chains": true }} }}
+              ]
+            }}"#
+        );
+        let model = build(&recipe, &BuildParams::new(&style)).unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert!(
+            model.extras.secondary_chains.len() >= 4,
+            "{label}/{preset} must emit >= 4 dynamic secondary chains, got {}",
+            model.extras.secondary_chains.len()
+        );
+        let skel = Skeleton::from_rig(model.rig.as_ref().unwrap()).expect("valid skeleton");
+        let mesh = &model.lods[0];
+        let cols = CapsuleCollider::human_from_mesh(&skel, mesh);
+        let th_l = skel.find("thigh_l").unwrap();
+        let th_r = skel.find("thigh_r").unwrap();
+        let sh_l = skel.find("shin_l").unwrap();
+        let sh_r = skel.find("shin_r").unwrap();
+        let th_rads: Vec<f32> = cols.iter().filter(|c| c.bone == Some(th_l)).map(|c| c.radius).collect();
+        let mean_th_r = th_rads.iter().sum::<f32>() / th_rads.len().max(1) as f32;
+        match label {
+            "borin_stocky" => borin_thigh_r = mean_th_r,
+            "spearman_athletic" => spearman_thigh_r = mean_th_r,
+            "lyra_petite" => lyra_thigh_r = mean_th_r,
+            _ => {}
+        }
+
+        let configs: Vec<SecondaryChainConfig> = model
+            .extras
+            .secondary_chains
+            .iter()
+            .map(|m| SecondaryChainConfig::from_meta_and_mesh(&skel, m, Some(mesh)))
+            .collect();
+        for cfg in &configs {
+            assert!(
+                (0.02..=0.12).contains(&cfg.strip_half_width_m),
+                "{label} strip_half_width_m {:.4} out of measured panel range",
+                cfg.strip_half_width_m
+            );
+        }
+        let mut solver = SecondaryChainSolver::new(&skel, configs.clone(), cols).expect("solver");
+        let wind = WindField::steady([0.8, 0.0, -1.6], 0.3, 17);
+
+        // 1. High-knee sprint stride (-55 deg forward flexion, +38 deg rear extension).
+        let mut sprint = skel.rest_pose();
+        sprint.local[th_l].r = qaxis([1.0, 0.0, 0.0], -55.0);
+        sprint.local[sh_l].r = qaxis([1.0, 0.0, 0.0], 50.0);
+        sprint.local[th_r].r = qaxis([1.0, 0.0, 0.0], 38.0);
+        solver.pre_roll(&skel, &mut sprint, Affine::IDENTITY, &wind, 28, 1.0 / 60.0);
+        assert!(
+            solver.max_penetration_m() <= 1e-4,
+            "{label} sprint penetration {:.6} m > 0",
+            solver.max_penetration_m()
+        );
+
+        // 2. Wide horse-stance lateral abduction (+42 deg / -42 deg).
+        let mut abduct = skel.rest_pose();
+        abduct.local[th_l].r = qaxis([0.0, 0.0, 1.0], 42.0);
+        abduct.local[th_r].r = qaxis([0.0, 0.0, 1.0], -42.0);
+        solver.pre_roll(&skel, &mut abduct, Affine::IDENTITY, &wind, 28, 1.0 / 60.0);
+        assert!(
+            solver.max_penetration_m() <= 1e-4,
+            "{label} lateral abduction penetration {:.6} m > 0",
+            solver.max_penetration_m()
+        );
+
+        // 3. Seated 90-degree pose: front chains must drape ON TOP of horizontal thighs!
+        let mut seated = skel.rest_pose();
+        seated.local[th_l].r = qaxis([1.0, 0.0, 0.0], -88.0);
+        seated.local[th_r].r = qaxis([1.0, 0.0, 0.0], -88.0);
+        seated.local[sh_l].r = qaxis([1.0, 0.0, 0.0], 88.0);
+        seated.local[sh_r].r = qaxis([1.0, 0.0, 0.0], 88.0);
+        solver.pre_roll(&skel, &mut seated, Affine::IDENTITY, &WindField::calm(), 32, 1.0 / 60.0);
+        assert!(
+            solver.max_penetration_m() <= 1e-4,
+            "{label} seated penetration {:.6} m > 0",
+            solver.max_penetration_m()
+        );
+        let thigh_y = skel.heads[th_l][1];
+        for (ci, cm) in model.extras.secondary_chains.iter().enumerate() {
+            if cm.name.contains("front") {
+                let pts = solver.particles_world(ci).unwrap();
+                assert!(
+                    pts[2][1] >= thigh_y - 0.015,
+                    "{label} front chain '{}' mid-particle punched below seated thigh (y={:.4} vs thigh_y={thigh_y:.4})",
+                    cm.name,
+                    pts[2][1]
+                );
+            }
+        }
+        println!("  [vestis_bend] {label}/{preset}: chains={} mean_thigh_r={mean_th_r:.4}m hw={:.4}m pen(sprint/abd/sit)<=1e-4m", solver.chain_count(), configs[0].strip_half_width_m);
+    }
+    // Spearman (`1.80 m, build -0.10`), and petite Lyra (`1.54 m, build -0.35`) must receive slimmer!
+    assert!(
+        borin_thigh_r > spearman_thigh_r + 0.0025
+            && borin_thigh_r / 1.72 > spearman_thigh_r / 1.80 + 0.0035
+            && spearman_thigh_r > lyra_thigh_r + 0.005,
+        "mesh-fitted thigh radii must track actual body girth (Borin={borin_thigh_r:.4}, Spearman={spearman_thigh_r:.4}, Lyra={lyra_thigh_r:.4})"
     );
 }

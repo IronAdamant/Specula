@@ -50,7 +50,7 @@ pub(crate) struct SightTemporalJob {
 
 impl SightTemporalJob {
     pub(crate) fn spawn(e: &mut Engine, spec: TemporalSpec, session: &SessionInfo, call: u64, reply: Reply, deadline: Instant) {
-        let (base_camera, cam_src, _) = match e.frame_camera(&spec.frame, session) {
+        let (base_camera, cam_src, _) = match e.resolve_sight_camera(&spec.frame, spec.camera_focus.as_ref(), session) {
             Ok(v) => v, Err(out) => { let _ = reply.send(out); return; }
         };
         let base_time_s = spec.frame.time_s.map_or_else(|| e.time_s(), f64::from);

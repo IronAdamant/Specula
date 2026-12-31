@@ -871,7 +871,7 @@ const NORMS_BASE_WIDTH: (f64, f64) = (147.14, 138.48);
 const NORMS_DEPTH_N: (f64, f64) = (125.87, 118.22);
 const NORMS_DEPTH_SN: (f64, f64) = (131.68, 123.16);
 const NORMS_DEPTH_GN: (f64, f64) = (150.80, 138.66);
-/// B9 section 3: the eye's axial length (adults 40 to 80).
+/// B9 section 3: eyeball axial length (mm: male 24.02 -> 12.01 mm, female 23.44 -> 11.72 mm).
 const B9_AXIAL: (f64, f64) = (24.02, 23.44);
 
 // A filed source's id: the file's stem in `docs/research/library/`, then its table or section

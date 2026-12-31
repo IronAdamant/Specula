@@ -209,3 +209,98 @@ fn lit_shelf_is_deterministic_and_masks_draw_id_boundaries() {
     assert_eq!(r1, r2);
     assert!(r1.passed && r1.shelf_px == 0, "draw_id boundary must never trigger false shelf: {:?}", r1.failures);
 }
+
+#[test]
+fn intentional_crease_exempt_mask_exempts_anatomical_sulcus_while_catching_unexempt_shelf() {
+    let (w, h) = (160u32, 220u32);
+    let sun = math3::normalize([0.08, 0.96, 0.26]);
+    // Anatomical sulcus at y = 140 (sharp normal step across y = 137..=143).
+    let (mut pbr, mut geo, depth, dids, inv) = make_overhead_scene(w, h, sun, |x, y| {
+        if x < 10 || x >= w - 10 || y < 10 || y >= h - 10 { return None; }
+        let s = 0.5 + 0.5 * ((y as f32 - 140.0) / 3.0).clamp(-1.0, 1.0);
+        let n = math3::normalize([0.0, 0.72 * (1.0 - s) + 0.05 * s, 0.69 * (1.0 - s) + 0.998 * s]);
+        Some((n, 0.14 + 0.78 * math3::dot(n, sun).max(0.0), 1))
+    });
+    let cfg = LitShelfConfig { sun_dir: sun, ..Default::default() };
+    assert!(!audit_lit_shadow_shelf(w, h, &pbr, &geo, &depth, &dids, &inv, &cfg).passed, "unexempt shelf must fail");
+
+    // Exempt the intentional sulcus band (e.g. body.pec_sulcus at y = 136..=144): PASSES!
+    let mut exempt = vec![false; (w * h) as usize];
+    for y in 136..=144 { for x in 0..w { exempt[(y * w + x) as usize] = true; } }
+    let ok = audit_lit_shadow_shelf_with_exempt(w, h, &pbr, &geo, &depth, &dids, &inv, Some(&exempt), &cfg);
+    assert!(ok.passed && ok.exempt_crease_px > 500 && ok.evaluated_px > 5000, "exempt sulcus must pass: {ok:?}");
+
+    // Add a SECOND unexempt shelf at y = 60 (well outside exempt sulcus) -> MUST FAIL!
+    for y in 10..136 { for x in 10..(w - 10) {
+        let s = 0.5 + 0.5 * ((y as f32 - 60.0) / 3.0).clamp(-1.0, 1.0);
+        let n = math3::normalize([0.0, 0.72 * (1.0 - s) + 0.05 * s, 0.69 * (1.0 - s) + 0.998 * s]);
+        let l = 0.14 + 0.78 * math3::dot(n, sun).max(0.0);
+        let i = (y * w + x) as usize;
+        geo[i * 4..i * 4 + 4].copy_from_slice(&encode_normal(n));
+        pbr[i * 4..i * 4 + 4].copy_from_slice(&gray_rgba(l));
+    } }
+    let bad = audit_lit_shadow_shelf_with_exempt(w, h, &pbr, &geo, &depth, &dids, &inv, Some(&exempt), &cfg);
+    assert!(!bad.passed && bad.max_geo_shelf_contrast > cfg.max_geo_shelf_contrast_limit,
+        "unexempt shelf must fail: {bad:?}");
+}
+
+#[test]
+fn narrow_60px_patch_next_to_exempt_crease_detects_areal_shelf_instead_of_dropping() {
+    let (w, h) = (160u32, 160u32);
+    let sun = math3::normalize([0.0, 0.96, 0.28]);
+    // 60x60 px patch (x in 50..110, y in 50..110, < 71 px unbroken sigma=20 span!) bounded below by
+    // an exempt crease band (y in 110..=118) with an areal geometric shadow shelf across y = 80.
+    let (pbr, geo, depth, dids, inv) = make_overhead_scene(w, h, sun, |x, y| {
+        if !(50..110).contains(&x) || !(50..130).contains(&y) { return None; }
+        let s = 0.5 + 0.5 * ((y as f32 - 80.0) / 4.0).clamp(-1.0, 1.0);
+        let n = math3::normalize([0.0, 0.74 * (1.0 - s) + 0.04 * s, 0.67 * (1.0 - s) + 0.999 * s]);
+        Some((n, 0.14 + 0.78 * math3::dot(n, sun).max(0.0), 1))
+    });
+    let mut exempt = vec![false; (w * h) as usize];
+    for y in 110..130 { for x in 50..110 { exempt[(y * w + x) as usize] = true; } }
+    let cfg = LitShelfConfig { sun_dir: sun, ..Default::default() };
+    let rep = audit_lit_shadow_shelf_with_exempt(w, h, &pbr, &geo, &depth, &dids, &inv, Some(&exempt), &cfg);
+    assert!(!rep.passed, "60 px shelf patch next to exempt crease must be detected, not dropped: {rep:?}");
+    assert!(rep.shelf_px > 100 && rep.shelf_area_pct > cfg.max_shelf_area_pct, "area={}", rep.shelf_area_pct);
+    assert!(rep.max_geo_shelf_contrast > cfg.max_geo_shelf_contrast_limit, "contrast={}", rep.max_geo_shelf_contrast);
+    assert!(rep.per_scale_max_contrast[2] > 0.0, "sigma=20 probe must fire via >=0.65 masked support: {:?}", rep.per_scale_max_contrast);
+
+    // Smooth curved 60x60 px control patch next to the same exempt crease must PASS with zero false shelves.
+    let (pbr_ok, geo_ok, depth_ok, dids_ok, inv_ok) = make_overhead_scene(w, h, sun, |x, y| {
+        if !(50..110).contains(&x) || !(50..130).contains(&y) { return None; }
+        let nx = (x as f32 - 80.0) / 85.0;
+        let ny = (80.0 - y as f32) / 85.0;
+        let n = math3::normalize([nx, ny, (1.0 - nx * nx - ny * ny).max(0.2).sqrt()]);
+        Some((n, 0.14 + 0.78 * math3::dot(n, sun).max(0.0), 1))
+    });
+    let rep_ok = audit_lit_shadow_shelf_with_exempt(w, h, &pbr_ok, &geo_ok, &depth_ok, &dids_ok, &inv_ok, Some(&exempt), &cfg);
+    assert!(rep_ok.passed && rep_ok.shelf_px == 0, "smooth 60 px patch must pass cleanly: {rep_ok:?}");
+}
+
+#[test]
+fn smooth_grazing_78deg_form_terminator_passes_while_grazing_shelf_fails() {
+    let (w, h) = (180u32, 180u32);
+    let sun = math3::normalize([-0.9491, 0.256, 0.1835]);
+    // Smooth C^inf cosine dome crossing N.L = 0 into Lambert form shadow (ndl clamped at 0 in PBR): must PASS!
+    let (pbr_s, geo_s, dep_s, did_s, inv_s) = make_overhead_scene(w, h, sun, |x, y| {
+        if x < 12 || x >= w - 12 || y < 12 || y >= h - 12 { return None; }
+        let nx = ((x as f32 - 90.0) / 88.0).clamp(-0.82, 0.82);
+        let n = math3::normalize([nx, 0.05, (1.0 - nx * nx).sqrt()]);
+        let ndl = math3::dot(n, sun).max(0.0);
+        Some((n, 0.07 + 0.78 * dmath::pow(ndl, 0.65), 1))
+    });
+    let cfg = LitShelfConfig { sun_dir: sun, ..Default::default() };
+    let ok = audit_lit_shadow_shelf(w, h, &pbr_s, &geo_s, &dep_s, &did_s, &inv_s, &cfg);
+    assert!(ok.passed && ok.shelf_px == 0, "smooth 78-deg grazing terminator must never false-trigger: {ok:?}");
+
+    // True 6-px geometric normal shelf crossing N.L = 0 into a flat shadowed shelf: MUST STILL FAIL!
+    let (pbr_b, geo_b, dep_b, did_b, inv_b) = make_overhead_scene(w, h, sun, |x, y| {
+        if x < 12 || x >= w - 12 || y < 12 || y >= h - 12 { return None; }
+        let s = 0.5 + 0.5 * ((x as f32 - 90.0) / 3.0).clamp(-1.0, 1.0);
+        let n = math3::normalize([-0.42 * (1.0 - s) + 0.35 * s, 0.05, 0.90 * (1.0 - s) + 0.93 * s]);
+        let ndl = math3::dot(n, sun).max(0.0);
+        Some((n, 0.07 + 0.78 * dmath::pow(ndl, 0.65), 1))
+    });
+    let bad = audit_lit_shadow_shelf(w, h, &pbr_b, &geo_b, &dep_b, &did_b, &inv_b, &cfg);
+    assert!(!bad.passed && bad.max_geo_shelf_contrast > cfg.max_geo_shelf_contrast_limit, "grazing geometric shelf must fail: {bad:?}");
+}

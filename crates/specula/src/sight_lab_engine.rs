@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use specula_anim::math::Affine;
 use specula_core::math::Mat4;
-use specula_core::{base64, Json};
+use specula_core::Json;
 use specula_gpu::{FormView, FrameDesc};
-use specula_protocol::{Content, SessionInfo, ToolOutput};
+use specula_protocol::{SessionInfo, ToolOutput};
 
 use crate::authority::path_in_world_scopes;
 use crate::capture::flight::{IdsDepthTile, StepFlight};
@@ -23,6 +23,7 @@ use crate::sight::{self, Camera, Projection};
 use crate::sight_aov::{audit_aov_bundle, compose_aov_strip, AovBundleInput};
 use crate::sight_ascii::{render_scalar_max_pool, CLARIFY_GRID};
 use crate::sight_clarify::{analyze_clarify, ClarifyInputs};
+use crate::sight_compact::{shape_sight_output, ResolvedSightOutput};
 use crate::sight_lab_job::SightLabJob;
 use crate::sight_lab_tools::{MeasureMode, MeasureTargetB, SightLabCall};
 use crate::sight_measure::extract_posed_positions_and_normals;
@@ -68,12 +69,34 @@ impl Engine {
                     }
                     MeasureMode::MeshFairness(mf) => self.check_entity_key_scope(scopes, &mf.target_a, "sight_measure"),
                     MeasureMode::HandProportions(hp) => self.check_entity_key_scope(scopes, &hp.target_a, "sight_measure"),
+                    MeasureMode::ModelFit(mf) => self.check_entity_key_scope(scopes, &mf.target_a, "sight_measure"),
                     _ => Ok(()),
                 }),
                 SightLabCall::Temporal(s) => match &s.target {
                     Some(k) => self.check_entity_key_scope(scopes, k, "sight_temporal"),
                     None => Ok(()),
+                }.and_then(|()| match s.camera_focus.as_ref().and_then(|c| c.entity.as_ref()) {
+                    Some(k) => self.check_entity_key_scope(scopes, k, "sight_temporal"),
+                    None => Ok(()),
+                }),
+                SightLabCall::Aov(s) => match s.camera_focus.as_ref().and_then(|c| c.entity.as_ref()) {
+                    Some(k) => self.check_entity_key_scope(scopes, k, "sight_aov"),
+                    None => Ok(()),
                 },
+                SightLabCall::Probe(s) => match s.camera_focus.as_ref().and_then(|c| c.entity.as_ref()) {
+                    Some(k) => self.check_entity_key_scope(scopes, k, "sight_probe"),
+                    None => Ok(()),
+                },
+                SightLabCall::Clarify(s) => match s.camera_focus.as_ref().and_then(|c| c.entity.as_ref()) {
+                    Some(k) => self.check_entity_key_scope(scopes, k, "sight_clarify"),
+                    None => Ok(()),
+                },
+                SightLabCall::Stream(crate::sight_lab_tools::StreamCall::Open { camera_focus, .. }, _) => {
+                    match camera_focus.as_ref().and_then(|c| c.entity.as_ref()) {
+                        Some(k) => self.check_entity_key_scope(scopes, k, "sight_stream"),
+                        None => Ok(()),
+                    }
+                }
                 _ => Ok(()),
             };
             if let Err(e) = check { let _ = reply.send(world_error(&e)); return; }
@@ -94,7 +117,7 @@ impl Engine {
             SightLabCall::SeamCone(s) => self.handle_sight_seam_cone(s, &session, Answer { reply, call }),
             SightLabCall::Contour(s) => self.handle_sight_contour(s, &session, Answer { reply, call }),
             SightLabCall::LodDiff(s) => self.handle_sight_lod_diff(s, &session, Answer { reply, call }),
-            SightLabCall::Stream(s) => self.handle_sight_stream(s, &session, Answer { reply, call }, deadline),
+            SightLabCall::Stream(s, out) => self.handle_sight_stream(s, out, &session, Answer { reply, call }, deadline),
             SightLabCall::Temporal(s) => crate::sight_temporal_job::SightTemporalJob::spawn(self, s, &session, call, reply, deadline),
         }
     }
@@ -232,7 +255,8 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finish_sight_aov(
         &mut self, session: &SessionInfo, to: Answer, camera: Camera, cam_src: Json, w: u32, h: u32,
-        channels: Vec<String>, preset: Option<String>, rendered: Vec<(String, Vec<u8>)>, mut gpu_warnings: Vec<Json>,
+        channels: Vec<String>, preset: Option<String>, rendered: Vec<(String, Vec<u8>)>,
+        mut gpu_warnings: Vec<Json>, resolved: ResolvedSightOutput,
     ) {
         let total_bytes: u64 = rendered.iter().map(|(_, b)| b.len() as u64).sum();
         let png_path = self.next_capture_path();
@@ -255,11 +279,11 @@ impl Engine {
                     ("channels", Json::arr(channels.iter().map(|c| Json::from(c.as_str())))),
                     ("tile_size", Json::arr([Json::from(w), Json::from(h)])),
                     ("camera", camera.to_json()), ("camera_source", cam_src), ("audit", report.to_json()),
-                    ("image", Json::obj([("path", saved.map_or(Json::Null, |p| Json::from(p.display().to_string())))])),
+                    ("image", Json::obj([("path", saved.as_ref().map_or(Json::Null, |p| Json::from(p.display().to_string())))])),
                 ]);
                 gpu_warnings.extend(warnings);
                 if !gpu_warnings.is_empty() { out.set("warnings", Json::Arr(gpu_warnings)); }
-                ToolOutput { content: vec![Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(&png_bytes) }, Content::Text(out.to_string())], is_error: false }
+                shape_sight_output("sight_aov", out, Some(png_bytes), saved.as_deref(), resolved)
             },
         );
     }

@@ -1,13 +1,18 @@
-//! Superhuman Sight v3 Sensor V3-6: Clothed Sprint Stride & Loincloth Drape (`craft_v3_sprint_drape`).
+//! Superhuman Sight v3 Sensor V3-6: Clothed Sprint Stride & Loincloth Drape (`craft_v3_sprint_drape`),
+//! evaluated in [`AnatomicalFrame::from_whole_body`] for SE(3) and `stature` scale invariance.
 //!
 //! Evaluates clothed `vestis` loincloth + `human_run` stride + `secondary` physics stepping:
-//! dynamic `sprint_thigh_pen_mm <= 0.5 mm`, `high_freq_energy_ratio <= 0.25` AND anti-gaming
-//! `primary_drape_amp_mm in [4.0, 12.0] mm`, plus off-hand guard curl & torso clearance.
+//! dynamic `sprint_thigh_pen_mm <= 0.5 * s_body mm`, `high_freq_energy_ratio <= 0.25` AND anti-gaming
+//! `primary_drape_amp_mm / s_body in [4.0, 12.0] mm`, plus off-hand guard curl & torso clearance.
+
+use std::collections::BTreeMap;
 
 use specula_asset_ir::{AssetIR, SkinWeightsIR};
 use specula_core::{dmath, Json};
 use specula_model::math3;
 
+use crate::anatomical_frame::{synced_joint_map, AnatomicalFrame};
+use crate::diagnostic::{sort_hotspots, MeasureSpace, ResponseMode, SightHotspot};
 use crate::passes::craft_v3_common::{
     compute_vertex_normals, round_n, tri_semantic_classes, SpatialSkinGrid,
 };
@@ -23,6 +28,7 @@ pub struct SprintDrapeFrame<'a> {
 /// corrugation ratio vs primary drape amplitude, and off-hand guard curl & torso clearance.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SprintDrapeV3Report {
+    pub space: MeasureSpace,
     pub has_cloth: bool,
     pub frame_count: usize,
     pub rest_thigh_pen_mm: f32,
@@ -33,6 +39,7 @@ pub struct SprintDrapeV3Report {
     pub off_hand_side: String,
     pub off_hand_curl_deg: f32,
     pub off_hand_torso_clear_mm: f32,
+    pub hotspots: Vec<SightHotspot>,
     pub passed_cloth_pen_gate: bool,
     pub passed_drape_gate: bool,
     pub passed_off_hand_gate: bool,
@@ -42,6 +49,7 @@ pub struct SprintDrapeV3Report {
 impl SprintDrapeV3Report {
     pub fn to_json(&self) -> Json {
         Json::obj([
+            ("space", Json::from(self.space.as_str())),
             ("has_cloth", Json::from(self.has_cloth)),
             ("frame_count", Json::from(self.frame_count)),
             ("rest_thigh_pen_mm", Json::from(round_n(self.rest_thigh_pen_mm, 100.0))),
@@ -52,6 +60,7 @@ impl SprintDrapeV3Report {
             ("off_hand_side", Json::from(self.off_hand_side.as_str())),
             ("off_hand_curl_deg", Json::from(round_n(self.off_hand_curl_deg, 100.0))),
             ("off_hand_torso_clear_mm", Json::from(round_n(self.off_hand_torso_clear_mm, 100.0))),
+            ("hotspots", Json::arr(self.hotspots.iter().map(SightHotspot::to_json))),
             ("passed_cloth_pen_gate", Json::from(self.passed_cloth_pen_gate)),
             ("passed_drape_gate", Json::from(self.passed_drape_gate)),
             ("passed_off_hand_gate", Json::from(self.passed_off_hand_gate)),
@@ -63,22 +72,22 @@ impl SprintDrapeV3Report {
 /// Runs V3-6 Clothed Sprint Stride & Loincloth Drape audit across `frames` (`t = 0.0..=1.0`).
 pub fn audit_sprint_drape_v3(
     asset: &AssetIR,
-    rest_pos: &[[f32; 3]],
+    world_rest_pos: &[[f32; 3]],
     frames: &[SprintDrapeFrame<'_>],
     off_hand_side: &str,
 ) -> SprintDrapeV3Report {
     let s = if off_hand_side.eq_ignore_ascii_case("r") || off_hand_side.eq_ignore_ascii_case("right") { "r" } else { "l" };
     let tris = asset.geometry.indices.as_chunks::<3>().0;
-    if rest_pos.is_empty() || tris.is_empty() {
+    if world_rest_pos.is_empty() || tris.is_empty() {
         return SprintDrapeV3Report { off_hand_side: s.into(), ..SprintDrapeV3Report::default() };
     }
     let tri_cls = tri_semantic_classes(asset, tris.len());
-    let (mut is_cloth_v, mut cloth_verts) = (vec![false; rest_pos.len()], Vec::new());
+    let (mut is_cloth_v, mut cloth_verts) = (vec![false; world_rest_pos.len()], Vec::new());
     for (ti, &t) in tris.iter().enumerate() {
         if tri_cls[ti].0 != SemanticClass::Cloth { continue; }
         for &vi in &t {
             let v = vi as usize;
-            if v < rest_pos.len() && !is_cloth_v[v] { is_cloth_v[v] = true; cloth_verts.push(v); }
+            if v < world_rest_pos.len() && !is_cloth_v[v] { is_cloth_v[v] = true; cloth_verts.push(v); }
         }
     }
     if cloth_verts.is_empty() {
@@ -89,33 +98,80 @@ pub fn audit_sprint_drape_v3(
         };
     }
 
-    let rest_thigh_pen_mm = measure_cloth_thigh_pen_mm(rest_pos, tris, &tri_cls, &cloth_verts);
-    let (mut sprint_thigh_pen_mm, mut worst_stride_phase) = (0.0f32, 0.0f32);
-    let (mut curl_sum, mut curl_n, mut min_torso_clear) = (0.0f32, 0usize, f32::INFINITY);
+    let frame = AnatomicalFrame::from_whole_body(asset, world_rest_pos);
+    let s_b = frame.scale.body_scale().max(1e-4);
+    let inv_s = 1.0 / s_b;
+    let map_buf = |buf: &[[f32; 3]]| -> Vec<[f32; 3]> {
+        buf.iter().map(|&p| math3::scale(frame.to_local(p), inv_s)).collect()
+    };
+    let rest_pos = map_buf(world_rest_pos);
+    let rest_jts: BTreeMap<String, [f32; 3]> = synced_joint_map(asset, world_rest_pos)
+        .into_iter()
+        .map(|(k, v)| (k, math3::scale(frame.to_local(v), inv_s)))
+        .collect();
+
+    let (rest_pen_canon, rest_pen_v) = measure_cloth_thigh_pen_mm(&rest_pos, tris, &tri_cls, &cloth_verts);
+    let (mut sprint_pen_canon, mut worst_stride_phase) = (0.0f32, 0.0f32);
+    let mut sprint_pen_hit: Option<(usize, [f32; 3])> = None;
+    let (mut curl_sum, mut curl_n, mut min_torso_clear_canon) = (0.0f32, 0usize, f32::INFINITY);
 
     for f in frames {
         if f.posed_pos.len() < rest_pos.len() { continue; }
-        let pen = measure_cloth_thigh_pen_mm(f.posed_pos, tris, &tri_cls, &cloth_verts);
-        if pen > sprint_thigh_pen_mm {
-            sprint_thigh_pen_mm = pen;
+        let posed_c = map_buf(f.posed_pos);
+        let (pen, hit_v) = measure_cloth_thigh_pen_mm(&posed_c, tris, &tri_cls, &cloth_verts);
+        if pen > sprint_pen_canon {
+            sprint_pen_canon = pen;
             worst_stride_phase = f.stride_phase;
+            sprint_pen_hit = hit_v.map(|v| (v, f.posed_pos[v]));
         }
-        if let Some(c) = estimate_off_hand_curl_deg(asset, rest_pos, f.posed_pos, s) {
+        if let Some(c) = estimate_off_hand_curl_deg(asset, &rest_pos, &posed_c, &rest_jts, s) {
             curl_sum += c; curl_n += 1;
         }
-        if let Some(clr) = estimate_off_hand_torso_clear_mm(asset, f.posed_pos, tris, &tri_cls, s) {
-            min_torso_clear = min_torso_clear.min(clr);
+        if let Some(clr) = estimate_off_hand_torso_clear_mm(asset, &posed_c, tris, &tri_cls, s) {
+            min_torso_clear_canon = min_torso_clear_canon.min(clr);
         }
     }
     let off_hand_curl_deg = if curl_n > 0 { curl_sum / curl_n as f32 } else { 0.0 };
-    let off_hand_torso_clear_mm = if min_torso_clear.is_finite() { min_torso_clear } else { 0.0 };
-    let (high_freq_energy_ratio, primary_drape_amp_mm) = measure_loincloth_drape_spectrum(rest_pos, tris, &cloth_verts);
+    let clear_canon = if min_torso_clear_canon.is_finite() { min_torso_clear_canon } else { 0.0 };
+    let (high_freq_energy_ratio, amp_canon_mm) = measure_loincloth_drape_spectrum(&rest_pos, tris, &cloth_verts);
 
-    let passed_cloth_pen_gate = sprint_thigh_pen_mm <= 0.5 && rest_thigh_pen_mm <= 1.5;
-    let passed_drape_gate = high_freq_energy_ratio <= 0.25 && (4.0..=12.0).contains(&primary_drape_amp_mm);
-    let passed_off_hand_gate = (20.0..=95.0).contains(&off_hand_curl_deg) && off_hand_torso_clear_mm >= 10.0;
+    let rest_thigh_pen_mm = rest_pen_canon * s_b;
+    let sprint_thigh_pen_mm = sprint_pen_canon * s_b;
+    let primary_drape_amp_mm = amp_canon_mm * s_b;
+    let off_hand_torso_clear_mm = clear_canon * s_b;
+
+    let passed_cloth_pen_gate = sprint_pen_canon <= 0.5 && rest_pen_canon <= 1.5;
+    let passed_drape_gate = high_freq_energy_ratio <= 0.25 && (4.0..=12.0).contains(&amp_canon_mm);
+    let passed_off_hand_gate = (20.0..=95.0).contains(&off_hand_curl_deg) && clear_canon >= 10.0;
+
+    let cloth_ctr = world_rest_pos[cloth_verts[0]];
+    let mut hotspots = Vec::new();
+    if sprint_pen_canon > 0.5 {
+        let (hp, hv) = sprint_pen_hit.map_or((cloth_ctr, Vec::new()), |(v, p)| (p, vec![v as u32]));
+        hotspots.push(
+            SightHotspot::new("sprint_thigh_pen", (sprint_pen_canon - 0.5) * s_b, "mm", hp, "cloth")
+                .with_view(format!("phase_{:.2}", worst_stride_phase))
+                .with_verts(hv),
+        );
+    }
+    if rest_pen_canon > 1.5 {
+        let (hp, hv) = rest_pen_v.map_or((cloth_ctr, Vec::new()), |v| (world_rest_pos[v], vec![v as u32]));
+        hotspots.push(SightHotspot::new("rest_thigh_pen", (rest_pen_canon - 1.5) * s_b, "mm", hp, "cloth").with_verts(hv));
+    }
+    if high_freq_energy_ratio > 0.25 {
+        hotspots.push(SightHotspot::new("drape_hf_corrugation", high_freq_energy_ratio - 0.25, "ratio", cloth_ctr, "cloth"));
+    }
+    if !(4.0..=12.0).contains(&amp_canon_mm) {
+        let d = if amp_canon_mm > 12.0 { amp_canon_mm - 12.0 } else { amp_canon_mm - 4.0 };
+        hotspots.push(SightHotspot::new("drape_amp", d * s_b, "mm", cloth_ctr, "cloth"));
+    }
+    if clear_canon < 10.0 {
+        hotspots.push(SightHotspot::new("off_hand_clear", (clear_canon - 10.0) * s_b, "mm", cloth_ctr, format!("hand_{s}")));
+    }
+    sort_hotspots(&mut hotspots, ResponseMode::Full.hotspot_cap());
 
     SprintDrapeV3Report {
+        space: MeasureSpace::Posed,
         has_cloth: true,
         frame_count: frames.len(),
         rest_thigh_pen_mm,
@@ -126,6 +182,7 @@ pub fn audit_sprint_drape_v3(
         off_hand_side: s.into(),
         off_hand_curl_deg,
         off_hand_torso_clear_mm,
+        hotspots,
         passed_cloth_pen_gate,
         passed_drape_gate,
         passed_off_hand_gate,
@@ -138,7 +195,7 @@ fn measure_cloth_thigh_pen_mm(
     tris: &[[u32; 3]],
     tri_cls: &[(SemanticClass, usize)],
     cloth_verts: &[usize],
-) -> f32 {
+) -> (f32, Option<usize>) {
     let (mut c_ymin, mut c_ymax) = (f32::INFINITY, f32::NEG_INFINITY);
     for &v in cloth_verts { c_ymin = c_ymin.min(pos[v][1]); c_ymax = c_ymax.max(pos[v][1]); }
     let nrms = compute_vertex_normals(pos, tris);
@@ -151,17 +208,17 @@ fn measure_cloth_thigh_pen_mm(
         }
     }
     let skin_pts: Vec<([f32; 3], [f32; 3])> = (0..pos.len()).filter(|&i| is_skin[i]).map(|i| (pos[i], nrms[i])).collect();
-    if skin_pts.is_empty() { return 0.0; }
+    if skin_pts.is_empty() { return (0.0, None); }
     let grid = SpatialSkinGrid::build(skin_pts, 0.018);
 
-    let mut max_pen = 0.0f32;
+    let (mut max_pen, mut worst_v) = (0.0f32, None);
     for &v in cloth_verts {
         let Some((bp, bn, dist)) = grid.nearest(pos[v]) else { continue };
         if dist > 0.045 || math3::dot(nrms[v], bn) <= 0.20 { continue; }
         let sc = math3::dot(math3::sub(pos[v], bp), bn) * 1000.0;
-        if sc < 0.0 { max_pen = max_pen.max(-sc); }
+        if sc < 0.0 && -sc > max_pen { max_pen = -sc; worst_v = Some(v); }
     }
-    max_pen
+    (max_pen, worst_v)
 }
 
 /// Evaluates DFT spectral energy split between natural primary drape (`k = 1..=3`, `<= 3*pi`)
@@ -254,12 +311,17 @@ fn measure_loincloth_drape_spectrum(pos: &[[f32; 3]], tris: &[[u32; 3]], cloth_v
     analyze_drape_profile_mm(&prof)
 }
 
-fn estimate_off_hand_curl_deg(asset: &AssetIR, rest_pos: &[[f32; 3]], posed_pos: &[[f32; 3]], side: &str) -> Option<f32> {
+fn estimate_off_hand_curl_deg(
+    asset: &AssetIR,
+    rest_pos: &[[f32; 3]],
+    posed_pos: &[[f32; 3]],
+    rest_jts: &BTreeMap<String, [f32; 3]>,
+    side: &str,
+) -> Option<f32> {
     let (skel, skin) = (asset.skeleton.as_ref()?, asset.geometry.skin.as_ref()?);
-    let worlds = skel.world_transforms();
     let bone_pos_posed = |bname: &str| -> Option<[f32; 3]> {
         let bi = skel.find(bname)? as u16;
-        let rest_j = worlds[bi as usize].t;
+        let rest_j = *rest_jts.get(bname)?;
         let (mut disp, mut wtot) = ([0.0f64; 3], 0.0f64);
         let check = |vi: usize, js: &[u16], ws: &[f32], disp: &mut [f64; 3], wtot: &mut f64| {
             for k in 0..js.len() {
@@ -341,9 +403,6 @@ fn estimate_off_hand_torso_clear_mm(
 mod tests {
     use super::*;
 
-    /// Mandatory V3-6 negative-control test:
-    /// Rejects BOTH a flat unpleated board (`primary_drape_amp_mm == 0 < 4.0 mm`) AND a corrugated
-    /// washboard (`high_freq_energy_ratio > 0.25`), while passing soft low-frequency draped linen.
     #[test]
     fn v3_6_negative_control_rejects_flat_board_and_corrugated_washboard() {
         let n = 32usize;

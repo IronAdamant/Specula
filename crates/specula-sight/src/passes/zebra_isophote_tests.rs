@@ -59,7 +59,7 @@ fn smooth_sphere_passes_perspective_and_ortho_with_zero_false_failures() {
     let cfg_p = ZebraIsophoteConfig { eye, target: [0.0; 3], projection: proj_p, ..Default::default() };
     let rep_p = audit_zebra_isophote(w, h, &n_p, &d_p, Some(&id_p), &inv_p, &cfg_p);
     assert!(rep_p.evaluated_px > 2000 && rep_p.passed, "persp sphere must pass: {:?}", rep_p.failures);
-    assert_eq!(rep_p.prefilter_sigma, 1.5);
+    assert!((rep_p.prefilter_sigma - 1.55).abs() < 1e-5, "sigma={}", rep_p.prefilter_sigma);
     assert_eq!(rep_p.prefilter_radius, 3);
     assert!(rep_p.max_kink_deg < 0.01 && rep_p.kink_area_pct == 0.0, "max_kink={}", rep_p.max_kink_deg);
 
@@ -134,7 +134,7 @@ fn narrow_eye_macro_roi_uses_small_sigma_adaptive_erosion_and_catches_lid_ledge(
     let rep = audit_zebra_isophote(w, h, &nrms, &depth, Some(&dids), &inv, &cfg);
     assert!(rep.valid_roi_minor_axis_px < 64, "minor={}", rep.valid_roi_minor_axis_px);
     assert_eq!(rep.prefilter_sigma, 1.0);
-    assert_eq!(rep.prefilter_radius, 2);
+    assert_eq!(rep.prefilter_radius, 3);
     assert!(rep.evaluated_px > 120, "narrow eyelid must keep pixels after 1 px lash erosion: {}", rep.evaluated_px);
     assert!(rep.chords_evaluated[0] > 0 && rep.chords_evaluated[1] > 0);
     assert_eq!(rep.chords_evaluated[3], 0, "24 px chord cannot fit inside 20x34 eyelid patch");
@@ -368,4 +368,75 @@ fn macro_smooth_ear_ellipsoid_and_eyelid_pass_while_c1_crease_fails() {
         for _ in 0..48 { let d = sdf_s(math3::add(ro, math3::scale(rd, t))); if d < 1e-5 { let p = math3::add(ro, math3::scale(rd, t)); let e = 5e-5f32; let i = (py * 256 + px) as usize; ds[i] = project_depth(&vp_s, p); ids[i] = 1; ns[i * 4..i * 4 + 4].copy_from_slice(&encode_normal([sdf_s([p[0] + e, p[1], p[2]]) - sdf_s([p[0] - e, p[1], p[2]]), sdf_s([p[0], p[1] + e, p[2]]) - sdf_s([p[0], p[1] - e, p[2]]), sdf_s([p[0], p[1], p[2] + e]) - sdf_s([p[0], p[1], p[2] - e])])); break; } t += d; if t > 0.6 { break; } }
     } }
     assert!(audit_zebra_isophote(256, 256, &ns, &ds, Some(&ids), &inv_s, &ZebraIsophoteConfig { eye: [0.20, 0.015, -0.18], target: [0.0; 3], projection: proj_s, allowed_draw_ids: Some(vec![1]), ..Default::default() }).passed, "C^inf k=8mm ear-skull sulcus must pass");
+}
+
+#[test]
+fn intentional_crease_exempt_mask_allows_exempt_band_while_catching_unexempt_crease() {
+    let (w, h, eye) = (128u32, 128u32, [0.0, 0.0, 1.0]);
+    let (vp, inv, proj) = make_ortho_vp(w, h, eye, [0.0; 3], 0.24);
+    let slope = dmath::sin(11.0f32.to_radians()) / dmath::cos(11.0f32.to_radians());
+    // Horizontal intentional anatomical crease along y = 0 (py ~ 64).
+    let (mut nrms, depth, dids) = render_heightfield_ortho(w, h, &vp, &inv, |x, y| {
+        (x.abs() <= 0.20 && y.abs() <= 0.20).then(|| (-y.abs() * slope, math3::normalize([0.0, if y >= 0.0 { slope } else { -slope }, 1.0]), 1))
+    });
+    let cfg = ZebraIsophoteConfig { eye, target: [0.0; 3], projection: proj, ..Default::default() };
+    assert!(!audit_zebra_isophote(w, h, &nrms, &depth, Some(&dids), &inv, &cfg).passed, "unexempt crease must fail");
+
+    // Exempt a narrow 5-px band around y = 0 (e.g. face.eyelid_crease / body.sternal_valley): PASSES!
+    let mut exempt = vec![false; (w * h) as usize];
+    for py in 62..=66 { for px in 0..w { exempt[(py * w + px) as usize] = true; } }
+    let ok = audit_zebra_isophote_with_exempt(w, h, &nrms, &depth, Some(&dids), &inv, Some(&exempt), &cfg);
+    assert!(ok.passed && ok.exempt_crease_px > 200 && ok.evaluated_px > 1000, "exempt crease must pass cleanly: {ok:?}");
+
+    // Inject a SECOND unexempt crease at py = 36 while py = 62..=66 stays exempt -> MUST FAIL!
+    for py in 34..40 { for px in 16..112 {
+        let i = (py * w + px) as usize;
+        nrms[i * 4..i * 4 + 4].copy_from_slice(&encode_normal(if py < 37 { [0.0, -0.45, 0.893] } else { [0.0, 0.45, 0.893] }));
+    } }
+    let bad = audit_zebra_isophote_with_exempt(w, h, &nrms, &depth, Some(&dids), &inv, Some(&exempt), &cfg);
+    assert!(!bad.passed && bad.max_kink_deg > cfg.max_kink_deg_limit, "unexempt crease outside exempt_mask must fail: {bad:?}");
+}
+
+#[test]
+fn continuous_prefilter_eliminates_64px_minor_axis_step_cliff() {
+    let (w, h, eye) = (160u32, 160u32, [0.0, 0.0, 1.0]);
+    let (vp, inv, proj) = make_ortho_vp(w, h, eye, [0.0; 3], 0.20);
+    // Localized horizontal ridge along y = 0 right near the 16 deg gate threshold whose measured kink
+    // jumped ~2.4 deg at minor_axis 63 -> 64 under the legacy (1.0, r=2) -> (1.5, r=3) step cliff.
+    let (nrms, depth, dids) = render_heightfield_ortho(w, h, &vp, &inv, |x, y| {
+        if x.abs() > 0.17 || y.abs() > 0.17 { return None; }
+        let (sigma, amp) = (0.0085f32, 0.0028f32);
+        let u = y / sigma;
+        let g = dmath::exp(-0.5 * u * u);
+        let dz_dy = amp * (-u / sigma) * g;
+        Some((amp * g, math3::normalize([0.0, -dz_dy, 1.0]), 1))
+    });
+
+    let mut reports = Vec::new();
+    for minor in [62u32, 63, 64, 65] {
+        let y0 = 80 - minor / 2;
+        let cfg = ZebraIsophoteConfig {
+            eye, target: [0.0; 3], projection: proj,
+            roi: Some([36, y0, 88, minor]),
+            ..Default::default()
+        };
+        let rep = audit_zebra_isophote(w, h, &nrms, &depth, Some(&dids), &inv, &cfg);
+        assert_eq!(rep.valid_roi_minor_axis_px, minor);
+        assert_eq!(rep.prefilter_radius, 3);
+        let expected_sigma = (0.022 * minor as f32).clamp(1.0, 1.55);
+        assert!((rep.prefilter_sigma - expected_sigma).abs() < 1e-6);
+        assert!(rep.max_kink_deg > 12.0, "active ridge kink required, got {}", rep.max_kink_deg);
+        reports.push(rep);
+    }
+
+    for pair in reports.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        assert!(b.prefilter_sigma > a.prefilter_sigma);
+        let delta_kink = (b.max_kink_deg - a.max_kink_deg).abs();
+        assert!(
+            delta_kink < 0.15,
+            "step cliff across minor_axis {} -> {}: {:.4} deg -> {:.4} deg (delta={delta_kink:.4} >= 0.15)",
+            a.valid_roi_minor_axis_px, b.valid_roi_minor_axis_px, a.max_kink_deg, b.max_kink_deg,
+        );
+    }
 }

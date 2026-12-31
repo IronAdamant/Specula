@@ -218,6 +218,10 @@ pub struct TracedTrunk {
     table: &'static Table,
     name: &'static str,
     sizes: Sizes,
+    /// Muscular build intensity (`0.0` keeps `TracedTrunk::of` 100% bit-identical to raw traced
+    /// loops; `> 0.0` smoothly rounds the boxy anterior `|x|≈80 mm` ribcage corners inside the
+    /// base `truncus` surface so `muscle.rs` needs zero central sternum barrel filler dome).
+    muscle: f64,
     /// The fit for the landmarks last asked with (the stage asks with one body's throughout).
     fitted: RefCell<Option<(TrunkLandmarks, Option<TrunkFit>)>>,
 }
@@ -284,7 +288,7 @@ impl TracedTrunk {
             }
         };
         let sizes = Sizes { seat, navel, chest };
-        Ok(TracedTrunk { table, name, sizes, fitted: RefCell::new(None) })
+        Ok(TracedTrunk { table, name, sizes, muscle: style.muscle.clamp(0.0, 1.0), fitted: RefCell::new(None) })
     }
 
     /// The table's name ("men" or "women").
@@ -384,7 +388,44 @@ impl TrunkSurface for TracedTrunk {
             cache.as_ref().and_then(|(_, f)| f.as_ref().map(|fit| fit.box_at(self.table, y)))
         };
         let (b, d, zc, f) = at?;
-        Some(SurfaceLevel { b, d, zc, pts: loop_at(self.table, f) })
+        let mut pts = loop_at(self.table, f);
+        if self.muscle > 1e-4 && self.name == "men" {
+            // Smooth boxy `TracedTrunk` anterior ribcage corners (`theta ∈ [15°, 60°]`, `f ∈ [0.55, 0.98]`)
+            // directly in the base surface instead of stacking a `+22.3 mm` sternum barrel dome in
+            // `muscle.rs`, leaving `muscle == 0.0` bit-identical for all ANSUR II reference checks.
+            let f_w = super::super::smoothstep_f64(0.54, 0.68, f) * (1.0 - super::super::smoothstep_f64(0.94, 1.00, f));
+            if f_w > 1e-4 {
+                let half = ANGLES / 2;
+                let mut r: Vec<f64> = (0..=half)
+                    .map(|j| vestigium::rho(self.table, f, TAU * j as f64 / ANGLES as f64))
+                    .collect();
+                let mut smoothed = r.clone();
+                for _ in 0..3 {
+                    let prev = smoothed.clone();
+                    for j in 1..half {
+                        let deg = 360.0 * j as f64 / ANGLES as f64;
+                        let corner_w = super::super::smoothstep_f64(10.0, 22.0, deg)
+                            * (1.0 - super::super::smoothstep_f64(48.0, 65.0, deg));
+                        if corner_w > 1e-4 {
+                            let avg = 0.25 * prev[j - 1] + 0.50 * prev[j] + 0.25 * prev[j + 1];
+                            smoothed[j] = prev[j] + (avg - prev[j]) * (0.65 * corner_w * f_w * self.muscle);
+                        }
+                    }
+                }
+                r = smoothed;
+                pts = (0..LOOP_POINTS)
+                    .map(|k| {
+                        let theta = TAU * k as f64 / LOOP_POINTS as f64;
+                        let kk = if k > LOOP_POINTS / 2 { LOOP_POINTS - k } else { k };
+                        let (j, w) = (kk / SUB, (kk % SUB) as f64 / SUB as f64);
+                        let rv = if kk % SUB == 0 { r[j] } else { r[j] + w * (r[j + 1] - r[j]) };
+                        let (sn, cs) = dmath::sin_cos_f64(theta);
+                        [rv * sn, rv * cs]
+                    })
+                    .collect();
+            }
+        }
+        Some(SurfaceLevel { b, d, zc, pts })
     }
 }
 

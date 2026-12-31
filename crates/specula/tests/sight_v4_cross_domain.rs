@@ -253,7 +253,7 @@ fn split_left_eye_submeshes(ir: &AssetIR, y_seam: f32) -> AssetIR {
                 match lp {
                     Some("face.eyelid_upper") => 0,
                     Some("face.eyelid_lower") => 1,
-                    Some("face.eye_socket" | "face.nose") => 3,
+                    Some("face.eye_socket") => 3,
                     _ => if cen[1] >= y_seam { 0 } else { 1 },
                 }
             } else { 3 };
@@ -324,8 +324,8 @@ fn domain3_spearman_nine_view_wink_seam_cone_and_tongue() {
         ..Default::default()
     };
     let cone = audit_seam_cone(&wink_ir, &wink_pos, &exp, &opts);
-    println!("DOMAIN3 wink_9view (pupil_l={pupil_l:?}): passed={} worst_leak_px={} worst_view={} rim_min_gap={:.3}mm rim_gap={:.3}mm rim_max_pen={:.3}mm border_step={:.3}mm px/mm={:.2} unocc_target_px={} reasons={:?}",
-        cone.passed, cone.worst_leak_px, cone.worst_leak_view, cone.rim_min_gap_mm, cone.rim_gap_mm, cone.rim_max_pen_mm, cone.border_depth_step_mm, cone.px_per_mm, cone.min_unoccluded_target_area_px, cone.failure_reasons);
+    println!("DOMAIN3 wink_9view (pupil_l={pupil_l:?} ei_l={ei_l:?} eo_l={eo_l:?}): passed={} worst_leak_px={} worst_view={} rim_min_gap={:.3}mm rim_gap={:.3}mm rim_max_pen={:.3}mm border_step={:.3}mm px/mm={:.2} unocc_target_px={} reasons={:?} hotspots={:?}",
+        cone.passed, cone.worst_leak_px, cone.worst_leak_view, cone.rim_min_gap_mm, cone.rim_gap_mm, cone.rim_max_pen_mm, cone.border_depth_step_mm, cone.px_per_mm, cone.min_unoccluded_target_area_px, cone.failure_reasons, cone.hotspots);
     for v in &cone.views {
         println!("  view {:10} (yaw={:+5.1}, pitch={:+5.1}): leak_px={} unocc_px={} step={:.2}mm", v.label, v.yaw_deg, v.pitch_deg, v.leak_px, v.unoccluded_target_area_px, v.border_depth_step_mm);
     }
@@ -351,7 +351,7 @@ impl LiveServer {
         }
         let at = |n: &str| dir.join(n).display().to_string();
         let mut child = Command::new(env!("CARGO_BIN_EXE_specula"))
-            .args(["--headless", "--port", "0", "--tools-default", "core", "--reviewer", "sk1", "--settings", &at("settings"), "--captures", &at("captures"), "--worlds", &at("worlds"), "--cache", &at("cache"), "--trace", &at("trace"), "--project"])
+            .args(["--headless", "--port", "0", "--tools-default", "core", "--response-format", "detailed", "--reviewer", "sk1", "--settings", &at("settings"), "--captures", &at("captures"), "--worlds", &at("worlds"), "--cache", &at("cache"), "--trace", &at("trace"), "--project"])
             .arg(&proj).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("spawn specula");
         let ((tx, rx), stderr_buf) = (mpsc::channel::<String>(), std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
         let (sink, stderr) = (stderr_buf.clone(), child.stderr.take().unwrap());

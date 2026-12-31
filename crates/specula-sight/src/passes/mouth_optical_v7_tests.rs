@@ -316,4 +316,268 @@ fn non_finite_config_thresholds_fail_closed_across_s7_5_detectors() {
     assert!(!audit_gingival_chromaticity(w, h, &rgba, &did, &dep, &id, &GingivaChromaticityConfig { min_r_minus_g: f32::NAN, ..Default::default() }).passed);
     assert!(!audit_corneal_catchlight(w, h, &rgba, &rgba, Some(&rgba), &did, &dep, &CornealCatchlightConfig { min_specular_peak: f32::NAN, ..Default::default() }).passed);
     assert!(!audit_hairline_alpha_veil(w, h, &rgba, &rgba, &did, &dep, &HairlineAlphaVeilConfig { max_p75_veil_delta: f32::NAN, ..Default::default() }).passed);
+    assert!(!audit_oral_depth_and_tongue(w, h, &rgba, &rgba, &rgba, &did, &dep, &id, &OralDepthTongueConfig { min_tongue_area_ratio: f32::NAN, ..Default::default() }).passed);
+}
+
+#[test]
+fn g2_opt_corneal_catchlight_v8_closes_one_pixel_loophole_and_passes_coherent_cluster() {
+    type EyeBufs = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u32>, Vec<f32>);
+    let (w, h, n) = (96u32, 96u32, 96 * 96);
+    let make_eye = |spot_pixels: &[(u32, u32)]| -> EyeBufs {
+        let (mut pbr, mut alb, mut spec, mut did, dep) = (vec![40u8; n * 4], vec![40u8; n * 4], vec![10u8; n * 4], vec![1u32; n], vec![0.5f32; n]);
+        for py in 24..72 { for px in 12..84 {
+            let (dx, dy) = (px as f32 - 48.0, py as f32 - 48.0);
+            if (dx / 34.0) * (dx / 34.0) + (dy / 20.0) * (dy / 20.0) > 1.0 { continue; }
+            did[(py * w + px) as usize] = 5;
+            let r = (dx * dx + dy * dy).sqrt();
+            if r <= 6.5 { fill_px(&mut alb, w, px, py, [10, 10, 12, 255]); fill_px(&mut pbr, w, px, py, [14, 14, 16, 255]); fill_px(&mut spec, w, px, py, [20, 20, 22, 255]); }
+            else if r <= 15.0 { fill_px(&mut alb, w, px, py, [80, 56, 38, 255]); fill_px(&mut pbr, w, px, py, [50, 36, 24, 255]); fill_px(&mut spec, w, px, py, [22, 22, 24, 255]); }
+            else { fill_px(&mut alb, w, px, py, [225, 222, 218, 255]); fill_px(&mut pbr, w, px, py, [228, 225, 220, 255]); fill_px(&mut spec, w, px, py, [30, 30, 30, 255]); }
+        } }
+        for &(px, py) in spot_pixels { fill_px(&mut pbr, w, px, py, [240, 242, 248, 255]); fill_px(&mut spec, w, px, py, [215, 220, 228, 255]); }
+        (pbr, alb, spec, did, dep)
+    };
+    let v7_cfg = CornealCatchlightConfig { eye_ids: vec![5], ..Default::default() };
+    // 1 single pixel passes legacy v7 loophole, MUST FAIL Sight Next v8 G2-opt!
+    let (p1, a1, s1, d1, z1) = make_eye(&[(50, 46)]);
+    assert!(audit_corneal_catchlight(w, h, &p1, &a1, Some(&s1), &d1, &z1, &v7_cfg).passed);
+    let r1_v8 = audit_corneal_catchlight_v8(w, h, &p1, &a1, Some(&s1), &d1, &z1, &v7_cfg);
+    assert!(!r1_v8.passed && r1_v8.catchlight_cluster_px == 1 && r1_v8.hotspots.iter().any(|h| h.gate == "corneal_cluster_px"), "1-px must fail v8: {r1_v8:?}");
+
+    // Thin 1x8 specular streak -> FAILS compact aspect ratio!
+    let streak: Vec<(u32, u32)> = (44..52).map(|x| (x, 46)).collect();
+    let (p2, a2, s2, d2, z2) = make_eye(&streak);
+    let r2_v8 = audit_corneal_catchlight_v8(w, h, &p2, &a2, Some(&s2), &d2, &z2, &v7_cfg);
+    assert!(!r2_v8.passed && r2_v8.catchlight_cluster_aspect > 2.8, "1x8 streak must fail aspect: {r2_v8:?}");
+
+    // Coherent compact 3x3 = 9 px cluster centered on cornea -> PASSES!
+    let mut good = Vec::new();
+    for py in 44..=46 { for px in 50..=52 { good.push((px, py)); } }
+    let (p3, a3, s3, d3, z3) = make_eye(&good);
+    let r3_v8 = audit_corneal_catchlight_v8(w, h, &p3, &a3, Some(&s3), &d3, &z3, &v7_cfg);
+    assert!(r3_v8.passed && r3_v8.catchlight_cluster_px == 9 && r3_v8.catchlight_cluster_aspect <= 1.2, "3x3 cluster must pass: {r3_v8:?}");
+}
+
+#[test]
+fn g3_oral_depth_and_tongue_rejects_flat_black_void_and_passes_sculpted_3d_mouth() {
+    let (w, h, n) = (128u32, 128u32, 128 * 128);
+    let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 0.25), Vec3::ZERO, Vec3::Y);
+    let vp = Mat4::perspective_vk_reverse_z(24.0f32.to_radians(), 1.0, 0.02) * view;
+    let inv_vp = vp.inverse().expect("inv_vp").cols;
+    let proj_d = |zw: f32| { let h4 = vp.mul_vec4(specula_core::math::Vec4::new(0.0, 0.0, zw, 1.0)); h4.z / h4.w };
+
+    // 1. Healthy 3D oral cavity: 58 mm throat depth, 26 mm tongue depth, 30% sculpted tongue,
+    //    depth-graded wet coral/crimson throat (luma 25..95, mean > 50, roughness 0.20), taut 5.5 mm lips.
+    let (mut pbr, mut nrm, mut orm, mut did, mut dep) = (vec![120u8; n * 4], vec![128u8; n * 4], vec![220u8; n * 4], vec![1u32; n], vec![proj_d(0.01); n]);
+    for py in 34..94 { for px in 28..100 {
+        let i = (py * w + px) as usize;
+        if py < 44 {
+            did[i] = 3; dep[i] = proj_d(0.0); fill_px(&mut pbr, w, px, py, [228, 222, 212, 255]); fill_px(&mut orm, w, px, py, [230, 50, 0, 255]);
+        } else if py >= 66 {
+            // Sculpted curved tongue (y in 66..94, ~40% of open mouth)
+            did[i] = 4;
+            let t = (py - 66) as f32 / 28.0;
+            dep[i] = proj_d(-0.008 - 0.024 * (1.0 - t));
+            let nx = ((px as f32 - 64.0) / 36.0) * 0.65;
+            let ny = 0.45 * (1.0 - t) - 0.20 * t;
+            fill_px(&mut nrm, w, px, py, encode_n([nx, ny, 0.75]));
+            fill_px(&mut pbr, w, px, py, [152, 78, 82, 255]);
+            fill_px(&mut orm, w, px, py, [220, 48, 0, 255]);
+        } else {
+            // Depth-graded 3D palate & descending throat (-0.012 .. -0.060 m)
+            did[i] = 2;
+            let u = (py - 44) as f32 / 22.0;
+            let r_c = ((px as f32 - 64.0) / 36.0).abs();
+            let depth_m = 0.014 + 0.048 * (1.0 - r_c * 0.5) * u.max(0.15);
+            dep[i] = proj_d(-depth_m);
+            let lum_s = (1.0 - (depth_m - 0.014) / 0.055).clamp(0.18, 1.0);
+            fill_px(&mut pbr, w, px, py, [(125.0 * lum_s) as u8, (54.0 * lum_s) as u8, (58.0 * lum_s) as u8, 255]);
+            fill_px(&mut orm, w, px, py, [215, 52, 0, 255]);
+        }
+    } }
+    let cfg_ok = OralDepthTongueConfig { oral_cavity_ids: vec![2], teeth_ids: vec![3], tongue_ids: vec![4], expr_lip_flare_over_teeth_mm: Some(5.5), ..Default::default() };
+    let ok = audit_oral_depth_and_tongue(w, h, &pbr, &nrm, &orm, &did, &dep, &inv_vp, &cfg_ok);
+    assert!(ok.passed, "sculpted 3D mouth must PASS G3: {ok:?}");
+    assert!(ok.incisor_to_throat_depth_mm >= 40.0 && ok.teeth_to_tongue_depth_mm >= 18.0 && ok.tongue_area_ratio >= 0.22);
+
+    // 2. Current Spearman flat 2D black mouth void: -30 mm flat wall, 8% tiny flat dark tongue,
+    //    luma=23.8, roughness=0.72 chalk, 21.87 mm lip flare -> MUST FAIL ALL G3 criteria!
+    let (mut pbr_b, mut nrm_b, mut orm_b, mut did_b, mut dep_b) = (vec![120u8; n * 4], vec![128u8; n * 4], vec![220u8; n * 4], vec![1u32; n], vec![proj_d(0.01); n]);
+    for py in 34..94 { for px in 28..100 {
+        let i = (py * w + px) as usize;
+        if py < 44 {
+            did_b[i] = 3; dep_b[i] = proj_d(0.0); fill_px(&mut pbr_b, w, px, py, [225, 220, 210, 255]); fill_px(&mut orm_b, w, px, py, [220, 50, 0, 255]);
+        } else if py >= 89 {
+            did_b[i] = 4; dep_b[i] = proj_d(-0.010); fill_px(&mut nrm_b, w, px, py, encode_n([0.0, 0.0, 1.0]));
+            fill_px(&mut pbr_b, w, px, py, [30, 20, 22, 255]); fill_px(&mut orm_b, w, px, py, [220, 184, 0, 255]);
+        } else {
+            did_b[i] = 2; dep_b[i] = proj_d(-0.030); fill_px(&mut pbr_b, w, px, py, [24, 18, 19, 255]); fill_px(&mut orm_b, w, px, py, [220, 184, 0, 255]);
+        }
+    } }
+    let cfg_bad = OralDepthTongueConfig { oral_cavity_ids: vec![2], teeth_ids: vec![3], tongue_ids: vec![4], expr_lip_flare_over_teeth_mm: Some(21.87), ..Default::default() };
+    let bad = audit_oral_depth_and_tongue(w, h, &pbr_b, &nrm_b, &orm_b, &did_b, &dep_b, &inv_vp, &cfg_bad);
+    assert!(!bad.passed, "flat 2D black mouth void must FAIL G3");
+    for gate in ["oral_throat_depth", "oral_tongue_depth", "tongue_area_ratio", "tongue_luma", "tongue_normal_std", "oral_flat_black", "oral_wall_dark", "mucosa_dry_chalk", "expr_lip_flare"] {
+        assert!(bad.hotspots.iter().any(|h| h.gate == gate), "expected hotspot '{gate}' in {:?}", bad.hotspots);
+    }
+}
+
+#[test]
+fn commissure_spikes_catches_16x1_tooth_adjacent_skin_shelf_and_3px_commissure_sliver() {
+    let (w, h, n) = (100u32, 60u32, 100 * 60);
+    let cfg = CommissureSpikeConfig {
+        oral_ids: vec![2], teeth_ids: vec![3], mouth_tongue_ids: vec![4], skin_ids: vec![1], ..Default::default()
+    };
+    let make_clean_arches = || -> (Vec<u8>, Vec<u32>, Vec<f32>) {
+        let (mut rgba, mut did, dep) = (vec![120u8; n * 4], vec![1u32; n], vec![0.5f32; n]);
+        for py in 15..45 { for px in 15..85 {
+            let (dx, dy) = ((px as f32 - 50.0) / 34.0, (py as f32 - 30.0) / 14.0);
+            if dx * dx + dy * dy <= 1.0 {
+                did[(py * w + px) as usize] = 2;
+                fill_px(&mut rgba, w, px, py, [12, 8, 10, 255]);
+            }
+        } }
+        // Clean upper & lower central dental arches + warm pink tongue/gingiva
+        for py in 19..25 { for px in 34..66 { did[(py * w + px) as usize] = 3; fill_px(&mut rgba, w, px, py, [226, 220, 210, 255]); } }
+        for py in 36..41 { for px in 36..64 { did[(py * w + px) as usize] = 3; fill_px(&mut rgba, w, px, py, [220, 215, 206, 255]); } }
+        for py in 29..36 { for px in 38..62 { did[(py * w + px) as usize] = 4; fill_px(&mut rgba, w, px, py, [145, 76, 80, 255]); } }
+        (rgba, did, dep)
+    };
+
+    // Clean dental arch + dark oral cavity PASSES.
+    let (rgba0, did0, dep0) = make_clean_arches();
+    let r_clean = audit_commissure_white_spikes(w, h, &rgba0, &did0, &dep0, &cfg);
+    assert!(r_clean.passed && r_clean.commissure_spike_px == 0, "clean dental arch + dark cavity must pass: {r_clean:?}");
+
+    // Seeded fault 1A: 16x1 px bright skin shelf directly adjacent to `teeth_ids` (`py = 25, px in 42..58`).
+    let (mut rgba_sh, mut did_sh, dep_sh) = make_clean_arches();
+    for px in 42..58 {
+        did_sh[(25 * w + px) as usize] = 1;
+        fill_px(&mut rgba_sh, w, px, 25, [195, 165, 152, 255]);
+    }
+    let r_shelf = audit_commissure_white_spikes(w, h, &rgba_sh, &did_sh, &dep_sh, &cfg);
+    assert!(!r_shelf.passed && r_shelf.central_intrusion_px >= 16, "16x1 bright skin shelf adjacent to teeth_ids must FAIL: {r_shelf:?}");
+
+    // Seeded fault 1B: 16x1 px bright rim skin shelf right on the top 1-px aperture border (`py = 18, px in 42..58`)
+    // directly bordering `teeth_ids` (previously blinded by both 2-px erosion AND adj_teeth!).
+    let (mut rgba_rim, mut did_rim, dep_rim) = make_clean_arches();
+    for px in 42..58 {
+        did_rim[(18 * w + px) as usize] = 1;
+        fill_px(&mut rgba_rim, w, px, 18, [200, 170, 158, 255]);
+    }
+    let r_rim = audit_commissure_white_spikes(w, h, &rgba_rim, &did_rim, &dep_rim, &cfg);
+    assert!(!r_rim.passed && r_rim.central_intrusion_px >= 16, "16x1 1-px rim skin shelf bordering teeth must FAIL: {r_rim:?}");
+
+    // Seeded fault 2A: 3 px commissure bright skin sliver near left commissure rim (`px = 18..21, py = 30`).
+    let (mut rgba_cs, mut did_cs, dep_cs) = make_clean_arches();
+    for px in 18..21 {
+        did_cs[(30 * w + px) as usize] = 1;
+        fill_px(&mut rgba_cs, w, px, 30, [190, 160, 148, 255]);
+    }
+    let r_cs = audit_commissure_white_spikes(w, h, &rgba_cs, &did_cs, &dep_cs, &cfg);
+    assert!(!r_cs.passed && r_cs.commissure_skin_web_px == 3 && r_cs.commissure_spike_px == 3, "3 px commissure bright skin sliver must FAIL: {r_cs:?}");
+
+    // Seeded fault 2B: 3 px commissure / detached bright `teeth_ids` sliver (`area = 3 <= 6`).
+    let (mut rgba_ts, mut did_ts, dep_ts) = make_clean_arches();
+    for px in 79..82 {
+        did_ts[(30 * w + px) as usize] = 3;
+        fill_px(&mut rgba_ts, w, px, 30, [220, 215, 208, 255]);
+    }
+    let r_ts = audit_commissure_white_spikes(w, h, &rgba_ts, &did_ts, &dep_ts, &cfg);
+    assert!(!r_ts.passed && r_ts.commissure_teeth_spike_px == 3, "3 px commissure teeth sliver must FAIL: {r_ts:?}");
+
+    let (mut rgba_det, mut did_det, dep_det) = make_clean_arches();
+    for px in 49..52 {
+        did_det[(28 * w + px) as usize] = 3;
+        fill_px(&mut rgba_det, w, px, 28, [225, 220, 212, 255]);
+    }
+    let r_det = audit_commissure_white_spikes(w, h, &rgba_det, &did_det, &dep_det, &cfg);
+    assert!(!r_det.passed && r_det.commissure_teeth_spike_px == 3, "detached 3 px central tooth shard must FAIL: {r_det:?}");
+}
+
+#[test]
+fn measure_oral_3d_geometry_is_se3_rotation_invariant_and_scales_40mm_depth_floor() {
+    use std::collections::BTreeMap;
+    use specula_asset_ir::{AssetIR, HandleKind, MaterialSlotIR, ProvenanceEntry, ProvenanceTableIR, SocketIR, SubmeshIR};
+
+    let build_oral_ir = |head_h: Option<f32>| -> AssetIR {
+        let mut ir = AssetIR::new("oral_test");
+        let mut push_quad = |name: &str, z: f32, x_hw: f32, y0: f32, y1: f32| -> (u32, u32) {
+            let mat_idx = ir.materials.len();
+            ir.materials.push(MaterialSlotIR { name: name.into(), ..Default::default() });
+            let v0 = ir.geometry.positions.len() as u32;
+            let t0 = (ir.geometry.indices.len() / 3) as u32;
+            for p in [[-x_hw, y0, z], [x_hw, y0, z], [x_hw, y1, z], [-x_hw, y1, z]] {
+                ir.geometry.positions.push(p);
+                ir.geometry.normals.push([0.0, 0.0, 1.0]);
+            }
+            let first = ir.geometry.indices.len() as u32;
+            ir.geometry.indices.extend_from_slice(&[v0, v0 + 1, v0 + 2, v0, v0 + 2, v0 + 3]);
+            ir.geometry.submeshes.push(SubmeshIR { name: name.into(), material_index: mat_idx, first_index: first, index_count: 6, zone_bit: None });
+            (t0, t0 + 2)
+        };
+        let _ = push_quad("__specula_teeth", 0.085, 0.022, 1.585, 1.605);
+        let _ = push_quad("__specula_oral", 0.031, 0.024, 1.575, 1.610); // 54.0 mm behind teeth
+        let _ = push_quad("__specula_mouth_tongue", 0.059, 0.018, 1.578, 1.592); // 26.0 mm behind teeth
+        let (lt0, lt1) = push_quad("body_skin", 0.0895, 0.020, 1.582, 1.608); // 4.5 mm lip flare
+        ir.provenance = Some(ProvenanceTableIR {
+            entries: vec![ProvenanceEntry {
+                handle: HandleKind::DrivenBy("loop::face.mouth_upper_lip".into()),
+                vertex_ranges: Vec::new(), triangle_ranges: vec![(lt0, lt1)],
+                triangle_count: 2, vertex_count: 0,
+            }],
+        });
+        if let Some(hh) = head_h {
+            for (nm, pos) in [
+                ("head.face.menton", [0.0, 1.530, 0.080]),
+                ("head.vertex", [0.0, 1.530 + hh, 0.005]),
+                ("head.face.glabella", [0.0, 1.530 + 0.58 * hh, 0.095]),
+                ("head.face.tragion_l", [0.072, 1.530 + 0.42 * hh, 0.0]),
+                ("head.face.tragion_r", [-0.072, 1.530 + 0.42 * hh, 0.0]),
+            ] {
+                ir.sockets.push(SocketIR {
+                    name: nm.into(), parent_joint: None, position: pos, rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [1.0; 3], radius_m: 0.0, sweep_envelope: None, tags: BTreeMap::new(),
+                });
+            }
+        }
+        ir
+    };
+
+    let rot_v = |p: [f32; 3], deg: [f32; 3], scl: f32, tr: [f32; 3]| -> [f32; 3] {
+        let ((sx, cx), (sy, cy), (sz, cz)) = (dmath::sin_cos(deg[0].to_radians()), dmath::sin_cos(deg[1].to_radians()), dmath::sin_cos(deg[2].to_radians()));
+        let (x, y, z) = (p[0] * scl, p[1] * scl, p[2] * scl);
+        let (x1, y1, z1) = (x, cx * y - sx * z, sx * y + cx * z);
+        let (x2, y2, z2) = (cy * x1 + sy * z1, y1, -sy * x1 + cy * z1);
+        [cz * x2 - sz * y2 + tr[0], sz * x2 + cz * y2 + tr[1], z2 + tr[2]]
+    };
+
+    let ir = build_oral_ir(Some(0.225));
+    let (th0, tg0, fl0) = measure_oral_3d_geometry(&ir, &ir.geometry.positions);
+    assert!((th0 - 54.0).abs() < 1e-3 && (tg0 - 26.0).abs() < 1e-3 && (fl0 - 4.5).abs() < 1e-3, "base={:?}", (th0, tg0, fl0));
+    assert!((oral_depth_floor_mm(&ir, &ir.geometry.positions) - 40.0).abs() < 1e-4);
+
+    // 1. SE(3) rotation (110 deg yaw + 28 deg pitch + -33 deg roll) + [-7.5, 3.2, 11.0] m translation on posed_pos:
+    let posed_se3: Vec<[f32; 3]> = ir.geometry.positions.iter().map(|&p| rot_v(p, [28.0, 110.0, -33.0], 1.0, [-7.5, 3.2, 11.0])).collect();
+    let (th_r, tg_r, fl_r) = measure_oral_3d_geometry(&ir, &posed_se3);
+    assert!((th_r - th0).abs() < 1e-2 && (tg_r - tg0).abs() < 1e-2 && (fl_r - fl0).abs() < 1e-2, "SE(3) posed={:?}", (th_r, tg_r, fl_r));
+
+    // 2. Socket-less mesh rotated 135 deg in world space (facing -X/-Z): still recovers local forward axis!
+    let mut ir_nosock = build_oral_ir(None);
+    assert!((oral_depth_floor_mm(&ir_nosock, &ir_nosock.geometry.positions) - 40.0).abs() < 1e-4, "no landmarks must default to 40.0 mm");
+    for p in &mut ir_nosock.geometry.positions { *p = rot_v(*p, [18.0, 135.0, 12.0], 1.0, [4.0, -2.0, 5.0]); }
+    for n in &mut ir_nosock.geometry.normals { *n = rot_v(*n, [18.0, 135.0, 12.0], 1.0, [0.0; 3]); }
+    let (th_ns, tg_ns, fl_ns) = measure_oral_3d_geometry(&ir_nosock, &ir_nosock.geometry.positions);
+    assert!((th_ns - 54.0).abs() < 0.25 && (tg_ns - 26.0).abs() < 0.25 && (fl_ns - 4.5).abs() < 0.25, "socketless rotated={:?}", (th_ns, tg_ns, fl_ns));
+
+    // 3. Proportional 40 mm depth floor scaling with head scale (0.5x child/miniature vs 1.6x giant):
+    for scl in [0.5f32, 1.6f32] {
+        let posed_s: Vec<[f32; 3]> = ir.geometry.positions.iter().map(|&p| rot_v(p, [15.0, -75.0, 20.0], scl, [2.0, 1.0, -3.0])).collect();
+        let (ths, tgs, fls) = measure_oral_3d_geometry(&ir, &posed_s);
+        let floor_mm = oral_depth_floor_mm(&ir, &posed_s);
+        assert!((floor_mm - 40.0 * scl).abs() < 1e-2, "floor_mm={floor_mm} expected {}", 40.0 * scl);
+        assert!((ths - 54.0 * scl).abs() < 2e-2 && (tgs - 26.0 * scl).abs() < 2e-2 && (fls - 4.5 * scl).abs() < 2e-2);
+        let cfg_s = OralDepthTongueConfig::default().with_asset_head_scale(&ir, &posed_s);
+        assert!((cfg_s.min_incisor_to_throat_depth_mm - 40.0 * scl).abs() < 1e-2);
+    }
 }

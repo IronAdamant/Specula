@@ -549,9 +549,26 @@ fn shade_lit() -> vec4 {
         let f0: vec3 = mix(vec3(0.04), albedo, metallic);
         let m: f32 = 1.0 - max(dot(n, v), 0.0);
         let m2: f32 = m * m;
-        let fresnel: vec3 = f0 + (1.0 - f0) * (m2 * m2 * m);
+        let subsurface: f32 = if (flags & EXT_SKIN_SSS) != 0u {
+            f32((flags >> 16u) & 255u) / 255.0
+        } else {
+            0.0
+        };
+        let fresnel_hi: vec3 = if subsurface > 0.01 {
+            let r_occ: f32 = pow(clamp(rough, 1e-4, 1.0), 1.35);
+            max(f0, vec3(mix(1.0, 0.18, r_occ)))
+        } else {
+            vec3(1.0)
+        };
+        let fresnel: vec3 = f0 + (fresnel_hi - f0) * (m2 * m2 * m);
         let refl_dir: vec3 = reflect(-v, n);
-        let mut reflected: vec3 = mix(env_radiance(refl_dir) * gi_occlusion(amb), amb, rough);
+        let mut env_spec: vec3 = env_radiance(refl_dir) * gi_occlusion(amb);
+        if subsurface > 0.01 && rough > 0.45 {
+            let shoulder_w: f32 = smoothstep(0.45, 0.62, rough);
+            let compressed: vec3 = env_spec / (vec3(1.0) + env_spec * 0.35);
+            env_spec = mix(env_spec, compressed, shoulder_w);
+        }
+        let mut reflected: vec3 = mix(env_spec, amb, rough);
         // Mirror-lobe frontal beauty-dish catchlight for wet corneas / tear meniscus (`rough < 0.20`):
         // stays strictly 0 on matte skin (`rough >= 0.20`) and in unlit black rooms (`studio_e == 0`).
         let wet_gloss: f32 = 1.0 - smoothstep(0.06, 0.20, rough);

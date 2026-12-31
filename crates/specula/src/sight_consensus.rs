@@ -14,11 +14,12 @@
 use std::collections::BTreeSet;
 
 use specula_core::Json;
-use specula_protocol::{SessionInfo, ToolOutput};
+use specula_protocol::SessionInfo;
 
 use crate::authority::{skeleton, trusted, WriterAuthority};
 use crate::capture::Answer;
 use crate::records::{Kind as RecordKind, Records};
+use crate::sight_compact::{shape_sight_output, ResolvedSightOutput};
 use crate::sight_lab_stream::stream_err;
 use crate::sight_stream::{
     CachedAuditEntry, PinProvenance, SightStream, StreamPin, StreamVerdict, VerdictDecision,
@@ -251,7 +252,7 @@ fn eval_agent_reported_pin(pin: &StreamPin, verdicts: &[&StreamVerdict], quorum:
 impl Engine {
     /// Handles `sight_stream action="bundle"`: packages a compact deterministic review packet
     /// pinned strictly to `stream.snapshot.seq`, separating stale-seq pins cleanly.
-    pub(crate) fn handle_sight_stream_bundle(&mut self, name: String, session: &SessionInfo, to: Answer) {
+    pub(crate) fn handle_sight_stream_bundle(&mut self, name: String, resolved: ResolvedSightOutput, session: &SessionInfo, to: Answer) {
         let (by, key) = (self.swarm.agent_name(session), self.swarm.key(session));
         let caller_auth = trusted(&self.swarm, &session.id);
         let stream = match self.sight_streams.get_for(&name, &key, &by, caller_auth, &session.auth.world_scopes) {
@@ -296,12 +297,12 @@ impl Engine {
             ("pins", Json::Arr(current_pins)), ("stale_seq_pins", Json::Arr(stale_pins)),
             ("stale_seq_count", Json::from(consensus.stale_seq_count)), ("consensus", consensus.to_json()), ("summary", summary),
         ]);
-        let _ = to.reply.send(ToolOutput::text(packet.to_string()));
+        let _ = to.reply.send(shape_sight_output("sight_stream", packet, None, None, resolved));
     }
 
     /// Handles `sight_stream action="consensus"`: evaluates zero-bypass multi-agent consensus over
     /// all pins at `stream.snapshot.seq`.
-    pub(crate) fn handle_sight_stream_consensus(&mut self, name: String, quorum: u32, session: &SessionInfo, to: Answer) {
+    pub(crate) fn handle_sight_stream_consensus(&mut self, name: String, quorum: u32, resolved: ResolvedSightOutput, session: &SessionInfo, to: Answer) {
         let (by, key) = (self.swarm.agent_name(session), self.swarm.key(session));
         let caller_auth = trusted(&self.swarm, &session.id);
         let stream = match self.sight_streams.get_for(&name, &key, &by, caller_auth, &session.auth.world_scopes) {
@@ -312,7 +313,7 @@ impl Engine {
             let recs = self.studio.shared.records();
             evaluate_stream_consensus(stream, quorum, |ev| verify_evidence_ref(ev, stream, &recs, &self.swarm))
         };
-        let _ = to.reply.send(ToolOutput::text(report.to_json().to_string()));
+        let _ = to.reply.send(shape_sight_output("sight_stream", report.to_json(), None, None, resolved));
     }
 }
 

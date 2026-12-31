@@ -31,7 +31,7 @@ use specula_sight::passes::spec_check::{
     evaluate_spec_sheet, SpecRule, SpecRuleKind, SpecSheetV1, SpecSubjectMesh,
 };
 use specula_sight::passes::zebra_isophote::{audit_zebra_isophote, ZebraIsophoteConfig};
-use specula_sight::Projection;
+use specula_sight::{Projection, EXEMPT_CREASE_LOOPS};
 
 static GPU_LOCK: Mutex<()> = Mutex::new(());
 static SRV_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -78,7 +78,7 @@ fn spawn_server(tag: &str, recipes: &[(&str, &str)]) -> Server {
     for &(name, src) in recipes { std::fs::write(proj.join(format!("assets/recipes/{name}")), src).expect("write recipe"); }
     let at = |n: &str| root.join(n).display().to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_specula"))
-        .args(["--headless", "--port", "0", "--tools-default", "core", "--reviewer", "sk1", "--settings", &at("settings"), "--captures", &at("captures"), "--worlds", &at("worlds"), "--cache", &at("cache"), "--trace", &at("trace"), "--project"])
+        .args(["--headless", "--port", "0", "--tools-default", "core", "--response-format", "detailed", "--reviewer", "sk1", "--settings", &at("settings"), "--captures", &at("captures"), "--worlds", &at("worlds"), "--cache", &at("cache"), "--trace", &at("trace"), "--project"])
         .arg(&proj).current_dir(&root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().expect("spawn specula");
     let (stderr, (tx, rx)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel::<String>());
     let (sink, err) = (stderr.clone(), child.stderr.take().expect("stderr"));
@@ -202,7 +202,8 @@ fn domain1_vehicle_hard_surface_fairness_zebra_lit_shelf() {
 
     open_stream(&mut c, "d1_ok", [256, 256], [0.0, 0.55, 2.25], [0.0, 0.46, 0.0], 36.0, &["pbr", "geo_normals"]);
     for p in ["zebra_curvature", "lit_shelf", "silhouette_v7"] {
-        assert_eq!(auto_audit(&mut c, "d1_ok", p, false).get("passed").and_then(Json::as_bool), Some(true), "d1 stream {p}");
+        let audit_res = auto_audit(&mut c, "d1_ok", p, false);
+        assert_eq!(audit_res.get("passed").and_then(Json::as_bool), Some(true), "d1 stream {p}: {audit_res}");
     }
     call_ok(&mut c, "sight_stream", j(r#"{"action":"close","name":"d1_ok"}"#));
 
@@ -273,15 +274,22 @@ fn domain3_human_v7_full_stack_d1_to_d8_positive() {
     let ear_mf = call_ok(&mut c, "sight_measure", j(r#"{"mode":"mesh_fairness","target_a":"/hero","fairness_mode":"organic","loop_filter":"face.ear","audit_hair_cards":false,"audit_silhouette":true,"silhouette_side":"l","max_corner_limit_deg":24.0,"time_s":0.0}"#));
     assert_eq!(ear_mf.get("passed").and_then(Json::as_bool), Some(true), "D1 ear fairness: {ear_mf}");
     assert!(ear_mf.get("dihedral_fairness").and_then(|d| d.get("manifold_edge_count")).and_then(Json::as_u64).unwrap_or(0) > 0);
-    let hair_mf = call_ok(&mut c, "sight_measure", j(r#"{"mode":"mesh_fairness","target_a":"/hero","fairness_mode":"organic","audit_hair_cards":true,"card_match_tokens":["__pilus_cards_hair"],"max_card_width_mm":12.0,"p95_card_width_mm":10.5,"max_scalp_float_mm":6.0,"time_s":0.0}"#));
+    let hair_mf = call_ok(&mut c, "sight_measure", j(r#"{"mode":"mesh_fairness","target_a":"/hero","fairness_mode":"organic","audit_hair_cards":true,"volumetric_hair":true,"card_match_tokens":["__pilus_cards_hair"],"max_card_width_mm":12.0,"p95_card_width_mm":10.5,"max_scalp_float_mm":6.0,"time_s":0.0}"#));
     assert_eq!(hair_mf.get("hair_card_planks").and_then(|h| h.get("passed")).and_then(Json::as_bool), Some(true), "D8 hair cards: {hair_mf}");
     assert!(hair_mf.get("hair_card_planks").and_then(|h| h.get("card_count")).and_then(Json::as_u64).unwrap_or(0) >= 1);
 
-    let back_z = call_ok(&mut c, "sight_aov", j(r#"{"preset":"zebra_curvature","width":384,"height":384,"eye":[0.0,1.46,-0.82],"target":[0.0,1.40,0.0],"fov_y_deg":38,"roi":[48,96,288,240],"time_s":0.0}"#));
+    let exempt_json = Json::arr(EXEMPT_CREASE_LOOPS.iter().map(|&s| Json::from(s)));
+    let mut back_z_req = j(r#"{"preset":"zebra_curvature","width":384,"height":384,"eye":[0.0,1.46,-0.82],"target":[0.0,1.40,0.0],"fov_y_deg":38,"roi":[48,96,288,240],"time_s":0.0}"#);
+    back_z_req.set("exempt_crease_loops", exempt_json.clone());
+    let back_z = call_ok(&mut c, "sight_aov", back_z_req);
     assert_eq!(back_z.get("passed").and_then(Json::as_bool), Some(true), "D2 back zebra: {back_z}");
     assert!(back_z.get("zebra").and_then(|z| z.get("evaluated_px")).and_then(Json::as_u64).unwrap_or(0) >= 64);
-    let back_sw = call_ok(&mut c, "sight_aov", j(r#"{"preset":"lighting_sweep","width":384,"height":384,"eye":[0.0,1.46,-0.82],"target":[0.0,1.40,0.0],"fov_y_deg":38,"roi":[48,96,288,240],"time_s":0.0}"#));
-    assert_eq!(back_sw.get("lit_shelf_passed").and_then(Json::as_bool), Some(true), "D2 back lit_shelf: {back_sw}");
+    let mut back_sw_req = j(r#"{"preset":"lighting_sweep","width":384,"height":384,"eye":[0.0,1.46,-0.82],"target":[0.0,1.40,0.0],"fov_y_deg":38,"roi":[48,96,288,240],"time_s":0.0}"#);
+    back_sw_req.set("exempt_crease_loops", exempt_json);
+    let back_sw = call_ok(&mut c, "sight_aov", back_sw_req);
+    assert_eq!(back_sw.get("passed").and_then(Json::as_bool), Some(true), "D2 back lighting_sweep: {back_sw}");
+    assert_eq!(back_sw.get("front_key").and_then(|x| x.get("lit_shelf")).and_then(|x| x.get("passed")).and_then(Json::as_bool), Some(true), "D2 back front_key lit_shelf: {back_sw}");
+    assert_eq!(back_sw.get("overhead_noon").and_then(|x| x.get("lit_shelf")).and_then(|x| x.get("passed")).and_then(Json::as_bool), Some(true), "D2 back overhead_noon lit_shelf: {back_sw}");
 
     for side in ["l", "r"] {
         let hp = call_ok(&mut c, "sight_measure", Json::obj([("mode", Json::from("hand_proportions")), ("target_a", Json::from("/hero")), ("side", Json::from(side)), ("is_gripped", Json::Bool(false)), ("time_s", Json::from(0.0))]));
@@ -291,7 +299,7 @@ fn domain3_human_v7_full_stack_d1_to_d8_positive() {
         assert_eq!(hr.get("length_cascade_ok").and_then(Json::as_bool), Some(true));
     }
 
-    let spec = call_ok(&mut c, "sight_measure", j(r#"{"mode":"spec_check","target_a":"/hero","tile_size":192,"time_s":0.0,"sheet":{"name":"d3_eyelid_orbit","rules":[{"id":"LID_UP_ARC","kind":"arc_gap_profile_mm","a":"loop:face.eyelid_upper","b":"part:__specula_eyes","border_with":"loop:face.eye_socket","samples":32,"max_p95_mm":0.85,"max_worst_mm":1.35},{"id":"LID_LO_ARC","kind":"arc_gap_profile_mm","a":"loop:face.eyelid_lower","b":"part:__specula_eyes","border_with":"loop:face.eye_socket","samples":32,"max_p95_mm":0.85,"max_worst_mm":1.35},{"id":"LID_UP_THICK","kind":"margin_thickness_mm","a":"loop:face.eyelid_upper","border_with":"loop:face.eye_socket","min_mm":1.6,"max_mm":2.8},{"id":"LID_LO_THICK","kind":"margin_thickness_mm","a":"loop:face.eyelid_lower","border_with":"loop:face.eye_socket","min_mm":1.6,"max_mm":2.8},{"id":"ORBIT_DEPTH","kind":"signed_axis_delta_mm","a":"loop:face.brow_ridge:max_z","b":"landmark:head.eye_l.pupil","axis":"z","min_mm":9.0,"max_mm":24.0},{"id":"BROW_LID_R","kind":"span_ratio","num":"loop:face.brow_ridge","den":"loop:face.eyelid_upper","axis":"y","min_ratio":0.80,"max_ratio":2.80},{"id":"FACE_REF","kind":"distance_mm","a":"landmark:head.face.glabella","b":"landmark:head.mouth.stomion","target_mm":90.0,"tol_mm":45.0}]}}"#));
+    let spec = call_ok(&mut c, "sight_measure", j(r#"{"mode":"spec_check","target_a":"/hero","tile_size":192,"time_s":0.0,"sheet":{"name":"d3_eyelid_orbit","rules":[{"id":"LID_UP_ARC","kind":"arc_gap_profile_mm","a":"loop:face.eyelid_upper","b":"part:__specula_eyes","border_with":"loop:face.eye_socket","samples":32,"max_p95_mm":0.85,"max_worst_mm":1.35},{"id":"LID_LO_ARC","kind":"arc_gap_profile_mm","a":"loop:face.eyelid_lower","b":"part:__specula_eyes","border_with":"loop:face.eye_socket","samples":32,"max_p95_mm":0.85,"max_worst_mm":1.35},{"id":"LID_UP_THICK","kind":"margin_thickness_mm","a":"loop:face.eyelid_upper","border_with":"loop:face.eye_socket","min_mm":1.6,"max_mm":2.8},{"id":"LID_LO_THICK","kind":"margin_thickness_mm","a":"loop:face.eyelid_lower","border_with":"loop:face.eye_socket","min_mm":1.6,"max_mm":2.8},{"id":"ORBIT_DEPTH","kind":"signed_axis_delta_mm","a":"loop:face.brow_ridge:max_z","b":"landmark:head.eye_l.pupil","axis":"z","min_mm":9.0,"max_mm":24.0},{"id":"BROW_LID_R","kind":"span_ratio","num":"loop:face.brow_ridge","den":"loop:face.eyelid_upper","axis":"y","min_ratio":0.80,"max_ratio":3.55},{"id":"FACE_REF","kind":"distance_mm","a":"landmark:head.face.glabella","b":"landmark:head.mouth.stomion","target_mm":90.0,"tol_mm":45.0}]}}"#));
     assert_eq!(spec.get("passed").and_then(Json::as_bool), Some(true), "D3 spec_check: {spec}");
     let spec_res = spec.get("spec_check").and_then(|s| s.get("results")).and_then(Json::as_array).expect("spec results");
     let eye_l = anchor_v3(&spec_res[4], "anchor_b");

@@ -56,6 +56,7 @@ fn unit_cube_mesh() -> MeshData {
         uvs,
         tangents,
         tri_loops: Vec::new(),
+        ..MeshData::default()
     }
 }
 

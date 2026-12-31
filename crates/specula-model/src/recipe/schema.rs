@@ -278,13 +278,15 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
             ("ops", Json::arr(OPS.iter().map(|(n, f)| Json::from(format!("{}. It {}", line(n, f), OPS_ABOUT.iter().find(|(a, _)| a == n).map_or("", |(_, what)| *what)))))),
             ("generators", about(GENERATORS_ABOUT)),
             ("example", example),
-            ("more", Json::from("model_schema {\"of\": NAME} lists every field of one shape, op or generator (a generator's fields are said only there; also of: outline, part, recipe). Refusals from model_build name the field.")),
+            ("more", Json::from("model_schema {\"of\": NAME} lists every field of one shape, op or generator (a generator's fields are said only there; also of: outline, part, recipe, rig, textures). Refusals from model_build name the field.")),
         ]));
     };
     let fields_about = |table: &[(&str, &str)], kind: &str| Json::obj([("kind", Json::from(kind)), ("name", Json::from(kind)), ("fields", about(table))]);
     match name {
         "recipe" => return Ok(fields_about(TOP_ABOUT, "recipe")),
         "part" => return Ok(fields_about(PART_ABOUT, "part")),
+        "rig" => return Ok(rig_schema()),
+        "textures" => return Ok(textures_schema()),
         "outline" => {
             // The line the first answer carried before it moved here (2026-12-11, for its headroom).
             let mut out = one("outline", "outline", OUTLINE);
@@ -313,13 +315,13 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                 out.set("example", Json::parse(SCHEMA_SCULPT_EXAMPLE).map_err(|e| format!("the sculpt example is not JSON: {e:?}"))?);
             }
             if name == "homo_body" {
-                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"stature\": ..., \"weight\": ..., \"jaw\": true}} (add \"expressions\": true / \"expressions_full\": true for facial bones, \"hands\": true for 15-bone/hand fingers, matching \"style\" and \"overrides\")"));
+                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"stature\": ..., \"build\": ... (or \"weight\"), \"age\": ..., \"traits\": ..., \"jaw\": true}} (add \"expressions\": true / \"expressions_full\": true for facial bones, \"hands\": true for 15-bone/hand fingers; WARNING: pass matching build/age/traits/style/overrides on rig.homo and homo_body so skeleton joints match mesh geometry!)"));
                 out.set("overrides", Json::from("14 macro shorthands (head_scale, trunk_scale, leg_scale, arm_scale, limb_slender, torso_chest, torso_waist, torso_hips, eye_scale, jaw_narrow, nose_scale, ear_scale, brow_ridge, iris_ratio) plus all 36 dotted facies keys (e.g. eye.spacing, nose.projection, mouth.breadth, jaw.breadth)"));
                 out.set("surface", Json::from("surface_tier: auto | parts | atlas (default auto); atlas_size: 256 | 512 | 1024"));
                 out.set("example", Json::parse(SCHEMA_PERSON_EXAMPLE).map_err(|e| format!("the person example is not JSON: {e:?}"))?);
             }
             if name == "homo_head" {
-                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"jaw\": true}} for neck/head/jaw skinning (keep style and overrides identical)"));
+                out.set("rig", Json::from("pair with \"rig\": {\"homo\": {\"sex\": ..., \"stature\": ..., \"build\": ..., \"age\": ..., \"traits\": ..., \"jaw\": true}} for neck/head/jaw skinning (keep build, age, traits, style and overrides identical so skeleton joints match mesh geometry)"));
                 out.set("overrides", Json::from("6 head macro shorthands (eye_scale, jaw_narrow, nose_scale, ear_scale, brow_ridge, iris_ratio) plus all 36 dotted facies keys; colors: skin, lip, iris, sclera"));
                 out.set("surface", Json::from("surface_tier: auto | parts | atlas (default auto); atlas_size: 256 | 512 | 1024"));
             }
@@ -349,8 +351,9 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                 );
                 out.set(
                     "anchors",
-                    Json::from("anchor to a human head with sex (+stature/weight), a creature body_plan with file/plan (+scale/scales), or standalone origin+radius"),
+                    Json::from("anchor to a sibling host part (\"host\": \"<part>\"), a human head with sex (+stature/weight), a creature body_plan with file/plan (+scale/scales), or standalone origin+radius"),
                 );
+                out.set("units_and_ranges", pilus_units_and_ranges());
                 out.set("example", Json::parse(SCHEMA_PILUS_EXAMPLE).map_err(|e| format!("the pilus example is not JSON: {e:?}"))?);
             }
             if name == "garment" {
@@ -360,8 +363,9 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
                 );
                 out.set(
                     "hosts",
-                    Json::from("reference a sibling homo_body or body_plan part with \"host\": \"<part_name>\", or pass standalone human (sex/stature/style) or creature (file/plan/scales) fields"),
+                    Json::from("reference a sibling homo_body or body_plan part with \"host\": \"<part_name>\", or pass standalone human (sex/stature/build/age/traits/style) or creature (file/plan/scale/scales) fields"),
                 );
+                out.set("units_and_ranges", garment_units_and_ranges());
             }
             if name == "body" {
                 out.set(
@@ -385,7 +389,172 @@ pub fn schema(of: Option<&str>) -> Result<Json, String> {
         }
     }
     let names = |table: &[(&str, &[Field])]| table.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
-    Err(format!("'{name}' is not a shape, an operation or a generator of a recipe. Shapes: {}. Operations: {}. Generators: {}. Also: outline, part, recipe.", names(SHAPES), names(OPS), names(GENERATORS)))
+    Err(format!("'{name}' is not a shape, an operation or a generator of a recipe. Shapes: {}. Operations: {}. Generators: {}. Also: outline, part, recipe, rig, textures.", names(SHAPES), names(OPS), names(GENERATORS)))
+}
+
+fn corpus_range_summary() -> (f64, f64, f64, f64, f64, f64, String) {
+    let knobs = crate::knobs::corpus_knobs_any_sex();
+    let bound = |path: &str| {
+        knobs.iter().find(|k| k.path == path).map_or((0.0, 0.0), |k| (k.min, k.max))
+    };
+    let (s_lo, s_hi) = bound("stature");
+    let (b_lo, b_hi) = bound("build");
+    let (w_lo, w_hi) = bound("weight");
+    let traits: Vec<&str> = specula_corpus::ansur::traits().iter().map(|(n, _)| *n).collect();
+    (s_lo, s_hi, b_lo, b_hi, w_lo, w_hi, traits.join(", "))
+}
+
+fn rig_schema() -> Json {
+    let (s_lo, s_hi, b_lo, b_hi, w_lo, w_hi, trait_names) = corpus_range_summary();
+    let [age_lo, age_hi] = specula_corpus::body::AGES;
+    let t_lim = specula_corpus::body::TRAIT_LIMIT;
+    let presets = specula_corpus::BuildPreset::NAMES.join(" | ");
+    let homo_fields = one("rig", "rig.homo", super::procgen::HOMO_RIG_FIELDS)
+        .get("fields")
+        .cloned()
+        .unwrap_or(Json::Null);
+    let bp_fields = one("rig", "rig.body_plan", super::procgen::BODY_PLAN_RIG_FIELDS)
+        .get("fields")
+        .cloned()
+        .unwrap_or(Json::Null);
+    Json::obj([
+        ("kind", Json::from("rig")),
+        ("name", Json::from("rig")),
+        (
+            "fields",
+            Json::arr([
+                Json::from("bones: explicit bone list [{name (required), parent?, head: [x, y, z] m (required), tail?: [x, y, z] m, mirror?: bool (on *_l -> *_r)}]; mutually exclusive with homo, figure, body_plan"),
+                Json::from("homo: parametric human skeleton matching op: homo_body or homo_head (zero SDF work)"),
+                Json::from("body_plan: species-agnostic creature skeleton from file or inline plan (zero mesh work)"),
+                Json::from("figure: parametric SDF figure skeleton matching op: figure"),
+                Json::from("blend: joint blend band in m (optional)"),
+                Json::from("note: comment for readers (not built)"),
+            ]),
+        ),
+        (
+            "homo",
+            Json::obj([
+                ("fields", homo_fields),
+                (
+                    "units_and_ranges",
+                    Json::arr([
+                        Json::from("sex (required): \"female\" | \"male\""),
+                        Json::from(format!("stature: m [{s_lo:.2}, {s_hi:.2}]")),
+                        Json::from(format!("build: sd [{b_lo:.2}, {b_hi:.2}] or preset ({presets}) (mutually exclusive with weight)")),
+                        Json::from(format!("weight: kg [{w_lo:.1}, {w_hi:.1}] (mutually exclusive with build)")),
+                        Json::from(format!("age: yr [{age_lo:.1}, {age_hi:.1}]")),
+                        Json::from(format!("traits: {{<trait>: sd [{:.1}, {t_lim:.1}]}} across: {trait_names}", -t_lim)),
+                        Json::from("arms: deg [0.0, 60.0]; legs: deg [0.0, 45.0]; smooth: m [0.0, 0.2]"),
+                        Json::from("jaw: bool (19th bone); expressions: bool (+10 facial bones); expressions_full: bool (41-bone facial rig); hands: bool (+30 finger bones)"),
+                        Json::from("style: \"realistic\" | \"anime\"; overrides: {key: ratio [0.4, 2.0] | m | deg} (14 macro shorthands + 36 dotted facies keys)"),
+                    ]),
+                ),
+                (
+                    "warning",
+                    Json::from("WARNING: pass matching sex, stature, build (or weight), age, traits, style, and overrides on BOTH rig.homo and homo_body (or homo_head) so skeleton joints match mesh geometry! Omitting build, age, or traits on rig.homo when homo_body sets them desynchronizes joint centers from the mesh."),
+                ),
+            ]),
+        ),
+        (
+            "body_plan",
+            Json::obj([
+                ("fields", bp_fields),
+                (
+                    "units_and_ranges",
+                    Json::arr([
+                        Json::from("scale: ratio [0.05, 20.0] (default 1.0)"),
+                        Json::from("scales: {overall, width, height, length, head_scale, snout_length, ear_scale, tail_length, limb_slender: ratio [0.05, 20.0]}"),
+                    ]),
+                ),
+                (
+                    "warning",
+                    Json::from("pass matching file/plan, scale, and scales on both rig.body_plan and the body_plan part so skeleton joints match mesh geometry"),
+                ),
+            ]),
+        ),
+    ])
+}
+
+fn textures_schema() -> Json {
+    Json::obj([
+        ("kind", Json::from("textures")),
+        ("name", Json::from("textures")),
+        (
+            "usage",
+            Json::from("top-level \"textures\": {\"<name>\": \"<library_texgraph>\" | {\"texgraph\": 1, ...}} (1..=16 graphs, <= 32 MiB GPU total); bind on a part with \"texture\": \"<name>\" and \"uv_scale\" (repeats per m)"),
+        ),
+        (
+            "fields",
+            Json::arr([
+                Json::from("texgraph: format version, 1 (optional)"),
+                Json::from("name: graph identifier (optional inline)"),
+                Json::from("description: one-line summary (optional)"),
+                Json::from("size: px power-of-two int [16, 1024] (default 256)"),
+                Json::from("seed: int [0, 9000000000000000] (default 0)"),
+                Json::from("nodes (required): {node_name: {\"op\": NAME, ...}} (1..=64 acyclic DAG nodes referencing earlier nodes)"),
+                Json::from("outputs (required): {base_color (required), normal?, height?, normal_strength?: ratio [0.0, 64.0] (default 2.0), roughness?: ratio [0.0, 1.0] (default 0.7), metallic?: ratio [0.0, 1.0] (default 0.0), ao?: node | {radius: px [1, 32], strength: ratio [0.0, 4.0]}, emissive?, opacity?, alpha_cutoff?: ratio [0.05, 0.95] (default 0.5)}"),
+                Json::from("note: comment for readers (not built)"),
+            ]),
+        ),
+        (
+            "ops",
+            Json::arr([
+                Json::from("noise: kind (value | perlin | fbm | ridged | billow | worley | worley_edge, default fbm), scale: cells [1, 256] (default 4), octaves: int [1, 10] (default 4), gain: ratio [0.0, 1.0] (default 0.5), seed?: int"),
+                Json::from("bricks: rows: int [1, 128] (default 8), cols: int [1, 128] (default 4), mortar: ratio [0.0, 0.4] (default 0.04), bevel: ratio [0.0, 0.5] (default 0.08), offset: ratio [0.0, 1.0] (default 0.5), jitter: ratio [0.0, 1.0] (default 0.0), seed?: int"),
+                Json::from("gradient: axis (u | v | radial, default v)"),
+                Json::from("constant: exactly one of value (number) or color (\"#rrggbb\" | style palette/material)"),
+                Json::from("blend: a (input), b (input), mode (mix | multiply | add | subtract | screen | overlay | max | min | difference, default mix), amount: ratio [0.0, 1.0] (default 1.0), mask?: input"),
+                Json::from("curve: in (input), points: 2..=32 rising [x, y] pairs with x in ratio [0.0, 1.0]"),
+                Json::from("levels: in (input), in_range: [lo, hi] (default [0.0, 1.0]), out_range: [lo, hi] (default [0.0, 1.0])"),
+                Json::from("invert: in (input)"),
+                Json::from("warp: in (input), by (input), amount: ratio [0.0, 1.0] (default 0.05)"),
+                Json::from("blur: in (input), radius: px [1, 32] (default 2)"),
+                Json::from("normal: in (input), strength: ratio [0.0, 64.0] (default 4.0)"),
+                Json::from("ao: in (input), radius: px [1, 32] (default 6), strength: ratio [0.0, 4.0] (default 1.0)"),
+                Json::from("curvature: in (input), strength: ratio [0.0, 256.0] (default 8.0)"),
+                Json::from("gradient_map: in (input), stops: 2..=16 rising [t, colour] pairs with t in ratio [0.0, 1.0]"),
+            ]),
+        ),
+    ])
+}
+
+fn pilus_units_and_ranges() -> Json {
+    let (s_lo, s_hi, _, _, w_lo, w_hi, _) = corpus_range_summary();
+    let mut rows: Vec<Json> = crate::knobs::PILUS_KNOB_SPECS
+        .iter()
+        .map(|k| match k.kind {
+            crate::knobs::KnobKind::Color => Json::from(format!("{}: srgb (\"#rrggbb\" | style palette/material/role)", k.path)),
+            crate::knobs::KnobKind::Int => Json::from(format!("{}: int [{:.0}, {:.0}] (default {:.0})", k.path, k.min, k.max, k.default)),
+            crate::knobs::KnobKind::Number => {
+                let unit = if k.unit == "conc" { "conc (ratio)" } else { k.unit };
+                Json::from(format!("{}: {unit} [{}, {}] (default {})", k.path, k.min, k.max, k.default))
+            }
+        })
+        .collect();
+    rows.extend([
+        Json::from("curl: Loussouarn I..VIII curvature class (deg arc from I straight [0.0, 15.0] deg to VIII tight coil [180.0, 360.0] deg)"),
+        Json::from("origin: [x, y, z] m [-10000.0, 10000.0] (standalone anchor, default [0.0, 1.62, 0.0] m)"),
+        Json::from("seed: int [0, 4294967295]"),
+        Json::from(format!("stature: m [{s_lo:.2}, {s_hi:.2}]; weight: kg [{w_lo:.1}, {w_hi:.1}] (standalone human host)")),
+        Json::from("scale: ratio [0.05, 20.0]; scales.*: ratio [0.05, 20.0] (standalone creature host)"),
+    ]);
+    Json::Arr(rows)
+}
+
+fn garment_units_and_ranges() -> Json {
+    let (s_lo, s_hi, b_lo, b_hi, w_lo, w_hi, _) = corpus_range_summary();
+    let [age_lo, age_hi] = specula_corpus::body::AGES;
+    let t_lim = specula_corpus::body::TRAIT_LIMIT;
+    Json::arr([
+        Json::from("ease_m: m [0.001, 0.12] (radial clearance over host skin; preset default 0.0028..0.015 m)"),
+        Json::from("thickness_m: m [0.001, 0.05] (watertight shell thickness; preset default 0.0022..0.014 m)"),
+        Json::from("hem: ratio [0.0, 1.0] (normalized hem length along host limb/trunk)"),
+        Json::from("sleeve_len: ratio [0.0, 1.0] (normalized sleeve coverage along arm)"),
+        Json::from("subdiv: int [0, 1] (standalone host subdivision, default 0)"),
+        Json::from(format!("stature: m [{s_lo:.2}, {s_hi:.2}]; build: sd [{b_lo:.2}, {b_hi:.2}] or preset; weight: kg [{w_lo:.1}, {w_hi:.1}]; age: yr [{age_lo:.1}, {age_hi:.1}]; traits.*: sd [{:.1}, {t_lim:.1}] (standalone human host)", -t_lim)),
+        Json::from("overrides.*: ratio [0.4, 2.0] | m | deg (macro proportion ratios plus dotted facial m and deg overrides on standalone human host)"),
+        Json::from("scale: ratio [0.05, 20.0]; scales.*: ratio [0.05, 20.0] (standalone creature host)"),
+    ])
 }
 
 #[cfg(test)]
@@ -439,10 +608,10 @@ mod tests {
     }
 
     /// Every answer under `of` is under [`SCHEMA_OF_BYTES`]: every shape, operation and generator,
-    /// and outline, part, recipe.
+    /// and outline, part, recipe, rig, textures.
     #[test]
     fn every_answer_under_of_is_under_its_ceiling() {
-        let names = crate::recipe::shape_names().into_iter().chain(crate::recipe::op_names()).chain(crate::recipe::procgen::generator_names()).chain(["outline", "part", "recipe"]);
+        let names = crate::recipe::shape_names().into_iter().chain(crate::recipe::op_names()).chain(crate::recipe::procgen::generator_names()).chain(["outline", "part", "recipe", "rig", "textures"]);
         for name in names {
             let len = schema(Some(name)).unwrap_or_else(|e| panic!("{name}: {e}")).to_string().len();
             assert!(len <= SCHEMA_OF_BYTES, "model_schema {{\"of\": \"{name}\"}} is {len} bytes, over {SCHEMA_OF_BYTES}");
@@ -571,9 +740,50 @@ mod tests {
         assert!(first.get("outline").is_none() && first.get("more").and_then(|v| v.as_str()).is_some_and(|m| m.contains("of: outline")), "{first}");
         assert!(schema(Some("collider")).is_err());
         let wrong = schema(Some("extrud")).unwrap_err();
-        assert!(wrong.contains("extrude") && wrong.contains("rotate") && wrong.contains("scatter"), "{wrong}");
-        for of in ["recipe", "part", "outline", "rotate", "scatter", "sdf", "homo_body", "homo_head", "body_plan"] {
+        assert!(wrong.contains("extrude") && wrong.contains("rotate") && wrong.contains("scatter") && wrong.contains("rig") && wrong.contains("textures"), "{wrong}");
+        for of in ["recipe", "part", "outline", "rig", "textures", "rotate", "scatter", "sdf", "homo_body", "homo_head", "body_plan", "pilus", "garment"] {
             assert!(schema(Some(of)).is_ok(), "{of}");
+        }
+    }
+
+    #[test]
+    fn rig_textures_pilus_and_garment_document_fields_warnings_units_and_ranges() {
+        let rig = schema(Some("rig")).expect("rig schema");
+        assert_eq!(rig.get("kind").and_then(Json::as_str), Some("rig"));
+        let homo = rig.get("homo").expect("rig.homo");
+        let homo_text = homo.to_string();
+        for required_key in ["sex", "stature", "build", "age", "traits"] {
+            assert!(homo_text.contains(required_key), "rig.homo missing '{required_key}': {homo_text}");
+        }
+        let warn = homo.get("warning").and_then(Json::as_str).expect("rig.homo warning");
+        assert!(
+            warn.contains("build") && warn.contains("age") && warn.contains("traits") && warn.contains("homo_body") && warn.contains("skeleton"),
+            "rig.homo warning must tell agents to match build/age/traits with homo_body: {warn}"
+        );
+        let hb_rig = schema(Some("homo_body")).unwrap().get("rig").and_then(Json::as_str).unwrap().to_owned();
+        assert!(hb_rig.contains("build") && hb_rig.contains("age") && hb_rig.contains("traits"), "{hb_rig}");
+
+        let tex = schema(Some("textures")).expect("textures schema");
+        assert_eq!(tex.get("kind").and_then(Json::as_str), Some("textures"));
+        let tex_ops = tex.get("ops").and_then(Json::as_array).expect("textures ops");
+        assert_eq!(tex_ops.len(), 14, "all 14 texgraph ops documented");
+        let tex_text = tex.to_string();
+        for needle in ["texgraph", "nodes", "outputs", "alpha_cutoff", "[16, 1024]", "[0.05, 0.95]"] {
+            assert!(tex_text.contains(needle), "textures schema missing '{needle}': {tex_text}");
+        }
+
+        let pilus = schema(Some("pilus")).expect("pilus schema");
+        let p_ur = pilus.get("units_and_ranges").and_then(Json::as_array).expect("pilus units_and_ranges");
+        let p_text = Json::Arr(p_ur.to_vec()).to_string();
+        for needle in ["length: m [0.002, 1.5]", "density: ratio [0.2, 2]", "volume: ratio [0.3, 2]", "eumelanin: conc (ratio) [0, 8]", "pheomelanin: conc (ratio) [0, 4]", "radius: m [0.03, 2]", "deg"] {
+            assert!(p_text.contains(needle), "pilus units_and_ranges missing '{needle}': {p_text}");
+        }
+
+        let garment = schema(Some("garment")).expect("garment schema");
+        let g_ur = garment.get("units_and_ranges").and_then(Json::as_array).expect("garment units_and_ranges");
+        let g_text = Json::Arr(g_ur.to_vec()).to_string();
+        for needle in ["ease_m: m [0.001, 0.12]", "thickness_m: m [0.001, 0.05]", "hem: ratio [0.0, 1.0]", "sleeve_len: ratio [0.0, 1.0]", "deg"] {
+            assert!(g_text.contains(needle), "garment units_and_ranges missing '{needle}': {g_text}");
         }
     }
 

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use specula_core::dmath;
 
+use super::antagonist::{bound_perioral_blendshape_weights, inhibit_au_state, AuSolveMode};
 use super::au::{Au, AuState};
 
 /// Number of canonical split L/R atomic facial blendshapes (ARKit-52 + FACS superset).
@@ -369,12 +370,25 @@ fn clamp_unit(v: f32) -> f32 {
 
 /// Deterministically solves all `66` atomic blendshape weights (preserving full Left/Right
 /// asymmetry; body PSD slots `60..66` default to `0.0` until overridden by `BodyPsdRbfBank`)
-/// and all `13` nonlinear corrective combination weights in `0.0..=1.5`.
+/// and all `13` nonlinear corrective combination weights in `0.0..=1.5` using physiological
+/// antagonist simplex normalization ([`AuSolveMode::Physiological`]).
 pub fn solve_blendshape_weights(
     st: &AuState,
     hand_grip_lr: [f32; 2],
     thumb_oppose_lr: [f32; 2],
 ) -> BlendshapeWeights {
+    solve_blendshape_weights_with_mode(st, hand_grip_lr, thumb_oppose_lr, AuSolveMode::Physiological)
+}
+
+/// Solves all `66` atomic and `13` corrective blendshape weights under explicit [`AuSolveMode`].
+pub fn solve_blendshape_weights_with_mode(
+    st: &AuState,
+    hand_grip_lr: [f32; 2],
+    thumb_oppose_lr: [f32; 2],
+    mode: AuSolveMode,
+) -> BlendshapeWeights {
+    let (st_eff, demand) = inhibit_au_state(st, mode);
+    let st = &st_eff;
     let mut a = [0.0f32; ATOMIC_SHAPE_COUNT];
     let l = |au: Au| clamp_weight(st.get_l(au));
     let r = |au: Au| clamp_weight(st.get_r(au));
@@ -392,10 +406,12 @@ pub fn solve_blendshape_weights(
     // gaze_deg[1] < 0 looks up (`eyeLookUp`), gaze_deg[1] > 0 looks down (`eyeLookDown`).
     a[idx::EYE_BLINK_L] = clamp_unit(l(Au::Au45) + l(Au::Au43) + l(Au::Au46) + 0.45 * l(Au::Au41));
     a[idx::EYE_BLINK_R] = clamp_unit(r(Au::Au45) + r(Au::Au43) + r(Au::Au46) + 0.45 * r(Au::Au41));
-    a[idx::EYE_SQUINT_L] = clamp_weight(l(Au::Au7) + 0.40 * l(Au::Au6));
-    a[idx::EYE_SQUINT_R] = clamp_weight(r(Au::Au7) + 0.40 * r(Au::Au6));
-    a[idx::EYE_WIDE_L] = l(Au::Au5);
-    a[idx::EYE_WIDE_R] = r(Au::Au5);
+    let open_l = (1.0 - 0.85 * a[idx::EYE_BLINK_L]).clamp(0.0, 1.0);
+    let open_r = (1.0 - 0.85 * a[idx::EYE_BLINK_R]).clamp(0.0, 1.0);
+    a[idx::EYE_SQUINT_L] = clamp_weight((l(Au::Au7) + 0.40 * l(Au::Au6)) * open_l);
+    a[idx::EYE_SQUINT_R] = clamp_weight((r(Au::Au7) + 0.40 * r(Au::Au6)) * open_r);
+    a[idx::EYE_WIDE_L] = l(Au::Au5) * open_l;
+    a[idx::EYE_WIDE_R] = r(Au::Au5) * open_r;
 
     let yaw = if st.gaze_deg[0].is_finite() { (st.gaze_deg[0] / 25.0).clamp(-1.0, 1.0) } else { 0.0 };
     let pitch = if st.gaze_deg[1].is_finite() { (st.gaze_deg[1] / 18.0).clamp(-1.0, 1.0) } else { 0.0 };
@@ -475,7 +491,9 @@ pub fn solve_blendshape_weights(
         c[i] = rule.evaluate(&a);
     }
 
-    BlendshapeWeights { atomic: a, corrective: c }
+    let mut bw = BlendshapeWeights { atomic: a, corrective: c };
+    bound_perioral_blendshape_weights(&mut bw, &demand, mode);
+    bw
 }
 
 /// Complete 9-zone split Left/Right dynamic wrinkle activation weights in `0.0..=1.0`.
@@ -509,8 +527,31 @@ impl WrinkleWeightsLr {
         ]
     }
 
+    /// Returns all 10 unmerged split-L/R wrinkle channels matching
+    /// `WrinkleAtlasLr::composite_normal_orm_lr10`:
+    /// `[forehead_l, forehead_r, glabella, crowsfeet_l, crowsfeet_r, nasolabial_l, nasolabial_r, lip_pucker, neck_platysma_l, neck_platysma_r]`.
+    #[inline]
+    pub const fn to_array10(self) -> [f32; 10] {
+        [
+            self.forehead_l,
+            self.forehead_r,
+            self.glabella,
+            self.crowsfeet_l,
+            self.crowsfeet_r,
+            self.nasolabial_l,
+            self.nasolabial_r,
+            self.lip_pucker,
+            self.neck_platysma,
+            self.neck_platysma,
+        ]
+    }
+
     /// Packs into two GPU `vec4` uniforms (`[f32; 8]`):
-    /// `[forehead_l, forehead_r, glabella, crowsfeet_l, crowsfeet_r, nasolabial_l, nasolabial_r, max(lip_pucker, neck_platysma)]`.
+    /// `[forehead_l, forehead_r, glabella, crowsfeet_l, crowsfeet_r, nasolabial_l, nasolabial_r, lip_pucker]`.
+    ///
+    /// Note: `lip_pucker` is kept strictly separate from `neck_platysma` (never `max(...)`) so
+    /// shouting neck strain can NEVER trigger radial lip-pucker wrinkles on stretched shout lips.
+    /// Use [`Self::to_array9`] or [`Self::to_array10`] to evaluate both channels independently.
     #[inline]
     pub fn to_packed8(self) -> [f32; 8] {
         [
@@ -521,7 +562,7 @@ impl WrinkleWeightsLr {
             self.crowsfeet_r,
             self.nasolabial_l,
             self.nasolabial_r,
-            self.lip_pucker.max(self.neck_platysma),
+            self.lip_pucker,
         ]
     }
 }
@@ -531,9 +572,10 @@ pub fn solve_wrinkle_zones_lr(st: &AuState) -> WrinkleWeightsLr {
     let l = |au: Au| st.get_l(au);
     let r = |au: Au| st.get_r(au);
     let m = |au: Au| st.mean(au);
+    let jaw_strain = m(Au::Au26);
     WrinkleWeightsLr {
-        forehead_l: clamp_unit(0.65 * l(Au::Au1) + 0.55 * l(Au::Au2)),
-        forehead_r: clamp_unit(0.65 * r(Au::Au1) + 0.55 * r(Au::Au2)),
+        forehead_l: clamp_unit(0.65 * l(Au::Au1) + 0.55 * l(Au::Au2) + 0.45 * l(Au::Au4) * jaw_strain),
+        forehead_r: clamp_unit(0.65 * r(Au::Au1) + 0.55 * r(Au::Au2) + 0.45 * r(Au::Au4) * jaw_strain),
         glabella: clamp_unit(m(Au::Au4) + 0.65 * m(Au::Au9)),
         crowsfeet_l: clamp_unit(0.85 * l(Au::Au6) + 0.45 * l(Au::Au7)),
         crowsfeet_r: clamp_unit(0.85 * r(Au::Au6) + 0.45 * r(Au::Au7)),
@@ -544,10 +586,10 @@ pub fn solve_wrinkle_zones_lr(st: &AuState) -> WrinkleWeightsLr {
     }
 }
 
-/// Evaluates GPU-packed 8-channel split Left/Right wrinkle weights (`[forehead_l, forehead_r,
-/// glabella, crowsfeet_l, crowsfeet_r, nasolabial_l, nasolabial_r, max(lip_pucker, neck_platysma)]`).
+/// Evaluates legacy 8-channel split Left/Right wrinkle weights (`[forehead_l, forehead_r,
+/// glabella, crowsfeet_l, crowsfeet_r, nasolabial_l, nasolabial_r, lip_pucker]`).
 ///
-/// Use [`solve_wrinkle_zones_lr`] when unmerged `lip_pucker` and `neck_platysma` channels are needed.
+/// Use [`solve_wrinkle_zones_lr`] for all 9 independent channels (`lip_pucker` + `neck_platysma`).
 pub fn solve_wrinkle_weights_lr(st: &AuState) -> [f32; 8] {
     solve_wrinkle_zones_lr(st).to_packed8()
 }

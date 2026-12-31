@@ -34,7 +34,7 @@ pub const MAX_ABOUT_CHARS: usize = 400;
 /// Triangles in one part (any shape, any op).
 pub const MAX_PART_TRIANGLES: usize = 81_920;
 /// Triangles in a whole model (LOD 0), counted across parts and includes as they are built.
-pub const MAX_MODEL_TRIANGLES: usize = 131_072;
+pub const MAX_MODEL_TRIANGLES: usize = 229_376;
 /// Deepest include nesting.
 pub const MAX_INCLUDE_DEPTH: usize = 4;
 /// Include expansions in one build (all levels together).
@@ -1361,11 +1361,14 @@ pub struct BuildParams<'a> {
     /// so offline/CPU builds keep deterministic `Parts`-tier hashes unless a recipe or style
     /// explicitly requests `"surface_tier": "atlas"`.
     pub adapter_is_discrete: bool,
+    /// When `true`, skips Stage 6 procedural UV-atlas, wrinkle-map, and texgraph bakes for fast
+    /// Tier 0/1 geometry-only checks and `model_fit` inner loops. Defaults to `false`.
+    pub geometry_only: bool,
 }
 
 impl<'a> BuildParams<'a> {
     pub fn new(style: &'a Style) -> BuildParams<'a> {
-        BuildParams { style, values: &[], seed: None, library: None, specimens: None, adapter_is_discrete: false }
+        BuildParams { style, values: &[], seed: None, library: None, specimens: None, adapter_is_discrete: false, geometry_only: false }
     }
 }
 
@@ -1589,6 +1592,12 @@ pub fn build(recipe_json: &str, params: &BuildParams) -> Result<Model, RecipeErr
     build_recipe(&recipe, params)
 }
 
+/// Builds `recipe_json` into a [`Model`] using an explicit [`stage_cache::StageCache`].
+pub fn build_with_cache(recipe_json: &str, params: &BuildParams, cache: &stage_cache::StageCache) -> Result<Model, RecipeError> {
+    let recipe = Recipe::parse(recipe_json, params.style)?;
+    build_recipe_with_cache(&recipe, params, cache)
+}
+
 /// The rig `recipe` builds with `params`, without building any geometry: the parameter values,
 /// the `let`s and the bones only, so it is cheap (microseconds for a creature). The same rig as
 /// [`build_recipe`]'s. `None` for a recipe without a rig.
@@ -1596,7 +1605,7 @@ pub fn build_rig_only(recipe: &Recipe, params: &BuildParams) -> Result<Option<Ri
     let Some(def) = &recipe.rig else { return Ok(None) };
     let seed = params.seed.unwrap_or(recipe.seed);
     let vars = eval_vars(recipe, params.values)?;
-    let (rig, _) = build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name })?;
+    let (rig, _) = build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name, dna: recipe.dna.as_deref(), cache: None })?;
     Ok(Some(rig))
 }
 
@@ -1638,6 +1647,20 @@ fn eval_vars(recipe: &Recipe, values: &[(&str, f64)]) -> Result<BTreeMap<String,
 /// same grid given, but not its lower levels, nor always their count: the coarse rebuild meshes
 /// on half its first grid.
 pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, RecipeError> {
+    build_recipe_with_cache(recipe, params, stage_cache::shared_stage_cache())
+}
+
+/// Builds an already parsed recipe using an explicit [`stage_cache::StageCache`].
+pub fn build_recipe_with_cache(recipe: &Recipe, params: &BuildParams, cache: &stage_cache::StageCache) -> Result<Model, RecipeError> {
+    build_recipe_inner(recipe, params, Some(cache))
+}
+
+/// Builds an already parsed recipe completely cold (bypassing all stage caches).
+pub fn build_recipe_uncached(recipe: &Recipe, params: &BuildParams) -> Result<Model, RecipeError> {
+    build_recipe_inner(recipe, params, None)
+}
+
+fn build_recipe_inner(recipe: &Recipe, params: &BuildParams, cache: Option<&stage_cache::StageCache>) -> Result<Model, RecipeError> {
     let mut caps: BTreeMap<String, (u32, u32)> = BTreeMap::new();
     let (mut search, mut attempt) = (0u64, 1u32);
     loop {
@@ -1645,7 +1668,7 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
         tally.search_work.set(search);
         tally.attempt.set(attempt);
         *tally.caps.borrow_mut() = caps.clone();
-        let er = match build_once(recipe, params, &tally) {
+        let er = match build_once_with_cache(recipe, params, &tally, cache) {
             Err(er) if er.code == ErrorCode::Limit && (er.limit == Some(procgen::MAX_BUILD_WORK as f64) || tally.refused_for_work.get()) => er,
             done => return done,
         };
@@ -1693,14 +1716,20 @@ pub fn build_recipe(recipe: &Recipe, params: &BuildParams) -> Result<Model, Reci
 }
 
 /// One try of [`build_recipe`], its work counted in `tally`.
+#[cfg_attr(not(test), allow(dead_code, reason = "direct uncached entry point used by internal recipe unit tests"))]
 fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Model, RecipeError> {
+    build_once_with_cache(recipe, params, tally, None)
+}
+
+/// One try of [`build_recipe`], its work counted in `tally`, optionally backed by `cache`.
+fn build_once_with_cache(recipe: &Recipe, params: &BuildParams, tally: &Tally, cache: Option<&stage_cache::StageCache>) -> Result<Model, RecipeError> {
     let seed = params.seed.unwrap_or(recipe.seed);
     let mut stack = vec![recipe.name.clone()];
     let per_point = if recipe.collider == ColliderKind::ConvexHull { crate::work::HULL_POINT } else { crate::work::TIER1_POINT };
     tally.after.set(After { per_point, levels: recipe.lod_ratios.len() as u64, edits: recipe.edits.len() as u64 });
     let vars_pre = eval_vars(recipe, params.values)?;
     if let Some(rig_homo) = recipe.rig.as_ref().and_then(|d| d.homo.as_ref()) {
-        let pre_ctx = Ctx { vars: &vars_pre, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name };
+        let pre_ctx = Ctx { vars: &vars_pre, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name, dna: recipe.dna.as_deref(), cache: None };
         check_homo_rig_consistency(recipe, rig_homo, &pre_ctx)?;
     }
     let auto_people = recipe
@@ -1713,16 +1742,23 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         .count() as u32;
     tally.people_auto.set(auto_people);
     tally.people_auto_done.set(0);
-    let (mut built, vars, raw_landmarks, anatomy, pilus_chains, mut prebaked, masks_zones) = build_parts_full(recipe, params.values, seed, params, &mut stack, tally, false)?;
+    let (mut built, part_names, vars, raw_landmarks, anatomy, pilus_chains, mut prebaked, masks_zones) = build_parts_full(recipe, params.values, seed, params, &mut stack, tally, false, cache)?;
     // (What the parts took: a coarse rebuild of them takes no more, where nothing is procedural.)
     let parts_work = tally.work.get();
     apply_paint(&recipe.edits, &mut built, params.style, tally)?;
-    bake_pending_atlases(&mut built, &mut prebaked, tally)?;
+    if params.geometry_only {
+        for piece in &mut built {
+            piece.pending_atlas = None;
+        }
+    } else {
+        bake_pending_atlases(&mut built, &mut prebaked, tally, cache)?;
+    }
     let mut notes = Vec::new();
     let mut rig = match &recipe.rig {
-        Some(def) => Some(build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name })?),
+        Some(def) => Some(build_rig(recipe, def, &Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name, dna: recipe.dna.as_deref(), cache: None })?),
         None => None,
     };
+    let base_rig = if pilus_chains.is_empty() { None } else { rig.as_ref().map(|(r, _)| r.clone()) };
     let secondary_chains = match rig.as_mut() {
         Some((r, _)) => landmarks::extend_rig_with_chains(r, &mut built, &pilus_chains)?,
         None => Vec::new(),
@@ -1732,7 +1768,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     // A figure's rig knows how thick each bone's flesh is: its parts bind by that.
     let flesh: Vec<f32> = match recipe.rig.as_ref().and_then(|def| def.figure.as_ref()) {
         Some(figure) => {
-            let ctx = Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name };
+            let ctx = Ctx { vars: &vars, style: params.style, seed, tally: &Tally::default(), coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name, dna: recipe.dna.as_deref(), cache: None };
             crate::figure::flesh(&ctx.figure_body(figure)?.0)
         }
         None => Vec::new(),
@@ -1760,11 +1796,35 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         None => Vec::new(),
     };
     let skin = rig.as_ref().map(|(r, _)| (r, &bindings[..]));
+    let body_range = {
+        let mut first = None;
+        let mut last = 0usize;
+        let mut count = 0usize;
+        for (i, b) in built.iter().enumerate() {
+            if b.is_human_facs_body {
+                if first.is_none() {
+                    first = Some(i);
+                }
+                last = i + 1;
+                count += 1;
+            }
+        }
+        first.filter(|&s| count > 0 && last - s == count).map(|s| s..last)
+    };
+    let captured_body_lm = body_range.as_ref().and_then(|r| {
+        if prebaked.facs_head_landmarks.len() == 1 && r.contains(&prebaked.facs_head_landmarks[0].0) {
+            Some(prebaked.facs_head_landmarks.remove(0).1)
+        } else {
+            None
+        }
+    });
     charge(tally, "parts", built.iter().map(|b| b.shape.positions.len() as u64).sum::<u64>() * crate::work::ASSEMBLE_VERTEX)?;
-    let (mut lod0, assembled) = assemble_counted(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin, tally, "parts", true)?;
+    let (mut lod0, assembled, body_capture) = assemble_counted_with_body(&built.iter().map(|b| (&b.shape, b)).collect::<Vec<_>>(), skin, tally, "parts", true, body_range, captured_body_lm, Some(&part_names))?;
+    let captured_head_lm = body_capture.as_ref().and_then(|(_, _, lm)| lm.as_ref());
     let attach_bindings = crate::homo::forma::caelatura::facs_morphs::sync_facial_attachment_skin_weights(
         &mut lod0,
         &model_landmarks,
+        captured_head_lm,
         rig.as_ref().map(|(r, _)| r),
     );
     lod0.validate().map_err(|er| e("parts", ErrorCode::InvalidMesh, er.to_string()))?;
@@ -1822,7 +1882,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         // a switch for nothing (parts kept with lod_detail 0 can make a model irreducible).
         let saves = |m: &MeshData| m.triangle_count() > 0 && m.triangle_count() as f32 <= 0.9 * prev as f32;
         if i == 0 && procedural {
-            if let Some(mesh) = coarse.get_or_init(recipe, params, seed, &built, skin, &lods[0], tally)? {
+            if let Some(mesh) = coarse.get_or_init(recipe, params, seed, &built, &part_names, skin, &lods[0], tally, cache)? {
                 if saves(&mesh) {
                     coarse_used = true;
                     notes.push(format!("lods[{i}] ({ratio}): {COARSE_NOTE}, {} triangles (procedural parts)", mesh.triangle_count()));
@@ -1838,7 +1898,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
             None => Err("no simplification keeps every part within tolerance"),
             Some((shapes, _cell)) => {
                 let pairs: Vec<(&Shape, &BuiltPart)> = shapes.iter().zip(&built).collect();
-                let mesh = assemble(&pairs, skin, tally, &format!("lods[{i}]"), false)?;
+                let mesh = assemble(&pairs, skin, tally, &format!("lods[{i}]"), false, Some(&part_names))?;
                 mesh.validate().map_err(|er| e(&format!("lods[{i}]"), ErrorCode::InvalidMesh, er.to_string()))?;
                 if saves(&mesh) { Ok(mesh) } else { Err("saves under 10% over the previous LOD") }
             }
@@ -1847,7 +1907,7 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
             Ok(mesh) => mesh,
             // Clustering can't reduce small bevelled parts (each part's cell is capped by its
             // size): try the recipe rebuilt coarse instead, once, as the far level.
-            Err(why) => match if coarse_used { None } else { coarse.get_or_init(recipe, params, seed, &built, skin, &lods[0], tally)? } {
+            Err(why) => match if coarse_used { None } else { coarse.get_or_init(recipe, params, seed, &built, &part_names, skin, &lods[0], tally, cache)? } {
                 Some(mesh) if saves(&mesh) => {
                     coarse_used = true;
                     notes.push(format!("lods[{i}] ({ratio}): {COARSE_NOTE}, {} triangles (clustering: {why})", mesh.triangle_count()));
@@ -1897,25 +1957,25 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
                     opacity: 1.0,
                 }
             } else if preset == "__specula_mouth_tongue" {
-                // Moist vascular pink gingiva and anterior tongue dorsum (paired with warm mucosal SSS).
+                // Wet hydrated vascular pink gingiva and muscular tongue dorsum (paired with warm mucosal SSS).
                 MaterialPreset {
                     kind: crate::style::MaterialKind::Standard,
                     color: [1.0, 1.0, 1.0, 1.0],
-                    roughness: 0.36,
+                    roughness: 0.17,
                     metallic: 0.0,
                     emissive: 0.0,
-                    specular: 0.16,
+                    specular: 0.60,
                     opacity: 1.0,
                 }
             } else if preset == "__specula_oral" {
-                // Dark matte recessed oral cavity wall (`TAG_ORAL`).
+                // Wet vascular oral-pharyngeal mucosa (palate, buccal vestibule, pillars, uvula, pharynx).
                 MaterialPreset {
                     kind: crate::style::MaterialKind::Standard,
                     color: [1.0, 1.0, 1.0, 1.0],
-                    roughness: 0.72,
+                    roughness: 0.19,
                     metallic: 0.0,
                     emissive: 0.0,
-                    specular: 0.08,
+                    specular: 0.55,
                     opacity: 1.0,
                 }
             } else if preset == "__specula_nails" {
@@ -1948,9 +2008,17 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     // The terrain renderer's layer textures bake with the parts' (keys `terrain+<graph>`).
     let terrain_keys: Vec<String> =
         tally.terrain.borrow().as_ref().and_then(|t| t.render.as_ref()).map(|r| r.layers.iter().filter_map(|l| l.texture.clone()).collect()).unwrap_or_default();
-    let (textures, all_work) = procgen::bake_textures(recipe, params, &lods[0], &terrain_keys, &prebaked.textures, tally.work.get())?;
+    let (textures, all_work) = if params.geometry_only {
+        (Vec::new(), tally.work.get())
+    } else {
+        procgen::bake_textures(recipe, params, &lods[0], &terrain_keys, &prebaked.textures, tally.work.get(), cache)?
+    };
     let mut hair_styles = BTreeMap::new();
     let mut skin_styles = BTreeMap::new();
+    let has_mouth_tongue = lods[0]
+        .parts
+        .iter()
+        .any(|p| p.material.split_once('+').map_or(p.material.as_str(), |(b, _)| b) == "__specula_mouth_tongue");
     for p in &lods[0].parts {
         let base = p.material.split_once('+').map_or(p.material.as_str(), |(b, _)| b);
         if let Some(meta) = params.style.hair_meta(base) {
@@ -1963,9 +2031,17 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
         } else if base == "__specula_mouth_tongue" && !params.style.skin_opted_out(base) {
             skin_styles.entry(base.to_string()).or_insert_with(|| crate::style::SkinStyleMeta {
                 preset: Some("realistic".into()),
-                scatter_color: Some([0.94, 0.30, 0.28, 1.0]),
-                scatter_strength: Some(0.58),
-                dual_spec_lobe: Some(0.18),
+                scatter_color: Some([0.95, 0.32, 0.30, 1.0]),
+                scatter_strength: Some(0.62),
+                dual_spec_lobe: Some(0.28),
+                orm_ao: Some(false),
+            });
+        } else if base == "__specula_oral" && has_mouth_tongue && !params.style.skin_opted_out(base) {
+            skin_styles.entry(base.to_string()).or_insert_with(|| crate::style::SkinStyleMeta {
+                preset: Some("realistic".into()),
+                scatter_color: Some([0.92, 0.28, 0.26, 1.0]),
+                scatter_strength: Some(0.50),
+                dual_spec_lobe: Some(0.24),
                 orm_ao: Some(false),
             });
         }
@@ -2078,13 +2154,117 @@ fn build_once(recipe: &Recipe, params: &BuildParams, tally: &Tally) -> Result<Mo
     if let (Some(a), Some(dna_id)) = (anatomy.as_mut(), &recipe.dna) {
         a.dna_id = Some(dna_id.clone());
     }
-    let (morphs, blendshapes) =
+    let base_rig_ref = base_rig.as_ref().or_else(|| rig.as_ref().map(|(r, _)| r));
+    let full_rig_ref = rig.as_ref().map(|(r, _)| r);
+    let (morphs, blendshapes) = if let Some((ref body_mesh, body_vert_offset, ref captured_lm)) = body_capture {
+        let fallback_lm;
+        let lm_opt = match captured_lm.as_ref() {
+            Some(lm) => Some(lm),
+            None => {
+                fallback_lm = crate::homo::forma::caelatura::facs_morphs::extract_head_landmarks(&model_landmarks);
+                fallback_lm.as_ref()
+            }
+        };
+        if let Some(lm) = lm_opt {
+            let s4a_key = stage_cache::hash_stage4a_key(body_mesh, lm, base_rig_ref);
+            let stage4a = if let Some(Some((stage_cache::StagePayload::Stage4aFacs(hit), _))) =
+                cache.map(|c| c.get(stage_cache::StageId::FacsBodyDeltas, s4a_key))
+            {
+                Some(hit)
+            } else if let Some(built_4a) = crate::homo::forma::caelatura::facs_morphs::build_body_facs_rest_deltas(
+                body_mesh,
+                lm,
+                base_rig_ref,
+            ) {
+                let arc = std::sync::Arc::new(built_4a);
+                if let Some(c) = cache {
+                    c.insert(
+                        stage_cache::StageId::FacsBodyDeltas,
+                        s4a_key,
+                        stage_cache::StagePayload::Stage4aFacs(std::sync::Arc::clone(&arc)),
+                        stage_cache::TallyReplay::default(),
+                    );
+                }
+                Some(arc)
+            } else {
+                None
+            };
+            if let Some(s4a) = stage4a {
+                let attach_verts = crate::homo::forma::caelatura::facs_morphs::collect_facial_attach_verts(&lods[0]);
+                let base_bone_count = base_rig_ref.map_or(0, |r| r.bones.len());
+                let s4b_key = cache.and_then(|_| {
+                    stage_cache::hash_stage4b_key(
+                        s4a_key,
+                        body_vert_offset,
+                        s4a.body_vertex_count,
+                        &lods[0],
+                        &attach_verts,
+                        attach_bindings.as_ref(),
+                        full_rig_ref,
+                        base_bone_count,
+                    )
+                });
+                if let (Some(c), Some(k)) = (cache, s4b_key) {
+                    if let Some((stage_cache::StagePayload::Stage5FacsWrapped(hit), _)) =
+                        c.get(stage_cache::StageId::AttachmentsAndWrap, k)
+                    {
+                        crate::homo::forma::caelatura::facs_morphs::compose_stage4a_with_cached_attachments(
+                            &s4a,
+                            body_vert_offset,
+                            &hit,
+                            &attach_verts,
+                        )
+                    } else {
+                        let (m, lib) = crate::homo::forma::caelatura::facs_morphs::remap_and_wrap_facs_to_assembled(
+                            &s4a,
+                            body_vert_offset,
+                            &lods[0],
+                            lm,
+                            full_rig_ref,
+                            attach_bindings.as_ref(),
+                        );
+                        if let Some(ref lib_ref) = lib {
+                            if let Some(compact) = crate::homo::forma::caelatura::facs_morphs::extract_attachment_deltas(
+                                &s4a,
+                                body_vert_offset,
+                                &m,
+                                lib_ref,
+                                &attach_verts,
+                            ) {
+                                c.insert(
+                                    stage_cache::StageId::AttachmentsAndWrap,
+                                    k,
+                                    stage_cache::StagePayload::Stage5FacsWrapped(std::sync::Arc::new(compact)),
+                                    stage_cache::TallyReplay::default(),
+                                );
+                            }
+                        }
+                        (m, lib)
+                    }
+                } else {
+                    crate::homo::forma::caelatura::facs_morphs::remap_and_wrap_facs_to_assembled(
+                        &s4a,
+                        body_vert_offset,
+                        &lods[0],
+                        lm,
+                        full_rig_ref,
+                        attach_bindings.as_ref(),
+                    )
+                }
+            } else {
+                (Vec::new(), None)
+            }
+        } else {
+            (Vec::new(), None)
+        }
+    } else {
         crate::homo::forma::caelatura::facs_morphs::build_facs_morphs_and_library_for_model(
             &lods[0],
             &model_landmarks,
-            rig.as_ref().map(|(r, _)| r),
+            full_rig_ref,
             attach_bindings.as_ref(),
-        );
+        )
+    };
     let wrinkle_maps = prebaked.wrinkle_maps;
     let wrinkle_maps_lr = prebaked.wrinkle_maps_lr;
     Ok(Model {
@@ -2818,9 +2998,9 @@ struct CoarseOnce(Option<Option<MeshData>>);
 
 impl CoarseOnce {
     #[allow(clippy::too_many_arguments)]
-    fn get_or_init(&mut self, recipe: &Recipe, params: &BuildParams, seed: u64, built: &[BuiltPart], skin: Option<(&Rig, &[Binding])>, lod0: &MeshData, main: &Tally) -> Result<Option<MeshData>, RecipeError> {
+    fn get_or_init(&mut self, recipe: &Recipe, params: &BuildParams, seed: u64, built: &[BuiltPart], part_names: &[String], skin: Option<(&Rig, &[Binding])>, lod0: &MeshData, main: &Tally, cache: Option<&stage_cache::StageCache>) -> Result<Option<MeshData>, RecipeError> {
         if self.0.is_none() {
-            self.0 = Some(coarse_level(recipe, params, seed, built, skin, lod0, main)?);
+            self.0 = Some(coarse_level(recipe, params, seed, built, part_names, skin, lod0, main, cache)?);
         }
         Ok(self.0.as_ref().and_then(|m| m.clone()))
     }
@@ -2828,12 +3008,13 @@ impl CoarseOnce {
 
 /// `main`: the build's tally; the coarse rebuild continues its work budget and what it spends
 /// is added back (its triangles are counted apart).
-fn coarse_level(recipe: &Recipe, params: &BuildParams, seed: u64, built: &[BuiltPart], skin: Option<(&Rig, &[Binding])>, lod0: &MeshData, main: &Tally) -> Result<Option<MeshData>, RecipeError> {
+#[allow(clippy::too_many_arguments)]
+fn coarse_level(recipe: &Recipe, params: &BuildParams, seed: u64, built: &[BuiltPart], part_names: &[String], skin: Option<(&Rig, &[Binding])>, lod0: &MeshData, main: &Tally, cache: Option<&stage_cache::StageCache>) -> Result<Option<MeshData>, RecipeError> {
     let mut stack = vec![recipe.name.clone()];
     let tally = Tally::default();
     tally.work.set(main.work.get());
     *tally.coarse_from.borrow_mut() = main.chosen_res.borrow().clone();
-    let rebuilt = build_parts(recipe, params.values, seed, params, &mut stack, &tally, true);
+    let rebuilt = build_parts(recipe, params.values, seed, params, &mut stack, &tally, true, cache);
     main.work.set(tally.work.get());
     main.coarse.set(if rebuilt.is_ok() { 1 } else { 2 });
     // A cancelled build stops here rather than going on without its coarse level.
@@ -2846,7 +3027,7 @@ fn coarse_level(recipe: &Recipe, params: &BuildParams, seed: u64, built: &[Built
         return Ok(None);
     }
     let pairs: Vec<(&Shape, &BuiltPart)> = coarse.iter().map(|c| &c.shape).zip(built).collect();
-    let mesh = assemble(&pairs, skin, main, "lods", false)?;
+    let mesh = assemble(&pairs, skin, main, "lods", false, Some(part_names))?;
     if mesh.validate().is_err() {
         return Ok(None);
     }
@@ -2946,6 +3127,9 @@ struct BuiltPart {
     /// Analytical per-vertex UVs & strand-flow tangents (used by `pilus`), transferred identically
     /// to [`AnalyticSkin`] and transformed across rigid part/finish ops.
     analytic_attrs: Option<AnalyticAttrs>,
+    /// True for `homo_body` / `homo_head` and their generated eye/teeth sub-parts (used to isolate
+    /// the Stage-4a body-only FACS sub-mesh during `lod0` assembly).
+    is_human_facs_body: bool,
 }
 
 /// Inverse cofactor matrix + determinant of an [`Affine`] in `f64`, or `None` if singular.
@@ -3360,8 +3544,8 @@ impl FieldNormals {
 /// Meshes every part and merges them by material. With a rig, each part's vertices are bound
 /// to its bones (`skin.1[k]` belongs to `parts[k]`). A body's normals are charged to `tally`
 /// ([`FieldNormals::shade`], at `path`).
-fn assemble(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool) -> Result<MeshData, RecipeError> {
-    Ok(assemble_counted(parts, skin, tally, path, shade_field)?.0)
+fn assemble(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool, part_names: Option<&[String]>) -> Result<MeshData, RecipeError> {
+    Ok(assemble_counted(parts, skin, tally, path, shade_field, part_names)?.0)
 }
 
 /// Generates deterministic orthonormal MikkTSpace-style tangents from `m.positions`, `m.normals`,
@@ -3665,11 +3849,41 @@ fn transfer_tri_uvs_to_lod(lod0_shape: &Shape, lod0_uvs: &[[[f32; 2]; 3]], lod_s
 
 /// [`assemble`], with each part's vertices as assembled (split where its faces turn past its
 /// smooth angle and at its texture's seams).
-fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool) -> Result<(MeshData, Vec<usize>), RecipeError> {
+fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Binding])>, tally: &Tally, path: &str, shade_field: bool, part_names: Option<&[String]>) -> Result<(MeshData, Vec<usize>), RecipeError> {
+    let (m, c, _) = assemble_counted_with_body(parts, skin, tally, path, shade_field, None, None, part_names)?;
+    Ok((m, c))
+}
+
+type AssembledWithBody = (
+    MeshData,
+    Vec<usize>,
+    Option<(MeshData, u32, Option<crate::homo::caput::HeadLandmarks>)>,
+);
+
+/// [`assemble_counted`], optionally capturing the body-only sub-mesh, its starting vertex
+/// offset in `lod0`, and the exact 54-node [`crate::homo::caput::HeadLandmarks`] captured from
+/// `BuiltBody` / `homo_head` for zero-dependence Stage-4a/4b FACS generation.
+#[allow(clippy::too_many_arguments)]
+fn assemble_counted_with_body(
+    parts: &[(&Shape, &BuiltPart)],
+    skin: Option<(&Rig, &[Binding])>,
+    tally: &Tally,
+    path: &str,
+    shade_field: bool,
+    body_range: Option<std::ops::Range<usize>>,
+    body_head_landmarks: Option<crate::homo::caput::HeadLandmarks>,
+    part_names: Option<&[String]>,
+) -> Result<AssembledWithBody, RecipeError> {
     let any_tangents = parts.iter().any(|(_, info)| info.analytic_attrs.is_some() || info.tri_uvs.is_some());
     let mut mesh = MeshData::default();
     let mut counts = Vec::with_capacity(parts.len());
+    let mut body_mesh = body_range.as_ref().map(|_| MeshData::default());
+    let mut body_offset = 0u32;
     for (k, (shape, info)) in parts.iter().enumerate() {
+        if body_range.as_ref().is_some_and(|r| k == r.start) {
+            body_offset = mesh.positions.len() as u32;
+        }
+        let in_body = body_range.as_ref().is_some_and(|r| r.contains(&k));
         let part_loops: Option<&[Option<String>]> = info
             .tri_loops
             .as_deref()
@@ -3832,26 +4046,41 @@ fn assemble_counted(parts: &[(&Shape, &BuiltPart)], skin: Option<(&Rig, &[Bindin
             if !tri_zones.is_empty() {
                 m.partition_by_zones(&tri_zones);
             }
+            if let Some(pname) = part_names.and_then(|ns| ns.get(k)).filter(|s| !s.is_empty()) {
+                m.set_single_part_name(pname.as_str());
+            }
             part_verts += m.positions.len();
+            if in_body {
+                if let Some(bm) = body_mesh.as_mut() {
+                    bm.merge(&m);
+                }
+            }
             mesh.merge(&m);
         }
         counts.push(part_verts);
     }
     mesh.group_by_material();
-    Ok((mesh, counts))
+    let mut captured_lm = body_head_landmarks;
+    let body_capture = body_mesh.map(|mut bm| {
+        bm.group_by_material();
+        (bm, body_offset, captured_lm.take())
+    });
+    Ok((mesh, counts, body_capture))
 }
 
 // (One scheme for every stream drawn by name: the core's, which a kind's numbers use too.)
 pub(crate) use specula_core::hash::stream_seed;
 
-/// Pre-baked procedural textures (skin/eye/creature UV atlases + `pilus` strand cards) and
-/// auto-inferred skin SSS defaults emitted during `build_parts_full`.
+/// Pre-baked procedural textures (skin/eye/creature UV atlases + `pilus` strand cards),
+/// auto-inferred skin SSS defaults, and exact 54-node [`crate::homo::caput::HeadLandmarks`]
+/// captured directly from `BuiltBody` / `homo_head` during `build_parts_full`.
 #[derive(Default)]
 struct PrebakedExtras {
     textures: BTreeMap<String, std::sync::Arc<crate::texgraph::TextureSet>>,
     auto_skin_styles: BTreeMap<String, crate::style::SkinStyleMeta>,
     wrinkle_maps: BTreeMap<String, std::sync::Arc<crate::atlas_bake::wrinkle::WrinkleAtlas>>,
     wrinkle_maps_lr: BTreeMap<String, std::sync::Arc<crate::atlas_bake::wrinkle::WrinkleAtlasLr>>,
+    facs_head_landmarks: Vec<(usize, crate::homo::caput::HeadLandmarks)>,
 }
 
 impl PrebakedExtras {
@@ -3862,7 +4091,64 @@ impl PrebakedExtras {
         }
         self.wrinkle_maps.extend(other.wrinkle_maps);
         self.wrinkle_maps_lr.extend(other.wrinkle_maps_lr);
+        self.facs_head_landmarks.extend(other.facs_head_landmarks);
     }
+}
+
+/// Applies a pure translation + uniform positive scale [`Affine`] to a captured
+/// [`crate::homo::caput::HeadLandmarks`], returning `None` if `xf` rotates, mirrors, or shears
+/// (so Stage 4a/4b falls back to `extract_head_landmarks(&model_landmarks)`).
+fn try_transform_head_landmarks(
+    lm: &crate::homo::caput::HeadLandmarks,
+    xf: &Affine,
+) -> Option<crate::homo::caput::HeadLandmarks> {
+    if *xf == Affine::IDENTITY {
+        return Some(lm.clone());
+    }
+    let c = xf.cols;
+    let k = (f64::from(c[0][0]) + f64::from(c[1][1]) + f64::from(c[2][2])) / 3.0;
+    if !k.is_finite() || k <= 1e-6 {
+        return None;
+    }
+    let tol = 1e-5 * k;
+    let diag_ok = (f64::from(c[0][0]) - k).abs() <= tol
+        && (f64::from(c[1][1]) - k).abs() <= tol
+        && (f64::from(c[2][2]) - k).abs() <= tol;
+    let off_ok = f64::from(c[0][1]).abs() <= tol
+        && f64::from(c[0][2]).abs() <= tol
+        && f64::from(c[1][0]).abs() <= tol
+        && f64::from(c[1][2]).abs() <= tol
+        && f64::from(c[2][0]).abs() <= tol
+        && f64::from(c[2][1]).abs() <= tol;
+    if !diag_ok || !off_ok {
+        return None;
+    }
+    let t = xf.t.map(f64::from);
+    if !t.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let xpt = |p: [f64; 3]| [p[0] * k + t[0], p[1] * k + t[1], p[2] * k + t[2]];
+    let mut out = lm.clone();
+    for p in out.points.values_mut() {
+        *p = xpt(*p);
+    }
+    out.head_origin = xpt(lm.head_origin);
+    out.vertex = xpt(lm.vertex);
+    out.neck_head = xpt(lm.neck_head);
+    out.neck_base_half = [lm.neck_base_half[0] * k, lm.neck_base_half[1] * k];
+    out.neck_mid_radius = lm.neck_mid_radius * k;
+    out.neck_bottom_y = lm.neck_bottom_y * k + t[1];
+    out.head_half = [lm.head_half[0] * k, lm.head_half[1] * k];
+    out.eye_radius = lm.eye_radius * k;
+    out.eye_opening = lm.eye_opening * k;
+    out.eye_height = lm.eye_height * k;
+    out.nose_root = lm.nose_root * k;
+    out.ear_length = lm.ear_length * k;
+    out.ear_breadth = lm.ear_breadth * k;
+    out.ear_protrusion = lm.ear_protrusion * k;
+    out.ear_thickness = lm.ear_thickness * k;
+    out.face_scale = lm.face_scale * k;
+    Some(out)
 }
 
 /// Resolves the active `(SurfaceTier, atlas_size)` for a character part (`homo_body`, `homo_head`,
@@ -3971,8 +4257,9 @@ fn bake_pending_atlases(
     built: &mut [BuiltPart],
     prebaked: &mut PrebakedExtras,
     tally: &Tally,
+    cache: Option<&stage_cache::StageCache>,
 ) -> Result<(), RecipeError> {
-    let bake_threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
+    let bake_threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
     let mut seen_keys: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
     let mut gpu_est = 0u64;
     let check_budget = |path: &str, cache_key: u64, size: u32, raw_work: u64, seen: &mut std::collections::BTreeSet<u64>, gpu: &mut u64| -> Result<(), RecipeError> {
@@ -3993,6 +4280,28 @@ fn bake_pending_atlases(
             charge(tally, path, raw_work.saturating_mul(5))?;
         }
         Ok(())
+    };
+    let get_or_bake_tex = |key: u64,
+                           path: &str,
+                           bake: &dyn Fn() -> Result<crate::texgraph::TextureSet, String>|
+     -> Result<std::sync::Arc<crate::texgraph::TextureSet>, RecipeError> {
+        if let Some(c) = cache {
+            if let Some((stage_cache::StagePayload::Stage6Texture(hit), _)) =
+                c.get(stage_cache::StageId::ProceduralAtlases, key)
+            {
+                return Ok(hit);
+            }
+        }
+        let tex = std::sync::Arc::new(bake().map_err(|msg| e(path, ErrorCode::Geometry, msg))?);
+        if let Some(c) = cache {
+            c.insert(
+                stage_cache::StageId::ProceduralAtlases,
+                key,
+                stage_cache::StagePayload::Stage6Texture(std::sync::Arc::clone(&tex)),
+                stage_cache::TallyReplay::default(),
+            );
+        }
+        Ok(tex)
     };
 
     for piece in built.iter_mut() {
@@ -4031,16 +4340,34 @@ fn bake_pending_atlases(
                 let key = crate::atlas_bake::atlas_key("skin", &am, Some(&look), &cfg);
                 let raw_work = u64::from(size) * u64::from(size) * 60 + piece.shape.tris.len() as u64 * 8;
                 check_budget(&path, key, size, raw_work, &mut seen_keys, &mut gpu_est)?;
-                let tex = crate::atlas_bake::get_or_bake_shared(key, || {
-                    crate::atlas_bake::bake_human_skin_atlas(&am, &look, &cfg)
-                })
-                .map_err(|er| e(&path, ErrorCode::Geometry, er.to_string()))?;
+                let tex = get_or_bake_tex(key, &path, &|| {
+                    crate::atlas_bake::bake_human_skin_atlas(&am, &look, &cfg).map_err(|er| er.to_string())
+                })?;
                 let mat_key = format!("{base_material}+__atlas_skin_{part_name}_{:016x}", tex.hash);
                 prebaked.textures.insert(mat_key.clone(), tex);
                 if !style_anime {
-                    if let Ok(wm_lr) = crate::atlas_bake::wrinkle::WrinkleAtlasLr::bake(&am, &landmarks, &cfg) {
-                        prebaked.wrinkle_maps.insert(mat_key.clone(), std::sync::Arc::new(wm_lr.to_legacy_4zone()));
-                        prebaked.wrinkle_maps_lr.insert(mat_key.clone(), std::sync::Arc::new(wm_lr));
+                    let wkey = key ^ 0x7772_696e_6b6c_6500;
+                    if let Some(Some((stage_cache::StagePayload::Stage6Wrinkle(w4, w6), _))) =
+                        cache.map(|c| c.get(stage_cache::StageId::ProceduralAtlases, wkey))
+                    {
+                        prebaked.wrinkle_maps.insert(mat_key.clone(), w4);
+                        prebaked.wrinkle_maps_lr.insert(mat_key.clone(), w6);
+                    } else if let Ok(wm_lr) = crate::atlas_bake::wrinkle::WrinkleAtlasLr::bake(&am, &landmarks, &cfg) {
+                        let w4 = std::sync::Arc::new(wm_lr.to_legacy_4zone());
+                        let w6 = std::sync::Arc::new(wm_lr);
+                        if let Some(c) = cache {
+                            c.insert(
+                                stage_cache::StageId::ProceduralAtlases,
+                                wkey,
+                                stage_cache::StagePayload::Stage6Wrinkle(
+                                    std::sync::Arc::clone(&w4),
+                                    std::sync::Arc::clone(&w6),
+                                ),
+                                stage_cache::TallyReplay::default(),
+                            );
+                        }
+                        prebaked.wrinkle_maps.insert(mat_key.clone(), w4);
+                        prebaked.wrinkle_maps_lr.insert(mat_key.clone(), w6);
                     }
                 }
                 prebaked
@@ -4057,10 +4384,9 @@ fn bake_pending_atlases(
                 let key = crate::atlas_bake::eye_atlas_key(iris_color, sclera_color, iris_ratio, eye_sz, seed);
                 let raw_work = u64::from(eye_sz) * u64::from(eye_sz) * 30;
                 check_budget(&path, key, eye_sz, raw_work, &mut seen_keys, &mut gpu_est)?;
-                let tex = crate::atlas_bake::get_or_bake_shared(key, || {
-                    crate::atlas_bake::bake_eye_atlas(iris_color, sclera_color, iris_ratio, eye_sz, seed)
-                })
-                .map_err(|er| e(&path, ErrorCode::Geometry, er.to_string()))?;
+                let tex = get_or_bake_tex(key, &path, &|| {
+                    crate::atlas_bake::bake_eye_atlas(iris_color, sclera_color, iris_ratio, eye_sz, seed).map_err(|er| er.to_string())
+                })?;
                 let mat_key = format!("__specula_eyes+__atlas_eyes_{part_name}_{:016x}", tex.hash);
                 prebaked.textures.insert(mat_key.clone(), tex);
                 piece.material = mat_key;
@@ -4084,10 +4410,9 @@ fn bake_pending_atlases(
                 let key = crate::atlas_bake::atlas_key("creature", &am, None, &cfg);
                 let raw_work = u64::from(size) * u64::from(size) * 60 + piece.shape.tris.len() as u64 * 8;
                 check_budget(&path, key, size, raw_work, &mut seen_keys, &mut gpu_est)?;
-                let tex = crate::atlas_bake::get_or_bake_shared(key, || {
-                    crate::atlas_bake::bake_creature_atlas(&am, &cfg)
-                })
-                .map_err(|er| e(&path, ErrorCode::Geometry, er.to_string()))?;
+                let tex = get_or_bake_tex(key, &path, &|| {
+                    crate::atlas_bake::bake_creature_atlas(&am, &cfg).map_err(|er| er.to_string())
+                })?;
                 let mat_key = format!("{base_material}+__atlas_coat_{part_name}_{:016x}", tex.hash);
                 prebaked.textures.insert(mat_key.clone(), tex);
                 piece.material = mat_key;
@@ -4101,8 +4426,7 @@ fn bake_pending_atlases(
                     .min(crate::texgraph::CARD_MAX_SIZE);
                 let raw_work = u64::from(sz) * u64::from(sz) * 32;
                 check_budget(&path, key, sz, raw_work, &mut seen_keys, &mut gpu_est)?;
-                let card_tex = crate::atlas_bake::get_or_bake_shared(key, || Ok::<_, ()>(spec.bake()))
-                    .expect("pilus card bake is infallible");
+                let card_tex = get_or_bake_tex(key, &path, &|| Ok(spec.bake()))?;
                 let mat_key = format!("{base_material}+__pilus_cards_{part_name}_{:016x}", card_tex.hash);
                 prebaked.textures.insert(mat_key.clone(), card_tex);
                 piece.material = mat_key;
@@ -4116,8 +4440,7 @@ fn bake_pending_atlases(
                     .min(crate::texgraph::CARD_MAX_SIZE);
                 let raw_work = u64::from(sz) * u64::from(sz) * 32;
                 check_budget(&path, key, sz, raw_work, &mut seen_keys, &mut gpu_est)?;
-                let mass_tex = crate::atlas_bake::get_or_bake_shared(key, || Ok::<_, ()>(spec.bake()))
-                    .expect("pilus mass bake is infallible");
+                let mass_tex = get_or_bake_tex(key, &path, &|| Ok(spec.bake()))?;
                 let mat_key = format!("{base_material}+__pilus_mass_{part_name}_{:016x}", mass_tex.hash);
                 prebaked.textures.insert(mat_key.clone(), mass_tex);
                 piece.material = mat_key;
@@ -4129,6 +4452,7 @@ fn bake_pending_atlases(
 
 /// Resolves parameters and lets, then builds every enabled part (with includes expanded) and
 /// applies `finish`.
+#[allow(clippy::too_many_arguments)]
 fn build_parts(
     recipe: &Recipe,
     values: &[(&str, f64)],
@@ -4137,8 +4461,9 @@ fn build_parts(
     stack: &mut Vec<String>,
     tally: &Tally,
     coarse: bool,
+    cache: Option<&stage_cache::StageCache>,
 ) -> Result<(Vec<BuiltPart>, BTreeMap<String, f64>), RecipeError> {
-    let (out, vars, _, _, _, _, _) = build_parts_full(recipe, values, seed, params, stack, tally, coarse)?;
+    let (out, _, vars, _, _, _, _, _) = build_parts_full(recipe, values, seed, params, stack, tally, coarse, cache)?;
     Ok((out, vars))
 }
 
@@ -4282,7 +4607,7 @@ fn resolve_garment_host(
 /// Full part builder returning built parts, evaluated variables, collected raw landmarks/sockets,
 /// optional [`AnatomyFacts`], pending secondary chain descriptors, prebaked textures, and union of
 /// opaque garment `masks_zones`.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn build_parts_full(
     recipe: &Recipe,
     values: &[(&str, f64)],
@@ -4291,9 +4616,11 @@ fn build_parts_full(
     stack: &mut Vec<String>,
     tally: &Tally,
     coarse: bool,
+    cache: Option<&stage_cache::StageCache>,
 ) -> Result<
     (
         Vec<BuiltPart>,
+        Vec<String>,
         BTreeMap<String, f64>,
         Vec<landmarks::RawLandmark>,
         Option<AnatomyFacts>,
@@ -4304,7 +4631,7 @@ fn build_parts_full(
     RecipeError,
 > {
     let vars = eval_vars(recipe, values)?;
-    let ctx = Ctx { vars: &vars, style: params.style, seed, tally, coarse, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name };
+    let ctx = Ctx { vars: &vars, style: params.style, seed, tally, coarse, paint: std::cell::Cell::new([1.0; 4]), library: params.library, recipe_name: &recipe.name, dna: recipe.dna.as_deref(), cache };
     let smooth_of = |x: &Expr, path: &str| -> Result<f32, RecipeError> {
         let v = ctx.eval(x, path)?;
         if !(0.0..=180.0).contains(&v) {
@@ -4317,6 +4644,7 @@ fn build_parts_full(
         None => 30.0,
     };
     let mut out: Vec<BuiltPart> = Vec::new();
+    let mut part_names: Vec<String> = Vec::new();
     let mut terrains: Vec<(String, std::sync::Arc<crate::terrain::Terrain>, bool)> = Vec::new();
     let mut scattered: Vec<(String, Vec<crate::math3::V2>)> = Vec::new();
     let mut hosts: BTreeMap<String, landmarks::PilusHost> = BTreeMap::new();
@@ -4337,6 +4665,7 @@ fn build_parts_full(
         let made_mark = tally.made.borrow().len();
         let pseed = stream_seed(seed, &part.name);
         let chain_start = pilus_chains.len();
+        let facs_lm_mark = prebaked.facs_head_landmarks.len();
         let mut part_landmarks: Vec<landmarks::RawLandmark> = Vec::new();
         let mut part_anatomy: Option<AnatomyFacts> = None;
         let mut pieces: Vec<BuiltPart> = match &part.source {
@@ -4383,6 +4712,9 @@ fn build_parts_full(
                         },
                     );
                     if !coarse {
+                        if piece != "eyes" {
+                            prebaked.facs_head_landmarks.push((out.len(), lm.clone()));
+                        }
                         let (lms, facts) = landmarks::emit_homo_head(&ctx, node, &body, &lm, &built_head.rig, style_name, &head_style);
                         part_landmarks.extend(lms);
                         part_anatomy = Some(facts);
@@ -4472,6 +4804,7 @@ fn build_parts_full(
                                     homo_skin: None,
                                     analytic_skin: eye_skin,
                                     analytic_attrs: None,
+                                    is_human_facs_body: true,
                                 });
                                 part_pending_atlas = Some(make_skin_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_head.head_tri_uvs));
@@ -4521,6 +4854,7 @@ fn build_parts_full(
                                     homo_skin: None,
                                     analytic_skin: eye_skin,
                                     analytic_attrs: None,
+                                    is_human_facs_body: true,
                                 });
                                 if part.texture.is_none() {
                                     default_uv_scale = Some(0.12);
@@ -4569,6 +4903,9 @@ fn build_parts_full(
                         },
                     );
                     if !coarse {
+                        if piece != "eyes" {
+                            prebaked.facs_head_landmarks.push((out.len(), built_body.head_landmarks.clone()));
+                        }
                         garment_hosts.insert(
                             part.name.clone(),
                             (GarmentHost::Human(Box::new(built_body.clone())), Affine::IDENTITY),
@@ -4674,6 +5011,7 @@ fn build_parts_full(
                                     homo_skin: None,
                                     analytic_skin: eye_skin,
                                     analytic_attrs: None,
+                                    is_human_facs_body: true,
                                 });
                                 let head_b = bone_names.iter().position(|n| n == "head").unwrap_or(0) as u8;
                                 let jaw_b = bone_names.iter().position(|n| n == "jaw").unwrap_or(head_b as usize) as u8;
@@ -4710,6 +5048,7 @@ fn build_parts_full(
                                     homo_skin: None,
                                     analytic_skin: teeth_skin,
                                     analytic_attrs: None,
+                                    is_human_facs_body: true,
                                 });
                                 part_pending_atlas = Some(make_skin_pending());
                                 part_tri_uvs = Some(std::sync::Arc::new(built_body.body_tri_uvs));
@@ -4763,6 +5102,7 @@ fn build_parts_full(
                                     homo_skin: None,
                                     analytic_skin: eye_skin,
                                     analytic_attrs: None,
+                                    is_human_facs_body: true,
                                 });
                                 if part.texture.is_none() {
                                     default_uv_scale = Some(0.12);
@@ -4874,6 +5214,7 @@ fn build_parts_full(
                                         homo_skin: None,
                                         analytic_skin: extras_skin,
                                         analytic_attrs: None,
+                                        is_human_facs_body: false,
                                     });
                                 }
                                 part_pending_atlas = Some(make_coat_pending());
@@ -4981,6 +5322,7 @@ fn build_parts_full(
                                 homo_skin: None,
                                 analytic_skin: cards_skin,
                                 analytic_attrs: cards_attrs,
+                                is_human_facs_body: false,
                             });
                             chain_piece_indices.push(out.len() + 1);
                             part_pending_atlas = mass_pending;
@@ -5034,11 +5376,30 @@ fn build_parts_full(
                     let gp = ctx.garment_params(node)?;
                     let resolved = resolve_garment_host(recipe, &ctx, part, node, &garment_hosts)?;
                     let (mut built_g, host_xf) = match resolved {
-                        Some((GarmentHost::Human(hb), xf)) => (
-                            crate::vestis::build_human(&hb, &gp)
-                                .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?,
-                            xf,
-                        ),
+                        Some((GarmentHost::Human(hb), xf)) => {
+                            let gkey = cache.map(|_| stage_cache::hash_garment_key(hb.content_hash(), &gp, &node.path, coarse));
+                            let g = if let (Some(c), Some(key)) = (cache, gkey) {
+                                if let Some((stage_cache::StagePayload::Stage5Garment(hit), _)) =
+                                    c.get(stage_cache::StageId::AttachmentsAndWrap, key)
+                                {
+                                    (*hit).clone()
+                                } else {
+                                    let bg = crate::vestis::build_human(&hb, &gp)
+                                        .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?;
+                                    c.insert(
+                                        stage_cache::StageId::AttachmentsAndWrap,
+                                        key,
+                                        stage_cache::StagePayload::Stage5Garment(std::sync::Arc::new(bg.clone())),
+                                        stage_cache::TallyReplay::default(),
+                                    );
+                                    bg
+                                }
+                            } else {
+                                crate::vestis::build_human(&hb, &gp)
+                                    .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?
+                            };
+                            (g, xf)
+                        }
                         Some((GarmentHost::Creature(plan_d, cb), xf)) => (
                             crate::vestis::build_creature(&plan_d, &cb, &gp)
                                 .map_err(|er| e(&node.path, ErrorCode::Geometry, er.to_string()))?,
@@ -5137,7 +5498,8 @@ fn build_parts_full(
                 } else {
                     (None, None)
                 };
-                let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, tri_uvs: part_tri_uvs, tri_loops: part_tri_loops, pending_atlas: part_pending_atlas, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs }];
+                let is_human_facs_body = matches!(node.op.as_str(), "homo_body" | "homo_head");
+                let mut out = vec![BuiltPart { shape, material, smooth_angle: smooth, lod_detail: 1.0, bones: Vec::new(), blend: None, uv_scale: default_uv_scale, tri_uvs: part_tri_uvs, tri_loops: part_tri_loops, pending_atlas: part_pending_atlas, weld: Default::default(), field, homo_skin, analytic_skin, analytic_attrs, is_human_facs_body }];
                 out.extend(extra_sub_parts);
                 out
             }
@@ -5161,15 +5523,18 @@ fn build_parts_full(
                 }
                 let refs: Vec<(&str, f64)> = vals.iter().map(|(k, v)| (k.as_str(), *v)).collect();
                 stack.push(asset.clone());
-                let res = build_parts_full(&child, &refs, pseed, params, stack, tally, coarse);
+                let res = build_parts_full(&child, &refs, pseed, params, stack, tally, coarse, cache);
                 stack.pop();
-                let (built, _, child_lms, child_anat, mut child_pilus_chains, child_prebaked, child_masks) = res.map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?;
+                let (built, _, _, child_lms, child_anat, mut child_pilus_chains, mut child_prebaked, child_masks) = res.map_err(|er| RecipeError { path: format!("{path}({asset}).{}", er.path), ..er })?;
                 if !coarse {
                     let piece_base = out.len();
                     for c in &mut child_pilus_chains {
                         for idx in &mut c.piece_indices {
                             *idx += piece_base;
                         }
+                    }
+                    for (idx, _) in &mut child_prebaked.facs_head_landmarks {
+                        *idx += piece_base;
                     }
                     pilus_chains.extend(child_pilus_chains);
                     part_landmarks.extend(child_lms);
@@ -5269,6 +5634,24 @@ fn build_parts_full(
                 *gxf = part_xf.then_after(gxf);
             }
             transform_pending_atlas_landmarks(&mut pieces, &part_xf);
+            if !coarse && prebaked.facs_head_landmarks.len() > facs_lm_mark {
+                if let Some(xf) = ctx.terrain_transform(&part.ops, Some(Affine::IDENTITY)) {
+                    let mut ok = true;
+                    for (_, lm) in &mut prebaked.facs_head_landmarks[facs_lm_mark..] {
+                        if let Some(t_lm) = try_transform_head_landmarks(lm, &xf) {
+                            *lm = t_lm;
+                        } else {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if !ok {
+                        prebaked.facs_head_landmarks.truncate(facs_lm_mark);
+                    }
+                } else {
+                    prebaked.facs_head_landmarks.truncate(facs_lm_mark);
+                }
+            }
         }
         for c in &mut pilus_chains[chain_start..] {
             c.to_part = ctx.terrain_transform(&part.ops, c.to_part);
@@ -5320,6 +5703,7 @@ fn build_parts_full(
             tally.made_vertices.set(tally.made_vertices.get().saturating_add(pieces.iter().map(|p| p.shape.positions.len() as u64).sum()));
             tally.made_triangles.set(tally.made_triangles.get().saturating_add(pieces.iter().map(|p| p.shape.triangle_count() as u64).sum()));
         }
+        part_names.extend(std::iter::repeat_n(part.name.clone(), pieces.len()));
         out.extend(pieces);
     }
     for (i, op) in recipe.finish.iter().enumerate() {
@@ -5333,6 +5717,24 @@ fn build_parts_full(
     if !recipe.finish.is_empty() {
         let finish_xf = landmarks::rigid_ops_affine(&ctx, &recipe.finish)?;
         transform_pending_atlas_landmarks(&mut out, &finish_xf);
+        if !coarse && !prebaked.facs_head_landmarks.is_empty() {
+            if let Some(xf) = ctx.terrain_transform(&recipe.finish, Some(Affine::IDENTITY)) {
+                let mut ok = true;
+                for (_, lm) in &mut prebaked.facs_head_landmarks {
+                    if let Some(t_lm) = try_transform_head_landmarks(lm, &xf) {
+                        *lm = t_lm;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    prebaked.facs_head_landmarks.clear();
+                }
+            } else {
+                prebaked.facs_head_landmarks.clear();
+            }
+        }
     }
     for c in &mut pilus_chains {
         c.to_part = ctx.terrain_transform(&recipe.finish, c.to_part);
@@ -5351,7 +5753,7 @@ fn build_parts_full(
     if !had_before && tally.terrain.borrow().is_some() {
         tally.terrain_transform.set(ctx.terrain_transform(&recipe.finish, tally.terrain_transform.get()));
     }
-    Ok((out, vars, all_landmarks, anatomy, pilus_chains, prebaked, masks_zones))
+    Ok((out, part_names, vars, all_landmarks, anatomy, pilus_chains, prebaked, masks_zones))
 }
 
 /// Transforms landmark coordinates stored on any pending human-skin atlas bake by a rigid
@@ -5414,6 +5816,10 @@ struct Ctx<'a> {
     library: Option<&'a BTreeMap<String, String>>,
     /// The recipe's own name (used as the species/kind scope when falling back to scoped `style.json` roles).
     recipe_name: &'a str,
+    /// Optional character DNA identifier on the enclosing recipe (included in transitive stage keys).
+    dna: Option<&'a str>,
+    /// Optional 6-stage deterministic pipeline cache.
+    cache: Option<&'a stage_cache::StageCache>,
 }
 
 fn axis_index(s: &str) -> usize {
@@ -6252,7 +6658,7 @@ pub(crate) fn body_flesh(shape: &Json) -> Result<(crate::caro::Flesh, Vec<String
     let style = Style::default();
     let vars = BTreeMap::new();
     let tally = Tally::default();
-    let ctx = Ctx { vars: &vars, style: &style, seed: 0, tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: None, recipe_name: "" };
+    let ctx = Ctx { vars: &vars, style: &style, seed: 0, tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: None, recipe_name: "", dna: None, cache: None };
     let parser = Parser { style: &style, known: BTreeSet::new() };
     let node = parser.node("shape", shape, "body", caro::BODY_FIELDS, true)?;
     let plan = ctx.body_plan(&node)?;
@@ -6307,7 +6713,7 @@ pub struct Persons {
 pub fn persons(recipe: &Recipe, values: &[(&str, f64)], seed: Option<u64>, style: &Style) -> Result<Persons, RecipeError> {
     let vars = eval_vars(recipe, values)?;
     let tally = Tally::default();
-    let ctx = Ctx { vars: &vars, style, seed: seed.unwrap_or(recipe.seed), tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: None, recipe_name: &recipe.name };
+    let ctx = Ctx { vars: &vars, style, seed: seed.unwrap_or(recipe.seed), tally: &tally, coarse: false, paint: std::cell::Cell::new([1.0; 4]), library: None, recipe_name: &recipe.name, dna: recipe.dna.as_deref(), cache: None };
     let (mut people, mut not_built) = (Vec::new(), Vec::new());
     for part in &recipe.parts {
         let Source::Shape(n) = &part.source else { continue };
@@ -6331,9 +6737,17 @@ mod form;
 mod landmarks;
 mod procgen;
 mod schema;
+pub mod stage_cache;
+pub mod stage_cache_codec;
 pub use landmarks::{AnatomyFacts, ModelLandmark, SecondaryChainMeta, MAX_MODEL_LANDMARKS, MAX_MODEL_SECONDARY_BONES};
 pub use schema::{schema, SCHEMA_BODY_PLAN_EXAMPLE, SCHEMA_EXAMPLE, SCHEMA_FIRST_BYTES, SCHEMA_FIRST_HEADROOM, SCHEMA_OF_BYTES, SCHEMA_PERSON_EXAMPLE, SCHEMA_PILUS_EXAMPLE};
 pub use procgen::{generator_names, sdf_names, MAX_BUILD_WORK, MAX_KIND_VARIANTS, MAX_PERSON_SEARCH_WORK};
+pub use stage_cache::{
+    attach_shared_stage_disk_store, shared_stage_cache, DiskStageCache, StageCache,
+    StageCacheStats, StageId, DEFAULT_STAGE6_CACHE_BYTES, DEFAULT_STAGE_CACHE_BYTES,
+    MAX_STAGE6_SINGLE_ENTRY_BYTES,
+};
+pub use stage_cache_codec::{StageDiskStore, MODEL_SOURCE_FINGERPRINT};
 
 #[cfg(test)]
 mod tests;

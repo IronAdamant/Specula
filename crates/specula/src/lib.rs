@@ -50,6 +50,7 @@ pub mod crash;
 #[cfg(feature = "agent")]
 pub mod desync;
 pub mod disk;
+pub mod stage_disk_cache;
 #[cfg(feature = "agent")]
 mod disk_tools;
 #[cfg(feature = "agent")]
@@ -216,6 +217,10 @@ pub mod sight_aov;
 #[cfg(feature = "agent")]
 pub mod sight_clarify;
 #[cfg(feature = "agent")]
+pub mod sight_compact;
+#[cfg(feature = "agent")]
+pub mod sight_focus;
+#[cfg(feature = "agent")]
 pub mod sight_lab_tools;
 #[cfg(feature = "agent")]
 pub mod sight_v6_tools;
@@ -229,6 +234,8 @@ mod sight_lab_job;
 mod sight_lab_stream;
 #[cfg(feature = "agent")]
 mod sight_taper_engine;
+#[cfg(feature = "agent")]
+pub mod sight_fit_engine;
 #[cfg(feature = "agent")]
 mod sight_fairness_engine;
 #[cfg(feature = "agent")]
@@ -1372,6 +1379,7 @@ pub fn run_standalone(mut game: Box<dyn Game>, opts: StandaloneOptions) -> Resul
         roots.push((disk::Category::Settings, d.to_path_buf()));
     }
     disk::book().configure(engine.perf_cfg.disk.clone(), roots, None);
+    let _ = stage_disk_cache::attach_engine_stage_disk_cache(&cache_dir);
 
     engine.audio = Some(Arc::clone(&audio));
     if let Some(src) = asset_source {
@@ -1750,6 +1758,7 @@ fn run_with(mut game: Option<Box<dyn Game>>) -> Result<(), String> {
         Some(engine.capture_dir.clone()),
     );
     // Finished runs' unsaved review queues died with their engines: their evidence goes.
+    let _ = stage_disk_cache::attach_engine_stage_disk_cache(&cache_dir);
     evidence::clean_unsaved(&engine.worlds_dir, &engine.capture_dir);
     logic::tools::set_module_targets(module_targets, short_modules);
     logic::tools::set_run_targets(run_builds);

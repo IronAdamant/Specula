@@ -19,6 +19,8 @@ use std::collections::BTreeMap;
 use specula_core::{dmath, Json};
 use specula_model::math3;
 
+use crate::anatomical_frame::REF_PALM_LEN_M;
+use crate::diagnostic::{sort_hotspots, MeasureSpace, ResponseMode, SightHotspot};
 use crate::passes::taper_profile::{analyze_rigged_chain_taper, TaperBounds, TaperProfileReport};
 
 /// Posed 3D hand geometry and skeleton arrays for single-pass [`audit_hand_proportions`].
@@ -96,6 +98,7 @@ impl DigitProportionMetric {
 /// Complete single-pass 5-digit hand proportions, palm ratio, and web-gap report.
 #[derive(Clone, Debug)]
 pub struct HandProportionsReport {
+    pub space: MeasureSpace,
     pub label: String,
     pub side: String,
     pub is_gripped: bool,
@@ -115,6 +118,7 @@ pub struct HandProportionsReport {
     pub inter_finger_web_gap_mm: f32,
     pub web_pair_gaps_mm: [f32; 3],
     pub digits: Vec<DigitProportionMetric>,
+    pub hotspots: Vec<SightHotspot>,
     pub passed: bool,
     pub failures: Vec<String>,
 }
@@ -122,6 +126,7 @@ pub struct HandProportionsReport {
 impl HandProportionsReport {
     pub fn to_json(&self) -> Json {
         Json::obj([
+            ("space", Json::from(self.space.as_str())),
             ("label", Json::from(self.label.as_str())),
             ("side", Json::from(self.side.as_str())),
             ("is_gripped", Json::from(self.is_gripped)),
@@ -141,6 +146,7 @@ impl HandProportionsReport {
             ("inter_finger_web_gap_mm", Json::from(rn(self.inter_finger_web_gap_mm, 100.0))),
             ("web_pair_gaps_mm", Json::arr(self.web_pair_gaps_mm.map(|v| Json::from(rn(v, 100.0))))),
             ("digits", Json::arr(self.digits.iter().map(DigitProportionMetric::to_json))),
+            ("hotspots", Json::arr(self.hotspots.iter().map(SightHotspot::to_json))),
             ("passed", Json::from(self.passed)),
             ("failures", Json::arr(self.failures.iter().map(|s| Json::from(s.as_str())))),
         ])
@@ -184,6 +190,8 @@ pub fn audit_hand_proportions(
     let Some((hand_id, hand_p)) = find_bone(&[format!("hand_{side}"), format!("wrist_{side}")]) else {
         return fail_empty(inp.label, side, cfg.is_gripped, &format!("missing hand_{side} bone"));
     };
+    let mid_hint_len = find_bone(&[format!("middle_1_{side}"), format!("finger_middle_1_{side}")])
+        .map_or(0.10, |(_, mp)| math3::length(math3::sub(mp, hand_p)).max(1e-3));
 
     let defs: [(&'static str, [&str; 3]); 5] = [
         ("thumb", ["thumb", "thumb", "thumb"]),
@@ -203,7 +211,7 @@ pub fn audit_hand_proportions(
             if let Some((bid, hp)) = find_bone(&cands) { ids[seg] = bid; heads[seg] = hp; } else { ok = false; break; }
         }
         if !ok { return fail_empty(inp.label, side, cfg.is_gripped, &format!("missing {label} bones on side '{side}'")); }
-        let (tip, used_fallback) = resolve_distal_tip(inp, ids[2], heads[1], heads[2]);
+        let (tip, used_fallback) = resolve_distal_tip(inp, ids[2], heads[1], heads[2], mid_hint_len);
         let seg_lens = [
             math3::length(math3::sub(heads[1], heads[0])),
             math3::length(math3::sub(heads[2], heads[1])),
@@ -219,21 +227,30 @@ pub fn audit_hand_proportions(
     let (thumb, index, middle, ring, pinky) = (&chains[0], &chains[1], &chains[2], &chains[3], &chains[4]);
     let palm_vec = math3::sub(middle.heads[0], hand_p);
     let palm_len_m = math3::length(palm_vec);
-    if !palm_len_m.is_finite() || palm_len_m <= 1e-4 {
+    if !palm_len_m.is_finite() || palm_len_m <= 1e-5 {
         return fail_empty(inp.label, side, cfg.is_gripped, "degenerate_zero_palm_length");
     }
+    let s_palm = (palm_len_m / REF_PALM_LEN_M).max(1e-3);
+    let eff_r_bound_m = if (cfg.r_bound_m - 0.022).abs() <= 1e-6 { 0.022 * s_palm } else { cfg.r_bound_m };
+    let eff_max_cmc_mm = cfg.max_cmc_outside_mm * s_palm;
+    let eff_min_web_mm = cfg.min_web_gap_mm * s_palm;
     let y_distal = math3::scale(palm_vec, 1.0 / palm_len_m);
     let rad_raw = math3::sub(index.heads[0], pinky.heads[0]);
     let rad_orth = math3::sub(rad_raw, math3::scale(y_distal, math3::dot(rad_raw, y_distal)));
     let rad_len = math3::length(rad_orth);
-    if !rad_len.is_finite() || rad_len <= 1e-4 {
+    if !rad_len.is_finite() || rad_len <= 1e-5 {
         return fail_empty(inp.label, side, cfg.is_gripped, "degenerate_palm_radial_axis");
     }
     let x_radial = math3::scale(rad_orth, 1.0 / rad_len);
-    // Right-handed frame matching `layers.rs:106`: left hand `cross(X_radial, Y_distal)` = +dorsal;
-    // right hand mirrors across X, so flip to `cross(Y_distal, X_radial)`.
+    // Frame-relative dorsal orientation: default from side chirality, then auto-orient against
+    // anatomical palmar thumb CMC offset (`dot(thumb_1 - hand, z_dorsal) < 0`) so X-mirrored hands
+    // keep true +dorsal even if bone side suffixes were not renamed.
     let z_raw = if side == "r" { math3::cross(y_distal, x_radial) } else { math3::cross(x_radial, y_distal) };
-    let z_dorsal = math3::normalize(z_raw);
+    let mut z_dorsal = math3::normalize(z_raw);
+    let thumb_palmar_dot = math3::dot(math3::sub(thumb.heads[0], hand_p), z_dorsal);
+    if thumb_palmar_dot > palm_len_m * 0.005 {
+        z_dorsal = math3::scale(z_dorsal, -1.0);
+    }
 
     let digit_all_ids: Vec<u16> = chains.iter().flat_map(|c| c.ids).collect();
     let (palm_w_m, palm_t_m, palm_radial_edge_x) = measure_palm_extents(
@@ -251,6 +268,7 @@ pub fn audit_hand_proportions(
 
     let mut digits = Vec::with_capacity(5);
     let mut failures = Vec::new();
+    let mut hotspots = Vec::new();
     for ch in &chains {
         let total_mm = (ch.seg_lens[0] + ch.seg_lens[1] + ch.seg_lens[2]) * 1000.0;
         let len_mm = if ch.name == "thumb" { thumb_free_len_mm } else { total_mm };
@@ -263,10 +281,14 @@ pub fn audit_hand_proportions(
         let taper = analyze_rigged_chain_taper(
             &format!("{}::{}_{side}", inp.label, ch.name),
             inp.positions, inp.indices, inp.skin_joints, inp.skin_weights,
-            &taper_ids, &axis_pts, cfg.slice_count, cfg.r_bound_m, &bounds,
+            &taper_ids, &axis_pts, cfg.slice_count, eff_r_bound_m, &bounds,
         );
         if cfg.check_digit_taper && !taper.passed {
             failures.push(format!("{}_{side} taper failed: {}", ch.name, taper.failures.join("; ")));
+            let delta = (taper.proximal_to_distal_taper_ratio - bounds.max_taper_ratio)
+                .max(bounds.min_taper_ratio - taper.proximal_to_distal_taper_ratio)
+                .max(taper.bulbous_tip_ratio - bounds.max_bulbous_tip_ratio);
+            hotspots.push(SightHotspot::new("digit_taper", delta, "ratio", ch.heads[2], format!("{}_{side}", ch.name)));
         }
         digits.push(DigitProportionMetric {
             digit: ch.name.into(), length_mm: len_mm, total_chain_mm: total_mm,
@@ -280,58 +302,80 @@ pub fn audit_hand_proportions(
     let length_cascade_ok = mid_l > idx_l && mid_l > rng_l && idx_l > pnk_l && rng_l > pnk_l
         && (0.88..=1.12).contains(&index_to_ring_ratio) && thumb_free_len_mm < mid_l;
 
-    let web_pair_gaps_mm = [
-        measure_adjacent_web_gap_mm(inp, index, middle),
-        measure_adjacent_web_gap_mm(inp, middle, ring),
-        measure_adjacent_web_gap_mm(inp, ring, pinky),
+    let web_hits = [
+        measure_adjacent_web_gap(inp, index, middle),
+        measure_adjacent_web_gap(inp, middle, ring),
+        measure_adjacent_web_gap(inp, ring, pinky),
     ];
-    let inter_finger_web_gap_mm = web_pair_gaps_mm.iter().copied().fold(f32::INFINITY, f32::min);
+    let web_pair_gaps_mm = [web_hits[0].0, web_hits[1].0, web_hits[2].0];
+    let (mut best_web_i, mut inter_finger_web_gap_mm) = (0usize, f32::INFINITY);
+    for (i, &(g, _, _)) in web_hits.iter().enumerate() {
+        if g < inter_finger_web_gap_mm { inter_finger_web_gap_mm = g; best_web_i = i; }
+    }
     let inter_finger_web_gap_mm = if inter_finger_web_gap_mm.is_finite() { inter_finger_web_gap_mm } else { 0.0 };
 
     if !(cfg.min_palm_thick_ratio..=cfg.max_palm_thick_ratio).contains(&palm_thick_to_width) {
         failures.push(format!("palm_thick_to_width {palm_thick_to_width:.3} outside [{:.2}, {:.2}]", cfg.min_palm_thick_ratio, cfg.max_palm_thick_ratio));
+        let d = if palm_thick_to_width > cfg.max_palm_thick_ratio { palm_thick_to_width - cfg.max_palm_thick_ratio } else { palm_thick_to_width - cfg.min_palm_thick_ratio };
+        hotspots.push(SightHotspot::new("palm_thick_ratio", d, "ratio", math3::lerp(hand_p, middle.heads[0], 0.5), format!("hand_{side}")));
     }
     if !(cfg.min_middle_to_palm..=cfg.max_middle_to_palm).contains(&middle_to_palm_ratio) {
         failures.push(format!("middle_to_palm_ratio {middle_to_palm_ratio:.3} outside [{:.2}, {:.2}]", cfg.min_middle_to_palm, cfg.max_middle_to_palm));
+        let d = if middle_to_palm_ratio > cfg.max_middle_to_palm { middle_to_palm_ratio - cfg.max_middle_to_palm } else { middle_to_palm_ratio - cfg.min_middle_to_palm };
+        hotspots.push(SightHotspot::new("middle_to_palm", d, "ratio", middle.tip, format!("middle_{side}")));
     }
     if !length_cascade_ok {
         failures.push(format!("digit length cascade failed (mid={mid_l:.1}, rng={rng_l:.1}, idx={idx_l:.1}, pnk={pnk_l:.1}, th_free={thumb_free_len_mm:.1})"));
+        hotspots.push(SightHotspot::new("digit_cascade", (idx_l - mid_l).max(rng_l - mid_l).max(pnk_l - idx_l), "mm", middle.tip, format!("hand_{side}")));
     }
-    if cmc_outside_palm_mm > cfg.max_cmc_outside_mm {
-        failures.push(format!("cmc_outside_palm_mm {cmc_outside_palm_mm:.2} > {:.2}", cfg.max_cmc_outside_mm));
+    if cmc_outside_palm_mm > eff_max_cmc_mm {
+        failures.push(format!("cmc_outside_palm_mm {cmc_outside_palm_mm:.2} > {eff_max_cmc_mm:.2}"));
+        hotspots.push(SightHotspot::new("cmc_outside_palm", cmc_outside_palm_mm - eff_max_cmc_mm, "mm", thumb.heads[0], format!("thumb_{side}")));
     }
     if cmc_free_protrusion_mm > palm_width_mm * cfg.max_cmc_protrusion_ratio {
         failures.push(format!("cmc_free_protrusion_mm {cmc_free_protrusion_mm:.2} > {:.2}", palm_width_mm * cfg.max_cmc_protrusion_ratio));
+        hotspots.push(SightHotspot::new("cmc_protrusion", cmc_free_protrusion_mm - palm_width_mm * cfg.max_cmc_protrusion_ratio, "mm", thumb.heads[1], format!("thumb_{side}")));
     }
-    if !cfg.is_gripped && inter_finger_web_gap_mm < cfg.min_web_gap_mm {
-        failures.push(format!("inter_finger_web_gap_mm {inter_finger_web_gap_mm:.2} < {:.2}", cfg.min_web_gap_mm));
+    if !cfg.is_gripped && inter_finger_web_gap_mm < eff_min_web_mm {
+        failures.push(format!("inter_finger_web_gap_mm {inter_finger_web_gap_mm:.2} < {eff_min_web_mm:.2}"));
+        let (gap, wpos, wverts) = &web_hits[best_web_i];
+        hotspots.push(
+            SightHotspot::new("web_gap", gap - eff_min_web_mm, "mm", *wpos, format!("hand_{side}"))
+                .with_verts(wverts.clone()),
+        );
     }
+    sort_hotspots(&mut hotspots, ResponseMode::Full.hotspot_cap());
 
     HandProportionsReport {
+        space: MeasureSpace::Posed,
         label: inp.label.into(), side: side.into(), is_gripped: cfg.is_gripped,
         palm_len_mm, palm_width_mm, palm_thick_mm, palm_thick_to_width,
         frame_x_radial: x_radial, frame_y_distal: y_distal, frame_z_dorsal: z_dorsal,
         middle_to_palm_ratio, thumb_free_len_mm, cmc_outside_palm_mm, cmc_free_protrusion_mm,
         index_to_ring_ratio, length_cascade_ok, inter_finger_web_gap_mm, web_pair_gaps_mm,
-        digits, passed: failures.is_empty(), failures,
+        digits, hotspots, passed: failures.is_empty(), failures,
     }
 }
 
-fn resolve_distal_tip(inp: &HandProportionsInput<'_>, b3: u16, h2: [f32; 3], h3: [f32; 3]) -> ([f32; 3], bool) {
+fn resolve_distal_tip(inp: &HandProportionsInput<'_>, b3: u16, h2: [f32; 3], h3: [f32; 3], palm_len_m: f32) -> ([f32; 3], bool) {
+    let min_bone = (palm_len_m * 0.001).max(1e-5);
     if let Some(&tail) = inp.bone_tails.get(usize::from(b3)) {
-        if is_finite3(tail) && math3::length(math3::sub(tail, h3)) > 1e-4 {
+        if is_finite3(tail) && math3::length(math3::sub(tail, h3)) > min_bone {
             return (tail, false);
         }
     }
+    let max_reach = (palm_len_m * 0.55).max(1e-3);
+    let min_reach = palm_len_m * 0.025;
+    let max_perp = (palm_len_m * 0.28).max(1e-3);
     let mut dist_pts = Vec::new();
     let (mut acc, mut n) = ([0.0f64; 3], 0usize);
     for (vi, &p) in inp.positions.iter().enumerate() {
         if !is_finite3(p) || vert_weight_sum(inp.skin_joints, inp.skin_weights, vi, &[b3]) < 0.35 { continue; }
         let d = math3::sub(p, h3);
         let len = math3::length(d);
-        if len > 0.045 { continue; }
+        if len > max_reach { continue; }
         dist_pts.push(p);
-        if len > 0.003 {
+        if len > min_reach {
             acc[0] += f64::from(d[0]); acc[1] += f64::from(d[1]); acc[2] += f64::from(d[2]); n += 1;
         }
     }
@@ -349,7 +393,7 @@ fn resolve_distal_tip(inp: &HandProportionsInput<'_>, b3: u16, h2: [f32; 3], h3:
         let d = math3::sub(p, h3);
         let proj = math3::dot(d, dir);
         let perp = math3::length(math3::sub(d, math3::scale(dir, proj)));
-        if proj > max_proj && perp <= 0.025 { max_proj = proj; }
+        if proj > max_proj && perp <= max_perp { max_proj = proj; }
     }
     (math3::add(h3, math3::scale(dir, max_proj.max(0.0))), true)
 }
@@ -362,6 +406,7 @@ fn measure_palm_extents(
 ) -> (f32, f32, f32) {
     let x_pnk = math3::dot(math3::sub(pnk_mcp, hand_p), x_rad);
     let x_idx = math3::dot(math3::sub(idx_mcp, hand_p), x_rad);
+    let x_pad = ((x_idx - x_pnk).abs() * 0.20).max(palm_len_m * 0.10);
     let (mut xs, mut zs, mut zs_all) = (Vec::new(), Vec::new(), Vec::new());
     for (vi, &p) in inp.positions.iter().enumerate() {
         if !is_finite3(p) { continue; }
@@ -373,7 +418,7 @@ fn measure_palm_extents(
         if yl >= 0.32 * palm_len_m && yl <= 0.90 * palm_len_m { xs.push(xl); }
         if yl >= 0.25 * palm_len_m && yl <= 0.85 * palm_len_m {
             zs_all.push(zl);
-            if xl >= x_pnk - 0.012 && xl <= x_idx + 0.012 { zs.push(zl); }
+            if xl >= x_pnk - x_pad && xl <= x_idx + x_pad { zs.push(zl); }
         }
     }
     xs.sort_by(f32::total_cmp);
@@ -383,15 +428,17 @@ fn measure_palm_extents(
         let (lo, hi) = (xs[0], xs[xs.len() - 1]);
         ((hi - lo).max(1e-4), hi)
     } else {
-        let fb = ((x_idx - x_pnk).abs() * 1.35).max(0.04);
-        (fb, x_idx + 0.012)
+        let fb = ((x_idx - x_pnk).abs() * 1.35).max(palm_len_m * 0.35);
+        (fb, x_idx + x_pad)
     };
     let thick_m = if z_src.len() >= 4 { (z_src[z_src.len() - 1] - z_src[0]).max(0.0) } else { 0.0 };
     (width_m, thick_m, radial_edge)
 }
 
-fn measure_adjacent_web_gap_mm(inp: &HandProportionsInput<'_>, a: &DigitChain, b: &DigitChain) -> f32 {
-    let collect = |ch: &DigitChain| -> Vec<[f32; 3]> {
+/// Exact vertex-order-invariant branch-and-bound minimum Euclidean distance between adjacent
+/// proximal finger shafts (replaces order-sensitive `.step_by(stride)` sampling).
+fn measure_adjacent_web_gap(inp: &HandProportionsInput<'_>, a: &DigitChain, b: &DigitChain) -> (f32, [f32; 3], Vec<u32>) {
+    let collect = |ch: &DigitChain| -> Vec<(u32, [f32; 3])> {
         let seg = math3::sub(ch.heads[1], ch.heads[0]);
         let len = math3::length(seg);
         if len <= 1e-5 { return Vec::new(); }
@@ -401,25 +448,48 @@ fn measure_adjacent_web_gap_mm(inp: &HandProportionsInput<'_>, a: &DigitChain, b
             if !is_finite3(p) { continue; }
             if vert_weight_sum(inp.skin_joints, inp.skin_weights, vi, &ch.ids[..2]) < 0.65 { continue; }
             let t = math3::dot(math3::sub(p, ch.heads[0]), ax) / len;
-            if (0.22..=0.80).contains(&t) { pts.push(p); }
+            if (0.22..=0.80).contains(&t) { pts.push((vi as u32, p)); }
         }
         pts
     };
-    let (mut pa, mut pb) = (collect(a), collect(b));
-    if pa.is_empty() || pb.is_empty() { return 0.0; }
-    let stride_a = (pa.len() / 512).max(1);
-    let stride_b = (pb.len() / 512).max(1);
-    if stride_a > 1 { pa = pa.into_iter().step_by(stride_a).collect(); }
-    if stride_b > 1 { pb = pb.into_iter().step_by(stride_b).collect(); }
-    let mut best_d2 = f32::INFINITY;
-    for &x in &pa {
-        for &y in &pb {
-            let d = math3::sub(y, x);
-            let d2 = math3::dot(d, d);
-            if d2 < best_d2 { best_d2 = d2; }
+    let (pa, pb) = (collect(a), collect(b));
+    let mid_fb = math3::scale(math3::add(a.heads[0], b.heads[0]), 0.5);
+    if pa.is_empty() || pb.is_empty() { return (0.0, mid_fb, Vec::new()); }
+
+    let mean_of = |pts: &[(u32, [f32; 3])]| -> [f32; 3] {
+        let inv = 1.0 / pts.len() as f64;
+        let s = pts.iter().fold([0.0f64; 3], |acc, (_, p)| [acc[0] + f64::from(p[0]), acc[1] + f64::from(p[1]), acc[2] + f64::from(p[2])]);
+        [(s[0] * inv) as f32, (s[1] * inv) as f32, (s[2] * inv) as f32]
+    };
+    let axis = {
+        let d = math3::sub(mean_of(&pb), mean_of(&pa));
+        let l = math3::length(d);
+        if l.is_finite() && l > 1e-6 { math3::scale(d, 1.0 / l) } else { [1.0, 0.0, 0.0] }
+    };
+    let mut sa: Vec<(f32, u32, [f32; 3])> = pa.into_iter().map(|(vi, p)| (math3::dot(p, axis), vi, p)).collect();
+    let mut sb: Vec<(f32, u32, [f32; 3])> = pb.into_iter().map(|(vi, p)| (math3::dot(p, axis), vi, p)).collect();
+    sa.sort_by(|x, y| y.0.total_cmp(&x.0).then_with(|| x.1.cmp(&y.1)));
+    sb.sort_by(|x, y| x.0.total_cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
+
+    let (mut best_d2, mut best_mid, mut best_vs) = (f32::INFINITY, mid_fb, Vec::new());
+    let sb0 = sb[0].0;
+    for &(ua, va, x) in &sa {
+        let lb_a = (sb0 - ua).max(0.0);
+        if lb_a * lb_a >= best_d2 { break; }
+        for &(ub, vb, y) in &sb {
+            let lb = ub - ua;
+            if lb > 0.0 && lb * lb >= best_d2 { break; }
+            let (dx, dy, dz) = (f64::from(y[0]) - f64::from(x[0]), f64::from(y[1]) - f64::from(x[1]), f64::from(y[2]) - f64::from(x[2]));
+            let d2 = (dx * dx + dy * dy + dz * dz) as f32;
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_mid = math3::scale(math3::add(x, y), 0.5);
+                best_vs = vec![va, vb];
+            }
         }
     }
-    if best_d2.is_finite() { best_d2.sqrt() * 1000.0 } else { 0.0 }
+    let gap_mm = if best_d2.is_finite() { best_d2.sqrt() * 1000.0 } else { 0.0 };
+    (gap_mm, best_mid, best_vs)
 }
 
 fn vert_weight_sum(joints: &[[u16; 4]], weights: &[[f32; 4]], vi: usize, target: &[u16]) -> f32 {
@@ -435,14 +505,103 @@ fn bend_deg(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> f32 {
 
 fn fail_empty(label: &str, side: &str, is_gripped: bool, reason: &str) -> HandProportionsReport {
     HandProportionsReport {
+        space: MeasureSpace::Posed,
         label: label.into(), side: side.into(), is_gripped,
         palm_len_mm: 0.0, palm_width_mm: 0.0, palm_thick_mm: 0.0, palm_thick_to_width: 0.0,
         frame_x_radial: [1.0, 0.0, 0.0], frame_y_distal: [0.0, 1.0, 0.0], frame_z_dorsal: [0.0, 0.0, 1.0],
         middle_to_palm_ratio: 0.0, thumb_free_len_mm: 0.0, cmc_outside_palm_mm: 0.0, cmc_free_protrusion_mm: 0.0,
         index_to_ring_ratio: 0.0, length_cascade_ok: false, inter_finger_web_gap_mm: 0.0,
-        web_pair_gaps_mm: [0.0; 3], digits: Vec::new(), passed: false, failures: vec![reason.into()],
+        web_pair_gaps_mm: [0.0; 3], digits: Vec::new(), hotspots: Vec::new(), passed: false, failures: vec![reason.into()],
     }
 }
 
 fn is_finite3(p: [f32; 3]) -> bool { p[0].is_finite() && p[1].is_finite() && p[2].is_finite() }
 #[inline] fn rn(v: f32, s: f32) -> f64 { if !v.is_finite() || !s.is_finite() || s == 0.0 { 0.0 } else { let sf = f64::from(s); dmath::round_f64(f64::from(v) * sf) / sf } }
+
+#[cfg(test)]
+mod se3_scale_tests {
+    use super::*;
+    use specula_core::math::{Quat, Vec3};
+
+    #[test]
+    fn hand_proportions_se3_and_scale_invariance_below_1e4_with_default_config() {
+        let (mut pos, mut idx, mut sj, mut sw, mut names, mut heads, mut tails) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut add_b = |n: &str, h: [f32; 3], t: [f32; 3]| {
+            let id = names.len() as u16; names.push(n.into()); heads.push(h); tails.push(t); id
+        };
+        let hand_id = add_b("hand_l", [0.0; 3], [0.0, 0.100, 0.0]);
+        for yi in 0..=4 {
+            let y = 0.100 * (0.20 + 0.72 * yi as f32 / 4.0);
+            for &(x, z) in &[(-0.042, -0.014), (0.0, -0.014), (0.042, -0.014), (0.042, 0.014), (0.0, 0.014), (-0.042, 0.014)] {
+                pos.push([x, y, z]); sj.push([hand_id, 0, 0, 0]); sw.push([1.0, 0.0, 0.0, 0.0]);
+            }
+        }
+        let mut add_d = |dn: &str, base: [f32; 3], segs: [f32; 3], r0: f32, r1: f32, th: bool| {
+            let (mut p, mut bs, mut pts) = (base, [0u16; 3], [base; 4]);
+            for s in 0..3 {
+                let dir = if th && s == 0 { math3::normalize([0.55, 0.80, -0.22]) } else { [0.0, 1.0, 0.0] };
+                let nxt = math3::add(p, math3::scale(dir, segs[s]));
+                bs[s] = add_b(&format!("{dn}_{}_l", s + 1), p, nxt); pts[s] = p; pts[s + 1] = nxt; p = nxt;
+            }
+            let (vb, tot, nseg, mut rings) = (pos.len(), segs[0] + segs[1] + segs[2], 10usize, 0usize);
+            for si in 0..3 {
+                let ax = math3::normalize(math3::sub(pts[si + 1], pts[si]));
+                let uv = if th && si == 0 { math3::normalize(math3::cross(ax, [0.0, 0.0, 1.0])) } else { [1.0, 0.0, 0.0] };
+                let (vv, s0): ([f32; 3], f32) = (math3::normalize(math3::cross(ax, uv)), segs[..si].iter().sum());
+                for st in (if si == 0 { 0 } else { 1 })..=4 {
+                    let rad = r0 + (r1 - r0) * ((s0 + segs[si] * st as f32 / 4.0) / tot).clamp(0.0, 1.0);
+                    let ctr = math3::lerp(pts[si], pts[si + 1], st as f32 / 4.0);
+                    for k in 0..nseg {
+                        let (sn, cs) = dmath::sin_cos((k as f32 / nseg as f32) * 2.0 * PI);
+                        pos.push(math3::add(ctr, math3::add(math3::scale(uv, rad * cs), math3::scale(vv, rad * sn))));
+                        sj.push([bs[si], 0, 0, 0]); sw.push([1.0, 0.0, 0.0, 0.0]);
+                    }
+                    rings += 1;
+                }
+            }
+            for ri in 0..(rings - 1) {
+                for k in 0..nseg {
+                    let (a, b, c, d) = ((vb + ri * nseg + k) as u32, (vb + ri * nseg + (k + 1) % nseg) as u32, (vb + (ri + 1) * nseg + (k + 1) % nseg) as u32, (vb + (ri + 1) * nseg + k) as u32);
+                    idx.extend_from_slice(&[a, b, c, a, c, d]);
+                }
+            }
+        };
+        add_d("thumb", [0.023, 0.022, -0.004], [0.040, 0.030, 0.021], 0.0120, 0.0068, true);
+        add_d("index", [0.029, 0.100, 0.0], [0.039, 0.023, 0.017], 0.0082, 0.0060, false);
+        add_d("middle", [0.010, 0.100, 0.0], [0.042, 0.026, 0.018], 0.0082, 0.0060, false);
+        add_d("ring", [-0.010, 0.100, 0.0], [0.040, 0.024, 0.017], 0.0082, 0.0060, false);
+        add_d("pinky", [-0.029, 0.100, 0.0], [0.032, 0.019, 0.014], 0.0072, 0.0050, false);
+
+        let cfg = HandProportionsConfig::default();
+        let r0 = audit_hand_proportions(&HandProportionsInput {
+            label: "base", positions: &pos, indices: &idx, skin_joints: &sj, skin_weights: &sw,
+            bone_names: &names, bone_heads: &heads, bone_tails: &tails,
+        }, &cfg);
+        assert!(r0.passed, "base hand must pass: {:?}", r0.failures);
+
+        for (lbl, yaw, pitch, tr, scl) in [
+            ("se3_37y_22p_10m", 37.0f32, 22.0f32, [-10.0f32, 4.0, 7.0], 1.0f32),
+            ("scale_0.25x", 37.0, 22.0, [-10.0, 4.0, 7.0], 0.25),
+            ("scale_2.5x", -33.0, 28.0, [5.0, -6.0, 9.0], 2.5),
+        ] {
+            let q = Quat::from_euler_xyz_deg(pitch, yaw, -19.0);
+            let xf = |p: [f32; 3]| { let v = q.rotate(Vec3::new(p[0] * scl, p[1] * scl, p[2] * scl)); [v.x + tr[0], v.y + tr[1], v.z + tr[2]] };
+            let (xp, xh, xt): (Vec<_>, Vec<_>, Vec<_>) = (pos.iter().map(|&p| xf(p)).collect(), heads.iter().map(|&p| xf(p)).collect(), tails.iter().map(|&p| xf(p)).collect());
+            let rx = audit_hand_proportions(&HandProportionsInput {
+                label: lbl, positions: &xp, indices: &idx, skin_joints: &sj, skin_weights: &sw,
+                bone_names: &names, bone_heads: &xh, bone_tails: &xt,
+            }, &cfg);
+            assert!(rx.passed, "{lbl} must pass unmodified default HandProportionsConfig: {:?}", rx.failures);
+            for (k, a, b, denom) in [
+                ("palm_len", r0.palm_len_mm, rx.palm_len_mm / scl, r0.palm_len_mm),
+                ("thick_ratio", r0.palm_thick_to_width, rx.palm_thick_to_width, r0.palm_thick_to_width),
+                ("mid_ratio", r0.middle_to_palm_ratio, rx.middle_to_palm_ratio, r0.middle_to_palm_ratio),
+                ("web_gap", r0.inter_finger_web_gap_mm, rx.inter_finger_web_gap_mm / scl, r0.palm_len_mm),
+            ] {
+                let rel = (a - b).abs() / denom.abs().max(1e-2);
+                assert!(rel < 1e-4, "{lbl}/{k}: base={a:.6} got={b:.6} rel={rel:.7}");
+            }
+        }
+    }
+}

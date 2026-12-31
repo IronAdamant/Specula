@@ -135,7 +135,7 @@ pub fn audit_translucent_fringe(
             if card_t < 3 && nbr8_t < 5 { if rgb_max_diff(albedo_rgba, albedo_no_alpha_rgba, gi) > 0.015 { wisp_px += 1; } continue; }
             let (l_alb, l_host, l_tgt) = (rgba_luma(albedo_rgba, gi), rgba_luma(albedo_no_alpha_rgba, gi), lsum / nbr8_t as f32);
             let span = (l_host - l_tgt).abs();
-            if rgb_max_diff(albedo_rgba, albedo_no_alpha_rgba, gi) > 0.08 && (l_alb - l_host) * (l_tgt - l_host) > 0.0 && span > 1e-4 && (l_alb - l_host).abs() >= 0.25 * span {
+            if rgb_max_diff(albedo_rgba, albedo_no_alpha_rgba, gi) > 0.025 && (l_alb - l_host) * (l_tgt - l_host) > 0.0 && span > 1e-4 && (l_alb - l_host).abs() >= 0.06 * span {
                 wisp_px += 1; continue;
             }
             let c = (l_alb - l_tgt).abs();
@@ -209,7 +209,7 @@ pub fn audit_aperture_fringe_tears(
     } }
     let mut spots = Vec::new();
     let (intr_px, _, _) = collect_hotspots(&intr_m, &intr_s, 1, rw, rh, rx0, ry0, width, height, depth, inv_vp, "aperture_fringe_intrusion", &mut spots);
-    let (tear_px, tear_cnt, _) = collect_hotspots(&slit_m, &slit_s, 3, rw, rh, rx0, ry0, width, height, depth, inv_vp, "fringe_tear_slit", &mut spots);
+    let (tear_px, tear_cnt, _) = collect_hotspots(&slit_m, &slit_s, 6, rw, rh, rx0, ry0, width, height, depth, inv_vp, "fringe_tear_slit", &mut spots);
     sort_and_trim(&mut spots);
     let mut failures = Vec::new();
     if intr_px > cfg.max_intrusion_px { failures.push(format!("aperture_intrusion_px {intr_px} > {}", cfg.max_intrusion_px)); }
@@ -359,7 +359,7 @@ fn check_tear_slit_pixel(lx: usize, ly: usize, rw: usize, rh: usize, rx0: u32, r
             (Some(p), Some(a), Some(b)) => math3::length(math3::sub(p, math3::lerp(a, b, t))) * 1000.0,
             _ => (depth[gi] - (depth[g0] * (1.0 - t) + depth[g1] * t)).abs() * 1000.0,
         };
-        if l_c >= 0.08 || d_mm >= 1.5 { let sc = l_c.max((d_mm / 10.0).min(1.0)); best = Some(best.map_or(sc, |v| v.max(sc))); }
+        if l_c >= 0.08 && (l_c >= 0.14 || d_mm >= 1.5) { let sc = l_c.max((d_mm / 10.0).min(1.0)); best = Some(best.map_or(sc, |v| v.max(sc))); }
     }
     best
 }

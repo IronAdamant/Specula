@@ -1,5 +1,5 @@
 //! Superhuman Sight v3 Expression Sensor V3-4: `Viseme::O`, `LEFT WINK` & 3D Brow `AU4`
-//! (`craft_v3_expr`).
+//! (`craft_v3_expr`), evaluated in [`AnatomicalFrame::from_head`] for SE(3) and `head_h` scale invariance.
 //!
 //! Uses `SemanticClass::{Teeth, Eye, FacialHair}` rasterization + 3D anatomical bounds with
 //! anti-gaming checks rejecting closed `Viseme::PP` masquerading as `O` and double-blink
@@ -11,8 +11,10 @@ use specula_asset_ir::AssetIR;
 use specula_core::{dmath, Json};
 use specula_model::math3;
 
+use crate::anatomical_frame::{synced_socket_map, AnatomicalFrame};
+use crate::diagnostic::{sort_hotspots, MeasureSpace, ResponseMode, SightHotspot};
 use crate::passes::craft_v3_common::{
-    build_tri_loop_map, compute_vertex_normals, rasterize_semantic_alpha, round_n, socket_map,
+    build_tri_loop_map, compute_vertex_normals, rasterize_semantic_alpha, round_n,
     tri_semantic_classes, SpatialSkinGrid,
 };
 use crate::passes::semantic_optical::SemanticClass;
@@ -29,6 +31,7 @@ pub struct ExpressionV3Input<'a> {
 /// V3-4 report for `Viseme::O`, `LEFT WINK`, and 3D `AU4` brow furrow tracking.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExpressionV3Report {
+    pub space: MeasureSpace,
     pub viseme_oo_teeth_semantic_px: u32,
     pub oral_aperture_h_mm: f32,
     pub oral_aperture_w_mm: f32,
@@ -52,12 +55,14 @@ pub struct ExpressionV3Report {
     pub au4_root_float_mm: f32,
     pub passed_brow_au4_gate: bool,
 
+    pub hotspots: Vec<SightHotspot>,
     pub passed_v3_4_gate: bool,
 }
 
 impl ExpressionV3Report {
     pub fn to_json(&self) -> Json {
         Json::obj([
+            ("space", Json::from(self.space.as_str())),
             ("viseme_oo_teeth_semantic_px", Json::from(self.viseme_oo_teeth_semantic_px)),
             ("oral_aperture_h_mm", Json::from(round_n(self.oral_aperture_h_mm, 100.0))),
             ("oral_aperture_w_mm", Json::from(round_n(self.oral_aperture_w_mm, 100.0))),
@@ -78,36 +83,96 @@ impl ExpressionV3Report {
             ("brow_3d_au4_drop_mm", Json::from(round_n(self.brow_3d_au4_drop_mm, 100.0))),
             ("au4_root_float_mm", Json::from(round_n(self.au4_root_float_mm, 100.0))),
             ("passed_brow_au4_gate", Json::from(self.passed_brow_au4_gate)),
+            ("hotspots", Json::arr(self.hotspots.iter().map(SightHotspot::to_json))),
             ("passed_v3_4_gate", Json::from(self.passed_v3_4_gate)),
         ])
     }
 }
 
-/// Runs V3-4 audit across `Viseme::O`, `LEFT WINK`, and `AU4` brow furrow.
+/// Runs V3-4 audit across `Viseme::O`, `LEFT WINK`, and `AU4` brow furrow in canonical head frame.
 pub fn audit_expression_v3(asset: &AssetIR, input: &ExpressionV3Input<'_>) -> ExpressionV3Report {
     let tris = asset.geometry.indices.as_chunks::<3>().0;
     if input.rest_pos.is_empty() || tris.is_empty() {
         return ExpressionV3Report::default();
     }
-    let lm = socket_map(asset);
+    let frame = AnatomicalFrame::from_head(asset, input.rest_pos);
+    let s_h = frame.scale.head_scale().max(1e-4);
+    let inv_s = 1.0 / s_h;
+    let map_buf = |buf: &[[f32; 3]]| -> Vec<[f32; 3]> {
+        buf.iter().map(|&p| math3::scale(frame.to_local(p), inv_s)).collect()
+    };
+    let to_world = |cp: [f32; 3]| frame.to_world(math3::scale(cp, s_h));
+
+    let rest_c = map_buf(input.rest_pos);
+    let vo_c = map_buf(input.viseme_o_pos);
+    let wk_c = map_buf(input.left_wink_pos);
+    let br_c = map_buf(input.brow_au4_pos);
+    let lm: BTreeMap<String, [f32; 3]> = synced_socket_map(asset, input.rest_pos)
+        .into_iter()
+        .map(|(k, v)| (k, math3::scale(frame.to_local(v), inv_s)))
+        .collect();
+
     let tri_cls = tri_semantic_classes(asset, tris.len());
     let tri_loop = build_tri_loop_map(asset, tris.len());
 
-    let vo = audit_viseme_o(asset, input.viseme_o_pos, tris, &tri_cls, &tri_loop, &lm);
-    let wk = audit_left_wink(asset, input.rest_pos, input.left_wink_pos, tris, &tri_cls, &tri_loop, &lm);
-    let br = audit_brow_au4(asset, input.rest_pos, input.brow_au4_pos, tris, &tri_cls, &lm);
+    let vo = audit_viseme_o(asset, &vo_c, tris, &tri_cls, &tri_loop, &lm);
+    let wk = audit_left_wink(asset, &rest_c, &wk_c, tris, &tri_cls, &tri_loop, &lm);
+    let br = audit_brow_au4(asset, &rest_c, &br_c, tris, &tri_cls, &lm);
+
+    let stom_w = to_world(lm.get("head.mouth.stomion").copied().unwrap_or([0.0, -0.05, 0.095]));
+    let eye_l_w = to_world(lm.get("head.eye_l.pupil").copied().unwrap_or([0.032, 0.01, 0.085]));
+    let brow_l_w = to_world(lm.get("head.brow_l.inner").copied().unwrap_or([0.014, 0.03, 0.090]));
+    let mut hotspots = Vec::new();
+    if vo.teeth_px > 0 {
+        hotspots.push(SightHotspot::new("viseme_o_teeth", vo.teeth_px as f32, "px", stom_w, "teeth").with_loop_tag("face.mouth_upper_lip"));
+    }
+    if !vo.passed && vo.ap_h_mm < 6.0 {
+        hotspots.push(SightHotspot::new("viseme_o_aperture", (vo.ap_h_mm - 6.0) * s_h, "mm", stom_w, "mouth").with_loop_tag("face.mouth_upper_lip"));
+    }
+    if wk.left_px > 0 {
+        hotspots.push(SightHotspot::new("wink_eye_leak", wk.left_px as f32, "px", eye_l_w, "eyelid_l").with_loop_tag("face.eyelid_upper"));
+    }
+    if !(0.0..=0.25).contains(&wk.lid_gap_mm) {
+        let d = if wk.lid_gap_mm < 0.0 { wk.lid_gap_mm } else { wk.lid_gap_mm - 0.25 };
+        hotspots.push(SightHotspot::new("wink_lid_gap", d * s_h, "mm", eye_l_w, "eyelid_l").with_loop_tag("face.eyelid_upper"));
+    }
+    if wk.cornea_clear_mm < 0.40 {
+        hotspots.push(SightHotspot::new("wink_cornea_clear", (wk.cornea_clear_mm - 0.40) * s_h, "mm", eye_l_w, "eyelid_l"));
+    }
+    if wk.lash_err_mm > 0.80 {
+        hotspots.push(SightHotspot::new("wink_lash_err", (wk.lash_err_mm - 0.80) * s_h, "mm", eye_l_w, "lash_l"));
+    }
+    if br.has_brows && br.drop_mm < 3.5 {
+        hotspots.push(SightHotspot::new("brow_au4_drop", (br.drop_mm - 3.5) * s_h, "mm", brow_l_w, "brow"));
+    }
+    if br.has_brows && br.float_mm > 3.0 {
+        hotspots.push(SightHotspot::new("brow_au4_float", (br.float_mm - 3.0) * s_h, "mm", brow_l_w, "brow"));
+    }
+    sort_hotspots(&mut hotspots, ResponseMode::Full.hotspot_cap());
 
     ExpressionV3Report {
-        viseme_oo_teeth_semantic_px: vo.teeth_px, oral_aperture_h_mm: vo.ap_h_mm,
-        oral_aperture_w_mm: vo.ap_w_mm, oral_aperture_aspect: vo.aspect,
-        upper_lip_midline_min_y_mm: vo.up_lip_min_y_mm, upper_incisor_min_y_mm: vo.incisor_min_y_mm,
-        upper_lip_covers_incisors: vo.lip_covers, passed_viseme_o_gate: vo.passed,
-        wink_left_eye_semantic_px: wk.left_px, wink_right_eye_semantic_px: wk.right_px,
-        neutral_right_eye_semantic_px: wk.neutral_right_px, wink_right_eye_open_ratio: wk.right_open_ratio,
-        wink_left_lid_gap_mm: wk.lid_gap_mm, wink_cornea_clear_mm: wk.cornea_clear_mm,
-        lash_follow_err_mm: wk.lash_err_mm, passed_left_wink_gate: wk.passed,
-        has_3d_brows: br.has_brows, brow_3d_au4_drop_mm: br.drop_mm,
-        au4_root_float_mm: br.float_mm, passed_brow_au4_gate: br.passed,
+        space: MeasureSpace::Posed,
+        viseme_oo_teeth_semantic_px: vo.teeth_px,
+        oral_aperture_h_mm: vo.ap_h_mm * s_h,
+        oral_aperture_w_mm: vo.ap_w_mm * s_h,
+        oral_aperture_aspect: vo.aspect,
+        upper_lip_midline_min_y_mm: vo.up_lip_min_y_mm * s_h,
+        upper_incisor_min_y_mm: vo.incisor_min_y_mm * s_h,
+        upper_lip_covers_incisors: vo.lip_covers,
+        passed_viseme_o_gate: vo.passed,
+        wink_left_eye_semantic_px: wk.left_px,
+        wink_right_eye_semantic_px: wk.right_px,
+        neutral_right_eye_semantic_px: wk.neutral_right_px,
+        wink_right_eye_open_ratio: wk.right_open_ratio,
+        wink_left_lid_gap_mm: wk.lid_gap_mm * s_h,
+        wink_cornea_clear_mm: wk.cornea_clear_mm * s_h,
+        lash_follow_err_mm: wk.lash_err_mm * s_h,
+        passed_left_wink_gate: wk.passed,
+        has_3d_brows: br.has_brows,
+        brow_3d_au4_drop_mm: br.drop_mm * s_h,
+        au4_root_float_mm: br.float_mm * s_h,
+        passed_brow_au4_gate: br.passed,
+        hotspots,
         passed_v3_4_gate: vo.passed && wk.passed && br.passed,
     }
 }
@@ -125,7 +190,7 @@ fn audit_viseme_o(
     tri_loop: &[Option<String>],
     lm: &BTreeMap<String, [f32; 3]>,
 ) -> VisemeORes {
-    let stom = lm.get("head.mouth.stomion").copied().unwrap_or([0.0, 1.59, 0.095]);
+    let stom = lm.get("head.mouth.stomion").copied().unwrap_or([0.0, -0.05, 0.095]);
     let mw = match (lm.get("head.mouth.corner_l"), lm.get("head.mouth.corner_r")) {
         (Some(l), Some(r)) => (l[0] - r[0]).abs().max(0.032),
         _ => 0.052,
@@ -143,7 +208,6 @@ fn audit_viseme_o(
     );
     let teeth_px = rast.solid_class.iter().filter(|&&c| c == SemanticClass::Teeth).count() as u32;
 
-    // 3D midline lip & upper incisor bounds (including edge crossings at `x = 0` for coarse/wide quads).
     let (mut up_lip_ys, mut lo_lip_ys, mut teeth_ys) = (Vec::new(), Vec::new(), Vec::new());
     let has_lip_loops = tri_loop.iter().any(|l| l.as_deref() == Some("face.mouth_upper_lip"));
     for (ti, &t) in tris.iter().enumerate() {
@@ -185,8 +249,6 @@ fn audit_viseme_o(
     let lo_max_y = lo_lip_ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let ap_h_mm = if up_min_y.is_finite() && lo_max_y.is_finite() { ((up_min_y - lo_max_y) * 1000.0).max(0.0) } else { 0.0 };
 
-    // Horizontal aperture width: span of X columns strictly inside `corner_r..corner_l`
-    // where MouthInterior/Teeth/Background is vertically enclosed by Skin (fails closed to 0.0 if none).
     let mut ap_w_mm = 0.0f32;
     let (mut open_px_x0, mut open_px_x1) = (usize::MAX, 0usize);
     let cl = lm.get("head.mouth.corner_l").copied().unwrap_or([stom[0] + mw * 0.5, stom[1], stom[2]]);
@@ -210,48 +272,25 @@ fn audit_viseme_o(
     }
     let aspect = if ap_w_mm > 0.5 { ap_h_mm / ap_w_mm } else { 0.0 };
 
-    // Upper central incisors = teeth vertices in top half of teeth band.
     let (up_lip_min_y_mm, incisor_min_y_mm, lip_covers) = if !teeth_ys.is_empty() && up_min_y.is_finite() {
         let t_min = teeth_ys.iter().copied().fold(f32::INFINITY, f32::min);
         let t_max = teeth_ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let t_mid = 0.5 * (t_min + t_max);
-        let upper_inc_min = teeth_ys
-            .iter()
-            .copied()
-            .filter(|&y| y >= t_mid - 0.002)
-            .fold(f32::INFINITY, f32::min);
+        let upper_inc_min = teeth_ys.iter().copied().filter(|&y| y >= t_mid - 0.002).fold(f32::INFINITY, f32::min);
         let inc_y = if upper_inc_min.is_finite() { upper_inc_min } else { t_min };
         (up_min_y * 1000.0, inc_y * 1000.0, up_min_y <= inc_y + 1e-4)
     } else {
         (if up_min_y.is_finite() { up_min_y * 1000.0 } else { 0.0 }, 0.0, true)
     };
 
-    let passed = teeth_px == 0
-        && ap_h_mm >= 6.0
-        && (0.65..=1.45).contains(&aspect)
-        && lip_covers;
+    let passed = teeth_px == 0 && ap_h_mm >= 6.0 && (0.65..=1.45).contains(&aspect) && lip_covers;
 
-    VisemeORes {
-        teeth_px,
-        ap_h_mm,
-        ap_w_mm,
-        aspect,
-        up_lip_min_y_mm,
-        incisor_min_y_mm,
-        lip_covers,
-        passed,
-    }
+    VisemeORes { teeth_px, ap_h_mm, ap_w_mm, aspect, up_lip_min_y_mm, incisor_min_y_mm, lip_covers, passed }
 }
 
 struct WinkRes {
-    left_px: u32,
-    right_px: u32,
-    neutral_right_px: u32,
-    right_open_ratio: f32,
-    lid_gap_mm: f32,
-    cornea_clear_mm: f32,
-    lash_err_mm: f32,
-    passed: bool,
+    left_px: u32, right_px: u32, neutral_right_px: u32, right_open_ratio: f32,
+    lid_gap_mm: f32, cornea_clear_mm: f32, lash_err_mm: f32, passed: bool,
 }
 
 fn audit_left_wink(
@@ -263,7 +302,7 @@ fn audit_left_wink(
     tri_loop: &[Option<String>],
     lm: &BTreeMap<String, [f32; 3]>,
 ) -> WinkRes {
-    let pupil_l = lm.get("head.eye_l.pupil").copied().unwrap_or([0.032, 1.650, 0.085]);
+    let pupil_l = lm.get("head.eye_l.pupil").copied().unwrap_or([0.032, 0.01, 0.085]);
     let pupil_r = lm.get("head.eye_r.pupil").copied().unwrap_or([-pupil_l[0], pupil_l[1], pupil_l[2]]);
     let eye_mid = math3::scale(math3::add(pupil_l, pupil_r), 0.5);
     let ipd = (pupil_l[0] - pupil_r[0]).abs().max(0.045);
@@ -280,8 +319,6 @@ fn audit_left_wink(
             |_, _, c| matches!(c, SemanticClass::Skin | SemanticClass::Eye),
             |_, _, _| false,
         );
-        // Camera looks from `+Z` toward `-Z`, so `+X` (left eye) projects to LEFT half (`px < 128`)
-        // in right-handed look_at (`right = cross(forward=(0,0,-1), up=(0,1,0)) = (-1,0,0)` -> `+X` is negative screen-right!).
         let mid_px = cam.project(eye_mid, 256, 128).map_or(128.0, |s| s.x);
         let l_is_small_x = cam.project(pupil_l, 256, 128).is_none_or(|s| s.x < mid_px);
         let (mut l_cnt, mut r_cnt) = (0u32, 0u32);
@@ -299,13 +336,9 @@ fn audit_left_wink(
     let (left_px, right_px) = count_lr_eye_px(wink_pos);
     let right_open_ratio = if neutral_right_px > 0 { right_px as f32 / neutral_right_px as f32 } else { 0.0 };
 
-    // 3D Left Eyelid gap (no negative crossing!) + cornea clearance + 3D lash follow-through.
     let has_lid_loops = tri_loop.iter().any(|l| l.as_deref() == Some("face.eyelid_upper"));
-    let (mut up_lid_verts, mut lo_lid_verts) = (Vec::new(), Vec::new());
-    let mut eye_l_verts = Vec::new();
-    let mut seen_up = vec![false; wink_pos.len()];
-    let mut seen_lo = vec![false; wink_pos.len()];
-    let mut seen_ey = vec![false; wink_pos.len()];
+    let (mut up_lid_verts, mut lo_lid_verts, mut eye_l_verts) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut seen_up, mut seen_lo, mut seen_ey) = (vec![false; wink_pos.len()], vec![false; wink_pos.len()], vec![false; wink_pos.len()]);
     for (ti, &t) in tris.iter().enumerate() {
         let cls = tri_cls[ti].0;
         let lp = tri_loop[ti].as_deref();
@@ -314,57 +347,26 @@ fn audit_left_wink(
             if v >= wink_pos.len() || v >= rest_pos.len() { continue; }
             let pr = rest_pos[v];
             if pr[0] <= 0.005 { continue; }
-            if cls == SemanticClass::Eye && !seen_ey[v] {
-                seen_ey[v] = true;
-                eye_l_verts.push(v);
-            }
+            if cls == SemanticClass::Eye && !seen_ey[v] { seen_ey[v] = true; eye_l_verts.push(v); }
             if cls == SemanticClass::Skin {
-                let is_up = if has_lid_loops {
-                    lp == Some("face.eyelid_upper")
-                } else {
-                    (pr[0] - pupil_l[0]).abs() <= 0.015 && pr[1] >= pupil_l[1] && pr[1] <= pupil_l[1] + 0.018 && pr[2] >= pupil_l[2] - 0.015
-                };
-                let is_lo = if has_lid_loops {
-                    lp == Some("face.eyelid_lower")
-                } else {
-                    (pr[0] - pupil_l[0]).abs() <= 0.015 && pr[1] <= pupil_l[1] && pr[1] >= pupil_l[1] - 0.018 && pr[2] >= pupil_l[2] - 0.015
-                };
+                let is_up = if has_lid_loops { lp == Some("face.eyelid_upper") }
+                    else { (pr[0] - pupil_l[0]).abs() <= 0.015 && pr[1] >= pupil_l[1] && pr[1] <= pupil_l[1] + 0.018 && pr[2] >= pupil_l[2] - 0.015 };
+                let is_lo = if has_lid_loops { lp == Some("face.eyelid_lower") }
+                    else { (pr[0] - pupil_l[0]).abs() <= 0.015 && pr[1] <= pupil_l[1] && pr[1] >= pupil_l[1] - 0.018 && pr[2] >= pupil_l[2] - 0.015 };
                 if is_up && !seen_up[v] { seen_up[v] = true; up_lid_verts.push(v); }
                 if is_lo && !seen_lo[v] { seen_lo[v] = true; lo_lid_verts.push(v); }
             }
         }
     }
 
-    // Isolate true anterior palpebral lid-margin vertices at rest (`|x - pupil_l.x| <= 5 mm`,
-    // lowest front-facing band of upper lid & highest front-facing band of lower lid) so deep
-    // orbital folds or posterior socket walls never masquerade as lid margin crossing.
-    let band_x = 0.006f32;
-    let z_front_cut = pupil_l[2] - 0.004;
-    let up_band: Vec<usize> = up_lid_verts
-        .iter()
-        .copied()
-        .filter(|&v| (rest_pos[v][0] - pupil_l[0]).abs() <= band_x && rest_pos[v][2] >= z_front_cut)
-        .collect();
-    let lo_band: Vec<usize> = lo_lid_verts
-        .iter()
-        .copied()
-        .filter(|&v| (rest_pos[v][0] - pupil_l[0]).abs() <= band_x && rest_pos[v][2] >= z_front_cut)
-        .collect();
+    let (band_x, z_front_cut) = (0.006f32, pupil_l[2] - 0.004);
+    let up_band: Vec<usize> = up_lid_verts.iter().copied().filter(|&v| (rest_pos[v][0] - pupil_l[0]).abs() <= band_x && rest_pos[v][2] >= z_front_cut).collect();
+    let lo_band: Vec<usize> = lo_lid_verts.iter().copied().filter(|&v| (rest_pos[v][0] - pupil_l[0]).abs() <= band_x && rest_pos[v][2] >= z_front_cut).collect();
     let up_rest_min_y = up_band.iter().map(|&v| rest_pos[v][1]).fold(f32::INFINITY, f32::min);
     let lo_rest_max_y = lo_band.iter().map(|&v| rest_pos[v][1]).fold(f32::NEG_INFINITY, f32::max);
-    let mut up_min_y = up_band
-        .iter()
-        .copied()
-        .filter(|&v| rest_pos[v][1] <= up_rest_min_y + 0.0025)
-        .map(|v| wink_pos[v][1])
-        .fold(f32::INFINITY, f32::min);
-    let mut lo_max_y = lo_band
-        .iter()
-        .copied()
-        .filter(|&v| rest_pos[v][1] >= lo_rest_max_y - 0.0025)
-        .map(|v| wink_pos[v][1])
-        .fold(f32::NEG_INFINITY, f32::max);
-    // Fallback for coarse synthetic quads spanning across `x = pupil_l.x`.
+    let mut up_min_y = up_band.iter().copied().filter(|&v| rest_pos[v][1] <= up_rest_min_y + 0.0025).map(|v| wink_pos[v][1]).fold(f32::INFINITY, f32::min);
+    let mut lo_max_y = lo_band.iter().copied().filter(|&v| rest_pos[v][1] >= lo_rest_max_y - 0.0025).map(|v| wink_pos[v][1]).fold(f32::NEG_INFINITY, f32::max);
+
     if !up_min_y.is_finite() || !lo_max_y.is_finite() {
         for (ti, &t) in tris.iter().enumerate() {
             if tri_cls[ti].0 != SemanticClass::Skin { continue; }
@@ -379,22 +381,13 @@ fn audit_left_wink(
                     let d = dx1 - dx0;
                     let u = if d.abs() > 1e-6 { (-dx0 / d).clamp(0.0, 1.0) } else { 0.5 };
                     let y = pts[i][1] + u * (pts[j][1] - pts[i][1]);
-                    if lp == Some("face.eyelid_upper") { up_min_y = up_min_y.min(y); }
-                    else { lo_max_y = lo_max_y.max(y); }
+                    if lp == Some("face.eyelid_upper") { up_min_y = up_min_y.min(y); } else { lo_max_y = lo_max_y.max(y); }
                 }
             }
         }
     }
-    let lid_gap_mm = if up_min_y.is_finite() && lo_max_y.is_finite() {
-        (up_min_y - lo_max_y) * 1000.0
-    } else {
-        99.0
-    };
+    let lid_gap_mm = if up_min_y.is_finite() && lo_max_y.is_finite() { (up_min_y - lo_max_y) * 1000.0 } else { 99.0 };
 
-    // Cornea clearance: minimum radial clearance of anterior corneal-hemisphere eyelid vertices
-    // outside left eyeball globe sphere. Reconstruct the globe from its orthogonal extrema
-    // (`eye_r = 0.5*(y_max - y_min)`, `ctr = [x_max - eye_r, mid_y, z_max - eye_r]` on a 3D globe)
-    // so dense anterior iris/cornea triangulation and medial caruncle never pull `ctr` forward.
     let cornea_clear_mm = if !eye_l_verts.is_empty() {
         let (mut min_x, mut max_x) = (f32::INFINITY, f32::NEG_INFINITY);
         let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
@@ -419,13 +412,10 @@ fn audit_left_wink(
         1.0
     };
 
-    // 3D Eyelash follow-through error: anchor each left lash vertex to its nearest rest upper-eyelid
-    // vertex and measure rigid-offset drift in `wink_pos`.
     let mut lash_verts = Vec::new();
     let mut seen_lash = vec![false; wink_pos.len()];
     for sm in &asset.geometry.submeshes {
-        let sn = sm.name.to_ascii_lowercase();
-        if !sn.contains("lash") { continue; }
+        if !sm.name.to_ascii_lowercase().contains("lash") { continue; }
         let s = sm.first_index as usize;
         let e = (s + sm.index_count as usize).min(asset.geometry.indices.len());
         for &vi in &asset.geometry.indices[s..e] {
@@ -437,15 +427,12 @@ fn audit_left_wink(
         }
     }
     let lash_err_mm = if !lash_verts.is_empty() && !up_lid_verts.is_empty() {
-        let mut err_sum = 0.0f64;
-        let mut cnt = 0usize;
+        let (mut err_sum, mut cnt) = (0.0f64, 0usize);
         for &lv in &lash_verts {
             let pr = rest_pos[lv];
-            // Only evaluate upper lashes (above pupil midline at rest).
             if pr[1] < pupil_l[1] - 0.002 { continue; }
             let host = up_lid_verts.iter().copied().min_by(|&a, &b| {
-                let da = math3::sub(pr, rest_pos[a]);
-                let db = math3::sub(pr, rest_pos[b]);
+                let (da, db) = (math3::sub(pr, rest_pos[a]), math3::sub(pr, rest_pos[b]));
                 math3::dot(da, da).total_cmp(&math3::dot(db, db))
             });
             if let Some(hv) = host {
@@ -460,11 +447,7 @@ fn audit_left_wink(
         0.0
     };
 
-    let passed = left_px == 0
-        && right_open_ratio >= 0.85
-        && (0.0..=0.25).contains(&lid_gap_mm)
-        && cornea_clear_mm >= 0.40
-        && lash_err_mm <= 0.80;
+    let passed = left_px == 0 && right_open_ratio >= 0.85 && (0.0..=0.25).contains(&lid_gap_mm) && cornea_clear_mm >= 0.40 && lash_err_mm <= 0.80;
 
     WinkRes { left_px, right_px, neutral_right_px, right_open_ratio, lid_gap_mm, cornea_clear_mm, lash_err_mm, passed }
 }
@@ -480,8 +463,7 @@ fn audit_brow_au4(
     lm: &BTreeMap<String, [f32; 3]>,
 ) -> BrowRes {
     let nv = rest_pos.len().min(au4_pos.len());
-    let mut brow_verts = Vec::new();
-    let mut seen = vec![false; nv];
+    let (mut brow_verts, mut seen) = (Vec::new(), vec![false; nv]);
     for sm in &asset.geometry.submeshes {
         let sn = sm.name.to_ascii_lowercase();
         let mn = asset.materials.get(sm.material_index).map_or("", |m| m.name.as_str()).to_ascii_lowercase();
@@ -498,19 +480,12 @@ fn audit_brow_au4(
     }
     let inner_x = lm.get("head.brow_l.inner").map_or(0.014, |p| p[0].abs());
     let medial_lim = inner_x + 0.018;
-    let mut drops = Vec::new();
-    for &v in &brow_verts {
-        if rest_pos[v][0].abs() <= medial_lim {
-            drops.push((rest_pos[v][1] - au4_pos[v][1]) * 1000.0);
-        }
-    }
-    let drop_mm = if !drops.is_empty() {
-        drops.iter().sum::<f32>() / drops.len() as f32
-    } else {
-        0.0
-    };
+    let drops: Vec<f32> = brow_verts.iter().copied()
+        .filter(|&v| rest_pos[v][0].abs() <= medial_lim)
+        .map(|v| (rest_pos[v][1] - au4_pos[v][1]) * 1000.0)
+        .collect();
+    let drop_mm = if !drops.is_empty() { drops.iter().sum::<f32>() / drops.len() as f32 } else { 0.0 };
 
-    // Furrowed brow root float against posed facial skin.
     let brow_y = lm.get("head.brow_l.inner").map_or(rest_pos[brow_verts[0]][1], |p| p[1]);
     let nrms = compute_vertex_normals(au4_pos, tris);
     let mut skin_v = vec![false; nv];
@@ -521,10 +496,7 @@ fn audit_brow_au4(
             if v < nv && (au4_pos[v][1] - brow_y).abs() <= 0.05 { skin_v[v] = true; }
         }
     }
-    let grid = SpatialSkinGrid::build(
-        (0..nv).filter(|&i| skin_v[i]).map(|i| (au4_pos[i], nrms[i])).collect(),
-        0.010,
-    );
+    let grid = SpatialSkinGrid::build((0..nv).filter(|&i| skin_v[i]).map(|i| (au4_pos[i], nrms[i])).collect(), 0.010);
     let mut clears: Vec<f32> = brow_verts.iter().filter_map(|&v| grid.signed_clear_mm(au4_pos[v])).collect();
     let float_mm = if !clears.is_empty() {
         clears.sort_by(|a, b| a.total_cmp(b));

@@ -372,4 +372,106 @@ fn multi_angle_silhouette_loop_filter_isolates_target_and_catches_faceted_target
     assert!(eval_2d(&|x, y| x * x + y * y <= 12.0 * 12.0).passed, "C^inf R=12px ear-rim circle must pass");
     let ngon12 = eval_2d(&|x, y| (0..12).all(|j| { let (s, c) = dmath::sin_cos((j as f32 + 0.37) * core::f32::consts::TAU / 12.0); x * c + y * s <= 52.0 }));
     assert!(!ngon12.passed && ngon12.max_corner_deg > 24.0, "faceted 12-gon (30 deg) must still fail: max={}", ngon12.max_corner_deg);
+
+    // 4. 3D supersampled ear-scale ellipsoid (16x62x32 mm, shifted off-grid) passes all 4 views,
+    //    while a 3D ear-scale 12-gon cylinder (30 deg facets) FAILS loudly (> 24 deg)!
+    let mut smooth_3d = make_sphere_asset(36, 44, 1.0, false);
+    for p in &mut smooth_3d.geometry.positions {
+        *p = [0.00037 + p[0] * 0.009, 0.00052 + p[1] * 0.031, 0.00029 + p[2] * 0.016];
+    }
+    let rep_ok3 = audit_multi_angle_silhouette_3d_in_frame(&smooth_3d, &smooth_3d.geometry.positions, [0.0; 3], 0.034, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], &MultiAngleSilhouetteConfig::default());
+    assert!(rep_ok3.passed, "smooth ear-scale 3D ellipsoid must pass all 4 views without 1-bit row-grazing failure: {:?}", rep_ok3.failures);
+    let mut facet_3d = AssetIR::new("ear_12gon");
+    for side in [-0.008f32, 0.008] {
+        let c_idx = facet_3d.geometry.positions.len() as u32;
+        facet_3d.geometry.positions.push([side, 0.0, 0.0]);
+        for i in 0..12u32 {
+            let (s, c) = dmath::sin_cos((i as f32 + 0.37) * core::f32::consts::TAU / 12.0);
+            facet_3d.geometry.positions.push([side, 0.030 * s, 0.022 * c]);
+        }
+        for i in 0..12u32 {
+            let (a, b) = (c_idx + 1 + i, c_idx + 1 + (i + 1) % 12);
+            if side > 0.0 { facet_3d.geometry.indices.extend_from_slice(&[c_idx, a, b]); } else { facet_3d.geometry.indices.extend_from_slice(&[c_idx, b, a]); }
+        }
+    }
+    for i in 0..12u32 {
+        let (a0, b0, a1, b1) = (1 + i, 1 + (i + 1) % 12, 14 + i, 14 + (i + 1) % 12);
+        facet_3d.geometry.indices.extend_from_slice(&[a0, b0, b1, a0, b1, a1]);
+    }
+    let rep_bad3 = audit_multi_angle_silhouette_3d_in_frame(&facet_3d, &facet_3d.geometry.positions, [0.0; 3], 0.034, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], &MultiAngleSilhouetteConfig::default());
+    assert!(!rep_bad3.passed && rep_bad3.max_corner_deg > 24.0, "faceted 12-gon ear-scale 3D prism must still fail: max={}", rep_bad3.max_corner_deg);
+}
+
+#[test]
+fn exempt_crease_loops_allow_intentional_creases_and_volumetric_hair_rejects_flat_strips() {
+    // 1. Intentional crease exemption: sharp 40 deg dihedral on `body.sternal_valley` is exempt
+    //    when configured, while remaining a failure with default empty exemptions.
+    let mut g = GeometryIR::default();
+    let (s40, c40) = dmath::sin_cos(40.0f32.to_radians());
+    let avg_n = math3::normalize([0.0, s40, 1.0 + c40]);
+    g.positions.extend_from_slice(&[
+        [0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.025, -0.05, 0.0], [0.025, 0.05 * c40, -0.05 * s40],
+        [0.0, 0.0, 0.08], [0.05, 0.0, 0.08], [0.025, -0.05, 0.08], [0.025, 0.05, 0.08],
+    ]);
+    g.normals = vec![avg_n; 8];
+    g.indices = vec![0, 1, 2, 1, 0, 3, 4, 5, 6, 5, 4, 7];
+    g.submeshes.push(SubmeshIR { name: "skin:torso".into(), material_index: 0, first_index: 0, index_count: 12, zone_bit: None });
+    let mut a = AssetIR::new("crease_exempt");
+    a.geometry = g;
+    a.materials.push(MaterialSlotIR { name: "skin".into(), ..Default::default() });
+    a.provenance = Some(ProvenanceTableIR {
+        entries: vec![ProvenanceEntry {
+            handle: HandleKind::DrivenBy("loop::body.sternal_valley".into()),
+            triangle_ranges: vec![(0, 2)], vertex_ranges: vec![], triangle_count: 2, vertex_count: 0,
+        }],
+    });
+    assert!(!audit_dihedral_fairness(&a, &a.geometry.positions, None, &DihedralFairnessConfig::default()).passed);
+    let ex_cfg = DihedralFairnessConfig { exempt_crease_loops: vec!["body.sternal_valley".into()], ..Default::default() };
+    let ex_rep = audit_dihedral_fairness(&a, &a.geometry.positions, None, &ex_cfg);
+    assert!(ex_rep.passed && ex_rep.authored_crease_edge_count >= 1, "exempt crease must pass: {:?}", ex_rep.failures);
+
+    // 2. Sight-Next G7 volumetric hair gate: flat pasted ribbons FAIL; curved U-cards with anchored
+    //    roots (<= 2.5 mm) + lofted tips (6..16 mm) + silhouette breakup PASS.
+    let mut flat = AssetIR::new("flat_hair");
+    flat.geometry.positions.extend_from_slice(&[[-0.2, 0.0, -0.2], [0.2, 0.0, -0.2], [0.2, 0.0, 0.2], [-0.2, 0.0, 0.2]]);
+    flat.geometry.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    flat.geometry.submeshes.push(SubmeshIR { name: "skin_scalp".into(), material_index: 0, first_index: 0, index_count: 6, zone_bit: None });
+    let c0 = flat.geometry.indices.len() as u32;
+    append_hair_ribbon(&mut flat.geometry, 0.0, 0.002, 0.008, 0.050, 2, 0.0);
+    flat.geometry.submeshes.push(SubmeshIR { name: "crown".into(), material_index: 1, first_index: c0, index_count: flat.geometry.indices.len() as u32 - c0, zone_bit: None });
+    flat.materials.push(MaterialSlotIR { name: "skin".into(), ..Default::default() });
+    flat.materials.push(MaterialSlotIR { name: "hair+__pilus_cards_crown".into(), ..Default::default() });
+    let r_flat = audit_hair_card_planks(&flat, &flat.geometry.positions, &HairCardPlankConfig::sight_next_volumetric());
+    assert!(!r_flat.passed && r_flat.mean_cross_section_curve_deg > 175.0 && r_flat.p90_tip_loft_mm < 6.0, "flat pasted strip must FAIL volumetric G7: {:?}", r_flat.failures);
+
+    // Build curved U-cards anchored at y=1.2 mm at root (`z=0`) rising to y=11.0 mm at tip (`z=50 mm`).
+    let mut vol = AssetIR::new("vol_hair");
+    vol.geometry.positions.extend_from_slice(&[[-0.2, 0.0, -0.2], [0.2, 0.0, -0.2], [0.2, 0.0, 0.2], [-0.2, 0.0, 0.2]]);
+    vol.geometry.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    vol.geometry.submeshes.push(SubmeshIR { name: "skin_scalp".into(), material_index: 0, first_index: 0, index_count: 6, zone_bit: None });
+    let vc0 = vol.geometry.indices.len() as u32;
+    for k in 0..8usize {
+        let base = vol.geometry.positions.len() as u32;
+        let x0 = -0.07 + 0.02 * k as f32;
+        for il in 0..=6usize {
+            let f = il as f32 / 6.0;
+            let z = f * 0.050;
+            let lift = 0.0012 + 0.0105 * f;
+            for iw in 0..=4usize {
+                let u = (iw as f32 / 4.0) - 0.5;
+                let (s, c) = dmath::sin_cos(u * 1.45);
+                let rad = 0.008 / 1.45;
+                vol.geometry.positions.push([x0 + rad * s, lift + rad * (c - 1.0) + 0.0014, z]);
+            }
+        }
+        for il in 0..6u32 { for iw in 0..4u32 { let v = base + il * 5 + iw; vol.geometry.indices.extend_from_slice(&[v, v + 1, v + 6, v, v + 6, v + 5]); } }
+    }
+    vol.geometry.submeshes.push(SubmeshIR { name: "crown".into(), material_index: 1, first_index: vc0, index_count: vol.geometry.indices.len() as u32 - vc0, zone_bit: None });
+    vol.materials.push(MaterialSlotIR { name: "skin".into(), ..Default::default() });
+    vol.materials.push(MaterialSlotIR { name: "hair+__pilus_cards_crown".into(), ..Default::default() });
+    let mut vcfg = HairCardPlankConfig::sight_next_volumetric();
+    vcfg.min_silhouette_strand_breakup = None; // breakup tested separately on full crown dome in anatomy_gates_tests
+    let r_vol = audit_hair_card_planks(&vol, &vol.geometry.positions, &vcfg);
+    assert!(r_vol.passed, "anchored curved volumetric locks must PASS G7: {:?}", r_vol.failures);
+    assert!(r_vol.max_root_anchor_float_mm <= 2.5 && r_vol.p90_tip_loft_mm >= 6.0 && r_vol.max_tip_loft_mm <= 16.0 && r_vol.mean_cross_section_curve_deg <= 160.0);
 }

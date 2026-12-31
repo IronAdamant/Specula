@@ -6,8 +6,10 @@
 //! expression changes, micro-life, and real-time audio `lip_flap` speech sync produce **zero**
 //! `World` mutation, `world_hash` drift, or replay drift.
 
+pub mod antagonist;
 pub mod au;
 pub mod blendshape;
+pub mod hybrid_eval;
 pub mod presets;
 pub mod viseme;
 
@@ -15,11 +17,26 @@ use std::collections::BTreeMap;
 
 use specula_core::Json;
 
+pub use antagonist::{
+    bound_perioral_blendshape_weights, coupled_viseme_o_weight, evaluate_antagonist_simplex,
+    inhibit_au_state, AntagonistDemand, AuSolveMode, VISEME_O_CORR_FN_REF, VISEME_O_CORR_PK_REF,
+    VISEME_O_GAIN_FN, VISEME_O_GAIN_PK,
+};
 pub use au::{solve_morph_weights, solve_wrinkle_weights, Au, AuState, BoneDelta, FaceBones, RigTier, SideMask};
+pub use hybrid_eval::{
+    apply_body_psd_weights, au_jaw_deg, build_soft_facial_remap, classify_soft_facial_bone,
+    fold_soft_facial_joint_matrices, has_facial_blendshape_targets,
+    is_articulated_primary_facial_bone, is_facial_blendshape_name, jaw_open_weight_from_deg,
+    solve_hybrid_blendshape_weights, thumb_oppose_from_grip, transform_normal_cofactor,
+    SoftFacialFoldTarget, EYELID_FACIAL_BONES, HEAD_SOFT_FACIAL_BONES,
+    HEAD_SOFT_FACIAL_BONES_CORE, JAW_SOFT_FACIAL_BONES, MAX_JAW_OPEN_DEG,
+    SPHERICAL_EYELID_BONES_ACTIVE,
+};
 pub use blendshape::{
-    solve_blendshape_weights, solve_wrinkle_weights_lr, solve_wrinkle_zones_lr, BlendshapeWeights,
-    CorrectiveFactor, CorrectiveRule, WrinkleWeightsLr, ATOMIC_SHAPES, ATOMIC_SHAPE_COUNT,
-    CORRECTIVE_SHAPES, CORRECTIVE_SHAPE_COUNT, FACIAL_ATOMIC_COUNT, HAND_PSD_COUNT,
+    solve_blendshape_weights, solve_blendshape_weights_with_mode, solve_wrinkle_weights_lr,
+    solve_wrinkle_zones_lr, BlendshapeWeights, CorrectiveFactor, CorrectiveRule, WrinkleWeightsLr,
+    ATOMIC_SHAPES, ATOMIC_SHAPE_COUNT, CORRECTIVE_SHAPES, CORRECTIVE_SHAPE_COUNT,
+    FACIAL_ATOMIC_COUNT, HAND_PSD_COUNT,
 };
 pub use presets::{
     apply_micro_life, apply_speech_visemes, apply_veracity_modifiers, blink_rate_per_min,
@@ -477,78 +494,65 @@ impl FacialController {
         cur
     }
 
-    /// Evaluates the facial state and applies it additively onto `pose` (unit quaternions,
-    /// automatic 41 -> 29 -> 19 rig fallback, zero hip/leg/foot modification).
-    pub fn evaluate(&self, skel: &Skeleton, time_s: f64, lip_flap: f32, pose: &mut Pose) {
+    /// Evaluates the effective blended `jaw_deg` override (or `None` when pure [`au_jaw_deg`]
+    /// applies) at `(time_s, lip_flap)` using the single canonical [`au_jaw_deg`] jaw law.
+    pub fn evaluate_jaw_override(&self, time_s: f64, lip_flap: f32) -> Option<f32> {
         let au = self.evaluate_au(time_s, lip_flap);
-        let fb = FaceBones::of(skel);
-        let au_jaw = (2.8 * au.mean(Au::Au25) + 17.5 * au.mean(Au::Au26) + 27.0 * au.mean(Au::Au27)
-            + 2.5 * au.mean(Au::Au16)
-            - 1.2 * au.mean(Au::Au24))
-            .clamp(0.0, 32.0);
+        self.resolve_blended_jaw(&au, time_s, lip_flap)
+    }
+
+    fn resolve_blended_jaw(&self, au: &AuState, time_s: f64, lip_flap: f32) -> Option<f32> {
+        let au_jaw = au_jaw_deg(au);
         let lip_active = lip_flap.is_finite() && lip_flap > 0.005;
         let resolve_jaw = |ov: Option<f32>| -> Option<f32> {
             let v = ov.filter(|x| x.is_finite())?;
             Some(if lip_active { v.max(au_jaw) } else { v })
         };
-        let blended_jaw = if let Some(ref prev) = self.previous {
+        if let Some(ref prev) = self.previous {
             if self.transition_dur_s > 1e-4 && time_s >= self.transition_start_s {
                 let u = ((time_s - self.transition_start_s) as f32 / self.transition_dur_s).clamp(0.0, 1.0);
                 if u < 1.0 {
                     let w = smoothstep(u);
-                    match (resolve_jaw(prev.jaw_deg), resolve_jaw(self.current.jaw_deg)) {
+                    return match (resolve_jaw(prev.jaw_deg), resolve_jaw(self.current.jaw_deg)) {
                         (Some(a), Some(b)) => Some(a + (b - a) * w),
                         (Some(a), None) => Some(a + (au_jaw - a) * w),
                         (None, Some(b)) => Some(au_jaw + (b - au_jaw) * w),
                         (None, None) => None,
-                    }
-                } else {
-                    resolve_jaw(self.current.jaw_deg)
+                    };
                 }
-            } else {
-                resolve_jaw(self.current.jaw_deg)
             }
-        } else {
-            resolve_jaw(self.current.jaw_deg)
-        };
+        }
+        resolve_jaw(self.current.jaw_deg)
+    }
+
+    /// Evaluates the facial state and applies it additively onto `pose` (unit quaternions,
+    /// automatic 41 -> 29 -> 19 rig fallback, zero hip/leg/foot modification).
+    pub fn evaluate(&self, skel: &Skeleton, time_s: f64, lip_flap: f32, pose: &mut Pose) {
+        self.evaluate_inner(skel, time_s, lip_flap, false, pose);
+    }
+
+    /// Evaluates all facial AUs onto `pose` while omitting `st.gaze_deg` from `eye_*` and
+    /// `eyelid_*` bones so `interact::solve_gaze` is the sole owner of gaze-driven eyelid pitch.
+    pub fn evaluate_without_gaze(&self, skel: &Skeleton, time_s: f64, lip_flap: f32, pose: &mut Pose) {
+        self.evaluate_inner(skel, time_s, lip_flap, true, pose);
+    }
+
+    fn evaluate_inner(
+        &self,
+        skel: &Skeleton,
+        time_s: f64,
+        lip_flap: f32,
+        suppress_gaze: bool,
+        pose: &mut Pose,
+    ) {
+        let mut au = self.evaluate_au(time_s, lip_flap);
+        if suppress_gaze {
+            au.gaze_deg = [0.0, 0.0];
+        }
+        let fb = FaceBones::of(skel);
+        let blended_jaw = self.resolve_blended_jaw(&au, time_s, lip_flap);
         let mut deltas = Vec::with_capacity(20);
         fb.solve(&au, blended_jaw, &mut deltas);
         FaceBones::apply_to_pose(&deltas, pose);
-    }
-
-    /// Hybrid arc-bone + blendshape runtime evaluation: applies only rigid & non-skin interior
-    /// bone deltas ([`FaceBones::solve_hybrid`]) onto `pose` and returns the solved [`AuState`]
-    /// for driving `BlendshapeLibrary` (`solve_blendshape_weights`) and split L/R dynamic wrinkles
-    /// (`solve_wrinkle_weights_lr`) with zero soft-tissue double-displacement.
-    pub fn evaluate_hybrid(&self, skel: &Skeleton, time_s: f64, lip_flap: f32, pose: &mut Pose) -> AuState {
-        let au = self.evaluate_au(time_s, lip_flap);
-        let fb = FaceBones::of(skel);
-        let blended_jaw = if let Some(ref prev) = self.previous {
-            if self.transition_dur_s > 1e-4 && time_s >= self.transition_start_s {
-                let u = ((time_s - self.transition_start_s) as f32 / self.transition_dur_s).clamp(0.0, 1.0);
-                if u < 1.0 {
-                    let w = smoothstep(u);
-                    match (
-                        prev.jaw_deg.filter(|x| x.is_finite()),
-                        self.current.jaw_deg.filter(|x| x.is_finite()),
-                    ) {
-                        (Some(a), Some(b)) => Some(a + (b - a) * w),
-                        (Some(a), None) => Some(a * (1.0 - w)),
-                        (None, Some(b)) => Some(b * w),
-                        (None, None) => None,
-                    }
-                } else {
-                    self.current.jaw_deg.filter(|x| x.is_finite())
-                }
-            } else {
-                self.current.jaw_deg.filter(|x| x.is_finite())
-            }
-        } else {
-            self.current.jaw_deg.filter(|x| x.is_finite())
-        };
-        let mut deltas = Vec::with_capacity(8);
-        fb.solve_hybrid(&au, blended_jaw, &mut deltas);
-        FaceBones::apply_to_pose(&deltas, pose);
-        au
     }
 }

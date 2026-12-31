@@ -134,11 +134,12 @@ fn decode(s: &str) -> String {
 
 #[test]
 fn link_parser_handles_markdown_forms() {
-    let text = "[a](x.md) ![i](img/p.png \"title\") `[c](code.md)` [n](foo_(bar).md)\n\
-                [s](<with space.md>) [h](#anchor)\n```\n[f](fenced.md)\n```\n~~~\n[t](tilde.md)\n~~~\n\
+    let text = "[a](x.md) ![i](img/p.png \"title\") `[c](code.md)` `[u](file:///C:/code.md)` [n](foo_(bar).md)\n\
+                [s](<with space.md>) [h](#anchor) [local](file:///D:/repo/doc.md)\n```\n[f](fenced.md)\n```\n~~~\n[t](tilde.md)\n~~~\n\
                 [ref]: ref.md\n";
     let got: Vec<String> = link_targets(text).into_iter().map(|(_, t)| t).collect();
-    assert_eq!(got, ["x.md", "img/p.png", "foo_(bar).md", "with space.md", "#anchor", "ref.md"]);
+    assert_eq!(got, ["x.md", "img/p.png", "foo_(bar).md", "with space.md", "#anchor", "file:///D:/repo/doc.md", "ref.md"]);
+    assert!(got.iter().filter(|t| t.to_ascii_lowercase().starts_with("file://")).count() == 1);
 }
 
 #[test]
@@ -152,6 +153,12 @@ fn relative_markdown_links_resolve() {
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
         for (line, target) in link_targets(&text) {
+            if target.to_ascii_lowercase().starts_with("file://") {
+                checked += 1;
+                let shown = file.strip_prefix(&root).unwrap_or(file).display().to_string();
+                broken.push(format!("{shown}:{line}: {target} (machine-local file:// URI; use a repo-relative path)"));
+                continue;
+            }
             if target.is_empty() || target.starts_with('#') || target.contains("://") || target.starts_with("mailto:") {
                 continue;
             }

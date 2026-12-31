@@ -128,19 +128,21 @@ fn extract_face_3d_planes(
     let cheek = lm.get("head.cheek_l.apex").copied();
     let ala = lm.get("head.nose.ala_l").or_else(|| lm.get("head.nose.wing_l")).copied();
 
-    // 1. Orbital socket depth & brow overhang at matched pupil X (`|x - ec.x| <= 4.5 mm`, zero lateral curve lie).
-    //    Clamp roof band strictly to external anterior surface (`p[2] > ec[2] - 0.008`, `ec.y + 9..14 mm`)
-    //    so internal conjunctival fornix vertices behind the upper lid never inflate the socket depth.
+    // 1. Orbital socket depth & brow overhang at matched pupil X (`|x - ec.x| <= 6.0 mm`, zero lateral curve lie).
+    //    Anchor roof (`y_up + 3..13 mm`) and supraorbital ridge (`y_up + 13..28 mm`) to `head.eye_l.upper`
+    //    (matching Sight Next G2 `anatomy_gates.rs`) while clamping `p[2] > ec[2] - 0.008` so internal
+    //    conjunctival fornix vertices behind the upper lid never inflate the socket depth.
     if let Some(ec) = eye_c {
+        let y_up = lm.get("head.eye_l.upper").map_or(ec[1] + 0.0052, |p| p[1]);
         let mut brow_z = f32::NEG_INFINITY;
         let mut roof_z = f32::INFINITY;
         for (i, &p) in pos.iter().enumerate() {
             if layers[i] != SliceLayer::Primary { continue; }
-            if (p[0] - ec[0]).abs() <= 0.0045 && p[2] > ec[2] - 0.008 {
-                if p[1] >= ec[1] + 0.015 && p[1] <= ec[1] + 0.024 {
+            if (p[0] - ec[0]).abs() <= 0.0060 && p[2] > ec[2] - 0.008 {
+                if p[1] >= y_up + 0.013 && p[1] <= y_up + 0.028 {
                     brow_z = brow_z.max(p[2]);
                 }
-                if p[1] >= ec[1] + 0.009 && p[1] <= ec[1] + 0.014 {
+                if p[1] >= y_up + 0.003 && p[1] <= y_up + 0.013 {
                     roof_z = roof_z.min(p[2]);
                 }
             }

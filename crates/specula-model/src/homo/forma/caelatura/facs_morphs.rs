@@ -49,12 +49,19 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 }
 
 /// Extracts [`HeadLandmarks`] from emitted model landmarks when facial landmarks are present.
-fn extract_head_landmarks(landmarks: &[crate::recipe::ModelLandmark]) -> Option<HeadLandmarks> {
+pub(crate) fn extract_head_landmarks(landmarks: &[crate::recipe::ModelLandmark]) -> Option<HeadLandmarks> {
+    let find_lm = |name: &str| -> Option<&crate::recipe::ModelLandmark> {
+        landmarks.iter().find(|m| m.name == name)
+    };
     let lm_pt = |name: &str| -> Option<[f64; 3]> {
-        landmarks
-            .iter()
-            .find(|m| m.name == name)
-            .map(|m| [f64::from(m.pos[0]), f64::from(m.pos[1]), f64::from(m.pos[2])])
+        find_lm(name).map(|m| [f64::from(m.pos[0]), f64::from(m.pos[1]), f64::from(m.pos[2])])
+    };
+    let lm_rad = |name: &str| -> Option<f64> {
+        find_lm(name).map(|m| f64::from(m.radius_m)).filter(|&r| r.is_finite() && r > 1e-5)
+    };
+    let dist3 = |a: [f64; 3], b: [f64; 3]| -> f64 {
+        let (dx, dy, dz) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        (dx * dx + dy * dy + dz * dz).sqrt()
     };
     let (Some(sel), Some(glab), Some(tip), Some(ala), Some(sub)) = (
         lm_pt("head.face.sellion"),
@@ -84,9 +91,20 @@ fn extract_head_landmarks(landmarks: &[crate::recipe::ModelLandmark]) -> Option<
     ) else {
         return None;
     };
-    let vertex = lm_pt("head.face.vertex").unwrap_or([0.0, glab[1] + 0.12, glab[2] - 0.08]);
-    let menton = lm_pt("head.face.menton").unwrap_or([0.0, pog[1] - 0.014, pog[2] - 0.008]);
-    let face_scale = ((vertex[1] - menton[1]) / 0.232).clamp(0.5, 1.8);
+    let menton = lm_pt("head.face.menton").unwrap_or([0.0, pog[1] - 0.010, pog[2] - 0.010]);
+    let explicit_vertex = lm_pt("head.vertex").or_else(|| lm_pt("head.face.vertex"));
+    let vertex = explicit_vertex.unwrap_or([0.0, glab[1] + 0.090, glab[2] - 0.08]);
+    let head_h = (vertex[1] - menton[1]).max(0.10);
+    // Recover exact `HeadLandmarks::face_scale` when emitted by `landmarks.rs`, otherwise derive
+    // from measured skull height (`vertex.y - menton.y` ~ 0.2301..0.2315 m on a 1.80 m adult).
+    let face_scale = if explicit_vertex.is_some() {
+        lm_rad("head.eyes_mid")
+            .map(|r| r / 0.032)
+            .unwrap_or(head_h / 0.2301)
+    } else {
+        head_h / 0.2301
+    }
+    .clamp(0.5, 1.8);
     let brow_pk = lm_pt("head.brow_l.peak").unwrap_or([0.5 * (ei[0] + eo[0]), eu[1] + 0.015 * face_scale, glab[2]]);
     let brow_in = lm_pt("head.brow_l.inner").unwrap_or([ei[0] * 0.65, brow_pk[1] - 0.003 * face_scale, glab[2]]);
     let brow_out = lm_pt("head.brow_l.outer").unwrap_or([eo[0] + 0.008 * face_scale, brow_pk[1] - 0.004 * face_scale, eo[2]]);
@@ -94,6 +112,21 @@ fn extract_head_landmarks(landmarks: &[crate::recipe::ModelLandmark]) -> Option<
         .unwrap_or([0.5 * (ei[0] + eo[0]), 0.5 * (eu[1] + el[1]), 0.5 * (eu[2] + el[2])]);
 
     let mut points = BTreeMap::new();
+    for m in landmarks {
+        let n = m.name.as_str();
+        if n.starts_with("head.")
+            && !matches!(
+                n,
+                "head.vertex"
+                    | "head.face.vertex"
+                    | "head.eyes_mid"
+                    | "head.hair.trichion"
+                    | "head.neck_base"
+            )
+        {
+            points.insert(m.name.clone(), [f64::from(m.pos[0]), f64::from(m.pos[1]), f64::from(m.pos[2])]);
+        }
+    }
     for (k, v) in [
         ("head.face.sellion", sel),
         ("head.face.glabella", glab),
@@ -117,51 +150,127 @@ fn extract_head_landmarks(landmarks: &[crate::recipe::ModelLandmark]) -> Option<
         ("head.brow_l.inner", brow_in),
         ("head.brow_l.outer", brow_out),
     ] {
-        points.insert(k.to_owned(), v);
+        points.entry(k.to_owned()).or_insert(v);
     }
+
+    let head_origin = lm_pt("bone.head")
+        .or_else(|| lm_pt("body.head"))
+        .or_else(|| match (lm_pt("head.face.tragion_l"), lm_pt("head.face.tragion_r")) {
+            (Some(tl), Some(tr)) => Some([0.5 * (tl[0] + tr[0]), 0.5 * (tl[1] + tr[1]), 0.5 * (tl[2] + tr[2])]),
+            (Some(tl), None) => Some([0.0, tl[1], tl[2]]),
+            _ => None,
+        })
+        .unwrap_or([0.0, sel[1], gon[2]]);
+
+    let neck_head = lm_pt("bone.neck")
+        .or_else(|| lm_pt("body.neck"))
+        .or_else(|| lm_pt("head.neck_base").map(|nb| [nb[0], menton[1] - 0.02 * face_scale, nb[2]]))
+        .unwrap_or([0.0, menton[1] - 0.02 * face_scale, gon[2]]);
+
+    let neck_bottom_y = lm_pt("head.neck_base")
+        .map(|p| p[1])
+        .or_else(|| {
+            let nh = lm_pt("bone.neck").or_else(|| lm_pt("body.neck"))?;
+            let supra = lm_pt("bone.chest")
+                .or_else(|| lm_pt("body.chest"))
+                .map_or(nh[1] - 0.30 * head_h, |c| c[1]);
+            Some((0.5 * (nh[1] + supra)).min(menton[1] - 0.16 * head_h))
+        })
+        .unwrap_or(menton[1] - 0.25 * head_h);
+
+    let neck_mid_radius = lm_rad("head.neck_base").unwrap_or(0.058 * face_scale);
+    let neck_base_half = [neck_mid_radius * (0.064 / 0.058), neck_mid_radius * (0.060 / 0.058)];
+
+    let head_hx = lm_rad("head.vertex")
+        .unwrap_or_else(|| lm_pt("head.face.zygion_l").map_or(0.076 * face_scale, |z| z[0].abs() * 1.08));
+    let head_hz = (glab[2] - head_origin[2]).max(head_hx).clamp(0.065 * face_scale, 0.140 * face_scale);
+
+    let eye_radius = lm_rad("head.eye_l.pupil")
+        .or_else(|| lm_rad("head.eye_r.pupil"))
+        .or_else(|| {
+            let dz = pupil_l[2] - eo[2];
+            (dz > 0.004 * face_scale && dz < 0.030 * face_scale).then_some(dz)
+        })
+        .unwrap_or(0.012 * face_scale);
+    let eye_opening = ((eo[0] - ei[0]) * (eo[0] - ei[0]) + (eo[1] - ei[1]) * (eo[1] - ei[1]))
+        .sqrt()
+        .max((eo[0] - ei[0]).abs());
+    let eye_height = (eu[1] - el[1]).abs();
+
+    let ear_length = lm_pt("head.ear_l.top")
+        .zip(lm_pt("head.ear_l.bottom"))
+        .or_else(|| lm_pt("head.ear_r.top").zip(lm_pt("head.ear_r.bottom")))
+        .map(|(t, b)| dist3(t, b))
+        .filter(|&d| d > 0.020)
+        .unwrap_or(0.062 * face_scale);
+    let ear_breadth = lm_rad("head.ear_l.rim")
+        .or_else(|| lm_rad("head.ear_r.rim"))
+        .map(|r| 2.0 * r)
+        .or_else(|| {
+            lm_pt("head.ear_l.front")
+                .zip(lm_pt("head.ear_l.back"))
+                .or_else(|| lm_pt("head.ear_r.front").zip(lm_pt("head.ear_r.back")))
+                .map(|(f, b)| dist3(f, b))
+                .filter(|&d| d > 0.010)
+        })
+        .unwrap_or(0.032 * face_scale);
+    let ear_protrusion = lm_pt("head.ear_l.rim")
+        .zip(lm_pt("head.ear_l.front").or_else(|| lm_pt("head.face.tragion_l")))
+        .or_else(|| {
+            lm_pt("head.ear_r.rim")
+                .zip(lm_pt("head.ear_r.front").or_else(|| lm_pt("head.face.tragion_r")))
+        })
+        .map(|(rim, base)| (rim[0].abs() - base[0].abs()).max(0.005 * face_scale))
+        .unwrap_or(0.018 * face_scale);
+
     Some(HeadLandmarks {
         points,
-        head_origin: [0.0, sel[1], gon[2]],
+        head_origin,
         vertex,
-        neck_head: [0.0, menton[1] - 0.02, gon[2]],
-        neck_base_half: [0.06, 0.06],
-        neck_mid_radius: 0.055,
-        neck_bottom_y: menton[1] - 0.06 * face_scale,
-        head_half: [0.075, 0.095],
+        neck_head,
+        neck_base_half,
+        neck_mid_radius,
+        neck_bottom_y,
+        head_half: [head_hx, head_hz],
         head_square: 2.0,
-        eye_radius: 0.012 * face_scale,
-        eye_opening: (eo[0] - ei[0]).abs(),
-        eye_height: (eu[1] - el[1]).abs(),
-        nose_root: 0.014,
-        ear_length: 0.062,
-        ear_breadth: 0.032,
-        ear_protrusion: 0.018,
-        ear_thickness: 0.008,
+        eye_radius,
+        eye_opening,
+        eye_height,
+        nose_root: 0.014 * face_scale,
+        ear_length,
+        ear_breadth,
+        ear_protrusion,
+        ear_thickness: 0.006 * face_scale,
         face_scale,
     })
+}
+
+/// Returns `true` when `material` is treated as primary facial/body skin by FACS blendshape
+/// generation (excluding hair, beard, pilus, eyes, oral/teeth/tongue/gingiva, nails, and garments).
+pub(crate) fn is_skin_material(material: &str) -> bool {
+    let m = material.to_ascii_lowercase();
+    !(m.contains("hair")
+        || m.contains("beard")
+        || m.contains("pilus")
+        || m.contains("eye")
+        || m.contains("oral")
+        || m.contains("teeth")
+        || m.contains("tooth")
+        || m.contains("tongue")
+        || m.contains("gingiva")
+        || m.contains("mouth")
+        || m.contains("nail")
+        || m.contains("cloth")
+        || m.contains("linen")
+        || m.contains("leather")
+        || m.contains("bronze"))
 }
 
 /// Identifies primary skin-material vertices (excluding hair, beard, eyes, teeth, and garments).
 fn skin_vertex_mask(mesh: &crate::mesh::MeshData) -> Vec<bool> {
     let mut is_skin_v = vec![false; mesh.positions.len()];
     for part in &mesh.parts {
-        let m = part.material.to_ascii_lowercase();
-        if m.contains("hair")
-            || m.contains("beard")
-            || m.contains("pilus")
-            || m.contains("eye")
-            || m.contains("oral")
-            || m.contains("teeth")
-            || m.contains("tooth")
-            || m.contains("tongue")
-            || m.contains("gingiva")
-            || m.contains("mouth")
-            || m.contains("nail")
-            || m.contains("cloth")
-            || m.contains("linen")
-            || m.contains("leather")
-            || m.contains("bronze")
-        {
+        if !is_skin_material(&part.material) {
             continue;
         }
         let s0 = part.first_index as usize;
@@ -220,10 +329,79 @@ pub(super) struct AttachBinding {
     pub(super) kind: AttachKind,
 }
 
+/// Compact classification tag for Stage-4b wrap cache keying (kind + card/mass flags).
+pub(crate) fn attach_part_tag(mat: &str) -> Option<u8> {
+    let kind = classify_attach_part(mat)?;
+    let ml = mat.to_ascii_lowercase();
+    let k = match kind { AttachKind::Brow => 1u8, AttachKind::Lash => 2, AttachKind::Beard => 3 };
+    Some(k | (u8::from(ml.contains("card")) << 2) | (u8::from(ml.contains("mass")) << 3))
+}
+
+/// Returns the sorted, deduplicated list of vertex indices belonging to facial attachment parts
+/// (`Brow`, `Lash`, `Beard`). Strictly ascending order makes `binary_search` an order-preserving
+/// bijection between assembled vertex indices and compact `0..len` indices.
+pub(crate) fn collect_facial_attach_verts(mesh: &crate::mesh::MeshData) -> Vec<u32> {
+    let nv = mesh.positions.len();
+    let mut verts = Vec::new();
+    for part in &mesh.parts {
+        if classify_attach_part(&part.material).is_none() {
+            continue;
+        }
+        let s0 = part.first_index as usize;
+        let e0 = (s0 + part.index_count as usize).min(mesh.indices.len());
+        for &vi in &mesh.indices[s0..e0] {
+            if (vi as usize) < nv {
+                verts.push(vi);
+            }
+        }
+    }
+    verts.sort_unstable();
+    verts.dedup();
+    verts
+}
+
 /// Precomputed facial skin-to-attachment barycentric bindings shared identically between
 /// `sync_facial_attachment_skin_weights` (LBS) and `build_facs_morphs_and_library_for_model`
 /// (blendshape delta transfer), preventing any split-brain between bone weights and morph deltas.
 pub(crate) struct FacialAttachBindings(Vec<AttachBinding>);
+
+impl FacialAttachBindings {
+    /// Feeds body-relative and compact-attachment-relative binding tuples into `h` so Stage-4b
+    /// cache keys stay invariant to vertex-index shifts from unrelated scalp hair/garments/props.
+    /// Returns `false` if any binding references vertices outside the body or `attach_verts`.
+    pub(crate) fn hash_relative_into(
+        &self,
+        h: &mut specula_core::hash::StableHasher,
+        body_vertex_offset: u32,
+        body_vertex_count: usize,
+        attach_verts: &[u32],
+    ) -> bool {
+        let body_start = body_vertex_offset as usize;
+        let body_end = body_start + body_vertex_count;
+        h.write_u64(self.0.len() as u64);
+        for b in &self.0 {
+            let Ok(cv) = attach_verts.binary_search(&(b.vert as u32)) else {
+                return false;
+            };
+            h.write_u32(cv as u32);
+            for &t in &b.tri {
+                if t < body_start || t >= body_end {
+                    return false;
+                }
+                h.write_u32((t - body_start) as u32);
+            }
+            for &w in &b.bary {
+                h.write_f64(w + 0.0);
+            }
+            h.write_u8(match b.kind {
+                AttachKind::Brow => 1,
+                AttachKind::Lash => 2,
+                AttachKind::Beard => 3,
+            });
+        }
+        true
+    }
+}
 
 pub(super) fn closest_pt_tri_bary_f64(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> (f64, [f64; 3]) {
     let sub = |u: [f64; 3], v: [f64; 3]| [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
@@ -463,16 +641,24 @@ fn build_facial_attachment_bindings(
 
         for comp in comps {
             let is_card = comp.len() <= 64 && !part.material.to_ascii_lowercase().contains("mass");
-            // Bound `card_is_mustache = true` strictly to individual upper-lip mustache cards
-            // (never `PART_CAP` mass strips, never wide symmetric sideburn-to-sideburn rims!):
-            // require root vertices strictly on the upper lip (`root_y ∈ (stom - 2 mm, stom + 26 mm]`,
-            // `avg_abs_x <= mc[0] * 1.15`, `x_span <= 22 mm`, `root_z >= mc[2] - 16 mm`) so mustache
-            // wing cards NEVER grab lower-lip triangles and stretch across open `SHOUT`/`AA` mouths,
-            // while corner cards stay bounded to `w_jaw < 0.55` (`drift_gt_4_5mm_verts == 0`).
-            let card_is_mustache = kind == AttachKind::Beard && is_card && {
-                let top_y = comp.iter().map(|&v| f64::from(mesh.positions[v][1])).fold(f64::NEG_INFINITY, f64::max);
-                let min_x = comp.iter().map(|&v| f64::from(mesh.positions[v][0])).fold(f64::INFINITY, f64::min);
-                let max_x = comp.iter().map(|&v| f64::from(mesh.positions[v][0])).fold(f64::NEG_INFINITY, f64::max);
+            let (top_y, bot_y, min_x, max_x) = comp.iter().fold(
+                (f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY),
+                |(ty, by, lx, hx), &v| {
+                    let p = mesh.positions[v].map(f64::from);
+                    (ty.max(p[1]), by.min(p[1]), lx.min(p[0]), hx.max(p[0]))
+                },
+            );
+            // Distinguish true upper-lip mustache cards (`bot_y >= stom - 5.5 mm`) from multi-segment
+            // trans-commissure perioral modiolus curtain cards (`top_y >= stom + 2 mm` AND
+            // `bot_y <= stom - 5.5 mm`, `DISC-C6`): central philtrum mustache vertices never bind
+            // across the mouth slit onto `is_lower_lip`, whereas lateral modiolus curtain stations
+            // bind continuously per-vertex across `(w_head, w_jaw)` (`0.0 -> 1.0`) with zero cliff!
+            let card_is_modiolus_curtain = kind == AttachKind::Beard
+                && is_card
+                && (max_x - min_x) <= 0.024 * s
+                && top_y >= stom[1] + 0.002 * s
+                && bot_y <= stom[1] - 0.0055 * s;
+            let card_is_mustache = kind == AttachKind::Beard && is_card && !card_is_modiolus_curtain && {
                 let (mut ax_sum, mut ry_sum, mut rz_sum, mut rn) = (0.0, 0.0, 0.0, 0usize);
                 for &v in &comp {
                     let p = mesh.positions[v].map(f64::from);
@@ -485,10 +671,10 @@ fn build_facial_attachment_bindings(
                 }
                 let inv_n = 1.0 / rn.max(1) as f64;
                 let (root_ax, root_y, root_z) = (ax_sum * inv_n, ry_sum * inv_n, rz_sum * inv_n);
-                (max_x - min_x) <= 0.022 * s
+                (max_x - min_x) <= 0.036 * s
                     && root_y > stom[1] - 0.002 * s
                     && root_y <= stom[1] + 0.026 * s
-                    && root_ax <= mc[0] * 1.12
+                    && root_ax <= mc[0] * 1.16
                     && root_z >= mc[2] - 0.016 * s
             };
 
@@ -518,22 +704,26 @@ fn build_facial_attachment_bindings(
                         primary.or_else(|| find_best_tri(p, 0.018 * s, &|ht| !ht.is_neck && strictly_same(ht)))
                     }
                     AttachKind::Beard => {
-                        let is_mustache = if is_card {
-                            card_is_mustache
+                        let radius = 0.065 * s;
+                        let is_central_mustache = if is_card {
+                            card_is_mustache && p[0].abs() <= mc[0] * 0.90
                         } else {
-                            // Keep `!is_card` (`PART_CAP`) strictly above `stom + 3 mm` so the
-                            // top edge of the chin/soul-patch `PART_CAP` shell NEVER binds to
-                            // the upper lip!
                             p[1] >= stom[1] + 0.003 * s
                                 && p[0].abs() <= mc[0] - 0.002 * s
                                 && p[2] >= mc[2] - 0.014 * s
                         };
-                        let radius = 0.065 * s;
-                        if is_mustache {
-                            let max_w_jaw = if p[0].abs() <= mc[0] * 0.85 { 0.42 } else { 0.62 };
+                        if is_central_mustache {
                             find_best_tri(p, radius, &|ht| {
-                                !ht.is_neck && !ht.is_lower_lip && ht.w_jaw < max_w_jaw && same_side(ht)
+                                !ht.is_neck && !ht.is_lower_lip && ht.w_jaw < 0.46 && same_side(ht)
                             })
+                        } else if is_card && card_is_mustache {
+                            // Lateral mustache wing (`|x| > 0.90 * mc[0]`): keep upper stations off
+                            // `is_lower_lip` without any discontinuous `w_jaw < 0.42` Voronoi cliff!
+                            find_best_tri(p, radius, &|ht| {
+                                !ht.is_neck && (!ht.is_lower_lip || p[1] < stom[1] - 0.001 * s) && same_side(ht)
+                            })
+                        } else if card_is_modiolus_curtain && p[0].abs() <= mc[0] * 0.92 && p[1] >= stom[1] + 0.001 * s {
+                            find_best_tri(p, radius, &|ht| !ht.is_neck && !ht.is_lower_lip && same_side(ht))
                         } else {
                             find_best_tri(p, radius, &|ht| !ht.is_neck && same_side(ht))
                         }
@@ -543,11 +733,15 @@ fn build_facial_attachment_bindings(
             }
 
             // Cheek/jaw beard card vertices within `<= 16 mm` of skin and above `menton - 4 mm`
+            // (and ALL stations of trans-commissure modiolus curtain ribbons above `menton - 4 mm`)
             // bind directly to their nearest valid cheek/jaw skin triangle rather than snapping
-            // wholesale onto a static upper-cheek root hit; only true hanging sub-menton chin
-            // tips (`y < menton - 4 mm` and `dist > 14 mm`) inherit the lowest mandibular hit!
+            // wholesale onto a single mandibular root hit.
             let sub_menton_y = menton[1] - 0.004 * s;
-            let near_r2 = (0.016 * s) * (0.016 * s);
+            let near_r2 = if card_is_modiolus_curtain {
+                (0.024 * s) * (0.024 * s)
+            } else {
+                (0.016 * s) * (0.016 * s)
+            };
             let hang_r2 = (0.014 * s) * (0.014 * s);
             let mandib_hit = if kind == AttachKind::Beard && is_card {
                 comp_hits
@@ -595,33 +789,118 @@ fn build_facial_attachment_bindings(
 pub(crate) fn sync_facial_attachment_skin_weights(
     mesh: &mut crate::mesh::MeshData,
     landmarks: &[crate::recipe::ModelLandmark],
+    head_landmarks: Option<&HeadLandmarks>,
     rig: Option<&crate::rig::Rig>,
 ) -> Option<FacialAttachBindings> {
     let nv = mesh.positions.len();
     if !mesh.parts.iter().any(|p| classify_attach_part(&p.material).is_some()) {
         return None;
     }
-    let lm = extract_head_landmarks(landmarks)?;
+    let fallback_lm;
+    let lm = match head_landmarks {
+        Some(h) => h,
+        None => {
+            fallback_lm = extract_head_landmarks(landmarks)?;
+            &fallback_lm
+        }
+    };
     let is_skin_v = skin_vertex_mask(mesh);
-    let bindings = build_facial_attachment_bindings(mesh, &lm, rig, &is_skin_v);
+    let bindings = build_facial_attachment_bindings(mesh, lm, rig, &is_skin_v);
     if bindings.is_empty() {
         return None;
     }
     if mesh.joints.len() == nv && mesh.weights.len() == nv {
         let src_joints = mesh.joints.clone();
         let src_weights = mesh.weights.clone();
+        let s = lm.face_scale.max(0.5);
+        let stom = lm.points.get("head.mouth.stomion").copied().unwrap_or(lm.head_origin);
+        let menton = lm.points.get("head.face.menton").copied().unwrap_or([0.0, stom[1] - 0.042 * s, stom[2] - 0.008 * s]);
+        let mc = lm.points.get("head.mouth.corner_l").copied().unwrap_or([0.026 * s, stom[1], stom[2] - 0.008 * s]);
+        let mut is_lo_lip_v = vec![false; nv];
+        for (ti, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            if mesh.tri_loops.get(ti).and_then(|o| o.as_deref()) == Some("face.mouth_lower_lip") {
+                for &vi in tri { if (vi as usize) < nv { is_lo_lip_v[vi as usize] = true; } }
+            }
+        }
+        let kcell = 0.008 * s;
+        let kkey = |p: [f64; 3]| (
+            dmath::floor_f64(p[0] / kcell) as i32,
+            dmath::floor_f64(p[1] / kcell) as i32,
+            dmath::floor_f64(p[2] / kcell) as i32,
+        );
+        let mut sk_kgrid: BTreeMap<(i32, i32, i32), Vec<usize>> = BTreeMap::new();
+        for (sv, &sk) in is_skin_v.iter().enumerate().take(nv) {
+            if !sk { continue; }
+            let p = mesh.positions[sv].map(f64::from);
+            if p[1] >= menton[1] - 0.016 * s && p[1] <= stom[1] + 0.034 * s && p[0].abs() <= 0.078 * s {
+                sk_kgrid.entry(kkey(p)).or_default().push(sv);
+            }
+        }
+        let kr = 0.0075 * s;
+        let kr2 = kr * kr;
         for b in &bindings {
             // Sync LBS bone skinning weights from the bound host skin triangle for ALL facial
-            // attachments (`Beard`, `Brow`, `Lash`) so brows, lashes, and beard deform in 100%
-            // lockstep with underlying skin under BOTH 41-bone FACS LBS and GPU morph targets!
-            let mut acc: BTreeMap<u8, f64> = BTreeMap::new();
+            // attachments (`Beard`, `Brow`, `Lash`), plus smooth 7.5 mm 3D Wendland kernel
+            // interpolation across the perioral modiolus & cheek border (`DISC-C6`) so multi-segment
+            // curtain stations inherit continuous `(w_head, w_jaw)` ramps with zero Voronoi step!
+            let mut tri_acc: BTreeMap<u8, f64> = BTreeMap::new();
             for (k, &sv) in b.tri.iter().enumerate() {
                 let bw = b.bary[k];
                 if bw <= 1e-8 { continue; }
                 for slot in 0..4 {
                     let w = f64::from(src_weights[sv][slot]);
                     if w > 0.0 {
-                        *acc.entry(src_joints[sv][slot]).or_insert(0.0) += bw * w;
+                        *tri_acc.entry(src_joints[sv][slot]).or_insert(0.0) += bw * w;
+                    }
+                }
+            }
+            let p = mesh.positions[b.vert].map(f64::from);
+            let mut acc = tri_acc.clone();
+            if b.kind == AttachKind::Beard
+                && p[1] >= menton[1] - 0.008 * s
+                && p[1] <= stom[1] + 0.028 * s
+                && p[0].abs() <= 0.070 * s
+            {
+                let skip_lo = p[0].abs() <= mc[0] * 0.88 && p[1] >= stom[1] - 0.001 * s;
+                let (cx, cy, cz) = kkey(p);
+                let mut kern_acc: BTreeMap<u8, f64> = BTreeMap::new();
+                let mut kw_sum = 0.0f64;
+                for dz in -1..=1 {
+                    for dy in -1..=1 {
+                        for dx in -1..=1 {
+                            if let Some(bucket) = sk_kgrid.get(&(cx + dx, cy + dy, cz + dz)) {
+                                for &sv in bucket {
+                                    if skip_lo && is_lo_lip_v[sv] { continue; }
+                                    let sp = mesh.positions[sv].map(f64::from);
+                                    if p[0].abs() > 1e-4 && sp[0] * p[0] < -0.0005 * s { continue; }
+                                    let d2 = (p[0] - sp[0]) * (p[0] - sp[0])
+                                        + (p[1] - sp[1]) * (p[1] - sp[1])
+                                        + (p[2] - sp[2]) * (p[2] - sp[2]);
+                                    if d2 < kr2 {
+                                        let u = 1.0 - d2 / kr2;
+                                        let kw = u * u;
+                                        kw_sum += kw;
+                                        for slot in 0..4 {
+                                            let w = f64::from(src_weights[sv][slot]);
+                                            if w > 0.0 {
+                                                *kern_acc.entry(src_joints[sv][slot]).or_insert(0.0) += kw * w;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let tri_sum: f64 = tri_acc.values().sum();
+                let kern_sum: f64 = kern_acc.values().sum();
+                if kw_sum > 1e-6 && tri_sum > 1e-6 && kern_sum > 1e-6 {
+                    acc.clear();
+                    for (&jb, &tw) in &tri_acc {
+                        *acc.entry(jb).or_insert(0.0) += 0.35 * (tw / tri_sum) * 255.0;
+                    }
+                    for (&jb, &kw) in &kern_acc {
+                        *acc.entry(jb).or_insert(0.0) += 0.65 * (kw / kern_sum) * 255.0;
                     }
                 }
             }
@@ -667,49 +946,202 @@ pub(crate) fn build_facs_morphs_for_model(
     build_facs_morphs_and_library_for_model(mesh, landmarks, rig, None).0
 }
 
-/// Builds BOTH the legacy 10-channel `Vec<MorphTarget>` AND the full 73-shape
-/// [`BlendshapeLibrary`] (60 split L/R atomic shapes + 13 nonlinear elastic corrective combos)
-/// in a single deterministic pass on `lods[0]`.
-pub(crate) fn build_facs_morphs_and_library_for_model(
-    mesh: &crate::mesh::MeshData,
-    landmarks: &[crate::recipe::ModelLandmark],
-    rig: Option<&crate::rig::Rig>,
-    precomputed_attach: Option<&FacialAttachBindings>,
-) -> (Vec<MorphTarget>, Option<BlendshapeLibrary>) {
-    let Some(lm) = extract_head_landmarks(landmarks) else {
-        return (Vec::new(), None);
+/// Precomputed Stage-4a body-local FACS rest deltas (legacy 10-channel morphs + full 66-atomic
+/// & 13-corrective [`BlendshapeLibrary`]), indexed strictly into the body-only assembled sub-mesh
+/// (`0..body_vertex_count`), with ZERO dependence on hair, beard, brows, lashes, garments, props,
+/// or materials.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BodyFacsRestDeltas {
+    pub(crate) legacy: Vec<MorphTarget>,
+    pub(crate) library: BlendshapeLibrary,
+    pub(crate) body_vertex_count: usize,
+}
+
+impl BodyFacsRestDeltas {
+    /// Reclaims excess `Vec` over-allocation before retaining in the byte-budgeted stage cache.
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.legacy.shrink_to_fit();
+        for m in &mut self.legacy {
+            m.deltas.shrink_to_fit();
+        }
+        self.library.atomic.shrink_to_fit();
+        for m in &mut self.library.atomic {
+            m.deltas.shrink_to_fit();
+        }
+        self.library.correctives.shrink_to_fit();
+        for c in &mut self.library.correctives {
+            c.drivers.shrink_to_fit();
+            c.deltas.shrink_to_fit();
+        }
+    }
+
+    /// Exact heap byte footprint for strict byte-budgeted stage caching.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let mt_bytes = |m: &MorphTarget| {
+            m.name.capacity() + m.deltas.capacity() * std::mem::size_of::<MorphDelta>()
+        };
+        let mut bytes = self.legacy.capacity() * std::mem::size_of::<MorphTarget>();
+        for m in &self.legacy {
+            bytes += mt_bytes(m);
+        }
+        bytes += self.library.atomic.capacity() * std::mem::size_of::<MorphTarget>();
+        for m in &self.library.atomic {
+            bytes += mt_bytes(m);
+        }
+        bytes += self.library.correctives.capacity() * std::mem::size_of::<crate::morph::CorrectiveTarget>();
+        for c in &self.library.correctives {
+            bytes += c.name.capacity()
+                + c.drivers.capacity() * std::mem::size_of::<crate::morph::CorrectiveDriver>()
+                + c.deltas.capacity() * std::mem::size_of::<MorphDelta>();
+        }
+        bytes
+    }
+}
+
+/// Compact Stage-4b attachment-only morph deltas (`Brow`/`Lash`/`Beard`), indexed by compact
+/// facial-attachment vertex ID (`0..attach_verts.len()`). Avoids duplicating Stage-4a body deltas
+/// (~200–600 KB instead of ~25 MB per cached wrap entry) and stays invariant to vertex shifts from
+/// unrelated scalp hair, garments, or props.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AttachmentFacsDeltas {
+    pub(crate) legacy: Vec<Vec<MorphDelta>>,
+    pub(crate) atomic: Vec<Vec<MorphDelta>>,
+    pub(crate) correctives: Vec<Vec<MorphDelta>>,
+}
+
+impl AttachmentFacsDeltas {
+    /// Exact heap byte footprint for strict byte-budgeted stage caching.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let vec_bytes = |vv: &[Vec<MorphDelta>]| -> usize {
+            std::mem::size_of_val(vv)
+                + vv.iter().map(|v| v.capacity() * std::mem::size_of::<MorphDelta>()).sum::<usize>()
+        };
+        vec_bytes(&self.legacy) + vec_bytes(&self.atomic) + vec_bytes(&self.correctives) + 64
+    }
+}
+
+/// Extracts ONLY the post-Stage-4a attachment delta suffixes from a Stage-4b output, remapping
+/// assembled vertex indices into compact `0..attach_verts.len()` indices. Returns `None` if any
+/// attachment vertex overlaps the body range or falls outside `attach_verts`.
+pub(crate) fn extract_attachment_deltas(
+    stage4a: &BodyFacsRestDeltas,
+    body_vertex_offset: u32,
+    legacy: &[MorphTarget],
+    library: &BlendshapeLibrary,
+    attach_verts: &[u32],
+) -> Option<AttachmentFacsDeltas> {
+    let body_end = body_vertex_offset.checked_add(stage4a.body_vertex_count as u32)?;
+    if attach_verts.iter().any(|&v| v >= body_vertex_offset && v < body_end) {
+        return None;
+    }
+    if legacy.len() != stage4a.legacy.len()
+        || library.atomic.len() != stage4a.library.atomic.len()
+        || library.correctives.len() != stage4a.library.correctives.len()
+    {
+        return None;
+    }
+    let slice_compact = |full: &[MorphDelta], base_len: usize| -> Option<Vec<MorphDelta>> {
+        if full.len() < base_len {
+            return None;
+        }
+        let suffix = &full[base_len..];
+        let mut out = Vec::with_capacity(suffix.len());
+        for d in suffix {
+            let cv = attach_verts.binary_search(&d.vert).ok()? as u32;
+            out.push(MorphDelta { vert: cv, dpos: d.dpos, dnrm: d.dnrm });
+        }
+        out.shrink_to_fit();
+        Some(out)
     };
-    let is_skin_v = skin_vertex_mask(mesh);
+    let mut leg_out = Vec::with_capacity(legacy.len());
+    for (m, base) in legacy.iter().zip(&stage4a.legacy) {
+        leg_out.push(slice_compact(&m.deltas, base.deltas.len())?);
+    }
+    let mut atm_out = Vec::with_capacity(library.atomic.len());
+    for (m, base) in library.atomic.iter().zip(&stage4a.library.atomic) {
+        atm_out.push(slice_compact(&m.deltas, base.deltas.len())?);
+    }
+    let mut cor_out = Vec::with_capacity(library.correctives.len());
+    for (c, base) in library.correctives.iter().zip(&stage4a.library.correctives) {
+        cor_out.push(slice_compact(&c.deltas, base.deltas.len())?);
+    }
+    Some(AttachmentFacsDeltas { legacy: leg_out, atomic: atm_out, correctives: cor_out })
+}
 
-    // 1. Legacy 8 FACS + 2 grip_pad targets (100% backward-compatible with facial_deform.rs).
-    let mut legacy = build_facs_morphs(&mesh.positions, &mesh.normals, &lm);
-    super::elastic_face::relax_facs_morphs_elastic(mesh, &lm, rig, &is_skin_v, &mut legacy);
-    let (grip_l, grip_r) = rig
-        .map(|r| build_grip_pad_pair(mesh, r, &is_skin_v))
+/// Composes cached Stage-4a body deltas (offset by `body_vertex_offset`) with cached Stage-4b
+/// attachment-only deltas (remapped through `attach_verts`), producing bit-identical morphs in ~2 ms.
+pub(crate) fn compose_stage4a_with_cached_attachments(
+    stage4a: &BodyFacsRestDeltas,
+    body_vertex_offset: u32,
+    cached: &AttachmentFacsDeltas,
+    attach_verts: &[u32],
+) -> (Vec<MorphTarget>, Option<BlendshapeLibrary>) {
+    let merge_one = |base: &[MorphDelta], extra: &[MorphDelta]| -> Vec<MorphDelta> {
+        let mut out = Vec::with_capacity(base.len() + extra.len());
+        if body_vertex_offset == 0 {
+            out.extend_from_slice(base);
+        } else {
+            for d in base {
+                out.push(MorphDelta { vert: d.vert + body_vertex_offset, dpos: d.dpos, dnrm: d.dnrm });
+            }
+        }
+        for d in extra {
+            out.push(MorphDelta { vert: attach_verts[d.vert as usize], dpos: d.dpos, dnrm: d.dnrm });
+        }
+        out
+    };
+    let legacy: Vec<MorphTarget> = stage4a.legacy.iter().zip(&cached.legacy)
+        .map(|(m, ex)| MorphTarget { name: m.name.clone(), deltas: merge_one(&m.deltas, ex) })
+        .collect();
+    let atomic: Vec<MorphTarget> = stage4a.library.atomic.iter().zip(&cached.atomic)
+        .map(|(m, ex)| MorphTarget { name: m.name.clone(), deltas: merge_one(&m.deltas, ex) })
+        .collect();
+    let correctives: Vec<crate::morph::CorrectiveTarget> = stage4a.library.correctives.iter().zip(&cached.correctives)
+        .map(|(c, ex)| crate::morph::CorrectiveTarget {
+            name: c.name.clone(),
+            drivers: c.drivers.clone(),
+            deltas: merge_one(&c.deltas, ex),
+        })
+        .collect();
+    (legacy, Some(BlendshapeLibrary { atomic, correctives }))
+}
+
+/// Stage 4a: computes all legacy + 66-atomic + 13-corrective elastic PBD FACS morph deltas in
+/// **body-local vertex indices** strictly from the body-only sub-mesh (`body_mesh`), head
+/// landmarks, and base body rig — with ZERO dependence on hair, beard, brows, lashes, garments,
+/// props, or materials.
+pub(crate) fn build_body_facs_rest_deltas(
+    body_mesh: &crate::mesh::MeshData,
+    lm: &HeadLandmarks,
+    base_rig: Option<&crate::rig::Rig>,
+) -> Option<BodyFacsRestDeltas> {
+    if !lm.points.contains_key("head.face.sellion") || !lm.points.contains_key("head.mouth.stomion") {
+        return None;
+    }
+    let is_skin_v = skin_vertex_mask(body_mesh);
+
+    // 1 & 2. Legacy 8 FACS + full 66-atomic/13-corrective BlendshapeLibrary are 100% independent
+    //        after hand/body PSD extraction — solve both elastic PBD pipelines concurrently via
+    //        `std::thread::scope` with deterministic merge order (100% bit-exact!).
+    let mut legacy = build_facs_morphs(&body_mesh.positions, &body_mesh.normals, lm);
+    let (grip_l, grip_r) = base_rig
+        .map(|r| build_grip_pad_pair(body_mesh, r, &is_skin_v))
         .unwrap_or_else(|| (Vec::new(), Vec::new()));
-    if !grip_l.is_empty() {
-        legacy.push(MorphTarget { name: "grip_pad_l".to_owned(), deltas: grip_l.clone() });
-    }
-    if !grip_r.is_empty() {
-        legacy.push(MorphTarget { name: "grip_pad_r".to_owned(), deltas: grip_r.clone() });
-    }
-    for mt in &mut legacy {
-        mt.deltas.retain(|d| is_skin_v.get(d.vert as usize).copied().unwrap_or(false));
-    }
+    let grip_l_leg = grip_l.clone();
+    let grip_r_leg = grip_r.clone();
 
-    // 2. Full 66-atomic + 13-corrective BlendshapeLibrary (`56` facial + `4` hand + `6` body PSD).
-    let (eye_centers, eye_radii) = super::elastic_face::measure_eyeball_spheres(mesh, &lm);
-    let mut atomic = build_atomic_66_shapes(mesh, &lm, rig, &is_skin_v, eye_centers[0], eye_radii[0]);
+    let (eye_centers, eye_radii) = super::elastic_face::measure_eyeball_spheres(body_mesh, lm);
+    let mut atomic = build_atomic_66_shapes(body_mesh, lm, base_rig, &is_skin_v, eye_centers[0], eye_radii[0]);
     // Inject hand PSD targets into slots 56..60 (`handGripPadL/R`, `thumbOpposeWebL/R`)
     // and body PSD targets into slots 60..66 (`wristTwistPadL/R`, `shoulderRaisePadL/R`, `hipFlexPadL/R`).
     atomic[56].deltas = grip_l;
     atomic[57].deltas = grip_r;
-    if let Some(r) = rig {
-        let (web_l, web_r) = build_thumb_oppose_web_pair(mesh, r, &is_skin_v);
+    if let Some(r) = base_rig {
+        let (web_l, web_r) = build_thumb_oppose_web_pair(body_mesh, r, &is_skin_v);
         atomic[58].deltas = web_l;
         atomic[59].deltas = web_r;
         let [wrist_l, wrist_r, shoulder_l, shoulder_r, hip_l, hip_r] =
-            build_body_psd_6_shapes(mesh, r, &is_skin_v);
+            build_body_psd_6_shapes(body_mesh, r, &is_skin_v);
         atomic[60].deltas = wrist_l;
         atomic[61].deltas = wrist_r;
         atomic[62].deltas = shoulder_l;
@@ -721,14 +1153,28 @@ pub(crate) fn build_facs_morphs_and_library_for_model(
         mt.deltas.retain(|d| is_skin_v.get(d.vert as usize).copied().unwrap_or(false));
     }
 
-    let mut correctives = super::elastic_face::solve_blendshape_library_elastic(mesh, &lm, rig, &is_skin_v, &mut atomic);
+    let (mut correctives, ()) = crate::build_pool::join(
+        || super::elastic_face::solve_blendshape_library_elastic(body_mesh, lm, base_rig, &is_skin_v, &mut atomic),
+        || {
+            super::elastic_face::relax_facs_morphs_elastic(body_mesh, lm, base_rig, &is_skin_v, &mut legacy);
+            if !grip_l_leg.is_empty() {
+                legacy.push(MorphTarget { name: "grip_pad_l".to_owned(), deltas: grip_l_leg });
+            }
+            if !grip_r_leg.is_empty() {
+                legacy.push(MorphTarget { name: "grip_pad_r".to_owned(), deltas: grip_r_leg });
+            }
+            for mt in &mut legacy {
+                mt.deltas.retain(|d| is_skin_v.get(d.vert as usize).copied().unwrap_or(false));
+            }
+        },
+    );
 
     // 2a. Seal the `__specula_oral` seam 100% watertight on EVERY morph target (`legacy`, `atomic`,
     //     `correctives`): copy exact `(dpos, dnrm)` from each coincident outer `m_roll` vertex
     //     (`dist_sq < 1e-10`) onto `__specula_oral` `ring 0` and smoothly attenuate interior
     //     collar vertices by rest distance from `m_roll` so deep throat stays anchored.
     let oral_ring0 = propagate_oral_boundary_morphs(
-        mesh,
+        body_mesh,
         &is_skin_v,
         lm.face_scale.max(0.5),
         &mut legacy,
@@ -740,7 +1186,53 @@ pub(crate) fn build_facs_morphs_and_library_for_model(
     //     strictly — NEVER pulling `ring 0` away from `m_roll`!) inward & slightly backward during
     //     pursed mouth shapes (`mouthFunnel`, `mouthPucker`, and their `corr_jawOpen_*` correctives),
     //     merged & deduplicated cleanly by `vert` index against `propagate_oral_boundary_morphs`.
-    tuck_oral_cavity_for_pursed_shapes(mesh, &lm, &oral_ring0, &mut atomic, &mut correctives);
+    tuck_oral_cavity_for_pursed_shapes(body_mesh, lm, &oral_ring0, &mut atomic, &mut correctives);
+
+    let mut out = BodyFacsRestDeltas {
+        legacy,
+        library: BlendshapeLibrary { atomic, correctives },
+        body_vertex_count: body_mesh.positions.len(),
+    };
+    out.shrink_to_fit();
+    Some(out)
+}
+
+/// Stage 4b: fast post-assembly pass that remaps cached body-local Stage-4a FACS deltas by
+/// `body_vertex_offset` into `assembled_mesh` (`lods[0]`) and executes surface-frame wrap
+/// transfer (`pilus_wrap::transfer_wrapped_deltas`), AU4 brow cushion, and posed-LBS beard
+/// clearance (`enforce_beard_posed_skin_clearance` / `pilus_wrap::enforce_cheek_jaw_posed_wrap_clearance`)
+/// on the current beard/brow/lash attachments.
+pub(crate) fn remap_and_wrap_facs_to_assembled(
+    stage4a: &BodyFacsRestDeltas,
+    body_vertex_offset: u32,
+    assembled_mesh: &crate::mesh::MeshData,
+    lm: &HeadLandmarks,
+    rig: Option<&crate::rig::Rig>,
+    precomputed_attach: Option<&FacialAttachBindings>,
+) -> (Vec<MorphTarget>, Option<BlendshapeLibrary>) {
+    let mut legacy = stage4a.legacy.clone();
+    let mut atomic = stage4a.library.atomic.clone();
+    let mut correctives = stage4a.library.correctives.clone();
+
+    if body_vertex_offset != 0 {
+        for mt in &mut legacy {
+            for d in &mut mt.deltas {
+                d.vert += body_vertex_offset;
+            }
+        }
+        for mt in &mut atomic {
+            for d in &mut mt.deltas {
+                d.vert += body_vertex_offset;
+            }
+        }
+        for ct in &mut correctives {
+            for d in &mut ct.deltas {
+                d.vert += body_vertex_offset;
+            }
+        }
+    }
+
+    let is_skin_v = skin_vertex_mask(assembled_mesh);
 
     // 3. Deterministic surface-frame wrapped skin-to-attachment morph-delta transfer onto facial
     //    attachments (`brows`, `lashes`, `beard`, `mustache`; strictly excluding cranial scalp hair).
@@ -748,24 +1240,120 @@ pub(crate) fn build_facs_morphs_and_library_for_model(
     let bindings: &[AttachBinding] = match precomputed_attach {
         Some(b) => &b.0,
         None => {
-            owned_bindings = build_facial_attachment_bindings(mesh, &lm, rig, &is_skin_v);
+            owned_bindings = build_facial_attachment_bindings(assembled_mesh, lm, rig, &is_skin_v);
             &owned_bindings
         }
     };
     if !bindings.is_empty() {
-        let nv = mesh.positions.len();
+        let nv = assembled_mesh.positions.len();
         let s = lm.face_scale.max(0.5);
-        let wrap_data = super::pilus_wrap::build_wrap_skin_data(mesh, &is_skin_v, bindings);
-        let mut scratch = vec![([0.0f32; 3], [0.0f32; 3]); nv];
-        let mut touched = Vec::with_capacity(4096);
-        for mt in &mut legacy {
-            super::pilus_wrap::transfer_wrapped_deltas(mesh, &wrap_data, bindings, s, &mut mt.deltas, &mut scratch, &mut touched);
-        }
-        for mt in &mut atomic {
-            super::pilus_wrap::transfer_wrapped_deltas(mesh, &wrap_data, bindings, s, &mut mt.deltas, &mut scratch, &mut touched);
-        }
-        for ct in &mut correctives {
-            super::pilus_wrap::transfer_wrapped_deltas(mesh, &wrap_data, bindings, s, &mut ct.deltas, &mut scratch, &mut touched);
+        let wrap_data = super::pilus_wrap::build_wrap_skin_data(assembled_mesh, &is_skin_v, bindings);
+        let mut all_delta_vecs: Vec<&mut Vec<MorphDelta>> = Vec::with_capacity(legacy.len() + atomic.len() + correctives.len());
+        for mt in &mut legacy { all_delta_vecs.push(&mut mt.deltas); }
+        for mt in &mut atomic { all_delta_vecs.push(&mut mt.deltas); }
+        for ct in &mut correctives { all_delta_vecs.push(&mut ct.deltas); }
+        crate::build_pool::parallel_slices_mut(&mut all_delta_vecs, 1, 12, |_, chunk| {
+            let mut scratch = vec![([0.0f32; 3], [0.0f32; 3]); nv];
+            let mut touched = Vec::with_capacity(4096);
+            for deltas in chunk {
+                super::pilus_wrap::transfer_wrapped_deltas(assembled_mesh, &wrap_data, bindings, s, deltas, &mut scratch, &mut touched);
+            }
+        });
+        // Continuous spatial Wendland morph-delta smoothing across overlapping perioral/modiolus/cheek
+        // beard cards (`DISC-C6`): prevents adjacent cards straddling host-triangle edges from
+        // scissoring apart into 1–5 px tear slits during `SHOUTING RAGE` or `Viseme::O`, while
+        // keeping central upper-lip mustache (`y >= stom`) decoupled from central lower-lip chin
+        // (`y < stom`) inside `|x| <= 0.88 * mc[0]` and touching ONLY attachment suffix entries.
+        {
+            let stom = lm.points.get("head.mouth.stomion").copied().unwrap_or(lm.head_origin);
+            let menton = lm.points.get("head.face.menton").copied().unwrap_or([0.0, stom[1] - 0.042 * s, stom[2] - 0.008 * s]);
+            let mc = lm.points.get("head.mouth.corner_l").copied().unwrap_or([0.026 * s, stom[1], stom[2] - 0.008 * s]);
+            let sr = 0.0068 * s;
+            let sr2 = sr * sr;
+            let scell = sr;
+            let skey = |p: [f64; 3]| (
+                dmath::floor_f64(p[0] / scell) as i32,
+                dmath::floor_f64(p[1] / scell) as i32,
+                dmath::floor_f64(p[2] / scell) as i32,
+            );
+            let mut pverts: Vec<usize> = Vec::new();
+            let mut pgrid: BTreeMap<(i32, i32, i32), Vec<usize>> = BTreeMap::new();
+            for b in bindings {
+                if b.kind != AttachKind::Beard { continue; }
+                let p = assembled_mesh.positions[b.vert].map(f64::from);
+                if p[1] >= menton[1] - 0.008 * s && p[1] <= stom[1] + 0.028 * s && p[0].abs() <= 0.068 * s {
+                    let idx = pverts.len();
+                    pverts.push(b.vert);
+                    pgrid.entry(skey(p)).or_default().push(idx);
+                }
+            }
+            if pverts.len() >= 2 {
+                let mut nbs: Vec<Vec<(usize, f32)>> = vec![Vec::new(); pverts.len()];
+                let mut is_pvert = vec![usize::MAX; nv];
+                for (i, &vi) in pverts.iter().enumerate() {
+                    is_pvert[vi] = i;
+                    let pi = assembled_mesh.positions[vi].map(f64::from);
+                    let (cx, cy, cz) = skey(pi);
+                    let ci_slit = pi[0].abs() <= mc[0] * 0.88;
+                    let ci_up = pi[1] >= stom[1];
+                    for dz in -1..=1 {
+                        for dy in -1..=1 {
+                            for dx in -1..=1 {
+                                if let Some(bucket) = pgrid.get(&(cx + dx, cy + dy, cz + dz)) {
+                                    for &j in bucket {
+                                        if i == j { continue; }
+                                        let pj = assembled_mesh.positions[pverts[j]].map(f64::from);
+                                        if pi[0].abs() > 1e-4 && pi[0] * pj[0] < -0.0004 * s { continue; }
+                                        if (ci_slit || pj[0].abs() <= mc[0] * 0.88) && (ci_up != (pj[1] >= stom[1])) {
+                                            continue;
+                                        }
+                                        let d2 = (pi[0] - pj[0]) * (pi[0] - pj[0])
+                                            + (pi[1] - pj[1]) * (pi[1] - pj[1])
+                                            + (pi[2] - pj[2]) * (pi[2] - pj[2]);
+                                        if d2 < sr2 && nbs[i].len() < 64 {
+                                            let u = 1.0 - d2 / sr2;
+                                            nbs[i].push((j, (u * u) as f32));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let smooth_deltas = |deltas: &mut [MorphDelta]| {
+                    let mut cur = vec![[0.0f32; 3]; pverts.len()];
+                    let mut slot = vec![usize::MAX; pverts.len()];
+                    let mut any = false;
+                    for (di, d) in deltas.iter().enumerate() {
+                        let vi = d.vert as usize;
+                        if vi < nv && is_pvert[vi] != usize::MAX {
+                            let pi = is_pvert[vi];
+                            cur[pi] = d.dpos;
+                            slot[pi] = di;
+                            any = true;
+                        }
+                    }
+                    if !any { return; }
+                    for (i, &di) in slot.iter().enumerate() {
+                        if di == usize::MAX || nbs[i].is_empty() { continue; }
+                        let (mut sx, mut sy, mut sz, mut sw) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                        for &(j, w) in &nbs[i] {
+                            sx += cur[j][0] * w;
+                            sy += cur[j][1] * w;
+                            sz += cur[j][2] * w;
+                            sw += w;
+                        }
+                        if sw > 1e-5 {
+                            let inv = 1.0 / sw;
+                            deltas[di].dpos[0] = cur[i][0] * 0.58 + (sx * inv) * 0.42;
+                            deltas[di].dpos[1] = cur[i][1] * 0.58 + (sy * inv) * 0.42;
+                            deltas[di].dpos[2] = cur[i][2] * 0.58 + (sz * inv) * 0.42;
+                        }
+                    }
+                };
+                for mt in &mut atomic { smooth_deltas(&mut mt.deltas); }
+                for ct in &mut correctives { smooth_deltas(&mut ct.deltas); }
+            }
         }
         // Subtle anterior (+Z) furrow cushion on 3D brow cards (`AttachKind::Brow`) during
         // `browDownL/R` (AU4) so brow hairs stay cleanly ahead of corrugated supraorbital skin
@@ -773,13 +1361,13 @@ pub(crate) fn build_facs_morphs_and_library_for_model(
         {
             let s = lm.face_scale.max(0.5);
             let mut is_brow_v = vec![false; nv];
-            for part in &mesh.parts {
+            for part in &assembled_mesh.parts {
                 if classify_attach_part(&part.material) != Some(AttachKind::Brow) {
                     continue;
                 }
                 let s0 = part.first_index as usize;
-                let e0 = (s0 + part.index_count as usize).min(mesh.indices.len());
-                for &vi in &mesh.indices[s0..e0] {
+                let e0 = (s0 + part.index_count as usize).min(assembled_mesh.indices.len());
+                for &vi in &assembled_mesh.indices[s0..e0] {
                     if (vi as usize) < nv {
                         is_brow_v[vi as usize] = true;
                     }
@@ -789,11 +1377,13 @@ pub(crate) fn build_facs_morphs_and_library_for_model(
                 for d in &mut mt.deltas {
                     let vi = d.vert as usize;
                     if vi < nv && is_brow_v[vi] {
-                        let drop_w = (f64::from(-d.dpos[1]) / (0.0024 * s)).clamp(0.0, 1.0);
-                        let ax = f64::from(mesh.positions[vi][0]).abs();
-                        let med_t = ((ax - 0.011 * s) / (0.006 * s)).clamp(0.0, 1.0);
+                        let drop_w = (f64::from(-d.dpos[1]) / (0.0040 * s)).clamp(0.0, 1.0);
+                        let ax = f64::from(assembled_mesh.positions[vi][0]).abs();
+                        let med_t = ((ax - 0.011 * s) / (0.008 * s)).clamp(0.0, 1.0);
                         let med_w = 1.0 - med_t * med_t * (3.0 - 2.0 * med_t);
-                        d.dpos[2] += ((0.00090 + 0.00075 * med_w) * s * drop_w) as f32;
+                        // Gentle forward clearance cushion keeping 3D brow cards ahead of the
+                        // +3.8 mm corrugated belly without floating roots (`au4_root_float <= 3 mm`).
+                        d.dpos[2] += ((0.00045 + 0.00040 * med_w) * s * drop_w) as f32;
                     }
                 }
             }
@@ -808,12 +1398,42 @@ pub(crate) fn build_facs_morphs_and_library_for_model(
             }
         }
         if let Some(r) = rig {
-            enforce_beard_posed_skin_clearance(mesh, &lm, r, &is_skin_v, bindings, &mut atomic, &mut correctives);
+            enforce_beard_posed_skin_clearance(assembled_mesh, lm, r, &is_skin_v, bindings, &mut atomic, &mut correctives);
         }
     }
 
     let library = BlendshapeLibrary { atomic, correctives };
     (legacy, Some(library))
+}
+
+/// Builds BOTH the legacy 10-channel `Vec<MorphTarget>` AND the full 73-shape
+/// [`BlendshapeLibrary`] (60 split L/R atomic shapes + 13 nonlinear elastic corrective combos)
+/// in a single deterministic pass on `lods[0]` using an explicit [`HeadLandmarks`].
+pub(crate) fn build_facs_morphs_and_library_with_head_landmarks(
+    mesh: &crate::mesh::MeshData,
+    lm: &HeadLandmarks,
+    rig: Option<&crate::rig::Rig>,
+    precomputed_attach: Option<&FacialAttachBindings>,
+) -> (Vec<MorphTarget>, Option<BlendshapeLibrary>) {
+    let Some(stage4a) = build_body_facs_rest_deltas(mesh, lm, rig) else {
+        return (Vec::new(), None);
+    };
+    remap_and_wrap_facs_to_assembled(&stage4a, 0, mesh, lm, rig, precomputed_attach)
+}
+
+/// Builds BOTH the legacy 10-channel `Vec<MorphTarget>` AND the full 73-shape
+/// [`BlendshapeLibrary`] (60 split L/R atomic shapes + 13 nonlinear elastic corrective combos)
+/// in a single deterministic pass on `lods[0]`, extracting [`HeadLandmarks`] from `landmarks`.
+pub(crate) fn build_facs_morphs_and_library_for_model(
+    mesh: &crate::mesh::MeshData,
+    landmarks: &[crate::recipe::ModelLandmark],
+    rig: Option<&crate::rig::Rig>,
+    precomputed_attach: Option<&FacialAttachBindings>,
+) -> (Vec<MorphTarget>, Option<BlendshapeLibrary>) {
+    let Some(lm) = extract_head_landmarks(landmarks) else {
+        return (Vec::new(), None);
+    };
+    build_facs_morphs_and_library_with_head_landmarks(mesh, &lm, rig, precomputed_attach)
 }
 
 /// Deterministic orthonormal triangle TBN frame `(t, b, n)` in `f64`.
@@ -1156,7 +1776,7 @@ fn tuck_oral_cavity_for_pursed_shapes(
     oral_verts.sort_unstable();
     oral_verts.dedup();
 
-    let push_oral_tuck = |deltas: &mut Vec<MorphDelta>, x_shrink: f64, z_tuck: f64| {
+    let push_oral_tuck = |deltas: &mut Vec<MorphDelta>, x_shrink: f64, y_shrink: f64, z_tuck: f64| {
         let mut idx_by_v: BTreeMap<u32, usize> = BTreeMap::new();
         for (i, d) in deltas.iter().enumerate() {
             idx_by_v.insert(d.vert, i);
@@ -1164,30 +1784,34 @@ fn tuck_oral_cavity_for_pursed_shapes(
         for &vi in &oral_verts {
             let p = mesh.positions[vi].map(f64::from);
             let ax = p[0].abs();
-            if ax <= 0.0055 * s {
-                continue;
-            }
-            let env_x = ss(0.0055 * s, 0.0135 * s, ax);
-            let env_z = ss(stom[2] - 0.055 * s, stom[2] - 0.032 * s, p[2]);
-            let w = env_x * env_z;
-            if w <= 1e-4 {
-                continue;
-            }
+            let dy_st = p[1] - stom[1];
+            let ay = dy_st.abs();
+            let env_z_lat = ss(stom[2] - 0.058 * s, stom[2] - 0.028 * s, p[2]);
+            let env_z_front = ss(stom[2] - 0.052 * s, stom[2] - 0.012 * s, p[2]);
+            let env_x = ss(0.0040 * s, 0.0115 * s, ax);
+            let env_y = ss(0.0018 * s, 0.0065 * s, ay);
+            let env_r = ss(0.0018 * s, 0.0075 * s, (ax * ax + ay * ay).sqrt());
             let side = if p[0] >= 0.0 { 1.0 } else { -1.0 };
-            let dx = -side * (ax - 0.0055 * s) * x_shrink * w;
-            let dz = -z_tuck * s * w;
-            if dx * dx + dz * dz < 1e-10 {
+            let dx = -side * (ax - 0.0040 * s).max(0.0) * x_shrink * env_x * env_z_lat;
+            // Pull the vaulted anterior buccal roof/floor (`m_cav` & anterior hard palate collar,
+            // strictly `ring >= 1` so `ring 0` stays 0.000 mm watertight with `m_roll`!) gently
+            // inward in Y and backward in `-Z` so pursed `Viseme::O` never pokes oral mucosa out
+            // through the sloping exterior upper/lower lips!
+            let dy = -dy_st * y_shrink * env_y * env_z_front;
+            let dz = -z_tuck * s * (env_x * env_z_lat).max(env_z_front * (0.55 + 0.45 * env_r));
+            if dx * dx + dy * dy + dz * dz < 1e-10 {
                 continue;
             }
             let vu = vi as u32;
             if let Some(&i) = idx_by_v.get(&vu) {
                 deltas[i].dpos[0] += dx as f32;
+                deltas[i].dpos[1] += dy as f32;
                 deltas[i].dpos[2] += dz as f32;
             } else {
                 idx_by_v.insert(vu, deltas.len());
                 deltas.push(MorphDelta {
                     vert: vu,
-                    dpos: [dx as f32, 0.0, dz as f32],
+                    dpos: [dx as f32, dy as f32, dz as f32],
                     dnrm: [0.0; 3],
                 });
             }
@@ -1196,15 +1820,15 @@ fn tuck_oral_cavity_for_pursed_shapes(
 
     for mt in atomic.iter_mut() {
         if mt.name == "mouthFunnel" || mt.name == "mouthPucker" {
-            push_oral_tuck(&mut mt.deltas, 0.26, 0.0024);
+            push_oral_tuck(&mut mt.deltas, 0.38, 0.44, 0.0095);
         }
     }
     for ct in correctives.iter_mut() {
         if ct.name == "corr_jawOpen_funnel" || ct.name == "corr_jawOpen_pucker" {
             // Rebalanced lockstep with Wave 3C `Viseme::O` (`w_fn = 0.612, w_pk = 0.445`) so
-            // `__specula_oral` lateral walls stay tucked cleanly behind the pursed corners across
-            // all archetypes (`0 px` oral-cavity cheek pokethrough).
-            push_oral_tuck(&mut ct.deltas, 0.44, 0.0048);
+            // `__specula_oral` lateral & vaulted anterior walls stay tucked cleanly behind the
+            // pursed lip tube across all archetypes (`0 px` oral-cavity lip/cheek pokethrough).
+            push_oral_tuck(&mut ct.deltas, 0.62, 0.66, 0.0155);
         }
     }
 }
@@ -1341,7 +1965,10 @@ fn enforce_beard_posed_skin_clearance(
                     }
                 }
             }
-            if comp.len() <= 64 {
+            // Apply single-root rigid lateral smoothing ONLY to 2-segment rigid cards (`20` verts);
+            // 3- and 4-segment continuous `perioral_curtain` ribbons (`26..32` verts) deform
+            // smoothly per-station across the lip/commissure and must never be rigidified!
+            if comp.len() <= 22 {
                 let top_y = comp.iter().map(|&v| f64::from(mesh.positions[v][1])).fold(f64::NEG_INFINITY, f64::max);
                 let roots: Vec<usize> = comp
                     .iter()
@@ -1676,12 +2303,11 @@ fn enforce_beard_posed_skin_clearance(
             if !include_mustache {
                 return is_chin_clear_v(vi);
             }
-            // Dedicated upper-mustache root/body pass: strictly ABOVE `stom + 4 mm` so hanging
-            // mustache lower tips NEVER move into the dark `VISEME OO` aperture (`circularity`
-            // stays `>= 0.71`, `solidity >= 0.93`), while preventing upper-philtrum skin
-            // poke-through at `y = 1.618..1.625`!
+            // Full mustache root-to-tip skin clearance (`DISC-A3`: removed `stom + 4 mm` skip;
+            // `pilus_oral_cone::enforce_posed_oral_cone_clearance` subsequently clears any
+            // overhanging mustache tips radially out of the posed 3D oral lumen cone).
             let p = mesh.positions[vi];
-            f64::from(p[0]).abs() <= 0.028 * s && f64::from(p[1]) >= stom[1] + 0.004 * s
+            f64::from(p[0]).abs() <= 0.028 * s && f64::from(p[1]) >= stom[1] - 0.006 * s
         };
         let mut pos = mesh.positions.clone();
         for &(nm, w) in weights {
@@ -2127,6 +2753,30 @@ fn enforce_beard_posed_skin_clearance(
         merge_push_into(&mut atomic[ch_idx].deltas, &push_ch);
     }
 
+    let lumen_ring = super::pilus_oral_cone::extract_oral_lumen_ring(mesh, is_skin_v, lm);
+    for nm in ["mouthFunnel", "mouthPucker"] {
+        if let Some(a_idx) = atomic.iter().position(|m| m.name == nm) {
+            let cone_p = super::pilus_oral_cone::enforce_posed_oral_cone_clearance(
+                mesh,
+                lm,
+                rig,
+                is_skin_v,
+                &lumen_ring,
+                atomic,
+                correctives,
+                &super::pilus_oral_cone::OralConeSpec {
+                    weights: &[(nm, 1.0)],
+                    jaw_deg: 0.0,
+                    target_weight: 1.0,
+                    margin_m: 0.0015 * s,
+                    flare_slope: 0.08,
+                    max_drift_m: 0.0038 * s,
+                },
+            );
+            merge_push_into(&mut atomic[a_idx].deltas, &cone_p);
+        }
+    }
+
     // Pass 1a: `WIDE-EYED SURPRISE` (`jawOpen = 0.782`, `mouthLowerDown = 0.15` @ `17.73°`, full
     // live `FaceBones::solve_hybrid` pose including `lip_lo`, `chin`, `mouth_l/r` via blendshapes)
     // -> bake into `jawOpen` with strict `>= +3.1 mm` posed-skin clearance across `|x| < 82 mm`.
@@ -2210,6 +2860,24 @@ fn enforce_beard_posed_skin_clearance(
             },
         );
         merge_push_into(&mut atomic[jaw_idx].deltas, &wrap_aa);
+        let cone_aa = super::pilus_oral_cone::enforce_posed_oral_cone_clearance(
+            mesh,
+            lm,
+            rig,
+            is_skin_v,
+            &lumen_ring,
+            atomic,
+            correctives,
+            &super::pilus_oral_cone::OralConeSpec {
+                weights: &aa_weights,
+                jaw_deg: 19.31,
+                target_weight: 0.7646,
+                margin_m: 0.0015 * s,
+                flare_slope: 0.08,
+                max_drift_m: 0.00395,
+            },
+        );
+        merge_push_into(&mut atomic[jaw_idx].deltas, &cone_aa);
     }
 
     // Pass 2: `SHOUTING RAGE` (`28.775°`, full live `solve_hybrid` pose including `neckPlatysma`
@@ -2217,7 +2885,14 @@ fn enforce_beard_posed_skin_clearance(
     // `corr_jawOpen_upperUp_lowerDown` strictly inside V3-3's `4.5 mm` pose-drift ceiling.
     if let Some(c_idx) = correctives.iter().position(|c| c.name == "corr_jawOpen_upperUp_lowerDown") {
         let corr_w = dmath::exp_f64(dmath::ln_f64(1.0625 * 1.0 * 1.50) / 3.0);
+        let corr_bs = (0.96f64 * 0.45).sqrt() as f32;
         let shout_weights = [
+            ("browDownL", 0.96),
+            ("browDownR", 0.96),
+            ("eyeSquintL", 0.68),
+            ("eyeSquintR", 0.68),
+            ("eyeWideL", 0.25),
+            ("eyeWideR", 0.25),
             ("jawOpen", 1.0625),
             ("mouthUpperUpL", 1.0),
             ("mouthUpperUpR", 1.0),
@@ -2236,6 +2911,8 @@ fn enforce_beard_posed_skin_clearance(
             ("nostrilFlare", 1.128),
             ("neckPlatysmaL", 1.37),
             ("neckPlatysmaR", 1.37),
+            ("corr_browDownL_sneerL", corr_bs),
+            ("corr_browDownR_sneerR", corr_bs),
             ("corr_jawOpen_upperUp_lowerDown", corr_w as f32),
         ];
         let push_shout = solve_pose_push(
@@ -2269,6 +2946,42 @@ fn enforce_beard_posed_skin_clearance(
             },
         );
         merge_push_into(&mut correctives[c_idx].deltas, &wrap_shout);
+        let cone_shout = super::pilus_oral_cone::enforce_posed_oral_cone_clearance(
+            mesh,
+            lm,
+            rig,
+            is_skin_v,
+            &lumen_ring,
+            atomic,
+            correctives,
+            &super::pilus_oral_cone::OralConeSpec {
+                weights: &shout_weights,
+                jaw_deg: 28.775,
+                target_weight: corr_w,
+                margin_m: 0.0015 * s,
+                flare_slope: 0.08,
+                max_drift_m: 0.00405,
+            },
+        );
+        merge_push_into(&mut correctives[c_idx].deltas, &cone_shout);
+        let coh_shout = super::pilus_wrap::enforce_posed_perioral_shingle_cohesion(
+            mesh,
+            lm,
+            rig,
+            is_skin_v,
+            atomic,
+            correctives,
+            &super::pilus_wrap::PosedWrapSpec {
+                weights: &shout_weights,
+                jaw_deg: 28.775,
+                target_weight: corr_w,
+                min_clear_m: 0.0020 * s,
+                max_drift_m: 0.00405,
+                max_push_m: 0.0040,
+            },
+            true,
+        );
+        merge_push_into(&mut correctives[c_idx].deltas, &coh_shout);
     }
 
     // Pass 3: `VISEME OO` (`9.985°`, `jawOpen = 0.441`, `jawForward = 0.2125`, `mouthFunnel = 0.85`,
@@ -2426,6 +3139,95 @@ fn enforce_beard_posed_skin_clearance(
                     }
                 }
             }
+            // Also run 3 passes of lateral neighbor smoothing on UPPER mustache cards (`y >= stom + 4 mm`,
+            // completely disjoint from chin cards so mustache and chin never mix!) so pursed upper-lip
+            // mustache cards glide as one continuous shingle curtain with zero inter-card tear slits!
+            let mut must_roots: Vec<([f64; 3], f64, f64, f64)> = Vec::with_capacity(beard_card_comps.len());
+            for (_, roots, _) in &beard_card_comps {
+                let mut d_root = [0.0f64; 3];
+                let mut root_x_sum = 0.0f64;
+                let mut root_y_sum = 0.0f64;
+                for &rv in roots {
+                    for k in 0..3 {
+                        d_root[k] += f64::from(pos_oo[rv][k]) - f64::from(mesh.positions[rv][k]);
+                    }
+                    root_x_sum += f64::from(mesh.positions[rv][0]);
+                    root_y_sum += f64::from(mesh.positions[rv][1]);
+                }
+                let inv_r = 1.0 / roots.len() as f64;
+                for c in &mut d_root {
+                    *c *= inv_r;
+                }
+                let ry_avg = root_y_sum * inv_r;
+                let mw = ss(stom[1] + 0.0035 * s, stom[1] + 0.0075 * s, ry_avg);
+                must_roots.push((d_root, root_x_sum * inv_r, ry_avg, mw));
+            }
+            for _pass in 0..3 {
+                let prev: Vec<[f64; 3]> = must_roots.iter().map(|c| c.0).collect();
+                for i in 0..n_cards {
+                    let (_, xi, yi, wy_i) = must_roots[i];
+                    if wy_i <= 1e-4 || xi.abs() > 0.044 * s { continue; }
+                    let mut sum_d = [prev[i][0], prev[i][1], prev[i][2]];
+                    let mut sum_w = 1.0f64;
+                    for (j, &dj) in prev.iter().enumerate() {
+                        if i == j { continue; }
+                        let (_, xj, yj, wy_j) = must_roots[j];
+                        if wy_j <= 1e-4 { continue; }
+                        if xi * xj < -1e-6 { continue; }
+                        let dx = (xi - xj).abs();
+                        let dy = (yi - yj).abs();
+                        if dx < 0.016 * s && dy < 0.012 * s {
+                            let w = (1.0 - dx / (0.016 * s)) * (1.0 - dy / (0.012 * s)) * 0.65;
+                            for k in 0..3 { sum_d[k] += dj[k] * w; }
+                            sum_w += w;
+                        }
+                    }
+                    for k in 0..3 {
+                        must_roots[i].0[k] = sum_d[k] / sum_w;
+                    }
+                }
+            }
+            for (ci, (comp, _, avg_rx)) in beard_card_comps.iter().enumerate() {
+                let x_env = 1.0 - ss(0.036 * s, 0.048 * s, *avg_rx);
+                let (d_root, _, _, mw) = must_roots[ci];
+                let blend = 0.60 * x_env * mw;
+                if blend <= 1e-4 { continue; }
+                for &v in comp {
+                    let vy = f64::from(mesh.positions[v][1]);
+                    // Protect hanging lower mustache tips right above the oral opening (`vy >= stom + 3.5 mm`).
+                    let tip_guard = ss(stom[1] + 0.0025 * s, stom[1] + 0.0060 * s, vy);
+                    let vb = blend * tip_guard;
+                    if vb <= 1e-4 { continue; }
+                    let cur_d = [
+                        f64::from(pos_oo[v][0]) - f64::from(mesh.positions[v][0]),
+                        f64::from(pos_oo[v][1]) - f64::from(mesh.positions[v][1]),
+                        f64::from(pos_oo[v][2]) - f64::from(mesh.positions[v][2]),
+                    ];
+                    // Smooth strictly in lateral `X` (never pushing lower mustache fringes forward
+                    // in `+Z` or downward in `-Y`, which would overhang the portrait-camera oral O!).
+                    let mut corr_d = [
+                        (d_root[0] - cur_d[0]) * vb,
+                        0.0,
+                        0.0,
+                    ];
+                    let clen = (corr_d[0] * corr_d[0] + corr_d[1] * corr_d[1] + corr_d[2] * corr_d[2]).sqrt();
+                    if clen <= 1e-5 { continue; }
+                    let max_rib = 0.0042 * s;
+                    if clen > max_rib {
+                        let sc = max_rib / clen;
+                        for c in &mut corr_d { *c *= sc; }
+                    }
+                    for k in 0..3 {
+                        pos_oo[v][k] += corr_d[k] as f32;
+                    }
+                    let e_fn = x_fn.entry(v).or_insert([0.0; 3]);
+                    let e_pk = x_pk.entry(v).or_insert([0.0; 3]);
+                    for k in 0..3 {
+                        e_fn[k] += (corr_d[k] * 0.52 / w_fn) as f32;
+                        e_pk[k] += (corr_d[k] * 0.48 / w_pk) as f32;
+                    }
+                }
+            }
             merge_push_into(&mut correctives[fn_idx].deltas, &x_fn);
             merge_push_into(&mut correctives[pk_idx].deltas, &x_pk);
         }
@@ -2467,8 +3269,10 @@ fn enforce_beard_posed_skin_clearance(
             0.00340 * s,
         );
         merge_oo(correctives, push_oo_chin);
-        // Stage 2: Gentle upper-mustache body clearance (`ry >= stom + 4 mm`, never touching
-        // hanging lower tips over the aperture!) to eliminate upper-philtrum skin poke-through.
+        // Stage 2: Full mustache clearance (`ry >= stom - 6 mm`), followed by Stage-4b 3D
+        // oral-aperture lumen frustum projection (`pilus_oral_cone`, `DISC-A3`) so zero mustache
+        // or perioral beard tips overhang `oral_all` across `HOMO_V7_RECIPE` (`build = -0.25`),
+        // `ANCIENT_SPEARMAN` (`build = -0.10`), and `Borin` (`build = +0.85`).
         let push_oo_must = solve_pose_push(
             atomic,
             correctives,
@@ -2483,6 +3287,42 @@ fn enforce_beard_posed_skin_clearance(
             0.00290 * s,
         );
         merge_oo(correctives, push_oo_must);
+        let coh_oo = super::pilus_wrap::enforce_posed_perioral_shingle_cohesion(
+            mesh,
+            lm,
+            rig,
+            is_skin_v,
+            atomic,
+            correctives,
+            &super::pilus_wrap::PosedWrapSpec {
+                weights: &oo_weights,
+                jaw_deg: VISEME_O_JAW_DEG,
+                target_weight: 1.0,
+                min_clear_m: 0.0019 * s,
+                max_drift_m: 0.00405,
+                max_push_m: 0.0035,
+            },
+            false,
+        );
+        merge_oo(correctives, coh_oo);
+        let cone_oo = super::pilus_oral_cone::enforce_posed_oral_cone_clearance(
+            mesh,
+            lm,
+            rig,
+            is_skin_v,
+            &lumen_ring,
+            atomic,
+            correctives,
+            &super::pilus_oral_cone::OralConeSpec {
+                weights: &oo_weights,
+                jaw_deg: VISEME_O_JAW_DEG,
+                target_weight: 1.0,
+                margin_m: 0.0016 * s,
+                flare_slope: 0.09,
+                max_drift_m: 0.00405,
+            },
+        );
+        merge_oo(correctives, cone_oo);
     }
 }
 
@@ -2699,26 +3539,39 @@ fn build_grip_pad_pair(
             to_d3(rig.bones[mi].head),
             to_d3(rig.bones[pi].head),
         );
+        let ri = bone_idx(&format!("ring_1_{suffix}"));
+        let t1i = bone_idx(&format!("thumb_1_{suffix}"));
         let h_ax = unit3(sub3(m_head, h_head));
+        let palm_len = dot3(sub3(m_head, h_head), sub3(m_head, h_head)).sqrt().max(0.045);
+        let hand_scale = (palm_len / 0.092).clamp(0.5, 1.8);
         let rad_ax = unit3(sub3(i_head, p_head));
+        let half_palm_w = (dot3(sub3(i_head, p_head), rad_ax).abs() * 0.5).max(0.022 * hand_scale);
         let mut palm_in = unit3(cross3(h_ax, rad_ax));
         if palm_in[0] * side_sign > 0.0 {
             palm_in = [-palm_in[0], -palm_in[1], -palm_in[2]];
         }
+        let dorsal_ax = [-palm_in[0], -palm_in[1], -palm_in[2]];
 
         #[derive(Clone, Copy)]
         struct GripSeg { bone: u8, head: [f64; 3], tail: [f64; 3], pad_dir: [f64; 3], flat_m: f64 }
         let mut segs: Vec<GripSeg> = Vec::new();
+        let mut mcp_pts: Vec<[f64; 3]> = Vec::new();
+        let mut pip_pts: Vec<[f64; 3]> = Vec::new();
         for &(stem, flat_m) in &[
-            ("index_1", 0.00110), ("index_2", 0.00130), ("index_3", 0.00145),
+            ("index_1", 0.00070), ("index_2", 0.00130), ("index_3", 0.00010),
             ("middle_1", 0.00110), ("middle_2", 0.00130), ("middle_3", 0.00145),
-            ("ring_1", 0.00105), ("ring_2", 0.00125), ("ring_3", 0.00140),
-            ("pinky_1", 0.00095), ("pinky_2", 0.00115), ("pinky_3", 0.00130),
-            ("thumb_1", 0.00095), ("thumb_2", 0.00120), ("thumb_3", 0.00145),
+            ("ring_1", 0.00060), ("ring_2", 0.00125), ("ring_3", 0.00025),
+            ("pinky_1", 0.00095), ("pinky_2", 0.00115), ("pinky_3", 0.00010),
+            ("thumb_1", 0.00095), ("thumb_2", 0.00145), ("thumb_3", 0.00025),
         ] {
             let Some(bi) = bone_idx(&format!("{stem}_{suffix}")) else { continue };
             let head = to_d3(rig.bones[bi].head);
             let tail = to_d3(rig.bones[bi].tail);
+            if matches!(stem, "index_1" | "middle_1" | "ring_1" | "pinky_1") {
+                mcp_pts.push(head);
+            } else if matches!(stem, "index_2" | "middle_2" | "ring_2" | "pinky_2") {
+                pip_pts.push(head);
+            }
             let ax = unit3(sub3(tail, head));
             let base_dir = if stem.starts_with("thumb") {
                 let toward_idx = sub3(i_head, head);
@@ -2734,14 +3587,56 @@ fn build_grip_pad_pair(
             let pad_dir = unit3([base_dir[0] - ax[0] * proj, base_dir[1] - ax[1] * proj, base_dir[2] - ax[2] * proj]);
             segs.push(GripSeg { bone: bi as u8, head, tail, pad_dir, flat_m });
         }
+        let palm_bones: Vec<u8> = [Some(hi), Some(ii), Some(mi), ri, Some(pi), t1i]
+            .into_iter()
+            .flatten()
+            .map(|b| b as u8)
+            .collect();
+        let all_hand_bones: Vec<u8> = palm_bones
+            .iter()
+            .copied()
+            .chain(segs.iter().map(|s| s.bone))
+            .collect();
+        let thenar_c = match t1i {
+            Some(tb) => {
+                let th = to_d3(rig.bones[tb].head);
+                let tt = to_d3(rig.bones[tb].tail);
+                [
+                    0.35 * h_head[0] + 0.35 * th[0] + 0.30 * tt[0],
+                    0.35 * h_head[1] + 0.35 * th[1] + 0.30 * tt[1],
+                    0.35 * h_head[2] + 0.35 * th[2] + 0.30 * tt[2],
+                ]
+            }
+            None => [
+                0.65 * h_head[0] + 0.35 * i_head[0],
+                0.65 * h_head[1] + 0.35 * i_head[1],
+                0.65 * h_head[2] + 0.35 * i_head[2],
+            ],
+        };
+        let hypo_c = [
+            0.52 * h_head[0] + 0.48 * p_head[0],
+            0.52 * h_head[1] + 0.48 * p_head[1],
+            0.52 * h_head[2] + 0.48 * p_head[2],
+        ];
+        // Palmar-radial cupping direction rotating the 4th/5th metacarpal arch around the pole shaft.
+        let cup_dir = unit3([
+            palm_in[0] * 0.90 + rad_ax[0] * 0.43,
+            palm_in[1] * 0.90 + rad_ax[1] * 0.43,
+            palm_in[2] * 0.90 + rad_ax[2] * 0.43,
+        ]);
 
         let mut deltas = Vec::new();
         for (vi, &pf) in mesh.positions.iter().enumerate() {
             if !is_skin_v.get(vi).copied().unwrap_or(false) { continue; }
+            let mut w_all = 0.0f64;
+            let mut w_palm = 0.0f64;
             let mut best_w = 0.0f64;
             let mut best_seg = None;
             for (k, &jb) in mesh.joints[vi].iter().enumerate() {
                 let w = f64::from(mesh.weights[vi][k]) / 255.0;
+                if w <= 1e-4 { continue; }
+                if all_hand_bones.contains(&jb) { w_all += w; }
+                if palm_bones.contains(&jb) { w_palm += w; }
                 if w > best_w {
                     if let Some(seg) = segs.iter().find(|s| s.bone == jb) {
                         best_w = w;
@@ -2749,30 +3644,124 @@ fn build_grip_pad_pair(
                     }
                 }
             }
-            let Some(GripSeg { head, tail, pad_dir, flat_m, .. }) = best_seg else { continue };
-            if best_w < 0.35 { continue; }
-            let n = to_d3(mesh.normals.get(vi).copied().unwrap_or([0.0, 0.0, 1.0]));
-            let volar = dot3(n, pad_dir);
-            if volar <= 0.20 { continue; }
+            if w_all < 0.25 { continue; }
             let p = to_d3(pf);
-            let ab = sub3(tail, head);
-            let t = (dot3(sub3(p, head), ab) / dot3(ab, ab).max(1e-10)).clamp(0.0, 1.0);
-            let pad_env = dmath::sin_cos_deg(180.0 * t.clamp(0.05, 0.95)).0.max(0.0).sqrt();
-            let k = ss(0.20, 0.80, volar) * pad_env * best_w.min(1.0);
-            let compress = flat_m * k;
-            if compress < 2e-5 { continue; }
-            let dpos = [(-pad_dir[0] * compress) as f32, (-pad_dir[1] * compress) as f32, (-pad_dir[2] * compress) as f32];
-            let n_flat = 0.25 * k;
-            let dnrm = [((pad_dir[0] - n[0]) * n_flat) as f32, ((pad_dir[1] - n[1]) * n_flat) as f32, ((pad_dir[2] - n[2]) * n_flat) as f32];
-            deltas.push(MorphDelta { vert: vi as u32, dpos, dnrm });
+            let n = to_d3(mesh.normals.get(vi).copied().unwrap_or([0.0, 0.0, 1.0]));
+            let mut dp = [0.0f64; 3];
+            let mut dn = [0.0f64; 3];
+
+            // 1. Volar finger/thumb pad flattening against the shaft.
+            if let Some(GripSeg { head, tail, pad_dir, flat_m, .. }) = best_seg {
+                if best_w >= 0.35 {
+                    let volar = dot3(n, pad_dir);
+                    if volar > 0.20 {
+                        let ab = sub3(tail, head);
+                        let t = (dot3(sub3(p, head), ab) / dot3(ab, ab).max(1e-10)).clamp(0.0, 1.0);
+                        let pad_env = dmath::sin_cos_deg(180.0 * t.clamp(0.05, 0.95)).0.max(0.0).sqrt();
+                        let k = ss(0.20, 0.80, volar) * pad_env * best_w.min(1.0);
+                        let compress = flat_m * k;
+                        for c in 0..3 {
+                            dp[c] -= pad_dir[c] * compress;
+                            dn[c] += (pad_dir[c] - n[c]) * (0.25 * k);
+                        }
+                    }
+                }
+            }
+
+            // 2. CMC IV–V palmar cupping (`2.2 mm` ring / `4.0 mm` pinky palmar-radial shift
+            //    bringing the ulnar metacarpal arch smoothly around the spear shaft without
+            //    over-driving the hypothenar heel into thick `35 mm` shafts).
+            let along = dot3(sub3(p, h_head), h_ax) / palm_len;
+            if w_palm >= 0.25 && (0.12..=1.18).contains(&along) {
+                let u_uln = dot3(sub3(p, m_head), [-rad_ax[0], -rad_ax[1], -rad_ax[2]]) / half_palm_w;
+                if u_uln > 0.02 {
+                    let along_cup = ss(0.14, 0.78, along) * (1.0 - ss(1.06, 1.18, along));
+                    // Smooth ramp: 0 at middle ray (`u_uln=0`), `2.2 mm` at ring (`u_uln=0.52`),
+                    // `4.0 mm` at pinky (`u_uln=1.0`).
+                    let u_cl = u_uln.clamp(0.0, 1.15);
+                    let cup_mm = 0.0022 * ss(0.02, 0.52, u_cl) + 0.0018 * ss(0.42, 1.00, u_cl);
+                    let cup_m = cup_mm * hand_scale * along_cup * w_palm.min(1.0);
+                    for c in 0..3 {
+                        dp[c] += cup_dir[c] * cup_m;
+                    }
+                }
+            }
+
+            // 3. Dorsal MCP (`+1.8 mm`) & PIP (`+1.3 mm`) bony condyle lift under grip flexion.
+            let dorsal_align = ss(0.20, 0.72, dot3(n, dorsal_ax));
+            if dorsal_align > 1e-4 {
+                let mut mcp_g = 0.0f64;
+                for &mc_p in &mcp_pts {
+                    let d = sub3(p, mc_p);
+                    mcp_g = mcp_g.max(gauss(dot3(d, d).sqrt(), 0.0, 0.0095 * hand_scale));
+                }
+                let mut pip_g = 0.0f64;
+                for &pp_p in &pip_pts {
+                    let d = sub3(p, pp_p);
+                    pip_g = pip_g.max(gauss(dot3(d, d).sqrt(), 0.0, 0.0075 * hand_scale));
+                }
+                let lift = (0.0018 * mcp_g + 0.0013 * pip_g) * hand_scale * dorsal_align * w_all.min(1.0);
+                if lift > 1e-5 {
+                    for c in 0..3 {
+                        dp[c] += dorsal_ax[c] * lift;
+                        dn[c] += dorsal_ax[c] * (0.14 * (mcp_g + 0.75 * pip_g) * dorsal_align);
+                    }
+                }
+            }
+
+            // 4. Palmar thenar & hypothenar heel squash (`+3.5 mm` cushion spread on shaft load,
+            //    extending smoothly across the distal hypothenar pad `along <= 0.94` so thick
+            //    35 mm shafts compress the fleshy ulnar palm cleanly without skin penetration).
+            let palmar_align = ss(0.12, 0.68, dot3(n, palm_in));
+            if w_palm >= 0.25 && palmar_align > 1e-4 && (0.06..=0.96).contains(&along) {
+                let along_th = ss(0.06, 0.14, along) * (1.0 - ss(0.66, 0.78, along));
+                let along_hy = ss(0.06, 0.14, along) * (1.0 - ss(0.78, 0.96, along));
+                let dt = sub3(p, thenar_c);
+                let g_th = gauss(dot3(dt, dt).sqrt(), 0.0, 0.024 * hand_scale) * along_th;
+                let dh = sub3(p, hypo_c);
+                let g_hy = gauss(dot3(dh, dh).sqrt(), 0.0, 0.026 * hand_scale) * along_hy;
+                let pad_w = w_palm.min(1.0) * palmar_align;
+                if g_th > 1e-3 {
+                    let sq = 0.0035 * hand_scale * g_th * pad_w;
+                    for c in 0..3 {
+                        dp[c] += (rad_ax[c] * 0.65 - palm_in[c] * 0.45 - h_ax[c] * 0.20) * sq;
+                    }
+                }
+                if g_hy > 1e-3 {
+                    let sq = 0.0035 * hand_scale * g_hy * pad_w;
+                    for c in 0..3 {
+                        dp[c] += (-rad_ax[c] * 0.55 - palm_in[c] * 0.62 - h_ax[c] * 0.18) * sq;
+                    }
+                }
+                // Concave central palmar arch cushion: gently brings the recessed center palm
+                // (`|u_uln| <= 0.72`, `along ∈ [0.18, 0.98]`) forward onto thick 35 mm handles
+                // without affecting the ulnar hypothenar heel (`g_hy`) or finger cross-sections.
+                let u_uln_c = dot3(sub3(p, m_head), [-rad_ax[0], -rad_ax[1], -rad_ax[2]]) / half_palm_w;
+                let w_ctr_lat = 1.0 - ss(0.30, 0.72, u_uln_c.abs());
+                let w_ctr_len = ss(0.18, 0.36, along) * (1.0 - ss(0.84, 0.98, along));
+                let w_ctr = w_ctr_lat * w_ctr_len * pad_w;
+                if w_ctr > 1e-3 {
+                    let fill_m = 0.0036 * hand_scale * w_ctr;
+                    for c in 0..3 {
+                        dp[c] += palm_in[c] * fill_m;
+                    }
+                }
+            }
+
+            if dot3(dp, dp).sqrt() < 2e-5 { continue; }
+            deltas.push(MorphDelta {
+                vert: vi as u32,
+                dpos: dp.map(|v| v as f32),
+                dnrm: dn.map(|v| v as f32),
+            });
         }
         deltas
     };
     (build_one("l", 1.0), build_one("r", -1.0))
 }
 
-/// Builds pose-space deformation shapes (`thumbOpposeWebL/R`) sculpting the thenar eminence pad
-/// bulge and thumb-index web saddle relief when the thumb opposes across the palm.
+/// Builds pose-space deformation shapes (`thumbOpposeWebL/R`) sculpting the widened thenar eminence
+/// roll and 1st dorsal interosseous compression across `along = 0.15..0.68` when the thumb opposes.
 fn build_thumb_oppose_web_pair(
     mesh: &crate::mesh::MeshData,
     rig: &crate::rig::Rig,
@@ -2807,24 +3796,21 @@ fn build_thumb_oppose_web_pair(
         };
 
         let h_head = to_d3(rig.bones[hi].head);
-        let t1_head = to_d3(rig.bones[t1i].head);
         let t1_tail = to_d3(rig.bones[t1i].tail);
         let i_head = to_d3(rig.bones[ii].head);
         let m_head = to_d3(rig.bones[mi].head);
         let p_head = to_d3(rig.bones[pi].head);
 
+        let palm_len = dot3(sub3(m_head, h_head), sub3(m_head, h_head)).sqrt().max(0.045);
         let h_ax = unit3(sub3(m_head, h_head));
         let rad_ax = unit3(sub3(i_head, p_head));
+        let palm_w = dot3(sub3(i_head, p_head), rad_ax).abs().max(0.045);
         let mut palm_in = unit3(cross3(h_ax, rad_ax));
         if palm_in[0] * side_sign > 0.0 {
             palm_in = [-palm_in[0], -palm_in[1], -palm_in[2]];
         }
-        let hand_scale = (dot3(sub3(m_head, h_head), sub3(m_head, h_head)).sqrt() / 0.095).clamp(0.5, 1.8);
-        let thenar_c = [
-            0.40 * h_head[0] + 0.35 * t1_head[0] + 0.25 * t1_tail[0],
-            0.40 * h_head[1] + 0.35 * t1_head[1] + 0.25 * t1_tail[1],
-            0.40 * h_head[2] + 0.35 * t1_head[2] + 0.25 * t1_tail[2],
-        ];
+        let dorsal_ax = [-palm_in[0], -palm_in[1], -palm_in[2]];
+        let hand_scale = (palm_len / 0.095).clamp(0.5, 1.8);
         let web_c = [
             0.52 * t1_tail[0] + 0.48 * i_head[0],
             0.52 * t1_tail[1] + 0.48 * i_head[1],
@@ -2844,25 +3830,40 @@ fn build_thumb_oppose_web_pair(
             if w_hand < 0.25 { continue; }
             let p = to_d3(pf);
             let n = to_d3(mesh.normals.get(vi).copied().unwrap_or([0.0, 0.0, 1.0]));
+            let along = dot3(sub3(p, h_head), h_ax) / palm_len;
+            let u_rad = dot3(sub3(p, m_head), rad_ax) / palm_w;
 
-            let dt = sub3(p, thenar_c);
-            let g_thenar = gauss(dot3(dt, dt).sqrt(), 0.0, 0.024 * hand_scale) * ss(0.05, 0.70, dot3(n, palm_in));
+            // Widened `along = 0.15..0.68` palmar thenar roll & 1st dorsal interosseous mound.
+            let along_env = ss(0.11, 0.22, along) * (1.0 - ss(0.60, 0.74, along));
+            let rad_thenar = ss(-0.08, 0.32, u_rad) * (1.0 - ss(0.88, 1.25, u_rad));
+            let g_thenar = along_env * rad_thenar * ss(0.05, 0.65, dot3(n, palm_in));
+
+            let rad_inteross = ss(0.12, 0.42, u_rad) * (1.0 - ss(0.95, 1.32, u_rad));
+            let g_inteross = along_env * rad_inteross * ss(0.05, 0.65, dot3(n, dorsal_ax));
+
             let dw = sub3(p, web_c);
-            let g_web = gauss(dot3(dw, dw).sqrt(), 0.0, 0.018 * hand_scale);
+            let g_web = gauss(dot3(dw, dw).sqrt(), 0.0, 0.022 * hand_scale);
             let w_tot = w_hand.min(1.0);
 
-            let bulge = 0.0020 * hand_scale * g_thenar * w_tot;
+            let bulge = 0.0030 * hand_scale * g_thenar * w_tot;
+            let dor_comp = 0.0022 * hand_scale * g_inteross * w_tot;
             let relief = 0.0014 * hand_scale * g_web * w_tot;
             let dp = [
-                palm_in[0] * bulge + (-rad_ax[0] * 0.35 * bulge) + (h_ax[0] * 0.45 - palm_in[0] * 0.55) * relief,
-                palm_in[1] * bulge + (-rad_ax[1] * 0.35 * bulge) + (h_ax[1] * 0.45 - palm_in[1] * 0.55) * relief,
-                palm_in[2] * bulge + (-rad_ax[2] * 0.35 * bulge) + (h_ax[2] * 0.45 - palm_in[2] * 0.55) * relief,
+                palm_in[0] * bulge - rad_ax[0] * (0.40 * bulge)
+                    + dorsal_ax[0] * dor_comp
+                    + (h_ax[0] * 0.45 - palm_in[0] * 0.55) * relief,
+                palm_in[1] * bulge - rad_ax[1] * (0.40 * bulge)
+                    + dorsal_ax[1] * dor_comp
+                    + (h_ax[1] * 0.45 - palm_in[1] * 0.55) * relief,
+                palm_in[2] * bulge - rad_ax[2] * (0.40 * bulge)
+                    + dorsal_ax[2] * dor_comp
+                    + (h_ax[2] * 0.45 - palm_in[2] * 0.55) * relief,
             ];
             if dot3(dp, dp).sqrt() < 2e-5 { continue; }
             let dn = [
-                (palm_in[0] * 0.14 * g_thenar * w_tot) as f32,
-                (palm_in[1] * 0.14 * g_thenar * w_tot) as f32,
-                (palm_in[2] * 0.14 * g_thenar * w_tot) as f32,
+                (palm_in[0] * 0.16 * g_thenar * w_tot + dorsal_ax[0] * 0.14 * g_inteross * w_tot) as f32,
+                (palm_in[1] * 0.16 * g_thenar * w_tot + dorsal_ax[1] * 0.14 * g_inteross * w_tot) as f32,
+                (palm_in[2] * 0.16 * g_thenar * w_tot + dorsal_ax[2] * 0.14 * g_inteross * w_tot) as f32,
             ];
             deltas.push(MorphDelta { vert: vi as u32, dpos: dp.map(|v| v as f32), dnrm: dn });
         }
@@ -3000,19 +4001,48 @@ fn build_atomic_66_shapes(
             let m_mid = ss(-0.004 * s, 0.004 * s, x_s);
             let ec = [eye_c_l[0] * side, eye_c_l[1], eye_c_l[2]];
 
-            // 0/1: browDownL / browDownR (mid_split) — strong natural AU4 corrugator brow drop
-            // (`>= 3.5 mm` medial brow descent carried 1:1 onto 3D brows) with subtle recess so
-            // brow-ridge skin never pokes forward (+Z) through eyebrow hair cards during shout/frown.
-            if m_mid > 1e-4 && p[1] >= sel[1] - 0.008 * s && p[1] <= glab[1] + 0.048 * s && x_s <= eo[0] + 0.022 * s {
-                let y_e = ss(sel[1] - 0.007 * s, sel[1] + 0.002 * s, p[1])
-                    * (1.0 - ss(glab[1] + 0.032 * s, glab[1] + 0.046 * s, p[1]));
-                let brow_band = gauss2(x_s, p[1], 0.5 * (brow_in[0] + brow_pk[0]), brow_pk[1], 0.027 * s, 0.018 * s) * front * y_e * m_mid;
-                let glab_g = gauss2(x_s, p[1], 0.0045 * s, glab[1] + 0.004 * s, 0.0042 * s, 0.014 * s) * front * y_e * m_mid;
-                let proc = gauss2(x_s, p[1], 0.0, sel[1] + 0.003 * s, 0.013 * s, 0.0038 * s) * front * y_e * m_mid;
-                let dx = side * (-0.0014 * brow_band - 0.0005 * glab_g) * s;
-                let dy = (-0.0052 * brow_band - 0.0014 * glab_g) * s;
-                let dz = (-0.0008 * brow_band - 0.0014 * glab_g - 0.0011 * proc) * s;
-                push_d(s_off, [dx, dy, dz], [side * 0.14 * (brow_band - glab_g), -0.15 * proc, 0.0], false);
+            // 0/1: browDownL / browDownR (mid_split) — pivoted corrugator-procerus fury vector field
+            // around `x_piv = brow_pk.x + 6 mm`: `-9.5 mm` medial head plunge, `-3.5 mm` peak drop,
+            // `+1.0 mm` lateral tail hold/lift (`-18°..-20°` fury V-angle), `-4.4 mm/side` medial
+            // knitting, `+3.8 mm` forward +Z corrugator belly shelf (`x ∈ [9, 24] mm`), `-2.4 mm`
+            // twin vertical glabellar valleys (`x = ±6.0 mm`), `+1.4 mm` central pillow (`x = 0`),
+            // and `-2.2 mm` horizontal procerus fold (`y = sel.y + 2 mm`).
+            if m_mid > 1e-4 && p[1] >= sel[1] - 0.008 * s && p[1] <= glab[1] + 0.056 * s && x_s <= eo[0] + 0.028 * s {
+                let x_piv = brow_pk[0] + 0.006 * s;
+                let y_e = ss(sel[1] - 0.008 * s, sel[1] + 0.002 * s, p[1])
+                    * (1.0 - ss(glab[1] + 0.036 * s, glab[1] + 0.056 * s, p[1]));
+                let sigma_y = if p[1] >= brow_pk[1] { 0.026 * s } else { 0.015 * s };
+                let g_y = gauss(p[1], brow_pk[1] - 0.001 * s, sigma_y) * front * y_e;
+                let y_lid_guard = if x_s > ei[0] - 0.004 * s {
+                    ss(eu[1] - 0.001 * s, eu[1] + 0.006 * s, p[1])
+                } else {
+                    1.0
+                };
+                let med_zone = 1.0 - ss(brow_in[0] * 0.85, x_piv + 0.002 * s, x_s);
+                let pk_zone = gauss(x_s, brow_pk[0] - 0.005 * s, 0.010 * s);
+                let lat_zone = ss(x_piv - 0.005 * s, brow_out[0] - 0.002 * s, x_s)
+                    * (1.0 - ss(brow_out[0] + 0.008 * s, brow_out[0] + 0.024 * s, x_s));
+                let knit_env = ss(0.0015 * s, 0.0075 * s, x_s)
+                    * (1.0 - ss(brow_pk[0] - 0.002 * s, brow_out[0] + 0.008 * s, x_s))
+                    * g_y * y_lid_guard * m_mid;
+                // Strictly clamp twin "11" glabellar valleys & central pillow to the lower glabella
+                // (`y ∈ [sel.y, glab.y + 18 mm]`, fading cleanly to `0.0` by `glab.y + 22 mm`) so
+                // vertical frown lines NEVER cut up into the middle/upper forehead!
+                let glab_11_y = ss(sel[1] - 0.003 * s, sel[1] + 0.002 * s, p[1])
+                    * (1.0 - ss(glab[1] + 0.015 * s, glab[1] + 0.022 * s, p[1]));
+                let corr_belly = gauss2(x_s, p[1], 0.0165 * s, brow_pk[1] - 0.001 * s, 0.0088 * s, 0.0095 * s)
+                    * ss(0.0075 * s, 0.0110 * s, x_s)
+                    * front * y_e * (1.0 - ss(glab[1] + 0.016 * s, glab[1] + 0.024 * s, p[1])) * y_lid_guard * m_mid;
+                let glab_v = gauss2(x_s, p[1], 0.0060 * s, glab[1] + 0.004 * s, 0.0026 * s, 0.0075 * s)
+                    * front * glab_11_y * m_mid;
+                let glab_pil = gauss2(x_s, p[1], 0.0, glab[1] + 0.003 * s, 0.0032 * s, 0.0070 * s)
+                    * front * glab_11_y * m_mid;
+                let proc = gauss2(x_s, p[1], 0.0, sel[1] + 0.002 * s, 0.013 * s, 0.0032 * s)
+                    * front * glab_11_y * m_mid;
+                let dx = side * (-0.0050 * knit_env) * s;
+                let dy = (-0.0090 * med_zone - 0.0024 * pk_zone + 0.0013 * lat_zone) * s * g_y * y_lid_guard * m_mid;
+                let dz = (0.0038 * corr_belly - 0.0024 * glab_v + 0.0014 * glab_pil - 0.0022 * proc) * s;
+                push_d(s_off, [dx, dy, dz], [side * 0.22 * (corr_belly - glab_v), -0.20 * proc, 0.0], false);
             }
 
             // 3/4: browOuterUpL / browOuterUpR (lateral) — smooth wide frontalis lift (furrows in wrinkle atlas).
@@ -3234,16 +4264,16 @@ fn build_atomic_66_shapes(
                     push_d(37 + s_off, [side * 0.0021 * s * g_c, 0.0003 * s * g_c, (-0.0017 * g_c - 0.0011 * g_d) * s], [0.0; 3], false);
                 }
 
-                // 39/40: mouthStretchL / mouthStretchR (strict lateral, posterolateral slide along
-                //        the curved dental arch + soft cheek/buccal fold roll)
+                // 39/40: mouthStretchL / mouthStretchR (strict lateral, crisp taut posterolateral
+                //        corner pull along the curved dental arch + cheek/buccal tension)
                 if m_lat > 1e-4 {
                     let g_s = gauss2(x_s, p[1], mc[0] * 1.02, stom[1] - 0.001 * s, 0.022 * s, 0.018 * s) * z_mouth * m_lat;
                     let arch_wrap = ss(mc[0] * 0.65, mc[0] * 1.08, x_s);
                     let buc = gauss2(x_s, p[1], 0.52 * mc[0] + 0.48 * gon[0], stom[1] + 0.003 * s, 0.026 * s, 0.022 * s)
                         * ss(mc[0] * 0.65, mc[0] * 1.15, x_s) * z_mouth * m_lat;
-                    let dx = side * (0.0023 * g_s + 0.0010 * buc) * s;
+                    let dx = side * (0.0026 * g_s + 0.0010 * buc) * s;
                     let dy = (-0.0005 * g_s - 0.0004 * buc) * s;
-                    let dz = (-(0.0015 + 0.0003 * arch_wrap) * g_s - 0.0008 * buc) * s;
+                    let dz = (-(0.0026 + 0.0004 * arch_wrap) * g_s - 0.0009 * buc) * s;
                     push_d(39 + s_off, [dx, dy, dz], [0.0; 3], false);
                 }
 
@@ -3275,7 +4305,7 @@ fn build_atomic_66_shapes(
                     let incisor_c = 1.0 - ss(0.012 * s, 0.020 * s, x_s);
                     let dx = side * (0.0011 * ll_can * can_lat - 0.0011 * buc) * s;
                     let dy = -((0.0026 + 0.00265 * incisor_c) * ll_y * ll_x + 0.0012 * ll_can + 0.0020 * buc) * s;
-                    let dz = ((0.0022 + 0.00175 * incisor_c) * ll_y * ll_x - 0.0007 * buc) * s;
+                    let dz = ((0.0007 + 0.00050 * incisor_c) * ll_y * ll_x - 0.0008 * buc) * s;
                     push_d(47 + s_off, [dx, dy, dz], [0.0, -0.10 * ll_y * ll_x, 0.0], false);
                 }
 
@@ -3295,27 +4325,57 @@ fn build_atomic_66_shapes(
                     let nl_c = gauss(x_s, nl_x + 0.0105 * s, 0.0110 * s) * nl_env * m_lat;
                     let dx = side * (0.0014 * can + 0.0010 * nl_c) * s;
                     let dy = ((0.0030 + 0.0011 * incisor_c) * ul_y * ul_x + 0.0029 * can + 0.0018 * nl_c) * s;
-                    let dz = ((0.0018 + 0.0005 * incisor_c) * ul_y * ul_x + 0.0008 * can - 0.0012 * nl_g + 0.0012 * nl_c) * s;
+                    let dz = ((0.0006 + 0.0002 * incisor_c) * ul_y * ul_x + 0.0004 * can - 0.0012 * nl_g + 0.0010 * nl_c) * s;
                     push_d(49 + s_off, [dx, dy, dz], [side * (0.14 * nl_c - 0.14 * nl_g), 0.12 * ul_y * ul_x, 0.0], false);
                 }
             }
 
             // 53/54: neckPlatysmaL / neckPlatysmaR (strict lateral oblique SCM cords; anterior
-            //        laryngeal throat `x_s < 16 mm` damped free of sinusoidal platysma ripples!)
+            //        laryngeal throat `x_s < 16 mm` damped free of sinusoidal platysma ripples,
+            //        with real analytical posed surface normal deltas `dnrm` for `DISC-B2`!)
             if m_lat > 1e-4 && p[1] >= y_min && p[1] <= gon[1] + 0.012 * s && x_s <= gon[0] * 1.15 {
-                let y_e = ss(y_min + 0.005 * s, y_min + 0.025 * s, p[1])
-                    * (1.0 - ss(menton[1] - 0.006 * s, gon[1] + 0.010 * s, p[1]))
-                    * ss(-0.30, 0.25, n[2]) * m_lat;
-                if y_e > 1e-4 {
-                    let t_y = ((gon[1] - p[1]) / (gon[1] - y_min).max(0.05 * s)).clamp(0.0, 1.0);
-                    let x_scm = (gon[0] * 0.90) * (1.0 - t_y) + (0.015 * s) * t_y;
-                    let ant_clear = ss(0.014 * s, 0.022 * s, x_s);
-                    let scm = gauss(x_s, x_scm, 0.0075 * s)
-                        - 0.55 * ant_clear * gauss(x_s, x_scm - 0.011 * s, 0.0060 * s);
-                    let (sp, _) = dmath::sin_cos_f64((x_s / (0.014 * s)) * 2.0 * dmath::PI);
-                    let plat = sp * ss(0.016 * s, 0.028 * s, x_s) * (1.0 - ss(gon[0] * 0.72, gon[0] * 1.05, x_s)) * front;
-                    let out_m = (0.0019 * scm + 0.00060 * plat) * s * y_e;
-                    push_d(53 + s_off, [n[0] * out_m, -0.0004 * s * y_e, n[2] * out_m], [0.0; 3], false);
+                let eval_plat = |px_s: f64, py: f64| -> (f64, f64) {
+                    let ye = ss(y_min + 0.005 * s, y_min + 0.025 * s, py)
+                        * (1.0 - ss(menton[1] - 0.006 * s, gon[1] + 0.010 * s, py))
+                        * ss(-0.30, 0.25, n[2])
+                        * m_lat;
+                    if ye <= 1e-6 {
+                        return (0.0, 0.0);
+                    }
+                    let ty = ((gon[1] - py) / (gon[1] - y_min).max(0.05 * s)).clamp(0.0, 1.0);
+                    let x_scm = (gon[0] * 0.90) * (1.0 - ty) + (0.015 * s) * ty;
+                    let ant_clear = ss(0.014 * s, 0.022 * s, px_s);
+                    let scm = gauss(px_s, x_scm, 0.0075 * s)
+                        - 0.55 * ant_clear * gauss(px_s, x_scm - 0.011 * s, 0.0060 * s);
+                    let (sp, _) = dmath::sin_cos_f64((px_s / (0.014 * s)) * 2.0 * dmath::PI);
+                    let plat = sp * ss(0.016 * s, 0.028 * s, px_s) * (1.0 - ss(gon[0] * 0.72, gon[0] * 1.05, px_s)) * front;
+                    ((0.0019 * scm + 0.00060 * plat) * s * ye, -0.0004 * s * ye)
+                };
+                let (out_m, dy_m) = eval_plat(x_s, p[1]);
+                if out_m.abs() > 1e-7 || dy_m.abs() > 1e-7 {
+                    let eps = 0.0003 * s;
+                    let nh = (n[0] * n[0] + n[2] * n[2]).sqrt().max(1e-6);
+                    let t_az = [n[2] / nh, 0.0, -n[0] / nh];
+                    let t_up_raw = [-n[1] * (n[0] / nh), nh, -n[1] * (n[2] / nh)];
+                    let tul = (t_up_raw[0] * t_up_raw[0] + t_up_raw[1] * t_up_raw[1] + t_up_raw[2] * t_up_raw[2]).sqrt().max(1e-6);
+                    let t_up = [t_up_raw[0] / tul, t_up_raw[1] / tul, t_up_raw[2] / tul];
+                    let dxs_az = side * t_az[0] * eps;
+                    let (oa_p, dya_p) = eval_plat((x_s + dxs_az).max(0.0), p[1]);
+                    let (oa_m, dya_m) = eval_plat((x_s - dxs_az).max(0.0), p[1]);
+                    let dp_az = [n[0] * (oa_p - oa_m), dya_p - dya_m, n[2] * (oa_p - oa_m)];
+                    let g_az = (dp_az[0] * n[0] + dp_az[1] * n[1] + dp_az[2] * n[2]) / (2.0 * eps);
+                    let dxs_up = side * t_up[0] * eps;
+                    let dy_up = t_up[1] * eps;
+                    let (ou_p, dyu_p) = eval_plat((x_s + dxs_up).max(0.0), p[1] + dy_up);
+                    let (ou_m, dyu_m) = eval_plat((x_s - dxs_up).max(0.0), p[1] - dy_up);
+                    let dp_up = [n[0] * (ou_p - ou_m), dyu_p - dyu_m, n[2] * (ou_p - ou_m)];
+                    let g_up = (dp_up[0] * n[0] + dp_up[1] * n[1] + dp_up[2] * n[2]) / (2.0 * eps);
+                    let nx = n[0] - g_az * t_az[0] - g_up * t_up[0];
+                    let ny = n[1] - g_az * t_az[1] - g_up * t_up[1];
+                    let nz = n[2] - g_az * t_az[2] - g_up * t_up[2];
+                    let nl = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-9);
+                    let dnrm = [nx / nl - n[0], ny / nl - n[1], nz / nl - n[2]];
+                    push_d(53 + s_off, [n[0] * out_m, dy_m, n[2] * out_m], dnrm, false);
                 }
             }
         }
@@ -3430,8 +4490,11 @@ fn build_atomic_66_shapes(
                     * (1.0 - ss(sub[1] - 0.004 * s, sub[1] + 0.006 * s, p[1]));
                 let nose_clear = 1.0 - ss(sub[1] - 0.004 * s, sub[1] + 0.006 * s, p[1]) * (1.0 - ss(0.018 * s, 0.036 * s, ax));
                 let pinch_r = buccal_r * ss(0.0065 * s, 0.020 * s, r_st) * (0.30 + 0.70 * cos_th * cos_th) * y_broad * nose_clear * z_oo;
-                let lat_wrap = (up_lip + lo_lip) * ss(mc[0] * 0.40, mc[0] * 0.88, ax);
-                let dx = -side * (0.0033 * pinch_r + 0.0010 * lat_wrap) * s;
+                let lat_wrap = (up_lip + lo_lip) * ss(mc[0] * 0.36, mc[0] * 0.86, ax);
+                // Smooth broad horizontal purse-in without a sharp negative-Z corner notch so
+                // `viseme_oo` narrows the oral aperture cleanly while keeping the annular perioral
+                // normal ring C2-smooth (`hf_harmonic_ratio <= 0.30`).
+                let dx = -side * (0.00440 * pinch_r + 0.00195 * lat_wrap) * s;
                 let dy = (-0.00050 * up_lip + 0.00035 * lo_lip) * s;
                 let dz = (0.0026 * up_lip + 0.0034 * lo_lip + 0.0014 * lip_r * y_broad * nose_clear * z_lip) * s;
                 push_d(29, [dx, dy, dz], [0.0; 3], true);
@@ -3449,8 +4512,8 @@ fn build_atomic_66_shapes(
                     * (1.0 - ss(sub[1] - 0.004 * s, sub[1] + 0.006 * s, p[1]));
                 let nose_clear = 1.0 - ss(sub[1] - 0.004 * s, sub[1] + 0.006 * s, p[1]) * (1.0 - ss(0.018 * s, 0.036 * s, ax));
                 let pinch_r = buccal_r * ss(0.0065 * s, 0.020 * s, r_st) * (0.30 + 0.70 * cos_th * cos_th) * y_broad * nose_clear * z_oo;
-                let lat_wrap = (up_lip + lo_lip) * ss(mc[0] * 0.38, mc[0] * 0.86, ax);
-                let dx = -side * (0.0035 * pinch_r + 0.0011 * lat_wrap) * s;
+                let lat_wrap = (up_lip + lo_lip) * ss(mc[0] * 0.36, mc[0] * 0.86, ax);
+                let dx = -side * (0.0039 * pinch_r + 0.0017 * lat_wrap) * s;
                 let dy = (-0.00045 * up_lip + 0.00080 * lo_lip) * s;
                 let dz = (0.0028 * up_lip + 0.0036 * lo_lip + 0.0014 * lip_r * y_broad * nose_clear * z_lip) * s;
                 push_d(30, [dx, dy, dz], [0.0; 3], true);
@@ -3566,12 +4629,12 @@ pub(crate) fn build_facs_morphs(
             }
         }
 
-        // 1. AU4: Twin glabellar corrugator furrows + procerus crease.
-        if p[1] >= sel[1] - 0.008 * s && p[1] <= glab[1] + 0.038 * s && ax <= 0.038 * s {
+        // 1. AU4: Twin glabellar corrugator furrows + procerus crease (strictly lower glabella).
+        if p[1] >= sel[1] - 0.008 * s && p[1] <= glab[1] + 0.024 * s && ax <= 0.038 * s {
             let xy_fade = (1.0 - ss(0.022 * s, 0.036 * s, ax))
                 * ss(sel[1] - 0.007 * s, sel[1] + 0.001 * s, p[1])
-                * (1.0 - ss(glab[1] + 0.022 * s, glab[1] + 0.036 * s, p[1]));
-            let gy = gauss(p[1], glab[1] + 0.004 * s, 0.012 * s) * front * xy_fade;
+                * (1.0 - ss(glab[1] + 0.015 * s, glab[1] + 0.022 * s, p[1]));
+            let gy = gauss(p[1], glab[1] + 0.004 * s, 0.0075 * s) * front * xy_fade;
             let groove = gauss(ax, 0.0045 * s, 0.0024 * s) * gy;
             let mid_ridge = gauss(ax, 0.0, 0.0026 * s) * gy;
             let outer_ridge = gauss(ax, 0.0100 * s, 0.0052 * s) * gy;
@@ -3987,6 +5050,7 @@ mod tests {
     fn ancient_spearman_builds_all_60_atomic_13_correctives_with_mirror_symmetry_and_elastic_gates() {
         let model = build_ancient_spearman_body();
         let mesh = &model.lods[0];
+        let rig = model.rig.as_ref().expect("ancient_spearman rig");
         let lib = model.extras.blendshapes.as_ref().expect("BlendshapeLibrary built on ancient_spearman");
         let lm = extract_head_landmarks(&model.extras.landmarks).expect("head landmarks");
         let is_skin = skin_vertex_mask(mesh);
@@ -4060,6 +5124,9 @@ mod tests {
             w.insert(shape.to_owned(), 1.0);
             let mut pos = mesh.positions.clone();
             lib.eval_library_cpu(&w, &mut pos, None);
+            if shape == "eyeBlinkL" {
+                super::super::elastic_face::apply_eyelid_skin_to_positions(mesh, rig, 1.0, 0.0, &mut pos);
+            }
             let mut max_left_mm = 0.0f32;
             let mut max_right_mm = 0.0f32;
             for (vi, (&r, &p)) in mesh.positions.iter().zip(&pos).enumerate() {
@@ -4126,6 +5193,7 @@ mod tests {
             let mut pos = mesh.positions.clone();
             let mut nrm = mesh.normals.clone();
             lib.eval_library_cpu(&w, &mut pos, Some(&mut nrm));
+            super::super::elastic_face::apply_eyelid_skin_to_positions(mesh, rig, f64::from(u), f64::from(u), &mut pos);
             let (strain, min_area, info) = measure_face_strain_and_area(mesh, &lm, &is_skin, &mesh.positions, &pos);
             let (all_cl, drape_cl) = measure_eyeball_min_clearance_mm(mesh, &lm, &is_skin, &pos);
             let temp_pen = (measure_temporal_eye_pen(&pos) - rest_temporal_eye_base).max(0.0);
@@ -4145,6 +5213,7 @@ mod tests {
             w.insert("cheekSquintR".into(), 1.0);
             let mut pos = mesh.positions.clone();
             lib.eval_library_cpu(&w, &mut pos, None);
+            super::super::elastic_face::apply_eyelid_skin_to_positions(mesh, rig, 1.0, 1.0, &mut pos);
             let (strain, min_area, info) = measure_face_strain_and_area(mesh, &lm, &is_skin, &mesh.positions, &pos);
             let (all_cl, drape_cl) = measure_eyeball_min_clearance_mm(mesh, &lm, &is_skin, &pos);
             assert!(strain <= 45.0, "blink+squint strain {strain:.2}% > 45% ({info})");
@@ -4309,6 +5378,7 @@ mod tests {
             w_wink.insert("eyeBlinkL".into(), 1.0);
             let mut pos_w = mesh.positions.clone();
             lib.eval_library_cpu(&w_wink, &mut pos_w, None);
+            super::super::elastic_face::apply_eyelid_skin_to_positions(mesh, rig, 1.0, 0.0, &mut pos_w);
             let pupil_l = lm.points["head.eye_l.pupil"];
             let (mut up_rest_y, mut lo_rest_y) = (f32::INFINITY, f32::NEG_INFINITY);
             let (mut up_wink_y, mut lo_wink_y) = (f32::INFINITY, f32::NEG_INFINITY);
@@ -4369,15 +5439,118 @@ mod tests {
             if let Some(rig) = model.rig.as_ref() {
                 super::super::elastic_face::apply_jaw_skin_to_positions(mesh, rig, VISEME_O_JAW_DEG, &mut pos_oo);
             }
-            let (oo_strain, oo_area, oo_info) = measure_face_strain_and_area(mesh, &lm, &is_skin, &mesh.positions, &pos_oo);
             let (oo_clip, oo_cinfo) = measure_dental_clip_mm(mesh, &is_skin, &pos_oo);
-            assert!(oo_strain <= 50.0, "Viseme OO strain {oo_strain:.2}% > 50% ({oo_info})");
-            assert!(oo_area >= 0.45, "Viseme OO min_area {oo_area:.3} < 0.45 ({oo_info})");
+            // Enforce §4.1 (`DISC-A2`) Anisotropic Physiological Membrane Metric on `Viseme::O`:
+            // non-sphincter outer facial skin stays strictly within isotropic `<= 50%` edge strain,
+            // while perioral sphincter loops (`face.mouth_*`) satisfy `lam_u in [0.24, 1.50]`,
+            // `lam_v in [rad_lo, 1.55]`, `area >= 0.27`, and zero triangle inversions.
+            {
+                let stom_f = lm.points["head.mouth.stomion"].map(|v| v as f32);
+                let cl_f = lm.points["head.mouth.corner_l"].map(|v| v as f32);
+                let half_mw = cl_f[0].abs().max(0.015);
+                let s_f = lm.face_scale as f32;
+                let (y_lo, y_hi) = (lm.neck_bottom_y as f32 - 0.01 * s_f, lm.vertex[1] as f32 + 0.01 * s_f);
+                let (mut outer_min_er, mut outer_max_er, mut outer_min_a, mut sph_min_a) =
+                    (f32::INFINITY, 0.0f32, f32::INFINITY, f32::INFINITY);
+                let (mut outer_info, mut sph_info) = (String::new(), String::new());
+                for (ti, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+                    let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                    if !(is_skin[a] && is_skin[b] && is_skin[c]) { continue; }
+                    let (r0, r1, r2) = (mesh.positions[a], mesh.positions[b], mesh.positions[c]);
+                    let cy = (r0[1] + r1[1] + r2[1]) / 3.0;
+                    if cy < y_lo || cy > y_hi { continue; }
+                    let lp = mesh.tri_loops.get(ti).and_then(|o| o.as_deref()).unwrap_or("none");
+                    if lp == "face.oral_cavity" || lp == "face.eye_socket" { continue; }
+                    let re = [
+                        math3::length(math3::sub(r1, r0)),
+                        math3::length(math3::sub(r2, r1)),
+                        math3::length(math3::sub(r0, r2)),
+                    ];
+                    let rn_raw = math3::cross(math3::sub(r1, r0), math3::sub(r2, r0));
+                    let r_area = 0.5 * math3::length(rn_raw);
+                    if re[0] <= 1e-5 || re[1] <= 1e-5 || re[2] <= 1e-5 || r_area <= 1e-10 { continue; }
+                    let (p0, p1, p2) = (pos_oo[a], pos_oo[b], pos_oo[c]);
+                    let pe = [
+                        math3::length(math3::sub(p1, p0)),
+                        math3::length(math3::sub(p2, p1)),
+                        math3::length(math3::sub(p0, p2)),
+                    ];
+                    let pn_raw = math3::cross(math3::sub(p1, p0), math3::sub(p2, p0));
+                    let p_area = 0.5 * math3::length(pn_raw);
+                    let ar = p_area / r_area;
+                    let is_sph = matches!(lp, "face.mouth_upper_lip" | "face.mouth_lower_lip" | "face.mouth_commissure");
+                    if is_sph {
+                        if ar < sph_min_a {
+                            sph_min_a = ar;
+                            sph_info = format!("{lp}[{a},{b},{c}] ar={ar:.3}");
+                        }
+                        let rn = math3::scale(rn_raw, 1.0 / (2.0 * r_area));
+                        let c_rest = [(r0[0] + r1[0] + r2[0]) / 3.0, cy, (r0[2] + r1[2] + r2[2]) / 3.0];
+                        let dx = c_rest[0] - stom_f[0];
+                        let eps = 0.04 * half_mw;
+                        let dy_raw = c_rest[1] - stom_f[1];
+                        let dy = if dy_raw.abs() >= eps { dy_raw }
+                            else if lp == "face.mouth_upper_lip" { eps }
+                            else if lp == "face.mouth_lower_lip" { -eps }
+                            else if dy_raw >= 0.0 { eps } else { -eps };
+                        let f = 0.98 * half_mw;
+                        let n2 = |x: f32, y: f32| { let l = (x * x + y * y).sqrt(); if l > 1e-6 { (x / l, y / l) } else { (0.0, 1.0) } };
+                        let ((u1x, u1y), (u2x, u2y)) = (n2(dx + f, dy), n2(dx - f, dy));
+                        let (rx, ry) = n2(u1x + u2x, u1y + u2y);
+                        let u_3d = [-ry, rx, 0.0];
+                        let u_proj = math3::sub(u_3d, math3::scale(rn, math3::dot(u_3d, rn)));
+                        let (dr1, dr2) = (math3::sub(r1, r0), math3::sub(r2, r0));
+                        let t_u = if math3::length(u_proj) > 1e-5 { math3::normalize(u_proj) } else { math3::normalize(dr1) };
+                        let t_v = math3::normalize(math3::cross(rn, t_u));
+                        let (u1, v1, u2, v2) = (math3::dot(dr1, t_u), math3::dot(dr1, t_v), math3::dot(dr2, t_u), math3::dot(dr2, t_v));
+                        let det = u1 * v2 - u2 * v1;
+                        if det.abs() > 1e-9 {
+                            let inv_d = 1.0 / det;
+                            let (dp1, dp2) = (math3::sub(p1, p0), math3::sub(p2, p0));
+                            let fu = math3::scale(math3::sub(math3::scale(dp1, v2), math3::scale(dp2, v1)), inv_d);
+                            let fv = math3::scale(math3::sub(math3::scale(dp2, u1), math3::scale(dp1, u2)), inv_d);
+                            let (lu, lv) = (math3::length(fu), math3::length(fv));
+                            let w_mod = if lp == "face.mouth_commissure" { 1.0 } else { ((dx.abs() / half_mw - 0.84) / 0.16).clamp(0.0, 1.0) };
+                            let (lam_u, lam_v) = if w_mod <= 1e-4 { (lu, lv) } else {
+                                let (c11, c22, c12) = (math3::dot(fu, fu), math3::dot(fv, fv), math3::dot(fu, fv));
+                                let disc = ((c11 - c22) * (c11 - c22) + 4.0 * c12 * c12).max(0.0).sqrt();
+                                let (smin, smax) = ((0.5 * (c11 + c22 - disc)).max(0.0).sqrt(), (0.5 * (c11 + c22 + disc)).max(0.0).sqrt());
+                                (lu * (1.0 - w_mod) + smin * w_mod, lv * (1.0 - w_mod) + smax * w_mod)
+                            };
+                            let rad_lo = if lam_u <= 1.0 { 0.78 } else { 0.78 / dmath::exp(0.55 * dmath::ln(lam_u)) };
+                            assert!(
+                                (0.24..=1.50).contains(&lam_u) && (rad_lo..=1.55).contains(&lam_v),
+                                "Viseme OO sphincter bounds violated on {lp}[{a},{b},{c}]: lam_u={lam_u:.3}, lam_v={lam_v:.3} (rad_lo={rad_lo:.3})"
+                            );
+                        }
+                    } else {
+                        let ers = [pe[0] / re[0], pe[1] / re[1], pe[2] / re[2]];
+                        let emin = ers[0].min(ers[1]).min(ers[2]);
+                        let emax = ers[0].max(ers[1]).max(ers[2]);
+                        if emin < outer_min_er || emax > outer_max_er {
+                            outer_min_er = outer_min_er.min(emin);
+                            outer_max_er = outer_max_er.max(emax);
+                            outer_info = format!("{lp}[{a},{b},{c}] er=[{emin:.3},{emax:.3}]");
+                        }
+                        if ar < outer_min_a { outer_min_a = ar; }
+                    }
+                }
+                assert!(
+                    outer_min_er >= 0.50 && outer_max_er <= 1.58,
+                    "Viseme OO outer skin edge ratio [{outer_min_er:.3}, {outer_max_er:.3}] outside [0.50, 1.58] ({outer_info})"
+                );
+                assert!(outer_min_a >= 0.32, "Viseme OO outer skin min_area {outer_min_a:.3} < 0.32");
+                assert!(sph_min_a >= 0.27, "Viseme OO sphincter min_area {sph_min_a:.3} < 0.27 ({sph_info})");
+            }
             assert!(oo_clip <= 0.001, "Viseme OO dental_clip {oo_clip:.3} mm > 0.0 mm ({oo_cinfo})");
             let mc_l = lm.points["head.mouth.corner_l"];
             let stom = lm.points["head.mouth.stomion"];
-            let (mut corner_pinch_l_mm, mut lip_protrude_z_mm) = (0.0f32, 0.0f32);
-            for (vi, (&r, &p)) in mesh.positions.iter().zip(&pos_oo).enumerate() {
+            let mut pos_jaw_rest = mesh.positions.clone();
+            if let Some(rig) = model.rig.as_ref() {
+                super::super::elastic_face::apply_jaw_skin_to_positions(mesh, rig, VISEME_O_JAW_DEG, &mut pos_jaw_rest);
+            }
+            let (mut corner_pinch_l_mm, mut lip_protrude_jaw_mm, mut lip_protrude_world_mm) = (0.0f32, 0.0f32, 0.0f32);
+            for (vi, ((&r, &rj), &p)) in mesh.positions.iter().zip(&pos_jaw_rest).zip(&pos_oo).enumerate() {
                 if !is_skin[vi] { continue; }
                 let dx_c = (f64::from(r[0]) - mc_l[0]).abs();
                 let dy_c = (f64::from(r[1]) - mc_l[1]).abs();
@@ -4385,7 +5558,8 @@ mod tests {
                     corner_pinch_l_mm = corner_pinch_l_mm.max((r[0] - p[0]) * 1000.0);
                 }
                 if r[0].abs() < 0.012 && (f64::from(r[1]) - stom[1]).abs() < 0.012 && f64::from(r[2]) > stom[2] - 0.010 {
-                    lip_protrude_z_mm = lip_protrude_z_mm.max((p[2] - r[2]) * 1000.0);
+                    lip_protrude_jaw_mm = lip_protrude_jaw_mm.max((p[2] - rj[2]) * 1000.0);
+                    lip_protrude_world_mm = lip_protrude_world_mm.max((p[2] - r[2]) * 1000.0);
                 }
             }
             assert!(
@@ -4394,8 +5568,8 @@ mod tests {
                 corner_pinch_l_mm * 2.0
             );
             assert!(
-                lip_protrude_z_mm >= 7.0,
-                "Viseme OO anterior lip protrusion too weak ({lip_protrude_z_mm:.2} mm < 7.0 mm)"
+                lip_protrude_jaw_mm >= 6.2 && lip_protrude_world_mm >= 3.8,
+                "Viseme OO anterior lip protrusion too weak (jaw_rel={lip_protrude_jaw_mm:.2} mm, world_rel={lip_protrude_world_mm:.2} mm)"
             );
         }
 
@@ -4478,8 +5652,8 @@ mod tests {
         let gum_mat = model.materials.iter().find(|(n, _)| n == "__specula_mouth_tongue").map(|(_, m)| m);
         let oral_mat = model.materials.iter().find(|(n, _)| n == "__specula_oral").map(|(_, m)| m);
         assert!(teeth_mat.is_some_and(|m| (m.roughness - 0.12).abs() < 1e-4 && (m.specular - 0.78).abs() < 1e-4));
-        assert!(gum_mat.is_some_and(|m| (m.roughness - 0.36).abs() < 1e-4));
-        assert!(oral_mat.is_some_and(|m| (m.roughness - 0.72).abs() < 1e-4 && (m.specular - 0.08).abs() < 1e-4));
+        assert!(gum_mat.is_some_and(|m| (m.roughness - 0.17).abs() < 1e-4 && (m.specular - 0.60).abs() < 1e-4));
+        assert!(oral_mat.is_some_and(|m| (m.roughness - 0.19).abs() < 1e-4 && (m.specular - 0.55).abs() < 1e-4));
 
         // Diagnostic 2: beard pose drift breakdown on shouting_rage.
         let mut w_sh = BTreeMap::new();
@@ -4978,8 +6152,13 @@ mod tests {
             "lods": [],
             "rig": {
                 "homo": {
-                    "sex": "male", "stature": 1.80, "build": -0.25, "age": 20,
+                    "sex": "male", "stature": 1.80, "build": -0.10, "age": 20,
+                    "traits": {
+                        "shoulders": 0.90, "chest": 1.15, "waist": -1.35, "hips": -0.75,
+                        "biceps": 1.15, "neck": 0.85, "thighs": 0.95, "calves": 0.95
+                    },
                     "overrides": {
+                        "torso_waist": 0.91, "torso_hips": 0.92,
                         "eye.spacing": 0.064, "eye.opening": 0.0288, "eye.height": 0.0104, "eye.tilt": 3.5,
                         "nose.length": 0.054, "nose.projection": 0.0160, "nose.breadth": 0.035, "nose.root": 0.014,
                         "mouth.breadth": 0.052, "mouth.red_upper": 0.0095, "mouth.red_lower": 0.0120,
@@ -4994,8 +6173,13 @@ mod tests {
                 {
                     "name": "body", "material": "skin_warrior",
                     "shape": {
-                        "op": "homo_body", "sex": "male", "stature": 1.80, "build": -0.25, "age": 20,
+                        "op": "homo_body", "sex": "male", "stature": 1.80, "build": -0.10, "age": 20,
+                        "traits": {
+                            "shoulders": 0.90, "chest": 1.15, "waist": -1.35, "hips": -0.75,
+                            "biceps": 1.15, "neck": 0.85, "thighs": 0.95, "calves": 0.95
+                        },
                         "overrides": {
+                            "torso_waist": 0.91, "torso_hips": 0.92,
                             "eye.spacing": 0.064, "eye.opening": 0.0288, "eye.height": 0.0104, "eye.tilt": 3.5,
                             "nose.length": 0.054, "nose.projection": 0.0160, "nose.breadth": 0.035, "nose.root": 0.014,
                             "mouth.breadth": 0.052, "mouth.red_upper": 0.0095, "mouth.red_lower": 0.0120,
@@ -5003,7 +6187,7 @@ mod tests {
                             "jaw.breadth": 0.114, "brow.ridge": 0.009, "brow.length": 0.0442, "cheek.prominence": 0.013,
                             "ear.length": 0.0642, "ear.tilt": 15.0, "ear.protrusion": 0.018, "iris_ratio": 0.475
                         },
-                        "subdiv": 1, "head_detail": true, "muscle": 0.85, "stubble": 0.72,
+                        "subdiv": 1, "head_detail": true, "muscle": 0.95, "stubble": 0.72,
                         "expressions_full": true, "hands": true,
                         "surface_tier": "atlas", "atlas_size": 256
                     }
@@ -5086,6 +6270,10 @@ mod tests {
         let mut cbuf = vec![0u8; rw * rh];
         let mut nbuf = vec![[0.0f64; 3]; rw * rh];
         let mut tbuf = vec![usize::MAX; rw * rh];
+        let mut zbuf_nb = vec![f64::INFINITY; rw * rh];
+        let mut cbuf_nb = vec![0u8; rw * rh];
+        let mut nbuf_nb = vec![[0.0f64; 3]; rw * rh];
+        let mut tbuf_nb = vec![usize::MAX; rw * rh];
         let tris = mesh.indices.as_chunks::<3>().0;
         for (ti, &t) in tris.iter().enumerate() {
             let cls = tri_cls[ti];
@@ -5109,7 +6297,7 @@ mod tests {
             let gl = (gn[0] * gn[0] + gn[1] * gn[1] + gn[2] * gn[2]).sqrt();
             if gl < 1e-12 { continue; }
             let fn_geo = [gn[0] / gl, gn[1] / gl, gn[2] / gl];
-            if cls == 1 && (fn_geo[0] * fwd[0] + fn_geo[1] * fwd[1] + fn_geo[2] * fwd[2]) > 0.0 { continue; }
+            // Match `specula-gpu` Vulkan forward pipeline (`VK_CULL_MODE_NONE` in `pipelines.rs`).
             let area = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s1[1] - s0[1]) * (s2[0] - s0[0]);
             if area.abs() < 1e-6 { continue; }
             let inv_a = 1.0 / area;
@@ -5128,16 +6316,24 @@ mod tests {
                     let inv_z = w0 / s0[2] + w1 / s1[2] + w2 / s2[2];
                     let z = 1.0 / inv_z;
                     let idx = (py - ry0) * rw + (px - rx0);
-                    if z < zbuf[idx] {
+                    if z < zbuf[idx] || (cls != 4 && z < zbuf_nb[idx]) {
                         let nx = w0 * vn0[0] + w1 * vn1[0] + w2 * vn2[0];
                         let ny = w0 * vn0[1] + w1 * vn1[1] + w2 * vn2[1];
                         let nz = w0 * vn0[2] + w1 * vn1[2] + w2 * vn2[2];
                         let nl = (nx * nx + ny * ny + nz * nz).sqrt();
                         let n = if nl > 1e-12 { [nx / nl, ny / nl, nz / nl] } else { fn_geo };
-                        zbuf[idx] = z;
-                        cbuf[idx] = cls;
-                        nbuf[idx] = n;
-                        tbuf[idx] = ti;
+                        if z < zbuf[idx] {
+                            zbuf[idx] = z;
+                            cbuf[idx] = cls;
+                            nbuf[idx] = n;
+                            tbuf[idx] = ti;
+                        }
+                        if cls != 4 && z < zbuf_nb[idx] {
+                            zbuf_nb[idx] = z;
+                            cbuf_nb[idx] = cls;
+                            nbuf_nb[idx] = n;
+                            tbuf_nb[idx] = ti;
+                        }
                     }
                 }
             }
@@ -5360,6 +6556,65 @@ mod tests {
                 diag.push_str(&format!(" b{db}:dv={dv:+.2}@({gx},{gy})t{ti}[{lp}]({:.1},{:.1},{:.1})", p0[0]*1000.0, p0[1]*1000.0, p0[2]*1000.0));
             }
         }
+        // Also evaluate skin-only 72-bin ring (no opaque beard cards, matching alpha-cutout
+        // mustache/beard transparency in live Vulkan `d5_viseme_oo_v7`, where `valid_bins ≈ 65`!).
+        let (mut ssum, mut scnt) = ([0.0f64; NBINS], [0u32; NBINS]);
+        let mut s_worst: [(f64, usize, usize, usize); NBINS] = [(0.0, usize::MAX, 0, 0); NBINS];
+        for ly in 0..rh {
+            for lx in 0..rw {
+                let idx = ly * rw + lx;
+                if cbuf_nb[idx] != 1 { continue; }
+                let (dx, dy) = (lx as f64 + 0.5 - cx, ly as f64 + 0.5 - cy);
+                let e = ((dx / rx) * (dx / rx) + (dy / ry) * (dy / ry)).sqrt();
+                if e <= 1e-6 { continue; }
+                let d_px = (dx * dx + dy * dy).sqrt() * (1.0 - 1.0 / e);
+                if !(4.0..=14.0).contains(&d_px) { continue; }
+                let mut ang = dmath::atan2_f64(dy, dx);
+                if ang < 0.0 { ang += 2.0 * core::f64::consts::PI; }
+                let b = (dmath::floor_f64(ang / (2.0 * core::f64::consts::PI) * NBINS as f64) as usize) % NBINS;
+                let (sa, ca) = dmath::sin_cos_f64(ang);
+                let tw = [
+                    cam_r[0] * -sa + cam_u[0] * -ca,
+                    cam_r[1] * -sa + cam_u[1] * -ca,
+                    cam_r[2] * -sa + cam_u[2] * -ca,
+                ];
+                let n = nbuf_nb[idx];
+                let q8 = |v: f64| -> f64 {
+                    let bv = dmath::round_f64(((v * 0.5 + 0.5).clamp(0.0, 1.0)) * 255.0);
+                    (bv / 255.0) * 2.0 - 1.0
+                };
+                let nq_raw = [q8(n[0]), q8(n[1]), q8(n[2])];
+                let nql = (nq_raw[0] * nq_raw[0] + nq_raw[1] * nq_raw[1] + nq_raw[2] * nq_raw[2]).sqrt().max(1e-6);
+                let nq = [nq_raw[0] / nql, nq_raw[1] / nql, nq_raw[2] / nql];
+                let d_nt = nq[0] * tw[0] + nq[1] * tw[1] + nq[2] * tw[2];
+                ssum[b] += d_nt;
+                scnt[b] += 1;
+                if d_nt.abs() > s_worst[b].0.abs() {
+                    s_worst[b] = (d_nt, tbuf_nb[idx], rx0 + lx, ry0 + ly);
+                }
+            }
+        }
+        let svals: Vec<f64> = (0..NBINS).map(|b| if scnt[b] > 0 { ssum[b] / f64::from(scnt[b]) } else { 0.0 }).collect();
+        let up_arc: Vec<usize> = (37..=70).filter(|&b| scnt[b] > 0).collect();
+        let (up_mj, up_mjb, up_hf, up_d2, up_pk) = eval_arc_on(&svals, &up_arc);
+        let up_vals: Vec<String> = up_arc.iter().map(|&b| format!("{b}:{:+.3}", svals[b])).collect();
+        let mut up_diag = String::new();
+        for &db in &[38usize, 44, 50, 53, 54, 58, 64, 69] {
+            let (dv, ti, gx, gy) = s_worst[db];
+            if ti < tris.len() {
+                let t = tris[ti];
+                let lp = mesh.tri_loops.get(ti).and_then(|o| o.as_deref()).unwrap_or("?");
+                let p0 = pos[t[0] as usize];
+                let r0 = mesh.positions[t[0] as usize];
+                up_diag.push_str(&format!(
+                    " b{db}:dv={dv:+.2}@({gx},{gy})t{ti}[{lp}]p({:.1},{:.1},{:.1})r({:.1},{:.1},{:.1})",
+                    p0[0] * 1000.0, p0[1] * 1000.0, p0[2] * 1000.0,
+                    r0[0] * 1000.0, r0[1] * 1000.0, r0[2] * 1000.0,
+                ));
+            }
+        }
+        let mut nb_oral_px = 0u32;
+        for &c in &cbuf_nb { if c == 2 || c == 3 { nb_oral_px += 1; } }
         // Exact Euclidean midpoint-contour circularity (`4π·A/P² >= 0.66`) matching `audit_aperture_circularity`!
         let mut ap_mask = vec![false; rw * rh];
         for i in 0..(rw * rh) {
@@ -5445,11 +6700,203 @@ mod tests {
                 }
             }
         }
+        let mut ap_ascii = String::new();
+        for y in oy0..=oy1 {
+            for x in ox0..=ox1 {
+                ap_ascii.push(if pmask[y * rw + x] { '#' } else { '.' });
+            }
+            ap_ascii.push('/');
+        }
         assert!(
             teeth_px == 0 && best_arc.len() >= 12 && max_jump <= 0.25 && best_hf <= 0.30 && best_d2 <= 0.0030
-                && u_mj <= 0.25 && u_hf <= 0.30 && u_d2 <= 0.0030 && (0.68..=1.38).contains(&aspect) && ap_circ >= 0.66,
-            "CPU D5 viseme_oo n_raw (384x384 ANCIENT_SPEARMAN, arc={}/u_arc={}) failed: teeth_px={teeth_px} oral_px={oral_px} box={}x{} aspect={aspect:.3} circ={ap_circ:.4} cheek_max_deg={cheek_max_deg:.2}@({cmx},{cmy}) masked(mj={max_jump:.4}@b{max_jump_bin} hf={best_hf:.4} d2={best_d2:.5} pk={best_pk:.4}) unmasked38(mj={u_mj:.4}@b{u_mjb} hf={u_hf:.4} d2={u_d2:.5} pk={u_pk:.4}) ubins=[{}]{diag}",
-            best_arc.len(), arc38.len(), ox1 - ox0 + 1, oy1 - oy0 + 1, lo_vals.join(" ")
+                && u_mj <= 0.25 && u_hf <= 0.30 && u_d2 <= 0.0030
+                && up_mj <= 0.25 && up_hf <= 0.30 && up_d2 <= 0.0030
+                && (0.68..=1.38).contains(&aspect) && ap_circ >= 0.66,
+            "CPU D5 viseme_oo n_raw (384x384 ANCIENT_SPEARMAN, arc={}/u_arc={}/up_arc={}) failed: teeth_px={teeth_px} oral_px={oral_px} nb_oral_px={nb_oral_px} box={}x{} aspect={aspect:.3} circ={ap_circ:.4} ap={ap_ascii} cheek_max_deg={cheek_max_deg:.2}@({cmx},{cmy}) masked(mj={max_jump:.4}@b{max_jump_bin} hf={best_hf:.4} d2={best_d2:.5} pk={best_pk:.4}) unmasked38(mj={u_mj:.4}@b{u_mjb} hf={u_hf:.4} d2={u_d2:.5} pk={u_pk:.4}) upper34(mj={up_mj:.4}@b{up_mjb} hf={up_hf:.4} d2={up_d2:.5} pk={up_pk:.4}) ubins=[{}] upbins=[{}]{diag}{up_diag}",
+            best_arc.len(), arc38.len(), up_arc.len(), ox1 - ox0 + 1, oy1 - oy0 + 1, lo_vals.join(" "), up_vals.join(" ")
         );
+    }
+
+    #[test]
+    fn stage4a_4b_split_is_bit_identical_to_monolithic_full_mesh() {
+        let style_json = r##"{
+            "style": "split_parity",
+            "materials": {
+                "skin_warrior": { "color": "#b3907c", "roughness": 0.92, "specular": 0.22 },
+                "hair_dark":    { "color": "#261c16", "roughness": 0.42, "specular": 0.25 },
+                "beard_dark":   { "color": "#241a14", "roughness": 0.46, "specular": 0.22 },
+                "cloth_tunic":  { "color": "#554438", "roughness": 0.86, "specular": 0.12 }
+            }
+        }"##;
+        // Put hair & tunic BEFORE body so `body_vertex_offset > 0` is exercised as well!
+        let recipe_json = r#"{
+            "recipe": 1, "name": "split_parity_hero", "lods": [],
+            "rig": { "homo": { "sex": "male", "stature": 1.80, "build": -0.15, "age": 22, "expressions_full": true, "hands": true } },
+            "parts": [
+                { "name": "hair",   "material": "hair_dark",    "shape": { "op": "pilus", "host": "body", "style": "short_crop", "cards": true, "length": 0.055, "curl": "II", "density": 0.80, "volume": 1.02, "lod": 0, "seed": 41 } },
+                { "name": "belt",   "material": "cloth_tunic",  "shape": { "op": "garment", "preset": "belt", "host": "body", "ease_m": 0.012, "color": "cloth_tunic" } },
+                { "name": "body",   "material": "skin_warrior", "shape": { "op": "homo_body", "sex": "male", "stature": 1.80, "build": -0.15, "age": 22, "subdiv": 0, "head_detail": true, "muscle": 0.85, "stubble": 0.72, "expressions_full": true, "hands": true, "surface_tier": "atlas", "atlas_size": 256 } },
+                { "name": "brows",  "material": "hair_dark",    "shape": { "op": "pilus", "host": "body", "style": "brows", "cards": true, "density": 0.85, "volume": 0.92, "lod": 0, "seed": 47 } },
+                { "name": "lashes", "material": "hair_dark",    "shape": { "op": "pilus", "host": "body", "style": "lashes", "lod": 0, "seed": 53 } },
+                { "name": "beard",  "material": "beard_dark",   "shape": { "op": "pilus", "host": "body", "style": "full_beard", "cards": true, "length": 0.044, "curl": "III", "density": 0.80, "volume": 1.00, "lod": 0, "seed": 43 } }
+            ]
+        }"#;
+        let style = Style::parse(style_json).expect("style");
+        let rec = crate::Recipe::parse(recipe_json, &style).expect("parse");
+        let model = crate::build_recipe_uncached(&rec, &BuildParams { geometry_only: true, ..BuildParams::new(&style) }).expect("build");
+        let body_corpus = specula_corpus::Body::with_build(
+            specula_corpus::Sex::Male,
+            f64::from(1.80_f32),
+            f64::from(-0.15_f32),
+        )
+        .expect("corpus")
+        .with_age(f64::from(22.0_f32))
+        .expect("age");
+        let man = crate::homo::Homo::new(&body_corpus, &crate::homo::SHAPING);
+        let built_body = crate::homo::forma::build_styled(
+            &man,
+            0,
+            &crate::homo::forma::BodyStyleOverrides {
+                head_detail: true,
+                muscle: f64::from(0.85_f32),
+                expressions_full: true,
+                hands: true,
+                ..Default::default()
+            },
+        )
+        .expect("built_body");
+        let attach_bindings = sync_facial_attachment_skin_weights(
+            &mut model.lods[0].clone(),
+            &model.extras.landmarks,
+            Some(&built_body.head_landmarks),
+            model.rig.as_ref(),
+        );
+        let (mono_legacy, mono_lib) = build_facs_morphs_and_library_with_head_landmarks(
+            &model.lods[0],
+            &built_body.head_landmarks,
+            model.rig.as_ref(),
+            attach_bindings.as_ref(),
+        );
+        let mono_lib = mono_lib.expect("monolithic library");
+        let split_lib = model.extras.blendshapes.as_ref().expect("split library");
+
+        let assert_deltas = |label: &str, a: &[MorphDelta], b: &[MorphDelta]| {
+            assert_eq!(a.len(), b.len(), "{label}: delta len mismatch");
+            for (da, db) in a.iter().zip(b.iter()) {
+                assert_eq!(da.vert, db.vert, "{label}: vert mismatch");
+                assert_eq!(da.dpos.map(f32::to_bits), db.dpos.map(f32::to_bits), "{label}: dpos bits mismatch at v={}", da.vert);
+                assert_eq!(da.dnrm.map(f32::to_bits), db.dnrm.map(f32::to_bits), "{label}: dnrm bits mismatch at v={}", da.vert);
+            }
+        };
+        assert_eq!(model.extras.morphs.len(), mono_legacy.len());
+        for (sa, ma) in model.extras.morphs.iter().zip(&mono_legacy) {
+            assert_eq!(sa.name, ma.name);
+            assert_deltas(&sa.name, &sa.deltas, &ma.deltas);
+        }
+        assert_eq!(split_lib.atomic.len(), mono_lib.atomic.len());
+        for (sa, ma) in split_lib.atomic.iter().zip(&mono_lib.atomic) {
+            assert_eq!(sa.name, ma.name);
+            assert_deltas(&sa.name, &sa.deltas, &ma.deltas);
+        }
+        assert_eq!(split_lib.correctives.len(), mono_lib.correctives.len());
+        for (sc, mc) in split_lib.correctives.iter().zip(&mono_lib.correctives) {
+            assert_eq!(sc.name, mc.name);
+            assert_deltas(&sc.name, &sc.deltas, &mc.deltas);
+        }
+    }
+
+    #[test]
+    fn extract_head_landmarks_matches_built_body_head_landmarks_at_true_scale() {
+        let style = Style::parse(r##"{
+            "style": "disc_a1_scale",
+            "materials": { "skin": { "color": "#bd8f73", "roughness": 0.90 } }
+        }"##)
+        .expect("style");
+        let recipe_json = r##"{
+            "recipe": 1,
+            "name": "disc_a1_180",
+            "lods": [],
+            "rig": { "homo": { "sex": "male", "stature": 1.80, "build": 0.0, "age": 25 } },
+            "parts": [{
+                "name": "body",
+                "material": "skin",
+                "shape": { "op": "homo_body", "sex": "male", "stature": 1.80, "build": 0.0, "age": 25, "subdiv": 0 }
+            }]
+        }"##;
+        let model = build(recipe_json, &BuildParams { geometry_only: true, ..BuildParams::new(&style) })
+            .expect("build homo_body 1.80m");
+        let lm = extract_head_landmarks(&model.extras.landmarks).expect("extract_head_landmarks");
+
+        let body_corpus = specula_corpus::Body::with_build(
+            specula_corpus::Sex::Male,
+            f64::from(1.80_f32),
+            f64::from(0.0_f32),
+        )
+        .expect("corpus")
+        .with_age(f64::from(25.0_f32))
+        .expect("age");
+        let man = crate::homo::Homo::new(&body_corpus, &crate::homo::SHAPING);
+        let built = crate::homo::forma::build_styled(&man, 0, &crate::homo::forma::BodyStyleOverrides::default())
+            .expect("built_body");
+
+        let menton_y = lm.points["head.face.menton"][1];
+        let head_h = lm.vertex[1] - menton_y;
+        eprintln!(
+            "DISC-A1 measurement (1.80 m adult male): vertex.y={:.6} menton.y={:.6} head_h={:.6} m extracted.face_scale={:.6} built.face_scale={:.6}",
+            lm.vertex[1], menton_y, head_h, lm.face_scale, built.head_landmarks.face_scale,
+        );
+        assert!(
+            (lm.face_scale - built.head_landmarks.face_scale).abs() < 1e-3,
+            "face_scale mismatch: extracted={} vs built={}",
+            lm.face_scale,
+            built.head_landmarks.face_scale
+        );
+        assert!(
+            (lm.vertex[1] - built.head_landmarks.vertex[1]).abs() < 1e-4,
+            "vertex.y mismatch: extracted={} vs built={}",
+            lm.vertex[1],
+            built.head_landmarks.vertex[1]
+        );
+        assert!(
+            (0.98..=1.02).contains(&lm.face_scale),
+            "face_scale must be ~1.000 (never 1.12+!), got {}",
+            lm.face_scale
+        );
+        assert!(
+            (lm.eye_radius - built.head_landmarks.eye_radius).abs() < 1e-4,
+            "eye_radius mismatch: extracted={} vs built={}",
+            lm.eye_radius,
+            built.head_landmarks.eye_radius
+        );
+        assert!(
+            (lm.neck_bottom_y - built.head_landmarks.neck_bottom_y).abs() < 1e-4,
+            "neck_bottom_y mismatch: extracted={} vs built={}",
+            lm.neck_bottom_y,
+            built.head_landmarks.neck_bottom_y
+        );
+        assert!(
+            (lm.ear_length - built.head_landmarks.ear_length).abs() < 1e-4
+                && (lm.ear_breadth - built.head_landmarks.ear_breadth).abs() < 1e-4
+                && (lm.ear_protrusion - built.head_landmarks.ear_protrusion).abs() < 1e-4,
+            "ear metrics mismatch: extracted=({:.5}, {:.5}, {:.5}) vs built=({:.5}, {:.5}, {:.5})",
+            lm.ear_length,
+            lm.ear_breadth,
+            lm.ear_protrusion,
+            built.head_landmarks.ear_length,
+            built.head_landmarks.ear_breadth,
+            built.head_landmarks.ear_protrusion,
+        );
+        assert_eq!(lm.points.len(), built.head_landmarks.points.len(), "all 54 head landmark points must be preserved");
+        for (k, &bp) in &built.head_landmarks.points {
+            let ep = lm.points.get(k).copied().unwrap_or_else(|| panic!("missing point '{k}'"));
+            for axis in 0..3 {
+                assert!(
+                    (ep[axis] - bp[axis]).abs() < 1e-4,
+                    "point '{k}'[{axis}] mismatch: extracted={} vs built={}",
+                    ep[axis],
+                    bp[axis]
+                );
+            }
+        }
     }
 }

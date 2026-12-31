@@ -121,6 +121,12 @@ pub fn analyze_polyline_taper(
     if axis_points.len() < 2 || positions.is_empty() || indices.len() < 3 {
         return failed_empty(label, "insufficient_input_geometry_or_axis");
     }
+    if !r_bound_m.is_finite()
+        || ![bounds.min_taper_ratio, bounds.max_taper_ratio, bounds.max_bulbous_tip_ratio].iter().all(|v| v.is_finite())
+        || !axis_points.iter().all(|p| p.iter().all(|c| c.is_finite()))
+    {
+        return failed_empty(label, "non_finite_taper_config_or_axis");
+    }
     let mut cum = Vec::with_capacity(axis_points.len());
     cum.push(0.0f32);
     for i in 1..axis_points.len() { cum.push(cum[i - 1] + math3::length(math3::sub(axis_points[i], axis_points[i - 1]))); }
@@ -139,6 +145,7 @@ pub fn analyze_polyline_taper(
             let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
             if ia >= positions.len() || ib >= positions.len() || ic >= positions.len() { continue; }
             let (p0, p1, p2) = (positions[ia], positions[ib], positions[ic]);
+            if !p0.iter().chain(&p1).chain(&p2).all(|v| v.is_finite()) { continue; }
             let cent = math3::scale(math3::add(math3::add(p0, p1), p2), 1.0 / 3.0);
             let min_vd = math3::length(math3::sub(p0, center)).min(math3::length(math3::sub(p1, center)).min(math3::length(math3::sub(p2, center))));
             if point_segment_dist(cent, seg_a, seg_b) > r_bound * 2.0 && min_vd > r_bound * 1.5 { continue; }

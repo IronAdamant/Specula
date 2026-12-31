@@ -110,7 +110,18 @@ pub fn compute_vertex_curvature(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> Vert
 
     let (tri_sub, tri_loop) = (build_tri_submesh_ids(asset, tris.len()), extract_tri_loop_names(asset, tris));
     let tri_groups: Vec<(u32, Option<&str>)> = (0..tris.len()).map(|ti| (tri_sub[ti], tri_loop[ti].as_deref())).collect();
-    let quad_diags = detect_quad_diagonals(&wpos, &wtris, &tri_groups, &edge_to_wtris);
+    let quad_diags = if asset.geometry.positions.len() == nv {
+        let mut rpos = wpos.clone();
+        for (vi, &rp) in asset.geometry.positions.iter().enumerate() { if let Some(w) = v2w[vi] { rpos[w] = rp; } }
+        let rtris: Vec<_> = wtris.iter().map(|&(ti, idx, n_fb)| {
+            let rn = cross64(sub64(to_f64(rpos[idx[1]]), to_f64(rpos[idx[0]])), sub64(to_f64(rpos[idx[2]]), to_f64(rpos[idx[0]])));
+            let rl = len64(rn);
+            (ti, idx, if rl > 1e-14 { [(rn[0] / rl) as f32, (rn[1] / rl) as f32, (rn[2] / rl) as f32] } else { n_fb })
+        }).collect();
+        detect_quad_diagonals(&rpos, &rtris, &tri_groups, &edge_to_wtris)
+    } else {
+        detect_quad_diagonals(&wpos, &wtris, &tri_groups, &edge_to_wtris)
+    };
     let (mut qdeg, mut w_border) = (vec![0u32; nw], vec![false; nw]);
     for (&(u, v), inc) in &edge_to_wtris {
         if inc.len() == 1 { w_border[u] = true; w_border[v] = true; }
@@ -374,8 +385,8 @@ fn hair_tri_mask(asset: &AssetIR, tri_count: usize) -> Vec<bool> {
 
 fn is_micro_radius_loop(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
-    l.contains("oral_cavity") || l.contains("eye_socket") || l == "face.ear" || l.ends_with(".ear")
-        || l.contains("hand.nails") || l.contains("fingertip") || l.contains("thumb_dist") || l.contains("limb.foot")
+    l.contains("oral_cavity") || l.contains("eye_socket") || l == "face.ear" || l == "face.ear_root" || l.ends_with(".ear")
+        || l.contains("hand.nails") || l.contains("fingertip") || l.contains("thumb_dist") || l.contains("limb.foot") || l.starts_with("foot.")
 }
 
 fn extract_tri_loop_names(asset: &AssetIR, tris: &[[u32; 3]]) -> Vec<Option<String>> {

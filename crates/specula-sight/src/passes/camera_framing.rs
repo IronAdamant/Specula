@@ -7,10 +7,15 @@
 //! Works universally for hands, jaws, animal paws, car interiors, doorways, or props.
 //! Strictly deterministic (`specula_core::dmath`, `#![forbid(unsafe_code)]`).
 
-use specula_asset_ir::AssetIR;
+use std::collections::BTreeSet;
+
+use specula_asset_ir::{AssetIR, HandleKind, SkinWeightsIR};
 use specula_core::dmath;
 use specula_core::Json;
 use specula_model::math3;
+
+use crate::geom::resolve_socket_world;
+use crate::raster::{Camera, Projection};
 
 /// Result of auto-framing a camera around a live 3D target region.
 #[derive(Clone, Copy, Debug)]
@@ -198,4 +203,296 @@ fn round2(v: f32) -> f64 {
 #[inline]
 fn round3(v: f32) -> f64 {
     if !v.is_finite() { 0.0 } else { (dmath::round(v * 1000.0) / 1000.0) as f64 }
+}
+
+/// Target selector for [`frame_landmark_camera`] and [`frame_landmark_camera_posed`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum LandmarkCameraTarget {
+    /// One or more named sockets/landmarks in `AssetIR::sockets`.
+    Landmarks(Vec<String>),
+    /// Provenance loop name (with or without `"loop::"` / `"loop:"` prefix).
+    TriLoop(String),
+    /// One or more skeleton bone names (frames both bone joints and skinned vertices `w >= 0.35`).
+    BoneChain(Vec<String>),
+}
+
+/// Framing options for [`frame_landmark_camera`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandmarkCameraOptions {
+    pub azimuth_deg: f32,
+    pub elevation_deg: f32,
+    pub fill_fraction: f32,
+    pub min_px_per_mm: Option<f32>,
+    pub fov_y_deg: f32,
+    pub viewport_height_px: u32,
+    pub ortho: bool,
+    pub avoid_occlusion: bool,
+    /// Optional explicit local turntable basis `[right, up, forward]` (defaults to world axes).
+    pub local_basis: Option<[[f32; 3]; 3]>,
+}
+
+impl Default for LandmarkCameraOptions {
+    fn default() -> Self {
+        Self {
+            azimuth_deg: 0.0,
+            elevation_deg: 0.0,
+            fill_fraction: 0.65,
+            min_px_per_mm: None,
+            fov_y_deg: 32.0,
+            viewport_height_px: 256,
+            ortho: false,
+            avoid_occlusion: false,
+            local_basis: None,
+        }
+    }
+}
+
+/// Framed camera produced by [`frame_landmark_camera`], carrying an orthonormal gimbal-safe
+/// [`Camera`], [`FramedCamera`] summary, target radius, and achieved `px_per_mm`.
+#[derive(Clone, Copy, Debug)]
+pub struct LandmarkFramedCamera {
+    pub camera: Camera,
+    pub framed: FramedCamera,
+    pub up: [f32; 3],
+    pub target_radius_m: f32,
+    pub px_per_mm: f32,
+    pub under_resolved: bool,
+}
+
+impl LandmarkFramedCamera {
+    pub fn to_json(&self) -> Json {
+        let mut o = self.framed.to_json();
+        o.set("up", Json::arr([Json::from(round3(self.up[0])), Json::from(round3(self.up[1])), Json::from(round3(self.up[2]))]));
+        o.set("target_radius_m", Json::from(round3(self.target_radius_m)));
+        o.set("px_per_mm", Json::from(round2(self.px_per_mm)));
+        o.set("under_resolved", Json::from(self.under_resolved));
+        o
+    }
+}
+
+/// Frames a camera tightly on named landmarks, a `tri_loop`, or a bone chain using rest positions.
+pub fn frame_landmark_camera(
+    ir: &AssetIR,
+    target: &LandmarkCameraTarget,
+    opts: &LandmarkCameraOptions,
+) -> Result<LandmarkFramedCamera, String> {
+    frame_landmark_camera_posed(ir, &ir.geometry.positions, target, opts)
+}
+
+/// Frames a camera tightly on named landmarks, a `tri_loop`, or a bone chain against `posed_pos`,
+/// enforcing `(azimuth_deg, elevation_deg, fill_fraction, min_px_per_mm)` with gimbal-safe local
+/// `up` fallback when the view approaches `±Y` (or `±local_up`).
+pub fn frame_landmark_camera_posed(
+    ir: &AssetIR,
+    posed_pos: &[[f32; 3]],
+    target: &LandmarkCameraTarget,
+    opts: &LandmarkCameraOptions,
+) -> Result<LandmarkFramedCamera, String> {
+    if ![opts.azimuth_deg, opts.elevation_deg, opts.fill_fraction, opts.fov_y_deg].iter().all(|v| v.is_finite())
+        || opts.min_px_per_mm.is_some_and(|m| !m.is_finite() || m <= 0.0)
+    {
+        return Err("non_finite_landmark_camera_options".into());
+    }
+    let pts = resolve_landmark_target_points(ir, posed_pos, target)?;
+    let (center, radius) = tight_bounding_sphere(&pts);
+    let (br, bu, bf) = orthonormal_basis(opts.local_basis);
+    let fov = opts.fov_y_deg.clamp(12.0, 90.0);
+    let fill = opts.fill_fraction.clamp(0.25, 0.92);
+    let vh = opts.viewport_height_px.clamp(32, 4096) as f32;
+    let tan_half = dmath::tan((fov * 0.5).to_radians()).max(1e-4);
+
+    let (dist, half_h, px_per_mm) = if opts.ortho {
+        let mut hh = (radius / fill).max(0.004);
+        if let Some(min_ppm) = opts.min_px_per_mm {
+            hh = hh.min(vh / (2.0 * 1000.0 * min_ppm)).max(0.002);
+        }
+        let d = (radius * 6.0).max(0.5);
+        (d, hh, vh / (2.0 * hh * 1000.0))
+    } else {
+        let mut d = (radius / (tan_half * fill)).clamp(0.03, 50.0);
+        if let Some(min_ppm) = opts.min_px_per_mm {
+            let max_d = vh / (2.0 * tan_half * 1000.0 * min_ppm);
+            d = d.min(max_d).max((radius * 1.15).max(0.025));
+        }
+        (d, 0.0, vh / (2.0 * d * tan_half * 1000.0))
+    };
+
+    let dir_of = |az_deg: f32, el_deg: f32| -> [f32; 3] {
+        let ((saz, caz), (sel, cel)) = (dmath::sin_cos(az_deg.to_radians()), dmath::sin_cos(el_deg.to_radians()));
+        math3::normalize(math3::add(
+            math3::add(math3::scale(bf, cel * caz), math3::scale(br, cel * saz)),
+            math3::scale(bu, sel),
+        ))
+    };
+
+    let tris = ir.geometry.indices.as_chunks::<3>().0;
+    let (mut best_dir, mut best_occ, mut best_da, mut best_de) = (dir_of(opts.azimuth_deg, opts.elevation_deg), 0.0f32, 0.0f32, 0.0f32);
+    if opts.avoid_occlusion && !tris.is_empty() {
+        best_occ = 100.0;
+        let az_offs = [0.0f32, 18.0, -18.0, 36.0, -36.0, 56.0, -56.0];
+        let el_offs = [0.0f32, 14.0, -12.0];
+        'sweep: for &de in &el_offs {
+            for &da in &az_offs {
+                let d = dir_of(opts.azimuth_deg + da, (opts.elevation_deg + de).clamp(-89.0, 89.0));
+                let eye_c = math3::add(center, math3::scale(d, dist));
+                let occ = ray_bundle_occlusion(posed_pos, tris, eye_c, center, radius);
+                if occ < best_occ - 0.5 {
+                    best_dir = d; best_occ = occ; best_da = da; best_de = de;
+                    if occ <= 0.01 { break 'sweep; }
+                }
+            }
+        }
+    } else if !tris.is_empty() {
+        let eye_c = math3::add(center, math3::scale(best_dir, dist));
+        best_occ = ray_bundle_occlusion(posed_pos, tris, eye_c, center, radius);
+    }
+
+    let eye = math3::add(center, math3::scale(best_dir, dist));
+    let view_fwd = math3::scale(best_dir, -1.0);
+    // Gimbal-safe local up fallback when view direction approaches ±local_up (±Y).
+    let up_ref = if math3::dot(view_fwd, bu).abs() > 0.98 {
+        let alt = if math3::dot(best_dir, bu) >= 0.0 { math3::scale(bf, -1.0) } else { bf };
+        if math3::dot(view_fwd, alt).abs() > 0.98 { br } else { alt }
+    } else {
+        bu
+    };
+    let proj = if opts.ortho {
+        Projection::Ortho { half_height: half_h, near: 0.005, far: (dist * 4.0).max(5.0) }
+    } else {
+        Projection::Perspective { fov_y_deg: fov, near: (dist * 0.02).clamp(0.002, 0.25), far: (dist * 12.0).max(10.0) }
+    };
+    let camera = Camera::look_at(eye, center, up_ref, proj);
+    let under_resolved = opts.min_px_per_mm.is_some_and(|m| px_per_mm < m - 1e-3);
+    Ok(LandmarkFramedCamera {
+        camera,
+        framed: FramedCamera {
+            eye: camera.eye,
+            target: camera.target,
+            fov_y_deg: fov,
+            occluded_pct: best_occ,
+            azimuth_shift_deg: best_da,
+            elev_shift_deg: best_de,
+        },
+        up: camera.up,
+        target_radius_m: radius,
+        px_per_mm,
+        under_resolved,
+    })
+}
+
+fn resolve_landmark_target_points(
+    ir: &AssetIR,
+    posed_pos: &[[f32; 3]],
+    target: &LandmarkCameraTarget,
+) -> Result<Vec<[f32; 3]>, String> {
+    let finite = |p: [f32; 3]| p[0].is_finite() && p[1].is_finite() && p[2].is_finite();
+    let mut pts = Vec::new();
+    match target {
+        LandmarkCameraTarget::Landmarks(names) => {
+            if names.is_empty() { return Err("empty landmark list".into()); }
+            for name in names {
+                let needle = name.trim().to_ascii_lowercase();
+                let sock = ir.sockets.iter().find(|s| s.name == name.as_str())
+                    .or_else(|| ir.sockets.iter().find(|s| s.name.to_ascii_lowercase() == needle));
+                if let Some(s) = sock {
+                    let p = resolve_socket_world(ir, s).0;
+                    if finite(p) { pts.push(p); }
+                }
+            }
+            if pts.is_empty() { return Err(format!("no matching landmarks found in {names:?}")); }
+        }
+        LandmarkCameraTarget::TriLoop(loop_name) => {
+            let needle = loop_name.trim().strip_prefix("loop::").or_else(|| loop_name.trim().strip_prefix("loop:")).unwrap_or(loop_name.trim()).to_ascii_lowercase();
+            let tris = ir.geometry.indices.as_chunks::<3>().0;
+            let mut verts = BTreeSet::<usize>::new();
+            if let Some(prov) = &ir.provenance {
+                for e in &prov.entries {
+                    let HandleKind::DrivenBy(s) = &e.handle else { continue };
+                    if !s.strip_prefix("loop::").is_some_and(|n| n.to_ascii_lowercase() == needle) { continue; }
+                    for &(s0, e0) in &e.triangle_ranges {
+                        let (lo, hi) = ((s0 as usize).min(tris.len()), (e0 as usize).min(tris.len()));
+                        if lo < hi {
+                            for tri in &tris[lo..hi] {
+                                for &vi in tri { verts.insert(vi as usize); }
+                            }
+                        }
+                    }
+                    for &(s0, e0) in &e.vertex_ranges {
+                        for vi in (s0 as usize).min(posed_pos.len())..(e0 as usize).min(posed_pos.len()) {
+                            verts.insert(vi);
+                        }
+                    }
+                }
+            }
+            for vi in verts {
+                if let Some(&p) = posed_pos.get(vi).filter(|p| finite(**p)) { pts.push(p); }
+            }
+            if pts.is_empty() { return Err(format!("tri_loop '{loop_name}' resolved to zero vertices")); }
+        }
+        LandmarkCameraTarget::BoneChain(bones) => {
+            if bones.is_empty() { return Err("empty bone chain".into()); }
+            let Some(skel) = &ir.skeleton else { return Err("asset has no skeleton for bone chain".into()); };
+            let worlds = skel.world_transforms();
+            let mut bone_ids = Vec::new();
+            for b in bones {
+                if let Some(idx) = skel.find(b) {
+                    if finite(worlds[idx].t) { pts.push(worlds[idx].t); }
+                    if idx <= u16::MAX as usize { bone_ids.push(idx as u16); }
+                }
+            }
+            if let Some(skin) = &ir.geometry.skin {
+                if !bone_ids.is_empty() {
+                    let check = |vi: usize, js: &[u16], ws: &[f32], out: &mut Vec<[f32; 3]>| {
+                        let wsum: f32 = (0..js.len()).filter(|&k| ws[k] > 0.0 && bone_ids.contains(&js[k])).map(|k| ws[k]).sum();
+                        if wsum >= 0.35 {
+                            if let Some(&p) = posed_pos.get(vi).filter(|p| finite(**p)) { out.push(p); }
+                        }
+                    };
+                    match skin {
+                        SkinWeightsIR::Four { joints, weights } => {
+                            for vi in 0..posed_pos.len().min(joints.len()) { check(vi, &joints[vi], &weights[vi], &mut pts); }
+                        }
+                        SkinWeightsIR::Eight { joints, weights } => {
+                            for vi in 0..posed_pos.len().min(joints.len()) { check(vi, &joints[vi], &weights[vi], &mut pts); }
+                        }
+                    }
+                }
+            }
+            if pts.is_empty() { return Err(format!("bone chain {bones:?} resolved to zero points")); }
+        }
+    }
+    Ok(pts)
+}
+
+fn tight_bounding_sphere(pts: &[[f32; 3]]) -> ([f32; 3], f32) {
+    let inv = 1.0 / pts.len().max(1) as f64;
+    let sum = pts.iter().fold([0.0f64; 3], |a, p| [a[0] + f64::from(p[0]), a[1] + f64::from(p[1]), a[2] + f64::from(p[2])]);
+    let center = [(sum[0] * inv) as f32, (sum[1] * inv) as f32, (sum[2] * inv) as f32];
+    let mut r2 = 0.0f32;
+    for &p in pts {
+        let d = math3::sub(p, center);
+        let l2 = math3::dot(d, d);
+        if l2 > r2 { r2 = l2; }
+    }
+    (center, r2.sqrt().max(0.015))
+}
+
+fn orthonormal_basis(opt: Option<[[f32; 3]; 3]>) -> ([f32; 3], [f32; 3], [f32; 3]) {
+    let Some([r_in, u_in, f_in]) = opt else {
+        return ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    };
+    let mut u = math3::normalize(u_in);
+    if !u.iter().all(|v| v.is_finite()) || math3::dot(u, u) < 0.5 { u = [0.0, 1.0, 0.0]; }
+    let f_proj = math3::sub(f_in, math3::scale(u, math3::dot(f_in, u)));
+    let f = if f_proj.iter().all(|v| v.is_finite()) && math3::length(f_proj) > 1e-4 {
+        math3::normalize(f_proj)
+    } else if r_in.iter().all(|v| v.is_finite()) && math3::length(math3::cross(r_in, u)) > 1e-4 {
+        math3::normalize(math3::cross(r_in, u))
+    } else if u[2].abs() < 0.9 {
+        math3::normalize(math3::sub([0.0, 0.0, 1.0], math3::scale(u, u[2])))
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let r = math3::normalize(math3::cross(u, f));
+    (r, u, f)
 }

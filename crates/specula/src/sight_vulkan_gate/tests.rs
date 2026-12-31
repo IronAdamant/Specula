@@ -23,7 +23,7 @@ fn base_snap(w: u32, h: u32, draw_ids: Vec<u32>, provs: Vec<DrawProvenance>) -> 
 }
 
 fn req(preset: &str) -> AutoAuditRequest {
-    AutoAuditRequest { preset: preset.into(), roi: None, forbidden_angle_band_deg: None, auto_pin: true }
+    AutoAuditRequest { preset: preset.into(), auto_pin: true, ..Default::default() }
 }
 
 fn enc_normal(nx: f32, ny: f32, nz: f32) -> [u8; 4] {
@@ -293,4 +293,89 @@ fn eye_macro_masks_pass2_brow_fringe_but_still_catches_horizontal_eyelid_crease(
     let bad = run_stream_auto_audit(&snap, &req("eye_macro"));
     let forb = bad.metrics.get("forbidden_band_energy_ratio").and_then(Json::as_f64).unwrap_or(0.0);
     assert!(!bad.passed && forb > 0.55, "horizontal eyelid crease >=4px above lash must FAIL (>0.55), got passed={} forb={forb:.3} {:?}", bad.passed, bad.failures);
+}
+
+#[test]
+fn unmasked_gates_propagate_max_ridge_jump_forbidden_band_fringe_tears_and_ala_free_cheek_roi() {
+    // 1. `eye_macro` & `wrist_grip` catch isolated `max_ridge_jump > 4.50` point spikes AND
+    //    `wrist_grip` honors `req.forbidden_angle_band_deg`.
+    let ((w, h), n) = ((96u32, 96u32), 96 * 96);
+    let mut gn = Vec::with_capacity(n * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let (mut nx, mut ny) = ((x as f32 - 48.0) * 0.002, (y as f32 - 48.0) * 0.002);
+            if x == 48 && y == 48 { nx += 0.34; ny += 0.34; }
+            gn.extend_from_slice(&enc_normal(nx, ny, 1.0));
+        }
+    }
+    let mut snap = base_snap(w, h, vec![1u32; n], vec![mk_prov(0, "skin:head", "skin")]);
+    snap.aovs.insert("geo_normals".into(), Arc::new(gn));
+    let eye_spike = run_stream_auto_audit(&snap, &req("eye_macro"));
+    assert!(!eye_spike.passed && eye_spike.failures.iter().any(|f| f.contains("max_ridge_jump")), "eye_macro must fail max_ridge_jump>4.50: {:?}", eye_spike.failures);
+    let wrist_spike = run_stream_auto_audit(&snap, &req("wrist_grip"));
+    assert!(!wrist_spike.passed && wrist_spike.failures.iter().any(|f| f.contains("max_ridge_jump")), "wrist_grip must fail max_ridge_jump>4.50: {:?}", wrist_spike.failures);
+
+    // `wrist_grip` forbidden_angle_band_deg + restored `max_jump > 2.5` dir_active catches a subtle
+    // horizontal ridge (`max_ridge_jump ~ 3.4` in `(2.5, 4.2)`, `p99 < 2.2`).
+    let mut gn_band = Vec::with_capacity(n * 4);
+    for y in 0..h {
+        let step = if y >= 48 { 0.042 } else { -0.042 };
+        let ridge_ny = if (47..=49).contains(&y) { step * (y as f32 - 48.0).clamp(-1.0, 1.0) } else { step };
+        for x in 0..w {
+            let ny = (y as f32 - 48.0) * 0.002 + if (24..72).contains(&x) { ridge_ny } else { 0.0 };
+            gn_band.extend_from_slice(&enc_normal((x as f32 - 48.0) * 0.002, ny, 1.0));
+        }
+    }
+    snap.aovs.insert("geo_normals".into(), Arc::new(gn_band));
+    let band_req = AutoAuditRequest { preset: "wrist_grip".into(), forbidden_angle_band_deg: Some([0.0, 18.0]), auto_pin: true, ..Default::default() };
+    let wrist_band = run_stream_auto_audit(&snap, &band_req);
+    assert!(!wrist_band.passed && wrist_band.failures.iter().any(|f| f.contains("forbidden_band_energy_ratio")), "wrist_grip must honor forbidden_angle_band_deg: {:?}", wrist_band.failures);
+    let band_90 = run_stream_auto_audit(&snap, &AutoAuditRequest { forbidden_angle_band_deg: Some([90.0, 18.0]), ..band_req });
+    assert!(!band_90.failures.iter().any(|f| f.contains("forbidden_band_energy_ratio")), "orthogonal forbidden_angle_band_deg must not trigger: {:?}", band_90.failures);
+
+    // 2. `viseme_oo` cheek ROI is decoupled from 2 px mouth-width jitter (never walks onto nasal ala)
+    //    AND `enrich_viseme_oo` / `enrich_chin_beard` propagate `perioral_tears` & `aperture_tears` failures!
+    let ((vw, vh), vn) = ((128u32, 128u32), 128 * 128);
+    let provs = vec![
+        mk_prov(0, "skin:head", "skin"),
+        mk_prov(1, "__specula_teeth:oral", "__specula_teeth"),
+        mk_prov(2, "oral_cavity:oral", "__specula_oral"),
+        mk_prov(3, "beard_dark+__pilus_cards_beard", "beard_dark"),
+    ];
+    let mut gn_ala = Vec::with_capacity(vn * 4);
+    for y in 0..vh {
+        for x in 0..vw {
+            let ala = if (46..=50).contains(&x) && (24..60).contains(&y) { 0.45 } else { 0.0 };
+            gn_ala.extend_from_slice(&enc_normal((x as f32 - 64.0) * 0.002 + ala, (y as f32 - 64.0) * 0.002, 1.0));
+        }
+    }
+    let mut eval_pxs = Vec::new();
+    for (ox0, ox1) in [(56u32, 72u32), (55, 73)] {
+        let mut ids = vec![1u32; vn];
+        for y in 66..82 { for x in ox0..ox1 { ids[(y * vw + x) as usize] = 3; } }
+        let mut s_oo = base_snap(vw, vh, ids, provs.clone());
+        s_oo.aovs.insert("geo_normals".into(), Arc::new(gn_ala.clone()));
+        let r_oo = run_stream_auto_audit(&s_oo, &req("viseme_oo"));
+        assert!(r_oo.passed, "2px mouth width shift [{ox0}..{ox1}] must not walk onto nasal ala: {:?}", r_oo.failures);
+        eval_pxs.push(r_oo.metrics.get("cheek_continuity").and_then(|c| c.get("evaluated_px")).and_then(Json::as_u64).unwrap_or(0));
+    }
+    assert_eq!(eval_pxs[0], eval_pxs[1], "cheek evaluated_px must be invariant to 2px mouth width shift");
+
+    let mut ids_tear = vec![1u32; vn];
+    for y in 84..122 { for x in 20..108 { ids_tear[(y * vw + x) as usize] = 4; } }
+    for y in 64..84 { for x in 52..76 { ids_tear[(y * vw + x) as usize] = 3; } }
+    for y in 68..78 { for x in 62..66 { ids_tear[(y * vw + x) as usize] = 4; } }
+    let mut s_tear = base_snap(vw, vh, ids_tear, provs);
+    let mut dep = vec![0.25f32; vn];
+    for y in 68..78 { for x in 62..66 { dep[(y * vw + x) as usize] = 0.30; } }
+    s_tear.depth = Arc::new(dep);
+    s_tear.aovs.insert("geo_normals".into(), Arc::new([128u8, 128, 255, 255].repeat(vn)));
+    let mut alb = [30u8, 22, 18, 255].repeat(vn);
+    for i in 0..vn { if s_tear.draw_ids[i] == 1 { alb[i * 4..i * 4 + 4].copy_from_slice(&[210, 180, 165, 255]); } }
+    s_tear.aovs.insert("albedo".into(), Arc::new(alb.clone()));
+    s_tear.aovs.insert("albedo_no_alpha".into(), Arc::new(alb));
+    let oo_tear = run_stream_auto_audit(&s_tear, &req("viseme_oo"));
+    assert!(!oo_tear.passed && oo_tear.failures.iter().any(|f| f.starts_with("perioral_tears:")), "enrich_viseme_oo must propagate perioral_tears failure: {:?}", oo_tear.failures);
+    let cb_tear = run_stream_auto_audit(&s_tear, &req("chin_beard"));
+    assert!(!cb_tear.passed && cb_tear.failures.iter().any(|f| f.starts_with("aperture_tears:")), "enrich_chin_beard must propagate aperture_tears failure: {:?}", cb_tear.failures);
 }

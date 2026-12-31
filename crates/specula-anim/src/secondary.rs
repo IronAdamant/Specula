@@ -41,118 +41,56 @@ pub const DEFAULT_ITERATIONS: usize = 3;
 /// Default anatomical capsule clearance margin (metres; spec 3–5 mm).
 pub const DEFAULT_MARGIN_M: f32 = 0.004;
 
-/// A bone-attached or model-space anatomical capsule collider (`head`, `neck`, `chest`, `upperarm_*`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CapsuleCollider {
-    /// Owning skeleton bone index (`None`: endpoints are already in entity model space).
-    pub bone: Option<usize>,
-    /// Start endpoint in owning bone space (metres).
-    pub a: V3,
-    /// End endpoint in owning bone space (metres).
-    pub b: V3,
-    /// Capsule radius in metres (scaled by entity uniform scale when lifted to world space).
-    pub radius: f32,
-}
+mod colliders;
 
-impl CapsuleCollider {
-    pub fn new(bone: Option<usize>, a: V3, b: V3, radius: f32) -> Self {
-        Self { bone, a, b, radius: radius.max(0.0) }
+pub use colliders::CapsuleCollider;
+
+/// Measures the tributary lateral cloth panel half-width (metres) owned by `chain_bones` directly
+/// from `mesh` skin weights (or sibling chain spacing on `skel` when `mesh` is unavailable).
+pub fn measure_chain_strip_half_width_m(
+    skel: &Skeleton,
+    mesh: Option<&specula_model::MeshData>,
+    chain_bones: &[usize],
+) -> f32 {
+    let Some(&root) = chain_bones.first().filter(|&&b| b < skel.len()) else { return 0.0 };
+    let rname = skel.names[root].as_str();
+    let is_lat = rname.contains("skirt_lat_");
+    let is_fb = [
+        "loincloth_", "skirt_front", "skirt_back", "cloak_", "cape_", "mantle_", "belt_strap",
+    ]
+    .iter()
+    .any(|k| rname.contains(k));
+    if !is_lat && !is_fb {
+        return 0.0;
     }
-
-    /// World-space capsule `(a, b, scaled_radius)` given per-bone world transforms and entity root.
-    pub fn to_world(&self, world_bones: &[Affine], entity_world: &Affine) -> (V3, V3, f32) {
-        let xf = self.bone.and_then(|i| world_bones.get(i)).unwrap_or(entity_world);
-        let scale = (math3::length(xf.cols[0]) + math3::length(xf.cols[1]) + math3::length(xf.cols[2])) / 3.0;
-        (xf.apply_point(self.a), xf.apply_point(self.b), self.radius * scale.max(1e-4))
+    let tang: V3 = if is_lat { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+    let root_p = skel.heads[root];
+    if let Some(m) = mesh.filter(|m| m.joints.len() == m.positions.len() && m.weights.len() == m.positions.len()) {
+        let mut offsets: Vec<f32> = m
+            .positions
+            .iter()
+            .enumerate()
+            .filter(|&(vi, _)| colliders::weight_sum_on(m, vi, chain_bones) >= 64)
+            .map(|(_, &p)| math3::dot(math3::sub(p, root_p), tang).abs())
+            .collect();
+        if offsets.len() >= 4 {
+            return colliders::pct(&mut offsets, 98).clamp(0.015, 0.115);
+        }
     }
-
-    /// Auto-derives anatomical head, neck, torso, and shoulder/upperarm capsule colliders from a
-    /// humanoid [`Skeleton`]'s rest `heads` and `tails`.
-    pub fn human_default(skel: &Skeleton) -> Vec<CapsuleCollider> {
-        let mut out = Vec::new();
-        let bone_len = |b: usize| math3::length(math3::sub(skel.tails[b], skel.heads[b])).max(0.02);
-        if let Some(h) = skel.find("head") {
-            let l = bone_len(h);
-            // Cranium spans from skull base slightly behind jaw up to crown.
-            out.push(CapsuleCollider::new(Some(h), [0.0, l * 0.28, -l * 0.06], [0.0, l * 0.85, -l * 0.02], l * 0.62));
-        }
-        if let Some(n) = skel.find("neck") {
-            let l = bone_len(n);
-            out.push(CapsuleCollider::new(Some(n), [0.0, 0.0, 0.0], [0.0, l, 0.0], (l * 0.58).clamp(0.045, 0.085)));
-        }
-        if let Some(c) = skel.find("chest").or_else(|| skel.find("spine")) {
-            let l = bone_len(c);
-            let r = skel
-                .find("upperarm_l")
-                .map_or(l * 0.55, |ua| (skel.heads[ua][0].abs() * 0.72).clamp(0.08, 0.22));
-            out.push(CapsuleCollider::new(Some(c), [0.0, l * 0.15, -0.02], [0.0, l * 0.85, -0.02], r));
-        }
-        for name in ["upperarm_l", "upperarm_r"] {
-            if let Some(ua) = skel.find(name) {
-                let d = skel.inverse_bind[ua].apply_point(skel.tails[ua]);
-                let l = math3::length(math3::sub(skel.tails[ua], skel.heads[ua])).max(0.05);
-                let end = math3::scale(d, 0.55);
-                out.push(CapsuleCollider::new(Some(ua), [0.0, 0.0, 0.0], end, (l * 0.22).clamp(0.04, 0.09)));
+    let parent = skel.parents[root];
+    let mut best_gap = f32::INFINITY;
+    for (bi, &p) in skel.parents.iter().enumerate() {
+        if bi != root
+            && p == parent
+            && ["loincloth_", "skirt_", "cloak_"].iter().any(|k| skel.names[bi].contains(k))
+        {
+            let d = math3::dot(math3::sub(skel.heads[bi], root_p), tang).abs();
+            if d > 0.015 && d < best_gap {
+                best_gap = d;
             }
         }
-        if let Some(h) = skel.find("hips").or_else(|| skel.find("pelvis")) {
-            let l = bone_len(h);
-            let half_w = skel
-                .find("thigh_l")
-                .map_or(0.11, |th| (skel.heads[th][0].abs() * 1.15).clamp(0.08, 0.19));
-            out.push(CapsuleCollider::new(
-                Some(h),
-                [-half_w * 0.55, 0.0, -0.02],
-                [half_w * 0.55, 0.0, -0.02],
-                (l * 0.65).clamp(0.085, 0.145),
-            ));
-        }
-        // Tapered anatomical thigh capsules (`thigh_l`, `thigh_r`) enclosing muscular quadriceps
-        // and hamstring volume so hanging loincloths, skirts, tunics, and cloaks physically ride
-        // cleanly over swinging legs across high-flexion sprint strides.
-        for name in ["thigh_l", "thigh_r"] {
-            if let Some(th) = skel.find(name) {
-                let d = skel.inverse_bind[th].apply_point(skel.tails[th]);
-                let l = math3::length(math3::sub(skel.tails[th], skel.heads[th])).max(0.15);
-                let p_prox_a = math3::scale(d, 0.02);
-                let p_prox_b = math3::scale(d, 0.50);
-                let p_dist_b = math3::scale(d, 0.92);
-                out.push(CapsuleCollider::new(
-                    Some(th),
-                    p_prox_a,
-                    p_prox_b,
-                    (l * 0.252).clamp(0.082, 0.116),
-                ));
-                out.push(CapsuleCollider::new(
-                    Some(th),
-                    p_prox_b,
-                    p_dist_b,
-                    (l * 0.202).clamp(0.066, 0.092),
-                ));
-            }
-        }
-        out
     }
-
-    /// Auto-derives anatomical head, neck, chest, and spine/pelvis capsule colliders for a
-    /// quadruped or general creature [`Skeleton`].
-    pub fn quadruped_default(skel: &Skeleton) -> Vec<CapsuleCollider> {
-        let mut out = Vec::new();
-        for (name, r_mul, r_lo, r_hi) in [
-            ("head", 0.30, 0.05, 0.24),
-            ("neck", 0.34, 0.05, 0.26),
-            ("chest", 0.52, 0.08, 0.40),
-            ("spine", 0.46, 0.07, 0.36),
-            ("pelvis", 0.48, 0.07, 0.38),
-        ] {
-            if let Some(b) = skel.find(name) {
-                let d = skel.inverse_bind[b].apply_point(skel.tails[b]);
-                let l = math3::length(math3::sub(skel.tails[b], skel.heads[b])).max(0.05);
-                out.push(CapsuleCollider::new(Some(b), [0.0; 3], d, (l * r_mul).clamp(r_lo, r_hi)));
-            }
-        }
-        out
-    }
+    if best_gap.is_finite() { (best_gap * 0.54).clamp(0.018, 0.095) } else { 0.055 }
 }
 
 /// Closest point on segment `a..=b` to `p`.
@@ -316,6 +254,9 @@ pub struct SecondaryChainConfig {
     pub max_bend_deg: f32,
     /// Clearance margin outside every [`CapsuleCollider`] (metres; default `0.004`).
     pub margin_m: f32,
+    /// Tributary lateral cloth strip half-width (metres) for hanging garment panels (`0.0` =
+    /// point/strand chain or auto-infer from mesh/sibling bones).
+    pub strip_half_width_m: f32,
     /// PBD distance + collider projection iterations per fixed step (default `3`).
     pub iterations: usize,
     /// Endpoint constraint mode (`RootOnly` by default, or `TwoPoint` for catenary reins).
@@ -337,6 +278,7 @@ impl SecondaryChainConfig {
             parent_inertia: 1.0,
             max_bend_deg: 75.0,
             margin_m: DEFAULT_MARGIN_M,
+            strip_half_width_m: 0.0,
             iterations: DEFAULT_ITERATIONS,
             anchor: SecondaryAnchor::RootOnly,
         }
@@ -469,6 +411,39 @@ impl SecondaryChainConfig {
         self
     }
 
+    /// Sets the tributary garment panel half-width (metres) tested against limb colliders.
+    pub fn with_strip_half_width(mut self, strip_half_width_m: f32) -> Self {
+        self.strip_half_width_m = finite_or(strip_half_width_m, 0.0).max(0.0);
+        self
+    }
+
+    /// Builds a [`SecondaryChainConfig`] from a model's [`specula_model::SecondaryChainMeta`] and
+    /// optional built [`specula_model::MeshData`] (measuring exact garment `strip_half_width_m`).
+    pub fn from_meta_and_mesh(
+        skel: &Skeleton,
+        meta: &specula_model::SecondaryChainMeta,
+        mesh: Option<&specula_model::MeshData>,
+    ) -> Self {
+        let bones: Vec<usize> = meta.bones.iter().map(|&b| usize::from(b)).collect();
+        let strip_half_width_m = measure_chain_strip_half_width_m(skel, mesh, &bones);
+        Self {
+            bones,
+            youngs_modulus_gpa: meta.youngs_modulus_gpa,
+            wetness: meta.wetness,
+            friction: meta.friction,
+            stiffness: meta.stiffness,
+            damping: meta.damping,
+            drag: meta.drag,
+            gravity: [0.0, -9.81, 0.0],
+            parent_inertia: meta.parent_inertia,
+            max_bend_deg: meta.max_bend_deg,
+            margin_m: meta.margin_m,
+            strip_half_width_m,
+            iterations: usize::from(meta.iterations.max(1)),
+            anchor: SecondaryAnchor::RootOnly,
+        }
+    }
+
     /// Effective Young's modulus (GPa) after accounting for `wetness` (Wortmann 2022 ~2.2× dry/wet ratio).
     pub fn effective_modulus_gpa(&self) -> f32 {
         let w = self.wetness.clamp(0.0, 1.0);
@@ -514,9 +489,13 @@ struct ChainState {
     /// mount's saddle cantle and hindquarters when the wearer is in a seated/mounted posture.
     is_cloak: bool,
     /// Non-zero for hanging front (`+1.0`) or rear (`-1.0`) hip/waist apron panels (`loincloth_*`,
-    /// `skirt_*`) that must ride outward over swinging thighs across their full cloth-strip width
-    /// instead of slipping laterally around a leg capsule into the inter-thigh gap.
+    /// `skirt_front*`, `skirt_back*`) that ride outward/upward over swinging or seated thighs.
     apron_sign: f32,
+    /// Non-zero for lateral left (`+1.0`) or right (`-1.0`) skirt chains (`skirt_lat_l/r*`) that
+    /// ride laterally outward over abducted thighs.
+    lat_sign: f32,
+    /// Resolved tributary lateral cloth strip half-width (metres).
+    strip_hw_m: f32,
     initialized: bool,
 }
 
@@ -525,15 +504,17 @@ struct ChainState {
 pub struct SecondaryChainSolver {
     chains: Vec<ChainState>,
     colliders: Vec<CapsuleCollider>,
-    /// Indices of `thigh_l` / `thigh_r` bones in the skeleton (for directional apron-ribbon deflection).
+    /// Indices of `thigh_l` / `thigh_r` bones in the skeleton.
     thigh_bones: [Option<usize>; 2],
+    /// Indices of `shin_l` / `shin_r` bones in the skeleton (for long robe/skirt hem clearance).
+    shin_bones: [Option<usize>; 2],
     time_s: f64,
     /// Reusable FK model-space buffer (`skel.len()`).
     model_buf: Vec<Affine>,
     /// Reusable FK world-space buffer (`skel.len()`).
     world_buf: Vec<Affine>,
-    /// Reusable transformed world-space colliders `(a, b, r, is_thigh)`.
-    world_colliders: Vec<(V3, V3, f32, bool)>,
+    /// Reusable transformed world-space colliders `(a, b, r, role)` (`0=body, 1=leg, 2=glute`).
+    world_colliders: Vec<(V3, V3, f32, u8)>,
 }
 
 impl SecondaryChainSolver {
@@ -613,10 +594,25 @@ impl SecondaryChainSolver {
                 || (matches!(parent_name, "chest" | "spine")
                     && rest_pts_parent[0][2] < -0.05
                     && total_rest_len > 0.45);
-            let apron_sign = if root_name.starts_with("loincloth_front") || root_name.starts_with("skirt_front") {
+            let apron_sign = if root_name.contains("loincloth_front") || root_name.contains("skirt_front") {
                 1.0
-            } else if root_name.starts_with("loincloth_back") || root_name.starts_with("skirt_back") {
+            } else if root_name.contains("loincloth_back") || root_name.contains("skirt_back") {
                 -1.0
+            } else {
+                0.0
+            };
+            let lat_sign = if root_name.contains("skirt_lat_l") {
+                1.0
+            } else if root_name.contains("skirt_lat_r") {
+                -1.0
+            } else {
+                0.0
+            };
+            let raw_hw = finite_or(cfg.strip_half_width_m, 0.0);
+            let strip_hw_m = if raw_hw > 1e-4 {
+                raw_hw.clamp(0.008, 0.12)
+            } else if apron_sign != 0.0 || lat_sign != 0.0 {
+                measure_chain_strip_half_width_m(skel, None, &cfg.bones)
             } else {
                 0.0
             };
@@ -632,15 +628,19 @@ impl SecondaryChainSolver {
                 targets: vec![[0.0; 3]; n],
                 is_cloak,
                 apron_sign,
+                lat_sign,
+                strip_hw_m,
                 initialized: false,
             });
         }
         let c_len = colliders.len();
         let thigh_bones = [skel.find("thigh_l"), skel.find("thigh_r")];
+        let shin_bones = [skel.find("shin_l"), skel.find("shin_r")];
         Ok(Self {
             chains,
             colliders,
             thigh_bones,
+            shin_bones,
             time_s: 0.0,
             model_buf: Vec::with_capacity(skel.len()),
             world_buf: Vec::with_capacity(skel.len()),
@@ -789,16 +789,38 @@ impl SecondaryChainSolver {
             / 3.0)
             .clamp(1e-4, 1e4);
 
-        // 2. Transform anatomical capsule colliders into world space once per step (bounded & sanitized).
+        let seated_mount = detect_seated_mount_frame(skel, &self.world_buf, entity_scale);
+        let hip_kin = evaluate_hip_kinematics(skel, &self.world_buf, self.thigh_bones);
+        let rear_stride_t = smoothstep_f32(0.14, 0.32, hip_kin.rear_ext);
+        let lap_t = smoothstep_f32(0.48, 0.80, hip_kin.fwd_flex);
+        let ing_fold = smoothstep_f32(0.84, 0.98, hip_kin.fwd_flex);
+        let abd_t = smoothstep_f32(0.14, 0.45, hip_kin.lat_abd);
+
+        // 2. Transform anatomical capsule colliders into world space once per step (bounded & sanitized),
+        // applying LBS-consistent inguinal hip-crease fold relief on the proximal-most thigh station
+        // only when hip flexion exceeds ~57 deg (`ing_fold > 0`), and tagging posterior glute capsules
+        // (`role = 2`) so rear/lateral cloth strips clear the full lateral gluteal contour.
+        let hips_bone = skel.find("hips").or_else(|| skel.find("pelvis")).filter(|&h| h < self.world_buf.len());
         self.world_colliders.clear();
         for col in self.colliders.iter().take(MAX_COLLIDERS) {
-            let (ca, cb, cr) = col.to_world(&self.world_buf, &world_xform);
+            let (mut ca, cb, mut cr) = col.to_world(&self.world_buf, &world_xform);
+            let is_glute = hips_bone.is_some() && col.bone == hips_bone && col.a[2] < -0.035 && col.b[2] < -0.035;
             if ca.iter().all(|v| v.is_finite()) && cb.iter().all(|v| v.is_finite()) && cr.is_finite() && cr >= 0.0 {
                 let is_thigh = col.bone.is_some_and(|b| self.thigh_bones.contains(&Some(b)));
-                self.world_colliders.push((ca, cb, cr.min(100.0), is_thigh));
+                let is_leg = is_thigh || col.bone.is_some_and(|b| self.shin_bones.contains(&Some(b)));
+                if is_thigh && ing_fold > 0.0 {
+                    if let Some(b) = col.bone.filter(|&b| b < skel.len()) {
+                        let th_len = math3::length(math3::sub(skel.tails[b], skel.heads[b])).max(0.10);
+                        if math3::length(col.a) < th_len * 0.28 {
+                            ca = math3::lerp(ca, cb, 0.55 * ing_fold);
+                            cr *= 1.0 - 0.38 * ing_fold;
+                        }
+                    }
+                }
+                let role = if is_leg { 1 } else if is_glute { 2 } else { 0 };
+                self.world_colliders.push((ca, cb, cr.min(100.0), role));
             }
         }
-        let seated_mount = detect_seated_mount_frame(skel, &self.world_buf, entity_scale);
 
         // 3. Step each chain deterministically and write ordinary local rotations into `pose`.
         for chain in &mut self.chains {
@@ -826,13 +848,38 @@ impl SecondaryChainSolver {
             let damp = finite_or(chain.cfg.damping + 0.45 * eff_friction, 0.1).clamp(0.0, 0.96);
             let inertia = finite_or(chain.cfg.parent_inertia, 1.0).clamp(0.0, 1.0);
             let mount_cloak = if chain.is_cloak { seated_mount } else { None };
+            let base_bend = finite_or(chain.cfg.max_bend_deg, 75.0);
             let max_bend_deg = if mount_cloak.is_some() {
-                finite_or(chain.cfg.max_bend_deg, 75.0).max(85.0)
+                base_bend.max(85.0)
+            } else if chain.apron_sign > 0.0 && lap_t > 0.05 {
+                base_bend.max(78.0 + 34.0 * lap_t)
+            } else if chain.apron_sign < 0.0 && rear_stride_t > 0.1 {
+                base_bend.max(74.0 + 26.0 * rear_stride_t)
+            } else if chain.lat_sign != 0.0 && abd_t > 0.05 {
+                base_bend.max(76.0 + 32.0 * abd_t)
             } else {
-                finite_or(chain.cfg.max_bend_deg, 75.0)
+                base_bend
             };
             let cos_max_bend = dmath::cos(max_bend_deg.clamp(5.0, 179.0).to_radians());
             let margin_w = finite_or(chain.cfg.margin_m, 0.005).clamp(0.0, 0.5) * entity_scale;
+            let p_right = unit_or_v3(crate::math::qrot(parent_rot, [1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+            let p_up = unit_or_v3(crate::math::qrot(parent_rot, [0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
+            let p_fwd = unit_or_v3(crate::math::qrot(parent_rot, [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
+            let panel_frame = resolve_panel_projection_frame(
+                chain.apron_sign,
+                chain.lat_sign,
+                p_right,
+                p_up,
+                p_fwd,
+                lap_t,
+                &hip_kin,
+            );
+            let strip_hw = chain.strip_hw_m * entity_scale;
+            let edge_back = if chain.apron_sign < 0.0 {
+                (0.015 + 0.010 * rear_stride_t + 0.006 * abd_t) * entity_scale
+            } else {
+                (0.015 + 0.008 * abd_t) * entity_scale
+            };
             if let Some(ref sm) = mount_cloak {
                 // Deflect the cloak's spring rest targets over the saddle cantle & steed croup so
                 // spring stiffness supports the natural rearward drape instead of pulling fabric
@@ -847,6 +894,27 @@ impl SecondaryChainSolver {
                         t = project_over_mount_surface(t, sm, margin_w);
                     }
                     chain.targets[j] = t;
+                }
+            } else if chain.apron_sign > 0.0 && lap_t > 0.15 {
+                // Deflect front apron/skirt spring rest targets upward over seated/crouched thighs
+                // along the anterior-superior lap normal so spring stiffness supports lap drape.
+                if let Some((p_tan, p_out)) = panel_frame {
+                    for j in 1..n {
+                        let seg_len = chain.rest_lens[j - 1] * entity_scale;
+                        let mut t = chain.targets[j];
+                        for &(ca, cb, cr, role) in &self.world_colliders {
+                            if role == 1 {
+                                t = project_apron_ribbon_outside_thigh(
+                                    chain.targets[j - 1], t, ca, cb, cr, margin_w, p_tan, p_out, strip_hw, edge_back,
+                                );
+                            }
+                        }
+                        t = clamp_and_reproject_sphere(
+                            chain.targets[j - 1], t, seg_len, &self.world_colliders, margin_w,
+                            Some((p_tan, p_out, strip_hw, edge_back, false)), None,
+                        );
+                        chain.targets[j] = t;
+                    }
                 }
             }
             let base_grav = finite_v3(chain.cfg.gravity, [0.0, -9.81, 0.0]);
@@ -888,14 +956,10 @@ impl SecondaryChainSolver {
                     }
                     chain.prev_target.clone_from(&chain.targets);
 
-                    // Deterministic bounded PBD passes: segment length + bend limit + capsule collision projection.
-                    let apron_frame = (chain.apron_sign != 0.0).then(|| {
-                        let right = unit_or_v3(crate::math::qrot(parent_rot, [1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
-                        let fwd = unit_or_v3(crate::math::qrot(parent_rot, [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
-                        (right, math3::scale(fwd, chain.apron_sign))
-                    });
-                    let strip_hw = 0.068 * entity_scale;
-                    let edge_back = 0.016 * entity_scale;
+                    // Deterministic bounded PBD passes: segment length + bend limit + capsule collision projection
+                    // with post-length-clamp tangential sphere re-projection for zero thigh/lap penetration.
+                    let use_glute_ribbon = chain.apron_sign < 0.0 || chain.lat_sign != 0.0;
+                    let panel_spec = panel_frame.map(|(pt, po)| (pt, po, strip_hw, edge_back, use_glute_ribbon));
                     for _ in 0..iters {
                         chain.pos[0] = chain.targets[0];
                         for j in 1..n {
@@ -925,27 +989,14 @@ impl SecondaryChainSolver {
                                 ));
                             }
                             let mut p = math3::add(chain.pos[j - 1], math3::scale(dir, seg_len));
-                            // Capsule collision projection on particle and segment midpoint (2 sweeps resolve
-                            // overlapping head/neck/chest/shoulder capsules cleanly). For front/rear apron
-                            // chains, thigh capsules project the entire cloth ribbon strictly outward along
-                            // the panel normal so panels ride cleanly over swinging quads/hamstrings instead
-                            // of slipping laterally into the inter-thigh gap.
                             for sweep in 0..2 {
-                                for &(ca, cb, cr, is_thigh) in &self.world_colliders {
-                                    if let Some((a_right, a_out)) = apron_frame.filter(|_| is_thigh) {
+                                for &(ca, cb, cr, role) in &self.world_colliders {
+                                    if let Some((a_tan, a_out, shw, eb, _)) = panel_spec
+                                        .filter(|&(_, _, _, _, ug)| role == 1 || (ug && role == 2))
+                                    {
                                         p = project_apron_ribbon_outside_thigh(
-                                            chain.pos[j - 1],
-                                            p,
-                                            ca,
-                                            cb,
-                                            cr,
-                                            margin_w,
-                                            a_right,
-                                            a_out,
-                                            strip_hw,
-                                            edge_back,
+                                            chain.pos[j - 1], p, ca, cb, cr, margin_w, a_tan, a_out, shw, eb,
                                         );
-                                        continue;
                                     }
                                     p = project_outside_capsule(p, ca, cb, cr, margin_w);
                                     if sweep == 0 {
@@ -971,65 +1022,18 @@ impl SecondaryChainSolver {
                                     }
                                 }
                             }
-                            // Preserve exact bone length while staying clear of colliders (so FK rotation
-                            // reproduces the resolved particle without re-entering a capsule).
-                            let d_post = math3::sub(p, chain.pos[j - 1]);
-                            let l_post = math3::length(d_post);
-                            if l_post > 1e-6 {
-                                p = math3::add(chain.pos[j - 1], math3::scale(d_post, seg_len / l_post));
-                                for _ in 0..4 {
-                                    let mut moved = false;
-                                    for &(ca, cb, cr, is_thigh) in &self.world_colliders {
-                                        if let Some((a_right, a_out)) = apron_frame.filter(|_| is_thigh) {
-                                            let pushed = project_apron_ribbon_outside_thigh(
-                                                chain.pos[j - 1],
-                                                p,
-                                                ca,
-                                                cb,
-                                                cr,
-                                                margin_w,
-                                                a_right,
-                                                a_out,
-                                                strip_hw,
-                                                edge_back,
-                                            );
-                                            if math3::length(math3::sub(pushed, p)) > 1e-5 {
-                                                let dp = math3::sub(pushed, chain.pos[j - 1]);
-                                                let lp = math3::length(dp);
-                                                if lp > 1e-6 {
-                                                    p = math3::add(chain.pos[j - 1], math3::scale(dp, seg_len / lp));
-                                                    moved = true;
-                                                }
-                                            }
-                                            continue;
-                                        }
-                                        if capsule_signed_dist(p, ca, cb, cr + margin_w) < 0.0 {
-                                            let pushed = project_outside_capsule(p, ca, cb, cr, margin_w);
-                                            let dp = math3::sub(pushed, chain.pos[j - 1]);
-                                            let lp = math3::length(dp);
-                                            if lp > 1e-6 {
-                                                p = math3::add(chain.pos[j - 1], math3::scale(dp, seg_len / lp));
-                                                moved = true;
-                                            }
-                                        }
-                                    }
-                                    if let Some(ref sm) = mount_cloak {
-                                        let pushed = project_over_mount_surface(p, sm, margin_w);
-                                        if math3::length(math3::sub(pushed, p)) > 1e-5 {
-                                            let dp = math3::sub(pushed, chain.pos[j - 1]);
-                                            let lp = math3::length(dp);
-                                            if lp > 1e-6 {
-                                                p = math3::add(chain.pos[j - 1], math3::scale(dp, seg_len / lp));
-                                                moved = true;
-                                            }
-                                        }
-                                    }
-                                    if !moved {
-                                        break;
-                                    }
-                                }
-                            }
-                            chain.pos[j] = p;
+                            // Clamp inextensible link length AND re-project capsules tangentially on
+                            // the sphere `S(pos[j-1], seg_len)` so fabric rests ON TOP of horizontal
+                            // seated thighs instead of being dragged downward through them!
+                            chain.pos[j] = clamp_and_reproject_sphere(
+                                chain.pos[j - 1],
+                                p,
+                                seg_len,
+                                &self.world_colliders,
+                                margin_w,
+                                panel_spec,
+                                mount_cloak.as_ref(),
+                            );
                         }
                     }
                 }
@@ -1225,6 +1229,157 @@ fn project_apron_ribbon_outside_thigh(
     }
 }
 
+/// Signed hip joint kinematics separating forward hip flexion, rear stride extension, and lateral abduction.
+#[derive(Clone, Copy, Debug, Default)]
+struct HipKinematics {
+    fwd_flex: f32,
+    rear_ext: f32,
+    lat_abd: f32,
+}
+
+fn evaluate_hip_kinematics(skel: &Skeleton, world_buf: &[Affine], thigh_bones: [Option<usize>; 2]) -> HipKinematics {
+    let Some(h) = skel.find("hips").or_else(|| skel.find("pelvis")).filter(|&h| h < world_buf.len()) else {
+        return HipKinematics::default();
+    };
+    let h_rot = rotation_of(&world_buf[h]);
+    let hips_right = unit_or_v3(crate::math::qrot(h_rot, [1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
+    let hips_fwd = unit_or_v3(crate::math::qrot(h_rot, [0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
+    let mut out = HipKinematics::default();
+    for tb in thigh_bones.into_iter().flatten() {
+        if tb < world_buf.len() {
+            let th_head = world_buf[tb].t;
+            let d_loc = skel.inverse_bind[tb].apply_point(skel.tails[tb]);
+            let th_tail = world_buf[tb].apply_point(d_loc);
+            let th_dir = unit_or_v3(math3::sub(th_tail, th_head), [0.0, -1.0, 0.0]);
+            let df = math3::dot(th_dir, hips_fwd);
+            out.fwd_flex = out.fwd_flex.max(df.max(0.0));
+            out.rear_ext = out.rear_ext.max((-df).max(0.0));
+            out.lat_abd = out.lat_abd.max(math3::dot(th_dir, hips_right).abs());
+        }
+    }
+    out
+}
+
+/// Computes `(panel_tangent, panel_out)` for front/rear/lateral garment chains:
+/// - Front panels (`apron_sign > 0`) tilt smoothly from `+hips_fwd` toward the upward anterior
+///   thigh-lap normal `unit(hips_up + 0.35 * hips_fwd)` under seated / deep-crouched flexion (`lap_t`).
+/// - Rear panels (`apron_sign < 0`) tilt smoothly rearward-upward under rear leg extension.
+/// - Lateral skirt chains (`lat_sign != 0`) project laterally-upward under hip abduction.
+fn resolve_panel_projection_frame(
+    apron_sign: f32,
+    lat_sign: f32,
+    hips_right: V3,
+    hips_up: V3,
+    hips_fwd: V3,
+    lap_t: f32,
+    hip_kin: &HipKinematics,
+) -> Option<(V3, V3)> {
+    if apron_sign > 0.0 {
+        let lap_nrm = unit_or_v3(math3::add(hips_up, math3::scale(hips_fwd, 0.35)), hips_up);
+        let out = unit_or_v3(math3::lerp(hips_fwd, lap_nrm, lap_t), hips_fwd);
+        Some((hips_right, out))
+    } else if apron_sign < 0.0 {
+        let rear_up = smoothstep_f32(0.38, 0.78, hip_kin.rear_ext) * 0.45;
+        let back = math3::scale(hips_fwd, -1.0);
+        let out = unit_or_v3(math3::add(back, math3::scale(hips_up, rear_up)), back);
+        Some((hips_right, out))
+    } else if lat_sign != 0.0 {
+        let lat = math3::scale(hips_right, lat_sign);
+        let abd_up = smoothstep_f32(0.32, 0.75, hip_kin.lat_abd) * 0.50;
+        let out = unit_or_v3(math3::add(lat, math3::scale(hips_up, abd_up)), lat);
+        Some((hips_fwd, out))
+    } else {
+        None
+    }
+}
+
+/// Enforces exact inextensible link length `||p - prev|| == seg_len` while re-projecting capsules
+/// tangentially on the sphere `S(prev, seg_len)` so cloth drapes cleanly ON TOP of horizontal
+/// seated thighs and abducted limbs with zero post-clamp capsule re-entry.
+fn clamp_and_reproject_sphere(
+    prev: V3,
+    raw_p: V3,
+    seg_len: f32,
+    colliders: &[(V3, V3, f32, u8)],
+    margin_w: f32,
+    panel_spec: Option<(V3, V3, f32, f32, bool)>,
+    mount_cloak: Option<&SeatedMount>,
+) -> V3 {
+    let snap_sphere = |q: V3, hint: V3| -> V3 {
+        let d = math3::sub(q, prev);
+        let l = math3::length(d);
+        if l > 1e-6 {
+            math3::add(prev, math3::scale(d, seg_len / l))
+        } else {
+            math3::add(prev, math3::scale(unit_or_v3(hint, [0.0, -1.0, 0.0]), seg_len))
+        }
+    };
+    let fallback_hint = panel_spec.map_or([0.0, -1.0, 0.0], |(_, po, _, _, _)| po);
+    let mut p = snap_sphere(raw_p, fallback_hint);
+    let slide_on_sphere = |cur: V3, target: V3| -> V3 {
+        let delta = math3::sub(target, cur);
+        let r_dir = unit_or_v3(math3::sub(cur, prev), fallback_hint);
+        let tang = math3::sub(delta, math3::scale(r_dir, math3::dot(delta, r_dir)));
+        if math3::length(tang) > 1e-6 {
+            snap_sphere(math3::add(cur, math3::scale(tang, 1.05)), fallback_hint)
+        } else {
+            let lift = panel_spec.map_or_else(|| math3::perpendicular(r_dir), |(_, po, _, _, _)| po);
+            snap_sphere(
+                math3::add(cur, math3::scale(unit_or_v3(lift, [0.0, 1.0, 0.0]), math3::length(delta).max(0.006))),
+                fallback_hint,
+            )
+        }
+    };
+    for iter in 0..10 {
+        let mut moved = false;
+        for &(ca, cb, cr, role) in colliders {
+            if iter < 6 {
+                if let Some((p_tan, p_out, shw, eb, _)) =
+                    panel_spec.filter(|&(_, _, _, _, ug)| role == 1 || (ug && role == 2))
+                {
+                    let pushed = project_apron_ribbon_outside_thigh(prev, p, ca, cb, cr, margin_w, p_tan, p_out, shw, eb);
+                    if math3::length(math3::sub(pushed, p)) > 1e-5 {
+                        p = slide_on_sphere(p, pushed);
+                        moved = true;
+                    }
+                }
+            }
+            if iter < 2 {
+                let mid = math3::scale(math3::add(prev, p), 0.5);
+                if capsule_signed_dist(mid, ca, cb, cr + margin_w * 0.45) < 0.0 {
+                    let pushed_m = project_outside_capsule(mid, ca, cb, cr, margin_w * 0.45);
+                    p = slide_on_sphere(p, math3::add(p, math3::sub(pushed_m, mid)));
+                    moved = true;
+                }
+            }
+            let check_m = if iter < 7 { margin_w } else { margin_w * 0.25 };
+            if capsule_signed_dist(p, ca, cb, cr + check_m) < 0.0 {
+                let pushed = project_outside_capsule(p, ca, cb, cr, margin_w);
+                let c_direct = snap_sphere(pushed, fallback_hint);
+                let c_slide = slide_on_sphere(p, pushed);
+                p = if panel_spec.is_none()
+                    && capsule_signed_dist(c_direct, ca, cb, cr) >= capsule_signed_dist(c_slide, ca, cb, cr)
+                {
+                    c_direct
+                } else {
+                    c_slide
+                };
+                moved = true;
+            }
+        }
+        if let Some(sm) = mount_cloak {
+            let pushed = project_over_mount_surface(p, sm, margin_w);
+            if math3::length(math3::sub(pushed, p)) > 1e-5 {
+                p = slide_on_sphere(p, pushed);
+                moved = true;
+            }
+        }
+        if !moved && iter >= 2 {
+            break;
+        }
+    }
+    p
+}
 /// Seated/mounted rider reference frame derived deterministically from posed `hips` + `thigh_l/r`.
 #[derive(Clone, Copy, Debug)]
 struct SeatedMount {
@@ -1747,5 +1902,88 @@ mod tests {
         // Distal apron tip must ride forward (+Z > 0.24 m) over the raised quadriceps without slipping medially!
         assert!(pts[4][2] > 0.24, "front apron tip did not lift forward over flexed thigh: {:?}", pts[4]);
         assert!(pts[4][0] < -0.05, "front apron slipped medially into inter-thigh gap: {:?}", pts[4]);
+    }
+
+    #[test]
+    fn seated_and_abducted_poses_drape_aprons_and_skirts_above_thighs_with_zero_penetration() {
+        let mut bones = vec![
+            Bone { name: "hips".into(), parent: None, head: [0.0, 0.95, 0.0], tail: [0.0, 1.08, 0.0] },
+            Bone { name: "thigh_l".into(), parent: Some(0), head: [0.095, 0.88, 0.0], tail: [0.095, 0.46, 0.0] },
+            Bone { name: "thigh_r".into(), parent: Some(0), head: [-0.095, 0.88, 0.0], tail: [-0.095, 0.46, 0.0] },
+            Bone { name: "shin_l".into(), parent: Some(1), head: [0.095, 0.46, 0.0], tail: [0.095, 0.06, 0.0] },
+            Bone { name: "shin_r".into(), parent: Some(2), head: [-0.095, 0.46, 0.0], tail: [-0.095, 0.06, 0.0] },
+        ];
+        for (prefix, x0, z0) in [
+            ("skirt_front", 0.0f32, 0.135f32),
+            ("skirt_back", 0.0, -0.135),
+            ("skirt_lat_l", 0.165, 0.0),
+            ("skirt_lat_r", -0.165, 0.0),
+        ] {
+            let mut parent = 0usize;
+            for s in 0..4 {
+                let y0 = 0.92 - s as f32 * 0.085;
+                let idx = bones.len();
+                bones.push(Bone {
+                    name: format!("{prefix}_{s}"),
+                    parent: Some(parent),
+                    head: [x0, y0, z0],
+                    tail: [x0, y0 - 0.085, z0],
+                });
+                parent = idx;
+            }
+        }
+        let skel = Skeleton::from_rig(&Rig { bones }).expect("skirt rig");
+        let cfgs: Vec<SecondaryChainConfig> = ["skirt_front", "skirt_back", "skirt_lat_l", "skirt_lat_r"]
+            .iter()
+            .map(|p| {
+                let bs: Vec<usize> = (0..4).map(|s| skel.find(&format!("{p}_{s}")).unwrap()).collect();
+                SecondaryChainConfig::heavy_wool(bs).with_strip_half_width(0.068)
+            })
+            .collect();
+        let cols = CapsuleCollider::human_default(&skel);
+        let mut solver = SecondaryChainSolver::new(&skel, cfgs, cols).expect("skirt solver");
+        let (th_l, th_r, sh_l, sh_r) = (
+            skel.find("thigh_l").unwrap(),
+            skel.find("thigh_r").unwrap(),
+            skel.find("shin_l").unwrap(),
+            skel.find("shin_r").unwrap(),
+        );
+
+        // 1. Seated 90-degree pose: both thighs horizontal (+Z), knees bent 90 deg downward.
+        let mut seated = skel.rest_pose();
+        seated.local[th_l].r = qaxis([1.0, 0.0, 0.0], -88.0);
+        seated.local[th_r].r = qaxis([1.0, 0.0, 0.0], -88.0);
+        seated.local[sh_l].r = qaxis([1.0, 0.0, 0.0], 88.0);
+        seated.local[sh_r].r = qaxis([1.0, 0.0, 0.0], 88.0);
+        solver.pre_roll(&skel, &mut seated, Affine::IDENTITY, &WindField::calm(), 30, 1.0 / 60.0);
+        assert!(
+            solver.max_penetration_m() <= 1e-4,
+            "seated skirt penetrated horizontal thigh capsules: {:.6} m",
+            solver.max_penetration_m()
+        );
+        let front_pts = solver.particles_world(0).unwrap();
+        // Front skirt particles 1..=3 must drape ON TOP of the horizontal thighs (y >= 0.88 m),
+        // never punching downward through the lap!
+        for (pi, &p) in front_pts.iter().enumerate().take(4).skip(1) {
+            assert!(
+                p[1] >= 0.88,
+                "seated front skirt particle {pi} punched below horizontal thigh axis (y={:.4}): {front_pts:?}",
+                p[1]
+            );
+        }
+
+        // 2. Wide lateral horse-stance abduction: left thigh +45 deg (+X), right thigh -45 deg (-X).
+        let mut abducted = skel.rest_pose();
+        abducted.local[th_l].r = qaxis([0.0, 0.0, 1.0], 45.0);
+        abducted.local[th_r].r = qaxis([0.0, 0.0, 1.0], -45.0);
+        solver.pre_roll(&skel, &mut abducted, Affine::IDENTITY, &WindField::calm(), 30, 1.0 / 60.0);
+        assert!(
+            solver.max_penetration_m() <= 1e-4,
+            "abducted skirt penetrated lateral thigh capsules: {:.6} m",
+            solver.max_penetration_m()
+        );
+        let lat_l_tip = solver.particles_world(2).unwrap()[4];
+        let lat_r_tip = solver.particles_world(3).unwrap()[4];
+        assert!(lat_l_tip[0] > 0.24 && lat_r_tip[0] < -0.24, "lateral skirt tips must ride outward over abducted thighs: L={lat_l_tip:?} R={lat_r_tip:?}");
     }
 }

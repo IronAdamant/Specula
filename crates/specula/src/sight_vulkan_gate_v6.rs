@@ -41,10 +41,12 @@ pub(crate) fn run_v6_auto_audit(
     })
 }
 
-/// Additive S6-1 enrichment attached to `chin_beard` metrics without weakening existing gates.
+/// S6-1 enrichment attached to `chin_beard`, propagating `translucent_fringe` & `aperture_tears` failures into `res.failures`/`res.passed`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn enrich_chin_beard(
     snap: &StreamSnapshot, req: &AutoAuditRequest, beard_ids: &[u32], skin_ids: &[u32],
     oral_ids: &[u32], inv_cols: &[[f32; 4]; 4], metrics: &mut Json,
+    failures: &mut Vec<String>, pins: &mut Vec<CandidatePin>,
 ) {
     if let (Some(alb), Some(no_a)) = (aov_slice(snap, "albedo"), aov_slice(snap, "albedo_no_alpha")) {
         let cfg = TranslucentFringeConfig { target_draw_ids: beard_ids.to_vec(), host_draw_ids: skin_ids.to_vec(), roi: req.roi, ..Default::default() };
@@ -52,6 +54,11 @@ pub(crate) fn enrich_chin_beard(
         metrics.set("edge_speckle_px", Json::from(rep.edge_speckle_px));
         metrics.set("edge_speckle_ratio", Json::from(r4(rep.edge_speckle_ratio)));
         metrics.set("max_speckle_component_px", Json::from(rep.max_speckle_component_px));
+        metrics.set("translucent_fringe", rep.to_json());
+        if !rep.passed {
+            failures.extend(rep.failures.iter().map(|f| format!("translucent_fringe: {f}")));
+            pins.extend(fringe_pins(snap, &rep.hotspots));
+        }
     }
     if !oral_ids.is_empty() {
         if let (Some(col), Some(roi)) = (aov_slice(snap, "albedo").or_else(|| (!snap.pbr_rgba.is_empty()).then_some(snap.pbr_rgba.as_slice())), perioral_roi(snap, oral_ids, req.roi)) {
@@ -60,15 +67,21 @@ pub(crate) fn enrich_chin_beard(
             metrics.set("aperture_intrusion_px", Json::from(rep.aperture_intrusion_px));
             metrics.set("tear_slit_px", Json::from(rep.tear_slit_px));
             metrics.set("tear_count", Json::from(rep.tear_count));
+            metrics.set("aperture_tears", rep.to_json());
+            if !rep.passed {
+                failures.extend(rep.failures.iter().map(|f| format!("aperture_tears: {f}")));
+                pins.extend(fringe_pins(snap, &rep.hotspots));
+            }
         }
     }
 }
 
-/// Additive S6-1/S6-2 enrichment attached to `viseme_oo` metrics without breaking legacy tests.
+/// S6-1/S6-2 enrichment attached to `viseme_oo`, propagating `lip_ring_buckling` & `perioral_tears` failures into `res.failures`/`res.passed`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn enrich_viseme_oo(
     snap: &StreamSnapshot, req: &AutoAuditRequest, gn: &[u8], skin_ids: &[u32],
     oral_ids: &[u32], beard_ids: &[u32], inv_cols: &[[f32; 4]; 4], metrics: &mut Json,
+    failures: &mut Vec<String>, pins: &mut Vec<CandidatePin>,
 ) {
     if oral_ids.is_empty() { return; }
     let (camera_right, camera_up) = camera_right_up(&snap.camera);
@@ -76,11 +89,20 @@ pub(crate) fn enrich_viseme_oo(
         cavity_draw_ids: oral_ids.to_vec(), mask_draw_ids: beard_ids.to_vec(), mask_erode_px: 4,
         allowed_draw_ids: (!skin_ids.is_empty()).then(|| skin_ids.to_vec()), camera_right, camera_up, ..Default::default()
     };
-    metrics.set("lip_ring_buckling", audit_annular_normal_buckling(snap.width, snap.height, gn, &snap.depth, &snap.draw_ids, &bcfg).to_json());
+    let brep = audit_annular_normal_buckling(snap.width, snap.height, gn, &snap.depth, &snap.draw_ids, &bcfg);
+    if !brep.passed {
+        failures.extend(brep.failures.iter().map(|f| format!("lip_ring_buckling: {f}")));
+    }
+    metrics.set("lip_ring_buckling", brep.to_json());
     if !beard_ids.is_empty() {
         if let (Some(col), Some(roi)) = (aov_slice(snap, "albedo").or_else(|| (!snap.pbr_rgba.is_empty()).then_some(snap.pbr_rgba.as_slice())), perioral_roi(snap, oral_ids, req.roi)) {
             let acfg = ApertureFringeConfig { target_draw_ids: beard_ids.to_vec(), cavity_draw_ids: oral_ids.to_vec(), roi: Some(roi), ..Default::default() };
-            metrics.set("perioral_tears", audit_aperture_fringe_tears(snap.width, snap.height, col, &snap.draw_ids, &snap.depth, inv_cols, &acfg).to_json());
+            let arep = audit_aperture_fringe_tears(snap.width, snap.height, col, &snap.draw_ids, &snap.depth, inv_cols, &acfg);
+            if !arep.passed {
+                failures.extend(arep.failures.iter().map(|f| format!("perioral_tears: {f}")));
+                pins.extend(fringe_pins(snap, &arep.hotspots));
+            }
+            metrics.set("perioral_tears", arep.to_json());
         }
     }
 }
@@ -184,7 +206,11 @@ fn run_loop_buckling(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_vp: &Mat
 fn run_silhouette_smoothness(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_vp: &Mat4) -> AutoAuditResult {
     if snap.draw_ids.is_empty() { return missing(&req.preset, "draw_ids"); }
     if snap.depth.is_empty() { return missing(&req.preset, "depth"); }
-    let target_ids = all_foreground_ids(snap, req.roi);
+    let fg_ids = all_foreground_ids(snap, req.roi);
+    let opaque_fg: Vec<u32> = fg_ids.iter().copied().filter(|&did| {
+        snap.draw_provenances.get((did.saturating_sub(1)) as usize).is_none_or(|p| !is_translucent_prov(p))
+    }).collect();
+    let target_ids = if opaque_fg.is_empty() { fg_ids } else { opaque_fg };
     let roi = req.roi.unwrap_or_else(|| {
         ids_bbox(snap.width, snap.height, &snap.draw_ids, &target_ids, None).map(|[x, y, bw, bh]| {
             let (x0, y0) = (x.saturating_sub(6), y.saturating_sub(6));
@@ -218,7 +244,30 @@ fn run_stripe_audit(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_vp: &Mat4
         .map(|p| (p.draw_index + 1) as u32)
         .collect();
     let allowed = (!snap.draw_provenances.is_empty()).then_some(opaque_ids);
-    let geo_rep = audit_surface_continuity(w, h, gn, &snap.depth, Some(&snap.draw_ids), inv_cols, &SurfaceContinuityConfig { roi: req.roi, forbidden_angle_band_deg: band, allowed_draw_ids: allowed.clone(), ..Default::default() });
+    let geo_ids: Vec<u32> = if let Some(ref ids) = allowed {
+        let (wu, hu) = (w as usize, h as usize);
+        let mut excl = vec![false; n_px];
+        for py in 0..hu {
+            for px in 0..wu {
+                let d = snap.draw_ids[py * wu + px];
+                if d != 0 && !ids.contains(&d) {
+                    for ny in py.saturating_sub(6)..=(py + 6).min(hu.saturating_sub(1)) {
+                        for nx in px.saturating_sub(6)..=(px + 6).min(wu.saturating_sub(1)) {
+                            excl[ny * wu + nx] = true;
+                        }
+                    }
+                }
+            }
+        }
+        snap.draw_ids.iter().enumerate().map(|(i, &d)| {
+            if excl[i] || req.exempt_mask.as_ref().is_some_and(|m| m.get(i).copied().unwrap_or(false)) { 0 } else { d }
+        }).collect()
+    } else {
+        snap.draw_ids.iter().enumerate().map(|(i, &d)| {
+            if req.exempt_mask.as_ref().is_some_and(|m| m.get(i).copied().unwrap_or(false)) { 0 } else { d }
+        }).collect()
+    };
+    let geo_rep = audit_surface_continuity(w, h, gn, &snap.depth, Some(&geo_ids), inv_cols, &SurfaceContinuityConfig { roi: req.roi, forbidden_angle_band_deg: band, allowed_draw_ids: allowed.clone(), ..Default::default() });
     let ao_field: Vec<f32> = (0..n_px).map(|i| f32::from(orm.get(i * 4).copied().unwrap_or(255)) / 255.0).collect();
     let ao_scan = scan_scalar_stripes(w, h, &ao_field, gn, &snap.depth, &snap.draw_ids, allowed.as_deref(), inv_vp, req.roi, band, 0.005, 0.04);
     let nrm_scan = (sn.len() >= n_px.saturating_mul(4)).then(|| {
@@ -452,7 +501,7 @@ mod tests {
         let mut orm = [220u8, 140, 0, 255].repeat(n);
         snap.aovs.insert("geo_normals".into(), Arc::new(flat_n.clone()));
         snap.aovs.insert("orm".into(), Arc::new(orm.clone()));
-        let req = AutoAuditRequest { preset: "stripe_audit".into(), roi: Some([8, 8, 48, 48]), forbidden_angle_band_deg: Some([90.0, 18.0]), auto_pin: true };
+        let req = AutoAuditRequest { preset: "stripe_audit".into(), roi: Some([8, 8, 48, 48]), forbidden_angle_band_deg: Some([90.0, 18.0]), auto_pin: true, ..Default::default() };
         assert_eq!(run_stream_auto_audit(&snap, &req).missing_channel.as_deref(), Some("normals"), "stripe_audit must require normals AOV");
         snap.aovs.insert("normals".into(), Arc::new(flat_n.clone()));
         assert!(run_stream_auto_audit(&snap, &req).passed);
@@ -485,7 +534,7 @@ mod tests {
         snap.aovs.insert("geo_normals".into(), Arc::new(flat_n));
         snap.aovs.insert("normals".into(), Arc::new(nrm));
         snap.aovs.insert("orm".into(), Arc::new(orm.clone()));
-        let req = AutoAuditRequest { preset: "stripe_audit".into(), roi: Some([8, 8, 48, 48]), forbidden_angle_band_deg: Some([90.0, 20.0]), auto_pin: true };
+        let req = AutoAuditRequest { preset: "stripe_audit".into(), roi: Some([8, 8, 48, 48]), forbidden_angle_band_deg: Some([90.0, 20.0]), auto_pin: true, ..Default::default() };
         let clean = run_stream_auto_audit(&snap, &req);
         assert!(clean.passed && clean.metrics.get("baked_ao_max_contrast").and_then(Json::as_f64).unwrap_or(1.0) < 0.05, "brow cards must not false-positive: {:?}", clean.failures);
         for y in 16..54 { for x in 12..26 { let d = (x as f32 - 19.0) / 2.0; orm[((y * w + x) * 4) as usize] = (220.0 - 30.0 * (-0.5 * d * d).exp()).round() as u8; } }
@@ -498,14 +547,14 @@ mod tests {
     fn v6_presets_report_missing_channel_and_fail_closed_on_empty_scene() {
         let ((w, h), n) = ((32u32, 32u32), 32 * 32);
         let mut snap = snap_base(w, h, vec![0; n], vec![mk_prov(0, "foliage_cards", "alpha_leaf")]);
-        assert_eq!(run_stream_auto_audit(&snap, &AutoAuditRequest { preset: "translucent_fringe".into(), roi: None, forbidden_angle_band_deg: None, auto_pin: false }).missing_channel.as_deref(), Some("albedo"));
+        assert_eq!(run_stream_auto_audit(&snap, &AutoAuditRequest { preset: "translucent_fringe".into(), ..Default::default() }).missing_channel.as_deref(), Some("albedo"));
         snap.aovs.insert("albedo".into(), Arc::new([120, 140, 100, 255].repeat(n)));
         snap.aovs.insert("albedo_no_alpha".into(), Arc::new([120, 140, 100, 255].repeat(n)));
         snap.aovs.insert("geo_normals".into(), Arc::new([128, 128, 255, 255].repeat(n)));
         snap.aovs.insert("normals".into(), Arc::new([128, 128, 255, 255].repeat(n)));
         snap.aovs.insert("orm".into(), Arc::new([220, 140, 0, 255].repeat(n)));
         for p in ["translucent_fringe", "loop_buckling", "silhouette_smoothness", "stripe_audit"] {
-            let r = run_stream_auto_audit(&snap, &AutoAuditRequest { preset: p.into(), roi: None, forbidden_angle_band_deg: None, auto_pin: true });
+            let r = run_stream_auto_audit(&snap, &AutoAuditRequest { preset: p.into(), auto_pin: true, ..Default::default() });
             assert!(!r.passed && r.failures.iter().any(|f| f.contains("insufficient_subject_coverage")), "{p}: {:?}", r.failures);
         }
     }

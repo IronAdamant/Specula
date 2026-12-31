@@ -14,10 +14,11 @@ use specula_sight::passes::lit_shelf::{audit_lit_shadow_shelf, LitShelfConfig};
 use specula_sight::passes::loop_buckling::{audit_annular_normal_buckling, AnnularBucklingConfig};
 use specula_sight::passes::mouth_optical_v7::{
     audit_aperture_circularity, audit_commissure_white_spikes, audit_corneal_catchlight,
-    audit_gingival_chromaticity, audit_hairline_alpha_veil, is_mouth_tongue_name,
+    audit_gingival_chromaticity, audit_hairline_alpha_veil,
     ApertureCircularityConfig, CommissureSpikeConfig, CornealCatchlightConfig,
     GingivaChromaticityConfig, HairlineAlphaVeilConfig,
 };
+use specula_sight::passes::semantic_optical::{classify_part, is_pass2_translucent_fringe_part};
 use specula_sight::passes::surface_continuity::{audit_surface_continuity, SurfaceContinuityConfig};
 use specula_sight::passes::zebra_isophote::{audit_zebra_isophote, ZebraIsophoteConfig};
 use specula_sight::Projection as SightProjection;
@@ -68,6 +69,7 @@ fn run_zebra_curvature(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_cols: 
         hair_beard_draw_ids: hair_beard_ids,
         lash_draw_ids: lash_ids,
         lash_erode_px: lash_erode,
+        exempt_mask: req.exempt_mask.clone(),
         ..Default::default()
     };
     let rep = audit_zebra_isophote(snap.width, snap.height, gn, &snap.depth, Some(&snap.draw_ids), inv_cols, &cfg);
@@ -108,16 +110,24 @@ fn run_lit_shelf(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_cols: &[[f32
     let (cam_r, cam_u, cam_b) = camera_basis(&snap.camera);
     let skin_ids = collect_ids(&snap.draw_provenances, is_skin);
     let allowed = (!skin_ids.is_empty()).then_some(skin_ids);
-    let probes = [
-        [0.17f32, 0.98, 0.10],
-        [-0.64, 0.56, 0.52],
-        [cam_b[0] * 0.6 + cam_u[0] * 0.8, cam_b[1] * 0.6 + cam_u[1] * 0.8, cam_b[2] * 0.6 + cam_u[2] * 0.8],
-    ];
+    let live_sun = snap.numbers.get("sun_direction").and_then(Json::as_array).and_then(|a| {
+        if a.len() != 3 { return None; }
+        let s = [a[0].as_f64()? as f32, a[1].as_f64()? as f32, a[2].as_f64()? as f32];
+        (s[0] * s[0] + s[1] * s[1] + s[2] * s[2] > 1e-6).then_some(s)
+    });
+    let probes: Vec<[f32; 3]> = match live_sun {
+        Some(s) => vec![s],
+        None => vec![
+            [0.17f32, 0.98, 0.10],
+            [-0.64, 0.56, 0.52],
+            [cam_b[0] * 0.6 + cam_u[0] * 0.8, cam_b[1] * 0.6 + cam_u[1] * 0.8, cam_b[2] * 0.6 + cam_u[2] * 0.8],
+        ],
+    };
     let mut best = None::<specula_sight::LitShelfReport>;
     for sun_dir in probes {
         let cfg = LitShelfConfig {
             sun_dir, camera_right: cam_r, camera_up: cam_u, camera_back: Some(cam_b),
-            roi: req.roi, allowed_draw_ids: allowed.clone(), ..Default::default()
+            roi: req.roi, allowed_draw_ids: allowed.clone(), exempt_mask: req.exempt_mask.clone(), ..Default::default()
         };
         let rep = audit_lit_shadow_shelf(snap.width, snap.height, &snap.pbr_rgba, gn, &snap.depth, &snap.draw_ids, inv_cols, &cfg);
         if best.as_ref().is_none_or(|b| (!rep.passed && b.passed) || (rep.passed == b.passed && rep.max_geo_shelf_contrast > b.max_geo_shelf_contrast)) {
@@ -261,7 +271,13 @@ fn run_corneal_catchlight(snap: &StreamSnapshot, req: &AutoAuditRequest, inv_vp:
     if snap.draw_ids.is_empty() { return missing(&req.preset, "draw_ids"); }
     if snap.depth.is_empty() { return missing(&req.preset, "depth"); }
     let spec = aov_slice(snap, "specular");
-    let cfg = CornealCatchlightConfig { eye_ids: collect_ids(&snap.draw_provenances, is_eye), roi: req.roi, ..Default::default() };
+    let eye_ids = collect_ids(&snap.draw_provenances, is_eye);
+    let mut cfg = if req.require_coherent_cluster {
+        CornealCatchlightConfig::sight_next(eye_ids)
+    } else {
+        CornealCatchlightConfig { eye_ids, ..Default::default() }
+    };
+    cfg.roi = req.roi;
     let rep = audit_corneal_catchlight(snap.width, snap.height, &snap.pbr_rgba, alb, spec, &snap.draw_ids, &snap.depth, &cfg);
     let pins = if !rep.passed && rep.pupil_px > 0 {
         let (px, py) = ((rep.pupil_center[0] as u32).min(snap.width.saturating_sub(1)), (rep.pupil_center[1] as u32).min(snap.height.saturating_sub(1)));
@@ -327,23 +343,19 @@ fn all_foreground_ids(snap: &StreamSnapshot, roi: Option<[u32; 4]>) -> Vec<u32> 
     ids.into_iter().collect()
 }
 
-fn has_any(p: &DrawProvenance, keys: &[&str]) -> bool {
-    let (pn, mn) = (p.part_name.to_ascii_lowercase(), p.material_name.to_ascii_lowercase());
-    keys.iter().any(|k| pn.contains(k) || mn.contains(k))
+fn is_skin(p: &DrawProvenance) -> bool { classify_part(&p.part_name, &p.material_name).is_skin() }
+fn is_lash(p: &DrawProvenance) -> bool { classify_part(&p.part_name, &p.material_name).is_lash() }
+fn is_hair_beard(p: &DrawProvenance) -> bool {
+    let c = classify_part(&p.part_name, &p.material_name);
+    !c.is_lash() && !c.is_skin() && (c.is_scalp_hair() || c.is_beard() || c.is_brow() || is_pass2_translucent_fringe_part(&p.part_name, &p.material_name))
 }
-fn is_skin(p: &DrawProvenance) -> bool { has_any(p, &["skin"]) && !has_any(p, &["teeth", "oral", "tongue", "hair", "beard", "pilus", "brow", "lash", "eye"]) }
-fn is_lash(p: &DrawProvenance) -> bool { has_any(p, &["lash"]) }
-fn is_hair_beard(p: &DrawProvenance) -> bool { !is_lash(p) && !is_skin(p) && has_any(p, &["hair", "beard", "mustache", "brow", "pilus", "crinis", "crown", "foliage", "cards"]) }
-fn is_scalp_hair(p: &DrawProvenance) -> bool { has_any(p, &["hair", "pilus", "scalp", "crinis", "crown"]) && !has_any(p, &["beard", "mustache", "brow", "lash"]) }
-fn is_beard(p: &DrawProvenance) -> bool { has_any(p, &["beard"]) || (has_any(p, &["__pilus_"]) && !has_any(p, &["scalp", "brow", "lash", "crown"])) }
-fn is_teeth(p: &DrawProvenance) -> bool {
-    let (part, mat) = (p.part_name.split(':').next().unwrap_or("").to_ascii_lowercase(), p.material_name.split('+').next().unwrap_or("").to_ascii_lowercase());
-    mat == "__specula_teeth" || part == "__specula_teeth" || ((mat.contains("teeth") || part.contains("teeth")) && !mat.contains("oral") && !mat.contains("tongue") && !part.contains("oral") && !part.contains("tongue"))
-}
-fn is_mouth_tongue(p: &DrawProvenance) -> bool { is_mouth_tongue_name(&p.part_name, &p.material_name) }
-fn is_oral_cavity_only(p: &DrawProvenance) -> bool { !is_teeth(p) && !is_mouth_tongue(p) && has_any(p, &["__specula_oral", "oral", "cavity", "aperture"]) }
-fn is_oral_all(p: &DrawProvenance) -> bool { is_oral_cavity_only(p) || is_mouth_tongue(p) || is_teeth(p) }
-fn is_eye(p: &DrawProvenance) -> bool { has_any(p, &["__specula_eyes", "eye", "iris", "cornea", "sclera", "pupil"]) && !has_any(p, &["eyelid", "brow", "lash", "skin"]) }
+fn is_scalp_hair(p: &DrawProvenance) -> bool { classify_part(&p.part_name, &p.material_name).is_scalp_hair() }
+fn is_beard(p: &DrawProvenance) -> bool { classify_part(&p.part_name, &p.material_name).is_beard() }
+fn is_teeth(p: &DrawProvenance) -> bool { classify_part(&p.part_name, &p.material_name).is_teeth() }
+fn is_mouth_tongue(p: &DrawProvenance) -> bool { classify_part(&p.part_name, &p.material_name).is_mouth_tongue() }
+fn is_oral_cavity_only(p: &DrawProvenance) -> bool { classify_part(&p.part_name, &p.material_name).is_oral_cavity() }
+fn is_oral_all(p: &DrawProvenance) -> bool { classify_part(&p.part_name, &p.material_name).is_oral_any() }
+fn is_eye(p: &DrawProvenance) -> bool { classify_part(&p.part_name, &p.material_name).is_eye_or_cornea() }
 
 #[cfg(test)]
 mod tests {
@@ -364,7 +376,7 @@ mod tests {
     fn v7_presets_report_missing_channels_and_fail_closed_on_empty_frames() {
         let ((w, h), n) = ((32u32, 32u32), 32 * 32);
         let mut snap = base_snap(w, h, vec![0; n], vec![mk_prov(0, "body", "skin_warrior")]);
-        let req = |p: &str| AutoAuditRequest { preset: p.into(), roi: None, forbidden_angle_band_deg: None, auto_pin: true };
+        let req = |p: &str| AutoAuditRequest { preset: p.into(), auto_pin: true, ..Default::default() };
         assert_eq!(run_stream_auto_audit(&snap, &req("zebra_curvature")).missing_channel.as_deref(), Some("geo_normals"));
         assert_eq!(run_stream_auto_audit(&snap, &req("lit_shelf")).missing_channel.as_deref(), Some("geo_normals"));
         assert_eq!(run_stream_auto_audit(&snap, &req("viseme_oo_v7")).missing_channel.as_deref(), Some("geo_normals"));

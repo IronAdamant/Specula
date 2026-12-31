@@ -2,6 +2,7 @@
 //! `xray_clearance`, `symmetry_diff`, `topo_texel`, `socket_sweep`, `distance_strip`, and the
 //! FEM-style unified 4-panel `diagnostic_board` with exact millimeter calipers & plane slices).
 
+pub mod anatomy_gates;
 pub mod aov_audit;
 pub mod boundary_contrast;
 pub mod camera_framing;
@@ -28,6 +29,7 @@ pub mod distance_strip;
 pub mod elastic_audit;
 pub mod envelope_audit;
 pub mod feature_audit;
+pub mod foot_proportions;
 pub mod frequency_audit;
 pub mod hand_audit;
 pub mod hand_proportions;
@@ -48,6 +50,7 @@ pub(crate) mod quad_topology;
 pub mod reference_sight;
 pub mod region_id;
 pub mod regression_diff;
+pub mod relief_floor;
 pub mod retopo_diff;
 pub mod seam_audit;
 pub mod seam_cone;
@@ -63,6 +66,7 @@ pub mod spec_check_arc;
 mod spec_check_arc_tests;
 #[cfg(test)]
 mod spec_check_tests;
+pub mod specular_craft;
 pub mod surface_continuity;
 pub mod symmetry_diff;
 pub mod taper_profile;

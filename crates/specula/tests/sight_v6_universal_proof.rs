@@ -77,7 +77,7 @@ fn spawn_server(tag: &str, recipes: &[(&str, &str)]) -> Server {
     let at = |n: &str| root.join(n).display().to_string();
     let mut child = Command::new(env!("CARGO_BIN_EXE_specula"))
         .args([
-            "--headless", "--port", "0", "--tools-default", "core", "--reviewer", "sk1",
+            "--headless", "--port", "0", "--tools-default", "core", "--response-format", "detailed", "--reviewer", "sk1",
             "--settings", &at("settings"), "--captures", &at("captures"), "--worlds", &at("worlds"),
             "--cache", &at("cache"), "--trace", &at("trace"), "--project",
         ])

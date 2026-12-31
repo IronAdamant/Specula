@@ -11,28 +11,204 @@ use specula_asset_ir::AssetIR;
 use specula_core::dmath;
 use specula_model::math3;
 
-const WELD_SCALE: f64 = 100_000.0;
+pub(crate) const DEFAULT_WELD_EPS_M: f64 = 1e-5;
 
-/// Quantize-welds finite 3D positions at 0.01 mm precision (deterministic across vertex/UV splits).
+const FWD_NBRS: [[i64; 3]; 13] = [
+    [1, 0, 0], [0, 1, 0], [0, 0, 1],
+    [1, 1, 0], [1, -1, 0], [1, 0, 1], [1, 0, -1], [0, 1, 1], [0, 1, -1],
+    [1, 1, 1], [1, 1, -1], [1, -1, 1], [1, -1, -1],
+];
+
+/// Centroid-shifted `f64` single-linkage distance clustering at `0.01 mm` (`1e-5 m`).
+///
+/// Checking all 27 neighboring cells (`cell_size = eps`) guarantees coincident or near-coincident
+/// UV-seam vertices NEVER split across quantized grid boundaries under arbitrary SE(3) rotation
+/// or translation. Strictly deterministic (`dmath::floor_f64`, `BTreeMap` only).
 pub(crate) fn weld_positions(pos: &[[f32; 3]]) -> (Vec<Option<usize>>, Vec<[f32; 3]>) {
-    let mut keyed: Vec<([i64; 3], [f32; 3], usize)> = pos
+    weld_positions_eps(pos, DEFAULT_WELD_EPS_M)
+}
+
+/// Centroid-shifted `f64` single-linkage clustering for all finite positions in `pos` within `eps_m`.
+pub(crate) fn weld_positions_eps(pos: &[[f32; 3]], eps_m: f64) -> (Vec<Option<usize>>, Vec<[f32; 3]>) {
+    let items: Vec<(usize, [f64; 3])> = pos
         .iter()
         .enumerate()
         .filter(|(_, p)| p.iter().all(|v| v.is_finite()))
-        .map(|(vi, &p)| ([0, 1, 2].map(|k| dmath::round_f64(f64::from(p[k]) * WELD_SCALE) as i64), p, vi))
+        .map(|(vi, &p)| (vi, [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]))
         .collect();
-    keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
-    let (mut v2w, mut wpos, mut i) = (vec![None; pos.len()], Vec::new(), 0usize);
-    while i < keyed.len() {
-        let mut j = i + 1;
-        while j < keyed.len() && keyed[j].0 == keyed[i].0 { j += 1; }
-        let (wid, inv) = (wpos.len(), 1.0 / (j - i) as f64);
-        let s = keyed[i..j].iter().fold([0.0f64; 3], |a, it| [a[0] + f64::from(it.1[0]), a[1] + f64::from(it.1[1]), a[2] + f64::from(it.1[2])]);
-        wpos.push([(s[0] * inv) as f32, (s[1] * inv) as f32, (s[2] * inv) as f32]);
-        for it in &keyed[i..j] { v2w[it.2] = Some(wid); }
-        i = j;
+    let (local_to_w, wpos) = cluster_points_f64(&items, eps_m);
+    let mut v2w = vec![None; pos.len()];
+    for (li, &(vi, _)) in items.iter().enumerate() {
+        v2w[vi] = Some(local_to_w[li]);
     }
     (v2w, wpos)
+}
+
+/// Centroid-shifted `f64` single-linkage clustering restricted to a subset of vertex indices.
+pub(crate) fn weld_subset_eps(
+    pos: &[[f32; 3]],
+    verts: &BTreeSet<u32>,
+    eps_m: f64,
+) -> (BTreeMap<u32, Option<usize>>, Vec<[f32; 3]>) {
+    let items: Vec<(usize, [f64; 3])> = verts
+        .iter()
+        .filter_map(|&vi| {
+            let p = *pos.get(vi as usize)?;
+            p.iter().all(|c| c.is_finite()).then_some((vi as usize, [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]))
+        })
+        .collect();
+    let (local_to_w, wpos) = cluster_points_f64(&items, eps_m);
+    let mut v2w = BTreeMap::new();
+    for (li, &(vi, _)) in items.iter().enumerate() {
+        v2w.insert(vi as u32, Some(local_to_w[li]));
+    }
+    (v2w, wpos)
+}
+
+fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn uf_union(parent: &mut [usize], a: usize, b: usize) {
+    let (ra, rb) = (uf_find(parent, a), uf_find(parent, b));
+    if ra != rb {
+        if ra < rb { parent[rb] = ra; } else { parent[ra] = rb; }
+    }
+}
+
+fn cluster_points_f64(items: &[(usize, [f64; 3])], eps_m: f64) -> (Vec<usize>, Vec<[f32; 3]>) {
+    let m = items.len();
+    if m == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let eps = if eps_m.is_finite() && eps_m > 0.0 { eps_m } else { DEFAULT_WELD_EPS_M };
+    let eps2 = eps * eps;
+    let inv_h = 1.0 / eps;
+
+    let mut sum = [0.0f64; 3];
+    for &(_, p) in items {
+        for k in 0..3 { sum[k] += p[k]; }
+    }
+    let inv_m = 1.0 / m as f64;
+    let mu = [sum[0] * inv_m, sum[1] * inv_m, sum[2] * inv_m];
+    let mu = if mu.iter().all(|v| v.is_finite()) { mu } else { [0.0; 3] };
+
+    let mut parent: Vec<usize> = (0..m).collect();
+    let mut cell_bits: BTreeMap<[i64; 3], BTreeMap<[u64; 3], usize>> = BTreeMap::new();
+    let mut overflow_pts: Vec<usize> = Vec::new();
+    for (li, &(_, p)) in items.iter().enumerate() {
+        let mut cell = [0i64; 3];
+        let mut ok = true;
+        for k in 0..3 {
+            let scaled = (p[k] - mu[k]) * inv_h;
+            if !scaled.is_finite() || scaled.abs() > 4.0e15 {
+                ok = false;
+                break;
+            }
+            cell[k] = dmath::floor_f64(scaled) as i64;
+        }
+        if !ok {
+            overflow_pts.push(li);
+            continue;
+        }
+        let bits = [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
+        let entry = cell_bits.entry(cell).or_default();
+        if let Some(&first_li) = entry.get(&bits) {
+            uf_union(&mut parent, first_li, li);
+        } else {
+            entry.insert(bits, li);
+        }
+    }
+
+    let cell_uniq: BTreeMap<[i64; 3], Vec<usize>> = cell_bits
+        .into_iter()
+        .map(|(c, bm)| (c, bm.into_values().collect()))
+        .collect();
+
+    let close = |a: usize, b: usize| -> bool {
+        let (pa, pb) = (items[a].1, items[b].1);
+        let (dx, dy, dz) = (pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
+        let d2 = dx * dx + dy * dy + dz * dz;
+        d2.is_finite() && d2 <= eps2
+    };
+
+    for reps in cell_uniq.values() {
+        for i in 0..reps.len() {
+            for j in (i + 1)..reps.len() {
+                let (a, b) = (reps[i], reps[j]);
+                if uf_find(&mut parent, a) != uf_find(&mut parent, b) && close(a, b) {
+                    uf_union(&mut parent, a, b);
+                }
+            }
+        }
+    }
+    for (&cell, reps_a) in &cell_uniq {
+        for off in FWD_NBRS {
+            let (Some(nx), Some(ny), Some(nz)) = (
+                cell[0].checked_add(off[0]),
+                cell[1].checked_add(off[1]),
+                cell[2].checked_add(off[2]),
+            ) else { continue };
+            if let Some(reps_b) = cell_uniq.get(&[nx, ny, nz]) {
+                for &a in reps_a {
+                    for &b in reps_b {
+                        if uf_find(&mut parent, a) != uf_find(&mut parent, b) && close(a, b) {
+                            uf_union(&mut parent, a, b);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for i in 0..overflow_pts.len() {
+        for j in (i + 1)..overflow_pts.len() {
+            let (a, b) = (overflow_pts[i], overflow_pts[j]);
+            if uf_find(&mut parent, a) != uf_find(&mut parent, b) && close(a, b) {
+                uf_union(&mut parent, a, b);
+            }
+        }
+    }
+
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for li in 0..m {
+        let r = uf_find(&mut parent, li);
+        groups.entry(r).or_default().push(li);
+    }
+    // Canonical spatial ordering: sort members within each welded component by exact f64 coords
+    // before averaging, then sort components by their averaged f32 centroid so welded vertex IDs
+    // and positions are bit-identical under ANY input vertex permutation.
+    let cmp_f64_3 = |a: [f64; 3], b: [f64; 3]| {
+        a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])).then_with(|| a[2].total_cmp(&b[2]))
+    };
+    let cmp_f32_3 = |a: [f32; 3], b: [f32; 3]| {
+        a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])).then_with(|| a[2].total_cmp(&b[2]))
+    };
+    let mut canonical_groups: Vec<([f32; 3], Vec<usize>)> = Vec::with_capacity(groups.len());
+    for mut members in groups.into_values() {
+        members.sort_unstable_by(|&a, &b| cmp_f64_3(items[a].1, items[b].1));
+        let inv = 1.0 / members.len() as f64;
+        let mut s = [0.0f64; 3];
+        for &li in &members {
+            for k in 0..3 { s[k] += items[li].1[k]; }
+        }
+        let p = [(s[0] * inv) as f32, (s[1] * inv) as f32, (s[2] * inv) as f32];
+        canonical_groups.push((p, members));
+    }
+    canonical_groups.sort_by(|a, b| cmp_f32_3(a.0, b.0));
+    let mut local_to_w = vec![0usize; m];
+    let mut wpos = Vec::with_capacity(canonical_groups.len());
+    for (p, members) in canonical_groups {
+        let wid = wpos.len();
+        for li in members {
+            local_to_w[li] = wid;
+        }
+        wpos.push(p);
+    }
+    (local_to_w, wpos)
 }
 
 /// Maps every triangle index to its 1-based submesh id (`0` if outside all submeshes).

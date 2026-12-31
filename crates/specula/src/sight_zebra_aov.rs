@@ -9,14 +9,14 @@
 //! (`H-ZEBRA | V/45 ISOPHOTE | CURVATURE KINK HEATMAP`) and metrics onto
 //! [`Engine::offload_capture_made`]. Zero GPU stalls, zero `fs::*`, zero `unsafe`, zero prints.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use specula_core::math::Mat4;
-use specula_core::{base64, Json};
+use specula_core::math::{Mat4, Vec3, Vec4};
+use specula_core::Json;
 use specula_gpu::FormView;
-use specula_protocol::{Content, SessionInfo, ToolOutput};
+use specula_protocol::{SessionInfo, ToolOutput};
 use specula_sight::passes::zebra_isophote::{render_zebra_isophote_sheet, ZebraIsophoteConfig};
 use specula_sight::Projection as SightProjection;
 
@@ -25,7 +25,10 @@ use crate::capture::flight::{IdsDepthRendered, IdsDepthTile, StepFlight, StepTil
 use crate::capture::{gpu_failure, Answer, Rendered, Submitted, ViewOpts};
 use crate::jobs::Reply;
 use crate::sight::{Camera, Projection, NEAR, ORTHO_FAR};
+use crate::sight_compact::{shape_sight_output, ResolvedSightOutput};
+use crate::sight_lab_engine::PosedEntityPayload;
 use crate::sight_lab_tools::AovSpec;
+use crate::sight_measure::extract_posed_mesh;
 use crate::sight_overlay as ov;
 use crate::sight_probe::DrawProvenance;
 use crate::steps::{Ended, Step, StepJob, StepStart};
@@ -73,7 +76,7 @@ pub(crate) fn scrub_scoped_provenances(scopes: &[String], provs: Vec<DrawProvena
     scrubbed
 }
 
-fn classify_zebra_draw_ids(provs: &[DrawProvenance]) -> (Vec<u32>, Vec<u32>) {
+pub(crate) fn classify_zebra_draw_ids(provs: &[DrawProvenance]) -> (Vec<u32>, Vec<u32>) {
     let (mut hair_beard, mut lashes) = (Vec::new(), Vec::new());
     for p in provs {
         if p.entity_path.is_empty() { continue; }
@@ -93,26 +96,130 @@ fn to_sight_projection(camera: &Camera) -> SightProjection {
     }
 }
 
+fn norm_exempt_loop(s: &str) -> String {
+    let t = s.trim();
+    t.strip_prefix("loop::").or_else(|| t.strip_prefix("loop:")).unwrap_or(t).to_ascii_lowercase()
+}
+
+/// Extracts posed entity payloads on the engine thread ONLY for visible entities in `provs` whose
+/// mesh carries at least one triangle tagged with a loop in `exempt_loops`.
+pub(crate) fn collect_exempt_crease_payloads(
+    e: &Engine, provs: &[DrawProvenance], lod: Option<usize>, time_s: f64, exempt_loops: &[String],
+) -> Vec<(u64, PosedEntityPayload)> {
+    if exempt_loops.is_empty() { return Vec::new(); }
+    let ex: BTreeSet<String> = exempt_loops.iter().map(|s| norm_exempt_loop(s)).collect();
+    let eids: BTreeSet<u64> = provs.iter().filter(|p| p.entity_id != 0 && !p.entity_path.is_empty()).map(|p| p.entity_id).collect();
+    let lod_idx = lod.unwrap_or(0);
+    let mut out = Vec::new();
+    for eid in eids {
+        let Ok(payload) = e.extract_entity_payload(eid, lod_idx, time_s) else { continue };
+        let Some(mesh) = payload.built.model.lods.get(payload.lod).or_else(|| payload.built.model.lods.first()) else { continue };
+        if mesh.tri_loops.iter().flatten().any(|l| ex.contains(&norm_exempt_loop(l))) {
+            out.push((eid, payload));
+        }
+    }
+    out
+}
+
+/// Pure worker-side reversed-Z rasterizer for intentional anatomical crease triangles matching
+/// `exempt_loops`, depth-tested against GPU `depth` and dilated `dilate_px` inside the same `draw_id`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rasterize_exempt_crease_mask(
+    payloads: &[(u64, PosedEntityPayload)], provs: &[DrawProvenance], camera: &Camera,
+    w: u32, h: u32, depth: &[f32], draw_ids: &[u32], exempt_loops: &[String], dilate_px: i32,
+) -> Option<Vec<bool>> {
+    let n = (w as usize).saturating_mul(h as usize);
+    if payloads.is_empty() || exempt_loops.is_empty() || n == 0 || depth.len() < n || draw_ids.len() < n { return None; }
+    let ex: BTreeSet<String> = exempt_loops.iter().map(|s| norm_exempt_loop(s)).collect();
+    let max_did = provs.iter().map(|p| p.draw_index + 1).max().unwrap_or(0);
+    let mut did_entity = vec![0u64; max_did + 1];
+    for p in provs { if !p.entity_path.is_empty() { did_entity[p.draw_index + 1] = p.entity_id; } }
+    let (vp, wu, hu) = (camera.view_proj(w, h), w as usize, h as usize);
+    let (mut raw, mut any) = (vec![false; n], false);
+    for (eid, payload) in payloads {
+        let Some(mesh) = payload.built.model.lods.get(payload.lod).or_else(|| payload.built.model.lods.first()) else { continue };
+        let posed = extract_posed_mesh(&payload.built, payload.lod, payload.world_xform, payload.bones.as_deref(), payload.morph_weights.as_deref(), payload.path.clone());
+        let proj = |p: [f32; 3]| -> Option<[f32; 3]> {
+            let wp = payload.world_xform.transform_point(Vec3::new(p[0], p[1], p[2]));
+            let h4 = vp.mul_vec4(Vec4::new(wp.x, wp.y, wp.z, 1.0));
+            if !h4.w.is_finite() || h4.w <= 1e-4 { return None; }
+            let (x, y, z) = (h4.x / h4.w, h4.y / h4.w, h4.z / h4.w);
+            (z > 0.0 && z <= 1.0).then_some([(x * 0.5 + 0.5) * w as f32, (y * 0.5 + 0.5) * h as f32, z])
+        };
+        for (ti, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            if !mesh.tri_loops.get(ti).and_then(|o| o.as_deref()).is_some_and(|l| ex.contains(&norm_exempt_loop(l))) { continue; }
+            let (Some(&pa), Some(&pb), Some(&pc)) = (posed.positions.get(tri[0] as usize), posed.positions.get(tri[1] as usize), posed.positions.get(tri[2] as usize)) else { continue };
+            let (Some(a), Some(b), Some(c)) = (proj(pa), proj(pb), proj(pc)) else { continue };
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if area.abs() < 1e-5 { continue; }
+            let inv_a = 1.0 / area;
+            let (x0, x1) = (a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize, a[0].max(b[0]).max(c[0]).ceil().min(wu as f32 - 1.0) as usize);
+            let (y0, y1) = (a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize, a[1].max(b[1]).max(c[1]).ceil().min(hu as f32 - 1.0) as usize);
+            for py in y0..=y1 {
+                let fy = py as f32 + 0.5;
+                for px in x0..=x1 {
+                    let fx = px as f32 + 0.5;
+                    let w0 = ((b[0] - fx) * (c[1] - fy) - (b[1] - fy) * (c[0] - fx)) * inv_a;
+                    let w1 = ((c[0] - fx) * (a[1] - fy) - (c[1] - fy) * (a[0] - fx)) * inv_a;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 >= -1e-3 && w1 >= -1e-3 && w2 >= -1e-3 {
+                        let gi = py * wu + px;
+                        let (d, did) = (depth[gi], draw_ids[gi] as usize);
+                        if d > 1e-6 && did_entity.get(did).copied() == Some(*eid) {
+                            let z = w0 * a[2] + w1 * b[2] + w2 * c[2];
+                            if z >= d - (d * 0.04).max(1e-4) { raw[gi] = true; any = true; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !any { return None; }
+    if dilate_px <= 0 { return Some(raw); }
+    let mut out = raw.clone();
+    let r2 = dilate_px * dilate_px;
+    for py in 0..hu {
+        for px in 0..wu {
+            let gi = py * wu + px;
+            if !raw[gi] { continue; }
+            let did = draw_ids[gi];
+            for dy in -dilate_px..=dilate_px {
+                let ny = py as i32 + dy; if ny < 0 || ny >= hu as i32 { continue; }
+                for dx in -dilate_px..=dilate_px {
+                    if dx * dx + dy * dy > r2 { continue; }
+                    let nx = px as i32 + dx;
+                    if nx >= 0 && nx < wu as i32 {
+                        let ni = ny as usize * wu + nx as usize;
+                        if draw_ids[ni] == did { out[ni] = true; }
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
 pub(crate) struct SightZebraAov {
-    camera: Camera, cam_src: Json, w: u32, h: u32, roi: Option<[u32; 4]>, include_ui: bool, lod: Option<usize>,
+    camera: Camera, cam_src: Json, w: u32, h: u32, roi: Option<[u32; 4]>, exempt_crease_loops: Vec<String>, include_ui: bool, lod: Option<usize>,
     time_s: f64, explicit_time: bool, session: SessionInfo, call: u64,
     queue: VecDeque<ZebraPass>, active_pass: Option<ZebraPass>, flying: Flying,
     view_slot: Rc<StepTile>, ids_slot: Rc<IdsDepthTile>, pin_tick: bool, pin: Option<Pin5>, retries: u8, residency_polls: u16,
     held: Vec<Held>, warnings: Vec<Json>, ids: Vec<u32>, depth: Vec<f32>, provs: Vec<DrawProvenance>,
-    geo_normals: Vec<u8>,
+    geo_normals: Vec<u8>, resolved: ResolvedSightOutput,
 }
 
 impl SightZebraAov {
     pub(crate) fn spawn(e: &mut Engine, spec: AovSpec, session: &SessionInfo, call: u64, reply: Reply, deadline: Instant) {
-        let (camera, cam_src, _) = match e.frame_camera(&spec.frame, session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
+        let resolved = e.resolve_sight_output(spec.output, session);
+        let (camera, cam_src, _) = match e.resolve_sight_camera(&spec.frame, spec.camera_focus.as_ref(), session) { Ok(v) => v, Err(out) => { let _ = reply.send(out); return; } };
         if let Err(msg) = validate_zebra_camera(&camera) { let _ = reply.send(ToolOutput::error(msg)); return; }
         let time_s = spec.frame.time_s.map_or_else(|| e.time_s(), f64::from);
         let mut job = Self {
-            camera, cam_src, w: spec.frame.width, h: spec.frame.height, roi: spec.roi, include_ui: spec.frame.include_ui,
+            camera, cam_src, w: spec.frame.width, h: spec.frame.height, roi: spec.roi, exempt_crease_loops: spec.exempt_crease_loops, include_ui: spec.frame.include_ui,
             lod: spec.frame.lod, time_s, explicit_time: spec.frame.time_s.is_some(),
             session: session.clone(), call, queue: VecDeque::new(), active_pass: None, flying: Flying::None,
             view_slot: Rc::default(), ids_slot: Rc::default(), pin_tick: false, pin: None, retries: 0, residency_polls: 0,
-            held: Vec::new(), warnings: Vec::new(), ids: Vec::new(), depth: Vec::new(), provs: Vec::new(), geo_normals: Vec::new(),
+            held: Vec::new(), warnings: Vec::new(), ids: Vec::new(), depth: Vec::new(), provs: Vec::new(), geo_normals: Vec::new(), resolved,
         };
         job.rebuild_passes();
         let start = StepStart { owner: e.capture_owner(session), session: session.id.clone(), call, reply, deadline, class: crate::schedule::Class::Render };
@@ -265,16 +372,20 @@ impl SightZebraAov {
             }
         }
         let inv_cols = camera.view_proj(w, h).inverse().unwrap_or(Mat4::IDENTITY).cols;
-        let cfg = ZebraIsophoteConfig {
+        let exempt_loops = self.exempt_crease_loops.clone();
+        let exempt_payloads = collect_exempt_crease_payloads(e, &provs, self.lod, self.time_s, &exempt_loops);
+        let base_cfg = ZebraIsophoteConfig {
             eye: [camera.eye.x, camera.eye.y, camera.eye.z], target: [camera.target.x, camera.target.y, camera.target.z],
             projection: to_sight_projection(&camera), roi, hair_beard_draw_ids, lash_draw_ids, ..Default::default()
         };
         let total_bytes = (geo_normals.len() + draw_ids.len() * 4 + depth.len() * 4) as u64
             + u64::from(w).saturating_mul(3).saturating_mul(u64::from(h) + 22).saturating_mul(4);
-        let (png_path, to) = (e.next_capture_path(), Answer { reply: reply.clone(), call: self.call });
+        let (png_path, to, resolved) = (e.next_capture_path(), Answer { reply: reply.clone(), call: self.call }, self.resolved);
         e.offload_capture_made(
             &self.session, to, total_bytes,
             move || {
+                let mut cfg = base_cfg;
+                cfg.exempt_mask = rasterize_exempt_crease_mask(&exempt_payloads, &provs, &camera, w, h, &depth, &draw_ids, &exempt_loops, 3);
                 let (c, mut rep) = render_zebra_isophote_sheet(w, h, &geo_normals, &depth, Some(&draw_ids), &inv_cols, &cfg, "ZEBRA / ISOPHOTE / CURVATURE");
                 if rep.evaluated_px == 0 && !rep.failures.iter().any(|f| f.contains("insufficient_subject_coverage")) {
                     rep.passed = false;
@@ -289,11 +400,11 @@ impl SightZebraAov {
                     ("passed", Json::Bool(rep.passed)), ("zebra", rep.to_json()),
                     ("failures", Json::arr(rep.failures.iter().map(|s| Json::from(s.as_str())))),
                     ("camera", camera.to_json()), ("camera_source", cam_src),
-                    ("image", Json::obj([("path", saved.map_or(Json::Null, |p| Json::from(p.display().to_string())))])),
+                    ("image", Json::obj([("path", saved.as_ref().map_or(Json::Null, |p| Json::from(p.display().to_string())))])),
                 ]);
                 gpu_warnings.extend(warnings);
                 if !gpu_warnings.is_empty() { out.set("warnings", Json::Arr(gpu_warnings)); }
-                ToolOutput { content: vec![Content::Image { mime_type: "image/png".into(), data_base64: base64::encode(&png_bytes) }, Content::Text(out.to_string())], is_error: false }
+                shape_sight_output("sight_zebra_aov", out, Some(png_bytes), saved.as_deref(), resolved)
             },
         );
         Step::Handed

@@ -1,16 +1,22 @@
-//! Superhuman Sight v3 Sensor V3-2: Visual Hairline & Nape Contour (`craft_v3_hairline`).
+//! Superhuman Sight v3 Sensor V3-2: Visual Hairline & Nape Contour (`craft_v3_hairline`),
+//! evaluated in [`AnatomicalFrame::from_head`] with dimensionless `hairline / upper_third` ratios.
 //!
 //! Reads canonical `head.hair.trichion` (with anatomical fallback on baseline) to measure 3D
-//! frontal card-tip height above glabella (`47..57 mm`), rendered 50%-opacity visual hairline
-//! elevation relative to trichion (`-4..+10 mm`), temple baby-hair transition width (`>= 5 mm`),
-//! posterior nape thickness step (`<= 3 mm`), and frontal burial (`<= 0.5%`).
+//! frontal card-tip height above glabella (`frontal_card_tip / upper_third in [0.84, 1.10]`),
+//! rendered 50%-opacity visual hairline elevation relative to trichion (`[-0.075, 0.190] * upper_third`),
+//! temple baby-hair transition width (`>= 0.090 * upper_third`), posterior nape thickness step
+//! (`<= 0.056 * upper_third`), and frontal burial (`<= 0.5%`), while reporting real `*_mm` fields.
+
+use std::collections::BTreeMap;
 
 use specula_asset_ir::{AlphaModeIR, AssetIR};
-use specula_core::Json;
+use specula_core::{dmath, Json};
 use specula_model::math3;
 
+use crate::anatomical_frame::{synced_socket_map, AnatomicalFrame, REF_UPPER_THIRD_M};
+use crate::diagnostic::{sort_hotspots, MeasureSpace, ResponseMode, SightHotspot};
 use crate::passes::craft_v3_common::{
-    canonical_trichion, compute_vertex_normals, rasterize_semantic_alpha, round_n, socket_map,
+    canonical_trichion, compute_vertex_normals, rasterize_semantic_alpha, round_n,
     tri_semantic_classes, SpatialSkinGrid,
 };
 use crate::passes::semantic_optical::{classify_semantic_submesh, SemanticClass};
@@ -20,45 +26,69 @@ use crate::raster::{Camera, Projection};
 /// transition band, posterior nape thickness step, and frontal hair burial.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HairlineNapeV3Report {
+    pub space: MeasureSpace,
     pub trichion_from_socket: bool,
     pub frontal_card_tip_mm: f32,
     pub visual_hairline_rel_trichion_mm: f32,
     pub baby_hair_band_mm: f32,
     pub nape_step_mm: f32,
     pub front_bur_pct: f32,
+    pub hotspots: Vec<SightHotspot>,
     pub passed_v3_2_gate: bool,
 }
 
 impl HairlineNapeV3Report {
     pub fn to_json(&self) -> Json {
         Json::obj([
+            ("space", Json::from(self.space.as_str())),
             ("trichion_from_socket", Json::from(self.trichion_from_socket)),
             ("frontal_card_tip_mm", Json::from(round_n(self.frontal_card_tip_mm, 100.0))),
             ("visual_hairline_rel_trichion_mm", Json::from(round_n(self.visual_hairline_rel_trichion_mm, 100.0))),
             ("baby_hair_band_mm", Json::from(round_n(self.baby_hair_band_mm, 100.0))),
             ("nape_step_mm", Json::from(round_n(self.nape_step_mm, 100.0))),
             ("front_bur_pct", Json::from(round_n(self.front_bur_pct, 100.0))),
+            ("hotspots", Json::arr(self.hotspots.iter().map(SightHotspot::to_json))),
             ("passed_v3_2_gate", Json::from(self.passed_v3_2_gate)),
         ])
     }
 }
 
-/// Runs V3-2 Visual Hairline & Nape Contour audit on `posed_pos`.
-pub fn audit_hairline_nape_v3(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> HairlineNapeV3Report {
+/// Runs V3-2 Visual Hairline & Nape Contour audit on `world_posed_pos` in [`AnatomicalFrame::from_head`].
+pub fn audit_hairline_nape_v3(asset: &AssetIR, world_posed_pos: &[[f32; 3]]) -> HairlineNapeV3Report {
     let tris = asset.geometry.indices.as_chunks::<3>().0;
-    if posed_pos.is_empty() || tris.is_empty() {
+    if world_posed_pos.is_empty() || tris.is_empty() {
         return HairlineNapeV3Report::default();
     }
-    let lm = socket_map(asset);
-    let Some((trichion, trichion_from_socket)) = canonical_trichion(&lm) else {
+    let frame = AnatomicalFrame::from_head(asset, world_posed_pos);
+    let lm_local = frame.map_landmarks(&synced_socket_map(asset, world_posed_pos));
+    let Some((trich_local, trichion_from_socket)) = canonical_trichion(&lm_local) else {
         return HairlineNapeV3Report::default();
     };
-    let glab = lm.get("head.face.glabella").copied().unwrap_or([trichion[0], trichion[1] - 0.052, trichion[2] + 0.008]);
+    let s_h = frame.scale.head_scale().max(1e-4);
+    let glab_local = lm_local
+        .get("head.face.glabella")
+        .copied()
+        .unwrap_or([trich_local[0], trich_local[1] - 0.052 * s_h, trich_local[2] + 0.008 * s_h]);
+    let upper_third_m = dmath::hypot(trich_local[1] - glab_local[1], trich_local[2] - glab_local[2]).max(1e-4);
+    let s_ut = (upper_third_m / REF_UPPER_THIRD_M).max(1e-4);
+    let inv_s = 1.0 / s_ut;
+    let to_world = |cp: [f32; 3]| frame.to_world(math3::scale(cp, s_ut));
+
+    let posed_pos: Vec<[f32; 3]> = world_posed_pos
+        .iter()
+        .map(|&p| math3::scale(frame.to_local(p), inv_s))
+        .collect();
+    let lm: BTreeMap<String, [f32; 3]> = lm_local
+        .into_iter()
+        .map(|(k, v)| (k, math3::scale(v, inv_s)))
+        .collect();
+    let trichion = math3::scale(trich_local, inv_s);
+    let glab = math3::scale(glab_local, inv_s);
     let vertex = lm.get("head.vertex").copied().unwrap_or([trichion[0], trichion[1] + 0.072, trichion[2] - 0.06]);
     let head_cz = lm.get("head.face.tragion_l").map_or(glab[2] - 0.090, |t| t[2]);
 
     let tri_cls = tri_semantic_classes(asset, tris.len());
-    let skin_grid = build_head_skin_grid(posed_pos, tris, &tri_cls, glab[1] - 0.16, vertex[1] + 0.04);
+    let skin_grid = build_head_skin_grid(&posed_pos, tris, &tri_cls, glab[1] - 0.16, vertex[1] + 0.04);
 
     let mut is_hair_v = vec![false; posed_pos.len()];
     let mut is_opaque_hair_v = vec![false; posed_pos.len()];
@@ -80,10 +110,10 @@ pub fn audit_hairline_nape_v3(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> Hairli
         }
     }
 
-    // 1. 3D frontal card-tip height above glabella + frontal burial percentage.
     let mut lowest_front_tip: Option<[f32; 3]> = None;
     let (mut front_tot, mut front_bur) = (0usize, 0usize);
-    let mut nape_pts: Vec<[f32; 3]> = Vec::new();
+    let mut worst_bur: Option<(usize, f32)> = None;
+    let mut nape_pts: Vec<(usize, [f32; 3])> = Vec::new();
     for (ti, &t) in tris.iter().enumerate() {
         if tri_cls[ti].0 != SemanticClass::Hair { continue; }
         let (a, b, c) = (t[0] as usize, t[1] as usize, t[2] as usize);
@@ -111,17 +141,22 @@ pub fn audit_hairline_nape_v3(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> Hairli
             }
             if p[0].abs() <= 0.055 {
                 front_tot += 1;
-                if skin_grid.signed_clear_mm(p).is_some_and(|sc| sc < -0.5) { front_bur += 1; }
+                if let Some(sc) = skin_grid.signed_clear_mm(p) {
+                    if sc < -0.5 {
+                        front_bur += 1;
+                        if worst_bur.is_none_or(|(_, cur)| sc < cur) { worst_bur = Some((vi, sc)); }
+                    }
+                }
             }
         }
         if p[2] < head_cz - 0.025 && p[0].abs() <= 0.065 && p[1] <= glab[1] + 0.02 {
-            nape_pts.push(p);
+            nape_pts.push((vi, p));
         }
     }
-    let frontal_card_tip_mm = lowest_front_tip.map_or(0.0, |tip| math3::length(math3::sub(tip, glab)) * 1000.0);
+    let tip_canon_mm = lowest_front_tip.map_or(0.0, |tip| dmath::hypot(tip[1] - glab[1], tip[2] - glab[2]) * 1000.0);
+    let frontal_card_tip_mm = tip_canon_mm * s_ut;
     let front_bur_pct = if front_tot > 0 { (front_bur as f32 / front_tot as f32) * 100.0 } else { 0.0 };
 
-    // 2. Rendered 50%-opacity visual hairline & temple baby-hair transition width (mm).
     let half_h = ((vertex[1] - glab[1]) * 0.72).clamp(0.075, 0.14);
     let cam_cy = 0.5 * (glab[1] + vertex[1]) + 0.005;
     let cam = Camera::look_at(
@@ -132,7 +167,7 @@ pub fn audit_hairline_nape_v3(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> Hairli
     );
     let (rw, rh) = (256u32, 256u32);
     let rast = rasterize_semantic_alpha(
-        asset, posed_pos, &cam, rw, rh,
+        asset, &posed_pos, &cam, rw, rh,
         |_, _, c| c == SemanticClass::Skin,
         |_, _, c| c == SemanticClass::Hair,
     );
@@ -160,48 +195,94 @@ pub fn audit_hairline_nape_v3(asset: &AssetIR, posed_pos: &[[f32; 3]]) -> Hairli
             if py10 >= py80 { band_widths.push((px_to_y(py80) - px_to_y(py10)).max(0.0) * 1000.0); }
         }
     }
-    let visual_hairline_rel_trichion_mm = if !vis50_ys.is_empty() {
+    let vis_canon_mm = if !vis50_ys.is_empty() {
         vis50_ys.sort_by(|a, b| a.total_cmp(b));
         (vis50_ys[vis50_ys.len() / 2] - trichion[1]) * 1000.0
     } else {
         99.0
     };
-    let baby_hair_band_mm = if !band_widths.is_empty() {
+    let baby_canon_mm = if !band_widths.is_empty() {
         band_widths.sort_by(|a, b| a.total_cmp(b));
         band_widths[band_widths.len() / 2]
     } else {
         0.0
     };
 
-    // 3. Posterior nape thickness step (90th-percentile protrusion in lowest 12 mm of nape hair).
-    let nape_step_mm = if !nape_pts.is_empty() {
-        let min_y = nape_pts.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
-        let mut clears: Vec<f32> = nape_pts
+    let mut worst_nape: Option<(usize, f32)> = None;
+    let nape_canon_mm = if !nape_pts.is_empty() {
+        let min_y = nape_pts.iter().map(|(_, p)| p[1]).fold(f32::INFINITY, f32::min);
+        let mut clears: Vec<(f32, usize)> = nape_pts
             .iter()
-            .filter(|p| p[1] <= min_y + 0.012)
-            .filter_map(|&p| skin_grid.signed_clear_mm(p).map(|c| c.max(0.0)))
+            .filter(|(_, p)| p[1] <= min_y + 0.012)
+            .filter_map(|&(vi, p)| skin_grid.signed_clear_mm(p).map(|c| (c.max(0.0), vi)))
             .collect();
         if clears.is_empty() { 99.0 } else {
-            clears.sort_by(|a, b| a.total_cmp(b));
-            clears[((clears.len() - 1) * 90) / 100]
+            clears.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let rec = clears[((clears.len() - 1) * 90) / 100];
+            worst_nape = Some((rec.1, rec.0));
+            rec.0
         }
     } else {
         99.0
     };
 
-    let passed_v3_2_gate = (47.0..=57.0).contains(&frontal_card_tip_mm)
-        && (-4.0..=10.0).contains(&visual_hairline_rel_trichion_mm)
-        && baby_hair_band_mm >= 5.0
-        && nape_step_mm <= 3.0
+    let visual_hairline_rel_trichion_mm = vis_canon_mm * s_ut;
+    let baby_hair_band_mm = baby_canon_mm * s_ut;
+    let nape_step_mm = nape_canon_mm * s_ut;
+
+    // Dimensionless upper-third ratios (`upper_third_mm = upper_third_m * 1000.0`):
+    // `frontal_card_tip / upper_third in [0.84, 1.10]`, `vis_rel / upper_third in [-0.075, 0.190]`,
+    // `baby_band / upper_third >= 0.090`, `nape_step / upper_third <= 0.056`.
+    let upper_third_mm = upper_third_m * 1000.0;
+    let tip_ratio = frontal_card_tip_mm / upper_third_mm;
+    let vis_ratio = visual_hairline_rel_trichion_mm / upper_third_mm;
+    let baby_ratio = baby_hair_band_mm / upper_third_mm;
+    let nape_ratio = nape_step_mm / upper_third_mm;
+
+    let passed_v3_2_gate = (0.84..=1.10).contains(&tip_ratio)
+        && (-0.075..=0.190).contains(&vis_ratio)
+        && baby_ratio >= 0.090
+        && nape_ratio <= 0.056
         && front_bur_pct <= 0.5;
 
+    let tip_world = to_world(lowest_front_tip.unwrap_or(trichion));
+    let trich_world = to_world(trichion);
+    let mut hotspots = Vec::new();
+    if !(-0.075..=0.190).contains(&vis_ratio) {
+        let d = if vis_ratio > 0.190 {
+            visual_hairline_rel_trichion_mm - 0.190 * upper_third_mm
+        } else {
+            visual_hairline_rel_trichion_mm + 0.075 * upper_third_mm
+        };
+        hotspots.push(SightHotspot::new("visual_hairline", d, "mm", tip_world, "hair"));
+    }
+    if !(0.84..=1.10).contains(&tip_ratio) {
+        let d = if tip_ratio > 1.10 {
+            frontal_card_tip_mm - 1.10 * upper_third_mm
+        } else {
+            frontal_card_tip_mm - 0.84 * upper_third_mm
+        };
+        hotspots.push(SightHotspot::new("frontal_card_tip", d, "mm", tip_world, "hair"));
+    }
+    if nape_ratio > 0.056 {
+        let (np, nv) = worst_nape.map_or((trich_world, Vec::new()), |(vi, _)| (world_posed_pos[vi], vec![vi as u32]));
+        hotspots.push(SightHotspot::new("nape_step", nape_step_mm - 0.056 * upper_third_mm, "mm", np, "hair").with_verts(nv));
+    }
+    if front_bur_pct > 0.5 {
+        let (bp, bv) = worst_bur.map_or((trich_world, Vec::new()), |(vi, _)| (world_posed_pos[vi], vec![vi as u32]));
+        hotspots.push(SightHotspot::new("hair_burial", front_bur_pct - 0.5, "pct", bp, "hair").with_verts(bv));
+    }
+    sort_hotspots(&mut hotspots, ResponseMode::Full.hotspot_cap());
+
     HairlineNapeV3Report {
+        space: MeasureSpace::Posed,
         trichion_from_socket,
         frontal_card_tip_mm,
         visual_hairline_rel_trichion_mm,
         baby_hair_band_mm,
         nape_step_mm,
         front_bur_pct,
+        hotspots,
         passed_v3_2_gate,
     }
 }
@@ -230,7 +311,6 @@ pub(crate) fn build_head_skin_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use specula_asset_ir::{GeometryIR, MaterialSlotIR, SocketIR, SubmeshIR};
 
     fn sock(name: &str, pos: [f32; 3]) -> SocketIR {
@@ -248,9 +328,6 @@ mod tests {
         idx.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
     }
 
-    /// Mandatory V3-2 negative-control ("Goodhart cheat") test:
-    /// Wispy invisible tips (`alpha = 0.08`) reaching 51 mm above glabella over a receding
-    /// opaque dome (`+24 mm` above trichion) MUST be REJECTED by V3-2.
     #[test]
     fn v3_2_negative_control_rejects_wispy_tips_over_receding_dome() {
         let (mut pos, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new());

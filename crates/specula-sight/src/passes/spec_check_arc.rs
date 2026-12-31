@@ -9,12 +9,13 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use specula_core::{dmath, Json};
 use specula_model::math3;
 
+use crate::anatomical_frame::AnatomicalFrame;
 use crate::passes::contact_graph::closest_point_on_tri;
+use crate::passes::quad_topology::{weld_subset_eps, DEFAULT_WELD_EPS_M};
 use crate::passes::spec_check::{
-    resolve_endpoint, SpecRule, SpecRuleKind, SpecRuleResult, SpecSubjectMesh,
+    resolve_endpoint, subject_frame, SpecRule, SpecRuleKind, SpecRuleResult, SpecSubjectMesh,
 };
 
-const WELD_SCALE: f32 = 100_000.0; // 0.01 mm welding tolerance
 const COS_45_DEG: f32 = 0.707_106_77;
 const MAX_TARGET_TRIS: usize = 8192;
 
@@ -83,8 +84,9 @@ fn eval_arc_gap_profile(subject: &SpecSubjectMesh, rule: &SpecRule, a: &str, b: 
     if tris_a.is_empty() { return fail_r(rule, td, format!("patch '{a}' resolved to zero triangles")); }
     let b_pts: Vec<[f32; 3]> = if tris_b.is_empty() { verts_b.iter().filter_map(|&vi| subject.positions.get(vi).copied().filter(|p| is_finite3(*p))).collect() } else { Vec::new() };
     if tris_b.is_empty() && b_pts.is_empty() { return fail_r(rule, td, format!("target '{b}' resolved to zero geometry")); }
-    let (bw, mut welder) = (border_with.map(|s| resolve_patch_tris(subject, s)), Welder::new());
-    let shared = extract_shared_boundary(subject, &tris_a, bw.as_ref(), &mut welder);
+    let bw = border_with.map(|s| resolve_patch_tris(subject, s));
+    let welder = build_patch_welder(subject, &tris_a, bw.as_ref());
+    let shared = extract_shared_boundary(subject, &tris_a, bw.as_ref(), &welder);
     if shared.is_empty() { return fail_r(rule, td, format!("no welded boundary edges found for '{a}'")); }
     let mut chains = trace_independent_chains(&shared, &welder.pos);
     if chains.is_empty() { return fail_r(rule, td, format!("no valid 1D boundary chains found for '{a}'")); }
@@ -127,8 +129,8 @@ fn eval_margin_thickness(subject: &SpecSubjectMesh, rule: &SpecRule, a: &str, bo
     let td = format!("[{min_mm:.2},{max_mm:.2}]mm");
     let ((tris_a, _), bw) = (resolve_patch_tris(subject, a), resolve_patch_tris(subject, border_with));
     if tris_a.is_empty() || (bw.0.is_empty() && bw.1.is_empty()) { return fail_r(rule, td, format!("missing geometry for '{a}' or '{border_with}'")); }
-    let mut welder = Welder::new();
-    let shared = extract_shared_boundary(subject, &tris_a, Some(&bw), &mut welder);
+    let welder = build_patch_welder(subject, &tris_a, Some(&bw));
+    let shared = extract_shared_boundary(subject, &tris_a, Some(&bw), &welder);
     if shared.is_empty() { return fail_r(rule, td, format!("no shared welded boundary between '{a}' and '{border_with}'")); }
     let (border_verts, mesh_tris, n_w): (BTreeSet<usize>, _, _) = (shared.iter().flat_map(|&(u, v)| [u, v]).collect(), subject.indices.as_chunks::<3>().0, welder.pos.len());
     let (mut vert_tris, mut vert_nbrs) = (vec![Vec::new(); n_w], vec![BTreeMap::<usize, f32>::new(); n_w]);
@@ -139,7 +141,7 @@ fn eval_margin_thickness(subject: &SpecSubjectMesh, rule: &SpecRule, a: &str, bo
         let (p0, p1, p2) = (subject.positions[t[0] as usize], subject.positions[t[1] as usize], subject.positions[t[2] as usize]);
         let rn = math3::tri_normal(p0, p1, p2); let len = math3::length(rn);
         if !len.is_finite() || len <= 1e-12 { continue; }
-        let (w0, w1, w2) = (welder.get(p0), welder.get(p1), welder.get(p2));
+        let (Some(w0), Some(w1), Some(w2)) = (welder.get(t[0]), welder.get(t[1]), welder.get(t[2])) else { continue };
         if w0 == w1 || w1 == w2 || w2 == w0 { continue; }
         let n_unit = math3::scale(rn, 1.0 / len);
         let area = 0.5 * len;
@@ -180,12 +182,11 @@ fn eval_margin_thickness(subject: &SpecSubjectMesh, rule: &SpecRule, a: &str, bo
     let ant_axis = if orth_len.is_finite() && orth_len > 1e-8 {
         math3::scale(orth_ant, 1.0 / orth_len)
     } else {
-        [0.0, 0.0, 1.0]
+        border_n.map_or([0.0, 0.0, 1.0], math3::perpendicular)
     };
     let bv_list: Vec<usize> = border_verts.iter().copied().collect();
-    let bv_stride = (bv_list.len() / 256).max(1);
-    let (max_walk_m, mut samples) = (((max_mm * 8.0).max(60.0) * 0.001).min(2.0), Vec::<(f32, [f32; 3], [f32; 3])>::with_capacity(bv_list.len().min(256)));
-    for &v0 in bv_list.iter().step_by(bv_stride) {
+    let (max_walk_m, mut samples) = (((max_mm * 8.0).max(60.0) * 0.001).min(2.0), Vec::<(f32, [f32; 3], [f32; 3])>::with_capacity(bv_list.len()));
+    for &v0 in &bv_list {
         if vert_tris[v0].is_empty() { continue; }
         let n_acc = vert_tris[v0].iter().fold([0.0f32; 3], |a, &lti| math3::add(a, math3::scale(tri_norms[lti], tri_areas[lti])));
         let nl = math3::length(n_acc); if !nl.is_finite() || nl <= 1e-12 { continue; }
@@ -239,7 +240,8 @@ fn eval_signed_axis_delta(subject: &SpecSubjectMesh, rule: &SpecRule, a: &str, b
     if axis > 2 || !min_mm.is_finite() || !max_mm.is_finite() || min_mm > max_mm { return fail_r(rule, "invalid_bounds".into(), format!("invalid axis {axis} or bounds")); }
     let td = format!("[{min_mm:.2},{max_mm:.2}]mm");
     let (Ok(ea), Ok(eb)) = (resolve_endpoint(subject, a), resolve_endpoint(subject, b)) else { return fail_r(rule, td, format!("endpoint resolution failed for '{a}' or '{b}'")); };
-    let actual = (ea.point[axis as usize] - eb.point[axis as usize]) * 1000.0;
+    let frame = subject_frame(subject);
+    let actual = (frame.to_local(ea.point)[axis as usize] - frame.to_local(eb.point)[axis as usize]) * 1000.0;
     if !actual.is_finite() { return fail_r(rule, td, "non-finite signed_axis_delta_mm".into()); }
     let (passed, error) = range_check(actual, min_mm, max_mm);
     let detail = format!("{actual:.2}mm vs {td} ({})", if passed { "PASS" } else { "FAIL" });
@@ -251,8 +253,9 @@ fn eval_span_ratio(subject: &SpecSubjectMesh, rule: &SpecRule, num: &str, num_ax
     if num_axis > 2 || den_axis > 2 || !min_ratio.is_finite() || !max_ratio.is_finite() || min_ratio > max_ratio { return fail_r(rule, "invalid_bounds".into(), "invalid span_ratio axis or bounds".into()); }
     let td = format!("[{min_ratio:.3},{max_ratio:.3}]");
     let (Ok(en), Ok(ed)) = (resolve_endpoint(subject, num), resolve_endpoint(subject, den)) else { return fail_r(rule, td, format!("endpoint resolution failed for '{num}' or '{den}'")); };
-    let Some((num_span, lo_p, hi_p)) = vertex_axis_span(&subject.positions, &en.vertices, num_axis as usize) else { return fail_r(rule, td, format!("'{num}' has no vertices for span_ratio")); };
-    let Some((den_span, _, _)) = vertex_axis_span(&subject.positions, &ed.vertices, den_axis as usize) else { return fail_r(rule, td, format!("'{den}' has no vertices for span_ratio")); };
+    let frame = subject_frame(subject);
+    let Some((num_span, lo_p, hi_p)) = vertex_axis_span(&subject.positions, &en.vertices, num_axis as usize, &frame) else { return fail_r(rule, td, format!("'{num}' has no vertices for span_ratio")); };
+    let Some((den_span, _, _)) = vertex_axis_span(&subject.positions, &ed.vertices, den_axis as usize, &frame) else { return fail_r(rule, td, format!("'{den}' has no vertices for span_ratio")); };
     if den_span <= 1e-8 { return fail_r(rule, td, format!("zero denominator span for '{den}'")); }
     let actual = num_span / den_span;
     if !actual.is_finite() { return fail_r(rule, td, "non-finite span_ratio".into()); }
@@ -261,21 +264,32 @@ fn eval_span_ratio(subject: &SpecSubjectMesh, rule: &SpecRule, num: &str, num_ax
     SpecRuleResult { id: rule.id.clone(), label: rule.label.clone(), actual, target_desc: td, error, passed, anchor_a: Some(lo_p), anchor_b: Some(hi_p), detail }
 }
 
-struct Welder { map: BTreeMap<[i64; 3], usize>, pos: Vec<[f32; 3]>, cnt: Vec<u32> }
-impl Welder {
-    fn new() -> Self { Self { map: BTreeMap::new(), pos: Vec::new(), cnt: Vec::new() } }
-    fn key(p: [f32; 3]) -> [i64; 3] { [dmath::round(p[0] * WELD_SCALE) as i64, dmath::round(p[1] * WELD_SCALE) as i64, dmath::round(p[2] * WELD_SCALE) as i64] }
-    fn intern(&mut self, p: [f32; 3]) -> usize {
-        let k = Self::key(p);
-        if let Some(&id) = self.map.get(&k) {
-            let c = self.cnt[id] as f32;
-            for ax in 0..3 { self.pos[id][ax] = (self.pos[id][ax] * c + p[ax]) / (c + 1.0); }
-            self.cnt[id] += 1; id
-        } else {
-            let id = self.pos.len(); self.map.insert(k, id); self.pos.push(p); self.cnt.push(1); id
+/// Centroid-shifted `f64` single-linkage distance cluster welder (`eps = 1e-5 m`), immune to
+/// quantized grid-boundary splits under arbitrary SE(3) rotation or translation.
+struct PatchWelder { v2w: BTreeMap<u32, Option<usize>>, pos: Vec<[f32; 3]> }
+impl PatchWelder {
+    #[inline]
+    fn get(&self, vi: u32) -> Option<usize> { self.v2w.get(&vi).copied().flatten() }
+}
+
+fn build_patch_welder(
+    subject: &SpecSubjectMesh, tris_a: &[usize], bw: Option<&(Vec<usize>, BTreeSet<usize>)>,
+) -> PatchWelder {
+    let mesh_tris = subject.indices.as_chunks::<3>().0;
+    let mut uniq = BTreeSet::<u32>::new();
+    for &ti in tris_a {
+        if let Some(&t) = mesh_tris.get(ti) { uniq.extend(t); }
+    }
+    if let Some((bw_tris, bw_verts)) = bw {
+        for &ti in bw_tris {
+            if let Some(&t) = mesh_tris.get(ti) { uniq.extend(t); }
+        }
+        for &vi in bw_verts {
+            if vi <= u32::MAX as usize { uniq.insert(vi as u32); }
         }
     }
-    fn get(&self, p: [f32; 3]) -> usize { self.map[&Self::key(p)] }
+    let (v2w, pos) = weld_subset_eps(&subject.positions, &uniq, DEFAULT_WELD_EPS_M);
+    PatchWelder { v2w, pos }
 }
 
 fn resolve_patch_tris(subject: &SpecSubjectMesh, raw: &str) -> (Vec<usize>, BTreeSet<usize>) {
@@ -311,24 +325,26 @@ fn resolve_patch_tris(subject: &SpecSubjectMesh, raw: &str) -> (Vec<usize>, BTre
 }
 
 fn extract_shared_boundary(
-    subject: &SpecSubjectMesh, tris_a: &[usize], bw: Option<&(Vec<usize>, BTreeSet<usize>)>, welder: &mut Welder,
+    subject: &SpecSubjectMesh, tris_a: &[usize], bw: Option<&(Vec<usize>, BTreeSet<usize>)>, welder: &PatchWelder,
 ) -> Vec<(usize, usize)> {
     let (mesh_tris, mut edge_cnt) = (subject.indices.as_chunks::<3>().0, BTreeMap::<(usize, usize), u32>::new());
     for &ti in tris_a {
         let Some(&t) = mesh_tris.get(ti) else { continue };
-        let w = [0, 1, 2].map(|k| welder.intern(subject.positions[t[k] as usize]));
-        for (u, v) in [(w[0], w[1]), (w[1], w[2]), (w[2], w[0])] { if u != v { *edge_cnt.entry((u.min(v), u.max(v))).or_insert(0) += 1; } }
+        let (Some(w0), Some(w1), Some(w2)) = (welder.get(t[0]), welder.get(t[1]), welder.get(t[2])) else { continue };
+        for (u, v) in [(w0, w1), (w1, w2), (w2, w0)] { if u != v { *edge_cnt.entry((u.min(v), u.max(v))).or_insert(0) += 1; } }
     }
     let Some((bw_tris, bw_verts)) = bw else { return edge_cnt.into_iter().filter_map(|(e, c)| (c == 1).then_some(e)).collect(); };
     let (mut bw_edges, mut bw_wverts) = (BTreeSet::<(usize, usize)>::new(), BTreeSet::<usize>::new());
     for &ti in bw_tris {
         let Some(&t) = mesh_tris.get(ti) else { continue };
-        let w = [0, 1, 2].map(|k| welder.intern(subject.positions[t[k] as usize]));
-        bw_wverts.extend(w);
-        for (u, v) in [(w[0], w[1]), (w[1], w[2]), (w[2], w[0])] { if u != v { bw_edges.insert((u.min(v), u.max(v))); } }
+        let (Some(w0), Some(w1), Some(w2)) = (welder.get(t[0]), welder.get(t[1]), welder.get(t[2])) else { continue };
+        bw_wverts.extend([w0, w1, w2]);
+        for (u, v) in [(w0, w1), (w1, w2), (w2, w0)] { if u != v { bw_edges.insert((u.min(v), u.max(v))); } }
     }
     if bw_edges.is_empty() {
-        for &vi in bw_verts { if let Some(&p) = subject.positions.get(vi).filter(|p| is_finite3(**p)) { bw_wverts.insert(welder.intern(p)); } }
+        for &vi in bw_verts {
+            if let Some(w) = welder.get(vi as u32) { bw_wverts.insert(w); }
+        }
     }
     edge_cnt.into_iter().filter_map(|(e, c)| {
         let ok = c == 1 && if !bw_edges.is_empty() { bw_edges.contains(&e) } else { bw_wverts.contains(&e.0) && bw_wverts.contains(&e.1) };
@@ -406,14 +422,17 @@ fn nearest_on_target(p: [f32; 3], tris: &[&TargetTri], fallback_pts: &[[f32; 3]]
     (if best_d2.is_finite() { best_d2.sqrt() } else { f32::INFINITY }, best_q)
 }
 
-fn vertex_axis_span(pos: &[[f32; 3]], verts: &[usize], ax: usize) -> Option<(f32, [f32; 3], [f32; 3])> {
-    let (mut lo_p, mut hi_p) = (pos[*verts.first()?], pos[*verts.first()?]);
+fn vertex_axis_span(pos: &[[f32; 3]], verts: &[usize], ax: usize, frame: &AnatomicalFrame) -> Option<(f32, [f32; 3], [f32; 3])> {
+    let p0 = pos[*verts.first()?];
+    let (mut lo_p, mut hi_p) = (p0, p0);
+    let (mut lo_v, mut hi_v) = (frame.to_local(p0)[ax], frame.to_local(p0)[ax]);
     for &vi in &verts[1..] {
         let p = pos[vi];
-        if p[ax] < lo_p[ax] { lo_p = p; }
-        if p[ax] > hi_p[ax] { hi_p = p; }
+        let lv = frame.to_local(p)[ax];
+        if lv < lo_v { lo_v = lv; lo_p = p; }
+        if lv > hi_v { hi_v = lv; hi_p = p; }
     }
-    Some(((hi_p[ax] - lo_p[ax]).max(0.0), lo_p, hi_p))
+    Some(((hi_v - lo_v).max(0.0), lo_p, hi_p))
 }
 fn strip_reducer(s: &str) -> &str { ["min_x", "max_x", "min_y", "max_y", "min_z", "max_z", "centroid"].iter().find_map(|r| s.strip_suffix(r).and_then(|p| p.strip_suffix(':'))).unwrap_or(s) }
 fn range_check(v: f32, lo: f32, hi: f32) -> (bool, f32) { (v.is_finite() && v >= lo && v <= hi, if v < lo { v - lo } else if v > hi { v - hi } else { 0.0 }) }

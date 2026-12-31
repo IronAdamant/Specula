@@ -28,6 +28,7 @@ use crate::error::{ErrorCode, RecipeError};
 use crate::expr::Expr;
 use crate::homo::caput::{HeadLandmarks, StyleOverrides};
 use crate::homo::forma::{BodyStyleOverrides, BuiltBody, HandFrame, DIGIT_NAMES};
+use crate::homo::hand_envelope::HandSurfaceEnvelope;
 use crate::math3::{self, Affine, V3};
 use crate::nervus::planum_data::{plan_inspect_data, BodyPlanData, BuiltPlanBody};
 use crate::pilus::{HairAnchorSet, HairStyle};
@@ -36,7 +37,7 @@ use crate::rig::{Bone, Rig, MAX_BONES};
 use super::{e, type_err, Ctx, Node, Parser, Val, MAX_EXTENT_M};
 
 /// Maximum number of persisted landmarks on one [`crate::Model`].
-pub const MAX_MODEL_LANDMARKS: usize = 256;
+pub const MAX_MODEL_LANDMARKS: usize = 384;
 
 /// Maximum total appended secondary chain bones on one [`crate::Model`]
 /// (matches `specula_anim::secondary::MAX_SECONDARY_BONES = 64`).
@@ -597,7 +598,7 @@ fn push_head_landmarks(lm: &HeadLandmarks, out: &mut Vec<RawLandmark>) {
     }
     if let (Some(l), Some(r)) = (lm.pt("head.eye_l.pupil"), lm.pt("head.eye_r.pupil")) {
         let mid = [(0.5 * (l[0] + r[0])) as f32, (0.5 * (l[1] + r[1])) as f32, (0.5 * (l[2] + r[2])) as f32];
-        out.push(raw_derived("head.eyes_mid", &["head"], mid, IDENTITY_FRAME, 0.0));
+        out.push(raw_derived("head.eyes_mid", &["head"], mid, IDENTITY_FRAME, (0.032 * lm.face_scale) as f32));
     }
     out.push(raw_derived(
         "head.vertex",
@@ -606,18 +607,33 @@ fn push_head_landmarks(lm: &HeadLandmarks, out: &mut Vec<RawLandmark>) {
         IDENTITY_FRAME,
         lm.head_half[0].min(lm.head_half[1]) as f32,
     ));
-    // Canonical anatomical hairline midpoint aligned 1:1 with `pilus.rs` & Sight v3 V3-2.
+    // Canonical anatomical hairline midpoint aligned 1:1 with `pilus.rs`, G1 Da Vinci upper-third, & Sight v3 V3-2.
     if !lm.points.contains_key("head.hair.trichion") {
         let head_rz = lm.head_half[1].max(0.068);
         let glabella = lm
             .pt("head.face.glabella")
             .unwrap_or([0.0, lm.head_origin[1] + 0.03, lm.head_origin[2] + head_rz]);
+        let cran_h = (lm.vertex[1] - glabella[1]).max(0.04);
+        let dy = if let Some(menton) = lm.pt("head.face.menton") {
+            (0.458 * (glabella[1] - menton[1])).clamp(0.55 * cran_h, 0.74 * cran_h)
+        } else {
+            0.56 * cran_h
+        };
         let trichion = [
             glabella[0] as f32,
-            (glabella[1] + 0.44 * (lm.vertex[1] - glabella[1])) as f32,
-            (glabella[2] - 0.10 * head_rz) as f32,
+            (glabella[1] + dy) as f32,
+            (glabella[2] - 0.18 * head_rz) as f32,
         ];
         out.push(raw_derived("head.hair.trichion", &["head"], trichion, IDENTITY_FRAME, 0.0));
+    }
+    if !lm.points.contains_key("head.neck_base") {
+        out.push(raw_derived(
+            "head.neck_base",
+            &["neck", "head"],
+            [lm.neck_head[0] as f32, lm.neck_bottom_y as f32, lm.neck_head[2] as f32],
+            IDENTITY_FRAME,
+            lm.neck_mid_radius as f32,
+        ));
     }
 }
 
@@ -775,6 +791,58 @@ fn push_hand_landmarks(side: &str, h: &HandFrame, h_bone: &str, out: &mut Vec<Ra
     }
 }
 
+fn push_hand_envelope_landmarks(
+    side: &str,
+    env: &HandSurfaceEnvelope,
+    h_bone: &str,
+    out: &mut Vec<RawLandmark>,
+) {
+    for (di, dname) in DIGIT_NAMES.iter().enumerate() {
+        let pad = &env.mcp_pads[di];
+        let pad_pos = math3::add(pad.pos, math3::scale(pad.frame[2], pad.thickness_m));
+        out.push(raw_derived(
+            format!("hand_{side}.mcp_pad.{dname}"),
+            &[h_bone],
+            pad_pos,
+            pad.frame,
+            pad.thickness_m,
+        ));
+        for (j, ph) in env.phalanges[di].iter().enumerate() {
+            let seg = j + 1;
+            let seg_bone = format!("{dname}_{seg}_{side}");
+            let bones = [seg_bone.as_str(), h_bone];
+            let volar_pos = math3::add(ph.center, math3::scale(ph.frame[2], ph.r_volar));
+            let dorsal_pos = math3::sub(ph.center, math3::scale(ph.frame[2], ph.r_dorsal));
+            let dorsal_frame = [
+                math3::scale(ph.frame[0], -1.0),
+                ph.frame[1],
+                math3::scale(ph.frame[2], -1.0),
+            ];
+            out.push(raw_derived(
+                format!("hand_{side}.volar.{dname}_{seg}"),
+                &bones,
+                volar_pos,
+                ph.frame,
+                ph.r_volar,
+            ));
+            out.push(raw_derived(
+                format!("hand_{side}.dorsal.{dname}_{seg}"),
+                &bones,
+                dorsal_pos,
+                dorsal_frame,
+                ph.r_dorsal,
+            ));
+            out.push(raw_derived(
+                format!("hand_{side}.lateral.{dname}_{seg}"),
+                &bones,
+                ph.center,
+                ph.frame,
+                ph.r_lateral,
+            ));
+        }
+    }
+}
+
 /// Emits landmarks and [`AnatomyFacts`] for a `"homo_body"` part.
 pub(super) fn emit_homo_body(
     ctx: &Ctx,
@@ -800,10 +868,15 @@ pub(super) fn emit_homo_body(
         out.push(raw_derived(format!("bone.{}", b.name), &[b.name.as_str()], b.head, frame, 0.0));
     }
 
-    // 3. Hand grip, palm, and all 5 digit tips directly from `forma::BuiltBody::hand_l` (left & mirrored right).
+    // 3. Hand grip, palm, digit tips, and rest-pose mesh surface envelope (`r_volar`, `r_dorsal`,
+    //    `r_lateral`, and 5 palmar MCP pad stations) directly from `BuiltBody`.
     let hand_r = built.hand_l.mirrored();
     push_hand_landmarks("l", &built.hand_l, "hand_l", &mut out);
     push_hand_landmarks("r", &hand_r, "hand_r", &mut out);
+    let env_l = HandSurfaceEnvelope::measure_left(built);
+    let env_r = env_l.mirrored();
+    push_hand_envelope_landmarks("l", &env_l, "hand_l", &mut out);
+    push_hand_envelope_landmarks("r", &env_r, "hand_r", &mut out);
 
     // 4. Stature from built body bounds (reflects morphed leg/trunk/head scales).
     let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);

@@ -375,6 +375,12 @@ const OPTIONS: &[OptionDef] = &[
         default: "low",
         about: "how the tail is held at rest: low hanging, level horizontal, high arched, or short bob",
     },
+    OptionDef {
+        name: "anatomy_sockets",
+        values: &["none", "predator"],
+        default: "none",
+        about: "parametric attachment anatomy: none (base mesh only) or predator (parabolic jaw-arch teeth, tongue, orbital eyelid rims, and 16 distal paw-digit claws)",
+    },
 ];
 
 const MOTIONS: &[MotionDef] = &[
@@ -506,6 +512,7 @@ struct Dim {
     headgear: &'static str,
     mane: &'static str,
     tail_carriage: &'static str,
+    anatomy_sockets: &'static str,
 }
 
 /// Computed joint landmarks shared between the rig, body-plan mesh, and clip writer.
@@ -1073,6 +1080,7 @@ fn write_quadruped(s: &Specimen, w: &mut Writing) -> Result<(), Error> {
         headgear: opt_str(s, "headgear", &["none", "horns", "antlers", "tusks", "trunk_tusks"], "none"),
         mane: opt_str(s, "mane", &["none", "full", "ridge"], "none"),
         tail_carriage: opt_str(s, "tail_carriage", &["low", "level", "high", "bob"], "low"),
+        anatomy_sockets: opt_str(s, "anatomy_sockets", &["none", "predator"], "none"),
     };
     let lm = compute_landmarks(&d);
 
@@ -1088,6 +1096,9 @@ fn write_quadruped(s: &Specimen, w: &mut Writing) -> Result<(), Error> {
     add_eyes(&mut bp, &d, &lm);
 
     w.body_plan(&bp, "coat", &["coat", "underside", "eye", "claw"])?;
+    if d.anatomy_sockets == "predator" {
+        build_anatomy_spec(&d, &lm).write_parts(w)?;
+    }
     // Landmark-anchored parametric `pilus` manes & tail plumes (replaces inflated neck-tube blobs).
     if d.mane == "full" {
         w.pilus_creature_part(
@@ -2482,8 +2493,8 @@ fn add_ears_and_headgear(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
     }
 }
 
-/// Mirrored eyeball spheres mounted on the brow/sides of the cranium.
-fn add_eyes(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
+/// World-space left eyeball placement `(center_with_y0, radius, forward)` before ground subtraction.
+fn eye_placement(d: &Dim, lm: &Landmarks) -> ([f64; 3], f64, [f64; 3]) {
     if let (Some(rows), Some(kind)) = (head_rows(d), head_kind(d)) {
         // On the brow's row, a little before it, at a height of `k` of the row's top above its
         // centre (a dog's and a cat's eyes look forward from under the brow, a horse's from the
@@ -2497,8 +2508,7 @@ fn add_eyes(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
         let az = dmath::acos_f64(dmath::exp_f64(dmath::ln_f64(k) * r.sq / 2.0)).to_degrees();
         let s = head_surface(d, lm, &r, az);
         let er = er.max(0.008 * d.ov);
-        bp.sphere("eye_l", "head", pt(d, [0.96 * s[0] - 0.20 * er, s[1], s[2]]), sc(d, er), fwd, true, "head", "eye");
-        return;
+        return ([0.96 * s[0] - 0.20 * er, s[1], s[2]], er, fwd);
     }
     let skull_end = 1.0 - d.snout;
     let brow = lerp3(lm.head_base, lm.nose_tip, 0.78 * skull_end);
@@ -2514,7 +2524,73 @@ fn add_eyes(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
         // enough to show rich irises from 3/4 views.
         (0.42 * d.hw, brow[1] + 0.24 * cranium_h, brow[2] + 0.04 * d.hl, (0.090 * d.hw).max(0.008 * d.ov), [0.54, 0.05, 0.84])
     };
-    bp.sphere("eye_l", "head", pt(d, [ex, ey, ez]), sc(d, er), fwd, true, "head", "eye");
+    ([ex, ey, ez], er, fwd)
+}
+
+/// Mirrored eyeball spheres mounted on the brow/sides of the cranium.
+fn add_eyes(bp: &mut BodyPlanBuilder, d: &Dim, lm: &Landmarks) {
+    let (c, er, fwd) = eye_placement(d, lm);
+    bp.sphere("eye_l", "head", pt(d, c), sc(d, er), fwd, true, "head", "eye");
+}
+
+/// Grounded cranial, orbital, and distal paw-digit spec for [`super::quadruped_sockets::QuadrupedAnatomy`].
+fn build_anatomy_spec(d: &Dim, lm: &Landmarks) -> super::quadruped_sockets::QuadrupedAnatomy {
+    let (eye_raw, eye_radius, eye_forward_l) = eye_placement(d, lm);
+    let eye_center_l = [eye_raw[0], eye_raw[1] - d.y0, eye_raw[2]];
+    let belly_floor = d.y0 + if d.posture == "sprawling" { 0.16 * d.h } else { 0.20 * d.h };
+    let clamp_dn = |cy: f64, ry_dn: f64| ry_dn.min((cy - belly_floor).max(0.015 * d.h));
+
+    let (muzzle_z, muzzle_y, muzzle_rx, muzzle_ry_up, muzzle_ry_dn) = if let Some(rows) = head_rows(d) {
+        let p0 = lerp3(lm.head_base, lm.nose_tip, rows[3].t);
+        let p1 = lerp3(lm.head_base, lm.nose_tip, rows[6].t);
+        let cy0 = p0[1] + rows[3].dy * d.hl;
+        let cy1 = p1[1] + rows[6].dy * d.hl;
+        (
+            [p0[2], p1[2]],
+            [cy0 - d.y0, cy1 - d.y0],
+            [rows[3].rx * d.hw, rows[6].rx * d.hw],
+            [rows[3].up * d.hl, rows[6].up * d.hl],
+            [clamp_dn(cy0, rows[3].dn * d.hl), clamp_dn(cy1, rows[6].dn * d.hl)],
+        )
+    } else {
+        let skull_end = 1.0 - d.snout;
+        let ch = cranium_height(d, lm);
+        let p0 = lerp3(lm.head_base, lm.nose_tip, skull_end + 0.16 * d.snout);
+        let p1 = lm.nose_tip;
+        let (rx0, rx1) = if d.posture == "sprawling" { (0.45 * d.hw, 0.27 * d.hw) } else { (0.38 * d.hw, 0.22 * d.hw) };
+        let (ru0, ru1) = if d.posture == "sprawling" { (0.54 * ch, 0.28 * ch) } else { (0.64 * ch, 0.34 * ch) };
+        let (rd0, rd1) = if d.posture == "sprawling" { (0.46 * ch, 0.24 * ch) } else { (0.58 * ch, 0.32 * ch) };
+        ([p0[2], p1[2]], [p0[1] - d.y0, p1[1] - d.y0], [rx0, rx1], [ru0, ru1], [clamp_dn(p0[1], rd0), clamp_dn(p1[1], rd1)])
+    };
+
+    let paw_spec = |fore: bool, j: [[f64; 3]; 4], low: Option<[f64; 3]>, paw_r: f64| {
+        if d.posture == "sprawling" {
+            let y_pad = 0.945 * paw_r;
+            ([j[3][0], y_pad, j[3][2] + 0.35 * paw_r], paw_r, 1.75 * paw_r, 0.36 * paw_r, 0.30, [0.0, 0.04, 1.0])
+        } else {
+            let pw = paw_half_width(d, fore);
+            let sole_dn = 0.45 * pw;
+            let y_pad = sole_dn - (0.15 * sole_dn).min(0.006 * d.ov);
+            let toe_z = if low.is_some() { j[3][2] - 0.55 * pw } else { j[3][2] + 0.45 * pw };
+            ([j[3][0], y_pad, toe_z], pw, 0.65 * pw, 0.32 * pw, 0.20, [0.0, 0.20, 1.0])
+        }
+    };
+
+    super::quadruped_sockets::QuadrupedAnatomy {
+        overall: d.ov,
+        muzzle_z,
+        muzzle_y,
+        muzzle_rx,
+        muzzle_ry_up,
+        muzzle_ry_dn,
+        eye_center_l,
+        eye_radius,
+        eye_forward_l,
+        has_mouth: !lm.has_trunk,
+        has_digits: lm.has_digits,
+        fore_paw_l: paw_spec(true, lm.fore_joints, lm.fore_low, lm.paw_r_fore),
+        hind_paw_l: paw_spec(false, lm.hind_joints, lm.hind_low, lm.paw_r_hind),
+    }
 }
 
 /// Emits Froude-scaled multi-segment locomotion clips (`walk`, `trot`, `gallop`) plus `idle`,

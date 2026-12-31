@@ -23,6 +23,45 @@ use crate::testlog::Exit;
 /// under a single GPU/device slot so cross-process driver contention never causes flakes or OOM.
 const GPU_PACKAGES: &[&str] = &["specula", "specula-gpu", "sepulcra-app", "specula-platform", "specula-audio"];
 
+/// Pure-CPU integration test targets inside `specula` that never open Vulkan/Win32/WASAPI devices
+/// and therefore run safely in parallel with GPU test binaries across CPU worker slots.
+const SPECULA_CPU_ONLY_TESTS: &[&str] = &[
+    "authority_guard",
+    "claims_steps",
+    "clock_guard",
+    "cloud_swarm_e2e",
+    "determinism_lints",
+    "disk_guard",
+    "dll_owners",
+    "driven_by_roundtrip",
+    "effects_alloc",
+    "engine_thread_guard",
+    "entity_refs_alloc",
+    "evals_suite",
+    "exemplaria_section11",
+    "external_consumer",
+    "follow_camera_alloc",
+    "gallery",
+    "inputguard_guard",
+    "joint_claims",
+    "mod_sandbox_e2e",
+    "module_reload",
+    "mount_hold_guard",
+    "outliner_alloc",
+    "print_guard",
+    "remote_path_guard",
+    "reply_wait_guard",
+    "script_settings_guard",
+    "shape_budget",
+    "sight_model_fit",
+    "start_pass_guard",
+    "superhuman_sight_zones",
+    "transient_alloc",
+    "wholesale_guard",
+    "write_policy_guard",
+    "zero_dep",
+];
+
 /// Heavy pure-CPU packages that benefit from a larger per-binary thread share.
 const HEAVY_CPU_PACKAGES: &[&str] = &["specula-formae", "specula-model", "specula-exemplaria", "specula-studio", "specula-effectus", "specula-elementa", "specula-anim", "sepulcra"];
 
@@ -49,6 +88,13 @@ impl TestBinary {
     }
 
     pub fn is_gpu(&self) -> bool {
+        if self.package == "specula" && self.kind == "test" {
+            if let Some(target_name) = self.key.rsplit("::").next() {
+                if SPECULA_CPU_ONLY_TESTS.contains(&target_name) {
+                    return false;
+                }
+            }
+        }
         GPU_PACKAGES.contains(&self.package.as_str())
     }
 }
@@ -331,6 +377,15 @@ pub struct ParallelRun<'a> {
     pub step_limit: Duration,
 }
 
+/// Appends `SPECULA_BUILD_THREADS=2` to `env_owned` for parallel test child binaries unless the
+/// caller or parent environment explicitly configured `SPECULA_BUILD_THREADS`, keeping concurrent
+/// test binaries safely within the 4.7 GB Windows pagefile.
+fn apply_parallel_build_thread_cap(env_owned: &mut Vec<(String, String)>, parent_has_var: bool) {
+    if !parent_has_var && !env_owned.iter().any(|(k, _)| k == "SPECULA_BUILD_THREADS") {
+        env_owned.push(("SPECULA_BUILD_THREADS".to_owned(), "2".to_owned()));
+    }
+}
+
 /// Executes `binaries` concurrently across a CPU/GPU resource pool (longest-job-first), writes a
 /// clean Cargo-compatible combined log to `opts.log_path`, updates `opts.timings_path`, and
 /// returns a [`Ran`] compatible with [`crate::testlog::parse`].
@@ -358,7 +413,15 @@ pub fn run_binaries_parallel(binaries: &[TestBinary], opts: ParallelRun<'_>) -> 
         Condvar::new(),
     ));
 
-    let env_owned: Vec<(String, String)> = env.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
+    let mut env_owned: Vec<(String, String)> = env.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
+    if !env_owned.iter().any(|(k, _)| k == "SPECULA_STAGE_CACHE_DIR")
+        && std::env::var_os("SPECULA_STAGE_CACHE_DIR").is_none()
+        && std::env::var("SPECULA_DISK_CACHE").ok().as_deref() != Some("0")
+    {
+        let cache_dir = out_dir.parent().unwrap_or(out_dir).join("specula-stage-cache");
+        env_owned.push(("SPECULA_STAGE_CACHE_DIR".to_owned(), cache_dir.display().to_string()));
+    }
+    apply_parallel_build_thread_cap(&mut env_owned, std::env::var_os("SPECULA_BUILD_THREADS").is_some());
     let deadline = started + step_limit;
 
     std::thread::scope(|scope| {
@@ -566,6 +629,23 @@ mod tests {
             executable: PathBuf::from("formae.exe"),
         };
         assert!(specula_lib.is_gpu() && !formae_lib.is_gpu());
+        let zones_bin = TestBinary {
+            package: "specula".into(),
+            key: "specula::test::superhuman_sight_zones".into(),
+            label: "tests/superhuman_sight_zones.rs".into(),
+            kind: "test".into(),
+            manifest_dir: PathBuf::from("."),
+            executable: PathBuf::from("zones.exe"),
+        };
+        let showcase_bin = TestBinary {
+            package: "specula".into(),
+            key: "specula::test::ancient_spearman_showcase".into(),
+            label: "tests/ancient_spearman_showcase.rs".into(),
+            kind: "test".into(),
+            manifest_dir: PathBuf::from("."),
+            executable: PathBuf::from("showcase.exe"),
+        };
+        assert!(!zones_bin.is_gpu() && showcase_bin.is_gpu());
         assert_eq!(pool_budget(4), 4);
         assert_eq!(pool_budget(8), 8);
         assert_eq!(pool_budget(32), 16);
@@ -583,5 +663,17 @@ mod tests {
         let back = load_timings(&path);
         assert_eq!(back.get("specula::lib::specula"), Some(&42.37));
         let _ = std::fs::remove_dir_all(&dir);
+
+        let mut env_default = Vec::new();
+        apply_parallel_build_thread_cap(&mut env_default, false);
+        assert_eq!(env_default, vec![("SPECULA_BUILD_THREADS".to_owned(), "2".to_owned())]);
+
+        let mut env_parent = Vec::new();
+        apply_parallel_build_thread_cap(&mut env_parent, true);
+        assert!(env_parent.is_empty());
+
+        let mut env_explicit = vec![("SPECULA_BUILD_THREADS".to_owned(), "4".to_owned())];
+        apply_parallel_build_thread_cap(&mut env_explicit, false);
+        assert_eq!(env_explicit, vec![("SPECULA_BUILD_THREADS".to_owned(), "4".to_owned())]);
     }
 }

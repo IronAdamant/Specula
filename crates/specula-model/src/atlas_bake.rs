@@ -404,7 +404,8 @@ pub fn bake_eye_atlas(iris_color: Rgba, sclera_color: Rgba, iris_ratio: f32, siz
     }
     let s = size as usize;
     let iris_v = dmath::asin(iris_ratio.clamp(0.25, 0.65)) / std::f32::consts::PI;
-    let px: Vec<(Shaded, [f32; 3])> = rows(s, 4, &|y, row: &mut [(Shaded, [f32; 3])]| {
+    let eye_threads = crate::build_pool::thread_budget();
+    let px: Vec<(Shaded, [f32; 3])> = rows(s, eye_threads, &|y, row: &mut [(Shaded, [f32; 3])]| {
         for (x, o) in row.iter_mut().enumerate() {
             *o = layers::eye(((x as f32 + 0.5) / s as f32, (y as f32 + 0.5) / s as f32), iris_color, sclera_color, iris_v, seed);
         }
@@ -509,17 +510,13 @@ fn pack(name: &str, size: u32, sh: &[Shaded], normals: &[[f32; 3]], rings: &[u8]
 
 /// Runs `f(row index, row)` over every row on up to `threads` threads; rows in order.
 fn rows<T: Send + Clone + Default>(size: usize, threads: usize, f: &(dyn Fn(usize, &mut [T]) + Sync)) -> Vec<T> {
+    if size == 0 {
+        return Vec::new();
+    }
     let mut out = vec![T::default(); size * size];
-    let threads = threads.clamp(1, 16).min(size);
-    let per = size.div_ceil(threads);
-    #[allow(clippy::disallowed_methods, reason = "rows split by index, each written in place: the result is the same at any thread count or timing")]
-    std::thread::scope(|sc| {
-        for (c, chunk) in out.chunks_mut(per * size).enumerate() {
-            sc.spawn(move || {
-                for (r, row) in chunk.chunks_mut(size).enumerate() {
-                    f(c * per + r, row);
-                }
-            });
+    crate::build_pool::parallel_slices_mut(&mut out, size, threads.clamp(1, 16), |y0, block| {
+        for (r, row) in block.chunks_mut(size).enumerate() {
+            f(y0 + r, row);
         }
     });
     out

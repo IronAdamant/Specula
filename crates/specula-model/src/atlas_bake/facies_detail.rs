@@ -121,72 +121,63 @@ impl FaceMicro {
         let mut dao = 0.0f32;
         let mut open_floor = 0.0f32;
 
-        // 1. Unified single subtle supratarsal upper eyelid crease (aligned with `caelatura/face.rs`
-        //    at `eu + 4.8 mm` so zero double-eyelid stripe appears!) + subtle natural lashline & socket depth.
-        //    Use a generous `tx ∈ [-0.95, 1.25]` evaluation domain so `med_hollow` decays smoothly
-        //    to zero across the nasal bridge without ever creating a 1-texel vertical AO step at `x = ±13.3 mm`!
+        // 1. Arc-aligned supratarsal crease & lower pretarsal groove normal + AO tracking the 3D
+        //    concentric curved eyelids (`sigma_arc = 1.8 mm`, `dh = -0.35 mm`, `dao = -0.18`),
+        //    eliminating the old flat horizontal smudges (`sigma = 5.2 / 14 mm`).
         if let (Some(ei), Some(eo), Some(eu), Some(el)) = (self.eye_in, self.eye_out, self.eye_up, self.eye_lo) {
             let span_x = (eo[0] - ei[0]).max(0.015 * s);
             let tx = (q[0] - ei[0]) / span_x;
-            if (-0.95..=1.25).contains(&tx) && q[2] > ei[2] - 0.016 * s {
+            if (-0.15..=1.15).contains(&tx) && q[2] > ei[2] - 0.016 * s {
                 let tc = tx.clamp(0.0, 1.0);
                 let arch = 4.0 * tc * (1.0 - tc);
                 let arch_p = arch.max(0.0).sqrt();
-                let y_lid_up = ei[1] * (1.0 - tc) + eo[1] * tc + (eu[1] - 0.5 * (ei[1] + eo[1])) * arch_p;
-                // Soft arched supratarsal eyelid fold synchronized to `caelatura/face.rs`,
-                // fading medially and laterally so zero dark horizontal bar appears on rest eyes.
-                let y_crease = y_lid_up + (0.0048 * s) * (0.48 + 0.52 * arch_p);
-                let edge_fade = ss(0.12, 0.34, tx) * (1.0 - ss(0.56, 0.80, tx));
-                let dy_c = (q[1] - y_crease) / (0.0052 * s);
-                let crease = dmath::exp(-(dy_c * dy_c)) * edge_fade;
-                dh -= 0.00007 * s * crease;
-                dao -= 0.026 * crease;
-                a[0] *= 1.0 - 0.006 * crease;
-                a[1] *= 1.0 - 0.008 * crease;
-                a[2] *= 1.0 - 0.008 * crease;
-                // Subtle natural lash-root occlusion (3D lashes provide physical darkening).
-                let lash_fade = ss(0.04, 0.16, tx) * (1.0 - ss(0.72, 0.90, tx));
-                let dy_lash = (q[1] - y_lid_up) / (0.0013 * s);
+                let y_canth_mid = 0.5 * (ei[1] + eo[1]);
+                let y_lid_up = ei[1] * (1.0 - tc) + eo[1] * tc + (eu[1] - y_canth_mid) * arch_p;
+                // Concentric arc-aligned supratarsal crease (`eye_sulcus` ~5.5 mm above upper lash).
+                let y_crease = y_lid_up + (0.0055 * s) * (0.35 + 0.65 * arch_p);
+                let d_arch_dx = (2.0 * (1.0 - 2.0 * tc)) / (span_x * arch_p.max(0.28));
+                let slope_up = (eo[1] - ei[1]) / span_x + ((eu[1] - y_canth_mid) + 0.0036 * s) * d_arch_dx;
+                let d_arc_up = (q[1] - y_crease) / (1.0 + slope_up * slope_up).sqrt();
+                let edge_fade = ss(0.06, 0.22, tx) * (1.0 - ss(0.76, 0.94, tx));
+                let du_c = d_arc_up / (0.0024 * s);
+                let crease = dmath::exp(-(du_c * du_c)) * edge_fade;
+                dh -= 0.00022 * s * crease;
+                dao -= 0.16 * crease;
+                a[0] *= 1.0 - 0.018 * crease;
+                a[1] *= 1.0 - 0.022 * crease;
+                a[2] *= 1.0 - 0.022 * crease;
+                // Crisp lash-root occlusion along the curved upper palpebral margin.
+                let lash_fade = ss(0.04, 0.16, tx) * (1.0 - ss(0.76, 0.92, tx));
+                let dy_lash = (q[1] - y_lid_up) / (0.0012 * s);
                 let lash = dmath::exp(-(dy_lash * dy_lash)) * lash_fade;
                 a[0] *= 1.0 - 0.09 * lash;
                 a[1] *= 1.0 - 0.11 * lash;
                 a[2] *= 1.0 - 0.12 * lash;
                 dao -= 0.10 * lash;
-                // Soft lower lid tarsal border (~3.2 mm below lower lid margin) + neutral central
-                // pretarsal openness (zero reddish tint laterally off the outer eyelid fold).
-                let y_lid_lo = ei[1] * (1.0 - tc) + eo[1] * tc + (el[1] - 0.5 * (ei[1] + eo[1])) * arch_p;
-                let dy_lo = (q[1] - (y_lid_lo - 0.0032 * s)) / (0.0032 * s);
-                let lo_fold = dmath::exp(-(dy_lo * dy_lo)) * edge_fade;
-                dh -= 0.00012 * s * lo_fold;
-                dao -= 0.028 * lo_fold;
-                let lid_center = dmath::exp(-(((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0048 * s)) * ((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0048 * s))))
-                    * ss(0.10, 0.24, tx)
-                    * (1.0 - ss(0.46, 0.64, tx));
+                // Arc-aligned lower pretarsal groove below the convex lower orbicularis roll
+                // (de-stacked so 3D `rete.rs` lid cushion + micro-relief never form a horizontal under-eye smudge band).
+                let y_lid_lo = ei[1] * (1.0 - tc) + eo[1] * tc + (el[1] - y_canth_mid) * arch_p;
+                let y_lo_groove = y_lid_lo - (0.0038 * s) * (0.55 + 0.45 * arch_p);
+                let slope_lo = (eo[1] - ei[1]) / span_x + ((el[1] - y_canth_mid) - 0.0017 * s) * d_arch_dx;
+                let d_arc_lo = (q[1] - y_lo_groove) / (1.0 + slope_lo * slope_lo).sqrt();
+                let dl_c = d_arc_lo / (0.0020 * s);
+                let lo_fold = dmath::exp(-(dl_c * dl_c)) * edge_fade;
+                dh -= 0.00014 * s * lo_fold;
+                dao -= 0.055 * lo_fold;
                 // Preserve thin central pretarsal eyelid margin openness outside lash root & crease trough.
+                let lid_center = dmath::exp(-(((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0028 * s)) * ((q[1] - 0.5 * (y_lid_up + y_crease)) / (0.0028 * s))))
+                    * ss(0.10, 0.24, tx)
+                    * (1.0 - ss(0.56, 0.74, tx));
                 let lid_thin = ss(0.24, 0.68, lid_center) * (1.0 - ss(0.35, 0.80, crease.max(lash)));
                 open_floor = open_floor.max(0.84 * lid_thin);
-                // Periorbital lower-lid hollow (tear trough): subtle cool slate/vascular undertone
-                // strongest medially, ~6 mm below the lower lid margin.
-                let dy_tear = (q[1] - (y_lid_lo - 0.0062 * s)) / (0.0048 * s);
-                let tear_hollow = dmath::exp(-(dy_tear * dy_tear)) * edge_fade * (1.0 - 0.45 * tc);
-                let tear_cool = 0.055 * hb_vis * tear_hollow;
+                // Delicate oblique medial tear-trough vascular undertone (strictly medial, zero horizontal under-eye band).
+                let y_tear_arc = y_lo_groove - (0.0022 + 0.0038 * tc) * s;
+                let dy_tear = (q[1] - y_tear_arc) / (0.0028 * s * (1.0 + slope_lo * slope_lo).sqrt());
+                let tear_hollow = dmath::exp(-(dy_tear * dy_tear)) * ss(0.04, 0.18, tx) * (1.0 - ss(0.22, 0.58, tx));
+                let tear_cool = 0.020 * hb_vis * tear_hollow;
                 a[0] *= 1.0 - tear_cool;
                 a[1] *= 1.0 - 0.55 * tear_cool;
-                a[2] *= 1.0 + 0.38 * tear_cool;
-                // Broad soft upper orbital transition & medial canthus depth (very gentle broad
-                // decay across `tx ∈ [-0.80..+0.25]` so zero vertical AO stripe forms at `eye_in`).
-                let y_roof = y_crease + 0.0065 * s;
-                let d_roof = (q[1] - y_roof) / (0.0140 * s);
-                let roof_ao = dmath::exp(-(d_roof * d_roof)) * edge_fade;
-                let med_x = (q[0] - (ei[0] + 0.002 * s)) / (0.0180 * s);
-                let med_y = (q[1] - (ei[1] + 0.004 * s)) / (0.0155 * s);
-                let med_fade = ss(-0.85, 0.30, tx);
-                let med_hollow = dmath::exp(-(med_x * med_x + med_y * med_y)) * med_fade;
-                let sock_ao = (0.075 * roof_ao + 0.018 * med_hollow).min(0.12);
-                dao -= sock_ao;
-                a[0] *= 1.0 - 0.03 * sock_ao;
-                a[1] *= 1.0 - 0.04 * sock_ao;
-                a[2] *= 1.0 - 0.04 * sock_ao;
+                a[2] *= 1.0 + 0.35 * tear_cool;
             }
         }
 
@@ -213,7 +204,7 @@ impl FaceMicro {
                     let dnx = (q[0] - nx_c) / (0.0038 * s);
                     let dnz = (q[2] - nz_c) / (0.0050 * s);
                     let dny = (q[1] - (sub[1] + 0.0010 * s)) / (0.0055 * s);
-                    let naris = dmath::exp(-(dnx * dnx + dnz * dnz + dny * dny)) * under_nose;
+                    let naris = dmath::exp(-(dnx * dnx + dnz * dnz + dny * dny)) * under_nose * ss(0.0018 * s, 0.0045 * s, q[0]);
                     if naris > 0.01 {
                         a[0] *= 1.0 - 0.76 * naris;
                         a[1] *= 1.0 - 0.82 * naris;
@@ -266,23 +257,37 @@ impl FaceMicro {
                     * (1.0 - ss(0.080 * s, 0.090 * s, q[0]));
                 dh -= 0.00095 * s * scapha;
                 dao -= 0.24 * scapha;
-                // Raised curved antihelix ridge separating scapha from conchal bowl (forking superiorly).
+                // Raised curved antihelix ridge + bifurcated Y-crura framing the triangular fossa.
                 let antihelix = dmath::exp(-(((r_pinna - 0.46) / 0.14) * ((r_pinna - 0.46) / 0.14)))
                     * ss(-0.55, 0.10, dy)
                     * (1.0 - ss(0.35, 0.85, dz))
                     * lat_env;
                 dh += 0.00075 * s * antihelix;
-                // Deepened conchal bowl & external auditory meatus shadow centered anterior-inferior to ear_mid.
+                // Triangular fossa micro-concavity nestled between superior & inferior antihelix crura (`DISC-B6`).
+                let dtf_y = (q[1] - (em[1] + 0.0165 * s)) / (0.0052 * s);
+                let dtf_z = (q[2] - (em[2] + 0.0042 * s)) / (0.0054 * s);
+                let tri_fossa = dmath::exp(-(dtf_y * dtf_y + dtf_z * dtf_z)) * lat_env * (1.0 - ss(0.079 * s, 0.089 * s, q[0]));
+                dh -= 0.00092 * s * tri_fossa;
+                dao -= 0.24 * tri_fossa;
+                // Superior concha cymba pocket tucked above the crus helicis (`DISC-B6`).
+                let dcy_y = (q[1] - (em[1] + 0.0092 * s)) / (0.0048 * s);
+                let dcy_z = (q[2] - (em[2] + 0.0032 * s)) / (0.0060 * s);
+                let cymba = dmath::exp(-(dcy_y * dcy_y + dcy_z * dcy_z)) * lat_env * (1.0 - ss(0.078 * s, 0.088 * s, q[0]));
+                dh -= 0.00118 * s * cymba;
+                dao -= 0.30 * cymba;
+                // Deepened cavum conchae bowl & external auditory meatus shadow anterior-inferior to ear_mid.
                 let dc_y = (q[1] - (em[1] - 0.003 * s)) / (0.011 * s);
                 let dc_z = (q[2] - (em[2] + 0.004 * s)) / (0.008 * s);
                 let concha = dmath::exp(-(dc_y * dc_y + dc_z * dc_z)) * lat_env * (1.0 - ss(0.078 * s, 0.088 * s, q[0]));
+                let bowl_occ = concha.max(0.70 * cymba);
                 dh -= 0.00175 * s * concha;
                 dao -= 0.46 * concha;
-                a[0] *= 1.0 - 0.07 * concha;
-                a[1] *= 1.0 - 0.09 * concha;
-                a[2] *= 1.0 - 0.09 * concha;
-                // Keep thin outer ear helix & lobule open in ORM.R (`sk.thickness`) outside conchal bowl.
-                let ear_thin = ss(0.15, 0.55, ear_w) * (1.0 - ss(0.25, 0.75, concha));
+                a[0] *= 1.0 - 0.07 * bowl_occ;
+                a[1] *= 1.0 - 0.09 * bowl_occ;
+                a[2] *= 1.0 - 0.09 * bowl_occ;
+                // Keep thin outer ear helix & lobule open in ORM.R (`sk.thickness`) outside concha/cymba/fossa.
+                let ear_pocket = concha.max(0.85 * cymba).max(0.75 * tri_fossa);
+                let ear_thin = ss(0.15, 0.55, ear_w) * (1.0 - ss(0.25, 0.75, ear_pocket));
                 open_floor = open_floor.max(0.90 * ear_thin);
             }
         }
@@ -293,7 +298,9 @@ impl FaceMicro {
             if q[1] >= ul[1] - 0.001 * s && q[1] <= sub[1] + 0.002 * s && q[0] <= 0.016 * s && q[2] > sub[2] - 0.012 * s {
                 let py = ss(ul[1], ul[1] + 0.0028 * s, q[1]) * (1.0 - ss(sub[1] - 0.0028 * s, sub[1], q[1]));
                 let dimple = dmath::exp(-((q[0] / (0.0032 * s)) * (q[0] / (0.0032 * s)))) * py;
-                let ridge = dmath::exp(-(((q[0] - 0.0056 * s) / (0.0020 * s)) * ((q[0] - 0.0056 * s) / (0.0020 * s)))) * py;
+                let rx_p = (q[0] - 0.0056 * s) / (0.0020 * s);
+                let rx_m = (q[0] + 0.0056 * s) / (0.0020 * s);
+                let ridge = (dmath::exp(-(rx_p * rx_p)) + dmath::exp(-(rx_m * rx_m))) * py;
                 dh += (0.00075 * ridge - 0.00085 * dimple) * s;
                 dao -= 0.14 * dimple;
             }
@@ -350,8 +357,9 @@ impl FaceMicro {
         if let (Some(sel), Some(eo), Some(eu)) = (self.sellion, self.eye_out, self.eye_up) {
             if q[1] >= sel[1] - 0.024 * s && q[1] <= sel[1] + 0.125 * s && q[2] > sel[2] - 0.105 * s {
                 let fy = (q[1] - (sel[1] + 0.018 * s)) / (0.014 * s);
-                let fx = (q[0] - 0.62 * eo[0]) / (0.026 * s);
-                let brow_arch = dmath::exp(-(fx * fx + fy * fy));
+                let fx_p = (q[0] - 0.62 * eo[0]) / (0.026 * s);
+                let fx_m = (q[0] + 0.62 * eo[0]) / (0.026 * s);
+                let brow_arch = (dmath::exp(-(fx_p * fx_p)) + dmath::exp(-(fx_m * fx_m))) * dmath::exp(-(fy * fy)) / 1.09;
                 // Broad, soft glabella plane (no static rest-pose vertical AU4 groove at x = ±4 mm,
                 // eliminating vertical normal-map-delta stripes over the nasal bridge/glabella!).
                 let glab = dmath::exp(-((q[0] / (0.014 * s)) * (q[0] / (0.014 * s)) + ((q[1] - (sel[1] + 0.014 * s)) / (0.014 * s)) * ((q[1] - (sel[1] + 0.014 * s)) / (0.014 * s))));
@@ -364,28 +372,26 @@ impl FaceMicro {
                 // an uncanny double-eyelid / double-eyebrow illusion in rest & surprise expressions!
                 let _ = eu;
 
-                // Pull scalp-root micro-follicle fade strictly UNDER the 3D hair roots (`<= 2.5 mm`
-                // irregular fade tucked behind the 3D baby-hair cards) so bare forehead `albedo_no_alpha`
-                // stays 100% clean with zero painted double-hairline tan band (`pre_seam_band_mm <= 3.5 mm`).
+                // Anchor scalp-root micro-follicle fade right AT `y_trich - 0.003 * s` with a soft
+                // 10.5 mm (`9–12 mm`) directional baby-hair gradient (`k_hl = 0.38`) blending forehead
+                // skin seamlessly into the 3D frontal hair roots without an abrupt contrast cliff.
                 let y_trich = if let Some(tr) = self.trichion {
                     tr[1]
                 } else if let (Some(gl), Some(vt)) = (self.glabella, self.vertex) {
-                    gl[1] + 0.44 * (vt[1] - gl[1])
+                    gl[1] + 0.39 * (vt[1] - gl[1])
                 } else if let Some(gl) = self.glabella {
                     gl[1] + 0.052 * s
                 } else {
                     sel[1] + 0.060 * s
                 };
-                let hl_wave = fbm3(self.seed ^ 0x7c31, math3::scale(p_world, 1.0 / (0.016 * s)), 2) * (0.0016 * s);
-                let y_hl = y_trich + 0.0095 * s - 0.0025 * s * ss(0.035 * s, 0.064 * s, q[0]) + hl_wave;
-                // Narrow irregular `<= 2.5 mm` micro-follicle transition strictly tucked under 3D hair.
-                let front_hl = ss(y_hl - 0.0022 * s, y_hl + 0.0018 * s, q[1])
-                    * (1.0 - ss(y_hl + 0.0140 * s, y_hl + 0.0320 * s, q[1]) * 0.20)
+                let hl_wave = fbm3(self.seed ^ 0x7c31, math3::scale(p_world, 1.0 / (0.016 * s)), 2) * (0.0020 * s);
+                let y_hl = y_trich - 0.0030 * s - 0.0020 * s * ss(0.038 * s, 0.066 * s, q[0]) + hl_wave;
+                let front_hl = ss(y_hl - 0.0020 * s, y_hl + 0.0085 * s, q[1])
                     * ss(sel[2] - 0.105 * s, sel[2] - 0.062 * s, q[2]);
                 let fol_vis = (0.64 + 0.36 * (1.0 - melanin)).clamp(0.60, 1.0);
                 if front_hl > 0.004 {
-                    let cell_x = (0.00080 * s).max(1.5 * fp);
-                    let cell_y = (0.0045 * s).max(2.0 * fp);
+                    let cell_x = (0.00075 * s).max(1.5 * fp);
+                    let cell_y = (0.0055 * s).max(2.0 * fp);
                     let (f1, _, _) = worley3(
                         self.seed ^ 0x3a91,
                         [p_world[0] / cell_x, p_world[1] / cell_y, p_world[2] / cell_x],
@@ -395,16 +401,16 @@ impl FaceMicro {
                         + 0.5
                             * fbm3(
                                 self.seed ^ 0x51a7,
-                                [p_world[0] / (0.0032 * s), p_world[1] / (0.010 * s), p_world[2] / (0.0032 * s)],
+                                [p_world[0] / (0.0032 * s), p_world[1] / (0.011 * s), p_world[2] / (0.0032 * s)],
                                 2,
                             );
-                    let strand_mod = (0.54 + 0.46 * wisp_fine) * (0.82 + 0.30 * wisp_tuft);
-                    let k_hl = (0.20 * fol_vis * front_hl * strand_mod).clamp(0.0, 0.22);
+                    let strand_mod = (0.76 + 0.24 * wisp_fine) * (0.90 + 0.16 * wisp_tuft);
+                    let k_hl = (0.20 * fol_vis * front_hl * strand_mod).clamp(0.0, 0.20);
                     a[0] *= 1.0 - k_hl * 0.82;
                     a[1] *= 1.0 - k_hl * 0.92;
                     a[2] *= 1.0 - k_hl;
-                    dao -= 0.08 * front_hl;
-                    dh += 0.000038 * s * front_hl * (wisp_fine - 0.45);
+                    dao -= 0.06 * front_hl;
+                    dh += 0.000028 * s * front_hl * (wisp_fine - 0.45);
                 }
                 if self.stubble > 0.001 {
                     let side_fade = ss(eo[0] + 0.010 * s, eo[0] + 0.028 * s, q[0])
@@ -484,8 +490,8 @@ impl FaceMicro {
 
         let macro_var = fbm3(self.seed ^ 0x19a3, math3::scale(p_world, 1.0 / 0.045), 2);
         let micro_var = fbm3(self.seed ^ 0x71c5, math3::scale(p_world, 1.0 / 0.012), 2);
-        let pore_scale = 0.0022 * s;
-        let aa_grain = 1.0 - ss(0.32 * pore_scale, 0.56 * pore_scale, fp);
+        let pore_scale = 0.0024 * s;
+        let aa_grain = 1.0 - ss(0.80 * pore_scale, 1.60 * pore_scale, fp);
         let dermal_grain = fbm3(self.seed ^ 0x3d8b, math3::scale(p_world, 1.0 / pore_scale), 2) * aa_grain;
         let warm = (0.018 * macro_var + 0.016 * micro_var + 0.015 * dermal_grain) * (0.65 + 0.35 * hb_vis);
         a[0] = (a[0] * (1.0 + warm)).clamp(0.0, 1.0);

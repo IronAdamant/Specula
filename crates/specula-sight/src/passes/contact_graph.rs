@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use specula_core::{dmath, Json};
 use specula_model::math3;
 
+use crate::diagnostic::{sort_hotspots, MeasureSpace, ResponseMode, SightHotspot};
 use crate::geom::aabb_overlaps;
+use crate::passes::quad_topology::weld_positions_eps;
 
 /// Hard cap on parts accepted in a single contact-graph evaluation.
 pub const MAX_GRAPH_PARTS: usize = 48;
@@ -19,8 +21,7 @@ pub const MAX_GRAPH_PAIRS: usize = 128;
 /// Canonical part name representing the optional analytic ground/support plane.
 pub const GROUND_PART_NAME: &str = "__ground__";
 
-const MAX_PART_SAMPLES: usize = 512;
-const MAX_CANDIDATE_TRIS: usize = 2048;
+const EXACT_SAMPLE_LIMIT: usize = 1024;
 const MAX_PINS: usize = 32;
 const CONTACT_PEN_TOL_MM: f32 = 0.5;
 const BOTTOM_CAP_BAND_M: f32 = 0.010;
@@ -86,12 +87,12 @@ impl ContactPairReport {
 /// Complete contact-graph analysis report.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContactGraphReport {
-    pub part_count: usize, pub pair_count: usize, pub pairs: Vec<ContactPairReport>,
-    pub pins: Vec<ContactPin>, pub passed: bool, pub failures: Vec<String>,
+    pub space: MeasureSpace, pub part_count: usize, pub pair_count: usize, pub pairs: Vec<ContactPairReport>,
+    pub pins: Vec<ContactPin>, pub hotspots: Vec<SightHotspot>, pub passed: bool, pub failures: Vec<String>,
 }
 impl ContactGraphReport {
     pub fn to_json(&self) -> Json {
-        Json::obj([("part_count", Json::from(self.part_count)), ("pair_count", Json::from(self.pair_count)), ("pairs", Json::arr(self.pairs.iter().map(ContactPairReport::to_json))), ("pins", Json::arr(self.pins.iter().map(ContactPin::to_json))), ("passed", Json::from(self.passed)), ("failures", Json::arr(self.failures.iter().map(|s| Json::from(s.as_str()))))])
+        Json::obj([("space", Json::from(self.space.as_str())), ("part_count", Json::from(self.part_count)), ("pair_count", Json::from(self.pair_count)), ("pairs", Json::arr(self.pairs.iter().map(ContactPairReport::to_json))), ("pins", Json::arr(self.pins.iter().map(ContactPin::to_json))), ("hotspots", Json::arr(self.hotspots.iter().map(SightHotspot::to_json))), ("passed", Json::from(self.passed)), ("failures", Json::arr(self.failures.iter().map(|s| Json::from(s.as_str()))))])
     }
 }
 
@@ -144,18 +145,19 @@ pub fn audit_contact_graph(parts: &[ContactPartMesh], cfg: &ContactGraphConfig) 
         ordered.truncate(MAX_GRAPH_PAIRS);
     }
 
-    let (mut pairs, mut pins) = (Vec::with_capacity(ordered.len()), Vec::new());
+    let (mut pairs, mut pins, mut hotspots) = (Vec::with_capacity(ordered.len()), Vec::new(), Vec::new());
     for (key, flip) in ordered {
         let mut rep = match key {
             PairKey::Ground(i) => eval_ground_pair(&prepped[i], ground_y.unwrap_or(0.0), ground_n, cfg),
             PairKey::Mesh(i, j) => if flip { eval_mesh_pair(&prepped[j], &prepped[i], cfg) } else { eval_mesh_pair(&prepped[i], &prepped[j], cfg) },
         };
-        apply_rules(&mut rep, cfg, &mut pins, &mut failures);
+        apply_rules(&mut rep, cfg, &mut pins, &mut hotspots, &mut failures);
         pairs.push(rep);
     }
     pins.truncate(MAX_PINS);
+    sort_hotspots(&mut hotspots, ResponseMode::Full.hotspot_cap());
     let pair_count = pairs.len();
-    ContactGraphReport { part_count: eval_count, pair_count, pairs, pins, passed: failures.is_empty(), failures }
+    ContactGraphReport { space: MeasureSpace::World, part_count: eval_count, pair_count, pairs, pins, hotspots, passed: failures.is_empty(), failures }
 }
 
 fn register_rule_pair<F: FnMut(PairKey, bool)>(
@@ -195,36 +197,75 @@ fn prepare_part(part: &ContactPartMesh) -> PrepPart<'_> {
         tris.push(TriInfo { v: [pa, pb, pc], n: math3::scale(raw_n, 1.0 / len), area: 0.5 * len, lo: math3::vmin(math3::vmin(pa, pb), pc), hi: math3::vmax(math3::vmax(pa, pb), pc) });
     }
 
-    let mut samples = Vec::new();
-    if !tris.is_empty() {
-        let ts = (tris.len() / (MAX_PART_SAMPLES / 2).max(1)).max(1);
-        for tri in tris.iter().step_by(ts) {
-            let c = math3::scale(math3::add(math3::add(tri.v[0], tri.v[1]), tri.v[2]), 1.0 / 3.0);
-            samples.push(SamplePt { pos: c, nrm: tri.n, weight: tri.area.max(1e-8) });
-        }
+    let mut raw_samples = Vec::with_capacity(tris.len() + verts.len());
+    for tri in &tris {
+        let c = math3::scale(math3::add(math3::add(tri.v[0], tri.v[1]), tri.v[2]), 1.0 / 3.0);
+        raw_samples.push(SamplePt { pos: c, nrm: tri.n, weight: tri.area.max(1e-8) });
     }
     let avg_a = if tris.is_empty() { 1.0 } else { (tris.iter().map(|t| f64::from(t.area)).sum::<f64>() / tris.len() as f64) as f32 };
-    let vs = (part.positions.len() / MAX_PART_SAMPLES.saturating_sub(samples.len()).max(1)).max(1);
-    for (vi, &p) in part.positions.iter().enumerate().step_by(vs) {
+    for (vi, &p) in part.positions.iter().enumerate() {
         if !p.iter().all(|v| v.is_finite()) { continue; }
         let prov = part.normals.get(vi).copied().unwrap_or([0.0; 3]);
         let nrm = if math3::length(prov) > 1e-5 && prov.iter().all(|v| v.is_finite()) { math3::normalize(prov) }
             else if math3::length(v_acc[vi]) > 1e-12 { math3::normalize(v_acc[vi]) } else { [0.0, 1.0, 0.0] };
-        samples.push(SamplePt { pos: p, nrm, weight: (avg_a * 0.25).max(1e-8) });
+        raw_samples.push(SamplePt { pos: p, nrm, weight: (avg_a * 0.25).max(1e-8) });
     }
+    let samples = if raw_samples.len() <= EXACT_SAMPLE_LIMIT {
+        raw_samples
+    } else {
+        aggregate_samples_pca_voxels(&raw_samples, 10)
+    };
     let is_closed = mesh_is_closed_shell(&tris);
     PrepPart { name: &part.name, aabb: (lo, hi), tris, verts, samples, is_closed }
 }
 
+/// Order- and SE(3)-invariant area-conserving PCA-OBB voxel aggregation for large meshes (> 1024 samples).
+fn aggregate_samples_pca_voxels(samples: &[SamplePt], divs: usize) -> Vec<SamplePt> {
+    let inv_n = 1.0 / samples.len().max(1) as f64;
+    let mu = samples.iter().fold([0.0f64; 3], |a, s| [a[0] + f64::from(s.pos[0]), a[1] + f64::from(s.pos[1]), a[2] + f64::from(s.pos[2])]).map(|v| v * inv_n);
+    let (mut cov, mut v) = ([[0.0f64; 3]; 3], [[1.0f64, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    for s in samples { let d = [0, 1, 2].map(|k| f64::from(s.pos[k]) - mu[k]); for r in 0..3 { for c in 0..3 { cov[r][c] += d[r] * d[c]; } } }
+    for _ in 0..10 { for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+        if cov[p][q].abs() <= 1e-18 { continue; }
+        let tau = (cov[q][q] - cov[p][p]) / (2.0 * cov[p][q]);
+        let t = if tau >= 0.0 { 1.0 / (tau + (1.0 + tau * tau).sqrt()) } else { -1.0 / (-tau + (1.0 + tau * tau).sqrt()) };
+        let (c, s, r) = (1.0 / (1.0 + t * t).sqrt(), t / (1.0 + t * t).sqrt(), 3 - p - q);
+        let (app, aqq, apq, arp, arq) = (cov[p][p], cov[q][q], cov[p][q], cov[r][p], cov[r][q]);
+        cov[p][p] = c * c * app - 2.0 * s * c * apq + s * s * aqq; cov[q][q] = s * s * app + 2.0 * s * c * apq + c * c * aqq;
+        cov[p][q] = 0.0; cov[q][p] = 0.0; cov[r][p] = c * arp - s * arq; cov[p][r] = cov[r][p]; cov[r][q] = s * arp + c * arq; cov[q][r] = cov[r][q];
+        for row in &mut v { let (vp, vq) = (row[p], row[q]); row[p] = c * vp - s * vq; row[q] = s * vp + c * vq; }
+    } }
+    let mut ord = [0usize, 1, 2];
+    ord.sort_by(|&i, &j| cov[j][j].total_cmp(&cov[i][i]).then_with(|| i.cmp(&j)));
+    let axes = ord.map(|i| { let l = (v[0][i] * v[0][i] + v[1][i] * v[1][i] + v[2][i] * v[2][i]).sqrt().max(1e-12); [v[0][i] / l, v[1][i] / l, v[2][i] / l] });
+    let mut span = [1e-6f64; 3];
+    for s in samples { let d = [0, 1, 2].map(|k| f64::from(s.pos[k]) - mu[k]); for k in 0..3 { span[k] = span[k].max((d[0] * axes[k][0] + d[1] * axes[k][1] + d[2] * axes[k][2]).abs()); } }
+    let inv_s = 1.0 / (span[0].max(span[1]).max(span[2]) * 2.0 / divs.max(2) as f64).max(1e-5);
+    let mut bins: BTreeMap<[i64; 3], ([f64; 3], [f64; 3], f64)> = BTreeMap::new();
+    for s in samples {
+        let d = [0, 1, 2].map(|k| f64::from(s.pos[k]) - mu[k]);
+        let key = [0, 1, 2].map(|k| dmath::floor_f64((d[0] * axes[k][0] + d[1] * axes[k][1] + d[2] * axes[k][2]) * inv_s) as i64);
+        let (w, e) = (f64::from(s.weight.max(1e-8)), bins.entry(key).or_insert(([0.0; 3], [0.0; 3], 0.0)));
+        for k in 0..3 { e.0[k] += f64::from(s.pos[k]) * w; e.1[k] += f64::from(s.nrm[k]) * w; }
+        e.2 += w;
+    }
+    bins.into_values().map(|(ps, ns, w)| {
+        let (inv, nl) = (1.0 / w.max(1e-12), (ns[0] * ns[0] + ns[1] * ns[1] + ns[2] * ns[2]).sqrt());
+        let nrm = if nl > 1e-12 { [(ns[0] / nl) as f32, (ns[1] / nl) as f32, (ns[2] / nl) as f32] } else { [0.0, 1.0, 0.0] };
+        SamplePt { pos: [(ps[0] * inv) as f32, (ps[1] * inv) as f32, (ps[2] * inv) as f32], nrm, weight: w as f32 }
+    }).collect()
+}
+
 fn mesh_is_closed_shell(tris: &[TriInfo]) -> bool {
     if tris.len() < 4 { return false; }
-    let q = |p: [f32; 3]| -> [i32; 3] { [dmath::round(p[0] * 10_000.0) as i32, dmath::round(p[1] * 10_000.0) as i32, dmath::round(p[2] * 10_000.0) as i32] };
-    let mut edges: BTreeMap<([i32; 3], [i32; 3]), u32> = BTreeMap::new();
-    for t in tris {
-        let vs = [q(t.v[0]), q(t.v[1]), q(t.v[2])];
-        for (u, v) in [(vs[0], vs[1]), (vs[1], vs[2]), (vs[2], vs[0])] {
-            let key = if u <= v { (u, v) } else { (v, u) };
-            *edges.entry(key).or_insert(0) += 1;
+    let mut flat = Vec::with_capacity(tris.len() * 3);
+    for t in tris { flat.extend_from_slice(&t.v); }
+    let (v2w, _) = weld_positions_eps(&flat, 1e-4);
+    let mut edges: BTreeMap<(usize, usize), u32> = BTreeMap::new();
+    for (ti, _) in tris.iter().enumerate() {
+        let (Some(w0), Some(w1), Some(w2)) = (v2w[ti * 3], v2w[ti * 3 + 1], v2w[ti * 3 + 2]) else { continue };
+        for (u, v) in [(w0, w1), (w1, w2), (w2, w0)] {
+            if u != v { *edges.entry(if u < v { (u, v) } else { (v, u) }).or_insert(0) += 1; }
         }
     }
     let open = edges.values().filter(|&&c| c == 1).count();
@@ -240,8 +281,7 @@ fn eval_ground_pair(part: &PrepPart<'_>, ground_y: f32, g_n: [f32; 3], cfg: &Con
     let bot_tris: Vec<&TriInfo> = part.tris.iter().filter(|t| math3::dot(t.n, g_n) < -0.5).collect();
     let mut scored = Vec::new();
     if !bot_tris.is_empty() {
-        let stride = (bot_tris.len() / MAX_PART_SAMPLES).max(1);
-        for tri in bot_tris.iter().step_by(stride) {
+        for tri in &bot_tris {
             let c = math3::scale(math3::add(math3::add(tri.v[0], tri.v[1]), tri.v[2]), 1.0 / 3.0);
             scored.push((height_m(c) * 1000.0, tri.area.max(1e-8), c));
             for &v in &tri.v { scored.push((height_m(v) * 1000.0, (tri.area * 0.25).max(1e-8), v)); }
@@ -357,16 +397,40 @@ fn sample_signed_against_mesh(
     let pad = (aabb_distance(a_aabb, (b_lo, b_hi)) + 0.05).max(band_m * 2.0);
     let cand: Vec<&TriInfo> = b_tris.iter().filter(|t| aabb_overlaps(a_aabb, (t.lo, t.hi), pad)).collect();
     let pool: Vec<&TriInfo> = if cand.is_empty() { b_tris.iter().collect() } else { cand };
-    let stride = (pool.len() / MAX_CANDIDATE_TRIS).max(1);
+    let use_grid = pool.len() > 256;
+    let ext = math3::sub(b_hi, b_lo);
+    let cell = (ext[0].max(ext[1]).max(ext[2]) / 14.0).max(band_m).max(1e-3);
+    let inv_c = 1.0 / cell;
+    let mut grid: BTreeMap<[i32; 3], Vec<usize>> = BTreeMap::new();
+    let mut overflow = Vec::new();
+    if use_grid {
+        for (pi, &tri) in pool.iter().enumerate() {
+            let lc = [0, 1, 2].map(|k| dmath::floor((tri.lo[k] - b_lo[k]) * inv_c) as i32);
+            let hc = [0, 1, 2].map(|k| dmath::floor((tri.hi[k] - b_lo[k]) * inv_c) as i32);
+            if (0..3).fold(1i64, |acc, k| acc.saturating_mul(i64::from(hc[k]) - i64::from(lc[k]) + 1)) <= 64 {
+                for x in lc[0]..=hc[0] { for y in lc[1]..=hc[1] { for z in lc[2]..=hc[2] { grid.entry([x, y, z]).or_default().push(pi); } } }
+            } else { overflow.push(pi); }
+        }
+    }
+    let mut visited = vec![0u32; pool.len()];
+    let mut stamp = 0u32;
     let mut out = Vec::with_capacity(samples.len());
     for s in samples {
         let (mut best_d2, mut s_sum, mut best_nd) = (f32::INFINITY, 0.0f32, 0.0f32);
-        for &tri in pool.iter().step_by(stride) {
-            if point_aabb_dist_sq(s.pos, tri.lo, tri.hi) > best_d2 * 1.0002 + 1e-11 { continue; }
-            let (d2, q) = closest_point_on_tri(s.pos, tri.v[0], tri.v[1], tri.v[2]);
-            let sd = math3::dot(math3::sub(s.pos, q), tri.n);
-            if d2 < best_d2 * 0.9998 - 1e-11 { best_d2 = d2; s_sum = sd; best_nd = math3::dot(s.nrm, tri.n); }
-            else if d2 <= best_d2 * 1.0002 + 1e-11 { if d2 < best_d2 { best_d2 = d2; } s_sum += sd; }
+        if !use_grid {
+            for &tri in &pool { eval_sample_tri(s, tri, &mut best_d2, &mut s_sum, &mut best_nd); }
+        } else {
+            stamp = stamp.wrapping_add(1).max(1);
+            let sc = [0, 1, 2].map(|k| dmath::floor((s.pos[k] - b_lo[k]) * inv_c) as i32);
+            for dx in -1..=1 { for dy in -1..=1 { for dz in -1..=1 {
+                if let Some(list) = grid.get(&[sc[0].saturating_add(dx), sc[1].saturating_add(dy), sc[2].saturating_add(dz)]) {
+                    for &pi in list { if visited[pi] != stamp { visited[pi] = stamp; eval_sample_tri(s, pool[pi], &mut best_d2, &mut s_sum, &mut best_nd); } }
+                }
+            } } }
+            for &pi in &overflow { if visited[pi] != stamp { visited[pi] = stamp; eval_sample_tri(s, pool[pi], &mut best_d2, &mut s_sum, &mut best_nd); } }
+            if !best_d2.is_finite() || best_d2 > cell * cell {
+                for (pi, &tri) in pool.iter().enumerate() { if visited[pi] != stamp { eval_sample_tri(s, tri, &mut best_d2, &mut s_sum, &mut best_nd); } }
+            }
         }
         if best_d2.is_finite() {
             let signed_m = if target_is_closed && s_sum < -1e-7 { -best_d2.sqrt() } else { best_d2.sqrt() };
@@ -374,6 +438,15 @@ fn sample_signed_against_mesh(
         }
     }
     out
+}
+
+#[inline]
+fn eval_sample_tri(s: &SamplePt, tri: &TriInfo, best_d2: &mut f32, s_sum: &mut f32, best_nd: &mut f32) {
+    if point_aabb_dist_sq(s.pos, tri.lo, tri.hi) > *best_d2 * 1.0002 + 1e-11 { return; }
+    let (d2, q) = closest_point_on_tri(s.pos, tri.v[0], tri.v[1], tri.v[2]);
+    let sd = math3::dot(math3::sub(s.pos, q), tri.n);
+    if d2 < *best_d2 * 0.9998 - 1e-11 { *best_d2 = d2; *s_sum = sd; *best_nd = math3::dot(s.nrm, tri.n); }
+    else if d2 <= *best_d2 * 1.0002 + 1e-11 { if d2 < *best_d2 { *best_d2 = d2; } *s_sum += sd; }
 }
 
 fn summarize_samples(
@@ -411,28 +484,30 @@ fn summarize_samples(
     }
 }
 
-fn apply_rules(rep: &mut ContactPairReport, cfg: &ContactGraphConfig, pins: &mut Vec<ContactPin>, failures: &mut Vec<String>) {
+fn apply_rules(rep: &mut ContactPairReport, cfg: &ContactGraphConfig, pins: &mut Vec<ContactPin>, hotspots: &mut Vec<SightHotspot>, failures: &mut Vec<String>) {
     let matches = |a: &str, b: &str| (rep.part_a == a && rep.part_b == b) || (rep.part_a == b && rep.part_b == a);
     let (mut has_pen, mut has_tilt, mut has_hover) = (false, false, false);
-    let mut emit = |cls: &str, note: String| {
-        failures.push(format!("{}<->{}: {note}", rep.part_a, rep.part_b));
+    let part_pair = format!("{}<->{}", rep.part_a, rep.part_b);
+    let mut emit = |cls: &str, delta: f32, unit: &'static str, note: String| {
+        failures.push(format!("{part_pair}: {note}"));
         pins.push(ContactPin { part_a: rep.part_a.clone(), part_b: rep.part_b.clone(), world_pos: rep.worst_world_pos, defect_class: cls.into(), note });
+        hotspots.push(SightHotspot::new(cls, delta, unit, rep.worst_world_pos, part_pair.as_str()));
     };
     for r in &cfg.expected_contacts {
         if !matches(&r.part_a, &r.part_b) { continue; }
-        if exceeds(rep.max_pen_mm, r.max_pen_mm) { has_pen = true; emit("contact_penetration", format!("penetration {:.2}mm > max {:.2}mm", rep.max_pen_mm, r.max_pen_mm)); }
+        if exceeds(rep.max_pen_mm, r.max_pen_mm) { has_pen = true; emit("contact_penetration", rep.max_pen_mm - r.max_pen_mm, "mm", format!("penetration {:.2}mm > max {:.2}mm", rep.max_pen_mm, r.max_pen_mm)); }
         if let (Some(lim), Some(t)) = (r.max_support_tilt_deg, rep.support_tilt_deg) {
-            if exceeds(t, lim) { has_tilt = true; emit("support_tilt", format!("support_tilt {:.2}deg > max {:.2}deg", t, lim)); }
+            if exceeds(t, lim) { has_tilt = true; emit("support_tilt", t - lim, "deg", format!("support_tilt {:.2}deg > max {:.2}deg", t, lim)); }
         }
         if rep.local_sample_count == 0 || below(rep.contact_area_pct, r.min_contact_pct) || exceeds(rep.min_signed_mm, r.max_gap_mm) || exceeds(rep.mean_gap_mm, r.max_gap_mm) {
             has_hover = true;
-            emit("contact_hover", format!("hover contact {:.1}% (min {:.1}%), min_signed {:.2}mm, mean_gap {:.2}mm (max {:.2}mm)", rep.contact_area_pct, r.min_contact_pct, rep.min_signed_mm, rep.mean_gap_mm, r.max_gap_mm));
+            emit("contact_hover", rep.mean_gap_mm - r.max_gap_mm, "mm", format!("hover contact {:.1}% (min {:.1}%), min_signed {:.2}mm, mean_gap {:.2}mm (max {:.2}mm)", rep.contact_area_pct, r.min_contact_pct, rep.min_signed_mm, rep.mean_gap_mm, r.max_gap_mm));
         }
     }
     for r in &cfg.forbidden_penetrations {
         if !matches(&r.part_a, &r.part_b) { continue; }
-        if exceeds(rep.max_pen_mm, r.max_pen_mm) { has_pen = true; emit("contact_penetration", format!("forbidden penetration {:.2}mm > max {:.2}mm", rep.max_pen_mm, r.max_pen_mm)); }
-        if !r.min_clearance_mm.is_finite() || (r.min_clearance_mm > 0.0 && below(rep.min_signed_mm, r.min_clearance_mm)) { has_pen = true; emit("contact_penetration", format!("clearance {:.2}mm < min {:.2}mm", rep.min_signed_mm, r.min_clearance_mm)); }
+        if exceeds(rep.max_pen_mm, r.max_pen_mm) { has_pen = true; emit("contact_penetration", rep.max_pen_mm - r.max_pen_mm, "mm", format!("forbidden penetration {:.2}mm > max {:.2}mm", rep.max_pen_mm, r.max_pen_mm)); }
+        if !r.min_clearance_mm.is_finite() || (r.min_clearance_mm > 0.0 && below(rep.min_signed_mm, r.min_clearance_mm)) { has_pen = true; emit("contact_penetration", r.min_clearance_mm - rep.min_signed_mm, "mm", format!("clearance {:.2}mm < min {:.2}mm", rep.min_signed_mm, r.min_clearance_mm)); }
     }
     if has_pen { rep.status = "penetration".into(); } else if has_tilt { rep.status = "tilt".into(); } else if has_hover { rep.status = "hover".into(); }
 }
@@ -442,6 +517,7 @@ fn empty_pair(part_a: &str, part_b: &str) -> ContactPairReport {
 }
 
 /// Exact squared distance and closest 3D point on triangle `(a, b, c)` (Ericson §5.1.5).
+/// Computes residual `d` in triangle-local coordinates (`ap - off`) to avoid `±10 m` cancellation.
 pub(crate) fn closest_point_on_tri(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> (f32, [f32; 3]) {
     let (ab, ac, ap) = (math3::sub(b, a), math3::sub(c, a), math3::sub(p, a));
     let (d1, d2) = (math3::dot(ab, ap), math3::dot(ac, ap));
@@ -449,16 +525,25 @@ pub(crate) fn closest_point_on_tri(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f3
     let bp = math3::sub(p, b); let (d3, d4) = (math3::dot(ab, bp), math3::dot(ac, bp));
     if d3 >= 0.0 && d4 <= d3 { return (math3::dot(bp, bp), b); }
     let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { let q = math3::add(a, math3::scale(ab, d1 / (d1 - d3).max(1e-20))); let d = math3::sub(p, q); return (math3::dot(d, d), q); }
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let off = math3::scale(ab, d1 / (d1 - d3).max(1e-20));
+        let d = math3::sub(ap, off); return (math3::dot(d, d), math3::add(a, off));
+    }
     let cp = math3::sub(p, c); let (d5, d6) = (math3::dot(ab, cp), math3::dot(ac, cp));
     if d6 >= 0.0 && d5 <= d6 { return (math3::dot(cp, cp), c); }
     let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { let q = math3::add(a, math3::scale(ac, d2 / (d2 - d6).max(1e-20))); let d = math3::sub(p, q); return (math3::dot(d, d), q); }
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let off = math3::scale(ac, d2 / (d2 - d6).max(1e-20));
+        let d = math3::sub(ap, off); return (math3::dot(d, d), math3::add(a, off));
+    }
     let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 { let q = math3::add(b, math3::scale(math3::sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-20))); let d = math3::sub(p, q); return (math3::dot(d, d), q); }
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let off = math3::scale(math3::sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-20));
+        let d = math3::sub(bp, off); return (math3::dot(d, d), math3::add(b, off));
+    }
     let den = 1.0 / (va + vb + vc).max(1e-20);
-    let q = math3::add(a, math3::add(math3::scale(ab, vb * den), math3::scale(ac, vc * den)));
-    let d = math3::sub(p, q); (math3::dot(d, d), q)
+    let off = math3::add(math3::scale(ab, vb * den), math3::scale(ac, vc * den));
+    let d = math3::sub(ap, off); (math3::dot(d, d), math3::add(a, off))
 }
 
 #[inline] fn point_aabb_dist_sq(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 { (0..3).map(|k| { let d = if p[k] < lo[k] { lo[k] - p[k] } else if p[k] > hi[k] { p[k] - hi[k] } else { 0.0 }; d * d }).sum() }

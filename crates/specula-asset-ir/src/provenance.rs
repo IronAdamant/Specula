@@ -104,6 +104,8 @@ impl ProvenanceEntry {
 
 /// Canonical handle prefix for anatomical loop provenance entries (`DrivenBy("loop::<name>")`).
 pub const LOOP_HANDLE_PREFIX: &str = "loop::";
+/// Canonical handle prefix for recipe part provenance entries (`DrivenBy("part::<name>")`).
+pub const PART_HANDLE_PREFIX: &str = "part::";
 
 /// Deterministic table of provenance regions attached to an [`AssetIR`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -161,6 +163,31 @@ impl ProvenanceTableIR {
         ProvenanceTableIR { entries }
     }
 
+    /// Deterministically builds a [`ProvenanceTableIR`] from per-recipe-part triangle index
+    /// ranges (`part_tris`) and triangle `indices`, emitting `HandleKind::DrivenBy("part::<name>")`.
+    pub fn from_part_tris(part_tris: &[(String, Vec<(u32, u32)>)], indices: &[u32]) -> ProvenanceTableIR {
+        let tris = indices.as_chunks::<3>().0;
+        if tris.is_empty() || part_tris.is_empty() {
+            return ProvenanceTableIR::default();
+        }
+        let mut regions: BTreeMap<HandleKind, (BTreeSet<u32>, BTreeSet<u32>)> = BTreeMap::new();
+        for (raw_name, ranges) in part_tris {
+            let clean = raw_name.strip_prefix(PART_HANDLE_PREFIX).unwrap_or(raw_name);
+            if clean.is_empty() { continue; }
+            let handle = HandleKind::DrivenBy(format!("{PART_HANDLE_PREFIX}{clean}"));
+            for &(s, e) in ranges {
+                let lo = (s as usize).min(tris.len());
+                let hi = (e as usize).min(tris.len());
+                for (off, &[a, b, c]) in tris[lo..hi].iter().enumerate() {
+                    let entry = regions.entry(handle.clone()).or_default();
+                    entry.0.insert((lo + off) as u32);
+                    entry.1.extend([a, b, c]);
+                }
+            }
+        }
+        let entries = regions.into_iter().map(|(h, (ts, vs))| ProvenanceEntry::from_sets(h, &ts, &vs)).collect();
+        ProvenanceTableIR { entries }
+    }
     /// Deterministically merges `other` into `self` without duplicating existing handles.
     /// Entries sharing a [`HandleKind`] have their triangle and vertex ranges merged and
     /// re-compressed, and the resulting table is canonically ordered by [`HandleKind`].
@@ -191,55 +218,36 @@ impl ProvenanceTableIR {
             .collect();
     }
 
+    fn handles_with_prefix(&self, prefix: &str) -> Vec<&ProvenanceEntry> {
+        self.entries.iter().filter(|e| e.handle.as_str().starts_with(prefix)).collect()
+    }
+
+    fn map_by_prefix(&self, count: usize, prefix: &str, tris_mode: bool) -> Vec<Option<&str>> {
+        let mut out = vec![None; count];
+        for entry in self.handles_with_prefix(prefix) {
+            let Some(name) = entry.handle.as_str().strip_prefix(prefix) else { continue };
+            let ranges = if tris_mode { &entry.triangle_ranges } else { &entry.vertex_ranges };
+            for &(start, end) in ranges {
+                for slot in &mut out[(start as usize).min(count)..(end as usize).min(count)] {
+                    if slot.is_none() { *slot = Some(name); }
+                }
+            }
+        }
+        out
+    }
+
     /// Returns all provenance entries whose handle starts with `"loop::"`.
-    pub fn loop_handles(&self) -> Vec<&ProvenanceEntry> {
-        self.entries
-            .iter()
-            .filter(|e| e.handle.as_str().starts_with(LOOP_HANDLE_PREFIX))
-            .collect()
-    }
-
-    /// O(N) lookup mapping each triangle index `0..tri_count` to its `"loop::..."` name
-    /// (with the `"loop::"` prefix stripped), or `None` if untagged.
-    pub fn tri_to_loop_map(&self, tri_count: usize) -> Vec<Option<&str>> {
-        let mut out = vec![None; tri_count];
-        for entry in self.loop_handles() {
-            let Some(name) = entry.handle.as_str().strip_prefix(LOOP_HANDLE_PREFIX) else {
-                continue;
-            };
-            for &(start, end) in &entry.triangle_ranges {
-                let s = (start as usize).min(tri_count);
-                let e = (end as usize).min(tri_count);
-                for slot in &mut out[s..e] {
-                    if slot.is_none() {
-                        *slot = Some(name);
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// O(N) lookup mapping each vertex index `0..vert_count` to its `"loop::..."` name
-    /// (with the `"loop::"` prefix stripped), or `None` if untagged.
-    pub fn vert_to_loop_map(&self, vert_count: usize) -> Vec<Option<&str>> {
-        let mut out = vec![None; vert_count];
-        for entry in self.loop_handles() {
-            let Some(name) = entry.handle.as_str().strip_prefix(LOOP_HANDLE_PREFIX) else {
-                continue;
-            };
-            for &(start, end) in &entry.vertex_ranges {
-                let s = (start as usize).min(vert_count);
-                let e = (end as usize).min(vert_count);
-                for slot in &mut out[s..e] {
-                    if slot.is_none() {
-                        *slot = Some(name);
-                    }
-                }
-            }
-        }
-        out
-    }
+    pub fn loop_handles(&self) -> Vec<&ProvenanceEntry> { self.handles_with_prefix(LOOP_HANDLE_PREFIX) }
+    /// Returns all provenance entries whose handle starts with `"part::"`.
+    pub fn part_handles(&self) -> Vec<&ProvenanceEntry> { self.handles_with_prefix(PART_HANDLE_PREFIX) }
+    /// O(N) lookup mapping each triangle index `0..tri_count` to its `"loop::..."` name.
+    pub fn tri_to_loop_map(&self, tri_count: usize) -> Vec<Option<&str>> { self.map_by_prefix(tri_count, LOOP_HANDLE_PREFIX, true) }
+    /// O(N) lookup mapping each vertex index `0..vert_count` to its `"loop::..."` name.
+    pub fn vert_to_loop_map(&self, vert_count: usize) -> Vec<Option<&str>> { self.map_by_prefix(vert_count, LOOP_HANDLE_PREFIX, false) }
+    /// O(N) lookup mapping each triangle index `0..tri_count` to its `"part::..."` name.
+    pub fn tri_to_part_map(&self, tri_count: usize) -> Vec<Option<&str>> { self.map_by_prefix(tri_count, PART_HANDLE_PREFIX, true) }
+    /// O(N) lookup mapping each vertex index `0..vert_count` to its `"part::..."` name.
+    pub fn vert_to_part_map(&self, vert_count: usize) -> Vec<Option<&str>> { self.map_by_prefix(vert_count, PART_HANDLE_PREFIX, false) }
 
     pub fn hash_into(&self, h: &mut StableHasher) {
         h.write_u64(self.entries.len() as u64);
@@ -545,5 +553,15 @@ mod tests {
         let nose = ab.find_handle("loop::face.nose").unwrap();
         assert_eq!((&nose.triangle_ranges, &nose.vertex_ranges, nose.triangle_count, nose.vertex_count),
             (&vec![(0, 4)], &vec![(0, 7)], 4, 7));
+    }
+
+    #[test]
+    fn from_part_tris_emits_driven_by_part_handles() {
+        let indices: Vec<u32> = vec![0, 1, 2, 2, 3, 0, 4, 5, 6];
+        let parts = vec![("head_block".into(), vec![(0, 1)]), ("part::blade".into(), vec![(1, 3)])];
+        let table = ProvenanceTableIR::from_part_tris(&parts, &indices);
+        assert_eq!(table.handle_names(), vec!["part::blade", "part::head_block"]);
+        assert_eq!(table.tri_to_part_map(3), vec![Some("head_block"), Some("blade"), Some("blade")]);
+        assert_eq!(table.find_handle("part::blade").unwrap().vertex_count, 6);
     }
 }
