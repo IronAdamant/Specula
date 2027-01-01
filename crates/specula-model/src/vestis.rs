@@ -2148,6 +2148,12 @@ fn build_robe_skirt(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGar
     Ok(mesh.finish(masks_zones, Vec::new(), chains))
 }
 
+// Match armour density to the actual host, including coarse previews. The first subdivided
+// body is the crossover: optional fingers and facial detail can enlarge the base cage.
+fn cage_density_armour(host: &BuiltBody) -> bool {
+    host.body.tris.len() < crate::homo::forma::predict_triangles(1, "body")
+}
+
 fn build_cuirass(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarment, VestisError> {
     let hm = HumanMetrics::from_host(host);
     let ease = params.ease();
@@ -2157,8 +2163,8 @@ fn build_cuirass(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarmen
 
     let y_bot = hm.spine_y - 0.02;
     let y_top = hm.neck_y - 0.025;
-    let rows = 10usize;
-    let cols = 28usize;
+    // Retain a ring at the waist, chest and both rims, and sample all four cardinal directions.
+    let (rows, cols) = if cage_density_armour(host) { (7, 20) } else { (10, 28) };
 
     let mut mesh = GarmentMesh::from_rig(&host.rig);
     let b_chest = mesh.bone_index(&["chest", "spine", "hips"]);
@@ -2405,13 +2411,15 @@ fn build_pauldron(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarme
     type PauldronGrid = Vec<Vec<(V3, Rgba)>>;
     let mut patches: Vec<(PauldronGrid, PauldronGrid)> = Vec::with_capacity(3);
     let cap_thick = (thick * 1.28).min(0.012);
+    let cage = cage_density_armour(host);
+    let cols = if cage { 8 } else { 12 };
 
     // Lame 0: fuller curved elliptical-dome deltoid cop arching cleanly over the acromion crest
     // down onto the upper arm so it reads unmistakably as armored pauldrons.
     {
-        let rows = 9usize;
-        let cols = 12usize;
         let dome_rows = 5usize; // rows 0..=dome_rows form the curved superior shoulder cap
+        // Below the equator the profile is linear. Keep the curved cap and both endpoints.
+        let rows = dome_rows + if cage { 2 } else { 4 };
         let mut og = Vec::with_capacity(rows);
         let mut ig = Vec::with_capacity(rows);
         for r in 0..rows {
@@ -2477,8 +2485,8 @@ fn build_pauldron(host: &BuiltBody, params: &GarmentParams) -> Result<BuiltGarme
             (0.5 * (ro_mid + ro_low), 0.5 * (rf_mid + rf_low))
         };
         let step_off = (2 - lame) as f32 * 0.0035 + 0.002;
-        let rows = 5usize;
-        let cols = 12usize;
+        // Each lower plate is a rigid, linearly tapered strip; the trim adds its own rows.
+        let rows = if cage { 2 } else { 5 };
         let mut og = Vec::with_capacity(rows);
         let mut ig = Vec::with_capacity(rows);
         for r in 0..rows {
@@ -4413,6 +4421,30 @@ mod tests {
         let mut style = if anime { BodyStyleOverrides::anime() } else { BodyStyleOverrides::default() };
         style.hands = hands;
         build_styled(&man, 0, &style).expect("human body builds")
+    }
+
+    #[test]
+    fn armour_tracks_body_detail_without_losing_rims_or_changing_skin_ownership() {
+        let body = Body::with_build(Sex::Male, 1.84, 0.4).unwrap();
+        let man = Homo::new(&body, &SHAPING);
+        let style = BodyStyleOverrides::default().with_hands(true);
+        let cage = build_styled(&man, 0, &style).unwrap();
+        let smooth = build_styled(&man, 1, &style).unwrap();
+        for preset in [GarmentPreset::Cuirass, GarmentPreset::Pauldron] {
+            let params = GarmentParams::new(preset);
+            let low = build_human(&cage, &params).unwrap();
+            let high = build_human(&smooth, &params).unwrap();
+            assert!(low.shape.tris.len() < high.shape.tris.len(), "{preset:?}");
+            assert_eq!(low.masks_zones, high.masks_zones);
+            let bones = |g: &BuiltGarment| g.joints.iter().map(|j| j[0]).collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(bones(&low), bones(&high));
+            for garment in [low, high] {
+                let mesh = garment.shape.finalize(45.0, "iron");
+                mesh.validate().unwrap();
+                assert_eq!(mesh.open_edge_count(), 0, "{preset:?}");
+                assert!(garment.shape.colors.contains(&params.trim()));
+            }
+        }
     }
 
     #[test]
