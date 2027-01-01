@@ -27,6 +27,8 @@ pub mod fix;
 #[cfg(feature = "build")]
 pub mod lint;
 #[cfg(feature = "build")]
+mod module_graph;
+#[cfg(feature = "build")]
 pub mod paths;
 #[cfg(feature = "build")]
 pub mod sdk_source;
