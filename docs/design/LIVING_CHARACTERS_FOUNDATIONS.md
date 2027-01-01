@@ -152,6 +152,8 @@ Add entity/scene interaction verification mode (`anim_check { entity, interactio
 - **Gaze:** `gaze_angle_deg` (`<= 1.5°` within cone), `gaze_miss_mm`, `eyelid_clearance_mm` (`>= 0.8 mm`), plus explicit `"out_of_cone"` diagnostic when target is behind actor.
 - **Grip:** `grip_contact_mm` (palm-to-handle surface error `<= 4.0 mm`), `grip_thumb_wrap_mm` (verifies thumb distal phalanx sits on opposite hemisphere `dot(thumb_dir, finger_dir) < 0` within `<= 4.0 mm`), `grip_penetration_mm` (`<= 2.0 mm`), `arm_ik_miss_mm`.
 - **Mount:** sampled across mount idle/walk/trot/canter frames: `mount_seat_mm` (`<= 6.0 mm`), `mount_penetration_mm` (`<= 2.0 mm`), `mount_stirrup_l_mm` / `mount_stirrup_r_mm` (`<= 8.0 mm`), `mount_rein_l_mm` / `mount_rein_r_mm` (`<= 8.0 mm`).
+  An explicit grip on the same hand, mount entity and rein landmark replaces that rein's default grip.
+  Solve once and report that solution in both the grip and mount measurements. The other rein is independent.
 
 ---
 

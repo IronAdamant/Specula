@@ -1376,8 +1376,16 @@ where
         }
     }
 
-    // Step 3: Grip (Mount reins first, then explicit Grip contracts).
-    for (m_idx, hand, target_entity, target_landmark) in mount_rein_jobs {
+    // Step 3: A rein is a default grip. Solving it and then curling the same
+    // fingers again for an explicit grip starts the second solve inside the shaft.
+    let contracts = actor.interactions.iter().take(MAX_ENTITY_INTERACTIONS);
+    for &(_, hand, target_entity, ref target_landmark) in &mount_rein_jobs {
+        if contracts.clone().any(|c| matches!(c,
+            InteractionContract::Grip { hand: h, target_entity: id, target_landmark: name, .. }
+                if *h == hand && *id == target_entity && name == target_landmark
+        )) {
+            continue;
+        }
         let g = solve_grip(
             skel,
             &mut pose,
@@ -1386,7 +1394,7 @@ where
             actor.landmarks,
             hand,
             target_entity,
-            &target_landmark,
+            target_landmark,
             GripKind::Rein,
             DEFAULT_REIN_RADIUS_M,
             None,
@@ -1394,16 +1402,9 @@ where
             None,
             &resolve_target,
         );
-        if let Some(mt) = mounts.get_mut(m_idx) {
-            let err_mm = if g.missing_target { 999.0 } else { g.grip_contact_mm.max(g.arm_ik_miss_mm) };
-            match hand {
-                HandSide::Left => mt.mount_rein_l_mm = Some(err_mm),
-                HandSide::Right => mt.mount_rein_r_mm = Some(err_mm),
-            }
-        }
         grips.push(g);
     }
-    for c in actor.interactions.iter().take(MAX_ENTITY_INTERACTIONS) {
+    for c in contracts {
         if let InteractionContract::Grip {
             hand,
             target_entity,
@@ -1432,6 +1433,17 @@ where
                 &resolve_target,
             );
             grips.push(g);
+        }
+    }
+    // Report the grip actually used, including a missing explicit target.
+    for (m_idx, hand, entity, landmark) in mount_rein_jobs {
+        let solved = grips.iter().rev().find(|g| {
+            g.hand == Some(hand) && g.target_entity == entity && g.target_landmark == landmark
+        });
+        let err_mm = solved.filter(|g| !g.missing_target).map_or(999.0, |g| g.grip_contact_mm.max(g.arm_ik_miss_mm));
+        match hand {
+            HandSide::Left => mounts[m_idx].mount_rein_l_mm = Some(err_mm),
+            HandSide::Right => mounts[m_idx].mount_rein_r_mm = Some(err_mm),
         }
     }
 
@@ -2618,6 +2630,27 @@ mod tests {
             assert!(mt.mount_stirrup_r_mm.unwrap() <= 8.0, "{label} stirrup_r {:?}", mt.mount_stirrup_r_mm);
             assert!(mt.mount_rein_l_mm.unwrap() <= 8.0, "{label} rein_l {:?}", mt.mount_rein_l_mm);
             assert!(mt.mount_rein_r_mm.unwrap() <= 8.0, "{label} rein_r {:?}", mt.mount_rein_r_mm);
+
+            let mut explicit = mount.clone();
+            explicit.push(InteractionContract::Grip {
+                hand: HandSide::Left, target_entity: 10, target_landmark: "bridle.rein_l".into(),
+                grip_kind: GripKind::Pinch, grip_shape: None, grip_radius_m: 0.012, thumb_oppose: true, pole_hint: None,
+            });
+            actors[1].interactions = &explicit;
+            let combined = solve_scene(&mut actors);
+            let rider = &combined.actors[&20];
+            assert_eq!(rider.grips.len(), 2);
+            let pinch = rider.grips.iter().find(|g| g.hand == Some(HandSide::Left)).unwrap();
+            assert_eq!(pinch.grip_kind, Some(GripKind::Pinch));
+            assert!(!pinch.missing_target);
+            assert_eq!(rider.mounts[0].mount_rein_l_mm, Some(pinch.grip_contact_mm.max(pinch.arm_ik_miss_mm)));
+            assert_eq!(rider.mounts[0].mount_rein_r_mm, mt.mount_rein_r_mm);
+            let mut single = explicit.clone();
+            if let InteractionContract::Mount { rein_l, .. } = &mut single[0] {
+                *rein_l = None;
+            }
+            actors[1].interactions = &single;
+            assert_eq!(rider.model_bones, solve_scene(&mut actors).actors[&20].model_bones);
         }
     }
 
