@@ -21,9 +21,11 @@
 use specula_core::Json;
 use specula_pack::{AssetSource, PackOrigin, PackReader, PackStack, SealStatus};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::process::Command;
+
+#[path = "support/exported_bundle.rs"]
+mod exported_bundle;
+use exported_bundle::{run_standalone_and_assert_zero_tcp, specula_bin, TempDir};
 
 const FORBIDDEN_STRIPPED_CRATES: [&str; 6] = [
     "specula-protocol",
@@ -39,34 +41,6 @@ fn repo_root() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("workspace root")
-}
-
-fn specula_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_specula"))
-}
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> TempDir {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        // Keep paths short on Windows so module linker command lines stay well under limits.
-        let dir = std::env::temp_dir().join(format!("sp8-{tag}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        TempDir(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) {
@@ -133,51 +107,6 @@ fn cargo_build_bin(workspace: &Path, args: &[&str]) -> PathBuf {
         }
     }
     exe.unwrap_or_else(|| panic!("cargo {:?} produced no executable artifact", args))
-}
-
-/// Spawns a standalone executable, monitors OS TCP listeners while it runs to guarantee 0 bound
-/// listening TCP ports, and returns `(exit_code, stderr_text)`.
-fn run_standalone_and_assert_zero_tcp(exe: &Path, cwd: &Path, args: &[&str]) -> (i32, String) {
-    let mut child = Command::new(exe)
-        .current_dir(cwd)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("failed to spawn {}: {e}", exe.display()));
-    let pid = child.id();
-    let started = Instant::now();
-    let mut observed_ports: Vec<u16> = Vec::new();
-
-    let status = loop {
-        if let Ok(listeners) = specula_sys::net::tcp_listeners() {
-            for (port, owner_pid) in listeners {
-                if owner_pid == pid && !observed_ports.contains(&port) {
-                    observed_ports.push(port);
-                }
-            }
-        }
-        if let Some(st) = child.try_wait().expect("try_wait child") {
-            break st;
-        }
-        assert!(
-            started.elapsed() < specula_core::HANG_BOUND,
-            "standalone binary {} hung past HANG_BOUND",
-            exe.display()
-        );
-        std::thread::sleep(Duration::from_millis(15));
-    };
-
-    let output = child.wait_with_output().expect("wait_with_output");
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(
-        observed_ports.is_empty(),
-        "stripped binary {} MUST bind 0 TCP ports, but bound ports {:?}",
-        exe.display(),
-        observed_ports
-    );
-    (status.code().unwrap_or(-1), stderr)
 }
 
 #[test]
@@ -419,11 +348,16 @@ fn export_delta_patch_against_base_pack() {
 
     let rel_json = Json::parse(&std::fs::read_to_string(patch_out.join("release.json")).expect("read release.json"))
         .expect("parse release.json");
-    let p0 = &rel_json.get("packs").and_then(Json::as_array).expect("packs")[0];
-    assert_eq!(p0.get("delta").and_then(Json::as_bool), Some(true));
-    assert_eq!(p0.get("modified").and_then(Json::as_u64), Some(1));
-    assert_eq!(p0.get("added").and_then(Json::as_u64), Some(1));
-    assert_eq!(p0.get("deleted").and_then(Json::as_u64), Some(0));
+    let packs = rel_json.get("packs").and_then(Json::as_array).expect("packs");
+    assert_eq!(packs.len(), 2, "the patched release lists the base pack and the delta: {rel_json}");
+    assert_eq!(packs[0].get("file").and_then(Json::as_str), Some("base.spak"));
+    assert_eq!(packs[0].get("delta").and_then(Json::as_bool), Some(false));
+    let delta = &packs[1];
+    assert_eq!(delta.get("file").and_then(Json::as_str), Some("patch.spak"));
+    assert_eq!(delta.get("delta").and_then(Json::as_bool), Some(true));
+    assert_eq!(delta.get("modified").and_then(Json::as_u64), Some(1));
+    assert_eq!(delta.get("added").and_then(Json::as_u64), Some(1));
+    assert_eq!(delta.get("deleted").and_then(Json::as_u64), Some(0));
 
     // Mount base + patch in PackStack and verify layered resolution.
     let mut stack = PackStack::new();
