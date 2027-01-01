@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+mod player_workspace;
+
 /// Versioned schema identifier written into `release.json`.
 pub const RELEASE_FORMAT: &str = "specula.release.v1";
 /// Modding API contract version stamped into `release.json` (Part 9 ready).
@@ -433,11 +435,19 @@ fn stage_binary(plan: &ProjectPlan, args: &ExportArgs, out_dir: &Path) -> Result
             None
         }
     } else {
-        let ws = workspace_root_from(&plan.project_dir)
-            .ok_or_else(|| refusal("no_workspace", "cannot locate Cargo workspace to build stripped runtime (pass --hosted-bin PATH or --skip-build)"))?;
         match plan.kind {
-            ProjectKind::Shell => Some(build_cargo_binary(&ws, "specula-player", false, args.steam)?),
+            ProjectKind::Shell => {
+                let ws = player_workspace::player_workspace(&plan.project_dir, player_workspace::engine_checkout()).ok_or_else(|| {
+                    refusal(
+                        "no_workspace",
+                        "cannot locate a Cargo workspace that holds crates/specula-player to build the stripped runtime (pass --hosted-bin PATH to a built specula-player, or --skip-build)",
+                    )
+                })?;
+                Some(build_cargo_binary(&ws, player_workspace::PLAYER_PACKAGE, false, args.steam)?)
+            }
             ProjectKind::Hosted => {
+                let ws = workspace_root_from(&plan.project_dir)
+                    .ok_or_else(|| refusal("no_workspace", "cannot locate Cargo workspace to build stripped runtime (pass --hosted-bin PATH or --skip-build)"))?;
                 let pkg = infer_hosted_package(&plan.project_dir)
                     .ok_or_else(|| refusal("no_package", "cannot infer hosted Cargo package name (pass --hosted-bin PATH)"))?;
                 Some(build_cargo_binary(&ws, &pkg, true, args.steam)?)
@@ -897,10 +907,10 @@ mod tests {
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
-    struct TempDir(PathBuf);
+    pub(super) struct TempDir(pub(super) PathBuf);
 
     impl TempDir {
-        fn new(label: &str) -> TempDir {
+        pub(super) fn new(label: &str) -> TempDir {
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
                 "specula_export_mods_{label}_{}_{}",
