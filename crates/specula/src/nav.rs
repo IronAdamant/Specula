@@ -2912,7 +2912,7 @@ impl Nav {
             let Some(a) = slot.crowd.agent(*id) else { continue };
             let pos = world.get(*id).map_or(a.pos, |e| e.world_position() - Vec3::new(0.0, link.offset_y, 0.0));
             let walking = !a.corridor.is_empty() && a.target.is_some();
-            let corners = if walking { slot.mesh.straighten(pos, a.path_end, &a.corridor, max_corners) } else { Vec::new() };
+            let corners = if walking { a.corners(&slot.mesh, pos, max_corners) } else { Vec::new() };
             // The goal where the path ends (on the navmesh), not a target entity's centre.
             let target = if walking { Some(a.path_end) } else { a.target };
             out.push(AgentPath { id: *id, pos, corners, target, vel: a.vel, radius: a.params.radius });
