@@ -58,6 +58,10 @@ pub struct SpecularCraftFrame<'a> {
 /// Quantitative report returned by [`audit_specular_craft`] and [`audit_specular_craft_multi`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpecularCraftReport {
+    /// Lowest observed medians across lights. The original median fields
+    /// retain their upper-bound meaning for consumers of combined reports.
+    pub min_skin_roughness_median: Option<f32>,
+    pub min_hair_roughness_median: Option<f32>,
     pub evaluated_px: u64, pub skin_px: u64, pub skin_roughness_median: Option<f32>,
     pub skin_spec_p95: Option<f32>, pub skin_spec_p99: Option<f32>,
     pub hair_px: u64, pub hair_roughness_median: Option<f32>, pub hair_aniso_ribbon_contrast: Option<f32>,
@@ -81,6 +85,8 @@ impl SpecularCraftReport {
             ("failures", Json::arr(self.failures.iter().map(|s| Json::from(s.as_str())))),
         ]);
         for (k, v) in [
+            ("min_skin_roughness_median", self.min_skin_roughness_median),
+            ("min_hair_roughness_median", self.min_hair_roughness_median),
             ("skin_roughness_median", self.skin_roughness_median), ("skin_spec_p95", self.skin_spec_p95),
             ("skin_spec_p99", self.skin_spec_p99), ("hair_roughness_median", self.hair_roughness_median),
             ("hair_aniso_ribbon_contrast", self.hair_aniso_ribbon_contrast), ("hair_normal_std", self.hair_normal_std),
@@ -163,6 +169,8 @@ pub fn audit_specular_craft(
         garment_spec_p99: pct_opt(&mut garm_s, 0.99, cfg.min_class_px),
         fibrous_flare_px: flare_px, fibrous_spec_max: fib_max, space: MeasureSpace::Posed, ..Default::default()
     };
+    rep.min_skin_roughness_median = rep.skin_roughness_median;
+    rep.min_hair_roughness_median = rep.hair_roughness_median;
     let mk_spot = |gate: &str, delta: f32, unit: &'static str, px_opt: Option<[u32; 2]>, part: &str| {
         let px = px_opt.unwrap_or([(rx0 + rx1) / 2, (ry0 + ry1) / 2]);
         let pos = unproject_reversed_z(px[0], px[1], w, h, frame.depth[px[1] as usize * wu + px[0] as usize], &frame.inv_view_proj).unwrap_or([0.0; 3]);
@@ -174,8 +182,8 @@ pub fn audit_specular_craft(
     rep
 }
 
-/// Evaluates key + grazing captures jointly: upper-ceiling plastic/flare vetoes fail if ANY light
-/// violates them; lower-floor specular vibrancy passes if the best-lit capture reaches target.
+/// Material roughness bounds and flare ceilings must hold in every measured view.
+/// Only light-dependent vibrancy may use the best-lit capture.
 pub fn audit_specular_craft_multi(
     frames: &[SpecularCraftFrame<'_>], class_by_draw_id: &BTreeMap<u32, SemanticClass>, cfg: &SpecularCraftConfig,
 ) -> SpecularCraftReport {
@@ -186,6 +194,8 @@ pub fn audit_specular_craft_multi(
     let max_o = |f: fn(&SpecularCraftReport) -> Option<f32>| reps.iter().filter_map(f).reduce(f32::max);
     let min_o = |f: fn(&SpecularCraftReport) -> Option<f32>| reps.iter().filter_map(f).reduce(f32::min);
     let mut out = SpecularCraftReport {
+        min_skin_roughness_median: min_o(|r| r.skin_roughness_median),
+        min_hair_roughness_median: min_o(|r| r.hair_roughness_median),
         evaluated_px: reps.iter().map(|r| r.evaluated_px).sum(),
         skin_px: reps.iter().map(|r| r.skin_px).max().unwrap_or(0),
         skin_roughness_median: max_o(|r| r.skin_roughness_median), skin_spec_p95: max_o(|r| r.skin_spec_p95),
@@ -205,11 +215,6 @@ pub fn audit_specular_craft_multi(
         spots.iter().find(|h| h.gate == gate).cloned().unwrap_or_else(|| SightHotspot::new(gate, d, u, [0.0; 3], p))
     };
     evaluate_gates(&mut out, cfg, None, None, [None; 4], pick);
-    if let Some(sr) = min_o(|r| r.skin_roughness_median) {
-        if sr < cfg.min_skin_roughness_median && !out.failures.iter().any(|f| f.contains("skin_plastic")) {
-            out.failures.push(format!("skin_plastic_roughness {sr:.3} < {:.3}", cfg.min_skin_roughness_median));
-        }
-    }
     spots.retain(|h| out.hotspots.iter().any(|k| k.gate == h.gate));
     if !spots.is_empty() { out.hotspots = spots; }
     sort_hotspots(&mut out.hotspots, 16);
@@ -243,12 +248,12 @@ fn evaluate_gates(
     };
     chk(rep.beard_roughness_median, cfg.min_beard_roughness_median, false, "beard_plastic_roughness", p_beard, "beard");
     chk(rep.garment_roughness_median, cfg.min_garment_roughness_median, false, "garment_plastic_roughness", p_garm, "garment");
-    chk(rep.skin_roughness_median, cfg.min_skin_roughness_median, false, "skin_plastic_roughness", p_skin, "skin");
+    chk(rep.min_skin_roughness_median, cfg.min_skin_roughness_median, false, "skin_plastic_roughness", p_skin, "skin");
     chk(rep.skin_roughness_median, cfg.max_skin_roughness_median, true, "skin_chalk_roughness", p_skin, "skin");
     chk(rep.skin_spec_p99, cfg.max_skin_spec_p99, true, "skin_plastic_spec", w_skin.map(|(_, p)| p).or(p_skin), "skin");
     chk(rep.skin_spec_p95, cfg.min_skin_spec_p95, false, "skin_chalk_spec", w_skin.map(|(_, p)| p).or(p_skin), "skin");
     chk(rep.hair_roughness_median, cfg.max_hair_roughness_median, true, "hair_playdoh_roughness", p_hair, "hair");
-    chk(rep.hair_roughness_median, cfg.min_hair_roughness_median, false, "hair_plastic_roughness", p_hair, "hair");
+    chk(rep.min_hair_roughness_median, cfg.min_hair_roughness_median, false, "hair_plastic_roughness", p_hair, "hair");
     chk(rep.hair_aniso_ribbon_contrast, cfg.min_hair_aniso_ribbon_contrast, false, "hair_playdoh_aniso", p_hair, "hair");
 }
 
