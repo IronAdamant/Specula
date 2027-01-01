@@ -682,12 +682,10 @@ impl AssetIR {
 
         let morph_targets: Vec<MorphTargetIR> = model
             .extras
-            .morphs
-            .iter()
-            .map(|m| MorphTargetIR {
-                name: m.name.clone(),
-                deltas: m
-                    .deltas
+            .active_morph_targets()
+            .map(|(name, deltas)| MorphTargetIR {
+                name: name.to_owned(),
+                deltas: deltas
                     .iter()
                     .map(|d| MorphDeltaIR { vert: d.vert, dpos: d.dpos, dnrm: d.dnrm })
                     .collect(),

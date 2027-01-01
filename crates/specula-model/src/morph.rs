@@ -286,6 +286,19 @@ pub struct BlendshapeLibrary {
     pub correctives: Vec<CorrectiveTarget>,
 }
 
+impl crate::ModelExtras {
+    /// Named LOD0 geometry in runtime order. Corrective targets travel as
+    /// independent shapes; formats such as glTF do not encode their drivers.
+    /// The legacy list is a fallback, not a second set of additive deltas.
+    pub fn active_morph_targets(&self) -> impl Iterator<Item = (&str, &[MorphDelta])> {
+        let library = self.blendshapes.as_ref().filter(|lib| !lib.is_empty());
+        let atomic = library.map_or(self.morphs.as_slice(), |lib| lib.atomic.as_slice());
+        let correctives = library.map_or(&[][..], |lib| lib.correctives.as_slice());
+        atomic.iter().map(|t| (t.name.as_str(), t.deltas.as_slice()))
+            .chain(correctives.iter().map(|t| (t.name.as_str(), t.deltas.as_slice())))
+    }
+}
+
 impl BlendshapeLibrary {
     /// Returns `true` when both atomic and corrective lists are empty.
     #[inline]
