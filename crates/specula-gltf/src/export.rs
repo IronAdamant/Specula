@@ -499,6 +499,15 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
 /// `homo_head`, `homo_body`, and `body_plan` (bone centroids, eyeball pupils, oral hinges, etc.),
 /// which lie inside the mesh hull and are not external attachment sockets.
 fn is_internal_anatomy_landmark(name: &str) -> bool {
+    // Hand envelopes include bone-centre probes as well as skin samples. Their
+    // radii measure tissue thickness, not clearance for an attached object.
+    let mut parts = name.split('.');
+    if matches!(parts.next(), Some("hand_l" | "hand_r"))
+        && matches!(parts.next(), Some("mcp_pad" | "volar" | "dorsal" | "lateral"))
+        && parts.next().is_some()
+    {
+        return true;
+    }
     const PREFIXES: &[&str] = &[
         "bone.", "head.", "body.", "pelvis.", "foot.", "hand.", "thumb.", "index.", "middle.",
         "ring.", "pinky.", "branch.", "mouth.", "trunk.", "anchor.",
