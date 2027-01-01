@@ -8,7 +8,7 @@ use super::{refusal, ProjectKind, ProjectPlan, RELEASE_FORMAT};
 use crate::safe_path::read_bounded;
 use specula_core::Json;
 use specula_ludus::GameFile;
-use specula_pack::{verify_seal, PackReader, SealStatus};
+use specula_pack::{verify_and_open, PackReader, SealStatus};
 use std::path::Path;
 
 /// The delta pack's file name in a bundle. Every patch is cumulative against the base, so a newer
@@ -46,7 +46,7 @@ impl PatchBase {
         }
         let release = read_base_release(base_path)?;
         let base_entry = base_pack_entry(&release)?.clone();
-        check_base_entry(base_path, &reader, &base_entry)?;
+        let reader = checked_reader(base_path, reader, &base_entry)?;
         check_same_game(plan, &reader, &release)?;
         Ok(PatchBase { reader, release, base_entry })
     }
@@ -118,7 +118,7 @@ fn base_pack_entry(release: &Json) -> Result<&Json, Refused> {
     Ok(base)
 }
 
-fn check_base_entry(base_path: &Path, reader: &PackReader, entry: &Json) -> Result<(), Refused> {
+fn checked_reader(base_path: &Path, preflight: PackReader, entry: &Json) -> Result<PackReader, Refused> {
     let shown = base_path.display();
     let mismatch = |why: String| refusal("base_mismatch", format!("{shown} is not the base pack its release.json lists: {why}"));
     let listed_file = entry.get("file").and_then(Json::as_str).unwrap_or_default();
@@ -126,18 +126,27 @@ fn check_base_entry(base_path: &Path, reader: &PackReader, entry: &Json) -> Resu
     if !listed_file.eq_ignore_ascii_case(given_file) {
         return Err(mismatch(format!("the release lists {listed_file:?}")));
     }
+    // Diff exactly the bytes covered by the seal. The preflight file handle is not
+    // a snapshot and may no longer designate the bytes that verification read.
+    let reader = match (entry.get("seal_status").and_then(Json::as_str), entry.get("sha256")) {
+        (Some("unsealed_platform"), Some(Json::Null)) => preflight,
+        (Some("verified"), Some(Json::Str(sha256))) => {
+            match verify_and_open(base_path, sha256).map_err(|e| mismatch(e.to_string()))? {
+                (SealStatus::Verified(_), Some(verified)) if !verified.is_delta() => verified,
+                (SealStatus::Mismatch { expected, actual }, _) => {
+                    return Err(mismatch(format!("SHA-256 is {actual}, listed as {expected}")));
+                }
+                _ => return Err(mismatch("the full base pack could not be verified on this platform".into())),
+            }
+        }
+        _ => return Err(mismatch("inconsistent seal_status and sha256".into())),
+    };
     let listed_toc = entry.get("toc_crc32").and_then(Json::as_u64);
     let actual_toc = reader.header().toc_crc32;
     if listed_toc != Some(u64::from(actual_toc)) {
         return Err(mismatch(format!("toc_crc32 is {actual_toc}, listed as {listed_toc:?}")));
     }
-    if let Some(sha256) = entry.get("sha256").and_then(Json::as_str) {
-        let status = verify_seal(base_path, sha256).map_err(|e| mismatch(e.to_string()))?;
-        if let SealStatus::Mismatch { expected, actual } = status {
-            return Err(mismatch(format!("SHA-256 is {actual}, listed as {expected}")));
-        }
-    }
-    Ok(())
+    Ok(reader)
 }
 
 fn check_same_game(plan: &ProjectPlan, reader: &PackReader, release: &Json) -> Result<(), Refused> {

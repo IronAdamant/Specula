@@ -2,7 +2,7 @@ use super::super::tests::{base_args, write_minimal_licenses, TempDir};
 use super::super::{dylib_ext, run};
 use super::*;
 use crate::launch_cli::ExportArgs;
-use specula_pack::{AssetSource, PackOrigin, PackStack};
+use specula_pack::{verify_seal, AssetSource, PackOrigin, PackStack};
 use std::path::PathBuf;
 
 const GAME: &str = r#"{"format": "specula.game.v1", "title": "Probe", "modules": ["modules/rules"]}"#;
@@ -168,7 +168,12 @@ fn a_delta_or_a_damaged_file_is_not_a_base() {
 fn a_base_pack_other_than_the_one_its_release_lists_is_refused() {
     let game = Exported::new("patch_mismatch");
     let base = release_in(&game.bundle);
-    for (key, wrong) in [("file", Json::from("other.spak")), ("toc_crc32", Json::from(1u32))] {
+    for (key, wrong) in [
+        ("file", Json::from("other.spak")),
+        ("toc_crc32", Json::from(1u32)),
+        ("sha256", Json::Bool(false)),
+        ("seal_status", Json::Null),
+    ] {
         game.edit_base_release(|r| {
             r.set("packs", first_pack_with(&base, key, wrong));
         });
