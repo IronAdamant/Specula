@@ -7,7 +7,7 @@
 //! |---|---|
 //! | sequence | `{"sequence": [nodes], "label"?, "reactive"?: true}`: children in order until one fails; reactive re-checks the conditions before the running child every tick |
 //! | selector | `{"selector": [nodes], "reactive"?: true}`: the first child that doesn't fail; reactive re-checks earlier children every tick |
-//! | parallel | `{"parallel": [nodes], "succeed"?: all, "fail"?: 1}`: all children each tick, until enough succeed or fail |
+//! | parallel | `{"parallel": [nodes], "succeed"?: all, "fail"?: 1}`: all children each tick, until enough succeed or fail (all ended and neither: it fails) |
 //! | decorators | `{"invert": node}`, `{"force_success": node}`, `{"force_failure": node}`, `{"repeat": node, "times"?}`, `{"retry": node, "times"?: 3}`, `{"cooldown": node, "ticks" or "s"}`, `{"timeout": node, "ticks" or "s"}` |
 //! | wait | `{"wait": ticks}` or `{"wait_s": seconds}` |
 //! | condition | `{"if": name, ...args}`; built in: `{"if": "bb", "key", "op": "==" \| "!=" \| "<" \| "<=" \| ">" \| ">=" \| "exists", "value"}` |
@@ -122,7 +122,8 @@ pub enum NodeKind {
     /// `reactive`: conditions before the running child are checked again every tick.
     Sequence { reactive: bool },
     Selector { reactive: bool },
-    /// Succeeds when `succeed` children have, fails when `fail` have.
+    /// Succeeds when `succeed` children have, fails when `fail` have or when every child has ended
+    /// and neither was reached.
     Parallel { succeed: usize, fail: usize },
     Invert,
     ForceSuccess,

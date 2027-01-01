@@ -155,8 +155,10 @@ What `logic_build` lets a module build from, checked against `cargo metadata --o
 - every crate in the build is a **path crate under the engine's working directory**; registry and git crates are
   refused (`third_party_crate`, naming the package; AGENTS.md rule 1), and so are path crates elsewhere
   (`outside_root`);
-- **no build scripts** (`build_script`) and **no proc-macros** (`proc_macro`), anywhere in the build: they run code at
-  build time;
+- **no build scripts** (`build_script`) and **no proc-macros** (`proc_macro`) in the module, Cargo's default
+  workspace members or their normal and build dependencies: they run code at build time. Unrelated workspace
+  members and dev-only dependencies are not compiled by the library build. They still have to be local path
+  crates under the allowed roots. An incomplete dependency graph is refused (`metadata_failed`);
 - **compile-time paths stay in the module's folder** (`source_path`, `specula_logic::paths`). The authoritative check
   runs **after** the build: rustc's dep-info for the module crate lists every file the compiler read, however the
   source spelled the path (a renamed `include_str!`, a `macro_rules!` wrapper, escapes, `cfg_attr`), and each must lie

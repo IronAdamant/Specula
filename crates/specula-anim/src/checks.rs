@@ -2594,6 +2594,7 @@ mod rotation_term_tests {
                         target_entity: 3,
                         target_landmark: "target.pt".into(),
                         grip_kind: GripKind::Power,
+                        grip_shape: None,
                         grip_radius_m: 0.018,
                         thumb_oppose: true,
                         pole_hint: None,

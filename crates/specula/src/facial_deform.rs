@@ -629,13 +629,12 @@ mod tests {
         slot.take().unwrap().retire(&mut gpu);
         src.retire(&mut gpu);
 
-        // Verify soft facial bone remapping keeps `jaw` and `tongue` LIVE (folding chin/lip_lo -> jaw
-        // and eyelid/lip_up -> head) while preserving neck/hand/tongue.
+        // Spherical blinks need the eyelid weights even on a vertex with a folded helper.
         let bone = |name: &str| specula_model::Bone { name: name.into(), parent: None, head: [0.0; 3], tail: [0.0, 0.1, 0.0] };
         let rig = specula_model::Rig {
             bones: vec![
                 bone("neck"), bone("head"), bone("jaw"), bone("eyelid_l"),
-                bone("chin"), bone("hand_l"), bone("tongue"),
+                bone("chin"), bone("hand_l"), bone("tongue"), bone("lip_up"),
             ],
         };
         let mut skin = vec![
@@ -643,12 +642,14 @@ mod tests {
             SkinVertex { joints: [2, 4, 3, 0], weights: [120, 80, 55, 0] },
             SkinVertex { joints: [5, 0, 0, 0], weights: [255, 0, 0, 0] },
             SkinVertex { joints: [6, 2, 0, 0], weights: [200, 55, 0, 0] },
+            SkinVertex { joints: [7, 1, 3, 0], weights: [60, 100, 95, 0] },
         ];
         remap_facial_skin_to_head(&mut skin, &rig);
-        assert_eq!(skin[0], SkinVertex { joints: [0, 2, 1, 0], weights: [60, 100, 95, 0] });
-        assert_eq!(skin[1], SkinVertex { joints: [2, 1, 0, 0], weights: [200, 55, 0, 0] });
+        assert_eq!(skin[0], SkinVertex { joints: [0, 2, 1, 3], weights: [60, 100, 50, 45] });
+        assert_eq!(skin[1], SkinVertex { joints: [2, 3, 0, 0], weights: [200, 55, 0, 0] });
         assert_eq!(skin[2], SkinVertex { joints: [5, 0, 0, 0], weights: [255, 0, 0, 0] });
         assert_eq!(skin[3], SkinVertex { joints: [6, 2, 0, 0], weights: [200, 55, 0, 0] }, "tongue must stay articulated");
+        assert_eq!(skin[4], SkinVertex { joints: [1, 3, 0, 0], weights: [160, 95, 0, 0] });
     }
 
     #[test]

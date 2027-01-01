@@ -253,28 +253,28 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
     }
     let attributes = Json::obj(attrs);
 
-    // Morph targets (LOD 0 only, where `model.extras.morphs` aligns 1:1 with vertex indices).
+    // Both legacy and blendshape deltas index LOD 0 only.
     let mut morph_targets_json: Vec<Json> = Vec::new();
     let mut morph_weights: Vec<f32> = Vec::new();
     let mut morph_target_names: Vec<String> = Vec::new();
-    if input.lod == 0 && !model.extras.morphs.is_empty() {
-        for mt in &model.extras.morphs {
+    if input.lod == 0 {
+        for (name, deltas) in model.extras.active_morph_targets() {
             let mut dpos = vec![0.0f32; n * 3];
             let mut dnrm = vec![0.0f32; n * 3];
-            for d in &mt.deltas {
+            for d in deltas {
                 let vi = d.vert as usize;
                 if vi >= n {
                     return Err(gerr(
                         C::InvalidData,
                         "morphs",
-                        format!("morph target '{}' vertex {} out of range ({n})", mt.name, d.vert),
+                        format!("morph target '{name}' vertex {} out of range ({n})", d.vert),
                     ));
                 }
                 if !d.dpos.iter().all(|v| v.is_finite()) || !d.dnrm.iter().all(|v| v.is_finite()) {
                     return Err(gerr(
                         C::InvalidData,
                         "morphs",
-                        format!("morph target '{}' vertex {} has non-finite delta", mt.name, d.vert),
+                        format!("morph target '{name}' vertex {} has non-finite delta", d.vert),
                     ));
                 }
                 for k in 0..3 {
@@ -289,7 +289,7 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
                 ("NORMAL", Json::from(nrm_acc)),
             ]));
             morph_weights.push(0.0);
-            morph_target_names.push(mt.name.clone());
+            morph_target_names.push(name.to_owned());
         }
     }
 
@@ -499,6 +499,15 @@ fn build(input: &ExportInput) -> Result<(Json, Vec<u8>), GltfError> {
 /// `homo_head`, `homo_body`, and `body_plan` (bone centroids, eyeball pupils, oral hinges, etc.),
 /// which lie inside the mesh hull and are not external attachment sockets.
 fn is_internal_anatomy_landmark(name: &str) -> bool {
+    // Hand envelopes include bone-centre probes as well as skin samples. Their
+    // radii measure tissue thickness, not clearance for an attached object.
+    let mut parts = name.split('.');
+    if matches!(parts.next(), Some("hand_l" | "hand_r"))
+        && matches!(parts.next(), Some("mcp_pad" | "volar" | "dorsal" | "lateral"))
+        && parts.next().is_some()
+    {
+        return true;
+    }
     const PREFIXES: &[&str] = &[
         "bone.", "head.", "body.", "pelvis.", "foot.", "hand.", "thumb.", "index.", "middle.",
         "ring.", "pinky.", "branch.", "mouth.", "trunk.", "anchor.",
@@ -726,6 +735,37 @@ mod morph_roundtrip_tests {
             rig: None,
             extras,
             wind: None,
+        }
+    }
+
+    #[test]
+    fn live_library_geometry_reaches_sight_and_gltf_instead_of_legacy_fallback() {
+        use specula_model::morph::{BlendshapeLibrary, CorrectiveTarget};
+        let mut model = morphed_two_part_model();
+        let target = |name: &str, x| MorphTarget {
+            name: name.into(),
+            deltas: vec![MorphDelta { vert: 1, dpos: [x, 0.0, 0.0], dnrm: [0.0; 3] }],
+        };
+        let corrective = target("corr_smile", 0.006);
+        model.extras.blendshapes = Some(BlendshapeLibrary {
+            atomic: vec![target("mouthSmileL", 0.021)],
+            correctives: vec![CorrectiveTarget {
+                name: corrective.name, drivers: vec![], deltas: corrective.deltas,
+            }],
+        });
+        let ir = specula_asset_ir::AssetIR::from_specula_model(&model, None).unwrap();
+        let input = ExportInput::new(&model);
+        let glb = export_glb(&input).unwrap();
+        let (gltf, _) = export_gltf(&input, None).unwrap();
+        for bytes in [glb.as_slice(), gltf.as_bytes()] {
+            let imported = import_bytes(bytes, None, &ImportOptions::default()).unwrap();
+            for targets in [&ir.morph_targets, &imported.morph_targets] {
+                assert_eq!(targets.len(), 2);
+                for (t, name, x) in [(&targets[0], "mouthSmileL", 0.021), (&targets[1], "corr_smile", 0.006)] {
+                    assert_eq!(t.name, name);
+                    assert_eq!(t.deltas[0].dpos, [x, 0.0, 0.0]);
+                }
+            }
         }
     }
 

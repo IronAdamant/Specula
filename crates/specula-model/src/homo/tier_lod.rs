@@ -56,6 +56,17 @@ pub struct StandardPalmLayout {
     pub finger_mcp_u: [f64; 4],
 }
 
+impl StandardPalmLayout {
+    /// Half the distance to the nearest other knuckle in normalised palm coordinates.
+    pub(super) fn half_pitch(&self, finger: usize) -> f64 {
+        let centre = self.finger_mcp_u[finger];
+        self.finger_mcp_u.iter().enumerate()
+            .filter(|(other, _)| *other != finger)
+            .map(|(_, u)| (centre - u).abs() * 0.5)
+            .fold(f64::INFINITY, f64::min)
+    }
+}
+
 /// Shared deterministic hand & digit layout used identically by skeleton (`compute_hand_frame_l`),
 /// hero 28-vert palm (`head_detail: true`), and standard 10-vert palm (`head_detail: false`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -298,7 +309,14 @@ mod tests {
         for fi in 0..4 {
             let (u_hi, u_lo, u_mcp) = (std_p.u_col_5[fi], std_p.u_col_5[fi + 1], std_p.finger_mcp_u[fi]);
             assert!(u_mcp < u_hi && u_mcp > u_lo, "digit {fi} MCP {u_mcp} outside bay [{u_lo}, {u_hi}]");
+            let pitch = std_p.half_pitch(fi);
+            assert!(pitch > 0.0);
+            if fi > 0 {
+                let gap = std_p.finger_mcp_u[fi - 1] - u_mcp;
+                assert!(pitch + std_p.half_pitch(fi - 1) <= gap);
+            }
         }
+        assert!(std_p.half_pitch(3) < std_p.half_pitch(0));
 
         let flay = FootWebLayout::of(&pes::Foot::of(&m_homo).unwrap());
         assert_eq!(flay.x_dividers_6[0], flay.x_ball_10[0]);

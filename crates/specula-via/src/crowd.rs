@@ -11,7 +11,7 @@
 //! Determinism: agents are visited by id; neighbours sort by distance then id; the sample table
 //! is built with `dmath`; ties go to the earlier sample.
 
-use crate::mesh::{NavMesh, PolyRef};
+use crate::mesh::{NavMesh, PolyRef, NO_LINK};
 use crate::query::horizontal_distance;
 use crate::{Filter, LinkKind, NavError};
 use specula_core::dmath;
@@ -169,6 +169,9 @@ pub struct CrowdAgent {
     pub target: Option<Vec3>,
     pub status: AgentStatus,
     pub corridor: Vec<PolyRef>,
+    /// The off-mesh link its search chose into each of the corridor's polygons ([`NavMesh::hop`]).
+    /// Empty beside a corridor from a save made before it was kept.
+    links: Vec<u32>,
     /// Where the corridor ends (on the navmesh).
     pub path_end: Vec3,
     /// The target the corridor was searched for.
@@ -230,6 +233,7 @@ impl CrowdAgent {
             target: None,
             status: AgentStatus::Idle,
             corridor: Vec::new(),
+            links: Vec::new(),
             path_end: pos,
             path_for: pos,
             path_made: 0,
@@ -242,6 +246,23 @@ impl CrowdAgent {
             filter: Filter::default(),
             crossing: None,
         }
+    }
+
+    /// The next corners of its way from `from` (see [`NavMesh::straighten`]), up to the take-off
+    /// of the link it is going to cross.
+    pub fn corners(&self, mesh: &NavMesh, from: Vec3, max_corners: usize) -> Vec<Vec3> {
+        mesh.straighten_linked(from, self.path_end, &self.corridor, &self.links, max_corners)
+    }
+
+    /// Leaves the corridor's first `k` polygons behind.
+    fn advance(&mut self, k: usize) {
+        self.corridor.drain(..k);
+        self.links.drain(..k.min(self.links.len()));
+    }
+
+    fn clear_corridor(&mut self) {
+        self.corridor.clear();
+        self.links.clear();
     }
 
     pub fn to_json(&self) -> Json {
@@ -276,6 +297,7 @@ impl CrowdAgent {
             ("target", self.target.map_or(Json::Null, v)),
             ("status", Json::from(self.status as u32)),
             ("corridor", Json::arr(self.corridor.iter().map(|p| Json::from(p.0)))),
+            ("links", Json::arr(self.links.iter().map(|l| if *l == NO_LINK { Json::Null } else { Json::from(*l) }))),
             ("path_end", v(self.path_end)),
             ("path_for", v(self.path_for)),
             ("path_made", Json::from(self.path_made)),
@@ -341,6 +363,18 @@ impl CrowdAgent {
                 Some(Crossing { from: v(c.first()?)?, to: v(c.get(1)?)?, kind, t: f(c.get(3)?)?, duration: f(c.get(4)?)?, to_poly: poly(c.get(5)?)?, link: u32::try_from(c.get(6)?.as_u64()?).ok()? })
             }
         };
+        let corridor = j.get("corridor")?.as_array()?.iter().map(poly).collect::<Option<Vec<_>>>()?;
+        let link = |x: &Json| match x {
+            Json::Null => Some(NO_LINK),
+            x => x.as_u64().and_then(|l| u32::try_from(l).ok()),
+        };
+        let links = match j.get("links") {
+            None => Vec::new(),
+            Some(l) => l.as_array()?.iter().map(link).collect::<Option<Vec<_>>>()?,
+        };
+        if !links.is_empty() && links.len() != corridor.len() {
+            return None;
+        }
         Some(CrowdAgent {
             params,
             pos: v(j.get("pos")?)?,
@@ -353,7 +387,8 @@ impl CrowdAgent {
             poly_at: j.get("poly_at")?.as_u64()?,
             target: opt_v("target")?,
             status,
-            corridor: j.get("corridor")?.as_array()?.iter().map(poly).collect::<Option<Vec<_>>>()?,
+            corridor,
+            links,
             path_end: v(j.get("path_end")?)?,
             path_for: v(j.get("path_for")?)?,
             path_made: j.get("path_made")?.as_u64()?,
@@ -447,7 +482,7 @@ impl Crowd {
             if a.target != target {
                 a.target = target;
                 if target.is_none() {
-                    a.corridor.clear();
+                    a.clear_corridor();
                     a.status = AgentStatus::Idle;
                     a.need_path = false;
                     a.corner = None;
@@ -540,7 +575,7 @@ impl Crowd {
             };
             a.path_age += dt;
             if let Some(k) = a.corridor.iter().take(8).position(|p| *p == poly) {
-                a.corridor.drain(..k);
+                a.advance(k);
             } else if !a.corridor.is_empty() {
                 a.need_path = true;
             }
@@ -555,7 +590,7 @@ impl Crowd {
             }
             if stale_tiles {
                 // Refs into rebuilt tiles mean nothing now.
-                a.corridor.clear();
+                a.clear_corridor();
             }
         }
         // 2. Path searches, round robin from the agent after the last one served.
@@ -573,7 +608,7 @@ impl Crowd {
             let (poly, target) = (a.poly.expect("filtered"), a.target.expect("filtered"));
             let goal = mesh.nearest(target, s.extent).filter(|(p, _)| mesh.poly(*p).is_some_and(|q| a.filter.cost_of(q.area).is_some()));
             let end = goal.map_or(target, |(_, e)| e);
-            let (polys, status, visited) = mesh.search_filtered(poly, a.pos, goal.map(|(p, _)| p), end, s.max_nodes, &a.filter);
+            let (polys, links, status, visited) = mesh.search_filtered(poly, a.pos, goal.map(|(p, _)| p), end, s.max_nodes, &a.filter);
             stats.nodes += visited;
             stats.repaths += 1;
             let complete = status == crate::query::PathStatus::Complete && polys.last() == goal.map(|(p, _)| p).as_ref();
@@ -582,14 +617,16 @@ impl Crowd {
             } else {
                 polys.last().and_then(|p| mesh.poly(*p)).map_or(a.pos, |p| mesh.closest_on_poly(p, end))
             };
-            let mut polys = mesh.shortcut_filtered(a.pos, a.path_end, polys, &a.filter);
+            let (mut polys, mut links) = mesh.shortcut_filtered(a.pos, a.path_end, &polys, &links, &a.filter);
             let complete = complete && polys.len() <= s.max_corridor;
             if polys.len() > s.max_corridor {
                 // A long way: walk the first part, then search again from there.
                 polys.truncate(s.max_corridor);
+                links.truncate(s.max_corridor);
                 a.path_end = polys.last().and_then(|p| mesh.poly(*p)).map_or(a.pos, |p| mesh.closest_on_poly(p, end));
             }
             a.corridor = polys;
+            a.links = links;
             a.path_for = target;
             a.path_made = counter;
             a.path_age = 0.0;
@@ -616,13 +653,15 @@ impl Crowd {
             }
             // At an off-mesh link's take-off point: start across it.
             // (Only the corridor's first step matters here: the polygon it stands in.)
-            let next_hop = a.corridor.get(..2).and_then(|w| mesh.traverse_between(w[0], w[1]));
-            if let Some(t) = next_hop {
-                if horizontal_distance(a.pos, t.from_pos) <= a.params.arrive.max(a.params.radius) && (a.pos.y - t.from_pos.y).abs() <= s.extent.y {
+            if let Some(t) = mesh.hop(&a.corridor, &a.links, 0) {
+                if a.filter.cost_of(t.area).is_none() {
+                    // Excluded since the search (or an old save that doesn't say which link).
+                    a.need_path = true;
+                } else if horizontal_distance(a.pos, t.from_pos) <= a.params.arrive.max(a.params.radius) && (a.pos.y - t.from_pos.y).abs() <= s.extent.y {
                     let speed = (a.params.speed * t.kind.speed_share()).max(0.1);
                     let duration = ((t.to_pos - a.pos).length() / speed).max(0.2);
                     a.crossing = Some(Crossing { from: a.pos, to: t.to_pos, kind: t.kind, t: 0.0, duration, to_poly: t.to, link: t.link });
-                    a.corridor.drain(..1);
+                    a.advance(1);
                     a.corner = Some(t.to_pos);
                     a.status = AgentStatus::Moving;
                     continue;
@@ -630,11 +669,11 @@ impl Crowd {
             }
             // The next few corners; past them the rest counts as a straight line (exact on the
             // last stretch, where arrival slows the agent).
-            let corners = mesh.straighten(a.pos, a.path_end, &a.corridor, 3);
+            let corners = a.corners(mesh, a.pos, 3);
             let last = *corners.last().expect("start");
             a.remaining = corners.windows(2).map(|w| (w[0] - w[1]).length()).sum::<f32>() + (a.path_end - last).length();
             let to_end = horizontal_distance(a.pos, a.path_end);
-            if to_end <= a.params.arrive.max(1.0e-3) && mesh.first_traverse(&a.corridor).is_none() {
+            if to_end <= a.params.arrive.max(1.0e-3) && mesh.first_traverse(&a.corridor, &a.links).is_none() {
                 a.corner = None;
                 a.remaining = 0.0;
                 if a.status == AgentStatus::Moving {
@@ -895,6 +934,10 @@ impl Crowd {
             h.write_u64(a.corridor.len() as u64);
             for p in &a.corridor {
                 h.write_u32(p.0);
+            }
+            for (k, link) in a.links.iter().enumerate().filter(|(_, l)| **l != NO_LINK) {
+                h.write_u64(k as u64);
+                h.write_u32(*link);
             }
             v(&mut h, a.path_end);
             h.write_f32(a.path_age);

@@ -56,6 +56,12 @@ pub trait AssetSource: Send + Sync {
     /// True when `path` is valid and currently visible in this source.
     fn exists(&self, path: &str) -> bool;
 
+    /// Resolve two spellings of one asset. Prefer the requested spelling on a tie,
+    /// but never let a low layer outrank a later replacement or deletion.
+    fn resolve_alias<'a>(&self, requested: &'a str, alternate: &'a str) -> Option<&'a str> {
+        [requested, alternate].into_iter().find(|path| self.exists(path))
+    }
+
     /// Sorted canonical paths of all visible assets starting with `prefix` (`""` lists all).
     fn list_prefix(&self, prefix: &str) -> Result<Vec<String>, PackError>;
 
@@ -360,6 +366,21 @@ impl PackStack {
 }
 
 impl AssetSource for PackStack {
+    fn resolve_alias<'a>(&self, requested: &'a str, alternate: &'a str) -> Option<&'a str> {
+        let candidates = [requested, alternate].map(|p| validate_asset_path(p).ok().map(|_| p));
+        for layer in self.layers.iter().rev() {
+            for path in candidates.into_iter().flatten() {
+                if matches!(layer.origin, PackOrigin::Mod(_)) && path.eq_ignore_ascii_case(crate::mods::MOD_MANIFEST_PATH) {
+                    continue;
+                }
+                if let Some(entry) = layer.reader.entry(path) {
+                    return (entry.op == EntryOp::Put).then_some(path);
+                }
+            }
+        }
+        None
+    }
+
     fn read_bytes(&self, path: &str) -> Result<Vec<u8>, PackError> {
         validate_asset_path(path)?;
         let Some(&layer_idx) = self.active.get(path) else {

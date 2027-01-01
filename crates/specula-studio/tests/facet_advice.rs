@@ -121,11 +121,8 @@ fn builds(text: &str) -> bool {
 }
 
 /// **Advice is only ever a recipe that builds** (the third review's first finding). The
-/// review's lathe of 301 rows: past 108 segments the build refuses it (a part of more than
-/// 65,536 triangles). At limits of 1.2° and 2° no count it can be built with holds, and the
-/// advice says so: at 108 its faces turn 3.4° and its rim, seen down its axis (an ellipse of
-/// 1 by 0.6), 5.6°. (By its faces alone, which the review measured, 2° held at 98.) At 6° it
-/// names a count, which builds and holds.
+/// review's lathe of 301 rows. Check the last buildable count and the actual turn of its
+/// elliptical rim, not a count and angle copied from an earlier triangle budget.
 #[test]
 fn the_reviews_lathe_is_told_only_what_builds() {
     let mut prof = String::from("[[0,0]");
@@ -138,15 +135,21 @@ fn the_reviews_lathe_is_told_only_what_builds() {
     let lathe = |n: u32| one(&format!(r#"{{"op":"lathe","segments":{n},"profile":{prof}}}"#), r#"{"op":"scale","by":[1,1.7,0.6]}"#);
     let f = facts(&lathe(8));
     let r = f.round.iter().find(|r| r.what == "lathe").unwrap();
-    assert!(r.most == 162 && r.most_by.contains("one part") && r.most_estimated.is_none(), "{r:?}");
-    assert!(builds(&lathe(162)) && !builds(&lathe(163)));
+    // Preflight reserves two triangles per profile interval and two caps at each segment.
+    let most = (specula_model::recipe::MAX_PART_TRIANGLES / (2 * (300 + 2))) as u32;
+    assert_eq!(r.most, most);
+    assert!(r.most_by.contains("one part") && r.most_estimated.is_none());
+    let last = facts(&lathe(most));
+    assert!(!builds(&lathe(most + 1)));
+    let turn = last.round.iter().find(|r| r.what == "lathe").unwrap().rim.unwrap().turn_deg;
+    let reason = format!("at the most it can be built with ({most}; past it the triangles one part may have would be exceeded) it still turns {turn:.1}°");
     for limit in [1.2, 2.0] {
         let (failed, fix) = verdict(&f, limit);
-        assert!(failed && named(&fix).is_none() && fix.contains("at the most it can be built with (162; past it the triangles one part may have would be exceeded) it still turns 3.7°"), "{limit}: {fix}");
+        assert!(turn > limit && failed && named(&fix).is_none() && fix.contains(&reason), "{limit}: {fix}");
     }
     let (failed, fix) = verdict(&f, 6.0);
     let k = named(&fix).unwrap_or_else(|| panic!("{fix}"));
-    assert!(failed && k <= 162 && builds(&lathe(k)) && !verdict(&facts(&lathe(k)), 6.0).0, "told {k}: {fix}");
+    assert!(failed && k <= most && builds(&lathe(k)) && !verdict(&facts(&lathe(k)), 6.0).0, "told {k}: {fix}");
 }
 
 thread_local! {

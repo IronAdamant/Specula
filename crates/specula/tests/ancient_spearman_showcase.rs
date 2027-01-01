@@ -4141,12 +4141,6 @@ fn eval_live_pose_doc_positions(
     ir: &specula_asset_ir::AssetIR,
     pose_doc: &Json,
 ) -> Vec<[f32; 3]> {
-    const HEAD_SOFT: &[&str] = &[
-        "eyelid_l", "eyelid_r", "eyelid_lo_l", "eyelid_lo_r", "brow_l", "brow_r", "brow_in_l",
-        "brow_in_r", "brow_out_l", "brow_out_r", "cheek_l", "cheek_r", "nose_l", "nose_r",
-        "mouth_l", "mouth_r", "lip_up",
-    ];
-    const JAW_SOFT: &[&str] = &["lip_lo", "chin", "tongue"];
     let ents = specula_sight::parse_live_pose_snapshot(pose_doc);
     let ent = ents
         .iter()
@@ -4154,32 +4148,14 @@ fn eval_live_pose_doc_positions(
         .or_else(|| ents.iter().rev().find(|e| e.recipe.contains("ancient_spearman")))
         .expect("portrait entity in live pose_snapshot");
     let mut morphed = ir.clone();
-    let mut skin_mats = ent.skin_matrices.clone();
     if !ent.morph_weights.is_empty() {
         if let Some(ref lib) = built.extras.blendshapes {
             lib.eval_library_cpu(&ent.morph_weights, &mut morphed.geometry.positions, None);
-            if let Some(rig) = built.rig.as_ref() {
-                if let Some(head_id) = rig.bones.iter().position(|b| b.name == "head") {
-                    let jaw_id = rig.bones.iter().position(|b| b.name == "jaw").unwrap_or(head_id);
-                    if head_id < skin_mats.len() && jaw_id < skin_mats.len() {
-                        let head_m = skin_mats[head_id];
-                        let jaw_m = skin_mats[jaw_id];
-                        for (bi, b) in rig.bones.iter().enumerate() {
-                            if bi >= skin_mats.len() {
-                                break;
-                            }
-                            if HEAD_SOFT.contains(&b.name.as_str()) {
-                                skin_mats[bi] = head_m;
-                            } else if JAW_SOFT.contains(&b.name.as_str()) {
-                                skin_mats[bi] = jaw_m;
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
-    specula_sight::skin_positions_live(&morphed, &skin_mats, ent.world_mat)
+    // Sight folds helpers per morphed submesh. A global palette override also
+    // moves rigid followers and destroys the snapshot's eyelid and tongue motion.
+    specula_sight::skin_positions_live(&morphed, &ent.skin_matrices, ent.world_mat)
 }
 
 /// Computes exact inter-lip vertical aperture gap (`m_open_up` vs `m_open_lo` at midline), outer

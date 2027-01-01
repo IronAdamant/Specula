@@ -2462,6 +2462,7 @@ mod tests {
                 target_entity: host,
                 target_landmark: "bridle.rein_l".into(),
                 grip_kind: crate::world::GripKind::Rein,
+                grip_shape: None,
                 grip_radius_m: 0.012,
                 thumb_oppose: true,
                 pole_hint: Some([0.4, -0.7, -0.3]),

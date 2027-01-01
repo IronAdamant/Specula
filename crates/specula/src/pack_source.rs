@@ -956,88 +956,47 @@ pub fn normalize_asset_rel(path: &str) -> String {
     s.strip_prefix("assets/").unwrap_or(s).to_owned()
 }
 
-/// Reads a UTF-8 text asset from `source`, trying both `rel` and `assets/<rel>` (for packs rooted
-/// either at the assets folder or at a project folder containing `game.json` + `assets/...`).
-pub fn read_text_compat(source: &dyn AssetSource, rel: &str) -> Option<String> {
+// Choose the layer before reading: a failed read of a winning mod must not
+// silently return an older asset through the other root.
+fn resolve_asset(source: &dyn AssetSource, rel: &str) -> Option<String> {
     let norm = rel.replace('\\', "/");
     let norm = norm.trim_start_matches("./");
-    if let Ok(text) = source.read_text(norm) {
-        return Some(text);
+    match norm.strip_prefix("assets/") {
+        Some(stripped) => source.resolve_alias(norm, stripped).map(str::to_owned),
+        None => source.resolve_alias(norm, &format!("assets/{norm}")).map(str::to_owned),
     }
-    if let Some(stripped) = norm.strip_prefix("assets/") {
-        if let Ok(text) = source.read_text(stripped) {
-            return Some(text);
-        }
-    } else {
-        let prefixed = format!("assets/{norm}");
-        if let Ok(text) = source.read_text(&prefixed) {
-            return Some(text);
-        }
-    }
-    None
+}
+
+/// Reads a UTF-8 asset from an assets-rooted or project-rooted layer.
+pub fn read_text_compat(source: &dyn AssetSource, rel: &str) -> Option<String> {
+    source.read_text(&resolve_asset(source, rel)?).ok()
 }
 
 /// Reads raw bytes of an asset from `source`, trying both `rel` and `assets/<rel>`.
 pub fn read_bytes_compat(source: &dyn AssetSource, rel: &str) -> Option<Vec<u8>> {
-    let norm = rel.replace('\\', "/");
-    let norm = norm.trim_start_matches("./");
-    if let Ok(bytes) = source.read_bytes(norm) {
-        return Some(bytes);
-    }
-    if let Some(stripped) = norm.strip_prefix("assets/") {
-        if let Ok(bytes) = source.read_bytes(stripped) {
-            return Some(bytes);
-        }
-    } else {
-        let prefixed = format!("assets/{norm}");
-        if let Ok(bytes) = source.read_bytes(&prefixed) {
-            return Some(bytes);
-        }
-    }
-    None
+    source.read_bytes(&resolve_asset(source, rel)?).ok()
 }
 
 /// Checks whether an asset exists in `source`, trying both `rel` and `assets/<rel>`.
 pub fn exists_compat(source: &dyn AssetSource, rel: &str) -> bool {
-    let norm = rel.replace('\\', "/");
-    let norm = norm.trim_start_matches("./");
-    if source.exists(norm) {
-        return true;
-    }
-    if let Some(stripped) = norm.strip_prefix("assets/") {
-        source.exists(stripped)
-    } else {
-        source.exists(&format!("assets/{norm}"))
-    }
+    resolve_asset(source, rel).is_some()
 }
 
 /// Lists all visible entries under a directory prefix (`"ui/"`, `"strings/"`, `"recipes/"`, ...),
 /// checking both `<prefix>` and `assets/<prefix>` and returning paths relative to the assets root.
 pub fn list_dir_compat(source: &dyn AssetSource, prefix: &str) -> Vec<String> {
-    let norm = prefix.replace('\\', "/");
-    let norm = norm.trim_start_matches("./");
+    let norm = normalize_asset_rel(prefix);
     let mut out = Vec::new();
-    if let Ok(list) = source.list_prefix(norm) {
-        for p in list {
-            let rel = p.strip_prefix("assets/").unwrap_or(&p).to_owned();
-            if !out.contains(&rel) {
-                out.push(rel);
-            }
-        }
-    }
-    if !norm.starts_with("assets/") {
-        let prefixed = format!("assets/{norm}");
-        if let Ok(list) = source.list_prefix(&prefixed) {
+    for root in [&norm, &format!("assets/{norm}")] {
+        if let Ok(list) = source.list_prefix(root) {
             for p in list {
-                let rel = p.strip_prefix("assets/").unwrap_or(&p).to_owned();
-                if !out.contains(&rel) {
-                    out.push(rel);
-                }
+                out.push(normalize_asset_rel(&p));
             }
         }
     }
     out.sort();
     out.dedup();
+    out.retain(|rel| exists_compat(source, rel));
     out
 }
 
@@ -1066,10 +1025,10 @@ pub(crate) fn project_files_from_source(source: &dyn AssetSource) -> std::collec
         let Some(kind) = crate::project::kind_for(crate::project::MountKind::Assets, rel) else {
             continue;
         };
-        if kind.is_binary() {
+        if kind.is_binary() || files.contains_key(&format!("assets/{rel}")) {
             continue;
         }
-        if let Ok(text) = source.read_text(norm) {
+        if let Some(text) = read_text_compat(source, rel) {
             files.insert(
                 format!("assets/{rel}"),
                 crate::project::ProjectFile::new(kind, Arc::from(text), 1, Arc::clone(&by)),
@@ -1143,6 +1102,37 @@ mod tests {
   "kind": "{kind}"{entry_line}
 }}"#
         )
+    }
+
+    #[test]
+    fn mixed_pack_roots_respect_mount_order_for_reads_lists_and_deletions() {
+        let tmp = TempDir::new("mixed-roots");
+        let base = tmp.path().join("base.spak");
+        let overlay = tmp.path().join("overlay.spak");
+        let deleted = tmp.path().join("deleted.spak");
+        let rel = "strings/en.json";
+        let prefixed = "assets/strings/en.json";
+        write_spak(&base, &[(rel, b"base")]);
+        write_spak(&overlay, &[(prefixed, b"translated")]);
+        let mut stack = open_pack_stack(std::slice::from_ref(&base)).unwrap();
+        stack.push(PackOrigin::Mod("z".into()), PackReader::open(&overlay).unwrap());
+        for path in [prefixed, rel] {
+            assert_eq!(read_text_compat(&stack, path).as_deref(), Some("translated"));
+            assert_eq!(read_bytes_compat(&stack, path).unwrap(), b"translated");
+        }
+        assert_eq!(list_dir_compat(&stack, "strings/"), [rel]);
+        assert_eq!(list_dir_compat(&stack, "assets/strings/"), [rel]);
+        stack.push(PackOrigin::Mod("a".into()), PackReader::open(&base).unwrap());
+        assert_eq!(read_text_compat(&stack, prefixed).as_deref(), Some("base"));
+        let mut patch = PackBuilder::new();
+        patch.add_tombstone(prefixed).unwrap();
+        patch.write_file(&deleted).unwrap();
+        stack.push(PackOrigin::Mod("delete".into()), PackReader::open(&deleted).unwrap());
+        assert!(!exists_compat(&stack, rel));
+        assert!(list_dir_compat(&stack, "strings/").is_empty());
+        assert!(read_text_compat(&stack, prefixed).is_none());
+        assert!(read_bytes_compat(&stack, rel).is_none());
+        assert!(stack.exists(rel), "raw VFS lookups remain exact");
     }
 
     #[test]

@@ -426,7 +426,7 @@ fn chaos5_extreme_craft_stress_and_slow_worker_fuzz() {
     let mut prev_r = 0.0f32;
     for r in [0.005f32, 0.010, 0.0175, 0.030, 0.050] {
         let lms = [ModelLandmark { name: "prop.grip".into(), bone_idx: None, pos: [0.0; 3], frame: [[1.0, 0.0, 0.0], ha, [0.0, 0.0, 1.0]], radius_m: r }];
-        let grip = [InteractionContract::Grip { hand: HandSide::Right, target_entity: 2, target_landmark: "prop.grip".into(), grip_kind: GripKind::Power, grip_radius_m: r, thumb_oppose: true, pole_hint: None }];
+        let grip = [InteractionContract::Grip { hand: HandSide::Right, target_entity: 2, target_landmark: "prop.grip".into(), grip_kind: GripKind::Power, grip_shape: None, grip_radius_m: r, thumb_oppose: true, pole_hint: None }];
         let mut actors = [
             InteractActor { entity_id: 1, world_transform: Affine::IDENTITY, skeleton: Some(&skel), base_pose: Some(skel.rest_pose()), landmarks: &built.extras.landmarks, parent_socket: None, interactions: &grip, facial: None, time_s: 0.0, lip_flap: 0.0, secondary: None, wind: WindField::calm(), secondary_dt_s: 0.0 },
             InteractActor { entity_id: 2, world_transform: Affine::translate(ho), skeleton: None, base_pose: None, landmarks: &lms, parent_socket: None, interactions: &[], facial: None, time_s: 0.0, lip_flap: 0.0, secondary: None, wind: WindField::calm(), secondary_dt_s: 0.0 },

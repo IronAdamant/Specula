@@ -1,6 +1,7 @@
 // Sight's ID buffer: what every ID stage shares (see src/idbuffer.rs).
 use frame::*;
 use ids_core::*;
+use hair_coverage::*;
 
 // Must match `IdPush` in src/idbuffer.rs.
 #[push]
@@ -82,10 +83,15 @@ fn cut_out(record: u32, uv: vec2, normal: vec3, world: vec3) -> bool {
     if base_slot == 0u || (ext.w & EXT_ALPHA_MASK) == 0u {
         return false;
     }
+    let alpha: f32 = sample(textures[nonuniform(base_slot - 1u)], uv).a;
+    let cutoff: f32 = f32((ext.w >> 8u) & 255u) / 255.0;
+    if (ext.w & EXT_HAIR) != 0u {
+        return hair_coverage(alpha, uv, fwidth(uv)) < hair_core_cutoff(cutoff);
+    }
     let edge: f32 = if (pc.faces & FACES_FOLIAGE) != 0u {
         foliage_edge(ext.w, normal, world, pc.frame.camera_time.xyz)
     } else {
         1.0
     };
-    return sample(textures[nonuniform(base_slot - 1u)], uv).a * edge < f32((ext.w >> 8u) & 255u) / 255.0;
+    return alpha * edge < cutoff;
 }

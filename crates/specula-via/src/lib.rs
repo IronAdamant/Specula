@@ -25,6 +25,8 @@ pub mod build;
 pub mod crowd;
 pub mod mesh;
 pub mod query;
+#[cfg(test)]
+mod link_identity_tests;
 
 pub use crowd::{AgentParams, Crowd, CrowdAgent, CrowdSettings};
 pub use mesh::ResolvedLink;

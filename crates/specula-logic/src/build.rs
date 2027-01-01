@@ -8,7 +8,8 @@
 //!
 //! **What a module may build from** (checked before Cargo builds anything, see [`vet`]): crates
 //! by path under the request's `root` only (no registry or git crates: zero third-party crates,
-//! AGENTS.md rule 1), no build scripts, no proc-macros, and no `.cargo/` configuration or
+//! AGENTS.md rule 1), no build scripts or proc-macros in anything the module's library build
+//! compiles ([`check_metadata`]), and no `.cargo/` configuration or
 //! `rust-toolchain` file between the module and the root (a `rustc-wrapper`, linker or toolchain
 //! there would run). Every Cargo the engine starts is pinned to the engine's own toolchain
 //! ([`cargo_command`]), runs `--offline` (nothing is downloaded) and builds with
@@ -21,6 +22,7 @@
 
 use crate::diag::{self, Diagnostic, Message};
 use crate::fix::{self, Applied};
+pub use crate::module_graph::{check_metadata, check_reach, OS_CRATES};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -381,67 +383,16 @@ pub fn vet(req: &BuildRequest) -> Result<(), (&'static str, String)> {
     }
     let meta = specula_core::Json::parse(&String::from_utf8_lossy(&out.stdout))
         .map_err(|e| ("metadata_failed", format!("cargo metadata printed no JSON: {e:?}")));
-    let checked = meta.and_then(|m| check_metadata(&m, &roots).and_then(|()| check_reach(&m, &dir.join("Cargo.toml"))));
+    let manifest = dir.join("Cargo.toml");
+    let checked = meta.and_then(|m| check_metadata(&m, &manifest, &roots).and_then(|()| check_reach(&m, &manifest)));
     if checked.is_err() {
         restore();
     }
     checked
 }
 
-/// Engine crates that call the operating system (windows, input, the GPU, audio, sockets, the
-/// loader). A module may not depend on them: through them it could read the window's keyboard
-/// or the clipboard outside the engine's rules (docs/design/GAMEPLAY_MODULES.md).
-pub const OS_CRATES: &[&str] = &["specula-sys", "specula-platform", "specula-input", "specula-gpu", "specula-audio", "specula-protocol", "specula-logic", "specula"];
-
 /// Crates a module may always depend on without a source check (the SDK and what it re-exports).
 const SDK_CRATES: &[&str] = &["specula-sdk", "specula-core"];
-
-/// What a module can reach outside the engine's API, before Cargo runs: its normal dependencies
-/// (not its dev-dependencies, which never reach the library) may not include an [`OS_CRATES`]
-/// crate (`os_crate`). The sources are checked after the build, over every file rustc compiled
-/// ([`check_compiled`]). A lint, not a sandbox: see the module docs.
-pub fn check_reach(meta: &specula_core::Json, manifest: &Path) -> Result<(), (&'static str, String)> {
-    use specula_core::Json;
-    let manifest = fix::canonical(manifest);
-    let packages = meta.get("packages").and_then(Json::as_array).unwrap_or_default();
-    let pkg = |id: &str| packages.iter().find(|p| p.get("id").and_then(Json::as_str) == Some(id));
-    let Some(module) = packages.iter().find(|p| p.get("manifest_path").and_then(Json::as_str).is_some_and(|m| fix::canonical(Path::new(m)) == manifest)) else {
-        return Err(("metadata_failed", "cargo metadata doesn't list the module's own package".into()));
-    };
-    let module_id = module.get("id").and_then(Json::as_str).unwrap_or_default().to_owned();
-    let nodes = meta.get("resolve").and_then(|r| r.get("nodes")).and_then(Json::as_array).unwrap_or_default();
-    // The module's normal-dependency closure (a dependency counts if any of its kinds is normal).
-    let mut seen = std::collections::BTreeSet::new();
-    let mut stack = vec![module_id.clone()];
-    while let Some(id) = stack.pop() {
-        if seen.len() >= 4096 {
-            return Err(("metadata_failed", "the module's dependency graph has more than 4096 packages: too many to check".into()));
-        }
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        let Some(node) = nodes.iter().find(|n| n.get("id").and_then(Json::as_str) == Some(id.as_str())) else { continue };
-        for d in node.get("deps").and_then(Json::as_array).unwrap_or_default() {
-            let normal = d.get("dep_kinds").and_then(Json::as_array).unwrap_or_default().iter().any(|k| k.get("kind").is_none_or(|k| k.is_null()));
-            if normal {
-                if let Some(p) = d.get("pkg").and_then(Json::as_str) {
-                    stack.push(p.to_owned());
-                }
-            }
-        }
-    }
-    let name_of = |id: &str| pkg(id).and_then(|p| p.get("name")).and_then(Json::as_str).unwrap_or("?").to_owned();
-    for id in &seen {
-        let name = name_of(id);
-        if *id != module_id && OS_CRATES.contains(&name.as_str()) {
-            return Err((
-                "os_crate",
-                format!("the module depends on {name}, an engine crate that calls the operating system; modules reach the world, input and sound through specula-sdk's Cx only (depend on specula-sdk)"),
-            ));
-        }
-    }
-    Ok(())
-}
 
 /// Whether every file of the crate folder `copy` (build output apart) is, byte for byte, the file
 /// of the same name in `original`: a copy of a crate, or of part of it, with nothing added and
@@ -658,36 +609,6 @@ pub fn building(path: &Path) -> bool {
     };
     let full = rest.iter().rev().fold(base, |p, n| p.join(n));
     BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|d| full.starts_with(d))
-}
-
-/// The rules of [`vet`] over `cargo metadata` output: every package is a path crate under one of
-/// `roots`, with no build script and no proc-macro target.
-pub fn check_metadata(meta: &specula_core::Json, roots: &[PathBuf]) -> Result<(), (&'static str, String)> {
-    use specula_core::Json;
-    let roots: Vec<PathBuf> = roots.iter().map(|r| fix::canonical(r)).collect();
-    for p in meta.get("packages").and_then(Json::as_array).unwrap_or_default() {
-        let name = p.get("name").and_then(Json::as_str).unwrap_or("?");
-        if let Some(source) = p.get("source").and_then(Json::as_str) {
-            return Err(("third_party_crate", format!("package '{name}' comes from {source}: modules may depend only on path crates in the project (zero third-party crates)")));
-        }
-        let manifest = PathBuf::from(p.get("manifest_path").and_then(Json::as_str).unwrap_or_default());
-        let canon = fix::canonical(&manifest);
-        if !roots.iter().any(|r| canon.starts_with(r)) {
-            let list: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
-            return Err(("outside_root", format!("package '{name}' ({}) is outside the project ({})", manifest.display(), list.join(" or "))));
-        }
-        for t in p.get("targets").and_then(Json::as_array).unwrap_or_default() {
-            let kinds: Vec<&str> = t.get("kind").and_then(Json::as_array).unwrap_or_default().iter().filter_map(Json::as_str).collect();
-            let src = t.get("src_path").and_then(Json::as_str).unwrap_or("?");
-            if kinds.contains(&"custom-build") {
-                return Err(("build_script", format!("package '{name}' has a build script ({src}); nothing in a module's build may run code at build time: remove it")));
-            }
-            if kinds.contains(&"proc-macro") {
-                return Err(("proc_macro", format!("package '{name}' is a proc-macro crate ({src}); modules may not use proc-macros (they run code at build time)")));
-            }
-        }
-    }
-    Ok(())
 }
 
 /// The Cargo to run: the one that launched us (`$CARGO`), else `cargo` on the PATH.
@@ -1507,30 +1428,6 @@ mod tests {
     }
 
     #[test]
-    fn metadata_rules_name_what_they_refuse() {
-        use specula_core::Json;
-        let root = fix::canonical(&std::env::temp_dir());
-        let roots = vec![root.clone()];
-        let r = root.display().to_string().replace('\\', "/");
-        let pkg = |name: &str, source: &str, kinds: &str| {
-            format!(r#"{{"name": "{name}", "source": {source}, "manifest_path": "{r}/{name}/Cargo.toml", "targets": [{{"kind": [{kinds}], "src_path": "{r}/{name}/x.rs"}}]}}"#)
-        };
-        let meta = |pkgs: &[String]| Json::parse(&format!(r#"{{"packages": [{}]}}"#, pkgs.join(","))).unwrap();
-        let ok = pkg("m", "null", r#""cdylib""#);
-        assert_eq!(check_metadata(&meta(std::slice::from_ref(&ok)), &roots), Ok(()));
-        let reg = pkg("itoa", r#""registry+https://github.com/rust-lang/crates.io-index""#, r#""lib""#);
-        let e = check_metadata(&meta(&[ok.clone(), reg]), &roots).unwrap_err();
-        assert_eq!(e.0, "third_party_crate");
-        assert!(e.1.contains("itoa"), "{}", e.1);
-        let bs = pkg("m2", "null", r#""cdylib", "custom-build""#);
-        assert_eq!(check_metadata(&meta(&[bs]), &roots).unwrap_err().0, "build_script");
-        let pm = pkg("derive", "null", r#""proc-macro""#);
-        assert_eq!(check_metadata(&meta(&[pm]), &roots).unwrap_err().0, "proc_macro");
-        let elsewhere = Json::parse(r#"{"packages": [{"name": "far", "source": null, "manifest_path": "/somewhere/else/far/Cargo.toml", "targets": []}]}"#).unwrap();
-        assert_eq!(check_metadata(&elsewhere, &[root.join("specula-nowhere")]).unwrap_err().0, "outside_root");
-    }
-
-    #[test]
     fn folder_cargo_config_and_paths_outside_the_root_are_refused() {
         let base = std::env::temp_dir().join(format!("specula-vet-{}", std::process::id()));
         let module = base.join("mods").join("m");
@@ -1629,47 +1526,6 @@ mod tests {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let root = workspace_root(here);
         assert!(root.join("crates").join("specula-logic").exists(), "{}", root.display());
-    }
-
-    /// A module may not reach the OS through an engine crate; its dev-dependencies (tests) don't
-    /// count.
-    #[test]
-    fn modules_may_not_depend_on_os_crates() {
-        let base = std::env::temp_dir().join(format!("specula-reach-vet-{}", std::process::id()));
-        for d in ["m/src", "helper/src"] {
-            std::fs::create_dir_all(base.join(d)).unwrap();
-        }
-        std::fs::write(base.join("m/Cargo.toml"), "").unwrap();
-        std::fs::write(base.join("m/src/lib.rs"), "pub fn tick() {}\n").unwrap();
-        std::fs::write(base.join("helper/src/lib.rs"), "pub fn x() {}\n").unwrap();
-        let path = |p: &str| base.join(p).join("Cargo.toml").to_string_lossy().replace('\\', "/");
-        let meta = |deps: &str| {
-            let text = format!(
-                r#"{{"packages": [
-                    {{"id": "m", "name": "m", "manifest_path": "{}"}},
-                    {{"id": "sdk", "name": "specula-sdk", "manifest_path": "/x/sdk/Cargo.toml"}},
-                    {{"id": "eng", "name": "specula", "manifest_path": "/x/eng/Cargo.toml"}},
-                    {{"id": "plat", "name": "specula-platform", "manifest_path": "/x/plat/Cargo.toml"}},
-                    {{"id": "helper", "name": "helper", "manifest_path": "{}"}}],
-                  "resolve": {{"nodes": [{{"id": "m", "deps": [{deps}]}}, {{"id": "helper", "deps": []}}]}}}}"#,
-                path("m"),
-                path("helper")
-            );
-            specula_core::Json::parse(&text).unwrap()
-        };
-        let normal = |p: &str| format!(r#"{{"pkg": "{p}", "dep_kinds": [{{"kind": null}}]}}"#);
-        let dev = |p: &str| format!(r#"{{"pkg": "{p}", "dep_kinds": [{{"kind": "dev"}}]}}"#);
-        let manifest = base.join("m/Cargo.toml");
-        assert_eq!(check_reach(&meta(&[normal("sdk"), dev("eng")].join(",")), &manifest), Ok(()), "tests may link the engine");
-        assert_eq!(check_reach(&meta(&normal("plat")), &manifest).unwrap_err().0, "os_crate");
-        assert_eq!(check_reach(&meta(&[normal("sdk"), normal("eng")].join(",")), &manifest).unwrap_err().0, "os_crate");
-        assert_eq!(check_reach(&meta(&normal("helper")), &manifest), Ok(()));
-        // Sources are checked after the build (check_compiled), whatever the metadata says.
-        std::fs::write(base.join("helper/src/lib.rs"), "#[link(name = \"user32\")]
-extern \"system\" { fn GetAsyncKeyState(k: i32) -> i16; }
-").unwrap();
-        assert_eq!(check_reach(&meta(&normal("helper")), &manifest), Ok(()), "no source scan before the build");
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// After the build: every compiled crate but the engine's SDK and core (trusted by canonical

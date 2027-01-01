@@ -1,7 +1,7 @@
 //! Translucent fringe speckle, bridged-cavity intrusion/tear & 3D alpha-card clip sensor (`S6-1`).
 //!
 //! 100% domain-agnostic (hair/fur/foliage/cloth fringes, grilles, shards).
-//! 1. [`audit_translucent_fringe`]: 2-pass cutoff aware (`ids.spesh` 0.35 vs opaque/blend split &
+//! 1. [`audit_translucent_fringe`]: 2-pass cutoff aware (opaque strand IDs vs blended wisps &
 //!    `albedo_no_alpha`); excludes soft outer wisps while flagging high-contrast host speckles/notches
 //!    flanked on >= 3 cardinal or >= 5 of 8 neighbors by target pixels.
 //! 2. [`audit_aperture_fringe_tears`]: bridges foreground gaps in `cavity_draw_ids` before 2 px

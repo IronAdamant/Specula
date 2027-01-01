@@ -18,12 +18,17 @@ use specula_ludus::{GameFile, ModsPolicy};
 use specula_pack::{
     audit_manifest_rules, diff_to_delta_bytes, render_notices, seal_bytes, verify_licenses,
     walk_shippable_files, DeltaStats, EntryOp, LicenseAudit, LicenseManifest, PackBuilder,
-    PackError, PackReader, PackStats, SealStatus,
+    PackError, PackStats, SealStatus,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
+
+mod patch_release;
+mod player_workspace;
+
+use patch_release::{PatchBase, PatchedFields, PATCH_FILE};
 
 /// Versioned schema identifier written into `release.json`.
 pub const RELEASE_FORMAT: &str = "specula.release.v1";
@@ -222,8 +227,8 @@ fn build_shell_asset_map(plan: &ProjectPlan) -> Result<BTreeMap<String, Vec<u8>>
     Ok(map)
 }
 
-fn build_pack(plan: &ProjectPlan, patch_against: Option<&Path>) -> Result<BuiltPack, (i32, Json)> {
-    let (file_name, bytes, stats, delta) = match (plan.kind, patch_against) {
+fn build_pack(plan: &ProjectPlan, patch_base: Option<&PatchBase>) -> Result<BuiltPack, (i32, Json)> {
+    let (file_name, bytes, stats, delta) = match (plan.kind, patch_base) {
         (ProjectKind::Hosted, None) => {
             let assets_dir = plan.assets_dir.as_ref().ok_or_else(|| refusal("missing_assets", "hosted project has no assets/ folder"))?;
             let mut builder = PackBuilder::new();
@@ -231,13 +236,11 @@ fn build_pack(plan: &ProjectPlan, patch_against: Option<&Path>) -> Result<BuiltP
             let (bytes, stats) = builder.build_bytes().map_err(|e| refusal("pack_error", e.to_string()))?;
             ("base.spak".to_owned(), bytes, stats, None)
         }
-        (ProjectKind::Hosted, Some(base_path)) => {
+        (ProjectKind::Hosted, Some(base)) => {
             let assets_dir = plan.assets_dir.as_ref().ok_or_else(|| refusal("missing_assets", "hosted project has no assets/ folder"))?;
-            let base = PackReader::open(base_path)
-                .map_err(|e| refusal("invalid_base_pack", format!("{}: {e}", base_path.display())))?;
-            let (bytes, dstats) = diff_to_delta_bytes(&base, assets_dir)
+            let (bytes, dstats) = diff_to_delta_bytes(&base.reader, assets_dir)
                 .map_err(|e| refusal("pack_error", e.to_string()))?;
-            ("patch.spak".to_owned(), bytes, dstats.pack, Some(dstats))
+            (PATCH_FILE.to_owned(), bytes, dstats.pack, Some(dstats))
         }
         (ProjectKind::Shell, None) => {
             let map = build_shell_asset_map(plan)?;
@@ -248,9 +251,8 @@ fn build_pack(plan: &ProjectPlan, patch_against: Option<&Path>) -> Result<BuiltP
             let (bytes, stats) = builder.build_bytes().map_err(|e| refusal("pack_error", e.to_string()))?;
             ("base.spak".to_owned(), bytes, stats, None)
         }
-        (ProjectKind::Shell, Some(base_path)) => {
-            let base = PackReader::open(base_path)
-                .map_err(|e| refusal("invalid_base_pack", format!("{}: {e}", base_path.display())))?;
+        (ProjectKind::Shell, Some(base)) => {
+            let base = &base.reader;
             let map = build_shell_asset_map(plan)?;
             let mut builder = PackBuilder::new_delta();
             let mut added = 0u32;
@@ -282,7 +284,7 @@ fn build_pack(plan: &ProjectPlan, patch_against: Option<&Path>) -> Result<BuiltP
             }
             let (bytes, stats) = builder.build_bytes().map_err(|e| refusal("pack_error", e.to_string()))?;
             let dstats = DeltaStats { added, modified, deleted, unchanged, pack: stats };
-            ("patch.spak".to_owned(), bytes, stats, Some(dstats))
+            (PATCH_FILE.to_owned(), bytes, stats, Some(dstats))
         }
     };
 
@@ -433,11 +435,19 @@ fn stage_binary(plan: &ProjectPlan, args: &ExportArgs, out_dir: &Path) -> Result
             None
         }
     } else {
-        let ws = workspace_root_from(&plan.project_dir)
-            .ok_or_else(|| refusal("no_workspace", "cannot locate Cargo workspace to build stripped runtime (pass --hosted-bin PATH or --skip-build)"))?;
         match plan.kind {
-            ProjectKind::Shell => Some(build_cargo_binary(&ws, "specula-player", false, args.steam)?),
+            ProjectKind::Shell => {
+                let ws = player_workspace::player_workspace(&plan.project_dir, player_workspace::engine_checkout()).ok_or_else(|| {
+                    refusal(
+                        "no_workspace",
+                        "cannot locate a Cargo workspace that holds crates/specula-player to build the stripped runtime (pass --hosted-bin PATH to a built specula-player, or --skip-build)",
+                    )
+                })?;
+                Some(build_cargo_binary(&ws, player_workspace::PLAYER_PACKAGE, false, args.steam)?)
+            }
             ProjectKind::Hosted => {
+                let ws = workspace_root_from(&plan.project_dir)
+                    .ok_or_else(|| refusal("no_workspace", "cannot locate Cargo workspace to build stripped runtime (pass --hosted-bin PATH or --skip-build)"))?;
                 let pkg = infer_hosted_package(&plan.project_dir)
                     .ok_or_else(|| refusal("no_package", "cannot infer hosted Cargo package name (pass --hosted-bin PATH)"))?;
                 Some(build_cargo_binary(&ws, &pkg, true, args.steam)?)
@@ -713,7 +723,11 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
         }
     }
 
-    let built_pack = match build_pack(&plan, args.patch_against.as_deref()) {
+    let patch_base = match args.patch_against.as_deref().map(|base| PatchBase::open(&plan, base)).transpose() {
+        Ok(base) => base,
+        Err(e) => return e,
+    };
+    let built_pack = match build_pack(&plan, patch_base.as_ref()) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -732,7 +746,7 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
             ("mods", mods_json),
             ("stripped_runtime", Json::from(true)),
             ("steam_optional", Json::from(true)),
-            ("steam_enabled", Json::from(args.steam)),
+            ("steam_enabled", Json::from(patch_base.as_ref().map_or(args.steam, PatchBase::steam_enabled))),
             (
                 "pack_preview",
                 Json::obj([
@@ -759,6 +773,9 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
                     ("unchanged", Json::from(d.unchanged)),
                 ]),
             );
+        }
+        if let Some(base) = &patch_base {
+            out.set("carried_from_base", base.carried());
         }
         return (0, out);
     }
@@ -790,7 +807,7 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
     let mut staged_bin: Option<String> = None;
     let mut staged_modules: Vec<StagedModule> = Vec::new();
     let mut staged_steam_dll: Option<String> = None;
-    if args.patch_against.is_none() {
+    if patch_base.is_none() {
         staged_bin = match stage_binary(&plan, args, out_dir) {
             Ok(b) => b,
             Err(e) => return e,
@@ -844,29 +861,38 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
         })
         .collect();
 
-    let release_json = Json::obj([
-        ("format", Json::from(RELEASE_FORMAT)),
-        (
-            "game",
-            Json::obj([
-                ("name", Json::from(plan.name.as_str())),
-                ("kind", Json::from(plan.kind.as_str())),
-                ("executable", staged_bin.as_deref().map_or(Json::Null, Json::from)),
-            ]),
-        ),
-        ("engine_version", Json::from(env!("CARGO_PKG_VERSION"))),
-        ("module_abi_version", Json::from(crate::logic::ABI_VERSION)),
-        ("mod_api_version", Json::from(mods_policy.mod_api_version)),
-        ("mods", mods_json),
-        ("stripped_runtime", Json::from(true)),
-        ("steam_optional", Json::from(true)),
-        ("steam_enabled", Json::from(args.steam)),
-        ("steam_dll", staged_steam_dll.as_deref().map_or(Json::Null, Json::from)),
-        ("packs", Json::Arr(vec![pack_entry])),
-        ("modules", Json::Arr(modules_json)),
-        ("license_summary", lic_summary),
-        ("perf_budget_summary", perf_summary),
-    ]);
+    let release_json = match &patch_base {
+        Some(base) => base.compose_release(PatchedFields {
+            patch_entry: pack_entry,
+            mods: mods_json,
+            mod_api_version: mods_policy.mod_api_version,
+            license_summary: lic_summary,
+            perf_budget_summary: perf_summary,
+        }),
+        None => Json::obj([
+            ("format", Json::from(RELEASE_FORMAT)),
+            (
+                "game",
+                Json::obj([
+                    ("name", Json::from(plan.name.as_str())),
+                    ("kind", Json::from(plan.kind.as_str())),
+                    ("executable", staged_bin.as_deref().map_or(Json::Null, Json::from)),
+                ]),
+            ),
+            ("engine_version", Json::from(env!("CARGO_PKG_VERSION"))),
+            ("module_abi_version", Json::from(crate::logic::ABI_VERSION)),
+            ("mod_api_version", Json::from(mods_policy.mod_api_version)),
+            ("mods", mods_json),
+            ("stripped_runtime", Json::from(true)),
+            ("steam_optional", Json::from(true)),
+            ("steam_enabled", Json::from(args.steam)),
+            ("steam_dll", staged_steam_dll.as_deref().map_or(Json::Null, Json::from)),
+            ("packs", Json::Arr(vec![pack_entry])),
+            ("modules", Json::Arr(modules_json)),
+            ("license_summary", lic_summary),
+            ("perf_budget_summary", perf_summary),
+        ]),
+    };
 
     let release_path = out_dir.join("release.json");
     let release_text = format!("{}\n", release_json.to_pretty());
@@ -879,14 +905,15 @@ pub fn run(project_dir: &Path, args: &ExportArgs) -> (i32, Json) {
         return e;
     }
 
-    (
-        0,
-        Json::obj([
-            ("ok", Json::from(true)),
-            ("out", Json::from(out_dir.to_string_lossy().as_ref())),
-            ("release", release_json),
-        ]),
-    )
+    let mut answer = Json::obj([
+        ("ok", Json::from(true)),
+        ("out", Json::from(out_dir.to_string_lossy().as_ref())),
+        ("release", release_json),
+    ]);
+    if let Some(base) = &patch_base {
+        answer.set("carried_from_base", base.carried());
+    }
+    (0, answer)
 }
 
 #[cfg(test)]
@@ -897,10 +924,10 @@ mod tests {
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
-    struct TempDir(PathBuf);
+    pub(super) struct TempDir(pub(super) PathBuf);
 
     impl TempDir {
-        fn new(label: &str) -> TempDir {
+        pub(super) fn new(label: &str) -> TempDir {
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!(
                 "specula_export_mods_{label}_{}_{}",
@@ -919,7 +946,7 @@ mod tests {
         }
     }
 
-    fn base_args(out: Option<PathBuf>, check: bool) -> ExportArgs {
+    pub(super) fn base_args(out: Option<PathBuf>, check: bool) -> ExportArgs {
         ExportArgs {
             which: None,
             out,
@@ -932,7 +959,7 @@ mod tests {
         }
     }
 
-    fn write_minimal_licenses(project_dir: &Path) {
+    pub(super) fn write_minimal_licenses(project_dir: &Path) {
         let licenses = r#"{
   "format": "specula.licenses.v1",
   "entries": [

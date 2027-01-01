@@ -354,6 +354,7 @@ fn solve_real_hand_grip(
         target_entity: 2,
         target_landmark: "prop.grip".into(),
         grip_kind: GripKind::Power,
+        grip_shape: None,
         grip_radius_m: radius_m,
         thumb_oppose: true,
         pole_hint: None,

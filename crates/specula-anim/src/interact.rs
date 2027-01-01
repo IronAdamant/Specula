@@ -284,6 +284,31 @@ impl GripKind {
 }
 
 impl GripShape {
+    /// Shared by persisted contracts and live anim_interact requests.
+    pub fn from_grip_fields(fields: &Json) -> Result<(f32, Option<Self>), String> {
+        let radius = match fields.get("grip_radius_m") {
+            None | Some(Json::Null) => None,
+            Some(v) => Some(canon_f32(v.as_f64().ok_or("'grip_radius_m' must be a number")? as f32)),
+        };
+        if radius.is_some_and(|r| !(0.0..=0.25).contains(&r)) {
+            return Err("'grip_radius_m' must be in 0..=0.25 m".into());
+        }
+        let shape = fields.get("grip_shape").filter(|v| !matches!(v, Json::Null))
+            .map(|v| Self::from_json(v, radius.unwrap_or(DEFAULT_GRIP_RADIUS_M))).transpose()?;
+        Ok((radius.or_else(|| shape.map(|s| s.effective_radius_m())).unwrap_or(DEFAULT_GRIP_RADIUS_M), shape))
+    }
+
+    fn hash_into(&self, hash: &mut StableHasher) {
+        let (tag, values) = match *self {
+            Self::Cylinder { r } => (0, [r, 0.0, 0.0]),
+            Self::TaperedHaft { r0, r1, span } => (1, [r0, r1, span]),
+            Self::EllipticalHilt { rx, rz } => (2, [rx, rz, 0.0]),
+            Self::CurvedRiser { r, curvature } => (3, [r, curvature, 0.0]),
+        };
+        hash.write_u8(tag);
+        for v in values { hash.write_f32(canon_f32(v)); }
+    }
+
     pub fn to_json(&self) -> Json {
         match *self {
             Self::Cylinder { r } => Json::obj([("kind", Json::from("cylinder")), ("r", Json::from(f64::from(r)))]),
@@ -312,7 +337,23 @@ impl GripShape {
             s.check()?;
             return Ok(s);
         }
-        let kind = v.get("kind").and_then(Json::as_str).unwrap_or("cylinder");
+        let obj = v.as_object().ok_or("'grip_shape' must be an object")?;
+        let kind = match v.get("kind") {
+            None => "cylinder",
+            Some(k) => k.as_str().ok_or("'grip_shape.kind' must be a string")?,
+        };
+        let allowed: &[&str] = match kind {
+            "cylinder" => &["r"],
+            "tapered_haft" => &["r0", "r1", "span"],
+            "elliptical_hilt" => &["rx", "rz"],
+            "curved_riser" => &["r", "curvature"],
+            _ => return Err(format!("unknown grip_shape kind '{kind}'")),
+        };
+        for (key, _) in obj {
+            if key != "kind" && !allowed.contains(&key.as_str()) {
+                return Err(format!("'grip_shape.{key}' is not a {kind} field"));
+            }
+        }
         let num = |k: &str, d: f32| -> Result<f32, String> {
             match v.get(k) {
                 None | Some(Json::Null) => Ok(d),
@@ -388,6 +429,8 @@ pub enum InteractionContract {
         target_landmark: String,
         grip_kind: GripKind,
         grip_radius_m: f32,
+        /// Explicit world-space section; absent contracts use prop landmarks as before.
+        grip_shape: Option<GripShape>,
         thumb_oppose: bool,
         pole_hint: Option<[f32; 3]>,
     },
@@ -453,6 +496,7 @@ impl InteractionContract {
                 target_entity,
                 target_landmark,
                 grip_radius_m,
+                grip_shape,
                 pole_hint,
                 ..
             } => {
@@ -467,6 +511,7 @@ impl InteractionContract {
                 if !(grip_radius_m.is_finite() && (0.0..=0.25).contains(grip_radius_m)) {
                     return Err("'grip.grip_radius_m' must be in 0..=0.25 m".into());
                 }
+                if let Some(shape) = grip_shape { shape.check()?; }
                 if let Some(p) = pole_hint {
                     if !p.iter().all(|v| v.is_finite() && v.abs() <= 1.0e4) || math3::length(*p) < 1e-5 {
                         return Err("'grip.pole_hint' must be a finite non-zero [x, y, z] vector".into());
@@ -537,6 +582,7 @@ impl InteractionContract {
                 target_landmark,
                 grip_kind,
                 grip_radius_m,
+                grip_shape,
                 thumb_oppose,
                 pole_hint,
             } => {
@@ -549,6 +595,7 @@ impl InteractionContract {
                     ("grip_radius_m", Json::from(f64::from(*grip_radius_m))),
                     ("thumb_oppose", Json::from(*thumb_oppose)),
                 ];
+                if let Some(shape) = grip_shape { f.push(("grip_shape", shape.to_json())); }
                 if let Some(p) = pole_hint {
                     f.push(("pole_hint", json_v3(*p)));
                 }
@@ -669,24 +716,14 @@ impl InteractionContract {
                     None | Some(Json::Null) => None,
                     Some(p) => Some(parse_v3(p, "grip.pole_hint", 1.0e4)?),
                 };
-                let parsed_r = opt_num("grip_radius_m", DEFAULT_GRIP_RADIUS_M)?;
-                let eff_r = match v.get("grip_shape") {
-                    None | Some(Json::Null) => parsed_r,
-                    Some(gs) => {
-                        let sh = GripShape::from_json(gs, parsed_r)?;
-                        if v.get("grip_radius_m").is_some_and(|x| !matches!(x, Json::Null)) {
-                            parsed_r
-                        } else {
-                            sh.effective_radius_m()
-                        }
-                    }
-                };
+                let (grip_radius_m, grip_shape) = GripShape::from_grip_fields(v)?;
                 InteractionContract::Grip {
                     hand,
                     target_entity,
                     target_landmark,
                     grip_kind,
-                    grip_radius_m: eff_r,
+                    grip_radius_m,
+                    grip_shape,
                     thumb_oppose: opt_bool("thumb_oppose", default_thumb)?,
                     pole_hint,
                 }
@@ -745,10 +782,13 @@ impl InteractionContract {
                 target_landmark,
                 grip_kind,
                 grip_radius_m,
+                grip_shape,
                 thumb_oppose,
                 pole_hint,
             } => {
-                h.write_u8(2);
+                // Keep the exact legacy byte stream for contracts without an explicit shape.
+                h.write_u8(if grip_shape.is_some() { 4 } else { 2 });
+                if let Some(shape) = grip_shape { shape.hash_into(h); }
                 h.write_u8(*hand as u8);
                 h.write_u64(*target_entity);
                 h.write_str(target_landmark);
@@ -1336,8 +1376,16 @@ where
         }
     }
 
-    // Step 3: Grip (Mount reins first, then explicit Grip contracts).
-    for (m_idx, hand, target_entity, target_landmark) in mount_rein_jobs {
+    // Step 3: A rein is a default grip. Solving it and then curling the same
+    // fingers again for an explicit grip starts the second solve inside the shaft.
+    let contracts = actor.interactions.iter().take(MAX_ENTITY_INTERACTIONS);
+    for &(_, hand, target_entity, ref target_landmark) in &mount_rein_jobs {
+        if contracts.clone().any(|c| matches!(c,
+            InteractionContract::Grip { hand: h, target_entity: id, target_landmark: name, .. }
+                if *h == hand && *id == target_entity && name == target_landmark
+        )) {
+            continue;
+        }
         let g = solve_grip(
             skel,
             &mut pose,
@@ -1346,29 +1394,24 @@ where
             actor.landmarks,
             hand,
             target_entity,
-            &target_landmark,
+            target_landmark,
             GripKind::Rein,
             DEFAULT_REIN_RADIUS_M,
+            None,
             true,
             None,
             &resolve_target,
         );
-        if let Some(mt) = mounts.get_mut(m_idx) {
-            let err_mm = if g.missing_target { 999.0 } else { g.grip_contact_mm.max(g.arm_ik_miss_mm) };
-            match hand {
-                HandSide::Left => mt.mount_rein_l_mm = Some(err_mm),
-                HandSide::Right => mt.mount_rein_r_mm = Some(err_mm),
-            }
-        }
         grips.push(g);
     }
-    for c in actor.interactions.iter().take(MAX_ENTITY_INTERACTIONS) {
+    for c in contracts {
         if let InteractionContract::Grip {
             hand,
             target_entity,
             target_landmark,
             grip_kind,
             grip_radius_m,
+            grip_shape,
             thumb_oppose,
             pole_hint,
         } = c
@@ -1384,11 +1427,23 @@ where
                 target_landmark,
                 *grip_kind,
                 *grip_radius_m,
+                *grip_shape,
                 *thumb_oppose,
                 *pole_hint,
                 &resolve_target,
             );
             grips.push(g);
+        }
+    }
+    // Report the grip actually used, including a missing explicit target.
+    for (m_idx, hand, entity, landmark) in mount_rein_jobs {
+        let solved = grips.iter().rev().find(|g| {
+            g.hand == Some(hand) && g.target_entity == entity && g.target_landmark == landmark
+        });
+        let err_mm = solved.filter(|g| !g.missing_target).map_or(999.0, |g| g.grip_contact_mm.max(g.arm_ik_miss_mm));
+        match hand {
+            HandSide::Left => mounts[m_idx].mount_rein_l_mm = Some(err_mm),
+            HandSide::Right => mounts[m_idx].mount_rein_r_mm = Some(err_mm),
         }
     }
 
@@ -1629,6 +1684,7 @@ fn solve_grip<F>(
     target_landmark: &str,
     grip_kind: GripKind,
     grip_radius_m: f32,
+    grip_shape: Option<GripShape>,
     thumb_oppose: bool,
     pole_hint: Option<V3>,
     resolve_target: &F,
@@ -1667,13 +1723,13 @@ where
     };
     // Companion cross-section landmarks (`{lm}.taper/.ellipse/.riser`) are read in the prop's LOCAL frame.
     let pf_w = ortho_frame(target_w.frame[2], target_w.frame[1]);
-    let shape_w = GripShape::from_prop_landmarks(target_landmark, base_r_w, |nm| {
+    let shape_w = grip_shape.unwrap_or_else(|| GripShape::from_prop_landmarks(target_landmark, base_r_w, |nm| {
         resolve_target(target_entity, nm).map(|mut l| {
             let d = math3::sub(l.pos, target_w.pos);
             l.pos = [math3::dot(d, pf_w[0]), math3::dot(d, pf_w[1]), math3::dot(d, pf_w[2])];
             l
         })
-    });
+    }));
     let shape_m = shape_w.scaled(inv_scale);
     let prop = crate::grip_solver::PropField::new(
         from_world.apply_point(target_w.pos),
@@ -2325,6 +2381,7 @@ mod tests {
             target_entity: 2,
             target_landmark: "hilt.grip".into(),
             grip_kind: GripKind::Power,
+            grip_shape: None,
             grip_radius_m: 0.018,
             thumb_oppose: true,
             pole_hint: None,
@@ -2370,6 +2427,18 @@ mod tests {
         assert!(g.arm_ik_miss_mm <= 1.0, "arm miss {} mm", g.arm_ik_miss_mm);
         assert!(g.grip_thumb_wrap_mm.unwrap() <= 4.0, "thumb wrap {:?} mm > 4.0", g.grip_thumb_wrap_mm);
         assert!(g.thumb_finger_dot.unwrap() < 0.0, "thumb must oppose fingers: dot={:?}", g.thumb_finger_dot);
+
+        // An explicit ellipse must reach IK even when its mean radius matches the
+        // cylinder. Replaying the saved request must produce the very same pose.
+        let mut elliptical = grip[0].clone();
+        let InteractionContract::Grip { grip_shape, .. } = &mut elliptical else { unreachable!() };
+        *grip_shape = Some(GripShape::EllipticalHilt { rx: 0.012, rz: 0.024 });
+        let restored = [InteractionContract::from_json(&elliptical.to_json()).unwrap()];
+        actors[0].interactions = std::slice::from_ref(&elliptical);
+        let shaped = solve_scene(&mut actors);
+        assert_ne!(res.actors[&1].pose, shaped.actors[&1].pose);
+        actors[0].interactions = &restored;
+        assert_eq!(solve_scene(&mut actors).actors[&1].pose, shaped.actors[&1].pose);
     }
 
     #[test]
@@ -2396,6 +2465,7 @@ mod tests {
                 target_entity: 2,
                 target_landmark: "prop.grip".into(),
                 grip_kind: kind,
+                grip_shape: None,
                 grip_radius_m: radius_m,
                 thumb_oppose: true,
                 pole_hint: None,
@@ -2560,6 +2630,27 @@ mod tests {
             assert!(mt.mount_stirrup_r_mm.unwrap() <= 8.0, "{label} stirrup_r {:?}", mt.mount_stirrup_r_mm);
             assert!(mt.mount_rein_l_mm.unwrap() <= 8.0, "{label} rein_l {:?}", mt.mount_rein_l_mm);
             assert!(mt.mount_rein_r_mm.unwrap() <= 8.0, "{label} rein_r {:?}", mt.mount_rein_r_mm);
+
+            let mut explicit = mount.clone();
+            explicit.push(InteractionContract::Grip {
+                hand: HandSide::Left, target_entity: 10, target_landmark: "bridle.rein_l".into(),
+                grip_kind: GripKind::Pinch, grip_shape: None, grip_radius_m: 0.012, thumb_oppose: true, pole_hint: None,
+            });
+            actors[1].interactions = &explicit;
+            let combined = solve_scene(&mut actors);
+            let rider = &combined.actors[&20];
+            assert_eq!(rider.grips.len(), 2);
+            let pinch = rider.grips.iter().find(|g| g.hand == Some(HandSide::Left)).unwrap();
+            assert_eq!(pinch.grip_kind, Some(GripKind::Pinch));
+            assert!(!pinch.missing_target);
+            assert_eq!(rider.mounts[0].mount_rein_l_mm, Some(pinch.grip_contact_mm.max(pinch.arm_ik_miss_mm)));
+            assert_eq!(rider.mounts[0].mount_rein_r_mm, mt.mount_rein_r_mm);
+            let mut single = explicit.clone();
+            if let InteractionContract::Mount { rein_l, .. } = &mut single[0] {
+                *rein_l = None;
+            }
+            actors[1].interactions = &single;
+            assert_eq!(rider.model_bones, solve_scene(&mut actors).actors[&20].model_bones);
         }
     }
 
@@ -2586,6 +2677,7 @@ mod tests {
                 target_entity: 3,
                 target_landmark: "hilt.grip".into(),
                 grip_kind: GripKind::Pinch,
+                grip_shape: None,
                 grip_radius_m: 0.015,
                 thumb_oppose: true,
                 pole_hint: Some([0.5, -0.7, -0.4]),
@@ -2603,6 +2695,28 @@ mod tests {
         for c in &contracts {
             assert_eq!(InteractionContract::from_json(&c.to_json()).unwrap(), *c);
         }
+    }
+
+    #[test]
+    fn explicit_grip_geometry_survives_round_trip_and_distinguishes_equal_mean_radii() {
+        let contract = |shape: GripShape| {
+            let json = Json::obj([
+                ("kind", Json::from("grip")), ("hand", Json::from("right")),
+                ("target_entity", Json::from(2u64)), ("target_landmark", Json::from("prop.grip")),
+                ("grip_shape", shape.to_json()), ("grip_radius_m", Json::from(0.014)),
+            ]);
+            let grip = InteractionContract::from_json(&json).unwrap();
+            let saved = grip.to_json();
+            assert_eq!(saved.get("grip_shape"), json.get("grip_shape"));
+            assert_eq!(InteractionContract::from_json(&saved).unwrap(), grip);
+            let mut hash = StableHasher::new();
+            grip.hash_into(&mut hash);
+            hash.finish()
+        };
+        assert_ne!(contract(GripShape::EllipticalHilt { rx: 0.011, rz: 0.017 }),
+            contract(GripShape::EllipticalHilt { rx: 0.017, rz: 0.011 }));
+        assert_ne!(contract(GripShape::TaperedHaft { r0: 0.012, r1: 0.016, span: 0.14 }),
+            contract(GripShape::CurvedRiser { r: 0.014, curvature: 2.0 }));
     }
 
     #[test]
@@ -2709,6 +2823,7 @@ mod tests {
                     target_entity: 2,
                     target_landmark: "prop.grip".into(),
                     grip_kind: GripKind::Power,
+                    grip_shape: None,
                     grip_radius_m: radius_m,
                     thumb_oppose: true,
                     pole_hint: None,

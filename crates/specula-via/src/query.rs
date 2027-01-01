@@ -4,7 +4,7 @@
 //! Determinism: costs are IEEE `f32` sums in a fixed order; the open list orders by the cost's
 //! bits and then the polygon ref, so equal costs never depend on memory or insertion order.
 
-use crate::mesh::{NavMesh, Poly, PolyRef};
+use crate::mesh::{NavMesh, Poly, PolyRef, NO_LINK};
 use specula_core::math::Vec3;
 use specula_core::rng::Rng;
 use specula_core::Json;
@@ -94,6 +94,8 @@ impl PathStatus {
 pub struct PathResult {
     /// The polygons from start to end.
     pub polys: Vec<PolyRef>,
+    /// The off-mesh link that enters each of them ([`NO_LINK`]: on foot).
+    pub links: Vec<u32>,
     /// The string-pulled path: the start, the corners, the end (on the navmesh).
     pub corners: Vec<Vec3>,
     /// Off-mesh links on it: (index of the corner where it starts, the link's kind); the next
@@ -210,65 +212,69 @@ impl NavMesh {
         let (sp, s) = self.nearest(start, extent)?;
         let goal = self.nearest(end, extent).filter(|(p, _)| self.poly(*p).is_some_and(|q| filter.cost_of(q.area).is_some()));
         let target = goal.map_or(end, |(_, e)| e);
-        let (polys, status, visited) = self.search_filtered(sp, s, goal.map(|(p, _)| p), target, max_nodes.clamp(1, MAX_NODES.1), filter);
+        let (polys, links, status, visited) = self.search_filtered(sp, s, goal.map(|(p, _)| p), target, max_nodes.clamp(1, MAX_NODES.1), filter);
         let last = *polys.last().expect("the start is in the path");
         let end_point = match status {
             PathStatus::Complete => target,
             _ => self.poly(last).map_or(s, |p| self.closest_on_poly(p, target)),
         };
-        let polys = self.shortcut_filtered(s, end_point, polys, filter);
-        let (corners, offmesh) = self.corners_through(s, end_point, &polys);
+        let (polys, links) = self.shortcut_filtered(s, end_point, &polys, &links, filter);
+        let (corners, offmesh) = self.corners_through(s, end_point, &polys, &links);
         let length = corners.windows(2).map(|w| dist(w[0], w[1])).sum();
-        Some(PathResult { polys, corners, offmesh, status, visited, length })
+        Some(PathResult { polys, links, corners, offmesh, status, visited, length })
     }
 
     /// The whole string-pulled path through a corridor that may cross off-mesh links: each
     /// stretch on the surface funnelled, each link a straight hop. Returns the corners and, per
-    /// link, the index of its take-off corner and its kind.
-    pub fn corners_through(&self, start: Vec3, end: Vec3, polys: &[PolyRef]) -> (Vec<Vec3>, Vec<(usize, crate::LinkKind)>) {
+    /// link, the index of its take-off corner and its kind. (`links`: see [`NavMesh::hop`].)
+    pub fn corners_through(&self, start: Vec3, end: Vec3, polys: &[PolyRef], links: &[u32]) -> (Vec<Vec3>, Vec<(usize, crate::LinkKind)>) {
         let mut corners = Vec::new();
-        let mut links = Vec::new();
-        let (mut from, mut rest) = (start, polys);
-        while let Some((k, t)) = self.first_traverse(rest) {
-            let part = self.straighten(from, t.from_pos, &rest[..=k], usize::MAX);
+        let mut hops = Vec::new();
+        let (mut from, mut rest, mut rest_links) = (start, polys, links);
+        while let Some((k, t)) = self.first_traverse(rest, rest_links) {
+            let part = self.straighten_linked(from, t.from_pos, &rest[..=k], rest_links, usize::MAX);
             let skip = usize::from(!corners.is_empty());
             corners.extend(part.into_iter().skip(skip));
             if !same_xz(*corners.last().expect("start"), t.from_pos) || corners.len() == 1 {
                 corners.push(t.from_pos);
             }
-            links.push((corners.len() - 1, t.kind));
+            hops.push((corners.len() - 1, t.kind));
             corners.push(t.to_pos);
             from = t.to_pos;
             rest = &rest[k + 1..];
+            rest_links = rest_links.get(k + 1..).unwrap_or_default();
         }
-        let part = self.straighten(from, end, rest, usize::MAX);
+        let part = self.straighten_linked(from, end, rest, rest_links, usize::MAX);
         let skip = usize::from(!corners.is_empty());
         corners.extend(part.into_iter().skip(skip));
-        (corners, links)
+        (corners, hops)
     }
 
     /// A* from polygon `sp` (at `s`) toward `goal` (at `target`); a goal of `None` is unreachable
     /// by definition, so the search returns the polygon closest to `target`.
-    pub fn search(&self, sp: PolyRef, s: Vec3, goal: Option<PolyRef>, target: Vec3, max_nodes: usize) -> (Vec<PolyRef>, PathStatus, usize) {
+    pub fn search(&self, sp: PolyRef, s: Vec3, goal: Option<PolyRef>, target: Vec3, max_nodes: usize) -> (Vec<PolyRef>, Vec<u32>, PathStatus, usize) {
         self.search_filtered(sp, s, goal, target, max_nodes, &crate::Filter::default())
     }
 
     /// [`NavMesh::search`] with area costs and exclusions, across off-mesh links too: crossing a
     /// polygon costs its distance times its area's cost, a link its length times its cost and
-    /// its area's.
-    pub fn search_filtered(&self, sp: PolyRef, s: Vec3, goal: Option<PolyRef>, target: Vec3, max_nodes: usize, filter: &crate::Filter) -> (Vec<PolyRef>, PathStatus, usize) {
+    /// its area's. Returns the polygons, the link chosen into each ([`NO_LINK`]: on foot), how
+    /// it ended and the polygons expanded.
+    pub fn search_filtered(&self, sp: PolyRef, s: Vec3, goal: Option<PolyRef>, target: Vec3, max_nodes: usize, filter: &crate::Filter) -> (Vec<PolyRef>, Vec<u32>, PathStatus, usize) {
         struct Node {
             poly: PolyRef,
             g: f32,
             pos: Vec3,
             parent: u32,
+            /// The link crossed from the parent.
+            link: u32,
             closed: bool,
         }
         const NONE: u32 = u32::MAX;
         let mut nodes: Vec<Node> = Vec::with_capacity(256);
         let mut index = Slots::with_capacity(256);
         let mut open: BinaryHeap<Reverse<(u32, PolyRef, u32)>> = BinaryHeap::new();
-        nodes.push(Node { poly: sp, g: 0.0, pos: s, parent: NONE, closed: false });
+        nodes.push(Node { poly: sp, g: 0.0, pos: s, parent: NONE, link: NO_LINK, closed: false });
         index.insert(sp.0, 0);
         let h_scale = H_SCALE * filter.min_cost();
         open.push(Reverse(((dist(s, target) * h_scale).to_bits(), sp, 0)));
@@ -305,7 +311,7 @@ impl NavMesh {
             });
             let hops = self.traverses_from(cur).filter_map(|t| {
                 let c = filter.cost_of(t.area)?;
-                Some((t.to, t.to_pos, Some((t.from_pos, dist(t.from_pos, t.to_pos) * t.cost.max(0.01) * c))))
+                Some((t.to, t.to_pos, Some((t.from_pos, dist(t.from_pos, t.to_pos) * t.cost.max(0.01) * c, t.link))))
             });
             for (to, np, hop) in portals.chain(hops) {
                 let Some(next_cost) = self.poly(to).and_then(|q| filter.cost_of(q.area)) else { continue };
@@ -313,9 +319,9 @@ impl NavMesh {
                 if slot.is_some_and(|i| nodes[i as usize].closed) {
                     continue;
                 }
-                let mut ng = match hop {
-                    Some((off, c)) => g + dist(pos, off) * here + c,
-                    None => g + dist(pos, np) * here,
+                let (mut ng, link) = match hop {
+                    Some((off, c, link)) => (g + dist(pos, off) * here + c, link),
+                    None => (g + dist(pos, np) * here, NO_LINK),
                 };
                 let h;
                 if Some(to) == goal {
@@ -336,11 +342,12 @@ impl NavMesh {
                         n.g = ng;
                         n.pos = np;
                         n.parent = ci;
+                        n.link = link;
                         i
                     }
                     None => {
                         let i = nodes.len() as u32;
-                        nodes.push(Node { poly: l_to, g: ng, pos: np, parent: ci, closed: false });
+                        nodes.push(Node { poly: l_to, g: ng, pos: np, parent: ci, link, closed: false });
                         index.insert(l_to.0, i);
                         i
                     }
@@ -355,14 +362,17 @@ impl NavMesh {
             Some(i) => i,
             None => index.get(best.1 .0).unwrap_or(0),
         };
-        let mut polys = vec![nodes[end as usize].poly];
-        let mut at = nodes[end as usize].parent;
+        let (mut polys, mut links) = (Vec::new(), Vec::new());
+        let mut at = end;
         while at != NONE && polys.len() <= nodes.len() {
-            polys.push(nodes[at as usize].poly);
-            at = nodes[at as usize].parent;
+            let n = &nodes[at as usize];
+            polys.push(n.poly);
+            links.push(n.link);
+            at = n.parent;
         }
         polys.reverse();
-        (polys, status, visited)
+        links.reverse();
+        (polys, links, status, visited)
     }
 
     /// The portal from polygon `a` into its neighbour `b`, as (left, right) end points seen in
@@ -382,6 +392,11 @@ impl NavMesh {
     /// `end`: the start, then each corner, then the end. Stops after `max_corners` corners (the
     /// end counts as one).
     pub fn straighten(&self, start: Vec3, end: Vec3, polys: &[PolyRef], max_corners: usize) -> Vec<Vec3> {
+        self.straighten_linked(start, end, polys, &[], max_corners)
+    }
+
+    /// [`NavMesh::straighten`] of a corridor that says which links it takes ([`NavMesh::hop`]).
+    pub fn straighten_linked(&self, start: Vec3, end: Vec3, polys: &[PolyRef], links: &[u32], max_corners: usize) -> Vec<Vec3> {
         // Portals are worked out as the funnel reaches them (steering needs only the first few
         // corners of a long corridor).
         let mut portals = vec![(start, start)];
@@ -391,13 +406,15 @@ impl NavMesh {
         let mut end = end;
         let mut fetch = |portals: &mut Vec<(Vec3, Vec3)>, i: usize, end: &mut Vec3| -> bool {
             while portals.len() <= i && !closed {
-                match polys.get(next..next + 2).and_then(|w| self.portal_between(w[0], w[1])) {
+                let hop = self.hop(polys, links, next);
+                let portal = if hop.is_some() { None } else { polys.get(next..next + 2).and_then(|w| self.portal_between(w[0], w[1])) };
+                match portal {
                     Some(p) => {
                         portals.push(p);
                         next += 1;
                     }
                     None => {
-                        if let Some(t) = polys.get(next..next + 2).and_then(|w| self.traverse_between(w[0], w[1])) {
+                        if let Some(t) = hop {
                             *end = t.from_pos;
                         }
                         portals.push((*end, *end));
@@ -528,23 +545,28 @@ impl NavMesh {
     /// Shortens a corridor from `s` to `end`: where a straight walk on the navmesh reaches a
     /// later corner of the string-pulled path, the polygons it crosses replace the detour (A*
     /// over large polygons can bend a path at a polygon's corner it never needed).
-    pub fn shortcut(&self, s: Vec3, end: Vec3, polys: Vec<PolyRef>) -> Vec<PolyRef> {
-        self.shortcut_filtered(s, end, polys, &crate::Filter::default())
+    pub fn shortcut(&self, s: Vec3, end: Vec3, polys: &[PolyRef], links: &[u32]) -> (Vec<PolyRef>, Vec<u32>) {
+        self.shortcut_filtered(s, end, polys, links, &crate::Filter::default())
     }
 
     /// [`NavMesh::shortcut`] that never shortens across an off-mesh link (each stretch is
     /// shortened on its own) or into areas the corridor avoided: a straight walk is taken only
     /// over areas the filter allows that cost no more than plain ground or that the corridor
-    /// already crosses.
-    pub fn shortcut_filtered(&self, s: Vec3, end: Vec3, polys: Vec<PolyRef>, filter: &crate::Filter) -> Vec<PolyRef> {
-        if let Some((k, t)) = self.first_traverse(&polys) {
-            let mut out = self.shortcut_filtered(s, t.from_pos, polys[..=k].to_vec(), filter);
-            out.extend(self.shortcut_filtered(t.to_pos, end, polys[k + 1..].to_vec(), filter));
-            return out;
+    /// already crosses. Returns the polygons and the link that enters each ([`NavMesh::hop`]).
+    pub fn shortcut_filtered(&self, s: Vec3, end: Vec3, polys: &[PolyRef], links: &[u32], filter: &crate::Filter) -> (Vec<PolyRef>, Vec<u32>) {
+        if let Some((k, t)) = self.first_traverse(polys, links) {
+            let (mut out, mut out_links) = self.shortcut_filtered(s, t.from_pos, &polys[..=k], links, filter);
+            let (rest, mut rest_links) = self.shortcut_filtered(t.to_pos, end, &polys[k + 1..], links.get(k + 1..).unwrap_or_default(), filter);
+            rest_links[0] = t.link;
+            out.extend(rest);
+            out_links.extend(rest_links);
+            return (out, out_links);
         }
         let areas: std::collections::BTreeSet<u8> = polys.iter().filter_map(|p| self.poly(*p).map(|q| q.area)).collect();
         let ok_area = |r: &PolyRef| self.poly(*r).is_some_and(|q| filter.cost_of(q.area).is_some_and(|c| c <= 1.0 || areas.contains(&q.area)));
-        self.shortcut_plain(s, end, polys, &ok_area)
+        let out = self.shortcut_plain(s, end, polys.to_vec(), &ok_area);
+        let on_foot = vec![NO_LINK; out.len()];
+        (out, on_foot)
     }
 
     fn shortcut_plain(&self, s: Vec3, end: Vec3, polys: Vec<PolyRef>, ok_area: &dyn Fn(&PolyRef) -> bool) -> Vec<PolyRef> {
@@ -557,7 +579,7 @@ impl NavMesh {
         if ok && ray.last() == Some(&last) && ray.iter().all(ok_area) {
             return ray;
         }
-        let corners = self.straighten(s, end, &polys, 64);
+        let corners = self.straighten_linked(s, end, &polys, &vec![NO_LINK; polys.len()], 64);
         if corners.len() <= 2 {
             return polys;
         }

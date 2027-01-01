@@ -82,8 +82,9 @@
 //! poses them; the skinned and textured ID pipelines are built in the background with the scene's
 //! variants (`render::id_keys`), never in a frame, and until they are ready their draws are
 //! skipped, as the scene skips them. Textured draws cut alpha-masked texels (`cut_out` in
-//! `ids.glsl`: the base colour's alpha against the draw's cutoff, as `mesh_frag.glsl` and the
-//! masked shadow casters cut) in the opaque pass and in `shown()`. Anything new that moves vertices
+//! `ids.spesh`) in the opaque pass and in `shown()`. Hair uses the same subpixel
+//! coverage and opaque core cutoff as shading; translucent wisps do not own depth.
+//! Anything new that moves vertices
 //! (morphs, wind) or discards fragments must be mirrored here, or the ID buffer disagrees with
 //! the image.
 //!

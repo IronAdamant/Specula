@@ -28,5 +28,9 @@ path = "src/bin/specula_mod_host.rs"
 name = "hostile_modules"
 required-features = ["build"]
 
+[[test]]
+name = "module_build_graph"
+required-features = ["build"]
+
 [lints]
 workspace = true

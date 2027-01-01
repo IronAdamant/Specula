@@ -95,7 +95,9 @@ Everything is `+ - * /`, `sqrt` and `dmath`; containers are ordered; every resul
 Nav agents are entities with `props.nav_agent` (`speed`, `radius`, `goal`, the navmesh). Each fixed tick, before
 physics:
 
-1. **Goals and corridors.** An agent with a goal keeps a corridor (its path's polygons). It repaths when the goal
+1. **Goals and corridors.** An agent with a goal keeps a corridor: its path's polygons and the link used to enter
+   each one, if any. Two polygons can share a jump and a ladder. Steering, the overlay and a restored crowd use
+   the link the search actually chose under that agent's costs and exclusions. It repaths when the goal
    moves more than a metre, when it leaves its corridor, when a tile under the corridor rebuilt, and at least every 2 s.
    Repaths are budgeted (default 32 per tick, oldest request first), so a hundred agents changing goal at once spread
    over a few ticks.
@@ -122,7 +124,8 @@ runner. Two models, freely nested:
   (`invert`, `succeed`, `fail`, `repeat` n or forever, `retry`, `cooldown` ticks, `timeout` ticks), `wait` ticks,
   `condition` and `action` leaves, and `set` (write the blackboard). Status per tick: success, failure, running;
   running nodes resume next tick (no re-evaluation from the root of `sequence`s already past), and a `selector`
-  re-checks higher-priority children each tick (reactive) unless `"reactive": false`.
+  re-checks higher-priority children each tick (reactive) unless `"reactive": false`. When all children of
+  `parallel` have ended and neither threshold was met, the node fails: no child can change the outcome.
 - **Utility AI:** a `utility` node scores its options and runs the best one. An option's score is the product of its
   considerations (each an input mapped through a curve: linear, quadratic, power, logistic, step, inverse; clamped to
   0..1), times its weight, plus a `momentum` bonus while it is the running option (hysteresis, so agents don't

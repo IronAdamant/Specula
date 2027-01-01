@@ -107,20 +107,29 @@ pub struct RuntimeHandEnvelope { pub r_volar: [[f32; 3]; 5], pub r_dorsal: [[f32
 pub struct PalmarSeatPlan { pub env: RuntimeHandEnvelope, pub seat_skin_rest: V3, pub palm_clear_m: f32, pub target_ext_deg: f32, pub ulnar_deg: f32, pub hand_scale: f32 }
 
 impl RuntimeHandEnvelope {
-    pub fn resolve(landmarks: &[ModelLandmark], suf: &str, palm_len: f32, actor_scale: f32) -> Self {
+    /// Like palm length and pad positions, landmark radii are already in rest model
+    /// space. Only the external prop and world clearances need the inverse actor scale.
+    pub fn resolve(landmarks: &[ModelLandmark], suf: &str, palm_len: f32, _actor_scale: f32) -> Self {
         const DIG_S: [f32; 5] = [1.06, 1.00, 1.03, 0.95, 0.84]; const SEG_S: [f32; 3] = [0.064, 0.050, 0.039];
-        let (inv_s, find_lm) = (1.0 / actor_scale.max(1e-4), |name: &str| landmarks.iter().find(|l| l.name == name));
+        let find_lm = |name: &str| landmarks.iter().find(|l| l.name == name);
         let has_mesh_landmarks = find_lm(&format!("hand_{suf}.volar.middle_1")).is_some();
         let (mut r_volar, mut r_dorsal, mut r_lateral, mut mcp_pad_pos, mut mcp_pad_thick, mut base_r) = ([[0.0f32; 3]; 5], [[0.0f32; 3]; 5], [[0.0f32; 3]; 5], [None; 5], [0.0f32; 5], [0.0f32; 5]);
         for (d, dn) in DIGIT_NAMES.iter().enumerate() {
             let fb_pad = (palm_len * 0.070 * DIG_S[d]).max(0.002);
-            if let Some(lm) = find_lm(&format!("hand_{suf}.mcp_pad.{dn}")) { mcp_pad_pos[d] = Some(lm.pos); mcp_pad_thick[d] = (lm.radius_m * inv_s).max(0.002); } else { mcp_pad_thick[d] = fb_pad; }
-            base_r[d] = find_lm(&format!("{dn}.tip_{suf}")).map_or(fb_pad * 1.35, |l| (l.radius_m * inv_s).max(0.003));
+            if let Some(lm) = find_lm(&format!("hand_{suf}.mcp_pad.{dn}")) {
+                mcp_pad_pos[d] = Some(lm.pos);
+                mcp_pad_thick[d] = lm.radius_m.max(0.002);
+            } else {
+                mcp_pad_thick[d] = fb_pad;
+            }
+            base_r[d] = find_lm(&format!("{dn}.tip_{suf}")).map_or(fb_pad * 1.35, |l| l.radius_m.max(0.003));
             for j in 0..3 {
                 let (seg, fb_v) = (j + 1, (palm_len * SEG_S[j] * DIG_S[d]).max(0.002));
-                r_volar[d][j] = find_lm(&format!("hand_{suf}.volar.{dn}_{seg}")).map_or(fb_v, |l| (l.radius_m * inv_s).max(0.0015));
-                r_dorsal[d][j] = find_lm(&format!("hand_{suf}.dorsal.{dn}_{seg}")).map_or(fb_v * 0.86, |l| (l.radius_m * inv_s).max(0.0015));
-                r_lateral[d][j] = find_lm(&format!("hand_{suf}.lateral.{dn}_{seg}")).map_or(fb_v * 1.02, |l| (l.radius_m * inv_s).max(0.0015));
+                let radius = |side: &str, fallback| find_lm(&format!("hand_{suf}.{side}.{dn}_{seg}"))
+                    .map_or(fallback, |l| l.radius_m.max(0.0015));
+                r_volar[d][j] = radius("volar", fb_v);
+                r_dorsal[d][j] = radius("dorsal", fb_v * 0.86);
+                r_lateral[d][j] = radius("lateral", fb_v * 1.02);
             }
         }
         let is_hero_hand = has_mesh_landmarks && r_volar[2][1] < 0.82 * base_r[2];
@@ -535,6 +544,24 @@ fn solve_opposed_thumb_sdf(skel: &Skeleton, pose: &mut Pose, model: &mut [Affine
 mod tests {
     use super::*;
     use specula_core::Json;
+
+    #[test]
+    fn actor_scale_does_not_rescale_model_landmarks() {
+        let landmarks = ["hand_r.mcp_pad.middle", "middle.tip_r", "hand_r.volar.middle_1",
+            "hand_r.dorsal.middle_1", "hand_r.lateral.middle_1"].map(|name| ModelLandmark {
+            name: name.into(), bone_idx: None, pos: [0.0, 0.095, 0.01], radius_m: 0.006,
+            frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        });
+        for scale in [0.5, 1.0, 2.0] {
+            let plan = plan_palmar_seat(&landmarks, HandSide::Right, [0.0; 3], [0.0, 0.05, 0.0],
+                [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], 0.106, 0.014, GripKind::Power, scale);
+            let env = plan.env;
+            assert_eq!(env.mcp_pad_pos[2], Some(landmarks[0].pos));
+            assert_eq!([env.mcp_pad_thick[2], env.base_r[2], env.r_volar[2][0],
+                env.r_dorsal[2][0], env.r_lateral[2][0]], [0.006; 5]);
+            assert_eq!(plan.palm_clear_m * scale, PALM_CLEARANCE_M);
+        }
+    }
 
     #[test]
     fn grip_shape_sdfs_and_json_round_trip_are_exact() {

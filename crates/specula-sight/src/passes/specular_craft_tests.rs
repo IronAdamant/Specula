@@ -123,6 +123,48 @@ fn chalky_spearman_skin_playdoh_hair_and_grazing_beard_flare_all_fail_with_hotsp
 }
 
 #[test]
+fn multi_light_roughness_retains_both_extremes_and_their_source_views() {
+    let healthy = make_scene(0.66, 0.22, 0.38, 0.24, 0.52, 0.14);
+    let glossy = make_scene(0.30, 0.22, 0.10, 0.24, 0.52, 0.14);
+    let matte = make_scene(0.90, 0.22, 0.70, 0.24, 0.52, 0.14);
+    let cfg = SpecularCraftConfig::default();
+    let key = healthy.frame("key");
+    let low = glossy.frame("low");
+    let high = matte.frame("high");
+    let audit = |frames: &[_]| audit_specular_craft_multi(frames, &healthy.classes, &cfg);
+    let hair_only = make_scene(0.66, 0.22, 0.10, 0.24, 0.52, 0.14);
+    let report = audit(&[key, hair_only.frame("grazing")]);
+    assert!(!report.passed);
+    assert_eq!(report.hotspots.len(), 1);
+    assert_eq!(report.hotspots[0].gate, "hair_plastic_roughness");
+    assert_eq!(report.hotspots[0].view.as_deref(), Some("grazing"));
+    let json = report.to_json();
+    assert!(json.get("min_hair_roughness_median").unwrap().as_f64().unwrap() < 0.18);
+    assert!(json.get("hair_roughness_median").unwrap().as_f64().unwrap() > 0.37);
+    for frames in [[key, low], [low, key], [low, high], [high, low]] {
+        let report = audit(&frames);
+        assert!(!report.passed);
+        for (view, single) in [("low", low), ("high", high)] {
+            if !frames.iter().any(|f| f.label == view) { continue; }
+            let expected = audit(&[single]);
+            assert_eq!(expected.hotspots.len(), 2);
+            for spot in &expected.hotspots {
+                assert_eq!(spot.view.as_deref(), Some(view));
+                assert!(spot.px.is_some() && (spot.delta < 0.0) == (view == "low"));
+                assert!(report.hotspots.contains(spot), "{view}: {report:?}");
+                assert!(report.failures.iter().any(|f| f.starts_with(&spot.gate)));
+            }
+        }
+    }
+
+    // Low vibrancy can be a consequence of lighting, unlike a material's roughness.
+    let dim = make_scene(0.66, 0.03, 0.38, 0.01, 0.52, 0.14);
+    assert!(!audit(&[dim.frame("dim")]).passed);
+    let recovered = audit(&[dim.frame("dim"), key]);
+    assert!(recovered.passed && recovered.hotspots.is_empty());
+}
+
+#[test]
 fn specular_craft_fails_closed_on_empty_or_non_finite_inputs() {
     let empty = SpecularCraftFrame { label: "empty", width: 0, height: 0, specular_rgba: &[], orm_rgba: &[], normals_rgba: &[], depth: &[], draw_ids: &[], inv_view_proj: Mat4::IDENTITY.cols };
     assert!(!audit_specular_craft(&empty, &BTreeMap::new(), &SpecularCraftConfig::default()).passed);

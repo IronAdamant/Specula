@@ -448,6 +448,23 @@ fn the_checker_finds_defects() {
     assert!(errs.contains(&"accessor 1 overruns its view".to_string()) && errs.contains(&"attribute counts differ".to_string()), "{errs:?}");
 }
 
+#[test]
+fn hand_measurements_are_not_attachments_unless_declared() {
+    let mut model = sepulcra("dread_cavalier");
+    let stations = ["hand_l.lateral.index_1", "hand_r.volar.pinky_3", "hand_l.dorsal.thumb_2", "hand_r.mcp_pad.ring"];
+    let has_node = |doc: &Json, name: &str| {
+        arr(doc, "nodes").iter().any(|n| n.get("name").and_then(Json::as_str) == Some(name))
+    };
+    let doc = doc_of(&model);
+    for station in stations {
+        assert!(model.extras.landmarks.iter().any(|l| l.name == station));
+        assert!(!has_node(&doc, station), "{station} is a measurement, not a socket");
+    }
+    let index = model.extras.landmarks.iter().position(|l| l.name == stations[0]).unwrap();
+    model.extras.declared_sockets.push(index);
+    assert!(has_node(&doc_of(&model), stations[0]), "explicit sockets must survive");
+}
+
 /// Recipe landmarks/sockets (`hilt.grip`, `blade.tip`, `saddle.seat`, `AP_*`, etc.) are exported
 /// as glTF socket nodes and imported back by `GlbCodec` as `AssetIR::sockets`.
 #[test]

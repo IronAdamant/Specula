@@ -6841,13 +6841,9 @@ mod tests {
 
         let menton_y = lm.points["head.face.menton"][1];
         let head_h = lm.vertex[1] - menton_y;
-        eprintln!(
-            "DISC-A1 measurement (1.80 m adult male): vertex.y={:.6} menton.y={:.6} head_h={:.6} m extracted.face_scale={:.6} built.face_scale={:.6}",
-            lm.vertex[1], menton_y, head_h, lm.face_scale, built.head_landmarks.face_scale,
-        );
         assert!(
             (lm.face_scale - built.head_landmarks.face_scale).abs() < 1e-3,
-            "face_scale mismatch: extracted={} vs built={}",
+            "DISC-A1 face_scale mismatch: extracted={} vs built={}, menton.y={menton_y}, head_h={head_h} m",
             lm.face_scale,
             built.head_landmarks.face_scale
         );

@@ -320,6 +320,40 @@ fn hair_textured_alpha_cards_skinned_shadows_ids_and_form() {
     assert_eq!(ids.ids[(32 * 64 + 22) as usize], 1, "opaque half of hair card must write id 1");
     assert_eq!(ids.ids[(32 * 64 + 42) as usize], 2, "alpha-cut half of hair card must fall through to floor id 2");
 
+    // A ~5 px card spans three atlas lanes. At alpha 0.10 only subpixel
+    // cores write depth. At 0.44 a wide card exceeds the authored cutoff
+    // but not the opaque floor: its wisps must not write an opaque ID.
+    for (alpha, width_scale, expect_core) in [(26, 0.125, true), (112, 1.0, false)] {
+        let tex = gpu
+            .upload_material_texture(1, 1, TextureFormat::Rgba8Srgb, &[240, 210, 180, alpha], TextureSampler::default())
+            .expect("uniform strand");
+        let mut card = draws[0];
+        card.model[0] = width_scale;
+        card.surface.textures.base_color = Some(tex);
+        let scene = [card];
+        for form in [FormView::default(), FormView::Clay] {
+            let shot = FrameDesc { draws: &scene, form, environment: Environment::default(), ..frame };
+            gpu.render_with_ids_depth(target, &shot, &[1]).expect("strand depth + IDs");
+            let pixels = gpu.read_ids(target).unwrap().ids;
+            let depths = gpu.read_depth_rect(target, 0, 0, 64, 64).unwrap();
+            let rgba = gpu.read_rgba8(target).unwrap();
+            let mut cores = 0;
+            for (i, depth) in depths.iter().enumerate() {
+                let core = *depth > 0.0;
+                assert_eq!(pixels[i] == 1, core, "strand alpha={alpha}, {form:?}, pixel {i}");
+                // Clay has no blended fringe. Compare the actual colour pass against IDs,
+                // not just IDs against their own depth buffer.
+                if form == FormView::Clay {
+                    let visible = rgba[i * 4..i * 4 + 3].iter().any(|&c| c > 5);
+                    assert_eq!(visible, core, "clay alpha={alpha}, pixel {i}");
+                }
+                cores += usize::from(core);
+            }
+            assert_eq!(cores > 0, expect_core, "strand alpha={alpha}, {form:?}");
+        }
+        gpu.destroy_texture(tex);
+    }
+
     // 2. Form views render cleanly on Material::Hair draws (form pipelines use default env).
     let form_frame = FrameDesc { form: FormView::Clay, environment: Environment::default(), ..frame };
     gpu.render(target, &form_frame).expect("render hair in Clay form view");

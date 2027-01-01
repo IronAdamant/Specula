@@ -200,12 +200,16 @@ pub(super) fn build_standard_hand(
         let p_pre_tip = add(p_dip, scale(d2, l2 * 0.78));
         let p_tip = add(p_dip, scale(d2, l2));
         let cc4 = if subdiv > 0 { 1.14 } else { 1.0 };
-        let rw0 = (fg.breadths[0] * 0.46 * cc4).min(palm_hw * 0.222);
+        // The four bays are unequal. Even the widest ring of the control cage
+        // must fit halfway to the next joint before the fingers fan apart.
+        let widest_ring = 1.02;
+        let half_pitch = std_palm.half_pitch(fi) * lay.palm_hw_kn;
+        let rw0 = (fg.breadths[0] * 0.46 * cc4).min(palm_hw * 0.222).min(half_pitch / widest_ring);
         let rd0 = (fg.depths[0] * 0.49 * cc4).min(palm_thick * 0.92);
         let rw1 = (fg.breadths[1] * 0.46 * cc4).min(rw0 * 0.92);
         let rd1 = (fg.depths[1] * 0.47 * cc4).min(rd0 * 0.90);
         let rings = [
-            (p_mid0, f_u, v0, rw0 * 1.02, rd0 * 1.02),
+            (p_mid0, f_u, v0, rw0 * widest_ring, rd0 * widest_ring),
             (p_pip, f_u, v0, rw0 * 0.96, rd0 * 0.96),
             (p_dip, f_u, v1, rw1 * 0.92, rd1 * 0.90),
             (p_pre_tip, f_u, v2, rw1 * 0.78, rd1 * 0.76),
