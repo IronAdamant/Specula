@@ -85,15 +85,45 @@ specula export [NAME|FOLDER] --out DIR [--patch-against BASE.spak] [--steam [DLL
 
 1. Refuses `--out` equal to the project directory or overlapping `assets/` (`invalid_out`).
 2. Runs the zero-bypass licence gate first (in-memory rule validation for asset-less shells).
-3. Builds deterministic `base.spak` (or compact delta `patch.spak` with `--patch-against BASE.spak`)
-   and computes its OS SHA-256 seal.
+3. Builds deterministic `base.spak` (or compact delta `patch.spak` with `--patch-against BASE.spak`,
+   below) and computes its OS SHA-256 seal.
 4. `--check` / `--dry-run` returns a structured JSON readiness report (`pack_preview`,
-   `license_summary`, `perf_budget_summary`) without writing any files to disk.
+   `license_summary`, `perf_budget_summary`, and for a patch `carried_from_base`) without writing any
+   files to disk.
 5. Full exports write `base.spak`, `LICENSES.txt`, `release.json` (`format = "specula.release.v1"`,
    `module_abi_version`, `mod_api_version: 1`, `stripped_runtime: true`, `steam_optional: true`),
    stage the stripped executable and pre-compiled modules (built strictly in the per-user operator
    target folder via `export_module_target`, never under `<project>/target`, under a `JobObject`),
    and enforce output hygiene (refusing `.specula-cache`, `.specula-trace`, or `.rs` files).
+
+**Where the player is built.** A project made by `specula new` is a Cargo workspace of its own that
+holds its modules and the SDK, not the player. A `game.json` project's `specula-player` is built in the
+nearest folder above the project that holds `crates/specula-player`, else in the checkout the engine was
+built from. With neither on the machine the export is refused (`no_workspace`): pass `--hosted-bin` with
+a built `specula-player`.
+
+### Patches
+
+`--patch-against BUNDLE/base.spak` writes `patch.spak`, `LICENSES.txt` and a whole `release.json`. Lay the
+three over the base bundle (`--out` may be that bundle) and it is the patched game.
+
+- **The release is the base's with the delta added.** It lists `base.spak` with the seal it shipped with,
+  then `patch.spak`. The game's name (which names the player's settings folder), the executable, the engine
+  and ABI versions, the Steam fields and the modules stay the base's. The mods policy and the licence and
+  budget summaries are the project's now.
+- **A patch carries assets only.** The patched game runs on the base's executable and modules, so a module's
+  changed source is not in it, and `--steam`, `--hosted-bin` and `--skip-build` change nothing.
+  `carried_from_base` in the answer names what was kept. A change to a module or the engine needs a full
+  export.
+- **Each patch is cumulative against the base** and takes the place of the one before it.
+- **Refused before anything is written**, by `--check` as well:
+
+| Code | When |
+|---|---|
+| `invalid_base_pack` | BASE cannot be read, or is itself a delta |
+| `invalid_base_release` | No readable `release.json` of this format beside BASE, or it lists a pack the patch would unmount |
+| `base_mismatch` | BASE is not the pack its release lists (name, table CRC or SHA-256), or the project is of the other kind |
+| `modules_changed` | `game.json` lists other modules than the base's |
 
 ### Release seal enforcement at launch
 
