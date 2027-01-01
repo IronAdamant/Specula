@@ -76,6 +76,9 @@ pub struct Traverse {
     pub area: u8,
 }
 
+/// In a corridor's links: the polygon is entered on foot (or is the start).
+pub const NO_LINK: u32 = u32::MAX;
+
 /// One built tile.
 #[derive(Clone, Debug, Default)]
 pub struct Tile {
@@ -223,13 +226,26 @@ impl NavMesh {
         self.traverses_from(a).find(|t| t.to == b)
     }
 
-    /// The first link a corridor crosses: its index in the corridor (the polygon before it) and
-    /// the way across.
-    pub fn first_traverse(&self, polys: &[PolyRef]) -> Option<(usize, Traverse)> {
+    /// The way across the link a corridor takes from `polys[k]` to `polys[k + 1]` (`None`: on
+    /// foot). `links[i]` is the link that enters `polys[i]`, or [`NO_LINK`]: several links may
+    /// join the same two polygons, so the polygons alone don't say which. Where `links` ends
+    /// short, the way is unknown: a portal, otherwise the first link between the two.
+    pub fn hop(&self, polys: &[PolyRef], links: &[u32], k: usize) -> Option<Traverse> {
+        let (a, b) = (*polys.get(k)?, *polys.get(k + 1)?);
+        match links.get(k + 1) {
+            Some(&NO_LINK) => None,
+            Some(&link) => self.traverses_from(a).find(|t| t.link == link && t.to == b),
+            None => self.traverse_between(a, b),
+        }
+    }
+
+    /// The first link a corridor crosses ([`NavMesh::hop`]): its index in the corridor (the
+    /// polygon before it) and the way across.
+    pub fn first_traverse(&self, polys: &[PolyRef], links: &[u32]) -> Option<(usize, Traverse)> {
         if self.from_poly.is_empty() {
             return None;
         }
-        polys.windows(2).enumerate().find_map(|(k, w)| self.traverse_between(w[0], w[1]).map(|t| (k, t)))
+        (0..polys.len().saturating_sub(1)).find_map(|k| self.hop(polys, links, k).map(|t| (k, t)))
     }
 
     pub fn config(&self) -> &Config {
