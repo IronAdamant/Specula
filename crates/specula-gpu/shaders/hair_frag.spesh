@@ -13,6 +13,7 @@
 
 feature GI_FIELDS;
 use frame::*;
+use hair_coverage::*;
 
 #[spec(0)]
 const FEATURES: u32 = 0u;
@@ -357,28 +358,8 @@ fn shade_hair() -> vec4 {
             base_tint = mix(prod_tint, geom_tint, both_dark);
             if (ext.w & EXT_ALPHA_MASK) != 0u {
                 let cutoff: f32 = f32((ext.w >> 8u) & 255u) / 255.0;
-                let core_cut: f32 = max(cutoff, 0.48);
-                // Screen-space UV derivative anti-stippling (DISC-C5): when a fine tapered
-                // strand card (e.g. upper eyelash arc mapped onto one 3-column atlas lane)
-                // sub-samples below texture filament Nyquist spacing (`du_col > 0.14`), broaden
-                // sub-pixel column-medial core coverage before thresholding `core_cut` so macro
-                // eyelashes render as continuous tapered arcs rather than broken stipple dots,
-                // while leaving wide (>=6 mm) hairline and beard cards intact.
-                let u_clamped: f32 = clamp(v_uv.x, 0.0, 0.9999);
-                let in_atlas_col: bool = (u_clamped >= 0.012 && u_clamped <= 0.324)
-                    || (u_clamped >= 0.344 && u_clamped <= 0.656)
-                    || (u_clamped >= 0.678 && u_clamped <= 0.988);
-                let lu_col: f32 = if in_atlas_col { fract(u_clamped * 3.0) } else { u_clamped };
-                let du_col: f32 = if in_atlas_col { duv_card.x * 3.0 } else { duv_card.x };
-                let subpx: f32 = smoothstep(0.14, 0.46, du_col + duv_card.y * 0.25);
-                let u_cent: f32 = 1.0 - abs(lu_col * 2.0 - 1.0);
-                let v_clamped: f32 = clamp(v_uv.y, 0.0, 1.0);
-                let arc_core: f32 = smoothstep(0.06, 0.52, u_cent)
-                    * (1.0 - 0.55 * smoothstep(0.72, 1.0, v_clamped));
-                let alpha_cov: f32 = max(
-                    tex.a,
-                    mix(tex.a, max(tex.a * 1.45, 0.62 * arc_core), subpx * step(0.04, tex.a)),
-                );
+                let core_cut: f32 = hair_core_cutoff(cutoff);
+                let alpha_cov: f32 = hair_coverage(tex.a, v_uv, duv_card);
                 if BLENDED {
                     // Pass 2: depth-tested, depth-write-off alpha-blended wisp fringe across
                     // 0.08 < alpha < core_cut, remapped cleanly to 0..1 for C0 continuity with

@@ -2,6 +2,7 @@
 
 feature GI_FIELDS;
 use frame::*;
+use hair_coverage::*;
 
 #[spec(0)]
 const FEATURES: u32 = 0u;
@@ -426,8 +427,15 @@ fn shade_lit() -> vec4 {
         if base_slot != 0u {
             let t: vec4 = material_texture(base_slot);
             albedo *= t.rgb;
-            if (ext.w & EXT_ALPHA_MASK) != 0u && t.a * foliage_edge(ext.w, v_normal, v_world, camera_pos()) < f32((ext.w >> 8u) & 255u) / 255.0 {
-                discard;
+            if (ext.w & EXT_ALPHA_MASK) != 0u {
+                let cutoff: f32 = f32((ext.w >> 8u) & 255u) / 255.0;
+                if (ext.w & EXT_HAIR) != 0u {
+                    if hair_coverage(t.a, v_uv, fwidth(v_uv)) < hair_core_cutoff(cutoff) {
+                        discard;
+                    }
+                } else if t.a * foliage_edge(ext.w, v_normal, v_world, camera_pos()) < cutoff {
+                    discard;
+                }
             }
         }
         if mr_slot != 0u {
@@ -457,7 +465,7 @@ fn shade_lit() -> vec4 {
     }
     #[cfg(FORM)]
     {
-        if (draw.ext.w & 16u) != 0u {
+        if (draw.ext.w & EXT_HAIR) != 0u {
             // Fallback for Hair draws if routed through mesh_form: keep strand roughness and
             // cavity AO in physical bounds instead of clipping to solid 1.0.
             rough = clamp(mix(0.48, 0.74, clamp(draw.params.x, 0.0, 1.0)), 0.45, 0.78);

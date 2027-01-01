@@ -1,0 +1,23 @@
+// Opaque strand coverage shared by shading, form views and Sight's ID raster.
+// Pass UV derivatives from the caller before any fragment-dependent discard.
+const EXT_HAIR: u32 = 16u;
+
+fn hair_core_cutoff(cutoff: f32) -> f32 {
+    return max(cutoff, 0.48);
+}
+
+// DISC-C5: broaden the medial core of subpixel filaments, never clear texels.
+// The three atlas lanes each span one third of the card's U range.
+fn hair_coverage(alpha: f32, uv: vec2, duv: vec2) -> f32 {
+    let u: f32 = clamp(uv.x, 0.0, 0.9999);
+    let in_atlas_col: bool = (u >= 0.012 && u <= 0.324)
+        || (u >= 0.344 && u <= 0.656)
+        || (u >= 0.678 && u <= 0.988);
+    let lu_col: f32 = if in_atlas_col { fract(u * 3.0) } else { u };
+    let du_col: f32 = if in_atlas_col { duv.x * 3.0 } else { duv.x };
+    let subpx: f32 = smoothstep(0.14, 0.46, du_col + duv.y * 0.25);
+    let u_cent: f32 = 1.0 - abs(lu_col * 2.0 - 1.0);
+    let arc_core: f32 = smoothstep(0.06, 0.52, u_cent)
+        * (1.0 - 0.55 * smoothstep(0.72, 1.0, clamp(uv.y, 0.0, 1.0)));
+    return max(alpha, mix(alpha, max(alpha * 1.45, 0.62 * arc_core), subpx * step(0.04, alpha)));
+}
