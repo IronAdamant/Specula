@@ -90,6 +90,7 @@ pub enum ContractSpec {
         target_landmark: String,
         grip_kind: specula_anim::interact::GripKind,
         grip_radius_m: f32,
+        grip_shape: Option<specula_anim::interact::GripShape>,
         thumb_oppose: bool,
         pole_hint: Option<[f32; 3]>,
     },
@@ -279,7 +280,7 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<AnimCall, String>> {
                 &[&[
                     "id", "path", "entity", "parent_socket", "kind", "target_entity", "target_landmark",
                     "weight", "head_share", "max_head_deg", "eye_vergence", "hand", "grip_kind",
-                    "grip_radius_m", "thumb_oppose", "pole_hint", "mount_entity", "seat_landmark",
+                    "grip_radius_m", "grip_shape", "thumb_oppose", "pole_hint", "mount_entity", "seat_landmark",
                     "stirrup_l", "stirrup_r", "rein_l", "rein_r", "bounce_damping", "replace",
                     "expect_version",
                 ]],
@@ -342,6 +343,7 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<AnimCall, String>> {
                         Some(s) => specula_anim::interact::GripKind::parse(s).ok_or("'grip_kind' must be power, pinch, rein or flat")?,
                     };
                     let default_thumb = grip_kind != specula_anim::interact::GripKind::Flat;
+                    let (grip_radius_m, grip_shape) = specula_anim::interact::GripShape::from_grip_fields(args)?;
                     let pole_hint = tools::vec3_arg(args, "pole_hint")?.map(|v| [v.x, v.y, v.z]);
                     if let Some(p) = pole_hint {
                         if (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() < 1e-5 {
@@ -353,7 +355,8 @@ pub fn parse(name: &str, args: &Json) -> Option<Result<AnimCall, String>> {
                         target,
                         target_landmark,
                         grip_kind,
-                        grip_radius_m: tools::num_in(args, "grip_radius_m", 0.0..=0.25)?.unwrap_or(0.018),
+                        grip_radius_m,
+                        grip_shape,
                         thumb_oppose: tools::bool_arg(args, "thumb_oppose")?.unwrap_or(default_thumb),
                         pole_hint,
                     })
@@ -808,6 +811,21 @@ pub fn definitions() -> Vec<ToolDef> {
                         ("hand", en(&["left", "right"], "Hand side for grip")),
                         ("grip_kind", en(&["power", "pinch", "rein", "flat"], "Grip finger posture (default power)")),
                         ("grip_radius_m", nr(0.0, 0.25, "Handle cylinder radius in metres (default 0.018)")),
+                        ("grip_shape", Json::obj([
+                            ("type", Json::from("object")),
+                            ("description", Json::from("Explicit world-space handle section, overriding prop landmarks. Omit for automatic detection.")),
+                            ("additionalProperties", Json::Bool(false)),
+                            ("properties", Json::obj([
+                                ("kind", en(&["cylinder", "elliptical_hilt", "tapered_haft", "curved_riser"], "Section type (default cylinder)")),
+                                ("r", nr(0.001, 0.25, "Cylinder or riser radius (m)")),
+                                ("rx", nr(0.001, 0.25, "Elliptical X radius (m)")),
+                                ("rz", nr(0.001, 0.25, "Elliptical Z radius (m)")),
+                                ("r0", nr(0.001, 0.25, "Haft start radius (m)")),
+                                ("r1", nr(0.001, 0.25, "Haft end radius (m)")),
+                                ("span", nr(0.01, 5.0, "Haft taper length (m)")),
+                                ("curvature", nr(-25.0, 25.0, "Riser curvature (1/m)")),
+                            ])),
+                        ])),
                         ("thumb_oppose", t("boolean", "Wrap thumb onto opposite hemisphere (default true except flat)")),
                         ("pole_hint", t("array", "Optional model-space elbow pole direction [x, y, z]")),
                         ("mount_entity", Json::obj([("description", Json::from("Mount entity (id, /path or name) for kind=mount"))])),
@@ -1725,7 +1743,7 @@ impl Engine {
                         eye_vergence,
                     }
                 }
-                ContractSpec::Grip { hand, target, target_landmark, grip_kind, grip_radius_m, thumb_oppose, pole_hint } => {
+                ContractSpec::Grip { hand, target, target_landmark, grip_kind, grip_radius_m, grip_shape, thumb_oppose, pole_hint } => {
                     let target_entity = match resolve_other(&target, "target_entity") {
                         Ok(tid) => tid,
                         Err(out) => return out,
@@ -1736,6 +1754,7 @@ impl Engine {
                         target_landmark,
                         grip_kind,
                         grip_radius_m,
+                        grip_shape,
                         thumb_oppose,
                         pole_hint,
                     }
@@ -2407,7 +2426,13 @@ mod tests {
         ));
         assert!(matches!(
             ok("anim_interact", r#"{"path":"/hero","kind":"grip","hand":"right","target_entity":"/sword","target_landmark":"hilt.grip","grip_kind":"power","grip_radius_m":0.018}"#),
-            AnimCall::Interact { contract: Some(ContractSpec::Grip { .. }), .. }
+            AnimCall::Interact { contract: Some(ContractSpec::Grip { grip_shape: None, .. }), .. }
+        ));
+        assert!(matches!(
+            ok("anim_interact", r#"{"path":"/hero","kind":"grip","hand":"right","target_entity":"/sword","target_landmark":"hilt.grip","grip_shape":{"kind":"elliptical_hilt","rx":0.011,"rz":0.017}}"#),
+            AnimCall::Interact { contract: Some(ContractSpec::Grip {
+                grip_shape: Some(specula_anim::interact::GripShape::EllipticalHilt { rx, rz }), ..
+            }), .. } if rx == 0.011 && rz == 0.017
         ));
         assert!(matches!(
             ok("anim_interact", r#"{"path":"/rider","kind":"mount","mount_entity":"/horse","seat_landmark":"saddle.seat","stirrup_l":"saddle.stirrup_l","rein_r":"bridle.rein_r"}"#),

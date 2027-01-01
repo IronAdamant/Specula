@@ -83,7 +83,7 @@ fn pose_shout(ir: &AssetIR, lib: &specula_model::morph::BlendshapeLibrary, skel:
 
 fn pose_grip_r(ir: &AssetIR, lib: &specula_model::morph::BlendshapeLibrary, skel: &Skeleton, landmarks: &[ModelLandmark], radius_m: f32) -> Vec<[f32; 3]> {
     let prop_lms = [ModelLandmark { name: "prop.grip".into(), bone_idx: None, pos: [0.0; 3], frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], radius_m }];
-    let grip = [InteractionContract::Grip { hand: HandSide::Right, target_entity: 2, target_landmark: "prop.grip".into(), grip_kind: GripKind::Power, grip_radius_m: radius_m, thumb_oppose: true, pole_hint: None }];
+    let grip = [InteractionContract::Grip { hand: HandSide::Right, target_entity: 2, target_landmark: "prop.grip".into(), grip_kind: GripKind::Power, grip_shape: None, grip_radius_m: radius_m, thumb_oppose: true, pole_hint: None }];
     let mut actors = [
         InteractActor { entity_id: 1, world_transform: Affine::IDENTITY, skeleton: Some(skel), base_pose: Some(skel.rest_pose()), landmarks, parent_socket: None, interactions: &grip, facial: None, time_s: 0.0, lip_flap: 0.0, secondary: None, wind: WindField::calm(), secondary_dt_s: 0.0 },
         InteractActor { entity_id: 2, world_transform: Affine::translate([-0.26, 1.05, 0.32]), skeleton: None, base_pose: None, landmarks: &prop_lms, parent_socket: None, interactions: &[], facial: None, time_s: 0.0, lip_flap: 0.0, secondary: None, wind: WindField::calm(), secondary_dt_s: 0.0 },

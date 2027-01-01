@@ -240,7 +240,7 @@ pub fn pose_grip_r(
     }];
     let grip = [InteractionContract::Grip {
         hand: HandSide::Right, target_entity: 2, target_landmark: "prop.grip".into(),
-        grip_kind: GripKind::Power, grip_radius_m: radius_m, thumb_oppose: true, pole_hint: None,
+        grip_kind: GripKind::Power, grip_shape: None, grip_radius_m: radius_m, thumb_oppose: true, pole_hint: None,
     }];
     let mut actors = [
         InteractActor {
