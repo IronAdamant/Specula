@@ -311,8 +311,7 @@ impl StageCache {
             let store = self.disk.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(store) = store {
                 if let Some(blob) = store.load_blob(stage, key) {
-                    if let Some(payload) = super::stage_cache_codec::decode_stage_payload(stage, key, &blob) {
-                        let replay = TallyReplay::default();
+                    if let Some((payload, replay)) = super::stage_cache_codec::decode_stage_payload(stage, key, &blob) {
                         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                         let si = stage.index();
                         g.misses[si] = g.misses[si].saturating_sub(1);
@@ -329,7 +328,7 @@ impl StageCache {
     pub(crate) fn insert(&self, stage: StageId, key: u64, payload: StagePayload, replay: TallyReplay) -> bool {
         let disk_blob = if matches!(stage, StageId::FacsBodyDeltas | StageId::ProceduralAtlases) {
             let store = self.disk.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            store.and_then(|s| super::stage_cache_codec::encode_stage_payload(stage, key, &payload).map(|b| (s, b)))
+            store.and_then(|s| super::stage_cache_codec::encode_stage_payload(stage, key, &payload, &replay).map(|b| (s, b)))
         } else {
             None
         };

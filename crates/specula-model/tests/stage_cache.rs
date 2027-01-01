@@ -479,5 +479,37 @@ fn disk_stage_cache_atomic_roundtrip_and_corruption_fail_closed() {
     fs::write(&path, &corrupt[..16]).unwrap();
     assert!(disk.load_with(StageId::FacsBodyDeltas, 0x1234_5678_9abc_def0, read_bytes).is_none());
 
+    // Cross-cache disk TallyReplay fidelity (hero + hostile MAX_BUILD_WORK limit).
+    struct TempStore(std::path::PathBuf);
+    impl specula_model::recipe::StageDiskStore for TempStore {
+        fn load_blob(&self, s: StageId, k: u64) -> Option<Vec<u8>> { fs::read(DiskStageCache::new(&self.0).entry_path(s, k)).ok() }
+        fn save_blob(&self, s: StageId, k: u64, b: &[u8]) {
+            let p = DiskStageCache::new(&self.0).entry_path(s, k);
+            let _ = fs::create_dir_all(&self.0);
+            let _ = fs::write(p, b);
+        }
+        fn invalidate_blob(&self, s: StageId, k: u64) { let _ = fs::remove_file(DiskStageCache::new(&self.0).entry_path(s, k)); }
+    }
+    let store_dir = dir.join("replay");
+    let store = std::sync::Arc::new(TempStore(store_dir));
+    let style = Style::parse(HERO_STYLE).unwrap();
+    let params = BuildParams::new(&style);
+    let hero_rec = Recipe::parse(&hero_recipe("skin_warrior", 0.5, 0.055, 41, 0.044, 43, 0.012, false, true, 0.85, true, 1, false, 256), &style).unwrap();
+    let cache_a = StageCache::with_defaults();
+    cache_a.set_disk_store(Some(store.clone()));
+    let cold = build_recipe_with_cache(&hero_rec, &params, &cache_a).expect("cache_a hero");
+    let ops: Vec<&str> = std::iter::repeat_n(r#"{"op":"displace","amount":0.01,"octaves":6}"#, 64).collect();
+    let hostile_work = format!(
+        r#"{{"recipe":1,"name":"hostile_disk","lods":[],"collider":"none","parts":[{{"name":"b0","material":"skin_warrior","shape":{{"op":"homo_body","sex":"male","subdiv":1}}}},{{"name":"s0","material":"bronze_prop","shape":{{"op":"sphere","radius":1,"subdivisions":5}},"ops":[{}]}},{{"name":"s1","material":"bronze_prop","shape":{{"op":"sphere","radius":1,"subdivisions":5}},"ops":[{}]}},{{"name":"s2","material":"bronze_prop","shape":{{"op":"sphere","radius":1,"subdivisions":5}},"ops":[{}]}} ]}}"#,
+        ops.join(","), ops.join(","), ops.join(",")
+    );
+    let ec = build_recipe_uncached(&Recipe::parse(&hostile_work, &style).unwrap(), &params).unwrap_err();
+    let cache_b = StageCache::with_defaults();
+    cache_b.set_disk_store(Some(store));
+    let warm_from_disk = build_recipe_with_cache(&hero_rec, &params, &cache_b).expect("cache_b hero");
+    assert_models_bit_identical(&cold, &warm_from_disk, "disk tally replay");
+    let ew = build_with_cache(&hostile_work, &params, &cache_b).unwrap_err();
+    assert_eq!((ew.code, ew.path, ew.measured), (ErrorCode::Limit, ec.path, ec.measured));
+
     let _ = fs::remove_dir_all(&dir);
 }

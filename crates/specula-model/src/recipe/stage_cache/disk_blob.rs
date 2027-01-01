@@ -7,7 +7,7 @@ use specula_core::hash::StableHasher;
 use super::StageId;
 
 const DISK_MAGIC: [u8; 8] = *b"SPCLSTG1";
-const DISK_FORMAT_VERSION: u32 = 1;
+const DISK_FORMAT_VERSION: u32 = 2;
 pub(super) const DISK_HEADER_BYTES: usize = 36;
 
 /// Pure crash-safe disk cache codec & path layout for content-hashed stage blobs (magic,
