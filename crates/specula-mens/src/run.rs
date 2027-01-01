@@ -412,6 +412,9 @@ impl Mind {
                     } else {
                         Status::Failure
                     }
+                } else if ok + bad == node.children.len() {
+                    // Nothing left to run can still reach `succeed`.
+                    Status::Failure
                 } else {
                     Status::Running
                 }
@@ -863,6 +866,54 @@ mod tests {
         }
         assert_eq!(t, 3);
         assert_eq!(w.log.last().unwrap(), "chase:Abort");
+    }
+
+    #[test]
+    fn a_parallel_whose_children_all_ended_short_of_both_thresholds_fails() {
+        let mut w = World::default();
+        // `sees` fails and `set` succeeds: one of each, two of either asked for.
+        let mut m = mind(r#"{"parallel": [{"if": "sees", "target": "/p"}, {"set": "phase", "value": 1}], "succeed": 2, "fail": 2}"#);
+        assert_eq!(m.tick(&mut w, 1), Status::Failure);
+        // What runs after it gets its turn.
+        let mut m = mind(
+            r#"{"selector": [
+                {"parallel": [{"if": "sees", "target": "/p"}, {"set": "phase", "value": 1}], "succeed": 2, "fail": 2},
+                {"set": "phase", "value": "after"}
+            ]}"#,
+        );
+        assert_eq!(m.tick(&mut w, 1), Status::Success);
+        assert_eq!(m.bb.get("phase"), Some(&Json::from("after")));
+    }
+
+    #[test]
+    fn a_parallel_waits_for_its_running_children_and_keeps_its_thresholds() {
+        let tree = |succeed: u32, fail: u32| {
+            mind(&format!(
+                r#"{{"parallel": [{{"if": "sees", "target": "/p"}}, {{"set": "phase", "value": 1}}, {{"wait": 3}}], "succeed": {succeed}, "fail": {fail}}}"#
+            ))
+        };
+        let run = |mut m: Mind| {
+            let mut w = World::default();
+            (1..=3u64).map(|t| m.tick(&mut w, t)).take_while(|s| *s == Status::Running).count()
+        };
+        let end = |mut m: Mind| {
+            let mut w = World::default();
+            (1..=3u64).map(|t| m.tick(&mut w, t)).find(|s| *s != Status::Running)
+        };
+        // Reached on the first tick, or when the wait ends.
+        assert_eq!((run(tree(1, 3)), end(tree(1, 3))), (0, Some(Status::Success)));
+        assert_eq!((run(tree(3, 1)), end(tree(3, 1))), (0, Some(Status::Failure)));
+        assert_eq!((run(tree(2, 2)), end(tree(2, 2))), (2, Some(Status::Success)));
+        // Three successes can't be had once `sees` failed, but the wait still runs to its end.
+        assert_eq!((run(tree(3, 2)), end(tree(3, 2))), (2, Some(Status::Failure)));
+        // Saved while it waits, it ends the same way on the same tick.
+        let (mut a, mut w) = (tree(3, 2), World::default());
+        assert_eq!(a.tick(&mut w, 1), Status::Running);
+        let mut b = Mind::restore(Arc::clone(&a.def), &Json::parse(&a.save().to_string()).unwrap()).expect("restores");
+        for t in 2..=6u64 {
+            assert_eq!(a.tick(&mut w, t), b.tick(&mut w, t));
+            assert_eq!(a.save(), b.save());
+        }
     }
 
     #[test]
